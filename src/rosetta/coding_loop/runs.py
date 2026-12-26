@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import OWN_STEPS
+from rosetta.coding_loop.frame import OWN_STEPS, went_well
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -105,9 +105,8 @@ class RunJobs:
         program, parameter = language.call(trial.start, trial.argument)
         steps = self.proof.frame.around(language).render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "ARGUMENT": trial.argument, "START": trial.start, **self.paths,
-            "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
-            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries, "CALLLIBS": system.call_libraries})
+            "PARM": parameter, "ARGUMENT": trial.argument, "START": trial.start, **self.paths, **went_well(language.makes),
+            "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
 

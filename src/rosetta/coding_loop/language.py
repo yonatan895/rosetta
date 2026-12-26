@@ -1,8 +1,8 @@
 """What a language is to the coding loop (ADR-0028).
 
 One loop works on the programs of every language. What differs between them stands in a record for each and nowhere else: the loop, the
-store, the comparison, the orders and the texts ask the record and name no language. The table of the languages is `LANGUAGES` of
-`zos_jobs/form.py`; `languages/` has a module for each with its record, and beside it the steps of its programs (`frame.py`).
+store, the comparison, the orders and the texts ask the record and name no language. A record is a module's in `languages/`, or `described.py`
+makes it from a file, ours or a site's.
 """
 
 from __future__ import annotations
@@ -55,8 +55,8 @@ class Language:
     name: str  # in an order, the agreement, its code, the store and the settings
     title: str  # in a sentence
     tag: str  # of its fenced block
-    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, two at most, each with the highest return
-    # code that is still good.
+    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, each with the highest return code that is
+    # still good.
     steps: str
     makes: Mapping[str, int]
     # How a program is started, judged from its lines. It is stored with each version, and only `call` reads it.
@@ -86,3 +86,5 @@ class Language:
     # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
     # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
     lacks: Callable[[Left], str] = lambda left: ""
+    # The checksum of a description that is the site's own. Nothing is agreed to, written or run in it before its self-test has passed with that.
+    own: str = ""

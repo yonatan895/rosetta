@@ -2,17 +2,20 @@
 language. The messages of the compiler, the binder and Language Environment are written here in the form that IBM's books show."""
 
 import json
+import time
 import types
 
 import pytest
 
-from rosetta.coding_loop.languages import cobol
+from rosetta.coding_loop.described import described
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import End
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.zos_jobs.endpoint import job_system
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
+    DESCRIBED,
     OTHERS,
     PREFIX,
     PROGRAMS,
@@ -24,6 +27,7 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
 )
 from tests.test_zos_jobs import BLOCK
 
+COBOL = language("cobol")
 SOURCE = """\
        CBL ARITH(EXTEND)
        IDENTIFICATION DIVISION.
@@ -54,33 +58,50 @@ def test_what_the_compiler_said_is_told_under_the_programs_own_lines():
             "      5  IGYDS1089-W   A warning that", "                       takes two lines.", " ",
             "      9  IGYPS2121-S   AMOUNT is not", "                       defined.", " ", "                       Same message on line:     10     11", " ",
             "      9  IGYPS2113-E   The statement was changed.", "-Messages    Total    Informational    Warning    Error    Severe    Terminating"]
-    assert cobol.LANGUAGE.refused(left(LISTING=said)) == [
+    assert COBOL.refused(left(LISTING=said)) == [
         "IGYOS4003-E An option was not known.", "Line 10: ADD AMOUNT TO TOTAL.",
-        "  IGYPS2121-S AMOUNT is not defined. The same is wrong in 2 more places.", "  IGYPS2113-E The statement was changed."]
+        "  IGYPS2121-S AMOUNT is not defined. Same message on line: 10 11", "  IGYPS2113-E The statement was changed."]
     many = [f"{n:>7}  IGYPS2121-S   X{n} is not defined." for n in range(5, 18)]
-    told = cobol.LANGUAGE.refused(left(LISTING=many))
+    told = COBOL.refused(left(LISTING=many))
     assert told[:2] + told[-4:] == ["Line 6: WORKING-STORAGE SECTION.", "  IGYPS2121-S X5 is not defined.",
                                     *(f"IGYPS2121-S X{n} is not defined." for n in (12, 13, 14)), "Not shown: 3 more."]
+
+
+def test_a_language_that_a_file_describes_costs_time_only_in_step_with_the_length_of_the_text():
+    """A site writes the forms of text itself, and nothing else runs in the connector meanwhile. With one search for a whole form, or the program read
+    again for each message, the longest texts took from 10 seconds to many minutes."""
+    spoken = described("site4", DESCRIBED["cobol"] | {
+        "uncounted": "CBL", "wrong": [{"has": "A *B *C * D", "tell": "no."}, {"first_line": "*REXX*", "tell": "this is REXX."}]})
+    program = ["       CBL X", *(f"           CALL 'X{n}'." for n in range(3398)), "       PROGRAM-ID. TOTALS."]
+    listing = ["9" * 5000 + " IGYPS2121-S   X.", *(f"{n:>7}  IGYPS2121-S   X{n} is not defined." for n in range(1, 2001))]
+    unknown = [f" IEW2456E 9207 SYMBOL Y{n} UNRESOLVED.  MEMBER COULD NOT BE INCLUDED." for n in range(2000)]
+    ran = [f" CEE3207S Exception {n}. From compile unit TOTALS at entry point TOTALS at statement {n} at address 0001." for n in range(1, 2001)]
+    began = time.process_time()
+    assert spoken.fault(["1 REXX", *["A B C" + " " * 65 + "+"] * 1700, *[" " * 70 + "+"] * 1698, "E"]) == "The program was not run. Line 1: this is REXX."
+    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:2] == ["Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
+    assert spoken.ended(left(program, CEEMSG=ran), None)[:2] == ["Line 2: CALL 'X0'.", "  CEE3207S Exception 1."]
+    assert time.process_time() - began < 2  # it takes 0.05
 
 
 def test_what_the_binder_said_is_told_under_the_call_of_the_name():
     warned = ["      5  IGYDS1089-W   A warning."]
     bound = [" IEW2454W 9203 SYMBOL WEAK UNRESOLVED.  NO AUTOCALL (NCAL) SPECIFIED.",
              " IEW2456E 9207 SYMBOL ADD0TAX UNRESOLVED.  MEMBER COULD NOT BE INCLUDED.", " IEW2677S 5130 A VALID ENTRY POINT COULD NOT BE DETERMINED."]
-    assert cobol.LANGUAGE.refused(left(LISTING=warned, BOUND=bound)) == [
+    assert COBOL.refused(left(LISTING=warned, BOUND=bound)) == [
         'Line 11: call "add-tax" using total.', "  IEW2456E SYMBOL ADD0TAX UNRESOLVED.  MEMBER COULD NOT BE INCLUDED.",
         "IEW2677S A VALID ENTRY POINT COULD NOT BE DETERMINED."]
-    assert not cobol.LANGUAGE.refused(left(LISTING=warned, BOUND=bound[:1]))  # neither found an error, so it is not the program's fault
+    assert not COBOL.refused(left(LISTING=warned, BOUND=bound[:1]))  # neither found an error, so it is not the program's fault
 
 
 @pytest.mark.parametrize("change, words", [
     (lambda text: f"CBL ARITH(EXTEND),NOFLAGSTD\n{text}\n      *{'-' * 80}\n{'           DISPLAY TOTAL':<66}*> a comment that goes on", None),
     (lambda text: f"//COB EXEC IGYWCLG\n//COBOL.SYSIN DD *\n{text}\n/*", "Line 1: this is JCL. Give the source alone."),
+    (lambda text: f"{text}\n/*\n//", "Line 14: this is JCL. Give the source alone."),
     (lambda text: text.replace("AMOUNT", f"AMOUNT{'':45}"), "Line 10: the compiler does not read what stands behind column 72."),
     (lambda text: f"000100 process apost,nof\n{text}", "Line 1: FLAG can hide messages of the compiler."),
-], ids=["good", "inside its job", "too long a line", "options over ours"])
+], ids=["good", "inside its job", "a job behind it", "too long a line", "options over ours"])
 def test_what_would_go_wrong_without_a_word_of_the_compiler_is_refused_before_a_job(change, words):
-    fault = cobol.LANGUAGE.fault(change("\n".join(SOURCE if words else cobol.LANGUAGE.copies)).split("\n"))
+    fault = COBOL.fault(change("\n".join(SOURCE if words else COBOL.copies)).split("\n"))
     assert fault == (words and f"The program was not run. {words}")
 
 
@@ -105,19 +126,19 @@ def at(name, statement):
     (UpstreamError("550"), None, []),
 ], ids=["at a statement", "in another program", "at no statement", "a warning, twice", "a sort's message only", "nothing", "not readable"])
 def test_what_language_environment_said_is_told_after_any_end(said, code, told):
-    assert list(cobol.LANGUAGE.ended(left(MESSAGES=said), code)) == told
+    assert list(COBOL.ended(left(CEEMSG=said), code)) == told
 
 
 def test_the_libraries_of_the_jobs_block_and_the_whole_argument_reach_the_job(tmp_path):
     """The part of a PARM behind the last slash is not the program's."""
-    held = BLOCK | {"job_card": STATEMENT, "step_libraries": ["DEMO.COMP", "DEMO.RUN"], "call_libraries": ["DEMO.CALLED1", "DEMO.CALLED2"]}
+    held = BLOCK | {"job_card": STATEMENT, "step_libraries": ["DEMO.COMP", "DEMO.RUN"]}
     config = FTPConfig(host="127.0.0.1", user="demojob", password="s3cret", transport_mode="plain", plain_ftp_accepted=True, systems=("SYSA",))
-    runs = RunJobs(job_system(json.dumps(held), config, LogonBreaker(state_file=tmp_path / "count"), None), None, PREFIX, "SYSA", [cobol.LANGUAGE])
-    job = "\n".join(runs.jcl("J00A0000", "0" * 16, Trial(cobol.LANGUAGE, (), "", argument="A/B C")))
+    runs = RunJobs(job_system(json.dumps(held), config, LogonBreaker(state_file=tmp_path / "count"), None), None, PREFIX, "SYSA", [COBOL])
+    job = "\n".join(runs.jcl("J00A0000", "0" * 16, Trial(COBOL, (), COBOL.start(()), argument="A/B C")))
     also = "\n//         DD DISP=SHR,DSN="
-    assert f"//SYSLIB   DD DISP=SHR,DSN=DEMO.CALLED1{also}DEMO.CALLED2\n//" in job and "PARM='A/B C/'" in job
+    assert "PARM='A/B C/'" in job
     assert f"//STEPLIB  DD DISP=SHR,DSN=DEMO.COMP{also}DEMO.RUN\n//" in job and f"//STEPLIB  DD DSN=&&LIB,DISP=(OLD,DELETE){also}DEMO.COMP{also}DEMO.RUN\n//" in job
-    assert "PARM='A B'" in "\n".join(runs.jcl("J00A0000", "0" * 16, Trial(cobol.LANGUAGE, (), "", argument="A B")))
+    assert "PARM='A B'" in "\n".join(runs.jcl("J00A0000", "0" * 16, Trial(COBOL, (), COBOL.start(()), argument="A B")))
 
 
 PROGRAMS["       PROGRAM-ID. SUM."] = PROGRAMS["SUM"]

@@ -124,10 +124,11 @@ class Site:
 
     def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB"), system=None, block=BLOCK, programs=False):
         self.system, self.sent = system or Zos(), []
+        spoken = block.get("programs", {"languages": ["rexx"]})["languages"]
         self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
             {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [name], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": ["rexx"]} if programs else {})} if name in runs else {})
+            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": spoken} if programs else {})} if name in runs else {})
             for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)

@@ -4522,7 +4522,7 @@ Nothing is removed from the extension surface.
 ## 2026-12-25 A model can write COBOL programs too, off by default (proposed 2026-12-25)
 
 - With `cobol` in `languages` a user writes "new cobol program on SYST". Each version is compiled, bound and run, and corrected by the messages of the compiler or of Language Environment.
-- New in `jobs`: `call_libraries`, where the binder finds what such a program calls. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
 
@@ -4563,5 +4563,13 @@ Nothing is removed from the extension surface.
 - The summary of a long chat, and the stored copy of questions, answers and rating comments, lose passwords that such sentences
   announce. One that a sentence leaves open can stay. What was taken out before still is.
 - You do nothing. Records that are already stored stay as they are.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A site can describe a language of its own for programs (proposed 2026-12-26)
+
+- `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).
+  Without it nothing changes. It opens when its self-test has passed.
+- REXX, CLIST and COBOL are such files of ours now (`src/rosetta/coding_loop/languages/`), so a correction of one is a change of text.
 
 Nothing is removed from the extension surface.

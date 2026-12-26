@@ -2682,7 +2682,7 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries`, `call_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none; `CEE.SCEELKEX` and `CEE.SCEELKED` | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list; where the binder finds what a COBOL program calls |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
@@ -2710,13 +2710,13 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and a CLIST with
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and for some one with
    a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl` and `java`. `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java` and [your own](#site-languages). `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
 | `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
@@ -2727,6 +2727,11 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 
 - **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
   self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
+  The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
+- <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
+  `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field; of one of ours write only what is to
+  differ. `airgap:validate` names the line of a mistake. Nobody gets a program in it before the self-test has passed with exactly this text,
+  and again after a release that changes ours. At most seven steps make a program ready, and none may call a procedure: write out its steps.
 - **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the

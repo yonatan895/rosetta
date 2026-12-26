@@ -52,7 +52,7 @@ _WHY: dict[Why, str] = {
                    "start the program. Ask the operators of this service to send its jobs to {system} only.",
     Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
     Why.OTHER_AGREEMENT: "Stopped: this service no longer runs what was agreed to. It is for another system, its language is not set for this "
-                         "one any more, or what is stored of it was changed. Propose it again.",
+                         "one any more or was described anew, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
 _LACKS = "Stopped: the job {run} ended before the program started. {lacks}."
@@ -234,6 +234,10 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
             f"takes longer than {_LOST_H} hours, an operator should look at the job.")
 
 
+NOT_TRIED = ("Nothing was done. Your site describes {title} itself, and the self-test has not passed with this description on {system} yet. The "
+             "operators of this service run it.")
+
+
 def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, errs: bool = False) -> str:
     """For the operator: why the run of the self-test was not good. Its program copies its input, or `errs`: it has a fault to be seen."""
     if seen.ran is Ran.ELSEWHERE:
@@ -246,12 +250,14 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
     if seen.ran is Ran.NOT_STARTED and seen.said:
         return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
+    wrote = f". It wrote: {' '.join(line.strip() for line in seen.said)[:300]}" if seen.said else ""
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
-                "pass its tests, so leave the language out of `languages`")
-    if seen.ran is Ran.REFUSED and seen.return_code is not None:
-        return f"its job {_named(run)} ended, and the system refused a part of its program: {' '.join(line.strip() for line in seen.said)}"
-    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
+                f"pass its tests, so leave the language out of `languages`{wrote}")
+    if seen.ran is Ran.REFUSED:
+        part = "" if seen.return_code is None else "a part of "
+        return f"its job {_named(run)} ended, and the system refused {part}its program: {' '.join(line.strip() for line in seen.said)}"
+    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why{wrote}"
 
 
 def _named(run: Run) -> str:

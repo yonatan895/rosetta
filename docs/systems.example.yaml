@@ -59,3 +59,34 @@ connectors:
     #   #   # java_directory: /u/rosetta
     # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: zos-ca.pem}
+
+# A language for programs that only you have (docs/deploy.md#site-languages). This one is invented: an interpreter that reads a program from SYSIN.
+# src/rosetta/coding_loop/languages/cobol.yaml explains each field and has a compiler and a binder. Of a language of ours, such as cobol, write
+# only the fields that are to differ. Then name it in `programs.languages`.
+# languages:
+#   site4:
+#     title: Site/4
+#     writes_with: SHOW               # what no test compares
+#     steps: |
+#       //* no step makes a program ready, so nothing but this stands before @GO@
+#       @GO@
+#       //SYSIN    DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+#       //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
+#     start: {pgm: SITE4}             # with the argument of a test as its PARM
+#     refused:                        # as in ST4012E LINE 2 - UNKNOWN WORD
+#       - {in: SAID, messages: "ST4???[ES]", line: LINE @LINE@}
+#     wrong:
+#       - {beyond: 72, tell: what stands behind column 72 is not read.}
+#     tell: |                         # to the model; the lines with @ become sentences of ours
+#       @ONCE@
+#       @DATA@
+#       - There are no dates in this language.
+#       @SAID@
+#       @TIME@
+#       @PATH@
+#     copies: |                       # for the self-test: it writes IN to OUT
+#       NOTE COPY
+#       COPIES
+#     faulty: |                       # and one that must be refused
+#       NOTE FAULT
+#       MISTAKE

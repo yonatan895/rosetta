@@ -43,7 +43,6 @@ class JobSystem:
 
     `prefix` is the address the service writes under, not a fence: what the user may read, write or submit is the
     security product's to say. `macro_libraries` is what an assembly gets when its caller names none.
-    `call_libraries` is where the binder finds what a compiler's code calls.
     `volume_hints` says what is known of a volume ("shared with another system"); a source that lands on one is
     reported with it and runs."""
 
@@ -63,15 +62,13 @@ class JobSystem:
     code_page: str = "IBM-1047"
     macro_libraries: tuple[str, ...] = ("SYS1.MACLIB", "SYS1.MODGEN")
     step_libraries: tuple[str, ...] = ()
-    call_libraries: tuple[str, ...] = ("CEE.SCEELKEX", "CEE.SCEELKED")
     volume_hints: Mapping[str, str] = field(default_factory=dict)
     max_kept: int = form.KEPT_DEFAULT["data_sets"]
     sessions: SessionCap | None = None  # the process's limit of sessions, where it has one
 
     def __post_init__(self) -> None:
         form.check(prefix=self.prefix, volume=self.volume, job_prefix=self.job_prefix, code_page=self.code_page, results=self.results,
-                   macro_libraries=self.macro_libraries, step_libraries=self.step_libraries, call_libraries=self.call_libraries,
-                   max_kept=self.max_kept)
+                   macro_libraries=self.macro_libraries, step_libraries=self.step_libraries, max_kept=self.max_kept)
 
     def job_name(self, job_id: str) -> str:
         return self.job_prefix + job_id[len(self.job_prefix) - 8:]

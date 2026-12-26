@@ -81,8 +81,11 @@
    left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
    the texts name no language, so what is corrected there is right for all.
 
-   Another language is one module, its steps and one row in a table, which says from which results its end can be
-   proven. Settings that it needs stand in a second one. Each takes the argument of a test, or it is refused at the start.
+   A record comes from a module (HLASM, JCL and Java need code of their own) or from a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
+   site describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach
+   the proofs, the held-back test, the limits or the steps around the program. A mistake is refused with its line. Nothing is agreed to,
+   written or run in the site's language before its self-test has passed with exactly that description, whose checksum the store keeps. No
+   step may call a procedure, and at most seven make a program ready. Each language takes the argument of a test.
 
    The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
    in one way: [columns, marks and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the program that
@@ -92,7 +95,7 @@
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
-   It costs a version, as any other does.
+   It costs a version, as any other does. Settings that a language needs, such as Java's paths, stand in one table (`PATHS`).
 
    In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
@@ -119,7 +122,7 @@
    changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
    own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
    abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
-   releases 4 and 6 share is used. The binder's library is a setting: the binder does not look in the link list.
+   releases 4 and 6 share is used. Its file names the binder's libraries: the binder does not look in the link list.
 
    In Java (proposed 2026-12-25) `javac` compiles a program in a z/OS UNIX directory of its run, and the next step starts it. A REXX exec
    of ours gives both to the shell with `BPXWUNIX`. `BPXBATCH` returns an exit status times 256 and does not say that a user has no access
