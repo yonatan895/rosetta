@@ -4696,6 +4696,7 @@ REFUSED = {
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
         ("toolResearch.auditKey.key must not be empty", {"toolResearch.auditKey.key": ""}),
+        ("goals.secretName needs zosRead.enabled and a connector with jobs.programs", {"goals.secretName": "rosetta-goals"}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
         # Each gateway needs a caller of its own: the other one's tool is not one.
         (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
