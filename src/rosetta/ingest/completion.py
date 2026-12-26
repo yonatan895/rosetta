@@ -783,7 +783,10 @@ def _match_digests(
 def _catalog_takes(folded: dict | None, expected_chunks: int) -> bool:
     """Whether the source catalog can take every point of a revision (it does not count one that it
     cannot). What it refuses is not complete: each later run would skip the document and end there."""
-    return folded is not None and folded["count"] == expected_chunks and agreed_labels(folded) is not None
+    if folded is None or folded["count"] != expected_chunks:
+        return False
+    labels = agreed_labels(folded)
+    return labels is not None and labels["title"] is not None  # of the labels, only a title must be there
 
 
 def verify_doc_points(

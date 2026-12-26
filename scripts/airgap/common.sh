@@ -1596,7 +1596,7 @@ require_gateway_secret_keys() {
     fi
 }
 
-# Agent ingress NetworkPolicy, default ON (allow-list: model_config.network_policy).
+# Agent ingress NetworkPolicy, default ON (allow-list: model_config.ACCESS_CHECKS).
 resolve_network_policy() {
     AGENT_NETWORK_POLICY=$(bool_flag AGENT_NETWORK_POLICY true)
     export AGENT_NETWORK_POLICY
@@ -1619,8 +1619,8 @@ describe_qdrant_policy() {
     fi
 }
 
-# Answer-feedback service (ADR-0005), default OFF; model_config.feedback_config
-# validates the rest before mutation. Only the Secret's key is checked, never its value.
+# Answer-feedback service (ADR-0005), default OFF; model_config.ACCESS_CHECKS
+# validate the rest before mutation. Only the Secret's key is checked, never its value.
 resolve_feedback() {
     FEEDBACK_ENABLED=$(bool_flag FEEDBACK_ENABLED false)
     export FEEDBACK_ENABLED

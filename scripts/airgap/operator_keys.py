@@ -136,7 +136,7 @@ def lifecycle_findings(entries: tuple[OperatorKey, ...]) -> list[str]:
     that ends it and a review date. Each finding names the entry, its file and every field it lacks."""
     findings: list[str] = []
     for entry in entries:
-        where = "scripts/airgap/tunables.py" if "tunable" in entry.surfaces else "scripts/airgap/operator_keys.py"
+        where = "scripts/airgap/tunables.py" if "tunable" in entry.surfaces else "scripts/airgap/key_table.py"
         missing: list[str] = []
         if entry.lifecycle not in LIFECYCLES:
             missing.append(f"lifecycle (one of {', '.join(LIFECYCLES)})" if not entry.lifecycle
@@ -516,7 +516,7 @@ def check_sync(root: Path) -> list[str]:
                         " (comment the line out, or set site_sets=True on its entry)")
     for entry in site_sets_keys():
         if "example" not in entry.surfaces:
-            findings.append(f"scripts/airgap/operator_keys.py: {entry.name} is site_sets but has no example line")
+            findings.append(f"scripts/airgap/key_table.py: {entry.name} is site_sets but has no example line")
 
     # 9. The dictionary of models.yaml, its example and its documentation table are generated.
     for relative, text in ((MODELS_SCHEMA, models_schema()), (MODELS_EXAMPLE, models_example())):

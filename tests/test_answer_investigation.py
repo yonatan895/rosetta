@@ -748,9 +748,10 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 
 
 def _kinds(base=SourceResult):
-    # The class that `dataclass(slots=True)` replaced stays among the subclasses until it is collected.
-    return [one for kind in base.__subclasses__() if vars(sys.modules[kind.__module__]).get(kind.__name__) is kind
-            for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
+    """Each kind once: `slots=True` makes the class anew, and until the garbage collector has run the first one is
+    a subclass too. Only the new one is what its module holds."""
+    found = [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
+    return [one for one in found if getattr(sys.modules[one.__module__], one.__name__) is one]
 
 
 def _source(first, last):
