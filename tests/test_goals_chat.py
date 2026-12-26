@@ -24,7 +24,7 @@ from rosetta.coding_loop.texts import Yes, told_proposal, told_yes
 from rosetta.goals import texts
 from rosetta.goals.service import create_app
 from rosetta.ports import ChatMessage
-from tests.helpers_goals import GOAL, SECRET, SYSTEMS, WAY, Rig, Script
+from tests.helpers_goals import GOAL, OWNER, SECRET, SYSTEMS, WAY, Rig, Script
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
     _permit,
@@ -206,6 +206,24 @@ def test_strangers_and_faults_get_fixed_words(caplog: pytest.LogCaptureFixture) 
     assert [(one.status_code, one.json()["code"]) for one in replies] == [
         (401, "unauthorized"), (422, "invalid_request"), (500, "internal_error"), (503, "not_working")]
     assert SECRET not in caplog.text + "".join(one.text for one in replies) and '"sqlite": "SQLITE_FULL"' in caplog.text
+
+
+def test_a_group_that_a_user_lost_ends_for_their_task_at_work_with_whatever_they_send_next(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script())
+    app = create_app(rig.working, TOKEN)  # type: ignore[arg-type]
+    app.state.worker = rig.worker
+
+    async def send(action: str, *groups: str, **more: str) -> None:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://goals") as client:
+            sent = {"action": action, "owner": OWNER, "groups": groups, **more}
+            assert (await client.post("/orders", json=sent, headers={"Authorization": f"Bearer {TOKEN}"})).status_code == 200
+
+    for number, (action, more) in enumerate({"mine": {}, "list": {"system": "SYSA"}, "agree": {"code": "0" * 8}}.items()):
+        rig.order("new", text=f"{GOAL}{number}", system="SYSA", groups=("ops", "audit"))
+        asyncio.run(send(action, "audit", "more", "ops", **more))
+        assert len(rig.log.rows(rig.task, "order")) == 1, "nothing was lost, and a look at a list is no word to a task"
+        asyncio.run(send(action, "ops", **more))
+        assert rig.log.rows(rig.task, "order")[-1].body["groups"] == ["ops"]
 
 
 def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools, rig: Rig) -> None:  # noqa: F811

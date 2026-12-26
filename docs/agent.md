@@ -2206,9 +2206,9 @@ more than 133 characters fails its test, where its end was cut off before and no
 
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
   never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
-- **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or
-  waits for its turn. With a code a stop is taken with any words behind it. A question mark in an order to agree, stop or delete makes it a question: nothing is done, and the answer is the line to write. A goal and an
-  answer may hold questions.
+- **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
+  works or waits for its turn. With a code a stop is taken with any words behind it. A question mark in an order to agree, stop or delete makes it a question: nothing is done, and the answer is the line to write.
+  A goal and an answer may hold questions.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
 - **Tests of the user in an answer** stand in the form of the page under a line `tests:`. The proposal comes back with them under a new code, without a model; the old code agrees to nothing, and nothing runs before the new yes.
@@ -2217,8 +2217,8 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **What a test or a point rests on:** the model copies a piece of text. Code looks for its whole words in what the user wrote, then in what was read, the newest first, and shows the line under its system, or under
   book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.
-- **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
-  runs are refused, since a held-back test could be read there.
+- **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
+  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs

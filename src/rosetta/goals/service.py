@@ -27,6 +27,7 @@ from rosetta.config import Settings, load_settings
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log
 from rosetta.goals.model import GoalModel
+from rosetta.goals.page import SMALL, state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Listed, Sources, manuals
 from rosetta.goals.worker import Order, Worker
@@ -43,6 +44,15 @@ def _told(ended: asyncio.Task[None]) -> None:
     while isinstance(fault, BaseExceptionGroup):
         fault = fault.exceptions[0]
     log.error(json_log("goals", "worker_ended", error=error_type(fault), sqlite=getattr(fault, "sqlite_errorname", None)))
+
+
+def _end_lost_groups(worker: Worker, order: Order) -> None:
+    """A task at work reads and runs with the groups of its user's newest order that it holds. An order that was refused, or that asked for a
+    list, is not there; so a group that the user has no more ends here."""
+    for task, header in worker.log.all("task"):
+        if header.body["owner"] == order.owner and state_of(worker.log.rows(task, *SMALL)) == "works" and not (
+                set(worker.log.rows(task, "order")[-1].body["groups"]) <= set(order.groups)):
+            worker.log.add(task, order.row())
 
 
 def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token: str) -> FastAPI:
@@ -88,7 +98,9 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
         if not hmac.compare_digest(request.headers.get("authorization", "").encode(), expected):
             return error(401, "unauthorized", "a valid token is required")
         worker: Worker = request.app.state.worker
-        return worker.order(order)
+        found = worker.order(order)
+        _end_lost_groups(worker, order)
+        return found
 
     return app
 
