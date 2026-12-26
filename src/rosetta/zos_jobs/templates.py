@@ -57,8 +57,8 @@ class JobTemplate:
 
     def __init__(self, name: str, text: str, needed: tuple[str, ...] = (FINISHED,)) -> None:
         self.name = name
-        self._lines = text.rstrip("\n").split("\n")
-        if not text.isascii() or any(not line.isprintable() for line in self._lines):
+        self.lines = text.rstrip("\n").split("\n")
+        if not text.isascii() or any(not line.isprintable() for line in self.lines):
             raise TemplateError(f"{name}: a line holds a tab or a character outside ASCII")
         # The disassembler refuses a module with a copyright text unless this option is given: never ours to give.
         if "COPYRIGHTOK" in re.sub(r"[\s/]", "", text).upper():
@@ -67,9 +67,9 @@ class JobTemplate:
         if unknown or "@" in _PLACE_RE.sub("", text):
             raise TemplateError(f"{name}: a name between @ signs is not one of the known ones")
         for line in needed:
-            if line not in self._lines:
+            if line not in self.lines:
                 raise TemplateError(f"{name}: the line '{line}' is missing")
-        if any(map(_JOB_STATEMENT_RE.match, self._lines)):
+        if any(map(_JOB_STATEMENT_RE.match, self.lines)):
             raise TemplateError(f"{name}: the JOB statement is the site's own text and not part of a template")
         if _OTHER_SYSOUT_RE.search(text):
             raise TemplateError(f"{name}: SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class")
@@ -89,7 +89,7 @@ class JobTemplate:
             return value
 
         lines: list[str] = []
-        for line in self._lines:
+        for line in self.lines:
             listed = next((name for name in _PLACE_RE.findall(line) if name in _LISTS), None)
             if listed is None:
                 lines.append(_PLACE_RE.sub(one, line))

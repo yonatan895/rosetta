@@ -209,6 +209,25 @@ def checksum(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def argument_fault(argument: str) -> str | None:
+    """What is wrong with an argument, behind "its argument"."""
+    if _ARGUMENT_RE.fullmatch(argument):
+        return None
+    return f"must have at most {ARGUMENT_CHARS_MAX} characters, without an apostrophe or an ampersand"
+
+
+def lines_fault(what: str, lines: Sequence[str], width: int, most: int) -> str | None:
+    """What cannot stand in a data set of records with this width."""
+    if len(lines) > most:
+        return f"{what} has more than {most} lines"
+    for at, line in enumerate(lines, 1):
+        if len(line) > width:
+            return f"line {at} of {what} is longer than {width} characters"
+        if any(not (" " <= char <= "~" or "\xa0" <= char <= "\xff") for char in line):
+            return f"line {at} of {what} holds a tab or a character that the code page does not have"
+    return None
+
+
 def check_test(test: AgreedTest, number: int) -> None:
     """`NotUsable` for a test that cannot be run or compared."""
     def refuse(text: str) -> None:
@@ -220,19 +239,15 @@ def check_test(test: AgreedTest, number: int) -> None:
         refuse("its name must not say \"held back\"")
     if test.return_code not in RETURN_CODES:
         refuse(f"its return code must be one of {', '.join(map(str, RETURN_CODES))}")
-    if not _ARGUMENT_RE.fullmatch(test.argument):
-        refuse(f"its argument must have at most {ARGUMENT_CHARS_MAX} characters, without an apostrophe or an ampersand")
-    for what, lines, width, most in (("input", test.input, RECORD_CHARS, SOURCE_LINES_MAX),
-                                     ("expected output", test.output, OUTPUT_CHARS, OUTPUT_LINES_MAX)):
-        if len(lines) > most:
-            refuse(f"its {what} has more than {most} lines")
+    if fault := argument_fault(test.argument):
+        refuse(f"its argument {fault}")
+    for what, lines, width, most in (("its input", test.input, RECORD_CHARS, SOURCE_LINES_MAX),
+                                     ("its expected output", test.output, OUTPUT_CHARS, OUTPUT_LINES_MAX)):
+        if fault := lines_fault(what, lines, width, most):
+            refuse(fault)
         for at, line in enumerate(lines, 1):
-            if len(line) > width:
-                refuse(f"line {at} of its {what} is longer than {width} characters")
             if line != line.rstrip(" "):
-                refuse(f"line {at} of its {what} ends with a blank, which is not compared")
-            if any(not (" " <= char <= "~" or "\xa0" <= char <= "\xff") for char in line):
-                refuse(f"line {at} of its {what} holds a tab or a character that the code page does not have")
+                refuse(f"line {at} of {what} ends with a blank, which is not compared")
     if any(not 1 <= part.first <= part.last <= OUTPUT_CHARS or part.line is not None and part.line < 1
            for part in test.not_compared):
         refuse(f"a part that is not compared must name columns from 1 to {OUTPUT_CHARS}, and a line from 1")

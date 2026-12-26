@@ -77,7 +77,7 @@ class Programs:
 
     def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits) -> None:
         self.system = runs.system.name
-        self._runs, self._model, self._path, self._limits = runs, model, path, limits
+        self.runs, self._model, self._path, self._limits = runs, model, path, limits
         self._store: TaskStore | None = None
         self._opening = threading.Lock()
         self._agreed = threading.Event()
@@ -98,7 +98,7 @@ class Programs:
         def ordered(act: Callable[[TaskStore], Answer]) -> Order:
             return lambda: {"text": "", "lines": [], "id": code} | self._answered(act)
         match asked["action"]:
-            case "program-propose" if asked["language"] in self._runs.languages:
+            case "program-propose" if asked["language"] in self.runs.languages:
                 name, text = asked["language"], str(asked["text"])
                 return ordered(lambda store: self._propose(store, owner, name, text))
             case "program-agree" if code is not None:
@@ -122,12 +122,15 @@ class Programs:
             log(f"system={self.system} programs: the store failed: error={type(exc).__name__} at {place(exc)}")
             return _say(texts.NO_STORE.format(system=self.system))
 
-    def _closed(self, store: TaskStore, name: str) -> Answer | None:
-        spoken = language(name)
-        return None if store.proven(name, spoken.own) else _say(texts.NOT_TRIED.format(title=spoken.title, system=self.system))
+    def offers(self, name: str) -> bool:
+        """Whether programs in this language may be run: one that the site describes only as its self-test proved it."""
+        return self._opened().proven(name, language(name).own)
+
+    def _closed(self, name: str) -> Answer | None:
+        return None if self.offers(name) else _say(texts.NOT_TRIED.format(title=language(name).title, system=self.system))
 
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
-        if closed := self._closed(store, name):
+        if closed := self._closed(name):
             return closed
         try:
             request, tests = proposal.read(text)
@@ -139,7 +142,7 @@ class Programs:
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
         waits = store.find(owner, code)
-        if waits and waits.state == "proposed" and (closed := self._closed(store, waits.agreement.language)):
+        if waits and waits.state == "proposed" and (closed := self._closed(waits.agreement.language)):
             return closed
         yes = store.agree(owner, code)
         if yes is Yes.RUN_GOES_ON:
@@ -189,7 +192,7 @@ class Programs:
         return {"parts": parts, "at": f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"}
 
     def _orders(self) -> str:
-        return " or ".join(f"`{proposal.order(name, self.system)}`" for name in self._runs.languages)
+        return " or ".join(f"`{proposal.order(name, self.system)}`" for name in self.runs.languages)
 
     def _stop(self, store: TaskStore, owner: str, code: str | None) -> Answer:
         stopped = store.stop(owner, code)
@@ -206,7 +209,7 @@ class Programs:
 
     def jcl(self) -> list[str]:
         """The job of one run in each language, with an example id and no random number. Nothing is sent."""
-        return [line for one in self._runs.languages.values() for line in self._runs.jcl("J00A0000", "0" * 16, _trial(one, one.copies))]
+        return [line for one in self.runs.languages.values() for line in self.runs.jcl("J00A0000", "0" * 16, _trial(one, one.copies))]
 
     def check(self, within_s: float) -> tuple[list[str], bool]:
         """Whether the store can be written and the model answers: what the self-test of the jobs cannot see."""
@@ -227,7 +230,7 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in sorted(self._runs.languages.values(), key=self._open):  # first those that wait for it
+            for one in sorted(self.runs.languages.values(), key=self._open):  # first those that wait for it
                 passed = True
                 for what, trial, ends in _tries(one):
                     told, fine = "not tried", False
@@ -255,7 +258,7 @@ class Programs:
         """What to tell of the run, whether it was good, and whether another one with its id can follow and may end otherwise."""
         run = Run(_TRY_ID, 1, 0, secrets.token_hex(8).upper(), time.time(), None, None, quiet=False)
         try:
-            with self._runs.session(until - time.monotonic()) as at:
+            with self.runs.session(until - time.monotonic()) as at:
                 at.clear(replace(run, over=True))
                 at.write(run, trial)
                 run = replace(run, number=at.submit(run, trial))
@@ -266,16 +269,16 @@ class Programs:
                 if good:
                     at.drop(run)
         except NotReady as exc:
-            stored = f"its program and input could not be stored under {self._runs.prefix}"
+            stored = f"its program and input could not be stored under {self.runs.prefix}"
             return f"failed: {stored if exc.why is Why.NOT_WRITTEN else exc.why}", False, False
         except (NotSent, *LINK_ERRORS) as exc:
             return f"failed: {what_failed(exc)}", False, False
         if not good or left:
             free = not left and seen.ran is not Ran.ELSEWHERE and seen.unknown is not Unknown.NO_END
-            return f"failed: {texts.told_try(run, seen, self._runs.sysname, left, errs=ends is Ran.REFUSED)}", False, free
+            return f"failed: {texts.told_try(run, seen, self.runs.sysname, left, errs=ends is Ran.REFUSED)}", False, free
         # What was seen of a fault is what the model gets, so an operator can tell whether a site's own language names the right line.
         saw = ": " + " ".join(map(str.strip, seen.said)) if ends is Ran.REFUSED else ""
-        return f"ok, on {self._runs.sysname}{saw}", True, True
+        return f"ok, on {self.runs.sysname}{saw}", True, True
 
     def _seen(self, at: RunSession, run: Run, trial: Trial, until: float) -> Evidence:
         while (seen := at.look(run, trial)) is None:
@@ -317,7 +320,7 @@ class Programs:
     def _work(self) -> None:
         store = self._opened()
         with store.work() as work:
-            loop = Loop(work, self._runs, self._model)
+            loop = Loop(work, self.runs, self._model)
             while True:
                 if time.monotonic() - self._cleaned >= CLEAN_EVERY_S:
                     self._cleaned = time.monotonic()  # first, so that a cleaning that fails keeps no program waiting

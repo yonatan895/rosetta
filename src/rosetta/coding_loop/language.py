@@ -37,10 +37,18 @@ class Left(Protocol):
         """The name of the run's job."""
 
     @property
+    def name(self) -> str:
+        """The program's own name, by which it is started."""
+
+    @property
+    def source(self) -> str:
+        """The name of the data set that holds its lines."""
+
+    @property
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
-        """The lines of the data set with this last part of its name; none when it is not there."""
+        """The lines of the data set with this last part of its name in the language's steps; none when it is not there."""
 
     def log(self, ddname: str) -> Sequence[str]:
         """The lines of a file of the job's own log, a program's among them (`joblog.py`); none where the way to the system shows no log."""
@@ -82,9 +90,19 @@ class Language:
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    alone: tuple[str, ...] = ()  # the parts of `how` that hold only for a program without other files
+    beside: str = ""  # what the model is told besides, where a run can have several files: how a program starts the others
     region: str = "64M"  # of the step GO
     # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
     # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
     lacks: Callable[[Left], str] = lambda left: ""
     # The checksum of a description that is the site's own. Nothing is agreed to, written or run in it before its self-test has passed with that.
     own: str = ""
+
+    @property
+    def about(self) -> str:
+        """`how` for a program that can be one of several files."""
+        text = f"{self.how}\n"
+        for part in self.alone:
+            text = text.replace(part, "")
+        return text.rstrip("\n")

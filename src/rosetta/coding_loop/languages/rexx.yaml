@@ -31,6 +31,9 @@ tell: |
   @TIME@
   @PATH@
   - A line has at most 80 characters, without tabs.
+beside: |
+  - It starts another exec with CALL NAME 'argument', and RESULT is what that gives back. It starts a load module with
+    ADDRESS LINKMVS 'NAME ARG', where the variable ARG holds the argument, and RC is then its return code.
 copies: |
   /* REXX */
   ADDRESS TSO

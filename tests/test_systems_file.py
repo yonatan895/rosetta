@@ -164,6 +164,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     ("{pgm: SITE4}", "[{pgm: SITE4}, {pgm: SITE5}]", "start", "languages.site4.start.1: every way to start needs has, but the last one"),
     ("{pgm: SITE4}", "{pgm: SITE4, parm: GO}", "start", "languages.site4.start.parm: must hold @ARGUMENT@, or the steps must: else the argument of a test is"),
     ("      @TIME@\n", "", "tell: |", "must hold each of these once, on a line of its own: @ONCE@, @DATA@, @SAID@, @TIME@, @PATH@."),
+    ("      @TIME@\n", "      @ALONE@\n      @TIME@\n", "@ALONE@", "behind @ALONE@ begins, with a hyphen, what holds only for a program without other files"),
     ("{beyond: 72", "{beyond: 72, has: X", "{beyond", "languages.site4.wrong.1: needs exactly one of: beyond, has, begins, first_line"),
     ("LINE @LINE@", "LINE", "{in: SAID", "languages.site4.refused.1.line: must hold @LINE@ once, where the number of the program's line stands"),
     ('"ST4???[ES]"', '"ST4???[ES"', "{in: SAID", "is no form of text: each [ needs its ], each { its }"),
