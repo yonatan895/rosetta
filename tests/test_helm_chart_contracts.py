@@ -2985,6 +2985,7 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_CALL_TIMEOUT_S": "15",
         # On the /tmp volume, which outlives the container and not the pod.
         "MCP_FTP_LOGON_STATE_FILE": "/tmp/ftp-logon-count",
+        "MCP_FTP_SECRET_NAME": "zos-read",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
