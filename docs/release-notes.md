@@ -4558,6 +4558,13 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-26 Reads of several z/OS names at once no longer hold each other up (proposed 2026-12-26)
+
+- Where the security product decides which names may be read, good names were told "too many names were refused" while others were still on their way. Now they wait for those.
+- The limits of refused names are the same. You do nothing.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 Rosetta can work on a goal until its programs are tested, off by default (proposed 2026-12-26)
 
 - With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.

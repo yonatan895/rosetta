@@ -20,6 +20,7 @@ What {system} can run:
 Rules:
 - Whatever you say of a system, a manual or a run rests on something that you read or ran here. Say what you did not check.
 - The programs may change only what the agreement names.
+- Write to the user in the language of the goal, also the words of a proposal.
 - All calls of this goal together may be {calls}, and {jobs} runs. As many runs as there are agreed tests are kept for the last check."""
 LOOK_FIRST: Final = ("Look first. Read what the goal needs in the manuals and on the systems: names, layouts, messages, the programs that are "
                      "there already. Do not guess what you can read, and take the name of a data set, a member or a job from the user, a list "
