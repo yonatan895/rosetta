@@ -84,7 +84,7 @@ def cobol_program(cells_end: int = 0x140, storage: int = 0x100) -> bytes:
 
 # Addresses inside a program of Enterprise COBOL 4 as this file makes it: where they stand in it, and to which offset of it they lead.
 _COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 0x294: 0x2C8, 0x298: 0x300, 0x3E8: 0x100}
-_COBOL_4_NORENT = {0x40: 0x300, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x3E8: 0x100, 0x428: 0x470}
+_COBOL_4_NORENT = {0x40: 0x300, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x190: 0x1F8, 0x3E8: 0x100, 0x428: 0x470}
 
 
 def cobol_call(*arguments: str) -> str:
@@ -99,11 +99,12 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
     they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
     `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words. `called`: the program of the CALL.
-    `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134."""
+    `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134; and a
+    file QTSTIN, whose control block and record the two cells behind the last one for WORKING-STORAGE lead to: 134 and 138 where 4 K are enough."""
     body = bytearray(0x400)
     for at, piece in {
         0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C"),
-        0x68: ebcdic("20201231235959040100"), 0x84: bytes([0x20, 2 * optimize, 0x40, 0x40]), 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
+        0x68: ebcdic("20201231235959040100"), 0x84: bytes([0x20, 2 * optimize, 0x40, 0x40]), 0x94: b"\x08", 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
         0x10C: b"\0\0\0\x01", 0x120: ebcdic("REPORT01DONE  "),
         # LR; L 12, 10, 11, 8, 7: tables, constants, code, WORKING-STORAGE, the caller's item; ICM, TM, OI: called before?
         0x200: bytes.fromhex("18D1 58C090E8 58A0C000 58B0C004 5880912C 58709134 BF2F90F0 914090F4 964090F4"
@@ -123,10 +124,13 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         body[0x12E:0x12E + len(bytes.fromhex(constants))] = bytes.fromhex(constants)
     places = _COBOL_4
     if still:
-        item = 0x410 + still
-        body[0x86], body[0x290:], body[0x348:0x34C] = 0, bytes(0x1F0 + still), ebcdic("3TGT")
+        item, block, cell = 0x410 + still, 0x480 + still, 0x434 + (still - 1) // 4096 * 4
+        body[0x86], body[0x290:], body[0x348:0x34C] = 0, bytes(0x340 + still), ebcdic("3TGT")
         body[item:item + 8] = ebcdic("NOT RUN ")
-        places = {**_COBOL_4_NORENT, 0x130: item, 0x134: 0x80000000 + item, **{0x42C + at // 1024: 0x480 + at for at in range(0, still, 4096)}}
+        body[0x158:0x178] = ebcdic("FIB") + b"\0\x01\0" + ebcdic("QTSTIN  ") + b"\0\x84\x80" + bytes(14) + b"\x50"
+        body[0x1F8:0x1FC] = b"\0\x09" + (cell + 4 - 0x300).to_bytes(2, "big")
+        places = {**_COBOL_4_NORENT, 0x130: item, 0x134: 0x80000000 + item, **{0x42C + at // 1024: 0x480 + at for at in range(0, still, 4096)},
+                  cell: block, cell + 4: block + 0x100, block + 0xA4: 0x158}
     whole = b""
     for n in range(programs):
         for at, to in places.items():

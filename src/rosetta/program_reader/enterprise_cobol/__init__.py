@@ -23,19 +23,20 @@ from __future__ import annotations
 
 import gc
 import time
+from collections.abc import Callable
 
-from rosetta.program_reader.enterprise_cobol import module, program, views
+from rosetta.program_reader.enterprise_cobol import limit, module, program, views
 from rosetta.program_reader.load_module import Module, Section
 
 
 def is_yours(m: Module, s: Section) -> bool:
-    return program.begins(m.text, s.at)
+    return s.length >= program.HEAD and program.begins(m.text, s.at)
 
 
-def told(m: Module, s: Section, at: int | None = None, until: float | None = None) -> views.Compiled | None:
-    """The programs of a section, read as COBOL. `at`: an offset in it whose operands will be asked for. `until`: the time after
-    which it is told as far as it was read, with what is missing.
-    None: this reader does not understand it, and the general text has to do."""
+def told[T](m: Module, s: Section, ask: Callable[[views.Compiled], T], at: int | None = None, until: float | None = None) -> T | None:
+    """What the programs of a section, read as COBOL, answer to a question. `at`: an offset in it whose operands the question is about.
+    `until`: the time after which it is told as far as it was read, with what is missing.
+    None: this reader does not understand the section or fails on the question, and the general text has to do."""
     own = module.Module("load module")
     own.text, own.instruction, own.hides = bytearray(m.text), m.instruction, m.hides
     own.sections = [module.Section(one.name, one.at, one.length, "CM" if one.common else "SD") for one in m.sections.values()]
@@ -43,8 +44,8 @@ def told(m: Module, s: Section, at: int | None = None, until: float | None = Non
     own.relocs = {c.at: c.length for c in m.constants}
     own.names = {c.at: m.externals[c.to] for c in m.constants if c.to in m.externals}
     try:
-        return views.Compiled(own, s.at, s.length, at, 0 if until is None else max(until - time.monotonic(), 1e-6))
-    except (ArithmeticError, AssertionError, AttributeError, LookupError, MemoryError, RecursionError, SystemError, TypeError, ValueError):
+        return ask(views.Compiled(own, s.at, s.length, at, 0 if until is None else max(until - time.monotonic(), 1e-6)))
+    except (Exception, limit.TimeUp):  # noqa: BLE001, S110 - whatever a damaged program leads to, there is an answer
         pass
     gc.collect()  # what was made up to here takes the room that the general text needs
     return None

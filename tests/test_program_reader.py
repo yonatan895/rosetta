@@ -3,6 +3,7 @@ What a finding means for the model stands with the other tools (test_answer_tool
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -19,6 +20,7 @@ from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_
 from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.program_reader import child
+from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.statements import SAYS, SIZES, TERM, flow, instructions
 from rosetta.program_reader.text import Text
@@ -105,6 +107,11 @@ Fields: name, length, what stands there at first:
  D0040 16: X'000F0000' C'REPORT DONE'"""
 
 
+# L of the control block, two MVI, L and BASR: READ; CLI, BNE, ST, B: read; CLI, BE, CLI, BE, B, MVI: AT END; L, MVC from the record.
+READS = """58409134 920040C9 920040B3 58F0403C 0D5F 950040C9 4770B044 50109138 47F0B05C 951040C9 4780B058 950040C9 4780B05C 47F0B05C
+           92E88010 58209138 D20780182000"""
+
+
 def test_a_part_of_a_cobol_program_is_told_as_cobol_with_the_fields_it_names() -> None:
     text, result, _ = _call(enterprise_cobol(), show="part", section="QTSTCOBL")
     assert result["structuredContent"] == {"truncated": False}
@@ -154,6 +161,33 @@ def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: 
     text, result, _ = _call(enterprise_cobol(statements=0x300), **asked)
     assert not result["isError"] and "the reader for COBOL does not understand this program: it is told as instructions." in text
     assert "P-0" not in text and ("QTSTSUB" if not asked else "0230") in text
+
+
+@pytest.mark.parametrize(("show", "error", "line"), [("overview", KeyError, "QTSTSUB"), ("part", RuntimeError, "0230 packed("), ("place", limit.TimeUp, "0230 AP")])
+def test_a_question_on_which_the_cobol_reader_fails_is_answered_from_the_instructions(show: str, error: type[BaseException], line: str, monkeypatch) -> None:
+    def failing(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr(views.Compiled, show, failing)
+    text = child.answer(enterprise_cobol(), "QTSTCOBL", show, "QTSTCOBL", 0x230, "", 8.0, 9000)["text"]
+    assert "the reader for COBOL does not understand this program: it is told as instructions." in text and line in text
+
+
+def test_a_damaged_cobol_program_gets_an_answer_whichever_byte_is_wrong() -> None:
+    data = enterprise_cobol(still=0x80, code=READS)
+    for at in range(data.index(bytes.fromhex("47F0F028")), len(data), 37):
+        wrong = data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1:]
+        for show in ("overview", "part", "place"):
+            told = child.answer(wrong, "QTSTCOBL", show, "", 0x230, "", 8.0, 9000)
+            assert told.get("text") or told.get("code"), (at, told)
+
+
+def test_an_empty_section_in_front_of_a_cobol_program_is_not_taken_for_it() -> None:
+    module = read_module(enterprise_cobol())
+    (cobol,) = module.sections.values()
+    module.sections = {2: dataclasses.replace(cobol, number=2, name="QTSTNONE", length=0), 1: cobol}
+    text, _ = Text(module).overview("QTSTPGM", float("inf"))
+    assert "P-0222, 6 lines" in text and "does not understand" not in text, text
 
 
 @pytest.mark.parametrize("show", ["part", "place"])
@@ -249,9 +283,37 @@ def test_a_doubt_stays_where_a_long_line_of_a_cobol_program_is_cut() -> None:
         assert line.endswith(" ... ?"), line
 
 
+def test_the_end_of_a_file_is_told_where_a_cobol_program_reads_it() -> None:
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=READS), show="part")
+    assert """
+0222 READ F:QTSTIN
+       AT END
+0258     MOVE 'Y' TO W+010(X1)
+     END-READ
+025C MOVE F:QTSTIN+000(X8) TO W+018(X8)
+0300 GOBACK
+
+""" in text, text
+
+
 def test_a_doubtful_call_of_a_cobol_program_is_doubtful_in_the_lists_too() -> None:
     text, _, _ = _call(enterprise_cobol(code="5830905C 58F031A4 4110A00E 05EF", constants="0000000040"))
     assert "\n Calls: runtime ? at 0222\n" in text, text
+
+
+def test_the_time_of_a_cobol_program_may_end_at_any_look_at_the_clock(monkeypatch) -> None:
+    """Behind the last statement stands no GOBACK: the reader adds it from what the compiler wrote down."""
+    data, left = enterprise_cobol(code="FA3280107001"), [0]
+
+    def over(self: limit.Limit) -> bool:
+        left[0] -= 1
+        return self.until is not None and left[0] < 0
+
+    monkeypatch.setattr(limit.Limit, "over", over)
+    for looks in range(40):
+        left[0] = looks
+        text = child.answer(data, "QTSTCOBL", "part", "QTSTCOBL", 0x222, "", 1000.0, 9000)["text"]
+        assert "0222 " in text and "does not understand" not in text, (looks, text)
 
 
 @pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])

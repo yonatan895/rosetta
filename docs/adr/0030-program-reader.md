@@ -36,7 +36,7 @@
 8. **A COBOL program is told as COBOL,** if a compiler from COBOL/370 to Enterprise COBOL 4 made it: paragraphs, conditions, files by DD name, fields by offset and type, CICS
    commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`;
    what only the books tell has a `?` too, and no way of telling a line leaves it out.
-   A program that this reader cannot open is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
+   A program on which this reader fails is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
    something is missing.
 
 *Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is

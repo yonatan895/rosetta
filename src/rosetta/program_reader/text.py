@@ -78,14 +78,17 @@ class Text:
     def _as_cobol(self, number: int) -> tuple[list[str], int]:
         """The overview of a section that is told as COBOL, and the bytes of its instructions; nothing for all others."""
         mine = [s.number for s in self.m.sections.values() if enterprise_cobol.is_yours(self.m, s)]
-        told = self.told(self.m.sections[number])
-        return (told.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), told.followed) if told else ([], 0)
+        return self.told(self.m.sections[number], lambda one: (one.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), one.followed)) or ([], 0)
 
-    def told(self, s: Section, at: int | None = None) -> enterprise_cobol.views.Compiled | None:
-        """The programs of a section as COBOL; None for all others."""
-        told = enterprise_cobol.told(self.m, s, at, self.until) if enterprise_cobol.is_yours(self.m, s) else None
-        if told:
-            self.behind_words[s.number] = told.instructed(self.m.hidden)
+    def told[T](self, s: Section, ask: Callable[[enterprise_cobol.views.Compiled], T], at: int | None = None) -> T | None:
+        """What the programs of a section answer as COBOL; None for all others, and where the reader for COBOL fails."""
+        def answer(one: enterprise_cobol.views.Compiled) -> T:
+            self.behind_words[s.number] = one.instructed(self.m.hidden)
+            return ask(one)
+
+        told = enterprise_cobol.told(self.m, s, answer, at, self.until) if enterprise_cobol.is_yours(self.m, s) else None
+        if told is None:
+            self.behind_words.pop(s.number, None)
         return told
 
     def _flow(self, number: int) -> flow.Flow:
@@ -609,11 +612,10 @@ class Text:
             return meant, True
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
-        told = self.told(s)
-        head = "\n".join([head, *self.hidden([s], [s], s.at)])
+        told = self.told(s, lambda one: one.part(start, "\n".join([head, *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
         if told:
-            text, whole = told.part(start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
-            return self.elsewhere(s, text), whole
+            return self.elsewhere(s, told[0]), told[1]
+        head = "\n".join([head, *self.hidden([s], [s], s.at)])
         if enterprise_cobol.is_yours(self.m, s):
             head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
@@ -636,7 +638,7 @@ class Text:
         if isinstance(meant, str):
             return meant
         s, at = meant[0], meant[0].at + meant[1]
-        told = self.told(s, at - s.at)
+        told = self.told(s, lambda one: one.place(at - s.at), at - s.at)
         out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
         out += self.hidden([s], [s], s.at)
         same = self.m.stands(at, there, self.instructed(s))
@@ -647,7 +649,7 @@ class Text:
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
         if told:
-            return self.elsewhere(s, "\n".join([*out, *told.place(at - s.at)]))
+            return self.elsewhere(s, "\n".join([*out, *told]))
         if enterprise_cobol.is_yours(self.m, s):
             out.append(NOT_UNDERSTOOD)
         f = self.flow(s.number)
