@@ -992,6 +992,16 @@
                   "step_libraries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
                   "volume_hints": { "type": "object", "maxProperties": 12, "additionalProperties": { "type": "string", "maxLength": 160 } },
                   "max_kept": { "type": "integer", "minimum": 1, "maximum": 200 },
+                  "dumps": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "IPCS reads dumps for these groups (ADR-0032, docs/deploy.md#zos-dumps); absent: none.",
+                    "required": ["miglib", "parmlib"],
+                    "properties": {
+                      "miglib": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } },
+                      "parmlib": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 44 } }
+                    }
+                  },
                   "programs": {
                     "type": "object",
                     "additionalProperties": false,

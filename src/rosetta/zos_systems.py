@@ -98,11 +98,13 @@ class Hint:
 @dataclass(frozen=True)
 class Jobs:
     """The one system of a connector that may run jobs, and the groups whose users may order them and read what they left (ADR-0027).
-    `programs`: the languages in which these users may also have programs written and tested there (ADR-0028); none: in no language."""
+    `programs`: the languages in which these users may also have programs written and tested there (ADR-0028); none: in no language.
+    `dumps`: whether they may have dumps read there (ADR-0032)."""
 
     system: str
     groups: frozenset[str]
     programs: tuple[str, ...] = ()
+    dumps: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,11 @@ class ZosSystems:
         """The systems on which programs are written, for whomever, by their names in the file, each with the languages there."""
         return {self._name(one.jobs.system, one): one.jobs.programs for one in self.connectors if one.jobs and one.jobs.programs}
 
+    @property
+    def dumps(self) -> frozenset[str]:
+        """The systems on which dumps are read, for whomever, by their names in the file."""
+        return frozenset(self._name(one.jobs.system, one) for one in self.connectors if one.jobs and one.jobs.dumps)
+
     def _names(self, groups: Collection[str]) -> tuple[dict[str, str], dict[str, str]]:
         reads = [(system, one) for one in self.connectors if one.groups.intersection(groups) for system in one.systems]
         runs = [(one.jobs.system, one) for one in self.connectors if one.jobs and one.jobs.groups.intersection(groups)]
@@ -178,7 +185,8 @@ def load(text: str) -> ZosSystems:
         found = ZosSystems(tuple(
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
                       tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
-                      Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())))
+                      Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())),
+                           one["jobs"].get("dumps") is True)
                       if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())))
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]

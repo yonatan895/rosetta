@@ -47,6 +47,7 @@ connectors:
     #     //*MAIN SYSTEM=SYST,FAILURE=CANCEL
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
+    #   # dumps: {enabled: true}      # IPCS reads dumps there for these users (docs/deploy.md#zos-dumps)
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
     #   #   enabled: true               # job_card then needs FAILURE=CANCEL on //*MAIN
     #   #   languages: [rexx]           # in which they may be written: rexx, clist, hlasm, cobol, java, c, and with results: spool also jcl
