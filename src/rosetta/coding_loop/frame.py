@@ -178,20 +178,24 @@ class Frame:
         run = _SYMBOLS + run if own_steps else re.sub(rf"\b{ONE}\b", last.name, run)
         dds = _dds(run)
         begins = run[:run.index(next(iter(dds.values())))] if dds else run
-        # A language's DD statements stand once in the step GO, with the number of its last file.
+        # A language's DD statements stand once in the step GO, with the number of its last file. Of two with one name the first stands, and what
+        # both programs write by it goes to its data set.
         number = {one.language.name: n for n, one in enumerate(files, 1)}
-        said = {started.name: "SAID"}
+        said, shared = {started.name: "SAID"}, dict[str, dict[str, str]]()
         for language in {one.language.name: one.language for one in others if one.language.name != started.name}.values():
             n = number[language.name]
-            for dd, text in _dds(_run_part(language)).items():
+            for dd, own in _dds(_run_part(language)).items():
                 if own_steps:
-                    said |= {language.name: f"//{dd}"} if ".SAID" in text else {}
-                elif ONE not in text or dd in _LIBRARY:  # else it starts a program, and one is started already
-                    text = _of_file(text, language, n, "").replace(".SAID", f".SAID{n}")
+                    said |= {language.name: f"//{dd}"} if ".SAID" in own else {}
+                elif ONE not in own or dd in _LIBRARY:  # else it starts a program, and one is started already
+                    text = _of_file(own, language, n, "").replace(".SAID", f".SAID{n}")
                     if dd not in dds:
                         dds[dd] = text
                     elif dd in _LIBRARY:
                         dds[dd] += "".join(line for line in _unnamed(text) if line not in _unnamed(dds[dd]))
+                    else:
+                        ours, theirs = _DATA_SET_RE.findall(own), _DATA_SET_RE.findall(dds[dd])
+                        shared.setdefault(language.name, {}).update((kind, there) for (_, kind), (_, there) in zip(ours, theirs, strict=False))
                     if ".SAID" in text and (found := re.search(r"\.(SAID[1-9]?)\b", dds[dd])):
                         said[language.name] = found[1]
         make, makes = _LIBRARIES, dict.fromkeys(steps_of(_LIBRARIES), 0)
@@ -207,7 +211,7 @@ class Frame:
             makes |= {f"{step}{n}": most for step, most in language.makes.items()}
             once = {kind for _, kind in _DATA_SET_RE.findall(_run_part(language))}
             kinds.append({kind: f"{kind}{number[language.name] if kind in once else n}" for _, kind in _DATA_SET_RE.findall(language.steps)
-                          if kind not in _OF_ALL} | {"SRC": f"SRC{n}", "SAID": said.get(language.name, "")})
+                          if kind not in _OF_ALL} | shared.get(language.name, {}) | {"SRC": f"SRC{n}", "SAID": said.get(language.name, "")})
         template = self._filled(f"{len(files)} files", make, run if own_steps else begins + "".join(dds.values()), started.region)
         names = steps_of("\n".join(template.lines))
         if len(set(names)) < len(names):

@@ -2115,6 +2115,23 @@ def test_a_fault_is_told_under_the_name_of_its_file(world, files, file, said):
     assert (found.ran, found.file, found.said) == (Ran.REFUSED, file, said)
 
 
+@program("BREAKS OFF")
+def _(step):
+    step.messages += [" CEE3207S The system detected a data exception (System Completion Code=0C7).",
+                      "          From compile unit ADD at entry point ADD at statement 2 at address 1B6003D2."]
+    return "S0C7"
+
+
+@pytest.mark.parametrize("main, called, first", [("c", "cobol", "       PROGRAM-ID. ADD."), ("cobol", "c", "int ADD(int n) {")], ids=["c starts cobol", "cobol starts c"])
+def test_what_was_said_of_an_end_is_told_of_the_file_that_failed_also_in_another_language(tmp_path, zos, main, called, first):
+    """Language Environment writes to SYSOUT in both, and the step has one such statement."""
+    found = seen(World(tmp_path / "w", zos, "data_sets"), together(("ADD", called, (first, "BREAKS OFF")), ("REPORT", main, "STARTS ADD")))
+    assert (found.ran, found.said) == (Ran.ABNORMAL, (
+        "ADD:", "  Line 2: BREAKS OFF", "    CEE3207S The system detected a data exception (System Completion Code=0C7).",
+        "REPORT:", "  CEE3207S The system detected a data exception (System Completion Code=0C7). That was in ADD, which is not in this source.",
+        "HERE IS SUMUP"))
+
+
 def test_every_language_fits_into_a_run_of_nine_files_with_the_longest_names(tmp_path, zos, monkeypatch):
     """Of its job each step has a name of its own, nothing is made twice, and what a step reads was made or stored. A site can call the library
     of its programs what it likes, and name a data set by the step that made it."""
