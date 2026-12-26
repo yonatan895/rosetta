@@ -72,8 +72,9 @@ FIELDS: Final = {
     "may_touch": (40, "every data set, member, job and command that the programs change, or: nothing besides their output")}
 # The entries that a list may have, and what they are.
 LISTS: Final = {
-    "to_decide": (5, ("what nothing that you read settles and the user may want otherwise, the weightiest first. Where you have no answer to "
-                      "propose, call ask_user before you propose")),
+    "to_decide": (5, ("what nothing that you read settles and the user may want otherwise, the weightiest first. Look for it once more before you "
+                      "put it here, also in the libraries that the site's own pages name. Where you have no answer to propose, call ask_user "
+                      "before you propose")),
     "assumed": (10, ("what you take as true and read nowhere, one thing in each. Where it changes an output, a test shows how; where no test can, it "
                      "belongs under to_decide")),
     "files": (9, "the programs"),
