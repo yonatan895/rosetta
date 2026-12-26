@@ -129,6 +129,8 @@ LIST = "The programs of everybody" + _ORDER
 FOUND = "What was found of version {n}:"
 PROGRAM = "Version {n} of the program:"
 RUNS = "What was read of its runs:"
+LISTING_KEPT = "Its listing is kept too. To read it, write: `listing of program {code} on {system}`."  # proposed 2026-12-26, as the next one
+NO_LISTING = "No listing of program {code} is kept."
 AGREED = "What was agreed:"
 _PROPOSE = " To propose one, write {orders} and under it what the program is to do."
 NONE = "There is no program on {system}." + _PROPOSE
@@ -177,6 +179,15 @@ def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 
     after = f" after {before} other{'' if before == 1 else 's'} that came first" if before else ""
     return _YES[yes].format(system=system, code=code, after=after, minutes=minutes, at_a_time=limits.tasks_at_a_time,
                             a_day=limits.tasks_a_day, proposals=limits.proposals, days=limits.keep_days)
+
+
+def told_listing(task: Task, page: int, pages: int) -> str:  # proposed 2026-12-26
+    """What stands over a page of the listing of the version that came furthest, or in the place of a page behind the last one."""
+    code, system = task.agreement.code, task.agreement.system
+    if page > pages:
+        return f"The listing of program {code} on {system} has only {pages} page{'' if pages == 1 else 's'}."
+    more = f" For the next page write: `listing of program {code} page {page + 1} on {system}`." if page < pages else ""
+    return f"The listing of version {task.best} of program {code} on {system}, page {page} of {pages}.{more}"
 
 
 def told_list(listed: Sequence[Listed]) -> list[str]:

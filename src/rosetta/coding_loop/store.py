@@ -17,6 +17,7 @@ import sqlite3
 import string
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -186,6 +187,14 @@ CREATE TRIGGER IF NOT EXISTS run_fixed BEFORE UPDATE OF id, task, version, test,
         OR (OLD.sent IS NOT NULL AND OLD.quiet <> NEW.quiet) OR (OLD.number IS NOT NULL AND OLD.number IS NOT NEW.number)
     BEGIN SELECT RAISE(ABORT, 'a run cannot change'); END;
 """
+# What a step listed of a version, for its users to read. A store that is older than this table gets it when it is opened.
+_LISTING = """
+CREATE TABLE IF NOT EXISTS listing (
+    task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    text BLOB NOT NULL,
+    PRIMARY KEY (task, version)
+)"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +319,7 @@ class TaskStore:
             if row is None or row[0] != str(SCHEMA_VERSION):
                 self._db.close()
                 raise StoreSchemaError("the store of coding tasks has a schema that this version does not support")
+            self._db.execute(_LISTING)
             latest = self._db.execute(
                 "SELECT max(at) FROM (SELECT max(created, coalesce(agreed, 0), coalesce(started, 0), coalesce(ended, 0)) AS at"
                 " FROM task UNION ALL SELECT max(made) FROM call UNION ALL SELECT max(sent) FROM run"
@@ -420,6 +430,12 @@ class TaskStore:
         with self._lock:
             return int(self._db.execute("SELECT count(*) FROM task AS one, task AS other WHERE one.id = ? AND other.state = 'working'"
                                         " AND (other.agreed, other.rowid) < (one.agreed, one.rowid)", (task_id,)).fetchone()[0])
+
+    def listing(self, task_id: str, version: int) -> tuple[str, ...] | None:
+        """The lines of the listing of a version; None where none is kept."""
+        with self._lock:
+            row = self._db.execute("SELECT text FROM listing WHERE task = ? AND version = ?", (task_id, version)).fetchone()
+        return tuple(zlib.decompress(row["text"]).decode().split("\n")) if row else None
 
     # What needs no owner, because it shows nothing
 
@@ -577,6 +593,12 @@ class Work:
     def evidence(self, run_id: str, evidence: Evidence) -> None:
         self._write("UPDATE run SET evidence = ?, over = ? WHERE id = ?", evidence.text,
                     None if evidence.ran is Ran.NOT_KNOWN else self.now(), run_id)
+
+    def kept(self, task_id: str, version: int) -> bool:
+        return self._store.listing(task_id, version) is not None
+
+    def keep(self, task_id: str, version: int, listing: Sequence[str]) -> None:
+        self._write("INSERT INTO listing VALUES (?, ?, ?)", task_id, version, zlib.compress("\n".join(listing).encode()))
 
     def over(self, run_id: str) -> None:
         """The end of the run's job was seen after its evidence was stored."""

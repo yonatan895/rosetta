@@ -52,7 +52,7 @@ def left(program=SOURCE, **sets):
         if isinstance(found := sets.get(kind, ()), Exception):
             raise found
         return found
-    return types.SimpleNamespace(program=program, data_set=data_set, whole=data_set)
+    return types.SimpleNamespace(path=f"{PREFIX}.J1AAAAAA", program=program, data_set=data_set, whole=data_set)
 
 
 def test_what_the_compiler_said_is_told_under_the_programs_own_lines():
@@ -84,6 +84,7 @@ def test_a_language_that_a_file_describes_costs_time_only_in_step_with_the_lengt
     assert spoken.fault(["1 REXX", *["A B C" + " " * 65 + "+"] * 1700, *[" " * 70 + "+"] * 1698, "E"]) == "The program was not run. Line 1: this is REXX."
     assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:3] == ["IGYPS2121-S X.", "Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
     assert spoken.ended(left(program, CEEMSG=ran), None)[:2] == ["Line 2: CALL 'X0'.", "  CEE3207S Exception 1."]
+    assert spoken.ended(left(["A(B(C " * 13] * 3399 + program[-1:], CEEMSG=ran), None)[0].startswith("Line 1: A(B(C ")
     assert time.process_time() - began < 2  # it takes 0.05
 
 

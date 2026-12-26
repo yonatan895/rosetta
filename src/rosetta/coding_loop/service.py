@@ -11,6 +11,7 @@ next yes.
 from __future__ import annotations
 
 import json
+import math
 import re
 import secrets
 import threading
@@ -32,10 +33,11 @@ from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import POLL_S, Loop, Model, place, what_failed
 from rosetta.coding_loop.prompt import Prompt
 from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
-from rosetta.coding_loop.store import Damaged, Run, TaskStore, Why, WorkerHeld, Yes
+from rosetta.coding_loop.store import Damaged, Run, Task, TaskStore, Why, WorkerHeld, Yes
 from rosetta.config import Settings
 from rosetta.zos_jobs.connection import LINK_ERRORS, JobConnection, NotSent, log
 from rosetta.zos_jobs.form import PATHS, check_programs
+from rosetta.zos_jobs.results import PART_LINES
 from rosetta.zos_jobs.system import JobSystem
 
 # How a part of an answer is shown, and its lines: a sentence of ours ("say"), our text form in a block ("form"), what was read from the
@@ -66,6 +68,12 @@ def _tries(one: Language) -> Iterator[tuple[str, Trial, Ran]]:
 
 def _say(text: str) -> Answer:
     return {"parts": [("say", [text])]}
+
+
+def _read_by(task: Task) -> str:
+    """When all that is kept of an ended task had been read from the system."""
+    assert task.ended is not None
+    return f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"
 
 
 def _proposal(agreement: Agreement) -> Answer:
@@ -107,6 +115,8 @@ class Programs:
                 return ordered(lambda store: self._list(store, owner, mine=which == "program-mine"))
             case "program-result":
                 return ordered(lambda store: self._result(store, owner, code))
+            case "program-listing" if (page := int(asked.get("page", 1))) > 0:
+                return ordered(lambda store: self._listing(store, owner, code, page))
             case "program-stop":
                 return ordered(lambda store: self._stop(store, owner, code))
             case "program-delete" if code is not None:
@@ -182,10 +192,22 @@ class Programs:
         if found:
             parts += [("say", [texts.FOUND.format(n=version.n)]), ("data", found.split("\n"))]
         spoken = language(task.agreement.language)
+        behind = [*filter(None, [spoken.use]), *([texts.LISTING_KEPT.format(code=task.agreement.code, system=self.system)]
+                                                 if store.listing(task.id, version.n) else [])]
         parts += [("say", [texts.PROGRAM.format(n=version.n)]), (spoken.tag, version.program.split("\n")),
-                  *([("say", [spoken.use])] if spoken.use else []), ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
-        # All of it was read from the system by then.
-        return {"parts": parts, "at": f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"}
+                  *([("say", behind)] if behind else []), ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
+        return {"parts": parts, "at": _read_by(task)}
+
+    def _listing(self, store: TaskStore, owner: str, code: str | None, page: int) -> Answer:
+        task = store.find(owner, code)
+        if task is None or task.ended is None:
+            return self._result(store, owner, code)  # what is to be said of it so far
+        lines = store.listing(task.id, task.best) if task.best else None
+        if lines is None:
+            return _say(texts.NO_LISTING.format(code=task.agreement.code))
+        told = texts.told_listing(task, page, math.ceil(len(lines) / PART_LINES))
+        shown = lines[(page - 1) * PART_LINES:page * PART_LINES]
+        return {"parts": [("say", [told]), ("data", [*shown])], "at": _read_by(task)} if shown else _say(told)
 
     def _orders(self) -> str:
         return " or ".join(f"`{proposal.order(name, self.system)}`" for name in self._runs.languages)

@@ -1,0 +1,119 @@
+# C: a program that IBM's XL C compiles as C99 for 31-bit addressing, bound with Language Environment and started from a library of its own job.
+# cobol.yaml explains the fields.
+writes_with: printf
+form: c
+comment: {"/*": lines, "//": any}
+
+# The options of the compiler stand in the lines of OPTIONS, because a PARM has 100 characters. MSGFILE keeps its messages apart from its listing.
+# - LANGLVL(EXTC99) is C99 and what IBM's headers have besides. LONGNAME tells names apart that have the same first eight characters. GONUMBER
+#   lets a message at run time name the line that failed. NOREDIR leaves a < or > in the argument to the program.
+# - NOMARGINS and NOSEQUENCE let it read all 80 columns. Without them it leaves out 73 to 80, and says nothing.
+# - SOURCE and LIST put the source and the instructions that it made into the listing, which the program's users may read.
+# - It takes the source for code page IBM-1047. Where the jobs block has another `code_page`, add LOCALE with a locale of that page, such as
+#   LOCALE("En_US.IBM-037").
+#
+# Without CASE=MIXED the binder makes capitals of all names, those of the C library too. SYSPRINT, where printf writes, says its RECFM and LRECL:
+# the C library gives a data set others when a DD statement has none.
+steps: |
+  //CC       EXEC PGM=CCNDRVR,REGION=0M,TIME=(1,0),
+  //             PARM='MSGFILE(SYSOUT)/OPTFILE(DD:OPTIONS)'
+  //STEPLIB  DD DISP=SHR,DSN=@STEPLIBS@
+  //OPTIONS  DD *
+   LANGLVL(EXTC99) LONGNAME GONUMBER NOREDIR
+   NOMARGINS NOSEQUENCE SOURCE LIST
+   SEARCH('CEE.SCEEH.+')
+  /*
+  //SYSIN    DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+  //SYSLIN   DD DSN=&&OBJ,DISP=(NEW,PASS),UNIT=SYSALLDA,
+  //             SPACE=(TRK,(15,15)),RECFM=FB,LRECL=80
+  //SYSCPRT  DD DSN=@WORK@.@ID@.LISTING,
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(15,15)),RECFM=FBA,LRECL=133
+  //SYSOUT   DD DSN=@WORK@.@ID@.CCNMSG,
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(5,5)),RECFM=FBA,LRECL=255
+  //SYSPRINT DD SYSOUT=*
+  //BIND     EXEC PGM=IEWBLINK,REGION=64M,TIME=(0,30),
+  //             PARM='AMODE=31,CASE=MIXED,LIST=OFF,MSGLEVEL=4'
+  //SYSLIB   DD DISP=SHR,DSN=CEE.SCEELKEX
+  //         DD DISP=SHR,DSN=CEE.SCEELKED
+  //SYSLIN   DD DSN=&&OBJ,DISP=(OLD,DELETE)
+  //SYSLMOD  DD DSN=&&LIB(PROGRAM),DISP=(NEW,PASS),UNIT=SYSALLDA,
+  //             SPACE=(TRK,(15,15,1)),DSNTYPE=LIBRARY
+  //SYSPRINT DD DSN=@WORK@.@ID@.BOUND,
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(5,5)),RECFM=FBA,LRECL=121
+  @GO@
+  //STEPLIB  DD DSN=&&LIB,DISP=(OLD,DELETE)
+  //         DD DISP=SHR,DSN=@STEPLIBS@
+  //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID,
+  //             RECFM=FB,LRECL=133
+  //SYSOUT   DD DSN=@WORK@.@ID@.CEEMSG,
+  //             DISP=(NEW,CATLG,CATLG),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(5,5)),RECFM=FBA,LRECL=121
+  //CEEOPTS  DD *
+  MSGFILE(SYSOUT),TERMTHDACT(MSG),ABTERMENC(ABEND)
+  /*
+  //CEEDUMP  DD DUMMY
+  //IDIOFF   DD DUMMY
+  //ABNLIGNR DD DUMMY
+good: {CC: 4, BIND: 4}
+# What stands before the first slash of a PARM is for Language Environment.
+start: {parm: "/@ARGUMENT@"}
+
+# A message on the source names it and its line behind the number, one on an option or a data set has its severity there. CCN3304 is a warning, on a
+# function that no header declares: C takes its result for an int, and the program goes on with a wrong one.
+refused:
+  - in: CCNMSG
+    messages: ["{ERROR,SEVERE,SEVERE ERROR,UNRECOVERABLE,UNRECOVERABLE ERROR} CCN????", "CCN????([ESTU])", "WARNING CCN3304"]
+    line: "{SRC',SYSIN}:@LINE@"
+binder: BOUND
+run_time: CEEMSG
+listing: LISTING
+
+tell: |
+  @ONCE@
+    argv[1] and those behind it are the words of the argument.
+  @DATA@
+    Open them with fopen("DD:IN", "r") and fopen("DD:OUT", "w,recfm=*"). A line that is read has no blanks at its end. A longer line than the
+    record is cut when it is written. stdin is empty.
+  - What main returns is the return code, and so is the number given to exit. EXIT_FAILURE is 8.
+  @SAID@
+    What it writes to stderr nobody sees.
+  @TIME@
+  @PATH@
+    fopen("//'DEMO.DATA'", "w") opens a data set by its name.
+  - It is compiled with IBM's XL C as C99, with int, long and pointers of 32 bits, and bound with Language Environment, whose C library is all
+    there is. Floating point is hexadecimal, without NaN and infinity.
+  - A test fails when the program calls a function that nothing declares. Include its header.
+  - Characters are EBCDIC. There are others between i and j and between r and s, so ask isalpha and islower.
+  - All of it is in this one source. A line has at most 80 characters, without tabs. Keep to 72, because usual jobs read no further.
+
+use: >
+  To compile it in a job of your own, give the compiler LANGLVL(EXTC99), LONGNAME, NOMARGINS and NOSEQUENCE. Its defaults know no comments with //
+  and read columns 1 to 72 only.
+
+# Its brackets, braces and other signs are not at the same place in all code pages, so with the wrong one the compiler refuses it.
+copies: |
+  #include <stdio.h>
+
+  int main(void)
+  {
+      char line[82];
+      FILE *in = fopen("DD:IN", "r");
+      FILE *out = fopen("DD:OUT", "w,recfm=*");
+      int bad = !in || !out;
+
+      while (!bad && fgets(line, sizeof line, in))
+          bad ^= fputs(line, out) < 0;
+      if (!bad)
+          bad = ferror(in) | fclose(out);
+      if (bad)
+          printf("IN was not copied.\n");
+      return bad ? 12 : 0;
+  }
+faulty: |
+  int main(void)
+  {
+      return not_declared;
+  }

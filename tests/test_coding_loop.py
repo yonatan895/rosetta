@@ -290,6 +290,12 @@ def compiled(source, name):
     return said if bad else REMARKS.get(source[1], [from_ebcdic(b"\x09")]), 8 if bad else 4
 
 
+def compiled_c(source, name):
+    """The same of the C compiler, whose messages name the source."""
+    bad = source[1].startswith("REFUSED")
+    return [f" ERROR CCN3275 //'{name}':2     Unexpected text '{source[1]}' encountered."] if bad else [], 8 if bad else 0
+
+
 def compiled_java(source, name):
     """What the shell writes of a Java program, and its exit status. What it makes stays in z/OS UNIX."""
     if source[1] == "LACKS":
@@ -299,7 +305,7 @@ def compiled_java(source, name):
 
 # By its program or its own name, what a step reads that makes a program ready, what it makes, and what it says.
 MAKERS = {"ASMA90": ("SYSIN", "SYSLIN", assembled), "IGYCRCTL": ("SYSIN", "SYSLIN", compiled),
-          "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4)), "JAVAC": ("IN", "", compiled_java)}
+          "CCNDRVR": ("SYSIN", "SYSLIN", compiled_c), "IEWBLINK": ("SYSLIN", "SYSLMOD", lambda source, name: ([], 4)), "JAVAC": ("IN", "", compiled_java)}
 
 
 class Mainframe(Zos):
@@ -416,7 +422,9 @@ class Mainframe(Zos):
                 given, wanted, says = ways
                 source = data[dds[given].name][1]
                 said, codes[name] = says(source, dds[given].name)
-                data[(dds.get("SYSPRINT") or dds["OUT"]).name] = ("WORK01", said)
+                data[next(dds[one].name for one in ("SYSPRINT", "SYSOUT", "OUT") if one in dds and dds[one].name)] = ("WORK01", said)
+                if "SYSCPRT" in dds:  # a listing apart from the messages
+                    data[dds["SYSCPRT"].name] = ("WORK01", [f"  {n} | {line}" for n, line in enumerate(source, 1)])
                 if wanted and codes[name] <= 4:
                     data[dds[wanted].name] = ("WORK01", list(source))
                 job.tell(name, codes[name])
@@ -1278,6 +1286,11 @@ def test_a_store_of_another_version_is_refused_unchanged(store):
         store.open()
 
 
+def test_a_store_that_is_older_than_the_listings_gets_a_place_for_them(store):
+    store.store._db.execute("DROP TABLE listing")
+    assert store.open().listing("x", 1) is None
+
+
 def test_a_part_that_is_not_compared_hides_itself_and_nothing_else():
     test = AgreedTest("A", (), ("RUN 2026-01-01 OK", "TOTAL 6"), not_compared=(NotCompared(5, 14, 1),))
 
@@ -1406,7 +1419,7 @@ def test_what_tso_does_not_take_of_a_clist_is_told_once_with_its_statement():
     fine = ["IKJ58503I DATA SET 'DEMO.NONE' NOT IN CATALOG", "IT SAID IKJ56526I STMT 4 - INVALID KEYWORD - &N", ">IKJ56526I", "READY", "END"]
 
     def refused_part(lines):
-        return list(language("clist").refused_part(types.SimpleNamespace(program=program, whole=lambda kind: lines if kind == "SAID" else ())))
+        return list(language("clist").refused_part(types.SimpleNamespace(path="", program=program, whole=lambda kind: lines if kind == "SAID" else ())))
 
     assert refused_part(fine) == []
     assert refused_part([*said, *fine]) == [
@@ -1647,11 +1660,11 @@ def in_jcl(name):
 
 # How a test writes the program of a name in each language.
 WRITTEN = {"rexx": lambda name: ("/* REXX */", name), "hlasm": lambda name: ("* HLASM", name, " END"), "jcl": in_jcl, "clist": lambda name: ("PROC 0", name),
-           "cobol": lambda name: ("      * COBOL", name),
+           "cobol": lambda name: ("      * COBOL", name), "c": lambda name: ("/* C */", name),
            "java": lambda name: ("// Java", name, "public class Adds {}"), "made": lambda name: ("* MADE", name)}
 # The languages in which the system does not do it: refuse a program before it runs, or a part of it and go on, or say what it lacks.
-NEVER = {"refused": ("rexx", "clist"), "refused in part": ("rexx", "hlasm", "jcl", "cobol", "java"),
-         "the system lacks something": ("rexx", "hlasm", "jcl", "clist", "cobol", "made")}
+NEVER = {"refused": ("rexx", "clist"), "refused in part": ("rexx", "hlasm", "jcl", "cobol", "java", "c"),
+         "the system lacks something": ("rexx", "hlasm", "jcl", "clist", "cobol", "c", "made")}
 # What a language says first of an end, by the return code: MADE of one that was not good, JCL of every one.
 SAYS = {("made", 3): "{code} IN {name}", ("made", None): "{code} IN {name}", ("jcl", 0): "Every step ended with 0.",
         ("jcl", 3): "ONLY: return code 3", ("jcl", None): "ONLY: abnormal end, code S322"}
@@ -1691,7 +1704,7 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
     made_there = [step for job in zos.spool.values() for step in language(spoken).makes if any(f" {step} - STEP WAS EXECUTED" in line for line in job.log)]
     assert ran is not Ran.ELSEWHERE or not made_there
     says = SAYS.get((spoken, code)) if ran in (Ran.ENDED, Ran.ABNORMAL) else None
-    told = ran is Ran.REFUSED or name == "LACKS" or spoken in ("hlasm", "cobol") and ran is Ran.ABNORMAL  # why it has no dump, or no message
+    told = ran is Ran.REFUSED or name == "LACKS" or spoken in ("hlasm", "cobol", "c") and ran is Ran.ABNORMAL  # why it has no dump, or no message
     assert found.said[:1] == (says.format(code=found.return_code, name=name),) if says else bool(found.said) is told
 
 

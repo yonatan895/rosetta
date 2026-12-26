@@ -4678,3 +4678,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A model can write C programs too, off by default (proposed 2026-12-26)
+
+- With `c` in `languages` a user writes "new c program on SYST". `listing of program CODE` then shows the source and the instructions that IBM's compiler made of it.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+- The chat no longer checks a C block that begins with a `//` comment as JCL.
+
+Nothing is removed from the extension surface.

@@ -169,6 +169,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     (_GO, _GO + "      //LOG DD DISP=SHR,DSN=@WORK@.@ID@.SAID\n", "//SYSPRINT", "would take the place of the messages that refused looks for in SAID: write DISP=MOD"),
     (_GO, _GO + "      //ASKED DD *\n      @ARGUMENT@\n", "@ARGUMENT@", "@ARGUMENT@ cannot begin a line, because one that looks like JCL would end the data."),
     ("    refused:", "    run_time: LOG\n    refused:", "run_time", "must be the last part of a data set @WORK@.@ID@.NAME that is written behind @GO@"),
+    ("    refused:", "    listing: SAID\n    refused:", "listing", "must be the last part of a data set @WORK@.@ID@.NAME that is written before @GO@"),
     (LANGUAGE[LANGUAGE.index("    faulty:"):], "", "title", "languages.site4 faulty and refused belong together"),
     ("      COPIES\n", f"      COPIES{'X' * 70}\n", "COPIESX", "copies: a rule of your own in wrong refuses this line: what stands behind column 72 is not read."),
 ])
@@ -368,7 +369,7 @@ def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says
 
 def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operator(tmp_path):
     paths = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/" + "x" * 57}
-    names = ["rexx", "clist", "cobol", "hlasm", "java"]
+    names = ["rexx", "clist", "cobol", "hlasm", "java", "c"]
     text = PROGRAMS.replace("languages: [rexx] ", f"languages: [{', '.join(names)}] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
     held = json.loads(_env(_objects(_values(tmp_path, text, **_GATEWAY))["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
     assert held["languages"] == names and held.items() >= paths.items()

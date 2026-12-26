@@ -86,7 +86,7 @@ def check_script(tag: str, code: str) -> Check | None:
         return None
     lines = code.split("\n")
     first = next((line for line in lines if line.strip()), "")
-    if language != "JCL" and _JCL_LINE_RE.match(first):
+    if language != "JCL" and _JCL_LINE_RE.match(first) and not (language == "C" and first[2].isspace()):  # there it begins a comment
         language = "JCL"  # a job that holds the script as in-stream data
     check = Check(language)
     if language == "JCL":

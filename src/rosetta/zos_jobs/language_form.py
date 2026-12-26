@@ -32,8 +32,8 @@ _MAKES_MAX = 7  # the last one's COND asks for all others and for the two steps 
 _TEXT, _NUMBER, _MAPPING, _LIST = "a text", "a whole number", "a mapping of fields", "a list"
 _FORM, _FORMS, _WAYS = "a form of text", "a form of text, or a list of them", "a mapping of fields, or a list of them"
 _TYPES: dict[str, Any] = {_TEXT: str, _NUMBER: int, _MAPPING: dict, _LIST: list, _FORM: str, _FORMS: (str, list), _WAYS: (dict, list)}
-_FIELDS = {"title": _TEXT, "writes_with": _TEXT, "form": _TEXT, "steps": _TEXT, "good": _MAPPING, "start": _WAYS, "tell": _TEXT, "comment": _MAPPING,
-           "wrong": _LIST, "refused": _LIST, "uncounted": _FORMS, "binder": _TEXT, "run_time": _TEXT, "copies": _TEXT, "faulty": _TEXT}
+_FIELDS = {"title": _TEXT, "writes_with": _TEXT, "form": _TEXT, "steps": _TEXT, "good": _MAPPING, "start": _WAYS, "tell": _TEXT, "use": _TEXT, "comment": _MAPPING,
+           "wrong": _LIST, "refused": _LIST, "uncounted": _FORMS, "binder": _TEXT, "run_time": _TEXT, "listing": _TEXT, "copies": _TEXT, "faulty": _TEXT}
 _START = {"has": _FORMS, "pgm": _TEXT, "parm": _TEXT}
 _WRONG = {"beyond": _NUMBER, "has": _FORMS, "begins": _FORMS, "first_line": _FORMS}
 _REFUSED = {"in": _TEXT, "messages": _FORMS, "line": _FORM, "above": _FORMS}
@@ -410,7 +410,7 @@ def _check_refused(held: Mapping[str, Any]) -> None:
             if re.search(r"\bDISP=\(?MOD\b", operands) is None:
                 raise Mistake(("steps",), f"what is written here would take the place of the messages that refused looks for in {one['in']}: write "
                                           "DISP=MOD, or give it another name", at)
-    for field, making, where in (("binder", True, "before"), ("run_time", False, "behind")):
+    for field, making, where in (("binder", True, "before"), ("listing", True, "before"), ("run_time", False, "behind")):
         if field in held and kinds.get(held[field]) is not making:
             raise Mistake((field,), f"must be the last part of a data set @WORK@.@ID@.NAME that is written {where} {GO}")
     if ("refused" in held or "binder" in held) is not ("faulty" in held):

@@ -82,7 +82,7 @@
    left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
    the texts name no language, so what is corrected there is right for all.
 
-   A record comes from a module (HLASM, JCL and Java need code) or a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
+   A record comes from a module (HLASM, JCL and Java need code) or a file (the others; proposed 2026-12-26). A
    site describes a language of its own, or what differs in one of ours, in its systems file, trusted as before. The description has no part
    in the proofs, the held-back test, the limits or the steps around the program. Nothing is agreed to, written or run in that language before
    its self-test has passed with the description, whose checksum the store keeps. What the site describes replaces ours in later releases
@@ -125,6 +125,14 @@
    own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
    abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
    releases 4 and 6 share is used. Its file names the binder's libraries: the binder does not look in the link list.
+
+   In C (proposed 2026-12-26) the compiler reads all 80 columns as C99. By itself it leaves out what stands behind column 72 and says nothing,
+   so what ran would not be what one reads. An error refuses a program, and so does the warning on a function that nothing declares: C takes
+   its result for an `int`, and the program goes on with a wrong one.
+
+   The file of a language can name a listing of its compiler (proposed 2026-12-26). That of C shows the source and the instructions made of it,
+   for users who want to compare. It is read once for each version and kept with the task. No test depends on it, so one that cannot be read
+   is only logged.
 
    In Java (proposed 2026-12-25) `javac` compiles a program in a z/OS UNIX directory of its run, and the next step starts it. A REXX exec
    of ours gives both to the shell with `BPXWUNIX`. `BPXBATCH` returns an exit status times 256 and does not say that a user has no access
@@ -257,6 +265,9 @@ Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CL
 
 Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
 release, and that what a program displayed just before an abnormal end is kept.
+
+For C also: how a message of the compiler names a source that is a data set, how Language Environment names a function in it, and whether the
+binder shortens a name of more than 16 characters in a message, as it does in its reports. IBM's books do not show these.
 
 For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the shell of z/OS and IBM's SDK make of the texts that ran on Linux only.
 

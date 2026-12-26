@@ -29,12 +29,14 @@ _LINE_MAX = 255  # columns that are told of a line
 _CONTROL = r"[ 01+-]?"  # before a message: the sign for the printer. In the listing of a compiler it can be any character
 # The last letter of a code says how bad it is. An I tells nothing that went wrong.
 _RUN_TIME_RE = re.compile(r".?\s*((?:CEE|IGZ|IBM|EDC|FOR)[0-9]{4}[WESC]\s+\S.*)")
-# Where an error was at run time: the name of a program, the number of the line if the program has it, and addresses. Those and a relative
-# location differ from one version of a program to the next, though the same is wrong.
-_PLACE_RE = re.compile(r" From (?:compile unit|entry point) (\S+)(?:.* at statement ([0-9]+))?.*", re.IGNORECASE)
+# Where an error was at run time: the name of a program or of its source, that of a function in it, and the number of the line, as far as the
+# program has them, and addresses. Those and a relative location differ from one version of a program to the next, though the same is wrong.
+_PLACE_RE = re.compile(r" From (?:compile unit|entry point)(?: (?!at entry)(\S+))?(?: at entry point (\S+))?(?:.* at statement ([0-9]+))?.*", re.IGNORECASE)
 _LOCATION_RE = re.compile(r" at relative location X'[0-9A-F]+'", re.IGNORECASE)
-# How a source names the programs in it: PROGRAM-ID, whose name can stand in the next line behind a sequence number, or a label before PROC.
-_NAMED_RE = re.compile(r"\bPROGRAM-ID\s*\.\s*(?:[0-9]{6}\s*)?['\"]?([\w-]+)|([\w@#$]+)\s*:\s*PROC(?:EDURE)?\b", re.IGNORECASE)
+# How a source names the programs in it: PROGRAM-ID, whose name can stand in the next line behind a sequence number, a label before PROC, or a
+# function with its parameters before a brace. A parameter can have brackets of its own.
+_NAMED_RE = re.compile(r"\bPROGRAM-ID\s*\.\s*(?:[0-9]{6}\s*)?['\"]?([\w-]+)|([\w@#$]+)\s*:\s*PROC(?:EDURE)?\b|"
+                       r"\b(\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*\{", re.IGNORECASE)
 _WORD_RE = re.compile(r"[\w@#$-]+")
 _SILENT = "Language Environment wrote no message. That is usual for S322 (its time was over), and for SB37, SD37 and SE37 (a data set was full)."
 
@@ -51,7 +53,7 @@ def described(name: str, held: Held) -> Language:
         refused=functools.partial(_refused, held), refused_part=functools.partial(_refused_part, held), ended=functools.partial(_ended, held),
         how=re.sub("^@([A-Z]+)@$", lambda found: ours[found[1]], "\n".join(form.lines(held["tell"])), flags=re.MULTILINE),
         wrote=f"What is known of its end, and what it wrote with {word}" if "run_time" in held else f"It wrote with {word}, or the system wrote for it",
-        copies=copies, errs=form.lines(held["faulty"]) if "faulty" in held else (),
+        copies=copies, errs=form.lines(held["faulty"]) if "faulty" in held else (), use=held.get("use", "").strip(), listing=held.get("listing", ""),
         repair=lambda program: repaired(held.get("form", ""), program).lines)
 
 
@@ -86,6 +88,7 @@ def _refused(held: Held, left: Left) -> list[str]:
         uses: dict[str, int] = {}
         for number, line in enumerate(form.codes(held, left.program), 1):
             for word in _WORD_RE.findall(line):
+                uses.setdefault(word, number)
                 uses.setdefault(_short(word), number)
         for error in binder_errors(left.data_set(held["binder"])):
             found.append((_shown(left.program, uses.get(error.unresolved or "")), f"{error.code} {error.text}"))
@@ -107,7 +110,8 @@ def _named(held: Held, left: Left) -> Iterator[Found]:
         for above, begun, text in _messages(left.whole(one["in"]), starts, goes_on=not shared):
             at = form.find(f"{line}*", begun) if line else None
             shown = _shown(left.program, _numbered(counted, at[1])) if at else ""
-            yield shown or (above if "above" in one and form.begins(one["above"], text) else ""), text
+            # The program's data set has another name in each run, and the same fault must be the same finding.
+            yield shown or (above if "above" in one and form.begins(one["above"], text) else ""), text.replace(f"{left.path}.SRC", "SRC")
 
 
 def _messages(lines: Iterable[str], starts: Callable[[str], tuple[int, str] | None], *, goes_on: bool) -> Iterator[tuple[str, str, str]]:
@@ -142,16 +146,16 @@ def _ended(held: Held, left: Left, code: int | None) -> Sequence[str]:
         said = left.data_set(held["run_time"])
     except UpstreamError:  # then the end is told without it
         return ()
-    names = {_short(one or other) for one, other in _NAMED_RE.findall("\n".join(form.codes(held, left.program)))}
+    names = {_short("".join(found)) for found in _NAMED_RE.findall("\n".join(form.codes(held, left.program)))}
     counted, found = form.counted(held, left.program), list[Found]()
     for _, _, whole in _messages(said, _at_run_time, goes_on=True):
         text, shown = _LOCATION_RE.sub("", whole), ""
         if place := _PLACE_RE.search(text):
-            text = text[:place.start()]
-            if _short(place[1]) in names:
-                shown = _shown(left.program, _numbered(counted, place[2] or ""))
+            text, (unit, entry, number) = text[:place.start()], place.groups("")
+            if names & {_short(unit), _short(entry)} or f"{left.path}.SRC'" in unit:
+                shown = _shown(left.program, _numbered(counted, number))
             else:
-                text += f" That was in {place[1]}, which is not in this source."
+                text += f" That was in {unit or entry}, which is not in this source."
         found.append((shown, text))
     return _told(found) or ([_SILENT] if code is None else ())
 

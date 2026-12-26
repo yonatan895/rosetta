@@ -86,6 +86,7 @@ class Language:
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    listing: str = ""  # the last part of the name of a data set of a step in `makes`. Its users may read afterwards what stands there
     region: str = "64M"  # of the step GO
     # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
     # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
