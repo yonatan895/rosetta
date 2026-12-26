@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Final, NamedTuple
 
-from rosetta.program_reader.instruction_table import TABLE
+from rosetta.program_reader.instruction_table import KEEP, LENGTHS, SET, STORAGE, TABLE
 
 type Places = tuple[tuple[int, int], ...]  # (first bit from the left, bits), from the highest on
 
@@ -53,6 +53,9 @@ def _places(text: str) -> Places:
 def _read_table() -> tuple[dict[int, _Format], dict[int, int]]:
     codes: dict[int, _Format] = {}
     kinds: dict[int, int] = {}  # by first byte: where the rest of the operation code stands (`decode`)
+    keep, sets = set(KEEP.split()), set(SET.split())
+    storage = dict(item.split(":") for item in STORAGE.split())
+    lengths = {name: int(length) for length, _, names in (line.partition(" | ") for line in LENGTHS.splitlines()) for name in names.split()}
     for line in TABLE.strip().splitlines():
         head, items = line.split(" | ")
         size_text, _, spec = head.partition(" ")
@@ -69,7 +72,14 @@ def _read_table() -> tuple[dict[int, _Format], dict[int, int]]:
             code, first = int(digits, 16), int(digits[:2], 16)
             facts = said.rstrip("0123456789")
             kinds[first] = where = {2: 0, 3: 1}.get(len(digits), 2 if size in (2, 4) or first == 0xE5 else 3)
-            codes[code if where else first] = _Format(name.upper(), size, tuple(operands), facts, int(said[len(facts) :] or 0))
+            length = lengths.get(name, int(said[len(facts) :] or 0))
+            if name in keep:
+                facts = facts.replace("c", "")
+            elif name in sets:
+                facts += "c"
+            if name in storage:
+                facts = facts.translate({ord("l"): None, ord("s"): None}) + storage[name]
+            codes[code if where else first] = _Format(name.upper(), size, tuple(operands), facts, length)
     return codes, kinds
 
 
