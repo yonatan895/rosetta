@@ -87,11 +87,18 @@ _COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 
 _COBOL_4_NORENT = {0x40: 0x300, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x3E8: 0x100, 0x428: 0x470}
 
 
-def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "", still: int = 0) -> bytes:
+def cobol_call(*arguments: str) -> str:
+    """The code of a CALL as COBOL makes it; each argument is the instruction that loads its address into register 2."""
+    stored = "".join(f"{load}5020D{0x1C0 + 4 * n:03X}" for n, load in enumerate(arguments))
+    return stored + f"9680D{0x1BC + 4 * len(arguments):03X} 4110D1C0 58F0C008 05EF"
+
+
+def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "", still: int = 0,
+                     called: str = "QTSTSUB") -> bytes:
     """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
     they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
-    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words.
+    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words. `called`: the program of the CALL.
     `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134."""
     body = bytearray(0x400)
     for at, piece in {
@@ -125,5 +132,5 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         for at, to in places.items():
             body[at:at + 4] = ((statements if at == 0x4C else to) + n * len(body)).to_bytes(4, "big")
         whole += body
-    return load_module({"QTSTCOBL": whole}, {n * len(body) + 0x108: "QTSTSUB" for n in range(programs)},
+    return load_module({"QTSTCOBL": whole}, {n * len(body) + 0x108: called for n in range(programs)},
                        tuple(n * len(body) + at for n in range(programs) for at in places))

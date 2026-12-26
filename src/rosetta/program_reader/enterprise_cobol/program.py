@@ -162,6 +162,9 @@ class Program:
         return u16(self.t, o)
 
 
+HEAD = 0xB0  # bytes of the fixed part in front of the program's name
+
+
 def begins(t: bytes | bytearray, o: int) -> bool:
     """Does a program of the COBOL compilers for the Language Environment begin at o?"""
     return t[o : o + 8] == HEAD_LE and t[o + 0x14 : o + 0x16] == b"\x98\xce" and t[o + 0x28 : o + 0x34] == LINKAGE
@@ -229,7 +232,7 @@ def cells(p: Program) -> None:
     p.bll0 = c + 0x12C - p.blw
     p.files, p.record, p.control = [], {}, {}
     for cell, (a, off) in sorted(p.cells.items()):
-        if isinstance(a, int) and a and not off and p.words[a].get(0xA4, ("",))[0] == "M" and ebc(p.t[p.words[a][0xA4][1] :][:3]) == "FIB":
+        if isinstance(a, int) and a and not off and p.words[a].get(0xA4, ("",))[0] == "M" and ebc(p.t[p.words[a][0xA4][1] : p.words[a][0xA4][1] + 3]) == "FIB":
             f = file(p, p.words[a][0xA4][1])
             f.cell, f.area = cell, a
             p.files.append(f)

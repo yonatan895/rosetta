@@ -687,18 +687,17 @@ class Writer:
                 self.word(f"{self.name(a)}:")
                 self.done = {a}
                 self.labelled(nodes, 0, used)
+            last = sh.items[-1] if sh.items else None
+            if (
+                last is not None
+                and self.l.late is None
+                and last.kind not in ("stop", "exit", "depending")
+                and not (last.kind == "jump" and last.cond is None and isinstance(last.to, int) and sh.begin <= last.to < sh.end)
+                and "GOBACK" in self.l.p.verbs
+            ):
+                self.line(self.l.end, 0, "GOBACK")
         except TimeUp:
             self.instructions()
-            return self.out
-        last = sh.items[-1] if sh.items else None
-        if (
-            last is not None
-            and self.l.late is None
-            and last.kind not in ("stop", "exit", "depending")
-            and not (last.kind == "jump" and last.cond is None and isinstance(last.to, int) and sh.begin <= last.to < sh.end)
-            and "GOBACK" in self.l.p.verbs
-        ):
-            self.line(self.l.end, 0, "GOBACK")
         return self.out
 
     def instructions(self) -> None:

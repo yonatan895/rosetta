@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
 from rosetta.program_reader.enterprise_cobol.limit import Limit
-from rosetta.program_reader.enterprise_cobol.program import begins, opened
+from rosetta.program_reader.enterprise_cobol.program import HEAD, begins, opened
 
 if TYPE_CHECKING:
     from rosetta.program_reader.enterprise_cobol.disasm import Ins
@@ -30,7 +30,7 @@ LEGEND = (
     "This is COBOL told from the instructions; the names of fields and paragraphs are not in the module. W+1B0(P3) is the field at offset 1B0 of WORKING-STORAGE, "
     "3 bytes, packed (Z zoned, B binary, E floating point, X characters, * length not known, [ ] subscript). L1, L2 ... are items of the LINKAGE SECTION, F:DD is the "
     "record of the file with that DD name. P-0A48 is the paragraph at offset 0A48. * 100 and / 100 move the decimal point, whose place is not known. "
-    "? marks what is guessed or not understood; a line without it is what the instructions do, also where its logic looks strange."
+    "? marks what is guessed, known only from the book or not understood; a line without it is what the instructions do, also where its logic looks strange."
 )
 SIMPLE = re.compile(r"MOVE (0|SPACES|ZEROS|LOW-VALUES|HIGH-VALUES) TO (\S+)$")
 WORK = re.compile(
@@ -51,7 +51,23 @@ def listed(them: list[str], most: int = LISTED, between: str = " ") -> str:
 
 
 def short(text: str, most: int = LINE_MAX) -> str:
-    return text if len(text) <= most else text[: most - 4] + " ..."
+    """The way out for every line: what is cut off does not take a doubt with it."""
+    if len(text) <= most:
+        return text
+    return text[: most - 6] + (" ... ?" if "?" in text[most - 6 :] else " ...")
+
+
+def doubtful(r: Row) -> bool:
+    return r.text.endswith("?")
+
+
+def brief(r: Row, what: str) -> str:
+    """The way out for what is told of a statement in fewer words: its doubt goes with it."""
+    return f"{what} ?" if doubtful(r) and not what.endswith("?") else what
+
+
+def place_of(r: Row) -> str:
+    return brief(r, f"{r.at or 0:04X}")
 
 
 def share(over: float, programs: int) -> Limit:
@@ -83,28 +99,32 @@ class View:
         self.t = w.t
         clock.phase(1)
         self.files = head.files(self.l, self.t, self.s.items)
-        self.data = head.data(self.l, self.t, self.s.items)
+        self.writes = head.Written(self.l, self.s.items, head.understood(self.l, [str(r) for r in self.rows]))
+        self.data = head.data(self.l, self.t, self.s.items, self.writes)
         self.keys: list[int] = []  # for each line the smallest offset from there on
         low = p.end - p.base
         for r in reversed(self.rows):
             low = min(low, r.at) if r.at is not None else low
             self.keys.append(low)
         self.keys.reverse()
-        self.performed: dict[int, list[int]] = {}
-        self.reached: dict[int, list[int]] = {}
+        self.performed: dict[int, list[str]] = {}
+        self.reached: dict[int, list[str]] = {}
         for r in self.rows:
             for how, to in GOES.findall(r.text) if r.at is not None else ():
                 if how != "THRU ":
-                    (self.performed if how else self.reached).setdefault(int(to, 16), []).append(r.at or 0)
+                    (self.performed if how else self.reached).setdefault(int(to, 16), []).append(place_of(r))
 
     def remarks(self) -> list[str]:
         """what is missing or not sure in the whole text"""
         body = [str(r) for r in self.rows]
         return [x for x in head.program(self.p)[2:] + head.counts(self.p, body) + head.broken(self.l) + head.unseen(self.l) if x.startswith("?")]
 
-    def limits(self) -> list[str]:
-        """why statements of the whole program can be wrong or missing"""
-        return [x for x in head.program(self.p) if x.startswith("?")] + head.broken(self.l)
+    def limits(self, rows: list[Row]) -> list[str]:
+        """why statements of the whole program can be wrong or missing, and what in these lines only the book tells"""
+        shown = {r.item.first for r in rows if r.item is not None}
+        book = [w for w, places in self.l.unseen.items() if not shown.isdisjoint(places)]
+        out = [x for x in head.program(self.p) if x.startswith("?")] + head.broken(self.l)
+        return out + ([short(f"{head.BOOK}: {'; '.join(book)}")] if book else [])
 
     def title(self) -> str:
         p, c = self.p, self.p.compiled
@@ -151,11 +171,12 @@ class View:
             if what.startswith("CALL "):
                 said = self.data.get(r.fields[0], "") if r.fields and not what.startswith("CALL '") else ""
                 value = re.search(r" VALUE ('[^']*')", said)
-                calls.setdefault(what[5:] + (f" = {value.group(1)}{'' if said.endswith('constant') else ' at first'}" if value else ""), []).append(r.at)
+                to = what[5:] + (f" = {value.group(1)}{'' if said.endswith('constant') else ' at first'}" if value else "")
+                calls.setdefault(brief(r, to), []).append(r.at)
             elif what.startswith("EXEC CICS"):
-                cics.setdefault(what[10:] + self.operand(r) or "?", []).append(r.at)
+                cics.setdefault(brief(r, what[10:] + self.operand(r) or "?"), []).append(r.at)
             elif what.startswith("EXEC SQL"):
-                sql.setdefault(what[9:], []).append(r.at)
+                sql.setdefault(brief(r, what[9:]), []).append(r.at)
         for title, found in (("Calls", calls), ("EXEC CICS", cics), ("EXEC SQL (the texts of the statements are not in the module)", sql)):
             if found:
                 yield title, found
@@ -184,7 +205,7 @@ class View:
                 m = WORK.match(self.told(r))
                 if m is not None:
                     what = re.sub(r"^DISPLAY '([^']*)$", r"DISPLAY '\1...'", m.group()).replace("EXEC SQL", "SQL")
-                    does[what.replace("EXEC CICS", "CICS") + self.operand(r) if what.startswith("EXEC CICS") else what] = True
+                    does[brief(r, what.replace("EXEC CICS", "CICS") + self.operand(r) if what.startswith("EXEC CICS") else what)] = True
             said = listed(list(does), 9, "; ") or "sets and tests fields, first " + short(self.told(rows[0]), 60) if rows else "nothing"
             out.append((start, short(f" P-{start:04X}, {len(rows)} line{'s' * (len(rows) != 1)}{self.led(start)}: {said}")))
         return out
@@ -199,7 +220,7 @@ class View:
         out = ""
         for word, found in ((", performed at ", self.performed), (", gone to from ", self.reached)):
             if at in found:
-                out += word + listed([f"{o:04X}" for o in dict.fromkeys(found[at])], 6)
+                out += word + listed(list(dict.fromkeys(found[at])), 6)
         return out
 
     # ---- lines from an offset on
@@ -211,14 +232,14 @@ class View:
         """At most so many lines and characters, then the fields that these lines name; True if they reach the end.
         length: of the section; then: where the next program in it begins."""
         rows = self.rows
-        title = "\n".join([title, *self.limits()])
         if not self.goes_on(start):
+            title = "\n".join([title, *self.limits([])])
             return f"{title}\nNo statement stands at {start:X} or behind it: there the compiler puts its constants and tables.", True
         first = bisect.bisect_left(self.keys, start)
         first = n = first - (first > 0 and self.keys[first] > start)  # the statement that holds the offset
         while n and rows[n - 1].at is None and rows[n - 1].depth < 0:
             n -= 1
-        room -= len(title) + len(LEGEND) + 200
+        room -= len("\n".join([title, *self.limits(rows)])) + len(LEGEND) + 200
         left, out, fields = room * 3 // 4, [], {}
         inside = self.inside(first) if n == first else ""
         if inside:
@@ -235,6 +256,7 @@ class View:
         while not whole and cut > n + 1 and rows[cut - 1].at is None and rows[cut - 1].depth < 0:
             cut -= 1
             out.pop()
+        title = "\n".join([title, *self.limits(rows[n:cut])])
         goes_on = then if whole else max(self.keys[cut], start + 1)
         if goes_on is not None:
             title += f"\nLines from {start:X} to before {goes_on:X} of {length:X}; ask for the part from offset {goes_on:X} for the next ones."
@@ -304,7 +326,7 @@ class View:
     def place(self, at: int, before: int = 14, after: int = 5) -> list[str]:
         """The statements to which the instructions before and at an offset belong. The PSW of a program check points behind the instruction that
         failed, that of a page or segment fault to it: both are told."""
-        out, marks = [self.title(), *self.limits()], dict[int, str]()
+        out, marks = [self.title()], dict[int, str]()
         for k in self.asked:
             behind = k.at + k.size - self.p.base == at
             n = self.row_of(k.at)
@@ -330,9 +352,9 @@ class View:
                 marks[n] = "=="
                 out.append("The statement nearest in front of it is marked ==.")
         if not marks:
-            return out
-        out += [LEGEND, ""]
+            return [out[0], *self.limits([]), *out[1:]]
         low, high = max(min(marks) - before, 0), min(max(marks) + after + 1, len(self.rows))
+        out = [out[0], *self.limits(self.rows[low:high]), *out[1:], LEGEND, ""]
         for n in range(low, high):
             out.append(f"{marks.get(n, ''):4}{self.line(n)}".rstrip())
         failed = [n for n, sign in marks.items() if sign != "->"] or list(marks)
@@ -349,8 +371,9 @@ class View:
                 text = self.t.expr(e)
                 if "<" in text:  # addresses that the compiler saves for itself
                     continue
+                text += " ?" if self.t.doubt and not text.endswith("?") else ""
                 said.setdefault("sets" if writes else "reads", []).append(text if e[0] in "fsn" else f"a work field made of {text}")
-        self.t.doubt = False
+                self.t.doubt = False
         return " and ".join(f"{word} {', '.join(dict.fromkeys(said[word]))}" for word in ("reads", "sets") if word in said)
 
     def near(self, at: int) -> int | None:
@@ -385,20 +408,20 @@ class View:
             for _, r in found[:SETTERS]:
                 out.append(short(f"    {r.at:04X} {r.text}"))
             if len(found) > SETTERS:
-                out.append(f"    and {len(found) - SETTERS} more, at " + listed([f"{r.at:04X}" for _, r in found[SETTERS:]], 30))
+                out.append(f"    and {len(found) - SETTERS} more, at " + listed([place_of(r) for _, r in found[SETTERS:]], 30))
             if not found:
-                area = key[0]
-                who = "no statement of this program sets it" if head.understood(self.l, self.s.items) else "no statement that is understood sets it"
-                if area[0] == "L":
-                    who = "the program that calls this one sets it"
-                    if int(area[1:]) not in getattr(self.p, "using", {}).values():
-                        who += ", or it stands where a pointer leads"
-                out.append(f"    {'only this statement sets it' if n in setters else who}")
-        for r in reversed(self.rows[: n + 1]):
-            if r.at is None and r.text.startswith("P-"):
-                way = self.led(int(r.text[2:-1], 16))
-                out.append(f"It stands in {r.text[:-1]}{way if way else ', which is reached from the paragraph in front of it'}.")
-                break
+                known = not self.writes.reached(*key, self.rows[n].item)
+                who = f"no {'other ' * (n in setters)}statement {'of this program' if known else 'that was read'} sets it"
+                if key[0][0] == "L":
+                    given = int(key[0][1:]) in getattr(self.p, "using", {}).values()
+                    who += "; the program that calls this one gives it" if given else " or its address"
+                out.append(f"    {who}")
+        names = [r.text[2:-1] for r in self.rows[: n + 1] if r.at is None and r.text.startswith("P-")]
+        if names:
+            way = self.led(int(names[-1], 16)) or (
+                ", with which the program begins" if len(names) == 1 else ", which is reached from the paragraph in front of it"
+            )
+            out.append(f"It stands in P-{names[-1]}{way}.")
         return out
 
     def setters(self, key: Expr, reach: int) -> list[int]:
@@ -413,13 +436,15 @@ class Compiled:
 
     def __init__(self, m: Module, start: int, length: int, at: int | None = None, seconds: float = 0) -> None:
         self.length, self.followed = length, 0  # followed: bytes of the instructions
-        self.begin = [o - start for o in range(start, start + length, 8) if begins(m.text, o)]
+        self.begin = [o - start for o in range(start, start + length - HEAD + 1, 8) if begins(m.text, o)]
+        if not self.begin:
+            raise ValueError("no program begins in it")
         self.views: list[View] = []
         over = time.monotonic() + seconds
         for n, o in enumerate(self.begin):
             p = opened(m, start + o, base=start)
-            if p.fault:
-                raise ValueError(p.fault)
+            if p.fault or p.end > start + length:
+                raise ValueError(p.fault or "a part of it stands in another section")
             p.limit = share(over, len(self.begin) - n) if seconds else Limit()
             self.views.append(View(p, at if at is not None and self.holds(at) == n else None))
             self.followed += sum(k.size for k in self.views[n].f.ins.values())

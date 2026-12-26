@@ -262,6 +262,7 @@ SEEN = {
     "0608": "DATASET RIDFLD",
     "060C": "DATASET RIDFLD",
     "060E": "DATASET INTO LENGTH RIDFLD",
+    "0610": "DATASET INTO LENGTH RIDFLD",
     "0612": "DATASET",
     "0E08": "TRANSID COMMAREA LENGTH",
     "0E0C": "ABCODE",
@@ -392,6 +393,8 @@ def written(it: Item) -> list[tuple[Expr, int]]:
             f = formed(a, w)
             if f[0] == "f":
                 out.append((f, f[4] or (255 if w == "RIDFLD" else 0)))
+            elif f[0] == "adr":  # SET(ADDRESS OF an item): from here on other storage is the item
+                out.append((f[1], 0))
     return out
 
 
@@ -456,12 +459,14 @@ def command(it: Item, text: Text, name: Callable[..., Any]) -> str:
         out += [w for w in words if not any(x.startswith(w + "(") for x in out)]
         new = [
             w
-            for w in re.findall(r"(?:^| )([A-Z]+)", " ".join(re.sub(r"\(.*?\)+", "", x) for x in out))
+            for w in re.findall(r"(?:^| )([A-Z]+)(?![A-Z'])", " ".join(re.sub(r"\(.*?\)+", "", x) for x in out))
             if w not in SEEN.get(key, "").split() and w != "OPTIONS"
         ]
         if key not in SEEN:
+            text.guess()
             text.l.unseen.setdefault("EXEC CICS " + word, []).append(it.first)
         elif new:
+            text.guess()
             text.l.unseen.setdefault("EXEC CICS {} with {}".format(word, " ".join(new)), []).append(it.first)
     for w, f in it.resp.items():
         out.append(f"{w}({text.expr(f)})")
