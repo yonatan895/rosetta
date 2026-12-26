@@ -4593,3 +4593,13 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A document damaged while an index is built costs that document, not the build (proposed 2026-12-26)
+
+- If a page number or a title was damaged in the new index after the ingest had checked the document, the ingest ended at the source
+  catalog, and so did every later one. Now it ends with the name of the document's file, and the same command embeds that document alone.
+- In a build that embeds everything, the last check used what had been read before the index build. Now it reads the passages again, without
+  their vectors.
+- You do nothing.
+
+Nothing is removed from the extension surface.

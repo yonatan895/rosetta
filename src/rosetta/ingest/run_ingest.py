@@ -76,7 +76,6 @@ from rosetta.ingest.completion import (
     CompletionRecord,
     CompletionSnapshot,
     RetirePlan,
-    VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
     carry_marker,
@@ -2365,7 +2364,6 @@ def _run_impl(
     force_reingest: bool = False,
     staging: _StagingBuild | None = None,
     *,
-    verified_out: dict[str, Any] | None = None,
     reuse: DenseReuse | None = None,
 ) -> int:
     """One build: the publisher's staging generation (`settings` already
@@ -2539,9 +2537,8 @@ def _run_impl(
         # the scope proof runs here, before any summary claims success.
         if stats.files_failed == 0 and manifest_mode == STATE_PENDING:
             assert client is not None
-            has_pending_removals = bool(staging and staging.pending_removals)
             with stage_timing.stage("migration"):
-                snap = _commit_migration_representation(
+                _commit_migration_representation(
                     client,
                     settings,
                     rules_v,
@@ -2552,11 +2549,8 @@ def _run_impl(
                         staging.pending_removals if staging is not None else frozenset()
                     ),
                     retire_plan=staging.retire_plan if staging is not None else None,
-                    include_catalog_fields=verified_out is not None and not has_pending_removals,
                     ancestor=staging.live if staging is not None else None,
                 )
-            if verified_out is not None and not has_pending_removals:
-                verified_out["snapshot"] = snap
     finally:
         if run_lock is not None:
             release_run_lock(run_lock)
@@ -2780,9 +2774,8 @@ def _commit_migration_representation(
     src_labels: str,
     pending_removals: frozenset[str] = frozenset(),
     retire_plan: RetirePlan | None = None,
-    include_catalog_fields: bool = False,
     ancestor: str | None = None,
-) -> VerificationSnapshot:
+) -> None:
     """Success-path commit of a pending migration contract (issue #391 F2):
     prove no marker under another contract remains AND the actual searchable
     membership is attributable to this run's verified walked documents
@@ -2795,7 +2788,6 @@ def _commit_migration_representation(
     snap = prefetch_verification_state(
         client,
         settings,
-        include_catalog_fields=include_catalog_fields,
     )
     count, labels = stale_completion_markers(
         client,
@@ -2847,7 +2839,6 @@ def _commit_migration_representation(
             }
         )
     )
-    return snap
 
 
 def _run_publish(
@@ -3687,7 +3678,6 @@ def _build_and_cut_over(
         copy_stage.count(mode=mode)
     if sealed != (mode == "sealed"):
         raise RuntimeError("candidate build state changed during preparation; refusing mutation")
-    verified_state: dict[str, Any] = {}
     if not sealed:
         with stage_timing.stage("carry_seal", collection=staging) as carry_stage:
             if forced:
@@ -3748,7 +3738,6 @@ def _build_and_cut_over(
                 carry_from=carry_from,
                 before_writes=before_writes,
             ),
-            verified_out=verified_state,
             reuse=reuse,
         )
         if rc != 0:
@@ -3757,7 +3746,6 @@ def _build_and_cut_over(
             # Explicit removals only (issue #405 R1): a missing file never
             # deletes. Applied after the build, before verification, so the
             # read-only audit certifies the exact candidate being published.
-            verified_state.clear()
             with stage_timing.stage("retire", collection=staging):
                 removed = apply_approved_removals(client, staging_settings, retire_plan)
             log.info(
@@ -3778,8 +3766,7 @@ def _build_and_cut_over(
             # The build's writes are over. Whatever the key says now, a staging a run ever
             # turned off is restored and fully built on every peer before anything certifies it.
             build_indexes()
-        # Before every check that reads the passages: one that was damaged in live would stop each
-        # run at that check, short of the proof that takes it out of the build.
+        # Before every check that reads the passages, so that what they accept is what the seal covers.
         with stage_timing.stage("seal", collection=staging):
             try:
                 sealed_data = data_seal(
@@ -3815,16 +3802,10 @@ def _build_and_cut_over(
                 f"(e.g. {place_problems[0]!r}) — alias untouched, {live!r} still "
                 "live (issue #360)."
             )
-    with stage_timing.stage("verify", collection=staging, documents=len(prewalked)) as verify_stage:
-        snap: VerificationSnapshot | None = verified_state.get("snapshot")
-        # A snapshot the migration commit already read is reused: no second pass.
-        verify_stage.count(reused=snap is not None)
-        if snap is None:
-            snap = prefetch_verification_state(
-                client,
-                staging_settings,
-                include_catalog_fields=not sealed,
-            )
+    with stage_timing.stage("verify", collection=staging, documents=len(prewalked)):
+        # Read now, after the last write and the index build, never taken over from an earlier check:
+        # this and the catalog made from it judge what the seal covers.
+        snap = prefetch_verification_state(client, staging_settings)
         problems = verify_all_complete(
             client,
             staging_settings,

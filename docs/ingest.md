@@ -579,7 +579,7 @@ passages are stored (`completion.py`). It also holds the representation contract
 receipt with the content seal, the source catalog and a tombstone.
 
 - Written last: after every batch is acknowledged and the stored points are read back (number, ids,
-  text digests, `sha256`, `rules_v`).
+  text digests, `sha256`, `rules_v`, page numbers and labels).
 - Deleted first: a refresh removes the markers of every revision it will delete, and then the
   points. A stop in between leaves a document to be ingested again, never a marker over half of it.
 - Bound to one collection, document, revision and generation. A marker copied into a new generation
@@ -703,8 +703,9 @@ the bytes of `regexes.py` and of `ibm_pdf.py`, `chrome.py`, `chunk.py`, `entries
 ### Skip, carry or embed
 
 The plan gives each document one of three outcomes. None rests on the inventory alone: a completion
-marker and the stored points (number, ids, text digests) must agree with it, so a wiped, restored or
-half written collection is ingested again.
+marker and the stored points (number, ids, text digests) must agree with it, and the source catalog
+must be able to take the points (page numbers, labels). So a wiped, restored, damaged or half written
+collection is ingested again.
 
 | Outcome | When | What happens |
 |---|---|---|
@@ -726,9 +727,8 @@ When the second or third fails, the log says `action: carry`, `result: disabled`
 **The new seal is made only when what was carried is proven,** by the same read of the new
 generation (`seal.py`, `Carried`). The carried passages, vectors included, and every other passage of
 the serving generation, read there, must together be exactly what the seal of the serving generation
-covers. An [access label](#access-labels) that this build changed is put back for the comparison. This
-read comes before every check that reads the passages: a check that stops at a damaged one would stop
-every run there.
+covers. An [access label](#access-labels) that this build changed is put back for the comparison. The
+checks that read the passages come after this read, so what they accept is what the seal covers.
 
 If they are not, the run removes the markers of the carried documents (`action: carry_revoked`), logs
 `action: carry`, `result: refused` and goes through the build once more: it embeds those documents,
@@ -1211,7 +1211,9 @@ rewrites both.
 `sources_list` answer without reading every passage: ids, title, product, version, number of
 passages, first and last page with their printed labels, pages that hold text. The fields lie under
 `entry`, because readers of the control collection take a `doc_id` at the top level for a completion
-marker. Writer and reader share `decode_catalog_point`.
+marker. Writer and reader share `decode_catalog_point`. A document whose page numbers or labels it cannot
+take counts as not complete: the run ends with the name of its file, and the same command embeds it
+again.
 
 **A published generation is never changed,** repaired or reused. The one it replaces keeps its data,
 its own contract and its aliases, so that readers and a step back find it whole, until somebody

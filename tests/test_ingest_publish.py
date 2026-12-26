@@ -5227,8 +5227,9 @@ class _CountingPublishFake(PublishFake):
 
 
 def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path, monkeypatch):
-    """The content seal is captured once and one verification scan serves commit,
-    verify_all_complete and the catalog, within ingest_scan_page_size."""
+    """The content seal is captured once. One verification scan serves the commit of the contract, and
+    one after the last write and the index build verify_all_complete and the catalog: what was read
+    before them says nothing about the passages the seal covers. All within ingest_scan_page_size."""
     from rosetta.ingest import publish, run_ingest, seal
     from rosetta.ingest.publish import verify_publication_seal
 
@@ -5267,17 +5268,17 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
     data_vector_retrieves = [c for c in fake.retrieve_calls if c[0] == published and c[2]]
     assert len(data_vector_retrieves) == 1
 
-    # Bounded scroll counts across commit + verify_all_complete + build_source_catalog + seal:
+    # Bounded scroll counts across commit, seal, and verify_all_complete with build_source_catalog:
     # No N+1 per-document scrolls.
     # Beside the page scans, the access label step asks one question of one point per label.
     label_question = [c for c in fake.scroll_calls if c[0] == published and c[2] == 1]
     assert len(label_question) == 1, label_question
     data_scrolls = [c for c in fake.scroll_calls if c[0] == published and c[2] != 1]
-    assert len(data_scrolls) <= 2, f"expected <=2 data scrolls, got {len(data_scrolls)}: {data_scrolls}"
+    assert len(data_scrolls) <= 3, f"expected <=3 data scrolls, got {len(data_scrolls)}: {data_scrolls}"
     assert all(c[2] == 500 for c in data_scrolls), f"expected page_size=500, got {[c[2] for c in data_scrolls]}"
 
     control_scrolls = [c for c in fake.scroll_calls if c[0] == controls]
-    assert len(control_scrolls) <= 5, f"expected bounded control scrolls, got {len(control_scrolls)}: {control_scrolls}"
+    assert len(control_scrolls) <= 6, f"expected bounded control scrolls, got {len(control_scrolls)}: {control_scrolls}"
     assert all(c[2] == 500 for c in control_scrolls), f"expected page_size=500, got {[c[2] for c in control_scrolls]}"
 
     # Next ordinary operation #1: steady-state no-op rerun succeeds read-only with bounded scans.
@@ -5577,6 +5578,38 @@ def _then(monkeypatch, owner, name: str, step) -> None:
     monkeypatch.setattr(owner, name, wrapped)
 
 
+@pytest.mark.parametrize("after", ["_run_impl", "data_seal"])
+@pytest.mark.parametrize("documents", [1, 3])  # one is checked by itself, several by one read
+@pytest.mark.parametrize("damage", [{"page_start": 9999}, {"page_end": None}, {"title": 7}, {"version": "another"}], ids=repr)
+def test_a_document_the_source_catalog_cannot_take_is_embedded_again_by_the_same_command(
+    tmp_path, monkeypatch, documents, damage, after
+):
+    """The catalog reads fields that no marker covers. A document whose passages were damaged there after its
+    check, up to the read that seals them, is not complete: the run names its file, and the same command
+    embeds that document and no other, where it would else skip it and end at the catalog each time."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    for n in range(documents):
+        _build_doc_with_id(corpus, f"doc_{n}", f"SA22-0000-0{n}")
+    sound: list[dict] = []
+
+    def once():
+        if not sound:
+            [staging] = _gen_collections(fake)
+            sound.extend(_doc_points(fake, staging, "SA22-0000-00"))
+            next(p for p in fake.collections[staging] if p.payload["doc_id"] == "SA22-0000-00").payload.update(damage)
+
+    _then(monkeypatch, run_ingest, after, once)
+    with pytest.raises(RuntimeError, match=r"incomplete for 1 path\(s\) .*doc_0\.pdf"):
+        _run_main(monkeypatch, corpus, progress)
+    assert len(sound) > 1 and ALIAS not in fake.aliases
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == ["doc_0"]
+    assert _doc_points(fake, fake.aliases[ALIAS], "SA22-0000-00") == sound
+
+
 def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkeypatch):
     """Unchanged documents carry live's bytes with one staging-bound marker each;
     carries chain across builds and --reingest rebuilds everything."""
@@ -5716,9 +5749,10 @@ def test_a_rerun_after_a_crash_before_the_switch_follows_the_stored_seal(tmp_pat
 def test_a_carried_passage_that_live_did_not_seal_is_never_published(
         tmp_path, monkeypatch, capsys, seal_schema, damage, where):
     """A vector or a page number that changed after publication, in live or in the copy, at whatever
-    time: the text digests do not see it, so the documents are carried. The new seal is refused, and
-    before any check that would stop at that page in every run; the same run then embeds what was
-    carried, keeps what it had embedded and publishes the original passages."""
+    time. What the plan does not see is carried, and the new seal is refused: the same run embeds what
+    was carried, keeps what it had embedded and publishes the original passages. A page number the
+    source catalog cannot take is seen by the plan: that document is embedded at once, and the proof
+    fails only when live itself no longer has what it sealed."""
     from rosetta.ingest import run_ingest
 
     if seal_schema:
@@ -5743,10 +5777,17 @@ def test_a_carried_passage_that_live_did_not_seal_is_never_published(
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
     err, gen2 = capsys.readouterr().err, fake.aliases[ALIAS]
-    assert '"action":"carry","result":"refused","reason":"seal"' in err and '"markers":2' in err
-    assert gen2 != gen1 and parsed[0] == "doc_c" and sorted(parsed[1:]) == ["doc_a", "doc_b"]
-    assert _doc_points(fake, gen2, DOC_A) == original
-    assert all(m.get("carried_from") is None for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d))
+    planned = damage == "page" and where != "copy after the documents"
+    first, second = (["doc_a", "doc_c"], ["doc_b"]) if planned else (["doc_c"], ["doc_a", "doc_b"])
+    if planned and where == "copy":
+        second = []
+    assert (sorted(parsed[:len(first)]), sorted(parsed[len(first):])) == (first, second)
+    assert ('"action":"carry","result":"refused","reason":"seal"' in err) is bool(second)
+    assert not second or f'"markers":{len(second)}' in err
+    assert gen2 != gen1 and _doc_points(fake, gen2, DOC_A) == original
+    assert _doc_points(fake, gen2, DOC_B) == _doc_points(fake, gen1, DOC_B)
+    embedded = {m["doc_id"] for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d) if m.get("carried_from") is None}
+    assert embedded == ({DOC_A, DOC_B} if second else {DOC_A})
 
 
 @pytest.mark.parametrize("both_markers", [False, True])
