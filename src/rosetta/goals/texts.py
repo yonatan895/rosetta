@@ -135,8 +135,9 @@ HUNG: Final = ("the last test run of exactly these files did not end by itself. 
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
 HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")
-ASK_FOR_ACCESS: Final = ("{system} refused your programs an access in {n} runs of this goal: {names}. Try no other name. Ask your user with ask_user what "
-                         "the programs may use, because refusals that add up can suspend the user of all test runs.")
+# The names stand on lines of their own, because whole lines are left out for the words of a held-back test.
+ASK_FOR_ACCESS: Final = ("{system} refused your programs an access in {n} runs of this goal. Try no other name. Ask your user with ask_user what "
+                         "the programs may use, because refusals that add up can suspend the user of all test runs. The names:\n{names}")
 AGREEMENT: Final = "The proposal {code}; {stands}:"
 STANDS: Final = {"agreed": "the user agreed to it", "waits": "it waits for the user's yes",
                  "passed": "all of it passed, and what the user has asked for since needs a new proposal"}

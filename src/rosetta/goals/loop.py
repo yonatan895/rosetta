@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rosetta.goals import texts
+from rosetta.goals.door import Door
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of, since
 from rosetta.logs import json_log
@@ -75,9 +76,10 @@ Model = Callable[[Sequence[Message], Sequence[Message], bool], Awaitable[Reply]]
 Gate = Callable[[bool], Awaitable[str | None]]  # what is missing, or None
 
 
-def messages(rows: Sequence[Row]) -> list[Message]:
-    """What the model is sent: everything since the newest start, each result behind its call, whatever its user wrote before it came."""
-    begun = since(list(rows), "start")
+def messages(rows: Sequence[Row], door: Door | None = None) -> list[Message]:
+    """What the model is sent, as it passed the `door`: everything since the newest start, each result behind its call, whatever its user wrote
+    before it came."""
+    begun = since((door or Door()).heard(rows), "start")
     said = of(begun, "question", "message")
     results = {one["tool_call_id"]: one for one in said if one["role"] == "tool"}
     sent = [*(of(begun, "start") or [[]])[0]]
@@ -175,10 +177,11 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
     """Work until the model writes to the user and `gate(may it still call)` finds nothing missing, or it does nothing more; then the turn ends
     with the row `end`. `state()` is what a new conversation begins with. A call that `Stop` breaks off stays open, and is made again when the
     task goes on."""
-    specs = [tool.spec for tool in tools.values()]
+    specs, door = [tool.spec for tool in tools.values()], Door()
 
-    async def asked(sent: Sequence[Message], may_call: bool) -> Reply:
-        return await model([_readable(one) for one in sent], specs, may_call)
+    async def asked(rows: Sequence[Row], may_call: bool) -> Reply:
+        """The only way to the model. It takes rows, so that no text goes around the door."""
+        return await model([_readable(one) for one in messages(rows, door)], specs, may_call)
 
     async def made(call: Message, before: int) -> str:
         """What a call brought. `before` it the goal made so many."""
@@ -193,7 +196,7 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
 
     while True:
         rows = log.rows(task)
-        sent, every = messages(rows), calls_of(of(rows, "message"))
+        sent, every = messages(rows, door), calls_of(of(rows, "message"))
         if todo := unanswered(sent):  # one after another, each written down before the next
             call = todo[0]
             try:
@@ -224,11 +227,11 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
         if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):
-            note = await asked([*sent, {"role": "user", "content": texts.HANDOVER}], False)
+            note = await asked([*rows, Row("message", {"role": "user", "content": texts.HANDOVER}, 0.0)], False)
             log.add(task, note.used, ("start", [*(one for one in sent if one["role"] == "system"), {
                 "role": "user", "content": texts.GO_ON.format(state=state(), note=note.message.get("content") or "(nothing)")}]))
             continue
-        reply = await asked(sent, not why)
+        reply = await asked(rows, not why)
         message = {"role": "assistant", **reply.message}
         if why or reply.cut:
             message.pop("tool_calls", None)

@@ -37,6 +37,7 @@ from rosetta.goals.agreement import (
     proposal_from,
     test_of,
 )
+from rosetta.goals.door import heard
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, newest, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, args_of, calls_of, fit
@@ -59,7 +60,6 @@ NAMES_SHOWN = 10
 NO_ACCESS_RUNS = 3  # from this one on the model is told to ask its user, because refusals that add up can suspend the user of the jobs
 _NO_ACCESS_RE = re.compile(r"\bIEC150I 913-|\bICH408I\b|\bTSS7\d{3}E\b")  # of an open, and of two security products
 _DATA_SET_RE = re.compile(r"\b[A-Z][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7})+")
-HELD_RECORD_MIN, IN_A_LINE_MIN = 4, 8  # characters of a held-back test that hide a line, and of its output within a longer line
 SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
 _TEXT: Mapping[str, Any] = {"type": "string"}
 type Second = Callable[[str, str, Callable[[Sequence[AgreedTest]], Proposal]], Awaitable[Proposal]]
@@ -85,7 +85,7 @@ def users_words(rows: Sequence[Row]) -> str:
 
 def sites_words(rows: Sequence[Row], most: int) -> str:
     """What the live tools brought, as it came, for the second writer: the newest reads, up to so many characters."""
-    came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
+    came = {body["tool_call_id"]: body["content"] for body in of(heard(rows), "message") if body["role"] == "tool"}
     kept: dict[str, str] = {}
     for text in (came.get(body["call"], "") for body in reversed(of(rows, "read")) if body["got"] and body["source"] != "manuals"):
         read = text.partition("\n")[2]  # the first line tells the time, so without it the same thing read twice is one
@@ -123,27 +123,6 @@ def left_of(rows: Sequence[Row]) -> dict[str, str | None]:
     """The runs whose data may still be on z/OS, each with the number of its job where that is known."""
     gone, numbers = {body["id"] for body in of(rows, "cleared")}, {body["id"]: body["job"].get("number") for body in of(rows, "ran")}
     return {body["id"]: numbers.get(body["id"]) for body in of(rows, "job") if body["id"] not in gone}
-
-
-def without_held(text: str, rows: Sequence[Row], hides: Callable[[str], bool] = lambda _: False) -> str:
-    """What comes back from the site, without the lines that hold words of a held-back test, and those that `hides` names. A read may meet
-    them there and so may a later run, because a program can keep what it was given. A short output such as NONE stands in many texts, so it
-    hides only a line that is nothing else."""
-    known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
-    held = [test for test in [*brought(rows), *(
-        case.test for body in of(rows, "proposal") for case in proposal_from(body["text"]).cases)] if not test.shown]
-
-    def words(records: Iterable[str]) -> set[str]:
-        return {word for word in map(str.strip, records) if len(word) >= HELD_RECORD_MIN and _json(word)[1:-1] not in known}
-    given, wanted = words(word for test in held for word in (*test.input, test.argument)), words(word for test in held for word in test.output)
-    inside = given | {word for word in wanted if len(word) >= IN_A_LINE_MIN}
-    lines = text.split("\n")
-    kept = [line for line in lines if line.strip() not in wanted and not any(word in line for word in inside) and not hides(line)]
-    return "\n".join(kept) + (f"\n{texts.LEFT_OUT.format(n=len(lines) - len(kept))}" if len(kept) < len(lines) else "")
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False)
 
 
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
@@ -448,7 +427,6 @@ class Goal:
         found = came or await self._run(call, case, proposal, stored, keep=len(proposal.cases))
         wrote = self._wrote(proposal, case)
         ok, text = judged(case, found, wrote, self.place.system) if name else (False, tried(found, wrote, self.place.system))
-        text = without_held(text, self.rows())
         if came:
             return f"{texts.SAME_RUN}\n{text}"
         return text if ok else text + await self._explained(found, _with_languages(proposal, stored), case.start)
@@ -462,7 +440,7 @@ class Goal:
         shown = {body["id"] for body in of(rows, "job") if body["shown"]}
         n, names = no_access(body for body in of(rows, "ran") if body["id"] in shown)
         ask = n >= NO_ACCESS_RUNS and no_access([{"evidence": {"said": found.said, "code": found.code}}])[0]
-        more = texts.ASK_FOR_ACCESS.format(system=self.place.system, n=n, names=some(names) or "it names no data set") if ask else ""
+        more = texts.ASK_FOR_ACCESS.format(system=self.place.system, n=n, names=some(names).replace(", ", "\n") or "it names no data set") if ask else ""
         return "".join(f"\n{one}" for one in (told, more) if one)
 
     def _wrote(self, proposal: Proposal, case: Case) -> str:
@@ -577,7 +555,7 @@ class Goal:
             found = await self._check(proposal, stored)
             self.log.add(self.task, ("verdict", found))
         if faults := faults_of(found):
-            return texts.FAILED.format(faults=fit(without_held("\n\n".join(faults), self.rows()), self.limits.one_result)) if more else None
+            return texts.FAILED.format(faults=fit("\n\n".join(faults), self.limits.one_result)) if more else None
         failed, told = held_failures(found), sum(one["agreed"] == proposal.code and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
         if not failed or not more or told > 1:
             return None

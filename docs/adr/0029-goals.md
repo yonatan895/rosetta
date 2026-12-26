@@ -35,10 +35,12 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in new data sets of its own, the held-back ones
    once all others passed. It hands in only complete files, and none that were checked since its user's last words. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.
-5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model. Two ways lead around that: a read, and a run of a program
-   that kept what it was given. So data sets and jobs of runs are refused, and both come without each line that names a held-back run or holds words of such a test: an input or argument
-   of four characters, an output of eight, or a shorter one that is the whole line. *What the door cannot see:* a copy in another form, a shorter record, and what
-   the user writes about it. Before a run the data of the last one are deleted.
+5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model, whoever writes it: a read, a run of a program that kept what it was
+   given, the summary and the note that a new conversation begins with. Every request is made of rows that passed this door, so a text that is added later passes it too. It takes out
+   each line that names a held-back run, speaks of such a test by its name, or holds words of it that the model did not know before: an input or argument of four characters, an
+   output of eight, or a shorter one that is the whole line. Data sets and jobs of runs are refused, and before a run the data of the last one are deleted. *What the door cannot see:*
+   a copy in another form, a shorter record, and what the user writes about it. *What the count of these lines tells:* that such words stood there, so a program that prints many
+   made-up words can find some of them. *The price:* a line of a manual that holds them by chance is missing too.
 6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept back. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends. Before that only a person's
    stop ends a task. What lets it wait, and when a model that gets nowhere ends its turn, stands in [the contract](../agent.md#goals).

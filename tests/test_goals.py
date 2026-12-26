@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from itertools import pairwise
@@ -24,14 +26,15 @@ from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
-from rosetta.goals.goal import Goal, judged, proposal_of, without_held
+from rosetta.goals.door import Door, heard
+from rosetta.goals.goal import Goal, judged, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
-from rosetta.goals.place import evidence_of
+from rosetta.goals.place import Language, Seen, Spoken, evidence_of
 from rosetta.goals.reads import first_look
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import read_texts, with_source
@@ -67,7 +70,8 @@ def answer(text: str) -> Callable[[Rig], object]:
 
 
 def tool_texts(rig: Rig) -> list[str]:
-    return [body["content"] for body in of(rig.rows(), "message") if body["role"] == "tool"]
+    """What the model got for its calls."""
+    return [body["content"] for body in of(heard(rig.rows()), "message") if body["role"] == "tool"]
 
 
 def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -284,7 +288,7 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
         if len(rig.sources.clients.zowe.asked) > 1:  # type: ignore[union-attr]
             raise ZoweMCPError("not_found", "")
         runs = [f"{run} ran as DEMO{run[-4:]}" for run in rig.stand.started()]
-        return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", "202611 BEGINS", *runs, "the end"])
+        return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", "202611 BEGINS", *runs, "J0THER01 is of another task", "the end"])
 
     def run_id(shown: bool) -> str:
         return next(body["id"] for body in reversed(of(rig.rows(), "job")) if body["shown"] is shown)
@@ -297,10 +301,11 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
                                line(call("dataset_read", {"dataset": "SITE.NONE"})), line(WHOLE), line(text="Done."),
                                line(call("propose", PROPOSAL)), line(text="Proposed."), line(shows, call("run_test", {"test": "all together"})), line(text="Done."),
                                second=[SECOND.replace("input:", "argument: 202611\ninput:")]), **zos(everything))
+    rig.log.add("another", ("job", {"id": "J0THER01", "work": "c1", "shown": False, "test": "theirs"}))
     assert rig.play(new, agree) == ["proposes", "passed"]
     listed, by_name, refused = tool_texts(rig)[-5:-2]
     assert by_name == texts.NO_TEST.format(name="blank lines", names="two keys, all together")
-    assert "the end" in listed and "3 lines are left out" in listed and listed.count(" ran as DEMO") == 2
+    assert "the end" in listed and "4 lines are left out" in listed and listed.count(" ran as DEMO") == 2
     assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
     page = said(rig.order("result"), "data")
@@ -308,6 +313,104 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
     assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
     assert rig.play(answer("Show what it kept."), agree) == ["proposes", "not_finished"] and SECRET in (tmp_path / "kept").read_text()
     assert "\nA 1\n" in tool_texts(rig)[-1] and "lines are left out" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent), "nor by a later run"
+
+
+class Keeps:
+    """The place of a system on which every program keeps what it gets and gives, and shows all that was ever kept and every run when the `dice` say so."""
+
+    system, silent_since = "SYSA", None
+
+    def __init__(self, dice: random.Random) -> None:
+        self.dice, self.kept, self.runs = dice, list[str](), list[str]()
+
+    async def spoken(self) -> Spoken:
+        return Spoken({name: Language(name.upper(), "- as it is", "It wrote", False) for name in ("awk", "sh")}, "")
+
+    async def start(self, run: dict[str, Any]) -> dict[str, str]:
+        self.runs.append(run["id"])
+        return {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"}
+
+    async def look(self, run: dict[str, Any]) -> Seen:
+        keys = [line.split()[0] for line in run["input"] if line]
+        right = [*(["REPORT KEYS"] if run["start"] == "RUN" else []), *(f"{key} {keys.count(key)}" for key in dict.fromkeys(keys))]
+        self.kept += filter(None, [run["argument"], *run["input"], *right])
+        refused = [f"IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.{one.split()[0]}.K1" for one in self.kept[-9:]]
+        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.runs]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
+            {"return_code": 12, "said": refused}] * 2)
+        return Seen("done", {"ran": "ended", "return_code": 0, "output": right} | more, {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"})
+
+    async def delete(self, run: str, number: str | None) -> list[str]:
+        return []
+
+
+def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever_adds_a_text(tmp_path: Path) -> None:
+    """Plays of random steps, results and answers, each with a window so small that new conversations begin all the time."""
+    theirs, own, name, prose = "SECRET.KEY", "OWNERS.KEY", "a case of the second writer", "PROSE OF THE SECOND WRITER"
+    second = f"{prose}\n```\ntest {name}, held back\ninput:\n|{theirs}\n|\n|{theirs}\noutput:\n|REPORT KEYS\n|{theirs} 2\n```\n{prose}"
+    mine = f"tests:\ntest mine, held back\ninput:\n|{own}\noutput:\n|REPORT KEYS\n|{own} 1"
+    requests, hidden = Counter[str](), Counter[str]()
+
+    def with_words(rig: Rig, *kinds: str) -> list[tuple[str, str]]:
+        return [(kind, json.dumps(body)) for kind, body, _ in rig.rows() if kind in kinds]
+
+    async def passages(_query: str) -> list[dict[str, Any]]:
+        return [{"cite": "BOOK, p. 1", "title": "Book", "heading": "Keys", "text": f"Such as {own}.\nThe end."}]
+
+    def played(seed: int) -> Rig:
+        dice = random.Random(seed)
+        place = Keeps(dice)
+
+        class AnyStep(Script):
+            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool) -> Reply:
+                if not tools:
+                    self.heard.append(json.dumps(messages))
+                    return Reply({"content": second}, answer_tokens=10)
+                self.sent.append(json.dumps(messages))
+                last, n = str(messages[-1]["content"]), len(self.sent)
+                requests["hand over" if last == texts.HANDOVER else "last words" if not may_call else "new conversation" if last.startswith(texts.GO_ON[:9])
+                         else "finding" if last.startswith("Not finished.") else messages[-1]["role"]] += 1
+                if last == texts.HANDOVER or not may_call:
+                    return Reply({"content": "My note."})
+                held = [one for one in (theirs, own, name) if any(one in body for _, body in with_words(rig, "task", "tests", "proposal"))]
+                if held and dice.random() < 0.1:
+                    rig.log.add(rig.task, ("message", {"role": "user", "content": "\n".join(["A text of a later release.", *(f"This test: {one}" for one in held), "The end."])}))
+                write = [call("write_file", {"name": one, "text": f"# {n}"}) for one in ("COUNT", "RUN")]
+                propose, read = call("propose", {**PROPOSAL, "goal": f"Count the keys, {n}."}), call("dataset_read", {"dataset": "SITE.NAMES"})
+                todo = dice.choice([[propose], [propose], [read]] if not of(rig.rows(), "proposal") else [
+                    write, write, [], [], [], [read], [call("run_test", {"test": "two keys"})], [call("run_test", {"input": f"Z{n}"})], [call("manuals_search", {"query": "keys"})],
+                    [call("ask_user", {"question": "Which?"})], [propose] if n % 5 == 0 else []])
+                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, dice.random() < 0.03, dice.choice((1000, 1000, 1000, 9000)), answer_tokens=10)
+
+        def step(rig: Rig) -> object:
+            if not rig.task:
+                return rig.order("new", text=dice.choice((GOAL, f"{GOAL}\n{mine}")), system="SYSA")
+            if state_of(rig.rows()) == "proposes" and dice.random() < 0.8:
+                return agree(rig)
+            n = len(rig.rows())
+            return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
+
+        rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
+                  **zos(lambda: "\n".join([*place.kept, *(f"{run} ran" for run in place.runs), "the end"])))
+        rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
+        rig.play(*[step] * 6)
+        return rig
+
+    for rig in map(played, range(20)):
+        rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
+        words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+        for one in (theirs, own, name, prose):
+            at = next((n for n, (kind, body) in enumerate(rows) if kind in ("task", "tests", "proposal") and one in body), len(rows))
+            words += [] if any(one in body for _, body in rows[:at]) else [one]  # else it was said before anybody held it back
+        assert not [one for one in words for sent in rig.model.sent if one in sent]
+        assert not [one for one in words for sent in rig.model.heard if one in sent and prose not in sent], "nor does the second writer hear it, who could show it"
+        read = {one for body in of(rig.rows(), "proposal") for case in proposal_from(body["text"]).cases if case.test.name in body["read"] for one in case.test.input}
+        assert read.isdisjoint(words), "and no page says that the model read it"
+        door, every = Door(), rig.rows()
+        assert all(door.heard(every[:n]) == heard(every[:n]) for n in (9, len(every) // 2, len(every), 5)), "what was sent once is sent like that again"
+        hidden.update({kind for kind, body in rows if kind in ("start", "question", "message") and any(one in body for one in words)})
+        hidden.update(one for one in words if one in (theirs, own, name))
+    assert sum(requests.values()) > 400 and min(requests[one] for one in ("hand over", "last words", "new conversation", "finding", "tool", "user")) > 0, requests
+    assert min(hidden[one] for one in ("start", "question", "message", theirs, own, name)) > 2, hidden  # in so many plays the door had it to hide
 
 
 def test_an_answer_brings_a_test_of_which_the_model_learns_only_that_there_is_one(tmp_path: Path) -> None:
@@ -392,7 +495,8 @@ def test_an_answer_that_holds_a_test_in_another_form_does_nothing(tmp_path: Path
 def test_a_line_is_left_out_that_holds_an_input_or_a_long_output_or_is_a_short_one() -> None:
     held = AgreedTest("spring", input=("SPRING",), output=("NONE", "TOTALS OF MAY"), shown=False, argument="2026")
     text = "NONE\nRETENTION: NONE\nIN SPRINGFIELD\nTHE TOTALS OF MAY\nIN 2026"
-    assert without_held(text, [Row("task", {"tests": [asdict(held)]}, 0.0)]) == f"RETENTION: NONE\n{texts.LEFT_OUT.format(n=4)}"
+    rows = [Row("task", {"tests": [asdict(held)]}, 0.0), Row("question", {"role": "user", "content": text}, 0.0)]
+    assert heard(rows)[1].body["content"] == f"RETENTION: NONE\n{texts.LEFT_OUT.format(n=4)}"
 
 
 def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> None:
@@ -534,7 +638,8 @@ def test_after_three_refused_accesses_the_model_is_told_to_ask_and_the_page_name
                                line(call("ask_user", {"question": "What may they read?"})), line(text="I wait.")))
     assert rig.play(new, agree) == ["proposes", "asks"]
     first, second, third, fourth, passes = tool_texts(rig)[-6:-1]
-    assert not any("Ask your user" in one for one in (first, second, passes)) and "in 3 runs of this goal: SITE.PAY.N1, SITE.PAY.N2. Try no other name." in third
+    assert not any("Ask your user" in one for one in (first, second, passes)) and "in 3 runs of this goal. Try no other name." in third
+    assert third.endswith(" The names:\nSITE.PAY.N1\nSITE.PAY.N2"), "each on a line of its own, as one that is held back hides its line"
     assert "in 4 runs" in fourth and "In 4 of the test runs SYSA refused the programs an access: SITE.PAY.N1, SITE.PAY.N2, SITE.PAY.N3." in said(rig.order("result"))
 
 

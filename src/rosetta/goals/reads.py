@@ -1,8 +1,8 @@
 """What a goal reads: the manuals through the agent's own search, and the live tools of the chat by their own records, each with the rights
 that the groups of its user have at that moment (ADR-0029).
 
-What is held back from the model does not come in through a read either: the data and jobs of runs are refused by name, and a line that
-names a run with a held-back test, or holds a record of one, is left out and counted.
+The data and jobs of runs are refused by name, because a held-back test could be read there. A read is written down as it came: what of it the
+model gets is the door's to say.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from rosetta.agent.tools import TOOLS
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.goal import without_held
+from rosetta.goals.door import names_in
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of, since
 from rosetta.goals.loop import Refused, Stop, Tool
@@ -229,7 +229,7 @@ class Reads:
 
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
         sources, source, where, system = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], ""
-        rows, groups = self.log.rows(self.task), self._groups()
+        groups = self._groups()
         if source == "zos" and (turn := sources.systems(groups)) is not None:
             there = turn.take(args) or turn.take({**args, ARGUMENT: self.system})
             if there is None:
@@ -244,17 +244,16 @@ class Reads:
         if code_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
         runs = self._runs()
-        if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in _words(_json(asked.sent))):
+        if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):
             raise Refused(texts.A_RUN)
         asked = asked.on(system)
         async with sources.place(source):
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
-        held = {name for name, shown in runs.items() if not shown}
-        text = without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, lambda line: not held.isdisjoint(_words(line))) if seen.has_content else ""
+        text = seen.prompt_block(self.limits.one_result // 3)[0] if seen.has_content else ""
         self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
-                   ours=not_its_own(seen, text) if text else [])
+                   ours=not_its_own(seen, text) if text else [], held=[one for one in dict.fromkeys(names_in(text)) if runs.get(one) is False])
         if seen.code == "logon_failed":
             raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))
         if not text:
@@ -304,7 +303,3 @@ def _framed(text: str) -> str:
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
-
-
-def _words(text: str) -> list[str]:
-    return re.findall(r"[A-Z0-9#$@]+", text.upper())
