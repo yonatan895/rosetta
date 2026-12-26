@@ -852,7 +852,7 @@ def test_operator_keys_check_refuses_an_entry_without_its_birth_fields(monkeypat
     monkeypatch.setattr(operator_keys, "OPERATOR_KEYS", entries)
     want = (f"{name} lacks {lacks}" if lacks else
             f"{name} is derived, and no key is born derived: derive the value from its source key instead of adding a key")
-    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/operator_keys.py: {want}"]
+    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/key_table.py: {want}"]
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):

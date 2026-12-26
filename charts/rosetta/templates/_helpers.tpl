@@ -1095,7 +1095,7 @@ true
 
 {{/*
 The GitLab reads' render guards (ADR-0017 D4), the mapper's in
-model_config._tool_research_gitlab in the same order; messages name keys, never values. The
+model_config.tool_research_config in the same order; messages name keys, never values. The
 agent is the GitLab gateway's second caller (ADR-0014 D4 as amended): the gateway is deployed,
 the agent's callers are closed to this namespace, the agent has a bearer Secret of its own
 (never Open WebUI's, the Splunk tool's, the mode's or a z/OS read's) and sign-in roles are listed.

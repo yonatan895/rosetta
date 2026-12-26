@@ -744,7 +744,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
             acts_with="STATE_OF_PLAY_ENABLED", lifecycle="switch"),
     # What the feedback store also keeps (ADR-0005, live and failed turns; replay of rated answers); the
-    # notice the chart shows Open WebUI's users names it from the switch. model_config.feedback_config
+    # notice the chart shows Open WebUI's users names it from the switch. model_config._store_is_on
     # refuses each without the store.
     Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "

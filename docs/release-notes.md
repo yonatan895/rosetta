@@ -4592,7 +4592,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-26 Every fault of the settings is named at once (proposed 2026-12-26)
 
-- `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each. Some checks still come
+- `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each. What only the config check
+  judges, such as `METRICS_ENABLED=maybe`, still gives a `WARNING:` line and exit code 0. Some checks still come
   alone: first what it needs before that, such as `NAMESPACE`; last `SITE_EVAL_ARMS` and what only the chart refuses.
 - You do nothing: no key, default or message has changed. Five small things differ:
 - A key that is wrong itself gets its own line only. What depends on it is checked when it is right.
