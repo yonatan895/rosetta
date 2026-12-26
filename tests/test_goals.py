@@ -1278,6 +1278,44 @@ def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp
     assert rig.play(new) == ["proposes"] and texts.NO_TOOLS in pages[1] and "waits for its turn" in pages[1]
 
 
+@pytest.mark.parametrize(("ends", "why"), [("not_finished", "the last was cut at its length limit"), ("paused", "SYSA has no space for the programs and their input")])
+def test_a_task_at_rest_says_its_own_reason_while_none_can_go_on_and_its_users_word_sends_nothing_yet(tmp_path: Path, ends: str, why: str) -> None:
+    class NotYet(Script):
+        checks, ready = 0, False
+
+        async def check(self) -> None:
+            self.checks += 1
+            if not self.ready:
+                raise NoTools
+
+    lines = (*PROPOSES, *[line(text="So", cut=True)] * (3 if ends == "not_finished" else 0), line(WHOLE, RUN), line(text="Done."))
+    first, no_space = Rig(tmp_path, Script(*lines)), {"code": "not_ready", "why": "no_space", "final": False}
+    first.play(new)
+    first.stand.refuse = no_space if ends == "paused" else None
+    assert first.play(agree) == [ends]
+    first.log.close()
+    rig = Rig(tmp_path, model := NotYet(*lines))
+    rig.stand.refuse = first.stand.refuse
+
+    async def checked(n: int) -> str:
+        async with asyncio.timeout(5):
+            while model.checks < n:
+                await asyncio.sleep(0.002)
+        return said(rig.order("result"))
+
+    async def played() -> tuple[str, str]:
+        async with rig.working():
+            assert why in (page := await checked(2)) and texts.NO_TOOLS not in page
+            rig.order("answer", text="go on")
+            assert texts.NO_TOOLS in (page := await checked(5)) and why not in page and not rig.stand.refused and not model.sent
+            model.ready = True
+            state = await rig.rests()
+            rig.stand.refuse = None
+            rig.order("answer", text="go on")
+            return state, await rig.rests()
+    assert asyncio.run(played()) == ("passed" if ends == "not_finished" else "paused", "passed") and rig.stand.refused == (0 if ends == "not_finished" else 3)
+
+
 def test_after_a_new_start_too_a_task_says_why_it_cannot_go_on_and_since_when(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """The log line has the code of the answer, and nothing that the server wrote."""
     minutes, pages, codes = [0], [], (401, 401, 404, 400, 503)
