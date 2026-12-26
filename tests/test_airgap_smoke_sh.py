@@ -48,15 +48,18 @@ def smoke_tree(tmp_path):
     return tmp_path
 
 
+TRACED = {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otelcol:4318", "TRACE_QUERY_URL": "http://o2:5080", "TRACE_QUERY_USER": "ops@example.invalid",
+          "TRACE_QUERY_PASSWORD": "stub-secret", "TRACE_TIMEOUT": "0"}
+
+
 def _run_smoke(tree, **env):
+    """It passes as it is, so whatever a test changes is what makes it fail."""
     return run_sh(tree / "scripts" / "airgap" / "smoke.sh", {
-        "PATH": system_path(tree / 'bin'), "NAMESPACE": "test-ns", "QUERY": "IEA500I test",
-        "TRACE_QUERY_URL": "http://o2:5080", "TRACE_QUERY_USER": "ops@example.invalid",
-        "TRACE_QUERY_PASSWORD": "stub-secret", "TRACE_TIMEOUT": "0", **env}, tree)
+        "PATH": system_path(tree / 'bin'), "NAMESPACE": "test-ns", "QUERY": "IEA500I test", "OTEL_EXPORTER_OTLP_ENDPOINT": "off", **env}, tree)
 
 
 def test_smoke_dryrun_succeeds(smoke_tree):
-    r = _run_smoke(smoke_tree, AIRGAP_DRYRUN="1")
+    r = _run_smoke(smoke_tree, AIRGAP_DRYRUN="1", **TRACED)
     assert r.returncode == 0, r.stderr
     assert "[dryrun]" in r.stdout
     assert "healthz" in r.stdout
@@ -80,8 +83,7 @@ def _host_tools(tree):
 def test_smoke_uses_oc_when_kubectl_missing(smoke_tree):
     """With tracing off, so no trace is looked for and no setting of a trace backend is needed."""
     (smoke_tree / "bin" / "kubectl").unlink()
-    r = _run_smoke(smoke_tree, PATH=os.pathsep.join([str(smoke_tree / "bin"), *_host_tools(smoke_tree)]),
-                   OTEL_EXPORTER_OTLP_ENDPOINT="off", TRACE_QUERY_URL="")
+    r = _run_smoke(smoke_tree, PATH=os.pathsep.join([str(smoke_tree / "bin"), *_host_tools(smoke_tree)]))
     assert r.returncode == 0, r.stderr
     assert "Smoke query returned hits" in r.stdout
     assert "Tracing:       OFF (disabled)" in r.stdout
@@ -89,7 +91,7 @@ def test_smoke_uses_oc_when_kubectl_missing(smoke_tree):
 
 def test_smoke_clean_skip_on_empty_collection(smoke_tree):
     # Exit 3 from python container indicates empty collection -> skip
-    r = _run_smoke(smoke_tree, SEARCH="3", OTEL_EXPORTER_OTLP_ENDPOINT="http://otelcol:4318")
+    r = _run_smoke(smoke_tree, SEARCH="3", **TRACED)
     assert r.returncode == 0, r.stderr
     assert "SKIP: nothing ingested yet" in r.stdout
     assert "INFRASTRUCTURE READY (Corpus not yet ingested)" in r.stdout
@@ -135,7 +137,7 @@ def _smoke_against_openobserve(tree, *, present=True, **env):
             return 401, {}
         return 200, {"hits": [{"trace_id": "t"}] if present else []}
     with contextlib.closing(FakeHttpServer(respond)) as server:
-        r = _run_smoke(tree, **{"TRACE_QUERY_URL": server.url, "TRACE_QUERY_USER": OO_USER,
+        r = _run_smoke(tree, **{**TRACED, "OTEL_EXPORTER_OTLP_ENDPOINT": "", "TRACE_QUERY_URL": server.url, "TRACE_QUERY_USER": OO_USER,
                                 "TRACE_QUERY_PASSWORD": OO_PASSWORD, **env})
         return r, server.requests
 
@@ -182,7 +184,7 @@ def test_smoke_trace_misconfiguration_fails_closed(smoke_tree, env, message):
     # Smoke's own refusal is reachable with an external collector: on the bundled
     # path an empty value is treated as unset (the task runner exports empty
     # operator keys) and defaulted from OpenObserve's Secret.
-    r = _run_smoke(smoke_tree, OTEL_EXPORTER_OTLP_ENDPOINT="http://collector.platform:4318", **env)
+    r = _run_smoke(smoke_tree, **{**TRACED, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.platform:4318", **env})
     assert r.returncode == 1
     assert f"FAIL: tracing is enabled: {message}" in r.stderr
 
@@ -243,7 +245,7 @@ case "$content" in
 esac
 """)
     try:
-        r = _run_smoke(smoke_tree, OTEL_EXPORTER_OTLP_ENDPOINT="off")
+        r = _run_smoke(smoke_tree)
     finally:
         for server in servers:
             server.shutdown()

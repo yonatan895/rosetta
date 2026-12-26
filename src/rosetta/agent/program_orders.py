@@ -199,6 +199,11 @@ def no_tests(fault: Exception | None) -> str:
     return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), _FORM])
 
 
+def sentences(reply: Mapping[str, Any]) -> str:
+    """What the service itself says in a reply."""
+    return "\n".join(line for kind, lines in reply.get("parts") or () if kind == "say" for line in lines)
+
+
 def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
     """The whole answer. What a program or the system wrote stands in a block, under the mark of a read of z/OS at the time `at`."""
     given = reply.get("parts")

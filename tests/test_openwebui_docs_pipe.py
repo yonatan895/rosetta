@@ -16,10 +16,12 @@ import json
 import logging
 import re
 import struct
+import sys
 import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any, get_args
 
 import httpx
@@ -1632,6 +1634,53 @@ def test_the_chat_id_decides_the_statement_and_the_reference(references_on, meta
     (request,), (body,) = fake.requests, fake.bodies()
     assert (request.headers.get("x-rosetta-chat"), body.get("temporary_chat")) == (stated, field)
     assert content.endswith(REFERENCE) is (stated is not None)
+
+
+CODE = "0123456789ab"
+
+
+@pytest.fixture
+def stored(monkeypatch) -> list[tuple[Any, ...]]:
+    """What the Pipe stores by Open WebUI v0.13.4's `models.chats.Chats`."""
+    kept: list[tuple[Any, ...]] = []
+
+    class Chats:
+        @staticmethod
+        async def upsert_message_to_chat_by_id_and_message_id(id, message_id, message, *, touch=True):
+            kept.append((id, message_id, message, touch))
+    module = ModuleType("open_webui.models.chats")
+    module.Chats = Chats  # type: ignore[attr-defined]
+    for name, one in {"open_webui": ModuleType("open_webui"), "open_webui.models": ModuleType("open_webui.models"), module.__name__: module}.items():
+        monkeypatch.setitem(sys.modules, name, one)
+    return kept
+
+
+@pytest.mark.parametrize("metadata, keeps", [
+    ({"chat_id": SAVED_CHAT, "message_id": "m1"}, True), ({"chat_id": f"local:{SAVED_CHAT}", "message_id": "m1"}, False), ({"chat_id": ""}, False)],
+    ids=["saved", "temporary", "no-chat"])
+def test_the_orders_that_fit_an_answer_become_its_buttons_and_stay_in_a_saved_chat(stored, metadata, keeps):
+    """A press sends the text in the user's name, so only a whole order that agrees, shows or stops is one. A stop is never the first,
+    which Open WebUI writes into the empty field on Tab."""
+    good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "agree 3f9a1c2b", "result of task 3f9a1c2b", "result of J1AA0001 on SYSA"]
+    bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "result of task 3F9A1C2B", "/reset", 7]
+    fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, *good, "stop task 3f9a1c2b"])))
+    content, events = run_pipe(fake, metadata=metadata)
+    shown = [*good[1:], good[0]]
+    assert [event["data"] for event in events if event["type"] == "chat:message:follow_ups"] == [{"follow_ups": shown}]
+    assert stored == ([(SAVED_CHAT, "m1", {"followUps": shown}, False)] if keeps else [])
+    assert content.startswith("Text.") and _final_status(events) == docs_pipe.JOB_ANSWERED
+
+
+@pytest.mark.parametrize("orders", [None, [], "agree 3f9a1c2b", ["Tell me more"]])
+def test_an_answer_without_an_order_has_no_button(stored, orders):
+    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(orders=orders))), metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
+    assert stored == [] and {event["type"] for event in events} == {"status", "source"}
+
+
+def test_an_answer_ends_as_ever_where_its_buttons_cannot_be_stored():
+    """No Open WebUI is installed here, as where its interface has changed: the buttons are gone after a reload, and nothing else."""
+    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["agree 3f9a1c2b"]))), metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
+    assert "chat:message:follow_ups" in {event["type"] for event in events} and _final_status(events) == docs_pipe.JOB_ANSWERED
 
 
 def test_answer_reference_never_follows_a_failure_text(references_on):

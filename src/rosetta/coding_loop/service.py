@@ -160,11 +160,11 @@ class Programs:
 
     def _list(self, store: TaskStore, owner: str, *, mine: bool) -> Answer:
         if not (listed := store.newest(owner, texts.LISTED, mine=mine)):
-            return _say((texts.NONE_OF_YOURS if mine else texts.NONE).format(system=self.system, orders=self._orders()))
+            return _say((texts.NONE_OF_YOURS if mine else texts.NONE).format(system=self.system, orders=self._orders())) | {"rows": []}
         parts: list[Part] = [("say", [(texts.YOURS if mine else texts.LIST).format(system=self.system)]), ("form", texts.told_list(listed))]
         if any(one.mine and one.state == "working" for one in listed) and (task := store.find(owner)) is not None:
             parts.append(("say", [texts.told_progress(task, store.before(task.id), store.now())]))
-        return {"parts": parts}
+        return {"parts": parts, "rows": texts.rows_of(listed)}
 
     def _result(self, store: TaskStore, owner: str, code: str | None) -> Answer:
         task = store.find(owner, code)

@@ -4549,6 +4549,23 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-26 Buttons for jobs and programs, and "my tasks" (proposed 2026-12-26)
+
+- Where jobs on a test system are on, the orders that fit an answer stand under it as buttons. A press sends the order as if the user had
+  typed it.
+- "my tasks" lists a user's programs on all systems, and the newest jobs apart.
+- You do nothing: the deploy installs the docs Pipe as always.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Hebrew sentences about passwords are read in their own order of words (proposed 2026-12-26)
+
+- The summary of a long chat, and the stored copy of questions, answers and rating comments, lose passwords that such sentences
+  announce. One that a sentence leaves open can stay. What was taken out before still is.
+- You do nothing. Records that are already stored stay as they are.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 A site can describe a language of its own for programs (proposed 2026-12-26)
 
 - `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).

@@ -31,6 +31,7 @@ from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import (
     next_page,
+    rows_of,
     shown,
     told,
     told_delete,
@@ -111,8 +112,8 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
             return read
         case "jobs":
             def listed() -> dict[str, Any]:
-                first, *rows = told_jobs(service.jobs(within_s=within_s))
-                return {"text": first, "lines": rows, "id": None}
+                first, *lines = told_jobs(jobs := service.jobs(within_s=within_s))
+                return {"text": first, "lines": lines, "id": None, "rows": rows_of(jobs)}
             return listed
         case "delete":
             job_id = named("id")

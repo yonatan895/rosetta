@@ -19,18 +19,19 @@ replaced by a fixed line. Logs hold counts only."""
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import itertools
 import re
 import time
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
 from rosetta import limits
-from rosetta.agent import read_findings, state_of_play
+from rosetta.agent import hebrew_passwords, read_findings, state_of_play
 from rosetta.agent.answer_core import client_history
 from rosetta.agent.answer_tools import (
     LEDGER_HEADER,
@@ -550,8 +551,8 @@ def _names(text: str) -> tuple[set[str], set[str]]:
     """The names a message uses in its own words, and those that may be a password.
 
     Own words: its sentences, or all of it when it is at most a few lines; a name that stands only
-    in a pasted log is not one. This is the one place that keeps a credential out of the list, by
-    where a name stands: after a word such as PASSWORD or LOGON on its line, or in a logon block.
+    in a pasted log is not one. A credential is kept out of the list by where a name stands: after a
+    word such as PASSWORD or LOGON on its line, in a logon block, or where `_said_in_hebrew` finds it.
     A password can have the shape of a member name, so there a member name is always taken for one;
     another name only as a value. It is a small guard, as is `without_credentials`: the full rules for
     logon text belong to the screening of z/OS text under mcp/, and these two have to ask them."""
@@ -586,7 +587,7 @@ def without_credentials(text: str) -> str:
     value goes whatever it is, a value in a sentence only when it has the look of a password. A
     password that no such word or form announces stays."""
     lines = text.split("\n")
-    return "\n".join(map(_replaced, lines, _credentials(lines), strict=True))
+    return "\n".join(map(_replaced, lines, _taken(lines), strict=True))
 
 
 def _screened(text: str, names: frozenset[str]) -> str:
@@ -601,7 +602,7 @@ def _screened(text: str, names: frozenset[str]) -> str:
         others.append([at for start, end in itertools.batched(edges, 2, strict=True) for at in range(start, end)])
     bare = ["".join(line[at] for at in places) for line, places in zip(lines, others, strict=True)]
     out = []
-    for line, places, found, found_bare in zip(lines, others, _credentials(lines), _credentials(bare), strict=True):
+    for line, places, found, found_bare in zip(lines, others, _taken(lines), _taken(bare), strict=True):
         gone = {at for span in found for at in range(*span)}.intersection(places)
         gone.update(at for span in found_bare for at in places[slice(*span)])
         runs = re.finditer("x+", "".join("x" if at in gone else " " for at in range(len(line)))) if gone else ()
@@ -619,6 +620,41 @@ def _replaced(line: str, spans: Iterable[tuple[int, int]]) -> str:
         kept += [line[at:start], REMOVED]
         at = end
     return "".join([*kept, line[at:]])
+
+
+def _taken(lines: Sequence[str]) -> Iterator[list[tuple[int, int]]]:
+    """Where the values stand in each line that go: what `_credentials` finds, and what Hebrew sentences give besides."""
+    starts = [0, *itertools.accumulate(len(line) + 1 for line in lines)]
+    said: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for start, end in _said_in_hebrew("\n".join(lines)):
+        at = bisect.bisect_right(starts, start) - 1
+        said[at].append((start - starts[at], end - starts[at]))
+    for at, found in enumerate(_credentials(lines)):
+        yield _joined([*found, *said[at]]) if at in said else found
+
+
+def _joined(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The same places, those that overlap as one."""
+    joined: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if joined and start < joined[-1][1]:
+            start, end = joined[-1][0], max(end, joined.pop()[1])
+        joined.append((start, end))
+    return joined
+
+
+def _said_in_hebrew(text: str) -> list[tuple[int, int]]:
+    """Where a Hebrew sentence gives a value with the look of a password. `_line_credentials` knows that look: it is asked in one
+    English sentence that gives all of them."""
+    asked = "password"
+    places: dict[int, tuple[int, int]] = {}
+    for start, end, token in hebrew_passwords.places(text):
+        if value := text[start:end].rstrip(".:!?*_="):  # a sign at its end would take the next value along
+            asked += " token=" if token else " is "
+            places[len(asked)] = start, end
+            asked += value
+    taken = _line_credentials(asked, hanging=False, block=False, logon=False) if places else []
+    return [places[at] for at, _ in taken if at in places]
 
 
 def _credentials(lines: Iterable[str]) -> Iterator[list[tuple[int, int]]]:
@@ -720,7 +756,7 @@ def _carried_names(previous: Sequence[str], shown: Sequence[str]) -> tuple[str, 
     secret: set[str] = set()
     for at, text in enumerate(shown, start=1):
         own, hidden = _names(text)
-        secret |= hidden
+        secret |= hidden.union(name for start, end in _said_in_hebrew(text) for name, _ in _line_names(text[start:end]))
         used.update(own)
         latest.update(dict.fromkeys(sorted(own), at))
     ranked = sorted((n for n in used if n not in secret), key=lambda n: (used[n], latest[n], n))

@@ -154,6 +154,12 @@ fixes land only there. It proves every condition again and upgrades a copy of th
 advisory that affects the pinned version is out for 14 days without a qualified import, the front end is switched off
 (K1).
 
+**A notice judged (proposed 2026-12-26):** GHSA-p369-m483-pcw7, Critical, published on 2026-12-17, names the pinned 0.13.4
+and is fixed in 0.13.5. By its own text it concerns only an installation with a terminal server connected. The chart
+connects none, the list of E1 refuses the paths that use or set up one, and the network rule of R2 lets the pod reach
+none. So the front end stays on after 2026-12-31 without an import, until one of these facts or the pin changes. The
+eleven other notices that name 0.13.4 are Medium or Low (2026-12-26).
+
 ### K1. One switch turns it off
 
 The volume is kept and the agent is not touched. A database that a newer version has converted comes back only from the
@@ -222,6 +228,22 @@ Built and off without `CHAT_COMPACT_AT_TOKENS`. A chat above the limits loses it
 *Refused:* keeping summaries in the agent's memory (replicas do not share it and a restart loses it); a store of the
 agent's own (a second home for the text of chats); a summary before the answer (its time would come out of the
 answer's); Open WebUI's own summaries (they need a background model and do not know the rules for reads).
+
+## Orders as buttons under an answer (proposed)
+
+Under an answer about a job, a program or a goal, the Pipe shows the orders that the agent names there, to agree, to see
+the result or to stop, as buttons ([contract](../agent.md#task-buttons)).
+
+- They stand in Open WebUI's own row for follow-ups; its own suggestions stay off. So there is no second Function, no page,
+  no further path in the list of E1 and no setting.
+- **V3:** a press sends the order as the user's next message, and the agent checks it like a typed one. The Pipe shows
+  only whole orders of a closed form and decides nothing. It still keeps no state.
+- **V2:** the Pipe writes these orders into that answer in the user's chat, as Open WebUI does with its own follow-ups,
+  because a task can outlast the page. It writes nothing else there and asks for no further parameter.
+
+*Refused:* an Action (its button stands under every answer, whatever that says); a page inside the answer (each press asks
+for a confirmation, unless its scripts get the rights of Open WebUI's own page); a sign or a word in place of the order
+(the user would not see what a press sends).
 
 ## Refused
 
