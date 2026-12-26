@@ -152,7 +152,8 @@
     when neither is left or the job is known to have ended.
     - Only paths of ids in the store are deleted. A task at work touches only what its own runs left.
     - What ended tasks left is looked after between tasks, each minute while a job may still go on, and by the daily
-      cleaning.
+      cleaning. Each run has a session of its own there (proposed 2026-12-26), because after a refusal a session deletes
+      nothing more: one that may not be deleted keeps only those of the same run behind it ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
     - On the spool the job's output is deleted too, but not that of a run that is "not known" or whose program was not
       started: its log can say why. That is tried once: an output whose deletion is refused, or during which the
       connection breaks, stays until JES deletes it by its own rules.

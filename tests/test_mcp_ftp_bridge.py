@@ -56,6 +56,7 @@ class FakeFTP:
     # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
     mvs_lists: dict[str, list[str] | Exception] | None = None
     no_file: str = "550 File not found"
+    getmultiline = None  # ftplib's; every reply here comes from the methods below
 
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -1065,6 +1066,8 @@ def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refus
         said = NOT_ON_SPOOL if answer.startswith(b"250") else REFUSED
         assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else said] * 4 + [HELD] * 4
         assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
+        # A session sends no filter after one that was refused.
+        assert sum(c.startswith("SITE JES") for c in srv.received_commands) == 4 * {"JESOWNER": 1, "JESJOBNAME": 2}.get(refused or "", 3)
 
 
 def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
@@ -2141,6 +2144,30 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> N
             with pytest.raises(bridge.TlsError):
                 connect(srv)
             assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
+
+
+def test_a_session_sends_no_more_commands_of_a_kind_that_z_os_refused() -> None:
+    """A security product can count what it refuses in one session. What is not there has other words and is asked for
+    again. The job filters are one kind; each verb is one for data sets and one for jobs."""
+    no, gone, done = "550 RETR fails: A.B. User not authorized.", "550 A.GONE not found", "250 done"
+    no_filter = "200 User READER is not authorized to filter on JESOWNER, JESOWNER remains READER"
+    steps = [  # a command, its reply, and whether z/OS gets it
+        ("RETR 'A.GONE'", gone, True), ("RETR 'A.GONE'", gone, True), ("RETR 'A.B'", no, True), ("RETR 'A.B'", no, False),
+        ("RETR 'A.C'", no, False), ("LIST 'A.*'", done, True), ("SITE FILETYPE=JES", done, True),
+        ("SITE JESOWNER=*", no_filter, True), ("SITE JESJOBNAME=*", no_filter, False), ("RETR JOB00001.2", done, True),
+        ("LIST JOB00001", no, True), ("LIST JOB00002", no, False), ("SITE FILETYPE=SEQ", done, True),
+        ("LIST 'A.*'", done, True), ("RETR 'A.C'", no, False)]
+    told = []
+    with _MiniFTPSServer(replies={command: f"{reply}\r\n".encode() for command, reply, sent in steps if sent}) as srv:
+        ftp = ftp_backend.connect(_config(host="127.0.0.1", port=srv.port, timeout_s=1.0))
+        for command, _, _ in steps:
+            try:
+                told.append((command, ftp.sendcmd(command)))
+            except ftplib.error_perm as exc:
+                told.append((command, f"refused: {exc}"))
+        ftp.quit()
+        assert srv.received_commands[2:-1] == [command for command, _, sent in steps if sent]
+    assert told == [(command, reply if reply[0] == "2" else f"refused: {reply}") for command, reply, _ in steps]
 
 
 def test_logon_free_connectivity_probe_never_sends_credentials(certs) -> None:
@@ -4270,6 +4297,14 @@ def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused
         assert ask(_JOBCARD) == (_NOT_FOUND, MEMBER_WIRES)
     assert ask({"library": LIB}, "member_list") == (_NOT_FOUND, ["LIST 'USER.JCL'", "LIST //'USER.JCL'"])
     assert ask.learned == (None, None)
+
+
+@pytest.mark.parametrize(("words", "sent"), [("User not authorized.", 1), ("not found", 4)], ids=["refused", "missing"])
+def test_auto_sends_a_name_that_z_os_refuses_in_one_form(words: str, sent: int) -> None:
+    with _MiniFTPSServer(replies={wire: f"550 RETR fails: {words}\r\n".encode() for wire in MEMBER_WIRES}) as srv:
+        cfg = _wire_config(srv, dataset_allowlist=(), library_allowlist=(LIB,), **_AUTO)
+        assert _said(_over_ftp(cfg, "dataset_read", _JOBCARD)) == _NOT_FOUND
+        assert [c for c in srv.received_commands if c.startswith("RETR")] == MEMBER_WIRES[:sent]
 
 
 @pytest.mark.parametrize(("failure", "code"), [
