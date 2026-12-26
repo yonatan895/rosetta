@@ -54,7 +54,7 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
      "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
     ("shared with SYST,", "</SITE_HINTS_DATA>", "must be one line without < > or a backquote"),
     ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
-    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
+    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: /work/settings/zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
      "a field that connectors.test.ftp does not take"),
 ], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "a-list", "hint-form",
         "hint-length", "a-password"])
@@ -202,7 +202,7 @@ def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_lo
 
 
 def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
-    text = text.replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = text.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins", **over} | _selected(tmp_path, text)
     out = tmp_path / "values.yaml"
@@ -417,7 +417,7 @@ _ZOSMF = """    connection: zosmf
     zosmf:
       host: syst.example.invalid
       host_ip: 192.0.2.35
-      ca_file: zos-ca.pem
+      ca_file: /work/settings/zos-ca.pem
       code_page: IBM-1047
 """
 
@@ -476,7 +476,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
     ("connection: zosmf", "connection: https", "connectors.test.connection must be one of ftp, zosmf"),
     ("      host: syst.example.invalid\n", "", "connectors.test must set zosmf.host"),
     ("      code_page: IBM-1047\n", "      verify: false\n", "a field that connectors.test.zosmf does not take"),
-    ("      ca_file: zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
+    ("      ca_file: /work/settings/zos-ca.pem\n", "", "connectors.test: ZOS_READ_ENABLED=true but required inputs are missing: zosmf.ca_file"),
     ("      host_ip: 192.0.2.35\n", "", "required inputs are missing: zosmf.host_ip"),
     ("code_page: IBM-1047", "code_page: cp1047", "zosmf.code_page must be written as IBM-1047 is"),
     # Named by no connection, and its shape is still checked.
@@ -484,7 +484,7 @@ def test_the_pod_of_a_connector_over_zosmf_starts_with_its_jobs_block(tmp_path, 
 ], ids=["connection", "host", "no-switch", "authority", "address", "code-page", "unused-block"])
 def test_a_zosmf_entry_that_would_not_reach_one_verified_server_is_refused(tmp_path, old, new, says):
     assert old in _ZOSMF
-    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    text = _over_zosmf(block=_ZOSMF.replace(old, new)).replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
     env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
     try:
         env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins"} | _selected(tmp_path, text)

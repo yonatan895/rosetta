@@ -302,7 +302,7 @@ if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! rollout_ready deploy/rag-splunk-gateway "$_wait"; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-splunk-gateway --tail=20 2>/dev/null || true
-        die "Splunk gateway rag-splunk-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false"
+        die "Splunk gateway rag-splunk-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images splunk_gateway
 fi
@@ -312,7 +312,7 @@ if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! rollout_ready deploy/rag-gitlab-gateway "$_wait"; then
         echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
-        die "GitLab gateway rag-gitlab-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false"
+        die "GitLab gateway rag-gitlab-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images gitlab_gateway
 fi
@@ -340,7 +340,7 @@ if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! rollout_ready deploy/rag-mcp-ftp "$_wait"; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-mcp-ftp --tail=20 2>/dev/null || true
-        die "z/OS bridge rag-mcp-ftp is not Ready within ${_wait}s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false"
+        die "z/OS bridge rag-mcp-ftp is not Ready within ${_wait}s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS"
     fi
     verify_running_images zos_bridge
 fi

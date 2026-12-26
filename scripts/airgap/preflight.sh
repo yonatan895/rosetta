@@ -193,7 +193,7 @@ zos_password_holders() {
 
 _refuse_stopped_logon() {
     _sl_who="the z/OS bridge (ZOS_READ_SECRET=$_sl_user)"
-    _sl_else="set ZOS_READ_ENABLED=false to deploy the rest"
+    _sl_else="set ZOS_READ_ENABLED=false and take its tools out of TOOL_RESEARCH_TOOLS to deploy the rest"
     if [ -n "${AIRGAP_SYSTEMS:-}" ]; then
         _sl_who="${_sl_name#rag-mcp-ftp-} of $ZOS_SYSTEMS_FILE"
         _sl_else="write enabled: false under that connector to deploy the others"

@@ -685,7 +685,8 @@ steps](deploy.md#owui-tool-research) have the tools, what each needs, the Secret
 
 <a id="rerank-probe"></a>
 This probe shows whether the reranker's scores are those of the model's own public card, and what to change if not. Set
-`RERANK_BASE_URL` and `RERANK_MODEL`, deploy, and run it before you set `RERANK_ENABLED=true`:
+`RERANK_BASE_URL` and `RERANK_MODEL`, deploy, and run it before you set `RERANK_ENABLED=true`. Validate and
+deploy then say that `RERANK_MODEL` has no effect on the service; the probe uses it all the same:
 
 ```bash
 kubectl -n "$NAMESPACE" exec deploy/rag-agent -- \
@@ -1416,6 +1417,7 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   until B's first agent pod is Ready, users read "The documentation index is not available right now. Retry later."
 - **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. When its deploy fails,
   nobody gets an answer until someone acts: use it only for a short build with you at the console.
+- **Open WebUI:** B's deploy replaces its only pod. Until the new one is Ready its page shows an error (`502` or `503`).
 - **Fewer embeddings:** `INGEST_DENSE_REUSE=reuse` (off by default) keeps the stored vector of every chunk whose text did not
   change ([dense reuse](deploy.md#dense-reuse)).
 
@@ -1425,7 +1427,7 @@ When it stops:
 |---|---|---|
 | `E_REEMBED_NOT_DEPLOYED` | A | With exit 124 only the launcher stopped waiting: look whether `job/ingest` still runs. Else correct the cause and run the same pipeline again: it goes on where it stopped |
 | `publish state records staging … for different inputs` | A | The corpus or a setting is not the one of the build. Put it back, or [remove the build](#remove-an-unpublished-build) and start again |
-| `E_DEPLOY_AFTER_SWITCH`, or your session was lost after the switch | nobody | Correct the cause and run the same pipeline again with the same `airgap.env`: it deploys B and embeds nothing. Or go back |
+| `E_DEPLOY_AFTER_SWITCH`, or your session was lost after the switch | nobody | Correct the cause and run the same pipeline again with the same `airgap.env`: it deploys B and embeds nothing. If that takes time, first step 3 of [going back](#going-back): A's pods that still run answer again. Later go [forward](#retrying-after-going-back) |
 
 Afterwards, with B serving:
 
@@ -1441,10 +1443,12 @@ Afterwards, with B serving:
    [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) is on, but nothing needs it. Both can go when a later index has
    replaced B's ([retire and delete](#retire-and-delete)).
 
-<a id="going-back"></a>**Going back to A.** The alias moves first, because A's agent refuses B's index and would never become Ready.
+<a id="going-back"></a>**Going back to A.** The alias moves before A's deploy, because A's agent refuses B's index and would never become Ready.
+When nobody gets an answer already, do step 3 before step 2.
 
 1. No ingest Job runs.
-2. When B had brought a new version of Open WebUI, run its [restore](deploy.md#owui-restore).
+2. When B had brought OpenObserve v1.2.0 and A has v1.1.2, give it [a volume that A can read](deploy.md#openobserve-going-back)
+   now, while B still answers. When B had brought a new version of Open WebUI, run its [restore](deploy.md#owui-restore).
 3. From B's workspace, with the name that the pipeline printed (else the newest `RETAINED` line of `generations.sh list`):
    `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
 4. At once, from A's workspace: `sh scripts/tools/run-task.sh airgap:deploy`. From step 3 until A's first Ready pod nobody gets an
@@ -1478,9 +1482,11 @@ remove `INGEST_REINGEST`.
 
 ##### Steps 4 to 6: go back, recover, accept
 
-**4. Back to A on the same index,** after an upgrade without re-ingest: from A's workspace, with A's own `airgap.env`,
-`sh scripts/tools/run-task.sh airgap:deploy`. When B had brought a new Open WebUI, run its [restore](deploy.md#owui-restore) before that
-deploy. A deploy never moves data back and never changes a volume. When B built its own index, use [going back](#going-back).
+**4. Back to A on the same index,** after an upgrade without re-ingest. First finish an ingest of B that stopped halfway (the first
+line of `generations.sh list` says `sidecar present`), or [remove its build](#remove-an-unpublished-build): if A does not know the
+version of its state file, every ingest of A stops with `unrecognized publish state`. Do step 2 of [going back](#going-back). Then,
+from A's workspace, with A's own `airgap.env`, `sh scripts/tools/run-task.sh airgap:deploy`. A deploy never moves data back and
+never changes a volume. When B built its own index, use all of [going back](#going-back).
 
 <a id="recover-data"></a>**5. Data is damaged or lost.** Write down when the downtime began.
 
