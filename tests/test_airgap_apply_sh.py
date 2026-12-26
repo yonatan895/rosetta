@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from scripts.airgap import change_view, config_tool, operator_keys
+from scripts.airgap import change_view, config_tool, env_file, operator_keys
 
 from tests import test_airgap_deploy_sh as packed
 from tests.helpers_airgap import (
@@ -561,6 +561,11 @@ def test_the_automatic_deploy_is_off_without_both_marks_and_the_merged_branch(si
     result = look(**env)
     assert result.returncode != 0 and said in result.stderr
     assert site.stages() == [] and site.record() == {}
+
+
+def test_settings_in_a_repository_that_git_cannot_read_count_as_shared(tmp_path) -> None:
+    (tmp_path / ".git").mkdir()
+    assert env_file.in_a_repository(tmp_path / "airgap.env")
 
 
 def test_a_value_that_may_be_a_credential_is_never_shown_and_a_removal_is_named(tmp_path, capsys) -> None:

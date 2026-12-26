@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
-from scripts.airgap import check_app_ownership, check_route_exposure
+from scripts.airgap import check_app_ownership, check_qdrant_render, check_route_exposure
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -2055,6 +2055,32 @@ def test_a_live_front_end_route_differs_by_each_field_of_its_contract(drift, fie
         check_route_exposure.verify_openwebui(_owui_route(**drift), "ns", SERVICE_CA, OWUI_HOST)
 
 
+@pytest.mark.parametrize(("spec", "said"), [
+    ({"alternates": ("other",)}, "has alternateBackends"), ({"to": "rag-agent"}, "exposes a protected Service other than")])
+def test_the_front_ends_route_leads_to_the_front_end_alone(spec, said):
+    judged = lambda route: check_route_exposure.inventory(
+        {"kind": "List", "items": [route]}, "ns", {"rag-agent"}, ("enabled", None, None))
+    assert judged(_owui_route()) == "openwebui-route-present"
+    with pytest.raises(ValueError, match=said):
+        judged(_owui_route(**spec))
+
+
+def test_a_qdrant_render_that_opens_the_store_or_the_node_is_refused():
+    context = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True,
+               "capabilities": {"drop": ["ALL"]}}
+    keys = [{"name": f"QDRANT__SERVICE__{name}", "valueFrom": {"secretKeyRef": {"name": "own", "key": key}}}
+            for name, key in (("API_KEY", "api-key"), ("READ_ONLY_API_KEY", "read-only-api-key"))]
+
+    def found(*env, **init):
+        pod = {"containers": [{"name": "qdrant", "image": "r/q", "securityContext": context, "env": [*keys, *env]}],
+               "initContainers": [{"image": "r/q", "securityContext": {**context, **init}}]}
+        return check_qdrant_render.problems([{"kind": "StatefulSet", "spec": {"template": {"spec": pod}}}], "r/", "", "own")
+
+    assert found() == []
+    assert found({"name": keys[0]["name"], "value": ""}) == ["Qdrant does not read both keys from Secret own"]  # the later one wins
+    assert found(privileged=True) == ["a container is privileged or may escalate"]
+
+
 def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
     routes = _route_list(tree, _owui_route(termination="edge"))
     r = _owui_deploy(tree, ("ROUTES_FILE", routes))
@@ -2121,9 +2147,9 @@ def test_a_cluster_that_does_not_say_what_it_knows_is_refused(tree):
 @pytest.mark.parametrize(("env", "message"), [
     (("ROUTES_READ_FAIL", "1"), "cannot list Routes in namespace 'ns'"),
     (("DISCOVERY_FAIL", "1"), "cannot discover the Route API"),
-    ("not-json", "Route exposure preflight refused"),
+    ("not-json", "Route exposure preflight refused"), ("", "Route exposure preflight refused"),
     ('{"kind":"List","items":[{"kind":"Deployment"}]}', "Route exposure preflight refused"),
-], ids=["routes-read-fail", "discovery-fail", "not-json", "not-a-route"])
+], ids=["routes-read-fail", "discovery-fail", "not-json", "empty", "not-a-route"])
 def test_routes_that_cannot_be_judged_are_refused(tree, env, message):
     if isinstance(env, str):
         (tree[0] / "routes.json").write_text(env)

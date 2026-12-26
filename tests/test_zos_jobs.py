@@ -1359,8 +1359,10 @@ def test_old_output_is_deleted_only_when_it_is_this_services(zos, user, shown, d
     clock = Clock()
     zos.run = spooled(LISTED, **shown)
     system = service(zos, user, clock, results="spool")
-    system.assemble(SOURCE, within_s=5)
+    job_id = system.assemble(SOURCE, within_s=5).job_id
     clock.at += timedelta(days=1, minutes=5)
+    with system._alone(job_id):
+        assert system.clean(within_s=5) == 0
     assert system.clean(within_s=5) == 3  # the source, the number and the finished record
     assert (zos.data, JOB in zos.spool) == ({}, not deleted)
     session = JobSession.open(system._system)

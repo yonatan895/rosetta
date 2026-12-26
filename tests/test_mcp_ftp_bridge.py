@@ -2704,6 +2704,8 @@ def test_http_bearer_caller_auth_and_healthz(monkeypatch) -> None:
     assert broken.json()["error"]["message"] == "internal error"
     with pytest.raises(RuntimeError, match="MCP_BRIDGE_AUTH_TOKEN"):
         server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="   ")
+    with pytest.raises(ValueError, match="jobs need the bearer token"):
+        server.create_app(_config(), lambda _cfg: FakeFTP(), jobs="{}")
 
 
 # ------------------------------------------- Async offload concurrency
