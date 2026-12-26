@@ -192,6 +192,8 @@ async def run_investigation(
     a report the ledger is answered from as a tool-research turn's is."""
     if any(screen_query(text, settings=deps.settings) == "trap" for text in searched):
         return ToolLedger(() if step0 is None else (step0,), "trap_query", 0), None
+    if systems is not None:
+        start.state.leave_out(systems.several_accounts)  # as earlier reads: the log does not say the account
     one = _Round(start, emit, searched, hits, catalogue, read, search, deps, deadline_left, on_step,
                  splunk_offers, gitlab_schemas, in_flight, said, systems)
     report: Report | None = None

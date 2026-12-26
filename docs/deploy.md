@@ -2715,6 +2715,7 @@ or stopped stops no other.
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
 - <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
   and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.
+  Keep that name (proposed 2026-12-26): under a new one its tasks wait and its programs are not found, only its jobs, by their path. Never give an old name to another team, which would get those tasks and programs.
   `airgap:validate` lists such systems. An earlier release refuses the file.
 - **`goals`,** beside `default_system`, turns on [the worker that reaches goals](#goals).
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
