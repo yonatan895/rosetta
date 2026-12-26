@@ -168,7 +168,7 @@ def _circles(rows: Sequence[Row]) -> bool:
     """Whether the model asks for the very same again and again while nothing changes, or proposes again and again before its user can read it."""
     told = [str(one.get("content")) for one in of(since(list(rows), *TURN, "file", "proposal"), "message")]
     again = Counter(text for text in told if text.startswith(texts.SAME))
-    return max(again.values(), default=0) >= AGAIN_MOST or len(of(since(list(rows), "question"), "proposal")) >= PROPOSALS_MOST
+    return max(again.values(), default=0) >= AGAIN_MOST or sum(bool(one["call"]) for one in of(since(list(rows), "question"), "proposal")) >= PROPOSALS_MOST
 
 
 async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limits: Limits, gate: Gate, state: Callable[[], str]) -> None:

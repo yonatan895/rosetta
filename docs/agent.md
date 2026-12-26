@@ -2198,7 +2198,7 @@ letters of every alphabet; and a record of `OUT` with more than 133 characters f
 | A user writes | What happens |
 |---|---|
 | `new task on SYST` and under it what they want to have in the end | Rosetta reads manuals and systems, asks what only the user can know, and proposes the programs, their tests and what they may change |
-| `answer task CODE: …` | the answer to a question, a question, a wish to change something, `2: no` for the second point of a proposal, or `go on`. After all passed a wish needs a new proposal and a new yes |
+| `answer task CODE: …` | an answer, a question, a wish, `2: no` for the second point of a proposal, or `go on`; under a line `tests:` more tests. After all passed a wish needs a new proposal and a new yes |
 | `agree CODE`, or `agree CODE without TEST, TEST` where tests are wrong | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
 | `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
 | `stop task CODE`, `delete task CODE` | no further run starts; the page names what is not deleted yet, and `answer task CODE: go on` takes the task up again. All that is kept of a task goes |
@@ -2209,6 +2209,9 @@ letters of every alphabet; and a record of `OUT` with more than 133 characters f
   waits for its turn. With a code a stop is taken whatever stands behind it.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
+- **Tests of the user in an answer** stand in the form of the page under a line `tests:`. The proposal comes back with them under a new code, without a model; the old code agrees to nothing, and nothing runs before the new yes.
+  The models read the words beside them and how many are held back. Where the words hold something of a test, or a test cannot be read, the answer is refused and no model reads it. A question needs words
+  or a shown test.
 - **What a test or a point rests on:** the model copies a piece of text. Code looks for its whole words in what the user wrote, then in what was read, the newest first, and shows the line under its system, or under
   book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.

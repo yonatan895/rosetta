@@ -35,6 +35,7 @@ _HELD_BACK_RE = re.compile(HELD_BACK, re.IGNORECASE)
 _LINES_RE = re.compile(r"(?P<what>input|output) *:(?P<none> *none)?", re.IGNORECASE)
 _ARGUMENT_RE = re.compile(r"argument *: *(?P<argument>.*)", re.IGNORECASE)
 _CODE_RE = re.compile(r"return code *: *(?P<code>[0-9]{1,4})", re.IGNORECASE)
+_STARTS_RE = re.compile(r"starts *: *(?P<start>\w+)", re.IGNORECASE)
 _NOT_COMPARED_RE = re.compile(r"not compared *: *columns? (?P<first>[0-9]{1,4})(?: to (?P<last>[0-9]{1,4}))? of (?:every line|line (?P<line>[0-9]{1,4}))",
                               re.IGNORECASE)
 _FENCE_RE = re.compile(r" *(?:`{3,}|~{3,}) *\w* *")
@@ -62,14 +63,19 @@ def written(test: AgreedTest, start: str = "") -> list[str]:
                     for part in test.not_compared]
 
 
-def read(text: str) -> tuple[str, tuple[AgreedTest, ...] | None]:
+def read(text: str, start: str = "") -> tuple[str, tuple[AgreedTest, ...] | None]:
     """The request and the tests of a text that stands behind the first line of a proposal; None where it has no tests. `NotUsable` for
-    tests that cannot be read."""
+    tests that cannot be read. With `start` a test may say, as `written` does, which file it starts, and that must be this one."""
     request, tests = _parts(text)
     fences = [at for at, line in enumerate(request) if _FENCE_RE.fullmatch(line)]
     if len(fences) % 2:  # of a code block that holds the tests, or all of the text
         del request[fences[-1]]
-    return "\n".join(request).strip("\n"), None if tests is None else _tests(tests)
+    return "\n".join(request).strip("\n"), None if tests is None else _tests(tests, start)
+
+
+def holds_tests(text: str) -> bool:
+    """Whether tests stand under a line that begins them, also some that `read` would refuse."""
+    return any(_TEST_RE.fullmatch(line.strip()) or _HELD_BACK_RE.search(line) for line in _parts(text)[1] or ())
 
 
 def read_tests(text: str) -> tuple[AgreedTest, ...]:
@@ -99,7 +105,7 @@ class _Read:
     not_compared: list[NotCompared] = field(default_factory=list)
 
 
-def _tests(lines: Sequence[str]) -> tuple[AgreedTest, ...]:
+def _tests(lines: Sequence[str], start: str = "") -> tuple[AgreedTest, ...]:
     """`NotUsable` names a line by its number, counted from the first one behind "tests:", and never holds its content."""
     tests: list[_Read] = []
     into: list[str] | None = None  # the input or output that a line behind a | belongs to
@@ -135,6 +141,9 @@ def _tests(lines: Sequence[str]) -> tuple[AgreedTest, ...]:
         elif found := _NOT_COMPARED_RE.fullmatch(text):
             first, last = int(found["first"]), int(found["last"] or found["first"])
             test.not_compared.append(NotCompared(first, last, int(found["line"]) if found["line"] else None))
+        elif start and (found := _STARTS_RE.fullmatch(text)):
+            if found["start"].upper() != start:
+                raise refuse(number, f"names another file than {start}. A test that you bring starts {start}, as you will")
         else:
             raise refuse(number, "cannot be read, or says something a second time. Behind \"test NAME\" or \"test NAME, held back\" stand "
                          "\"argument: TEXT\", \"input:\", \"output:\", \"return code: N\" and \"not compared: columns A to B of line N\"; "

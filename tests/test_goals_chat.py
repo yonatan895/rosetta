@@ -84,6 +84,7 @@ def lines(*states: str, more: str = "") -> str:
 
 
 MANUALS, OTHER = "The manuals say so.", page("proposes", "5a6b7c8d", "Delete the old members.", "")
+MINE = "Yes.\ntests:\ntest mine, held back\ninput:\n|WHAT?\noutput:\n|THIS"
 PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} 9a9b9c9d on SYSA`" for one in ("agree", "stop program"))
 
 
@@ -97,6 +98,8 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} 9a9b9c9
         (page("proposes"), PROGRAM, f"{PROGRAM}\n\n{page('proposes', block='')}"), (PROGRAM, page("proposes"), f"{page('proposes', block='')}\n\n{PROGRAM}"))),
     *((words, ["asks"], order("answer", "", CODE, words)) for words in ("80", "yes", "1: The title is KEYS.\n2: Stop with 8.", "stop when a key is empty", "x" * 300)),
     ("stop!", ["asks"], lines("asks")), ("What do you mean by a title?", ["asks"], None), ("80", ["asks", MANUALS], None),
+    (MINE, ["asks"], order("answer", "", CODE, MINE)), *((MINE, [state], lines(state)) for state in ("proposes", "works", "passed")),
+    (f"answer task {CODE}:\n{MINE}", ["proposes"], order("answer", "", CODE, MINE)), ("Which tests are there?\ntests:\nIVP", ["passed"], None),
     *((words, [state], order("stop", "", CODE)) for state in ("works", "waits") for words in (
         "stop", "Stop it now, it changes my data!", "please cancel the task", "עצור", "תפסיקי את זה מיד", "stop\nit deletes my members")),
     ("stop", ["works", MANUALS], order("stop", "", CODE)), ("cancel a job in JES3", ["works"], lines("works")), ("How do I stop a job?", ["works"], None),

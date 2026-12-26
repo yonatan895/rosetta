@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -22,7 +24,7 @@ from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
-from rosetta.goals.goal import judged, proposal_of, without_held
+from rosetta.goals.goal import Goal, judged, proposal_of, without_held
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop
@@ -51,6 +53,7 @@ from tests.helpers_goals import (
     Zowe,
     agree,
     call,
+    count,
     line,
     new,
     said,
@@ -302,6 +305,80 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
     assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
     assert rig.play(answer("Show what it kept."), agree) == ["proposes", "not_finished"] and SECRET in (tmp_path / "kept").read_text()
     assert "\nA 1\n" in tool_texts(rig)[-1] and "lines are left out" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent), "nor by a later run"
+
+
+def test_an_answer_brings_a_test_of_which_the_model_learns_only_that_there_is_one(tmp_path: Path) -> None:
+    """The yes is the last look at what is right. So its user can add what they know to a proposal, and copy the form from its page."""
+    def told(rig: Rig) -> str:
+        return "".join([*rig.model.sent, *rig.model.heard, Goal.state(SimpleNamespace(rows=rig.rows, limits=rig.worker.limits))])  # type: ignore[arg-type]
+
+    def mine(name: str, key: str) -> str:
+        lines = said(rig.order("result"), "form").split("\n")
+        test = "\n".join(lines[lines.index("test blank lines, held back"):]).replace("blank lines", name).replace(f"|{SECRET} 1", f"|{key.lower()} 1")
+        return f"tests:\n{test.replace(SECRET, key)}"
+
+    capitals = count("print o[i], n[o[i]]", only="NF { $1 = toupper($1) }\nNF ")
+    read, ask = line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(call("ask_user", {"question": "Are the keys in capitals?"}))
+    rig = Rig(tmp_path / "one", Script(*PROPOSES, line(WHOLE, RUN), read, line(text="Done."), line(capitals), line(text="Done now.")),
+              **zos(lambda: "REPORT KEYS\nkept by somebody: ownkey 1"))
+    assert rig.play(new) == ["proposes"]
+    first, asked = rig.proposed(), len(rig.model.sent)
+    page = said(rig.order("answer", text=mine("mixed case", "OWNKEY")))
+    assert "new tests (mixed case). All the rest is the same." in page and "never sees these: mixed case, blank lines." in page and "test mixed case, held back" in page
+    assert f"{texts.COMPARE.format(code=rig.task)}\n- {texts.TO_AGREE.format(code=rig.proposed())}" in page and first != rig.proposed()
+    assert said(rig.order("agree", first)).startswith(texts.NO_PROPOSAL.format(code=first)) and rig.play() == [] and len(rig.model.sent) == asked
+    assert not rig.stand.started() and rig.play(agree) == ["passed"]
+    assert texts.HELD_FAILED.format(what="1 of the 2 held-back tests") in json.loads(rig.model.sent[-2])[-1]["content"]
+    assert "mixed case, held back from the model: passed" in said(rig.order("result"))
+    assert texts.USERS_HELD.format(n=1) in told(rig) and "Held back from you: 2." in told(rig) and texts.LEFT_OUT.format(n=1) in told(rig)
+    assert not re.search("mixed case|ownkey", told(rig), re.IGNORECASE)
+
+    # To a question it needs words too, and after the yes nothing runs before another one.
+    again = line(call("propose", {**PROPOSAL, "goal": "Count the lines of each key in capitals."}))
+    rig = Rig(tmp_path / "two", Script(*PROPOSES, line(capitals, RUN), ask, line(text="Tell me."), line(call("run_test", {"test": "two keys"})), again, line(text="So?")))
+    assert rig.play(new) == ["proposes"]
+    test = mine("mixed case", "OWNKEY")
+    assert rig.play(agree) == ["asks"]
+    rows = rig.rows()
+    assert said(rig.order("answer", text=test)).startswith(texts.ANSWER_FIRST) and rig.rows() == rows
+    assert rig.play(answer(f"They are, are they not?\n{test}")) == ["proposes"] and tool_texts(rig)[-2] == texts.BEFORE_YES and not rig.stand.started()
+    names = [case.test.name for case in proposal_of(rig.rows()).cases]  # type: ignore[union-attr]
+    assert names == ["two keys", "all together", "mixed case", "blank lines"] and len(rig.model.heard) == 2 and "are they not?" in rig.model.heard[1]
+    assert not re.search("mixed case|ownkey", told(rig), re.IGNORECASE)
+    # Without words it waits at once, also when all had passed, and what the last yes left out stays out.
+    other = answer(test.replace("mixed case", "other").replace("OWNKEY", "OTHERKEY"))
+    assert rig.play(lambda rig: rig.order("agree", rig.proposed(), text="two keys"), other) == ["passed", "proposes"]
+    assert [case.test.name for case in proposal_of(rig.rows()).cases] == ["all together", "mixed case", "other", "blank lines"]  # type: ignore[union-attr]
+    # One that its user shows is an answer too.
+    rig = Rig(tmp_path / "three", Script(*PROPOSES, ask, line(text="Tell me."), line(text="I see.")))
+    assert rig.play(new, answer("Ask me."), answer("tests:\ntest none\ninput: none\noutput:\n|REPORT KEYS")) == ["proposes", "asks", "proposes"]
+    assert "test none" in rig.model.sent[-1] and [case.test.name for case in proposal_of(rig.rows()).cases][2] == "none"  # type: ignore[union-attr]
+
+
+def test_what_its_user_writes_before_a_goal_has_begun_is_a_part_of_it(tmp_path: Path) -> None:
+    tests = [{**PROPOSAL["tests"][0], "rests_on": ["Passage 1 on reports"]}, PROPOSAL["tests"][1]]
+    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(call("propose", {**PROPOSAL, "tests": tests})), line(text="I propose this.")),
+              **zos(lambda: f"{SECRET} is one of them"))
+    new(rig)
+    rig.order("stop")
+    assert rig.play(answer(f"Capitals only.\ntests:\ntest mine, held back\ninput:\n|{SECRET}\noutput:\n|REPORT KEYS\n|{SECRET} 1")) == ["proposes"]
+    assert "Capitals only." in rig.model.sent[0] and texts.USERS_HELD.format(n=1) in rig.model.sent[0] and SECRET not in "".join(rig.model.sent)
+    assert "two keys, BOOK1, p. 1, release 1:" in said(rig.order("result")), "what was looked up first stands behind these words"
+
+
+def test_an_answer_that_holds_a_test_in_another_form_does_nothing(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(text="So be it.")))
+    assert rig.play(new) == ["proposes"]
+    rows, held = rig.rows(), "test mine, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1"
+    for text, why in (
+            (held, "line 1 of the answer looks like the title of a test"), ("Do it.\nHeld back: A 1 gives A 1", 'line 2 of the answer says "held back"'),
+            (f"And my tests: {held}", 'holds "tests:"'), ("A hidden test: A 1 gives A 1", "speaks of a hidden test"),
+            (f"tests:\n{held.replace('|', '')}", "line 3 of the tests cannot be read"), ("Take this.\ntests:", 'there is no test under "tests:"'),
+            (f"tests:\n{held}\nstarts: COUNT", "line 7 of the tests names another file than RUN"), (f"tests:\n{held}\n{held}", "two tests have the same name"),
+            ("tests:\n" + "\n".join(held.replace("mine", f"mine {n}") for n in range(11)), "at most 10 tests"),
+            (f"tests:\n{SECOND.replace('```', '')}", "has each of these tests already"), (f"Yes.\ntests:\n{held}", texts.NOT_AN_ANSWER)):
+        assert why in said(rig.order("answer", text=text)).split("\n")[0] and rig.rows() == rows, text
+    assert rig.play(answer("test two keys: B stands before A.")) == ["proposes"], "a test that the model sees may be named"
 
 
 def test_a_line_is_left_out_that_holds_an_input_or_a_long_output_or_is_a_short_one() -> None:
@@ -787,6 +864,8 @@ def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_sta
     rig = Rig(tmp_path / "same", Script(*PROPOSES, second=[known]))
     assert rig.play(new) == ["proposes"] and len(rig.model.heard) == 1
     assert [case.test.name for case in proposal_of(rig.rows()).cases] == ["two keys", "all together", "blank lines"]
+    page = said(rig.order("answer", text="tests:\ntest mine, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 9"))
+    assert f"`agree {rig.proposed()} without all together`" in page and "all together and mine get the same" in page, "and not the one of the user"
     rig = Rig(tmp_path / "other", Script(*PROPOSES, second=[known.replace("|A 1\n", "|A 01\n").replace("|A 01\n", "|A 1\n", 1)]))
     assert rig.play(new) == ["proposes"] and "|A 01" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent)
     assert "all together and the same get the same and expect different results" in said(rig.order("result"))

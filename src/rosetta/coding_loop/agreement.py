@@ -37,8 +37,11 @@ _SIGNS = tuple((re.compile(form, re.IGNORECASE | re.MULTILINE), told) for form, 
     (rf"\b{HELD_BACK}\b", 'says "held back"'),
     (r"^(?:[^\w|\n]|_)*\|[^|\n]*$", "begins with a |, as a line of a test does"),
     (rf"^{TESTS_BEGIN}$", _TITLE),
-    (rf"{_LINE}(?:the +)?tests?\b[^\n:]{{0,40}}:", _TITLE),
     (rf"{_LINE}test +[^\n]*[^\s.]\s*\n{_LINE}(?:(?:input|output) *:(?: *none)? *$|argument *:|return code *:)", _TITLE)))
+# No test is there yet that a request could name; an answer to a proposal names one to say what is wrong with it: "test two keys: ...".
+_IN_A_REQUEST = (re.compile(rf"{_LINE}(?:the +)?tests?\b[^\n:]{{0,40}}:", re.IGNORECASE | re.MULTILINE), _TITLE)
+_IN_AN_ANSWER = ((re.compile(r"\btests *:", re.IGNORECASE), 'holds "tests:", which must be a line of its own'),
+                 (re.compile(r"\b(?:hidden|secret) +tests?\b|מבחן (?:נסתר|סמוי|סודי|מוסתר|חבוי)", re.IGNORECASE), "speaks of a hidden test"))
 # It stands between apostrophes in JCL, where an ampersand starts a symbol.
 _ARGUMENT_RE = re.compile(rf"(?:[!-%(-~](?:[ -%(-~]{{0,{ARGUMENT_CHARS_MAX - 2}}}[!-%(-~])?)?")
 
@@ -182,10 +185,22 @@ def check_request(request: str) -> None:
     """`NotUsable` also for a request that holds something of a test: the model that writes the program reads all of it."""
     if not request.strip() or len(request) > REQUEST_CHARS_MAX:
         raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
-    if signs := [(found.start(), told) for sign, told in _SIGNS if (found := sign.search(request))]:
-        at, told = min(signs)
-        raise NotUsable(f"line {request.count(chr(10), 0, at) + 1} of the request {told}. The model that writes the program reads all of the "
-                        "request, so no test may stand in it. Write all tests under one line \"tests:\", or say this in other words")
+    if told := _part_of_a_test(request, _IN_A_REQUEST):
+        raise NotUsable(f"{told.format(of='request')}. The model that writes the program reads all of the request, so no test may stand in it. "
+                        "Write all tests under one line \"tests:\", or say this in other words")
+
+
+def check_answer(words: str) -> None:
+    """The same for what a user answers to a proposal or a question, beside the tests in it."""
+    if told := _part_of_a_test(words, *_IN_AN_ANSWER):
+        raise NotUsable(f"{told.format(of='answer')}. The models read all of its words, so nothing of a test may stand in them. Write a test under a "
+                        "line \"tests:\", or say this in other words")
+
+
+def _part_of_a_test(text: str, *more: tuple[re.Pattern[str], str]) -> str:
+    """Which line holds something of a test, and how that was known; "" for none."""
+    found = [(at.start(), told) for sign, told in (*_SIGNS, *more) if (at := sign.search(text))]
+    return f"line {text.count(chr(10), 0, min(found)[0]) + 1} of the {{of}} {min(found)[1]}" if found else ""
 
 
 def given_in(request: str, test: AgreedTest) -> bool:

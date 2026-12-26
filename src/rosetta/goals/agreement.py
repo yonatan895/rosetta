@@ -111,8 +111,14 @@ class Proposal:
     def without(self, names: Collection[str]) -> Proposal:
         """What counts after a yes that leaves tests out by their names. It has a code of its own, so no check under another yes counts for it."""
         left = tuple(case for case in self.cases if case.test.name not in names)
-        return self if left == self.cases else replace(self, cases=left, kept=checksum("\n".join((self.code, *(
-            case.test.name for case in left))))[:CODE_CHARS])
+        return self if left == self.cases else replace(self, cases=left, rests=tuple(one for one in self.rests if one.name not in names), kept=checksum(
+            "\n".join((self.code, *(case.test.name for case in left))))[:CODE_CHARS])
+
+    def also(self, tests: Sequence[AgreedTest], at: int) -> Proposal:
+        """The same with `tests` that its user brings later, behind the first `at` cases. It has another code, so it needs a yes of its own."""
+        names = {case.test.name.lower() for case in self.cases}
+        more = (Case(self.start, _named_apart(test, names)) for test in tests)
+        return replace(self, cases=(*self.cases[:at], *more, *self.cases[at:]), kept="")
 
     def new_to_the_model(self, words: str) -> list[str]:
         """The held-back tests that hold something back: the model thought of no such case by itself, and reads none in these words."""

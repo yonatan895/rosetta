@@ -166,12 +166,14 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
     """What a message that is no order means under the pages of this chat; the model that answers from the manuals knows of no task, so it could
     say anything to it. Right under a question of a task all but a question is the answer, and a stop in words alone stops a task whose page
     says that it works. Nothing else is an order without its code: a message that names one of this chat, a yes, a short line that is no
-    question under a page that waits, and "go on" after a stop get the lines that are."""
+    question under a page that waits, tests, and "go on" after a stop get the lines that are."""
     said, codes = job_orders.said(message.split("\n")), set(_NAMES_ONE.findall(message.lower()))
     shown = _shown(before)
     if not said or not shown:
         return None
-    asked, first = "?" in message, job_orders.plain(said[0])
+    # A held-back test may stand in a message that brings tests, whatever signs it holds, so no model reads it.
+    brings = proposal.holds_tests(message)
+    asked, first = "?" in message and not brings, job_orders.plain(said[0])
     alone = len(said) == 1 and not asked and len(said[0]) <= SHORT_CHARS
     stops = not asked and _BARE_STOP.fullmatch(first) is not None
     newest, above = shown[0], _shown(before[-1:])  # of the whole chat, and of the answer right above
@@ -191,6 +193,8 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
         found = waits
     if not found and alone and newest.state == STATES["stopped"] and _GOES_ON.fullmatch(first):
         found = [newest]
+    if not found and brings:
+        found = waits or [one for one in shown if one.task][:1]
     return _lines_of(found) if found else None
 
 

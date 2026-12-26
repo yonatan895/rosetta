@@ -51,7 +51,7 @@ from rosetta.goals.place import (
     evidence_of,
 )
 from rosetta.goals.refused import Statement, refused
-from rosetta.goals.rests import read_texts, with_source
+from rosetta.goals.rests import Source, read_texts, with_source
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
@@ -64,6 +64,17 @@ SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
 _TEXT: Mapping[str, Any] = {"type": "string"}
 type Second = Callable[[str, str, Callable[[Sequence[AgreedTest]], Proposal]], Awaitable[Proposal]]
 type Explain = Callable[[Sequence[str], str, Sequence[Statement]], Awaitable[str]]
+
+
+def brought(rows: Sequence[Row]) -> list[AgreedTest]:
+    """The tests of its user: those of the goal, then those of each answer."""
+    return [test_of(one) for body in (rows[0].body, *of(rows, "tests")) for one in body["tests"]]
+
+
+def told_of(tests: Sequence[AgreedTest], held: int) -> list[str]:
+    """What the model hears when its user brings tests: the shown ones, and only how many are held back from it by now."""
+    shown = [test for test in tests if test.shown]
+    return [*([texts.USERS_TESTS.format(tests=tests_text(shown))] if shown else []), *([texts.USERS_HELD.format(n=held)] if held else [])]
 
 
 def users_words(rows: Sequence[Row]) -> str:
@@ -119,7 +130,7 @@ def without_held(text: str, rows: Sequence[Row], hides: Callable[[str], bool] = 
     them there and so may a later run, because a program can keep what it was given. A short output such as NONE stands in many texts, so it
     hides only a line that is nothing else."""
     known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
-    held = [test for test in [*map(test_of, rows[0].body["tests"]), *(
+    held = [test for test in [*brought(rows), *(
         case.test for body in of(rows, "proposal") for case in proposal_from(body["text"]).cases)] if not test.shown]
 
     def words(records: Iterable[str]) -> set[str]:
@@ -150,6 +161,22 @@ def agreed(rows: Sequence[Row]) -> Proposal | None:
     return found.without(yes["without"])
 
 
+def with_users(rows: Sequence[Row], stands: Proposal, tests: Sequence[AgreedTest]) -> Mapping[str, Any]:
+    """The proposal that `stands` as a new one that has also these `tests` of its user. No model takes part, so it can wait for the yes at once."""
+    body: Mapping[str, Any] = of(rows, "proposal")[-1]
+    names = [case.test.name for case in proposal_from(body["text"]).cases]
+    own, users = (sum(case.test.name in some_ for case in stands.cases) for some_ in (names[:body["own"]], names[body["own"]:body["own"] + body["users"]]))
+    made = stands.also(tests, own + users)
+    read = _read_there(made, read_texts(rows, users_words(rows)))
+    return {**body, "call": "", "code": made.code, "text": made.text, "own": own, "users": users + len(tests), "read": read}
+
+
+def _read_there(proposal: Proposal, places: Iterable[Source]) -> list[str]:
+    """The held-back tests whose case the model has read on the site. The second writer reads it as well, and may take an example from it."""
+    there = [place.text for place in places if not place.manual]
+    return [case.test.name for case in proposal.held if any(given_in(text, case.test) for text in there)]
+
+
 def may_run(rows: Sequence[Row]) -> Proposal | None:
     """What was agreed to, until all of it passed and its user then wishes for something: that is another agreement, with a yes of its own."""
     return None if of(since(list(rows), "yes"), "wish") else agreed(rows)
@@ -175,12 +202,12 @@ def verdict(rows: Sequence[Row], proposal: Proposal) -> Mapping[str, Any] | None
 def _proposed_before(rows: Sequence[Row], args: Mapping[str, Any]) -> str:
     """The answer to a call that proposes the newest proposal once more. "" for another one, and once its user has said something that the second
     writer of the tests has not heard."""
-    body = newest(rows, "proposal")
-    if body is None or any(one.get("text") for one in of(since(list(rows), "proposal"), "order")):
+    at = max((n for n, row in enumerate(rows) if row.kind == "proposal" and row.body["call"]), default=None)  # the model made this one
+    if at is None or any(one.get("text") for one in of(rows[at:], "order")):
         return ""
-    if args_of(next(one for one in calls_of(of(rows, "message")) if one["id"] == body["call"])) != args:
+    if args_of(next(one for one in calls_of(of(rows, "message")) if one["id"] == rows[at].body["call"])) != args:
         return ""
-    return (texts.SAME_AGREED if agreed(rows) else texts.SAME_PROPOSAL).format(code=body["code"])
+    return (texts.SAME_AGREED if agreed(rows) else texts.SAME_PROPOSAL).format(code=(newest(rows, "proposal") or {})["code"])
 
 
 def _came_before(rows: Sequence[Row], run: Mapping[str, Any], call: str) -> Evidence | None:
@@ -273,18 +300,15 @@ class Goal:
     def begin(self, reads: str = "", found: str = "") -> list[tuple[str, Any]]:
         """The rows that begin the conversation of a new goal. `reads` is the step in which it may look something up, if there is one, and
         `found` what code looked up already."""
-        header = self.rows()[0].body
-        tests = tuple(map(test_of, header["tests"]))
-        shown, held = [test for test in tests if test.shown], sum(not test.shown for test in tests)
+        rows = self.rows()
+        header, tests = rows[0].body, [test_of(one) for one in rows[0].body["tests"]]
         system = texts.SYSTEM.format(
             system=self.place.system, steps="\n".join(f"{n}. {step}" for n, step in enumerate(filter(None, (reads, *texts.STEPS)), 1)),
             languages="\n\n".join(f"{one.title} (\"{name}\"):\n{one.about}" for name, one in self.spoken.languages.items()),
             together=self.spoken.together, calls=self.limits.calls, jobs=self.limits.jobs)
-        goal = [texts.GOAL.format(system=self.place.system, goal=header["goal"])]
-        if shown:
-            goal.append(texts.USERS_TESTS.format(tests=tests_text(shown)))
-        if held:
-            goal.append(texts.USERS_HELD.format(n=held))
+        goal = [texts.GOAL.format(system=self.place.system, goal=header["goal"]), *told_of(tests, sum(not test.shown for test in tests))]
+        # What its user wrote while it had not begun: the conversation begins behind these rows.
+        goal += [body["content"] for body in of(rows, "question") if body["content"].casefold() != texts.GOES_ON]
         if found:
             goal.append(f"{texts.FIRST_LOOK}\n{found}")
         return [("start", [{"role": "system", "content": system}]), ("question", {"role": "user", "content": "\n\n".join(goal)})]
@@ -331,7 +355,7 @@ class Goal:
         if not any(body["call"] == call for body in of(rows, "proposal")):
             if same := _proposed_before(rows, args):
                 return same
-            users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
+            users, said = brought(rows), users_words(rows)
             shown = [test for test in users if test.shown]
             try:
                 # A wish makes the code another one, so that an old yes is not taken for the new proposal, however alike they are.
@@ -347,9 +371,11 @@ class Goal:
 
             def with_tests(added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
                 return draft.with_tests("\n".join((said, draft.goal, *draft.points)), users, added, one_new)
-            try:
-                proposal = with_tests()
-            except NotUsable:  # the user holds none back, or none that is new to the model and tells enough
+            stood, proposal = newest(rows, "proposal"), None
+            if not stood or len(proposal_from(stood["text"]).cases) == stood["own"] + stood["users"]:  # else what the second writer added would be gone
+                with contextlib.suppress(NotUsable):
+                    proposal = with_tests()
+            if proposal is None:  # the user holds none back, or none that is new to the model and tells enough
                 titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
                 site = sites_words(rows, self.limits.window)
                 heard = [said, *([texts.USER_SHOWS.format(tests=tests_text(shown))] if shown else []),
@@ -362,10 +388,9 @@ class Goal:
                         raise Refused(refusal) from None
                     proposal = with_tests(one_new=False)  # and the page says that no test is new to the model
             use = {one.name: words for one in draft.files if (words := self.spoken.languages[one.language].use)}
-            # The second writer reads the site as well, and may take an example from it that the model has read.
-            read = [case.test.name for case in proposal.held if any(given_in(place.text, case.test) for place in places if not place.manual)]
             self.log.add(self.task, ("proposal", {
-                "call": call, "code": proposal.code, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use, "read": read}))
+                "call": call, "code": proposal.code, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use,
+                "read": _read_there(proposal, places)}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
         proposal = proposal_from(body["text"])

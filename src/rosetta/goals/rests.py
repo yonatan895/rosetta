@@ -53,7 +53,7 @@ def not_its_own(seen: SourceResult, text: str) -> list[str]:
 def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
     """The words of the user, then what was read of the site and then of the manuals, the newest first. Nothing that Rosetta wrote is in it."""
     came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
-    came[FIRST] = of(rows, "question")[0]["content"]
+    came[FIRST] = of(rows[next((at for at, row in enumerate(rows) if row.kind == "start"), 0):], "question")[0]["content"]
     came[""] = "\n".join(body["content"] for body in of(rows, "message") if body["role"] != "assistant")  # looked up for a run, whose words it stands under
     reads = [(body, came.get(body["call"], "").split("\n")) for body in reversed(of(rows, "read")) if body["got"]]
     yield _source(texts.YOUR_WORDS, [users])

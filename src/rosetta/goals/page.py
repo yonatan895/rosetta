@@ -194,7 +194,10 @@ def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: Co
         if not pairs:
             out.orders.append(f"agree {shown.code}")
             lines.append(texts.TO_AGREE.format(code=shown.code))
-        lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=pairs[0][1] if pairs else "NAME, NAME"))
+        theirs = _brought(rows, shown)  # the wrong one of two is hardly the one that its user brought
+        lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=next(
+            (one for one in reversed(pairs[0]) if one not in theirs), pairs[0][1]) if pairs else "NAME, NAME"))
+        out.say(texts.COMPARE.format(code=code))
     if state == "not_finished" and "jobs" not in used_up and (proposal := agreed(rows)):
         yes, found = newest(rows, "yes") or {}, verdict(rows, proposal) or {"results": ()}
         failed = [one["test"] for one in found["results"] if one["passed"] is False]
@@ -231,8 +234,7 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str, own
             *([texts.ADDED.format(names=added)] if added else []), *([texts.KNOWN_ARE.format(names=known)] if known else []), *([] if new else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
     out.block("data", "\n".join(_rests(proposal, owns)), texts.SHOWN_BY)
-    brought = {case.test.name for case in proposal.cases[asked["own"]:asked["own"] + asked["users"]]}
-    named = [name for name in (*(f"point {n}" for n in range(1, len(points) + 1)), *(case.test.name for case in proposal.cases)) if name not in brought]
+    named = [*(f"point {n}" for n in range(1, len(points) + 1)), *(case.test.name for case in proposal.cases if case.test.name not in _brought(rows, proposal))]
     if none := [name for name in named if not any(one.source for one in proposal.rests if one.name == name)]:
         out.say(texts.NO_SOURCE_FOUND.format(names=", ".join(none)))
     if alone := _never_started(proposal, {}):
@@ -245,6 +247,12 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str, own
     used, most = _used(rows), dict(proposal.limits)
     out.say(texts.LIMITS.format(calls=f"{most['calls']:,}", jobs=f"{most['jobs']:,}", used=f"{used['calls']:,}", runs=f"{used['jobs']:,}"),
             texts.WHO_SEES.format(system=proposal.system))
+
+
+def _brought(rows: Sequence[Row], proposal: Proposal) -> list[str]:
+    """The names of the tests of its user in the newest proposal."""
+    made = newest(rows, "proposal") or {"own": 0, "users": 0}
+    return [case.test.name for case in proposal.cases[made["own"]:made["own"] + made["users"]]]
 
 
 def _rests(proposal: Proposal, owns: bool) -> list[str]:

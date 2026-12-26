@@ -28,10 +28,10 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    lost answer the same run is asked for again under the same id; a new id is given once, when z/OS shows that a run had begun and no end of it can be found.
 2. **Nothing runs before the yes,** and the yes names the checksum of all that was shown: what the user must decide, with an answer proposed for each point, what the model
    assumed, what is built, the files, every test, what the programs may change, the limits. Each field is short, because a person must read all of it. Another proposal needs another yes, also when an earlier one comes back, and so does a wish once all has passed. The same yes sent again changes nothing. A bare "yes" is none. Where two tests get the same and expect different results, no yes is taken.
-3. **The model does not judge itself.** Its own tests are shown to it. A second call of a model writes others, and at least one is held back from the first; or the user
-   brings them, where the model did not think of the same case itself. The second writer hears the user's words, what was read of the site, and of the first only
+3. **The model does not judge itself.** Its own tests are shown to it. A second call writes others, at least one of them held back from the first; or the user
+   brings them, with the goal or an answer, where the model did not think of the same case. Code puts the latter into the proposal. The second writer hears the user's words, what was read of the site, and of the first only
    the point that the user answers by its number. *The price:* it hears an answer without its question, and its test can be wrong, so the page names its tests. Programs
-   without input have one case only: a proposal is refused once, then taken, and the page says that none is new.
+   without input have one case, so the page says that none is new.
 4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in new data sets of its own, the held-back ones
    once all others passed. It hands in only complete files, and none that were checked since its user's last words. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.

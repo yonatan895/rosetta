@@ -20,12 +20,29 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_test
+from rosetta.coding_loop.agreement import (
+    TESTS_MAX,
+    AgreedTest,
+    NotUsable,
+    check_answer,
+    check_test,
+)
 from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
-from rosetta.goals.agreement import check_goal, plain
-from rosetta.goals.goal import Goal, agreed, asked, given_up, left_of, limits_of, proposal_of
+from rosetta.goals.agreement import ALL_TESTS_MAX, check_goal, plain
+from rosetta.goals.goal import (
+    Goal,
+    agreed,
+    asked,
+    brought,
+    given_up,
+    left_of,
+    limits_of,
+    proposal_of,
+    told_of,
+    with_users,
+)
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of
 from rosetta.goals.loop import Message, Reply, Stop, broken_off, go, question
@@ -66,9 +83,10 @@ class Order(BaseModel):
     code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")  # of a proposal to agree to, else of a task
     text: str = Field(default="", max_length=texts.TEXT_CHARS_MAX)  # the goal, an answer, or the names of held-back tests to leave out
 
-    def row(self, text: str = "") -> tuple[str, Mapping[str, Any]]:
-        """`text` is an answer in the words that reach the models."""
-        return "order", {"what": self.action, "groups": sorted(self.groups), **({"text": text, "typed": self.text.strip()} if text else {})}
+    def row(self, text: str = "", typed: str = "") -> tuple[str, Mapping[str, Any]]:
+        """`text` is an answer in the words that reach the models, `typed` all of it, which never does: a held-back test may stand in it."""
+        said = {name: value for name, value in (("text", text), ("typed", typed)) if value}
+        return "order", {"what": self.action, "groups": sorted(self.groups), **said}
 
 
 class Worker:
@@ -130,18 +148,10 @@ class Worker:
         if order.system not in may:
             return _said(texts.NOT_ON.format(system=order.system, systems=", ".join(may) or "no system"))
         try:
-            goal, tests = read_request(order.text)
-            check_goal(goal)
-            brought = [replace(test, name=plain(test.name)) for test in tests or ()]
-            if len(brought) > TESTS_MAX:
-                raise NotUsable(f"there may be at most {TESTS_MAX} tests")
-            for number, test in enumerate(brought, 1):
-                check_test(test, number)
-            if len({test.name.lower() for test in brought}) != len(brought):
-                raise NotUsable("two tests have the same name")
+            goal, tests = _apart(order.text, check_goal)
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
-        header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in brought]}
+        header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in tests]}
         for task in self._own(order.owner):
             rows = self.log.rows(task, *SMALL)
             if rows[0].body == json.loads(json.dumps(header)) and (state_of(rows) not in ENDED or not seen(rows)):
@@ -191,6 +201,49 @@ class Worker:
         self.log.add(task, order.row(), ("yes", {"code": order.code, "without": out}), question(said))
         return ""
 
+    def _answered(self, task: str, rows: Sequence[Row], order: Order) -> str:
+        """What its user says to it: words, which the models read, and tests, of which they learn what `told_of` says. A proposal that stands is
+        then made anew with the tests, and without words it waits for its user at once."""
+        state, typed = state_of(rows), order.text.strip()
+        last = next(row for row in reversed(rows) if row.kind == "order")
+        again = typed.casefold() == texts.GOES_ON and state in ("paused", "stopped", "not_finished")  # it can be wanted twice, and harms nobody
+        if typed and typed == last.body.get("typed") and not again:  # its user has seen nothing of the task since
+            if state != "works":
+                self.log.add(task, order.row())
+            return "\n".join([texts.TAKEN.format(at=when(last.at)), *([texts.SAME_WORDS] if state == "asks" else [])])
+        if state == "works":
+            return texts.AT_WORK
+        stands, before = agreed(rows) or proposal_of(rows), brought(rows)
+        there = {replace(test, name="") for test in ([case.test for case in stands.cases if case.start == stands.start] if stands else before)}
+        try:
+            words, given = _apart(typed, check_answer, stands.start if stands else "")
+            tests = [test for test in given if replace(test, name="") not in there]
+            if given and not tests and not words:
+                raise NotUsable("the task has each of these tests already")
+            if len(before) + len(tests) > TESTS_MAX or stands and len(stands.cases) + len(tests) > ALL_TESTS_MAX:
+                raise NotUsable(f"a task may have at most {TESTS_MAX} tests of yours, and {ALL_TESTS_MAX} in all")
+        except NotUsable as fault:
+            return texts.NOT_SENT.format(fault=fault)
+        words = words if given else typed
+        if not words and not tests or state == "proposes" and YES.fullmatch(words) or _A_YES_RE.match(words):
+            return texts.NOT_AN_ANSWER
+        if state == "asks" and not words and not any(test.shown for test in tests):
+            return texts.ANSWER_FIRST
+        if stands and state != "asks":  # a question has numbers of its own
+            words = stands.quoted(words)
+        made: list[tuple[str, Any]] = [order.row(words, typed)]
+        if state == "paused" and typed.casefold() == texts.GOES_ON:  # a pause broke nothing off, so the model need not hear of it
+            made.append(("goes_on", None))
+        else:
+            anew = with_users(rows, stands, tests) if stands and tests else None
+            told = told_of(tests, sum(not test.shown for test in (*before, *tests)) if tests else 0)
+            made += [("tests", {"tests": [asdict(test) for test in tests]})] if tests else []
+            made.append(question("\n\n".join(filter(None, (words, *told, texts.PROPOSED_ANEW.format(code=anew["code"]) if anew else "")))))
+            made += [("wish", None), ("message", {"role": "user", "content": texts.WISH})] if state == "passed" and words else []
+            made += [("proposal", anew), *([] if words or state == "asks" else [("end", {"why": ""})])] if anew else []
+        self.log.add(task, *made)
+        return ""
+
     def _about(self, order: Order) -> Page:
         """An answer, a stop or a deletion by the owner, whatever groups they have now, or a look or a stop by whoever may order on the
         system."""
@@ -198,27 +251,16 @@ class Worker:
         owns = bool(rows) and rows[0].body["owner"] == order.owner
         if not owns and not (rows and order.action in ("result", "stop") and rows[0].body["system"] in self._systems(order.groups)):
             return _said(texts.NO_TASK.format(code=order.code, days=self.limits.keep_days))
-        state, proposal, typed = state_of(rows), proposal_of(rows), order.text.strip()
-        words = proposal.quoted(typed) if proposal and state != "asks" else typed  # a question has numbers of its own
-        last = next(row for row in reversed(rows) if row.kind == "order")
-        again = typed.casefold() == texts.GOES_ON and state in ("paused", "stopped", "not_finished")  # it can be wanted twice, and harms nobody
-        if order.action == "answer" and typed and typed == last.body.get("typed") and not again:  # its user has seen nothing of the task since
-            if state != "works":
-                self.log.add(task, order.row())
-            return self._page(task, order, "\n".join([texts.TAKEN.format(at=when(last.at)), *([texts.SAME_WORDS] if state == "asks" else [])]))
-        if order.action == "answer" and state == "works" or order.action == "delete" and task in self._at_work:
+        state = state_of(rows)
+        if order.action == "answer":
+            return self._page(task, order, self._answered(task, rows, order))
+        if order.action == "delete" and task in self._at_work:
             return self._page(task, order, texts.AT_WORK)
-        if order.action == "answer" and (not typed or state == "proposes" and YES.fullmatch(typed) or _A_YES_RE.match(typed)):
-            return self._page(task, order, texts.NOT_AN_ANSWER)
         if order.action == "delete":
             self._drop([task])
             self._left.set()
             return _said(texts.DELETED.format(code=task))
-        if order.action == "answer":  # a pause broke nothing off, so without other words the model need not hear of it
-            goes_on = state == "paused" and typed.casefold() == texts.GOES_ON
-            wish = [("wish", None), ("message", {"role": "user", "content": texts.WISH})] if state == "passed" else []
-            self.log.add(task, order.row(words), ("goes_on", None) if goes_on else question(words), *wish)
-        elif order.action == "stop" and state not in ENDED:
+        if order.action == "stop" and state not in ENDED:
             text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=rows[0].body["system"])
             self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
             working = self._at_work.get(task)
@@ -382,6 +424,23 @@ def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:
     wanted = [part.strip(" \t\r\n.;`'\"*").lower() for part in text.split(",")]
     known = {name.lower(): name for name in names}
     return [known[one] for one in wanted if one in known], next((one for one in wanted if one and one not in known), "")
+
+
+def _apart(text: str, check: Callable[[str], None], start: str = "") -> tuple[str, list[AgreedTest]]:
+    """The words of a user, once `check` finds nothing of a test in them, and the tests that stand under a line "tests:". `NotUsable` says what is
+    wrong with either."""
+    words, tests = read_request(text, start)
+    check(words)
+    found = [replace(test, name=plain(test.name)) for test in tests or ()]
+    if tests is not None and not found:
+        raise NotUsable('there is no test under "tests:"')
+    if len(found) > TESTS_MAX:
+        raise NotUsable(f"there may be at most {TESTS_MAX} tests")
+    for number, test in enumerate(found, 1):
+        check_test(test, number)
+    if len({test.name.lower() for test in found}) != len(found):
+        raise NotUsable("two tests have the same name")
+    return words, found
 
 
 def _said(text: str) -> Page:
