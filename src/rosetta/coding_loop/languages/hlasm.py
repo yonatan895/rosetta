@@ -98,7 +98,7 @@ def _refused(left: Left) -> list[str]:
         line = _line_with(left.program, error.unresolved) if error.unresolved else None
         said.append((f"Line {line}: " if line else "") + f"{error.code} {error.text}")
     for number, piece in () if said else _pieces(left):
-        for message in scan(piece, f"{left.path}.SRC").messages():
+        for message in scan(piece, left.source).messages():
             if message.code[-1] in "ESC" or message.code == "ASMA254I":
                 place = message.line or number
                 where = (f"Line {place}" if place else "Before line 1") + (f", in {message.origin}" if message.origin else "")
@@ -130,7 +130,7 @@ def _ended(left: Left, code: int | None) -> Sequence[str]:
 def _where(left: Left, head: str, abend: str) -> str:
     module, psw = _MODULE_RE.search(head), _PSW_RE.search(head)
     name = module and (module[1] or module[3])
-    if module and psw and name == "PROGRAM":
+    if module and psw and name == left.name:
         at_itself = abend == "S322" or int(psw[2], 16) in _AT_ITSELF
         if line := _line_at(left, int(module[2], 16) - (0 if at_itself else int(psw[1]))):
             return f", in line {line}: {left.program[line - 1][:71].strip()}"
@@ -170,6 +170,8 @@ def _line_at(left: Left, offset: int) -> int | None:
     return line if operation == "END" else None
 
 
+_ALONE = "- It is assembled with the system's macro libraries and bound without any other module. Both must end with 0 or 4.\n"
+
 LANGUAGE = Language(
     name="hlasm", title="HLASM", tag="hlasm",
     steps=Path(__file__).with_suffix(".jcl").read_text(encoding="utf-8"), makes={"ASM": 4, "BIND": 4},
@@ -179,7 +181,7 @@ LANGUAGE = Language(
 {IN_OUT}
   Read and write with QSAM: DSORG=PS, MACRF=GM or MACRF=PM, and EODAD for IN. Leave RECFM, LRECL and BLKSIZE out of a DCB: the data
   sets have them. A record of OUT has 133 bytes. Fill it with blanks, and begin it with the result, not with a print control character.
-- It is assembled with the system's macro libraries and bound without any other module. Both must end with 0 or 4.
+{_ALONE}\
 - Its DCBs must be below 16 MB, so leave out RMODE.
 - Use standard linkage: save the registers, take the base register from R15, and have a save area of your own in R13. At the end restore
   the registers, put the return code into R15 and return with BR 14.
@@ -190,6 +192,10 @@ LANGUAGE = Language(
 {PATH}
 - A statement stands in columns 1 to 71. One that is longer has a mark in column 72 and goes on in column 16. Use no tabs.
 - The source ends with END. It has no *PROCESS OVERRIDE and no ACONTROL FLAG with a number: they hide messages of the assembler.""",
+    alone=(_ALONE,), beside="""\
+- It is assembled with the system's macro libraries and bound with the load modules that it calls. Both must end with 0 or 4.
+- Its CSECT has the name of the file. CALL NAME calls another load module, which the binder joins to it, and LINK EP=NAME one that is found
+  when it runs. R1 points to a list of addresses, and R15 has the return code afterwards.""",
     wrote="What is known of its end, and what it wrote to SYSPRINT", ended=_ended, repair=lambda lines: repaired("hlasm", lines).lines,
     copies=(
         "* HLASM",

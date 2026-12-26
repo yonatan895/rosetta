@@ -194,9 +194,18 @@ LANGUAGE = Language(
 - In-stream data ends at a line that begins with /*, as a REXX exec does. Write DD DATA,DLM='$$' for it, and end it with $$.
 - A statement stands in columns 1 to {JCL_LAST_COLUMN}. No JOB, JOBLIB, JCLLIB or INCLUDE statement, no statement for JES, no line with // alone, and
   no empty line between statements.""",
+    beside="""\
+- Its steps start the other files. &STEPLIB is the library of the load modules, &SYSEXEC that of the execs, and &SYSPROC that of the CLISTs.
+  A step has only the DD statements that you write, so give it those that its program uses:
+    //SUM      EXEC PGM=SUMUP,PARM='&ARG'
+    //STEPLIB  DD DISP=SHR,DSN=&STEPLIB
+    //SYSPRINT DD SYSOUT=*
+    //IN       DD DISP=SHR,DSN=&IN
+    //OUT      DD DISP=OLD,DSN=&OUT""",
     use="To run these steps in a job of your own, write before them your JOB statement and then these two lines, with names of your own: "
         "`// EXPORT SYMLIST=(IN,OUT,PATH,ARG)` and `// SET IN='MY.INPUT',OUT='MY.OUTPUT',PATH='MY.WORK',ARG=''`. The data set for OUT must be "
         "there. In the tests all data sets under PATH were deleted after each run. In your job they stay.",
+    use_beside=" Where a step names &STEPLIB, &SYSEXEC or &SYSPROC, set it in the same way, to your library of load modules, execs or CLISTs.",
     wrote="How its steps ended, and what they printed",
     copies=("//COPY     EXEC PGM=IEBGENER", "//SYSPRINT DD SYSOUT=*", "//SYSIN    DD DUMMY", "//SYSUT1   DD DSN=&IN,DISP=SHR",
             "//SYSUT2   DD DSN=&OUT,DISP=OLD,RECFM=FB,LRECL=80,BLKSIZE=800"))

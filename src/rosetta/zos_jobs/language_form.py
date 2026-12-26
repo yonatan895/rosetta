@@ -18,6 +18,7 @@ GO, ARGUMENT, LINE = "@GO@", "@ARGUMENT@", "@LINE@"
 SAID = "SAID"  # the data set for what a program writes besides OUT
 TOLD = ("ONCE", "DATA", "SAID", "TIME", "PATH")  # sentences of ours in `tell`, each on a line of its own
 COPIES = "COPIES"  # there too, where it is wanted: the program in `copies`
+ALONE = "@ALONE@"  # a line there, before what holds only for a program without other files
 FORMS = ("rexx", "hlasm", "c")  # `agent/script_check.py` judges a text of these
 # What the names between @ signs in the steps can become at most, and what the job around a program has already. A test pins these to the
 # service's own (`zos_jobs/templates.py`, `coding_loop/templates/`).
@@ -32,7 +33,7 @@ _MAKES_MAX = 7  # the last one's COND asks for all others and for the two steps 
 _TEXT, _NUMBER, _MAPPING, _LIST = "a text", "a whole number", "a mapping of fields", "a list"
 _FORM, _FORMS, _WAYS = "a form of text", "a form of text, or a list of them", "a mapping of fields, or a list of them"
 _TYPES: dict[str, Any] = {_TEXT: str, _NUMBER: int, _MAPPING: dict, _LIST: list, _FORM: str, _FORMS: (str, list), _WAYS: (dict, list)}
-_FIELDS = {"title": _TEXT, "writes_with": _TEXT, "form": _TEXT, "steps": _TEXT, "good": _MAPPING, "start": _WAYS, "tell": _TEXT, "comment": _MAPPING,
+_FIELDS = {"title": _TEXT, "writes_with": _TEXT, "form": _TEXT, "steps": _TEXT, "good": _MAPPING, "start": _WAYS, "tell": _TEXT, "beside": _TEXT, "comment": _MAPPING,
            "wrong": _LIST, "refused": _LIST, "uncounted": _FORMS, "binder": _TEXT, "run_time": _TEXT, "copies": _TEXT, "faulty": _TEXT}
 _START = {"has": _FORMS, "pgm": _TEXT, "parm": _TEXT}
 _WRONG = {"beyond": _NUMBER, "has": _FORMS, "begins": _FORMS, "first_line": _FORMS}
@@ -390,8 +391,12 @@ def _check_start(held: Mapping[str, Any]) -> None:
 
 
 def _check_tell(held: Mapping[str, Any]) -> None:
-    alone = [found[1] for line in lines(held["tell"]) if (found := _PLACE_RE.fullmatch(line))]
-    if sorted(alone) not in (sorted(TOLD), sorted((*TOLD, COPIES))):
+    told = lines(held["tell"])
+    for number, line in enumerate(told, 1):
+        if line == ALONE and not "".join(told[number:number + 1]).startswith("- "):
+            raise Mistake(("tell",), f"behind {ALONE} begins, with a hyphen, what holds only for a program without other files", number)
+    ours = [found[1] for line in told if line != ALONE and (found := _PLACE_RE.fullmatch(line))]
+    if sorted(ours) not in (sorted(TOLD), sorted((*TOLD, COPIES))):
         raise Mistake(("tell",), f"must hold each of these once, on a line of its own: {', '.join(f'@{one}@' for one in TOLD)}. Sentences of ours "
                                  f"take their place. It may hold @{COPIES}@, for the program in copies")
 

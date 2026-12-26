@@ -55,6 +55,14 @@ tell: |
   @PATH@
     Read it like IN. SET L = &SYSINDEX(&STR( ),&PATH) - 1 gives the length of the name, and &SUBSTR(1:&L,&PATH) the name without blanks.
   - A line has at most 72 characters, without tabs. Write statements in capitals. A + at the end of a line continues it.
+beside: |
+  - It starts an exec or another CLIST with %NAME argument, and a load module with CALL *(NAME) 'argument'. &LASTCC is then the return code:
+        PROC 1 LIMIT
+        %SUMUP &LIMIT
+        SET RC = &LASTCC
+        EXIT CODE(&RC)
+  - What starts a CLIST issues the command PROFILE MSGID before that. An exec does so with ADDRESS TSO 'PROFILE MSGID', and starts the CLIST with
+    ADDRESS TSO '%NAME argument'. Else messages have no numbers, and a statement that the system did not take is not seen.
 copies: |
   PROC 0
   CONTROL NOFLUSH ASIS

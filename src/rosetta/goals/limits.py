@@ -1,0 +1,38 @@
+"""The limits of a goal, each a named setting (ADR-0029). Proposed values, to be adjusted once real goals were measured."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """Work is counted, not time: a task may wait for a job, for the model or for its user. The first four count for the whole goal."""
+
+    calls: int = 300  # reads, runs and all other calls of tools, over the whole goal
+    # Every check takes one for each agreed test (8 to 16 of them, seen so far), and as many are kept for the last check. A model made 25 to 35
+    # tries before the first check, and once 94 with one check in between.
+    jobs: int = 200
+    hand_ins: int = 6  # of files that changed, between two words of its user
+    tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
+    window: int = 262_144  # tokens: the model's window, or this much of a larger one
+    run_minutes: float = 60.0  # for z/OS to end a run, and to delete what it left; then the task goes on without it, or rests
+    look_s: float = 5.0
+    tasks_at_once: int = 3  # of all users, one of each
+    rights_hours: float = 24.0  # after the user's last order the task rests, because it acts with their rights
+    keep_days: int = 30
+
+    @property
+    def one_result(self) -> int:
+        """Characters of one result, and twice that for all of one step; the model asks for the rest by line."""
+        return self.window * 3 // 20
+
+    @property
+    def conversation(self) -> int:
+        """Tokens after which a new one begins. The longest answer (3/20 of the window), the results of one step (2/15) and the note for the
+        new one with its own answer still fit behind it."""
+        return self.window * 11 // 20
+
+    def agreed(self) -> dict[str, int]:
+        """What a proposal names, so that its user agrees to it; a change here reaches only later proposals."""
+        return {"calls": self.calls, "jobs": self.jobs}

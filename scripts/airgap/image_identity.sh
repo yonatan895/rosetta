@@ -112,6 +112,7 @@ select_release_images() {
     [ "$SPLUNK_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES splunk_gateway"
     [ "$GITLAB_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES gitlab_gateway"
     [ "$ZOS_READ_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES$(zos_bridge_roles)"
+    [ -z "$(goals_secret)" ] || LATE_IMAGES="$LATE_IMAGES goals"
 }
 
 # The z/OS bridge's role, or one for each connector of the systems file: zos_bridge.ID.

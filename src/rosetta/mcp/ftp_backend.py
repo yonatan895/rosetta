@@ -704,7 +704,7 @@ def _stop_after_a_refusal(ftp: Any) -> None:
     command is not authorized, in its first reply or its last, no other of its kind is sent in this
     session: each gets the same reply from here, which says nothing of the name that it asked for.
     The job filters are one kind; RETR, LIST, STOR and DELE are one each for data sets and one each
-    for jobs (ADR-0012)."""
+    for jobs (ADR-0012). `said` is the last reply."""
     send, receive, refused = ftp.sendcmd, ftp.getmultiline, dict[tuple[str, str] | None, str]()
     mode, kind = "FILETYPE=SEQ", None  # of the last command
 
@@ -716,17 +716,18 @@ def _stop_after_a_refusal(ftp: Any) -> None:
         kind = (verb, mode) if verb in ("RETR", "LIST", "STOR", "DELE") or operand.startswith("JES") else None
         if (reply := refused.get(kind)) is None:
             return str(send(cmd))
+        ftp.said = reply
         if reply.startswith("5"):
             raise ftplib.error_perm(reply)
         return reply
 
     def getmultiline() -> str:
-        reply = str(receive())
+        ftp.said = reply = str(receive())
         if kind and _NOT_AUTHORIZED in reply.lower():
             refused[kind] = reply
         return reply
 
-    ftp.sendcmd, ftp.getmultiline, ftp.refused = sendcmd, getmultiline, refused
+    ftp.sendcmd, ftp.getmultiline, ftp.refused, ftp.said = sendcmd, getmultiline, refused, ""
 
 
 def _pin_text_format(ftp: Any) -> tuple[str, ...]:
@@ -748,14 +749,14 @@ def _pin_text_format(ftp: Any) -> tuple[str, ...]:
 
 def site_reply(ftp: Any, operand: str) -> tuple[str, bool]:
     """Send ``SITE <operand>``; return (reply code or ``???``, confirmed) without the text.
-    Confirmed: 200 with no "unrecognized" line (z/OS may 200 an ignored operand; ADR-0012 D8).
-    A 5xx is unconfirmed; a 4xx or socket error propagates."""
+    Confirmed: 200 with no "unrecognized" line (z/OS may 200 an ignored operand; ADR-0012 D8), nor one
+    that the user is not allowed to use it. A 5xx is unconfirmed; a 4xx or socket error propagates."""
     try:
         reply = ftp.sendcmd(f"SITE {operand}")
     except ftplib.error_perm as exc:
         reply = str(exc)
     code = reply[:3] if reply[:3].isdigit() else "???"
-    return code, reply.startswith("200") and "unrecogni" not in reply.lower()
+    return code, reply.startswith("200") and not any(word in reply.lower() for word in ("unrecogni", "not allowed to use"))
 
 
 def _receive_ascii(

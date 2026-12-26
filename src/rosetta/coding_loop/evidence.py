@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ OUTPUT_LINES_MAX = 2000
 OUTPUT_LINES_KEPT = OUTPUT_LINES_MAX + 1
 SAID_LINES_KEPT = 40
 ANOTHER_CODE = -1  # a return code that is none of `RETURN_CODES`
+_STORED = ("ran", "return_code", "output", "said", "code", "unknown", "system")
 
 
 class Ran(StrEnum):
@@ -53,10 +54,12 @@ class Evidence:
     code: str | None = None  # of an abnormal end, where the job's log tells it
     unknown: Unknown | None = None
     system: str | None = None  # the other system's own name, where it was `ELSEWHERE`
+    file: str | None = None  # of a run with several files, the one that was `REFUSED`
 
     @property
     def text(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
+        """What the loop stores. Its runs have one file, and what their steps told stands in `said`."""
+        return json.dumps({name: getattr(self, name) for name in _STORED}, ensure_ascii=False)
 
     @classmethod
     def from_text(cls, text: str) -> Evidence:

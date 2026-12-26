@@ -21,15 +21,18 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import DEFAULT_ENABLED_TOOLS, CallDeadline, FTPConfig, LogonBreaker
 from rosetta.mcp.ftp_backend import FTPSession, connect_backend
 from rosetta.mcp.server import create_app
 from rosetta.zos_jobs import operate, results
 from rosetta.zos_jobs import service as jobs
+from rosetta.zos_jobs.connection import NotDone, Said
 from rosetta.zos_jobs.endpoint import _clean_by_age
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.messages import scan
@@ -141,6 +144,10 @@ class Zos:
         """The number of the job that came last."""
         return f"JOB{4710 + len(self.jobs):05}"
 
+    def named(self, pattern):
+        """The jobs that JES lists by their names, with their numbers."""
+        return [(number, job) for number, job in self.spool.items() if fnmatch.fnmatch(job.name, pattern)]
+
     def _reader(self, lines):
         self.jobs.append(lines)
         done = next((line.split()[-1] for line in lines if line.startswith("ROSETTA DONE ")), None)
@@ -211,7 +218,13 @@ class Zos:
                         reply = "250 Transfer completed successfully."
                 elif verb in ("RETR", "LIST"):
                     number, _, file = name.partition(".")
-                    if verb == "LIST" and filetype == "JES":
+                    begins = "125 go"
+                    if verb == "LIST" and filetype == "JES" and not name:
+                        rows = [job.listed(number)[1] for number, job in self.named(listed)]
+                        out = [JOB_HEADER, *rows] if rows else None
+                        begins = f"125 List started OK for JESJOBNAME={listed}, JESSTATUS=ALL and JESOWNER=DEMOJOB"  # [UG 133]
+                        absent = f"250 No tasks found for JESJOBName={listed}, JESSTATUS=ALL and JESOwner=DEMOJOB"  # [UG 146]
+                    elif verb == "LIST" and filetype == "JES":
                         job = self.spool.get(name)
                         out = job.listed(name) if job and fnmatch.fnmatch(job.name, listed) else None
                         # [UG 146], printed there for a list by owner; for one job "an error reply" [UG 139].
@@ -235,7 +248,7 @@ class Zos:
                     if out is None:
                         reply = absent
                     else:
-                        conn.sendall(b"125 go\r\n")
+                        conn.sendall(f"{begins}\r\n".encode())
                         sent = "".join(f"{part}\r\n" for part in out).encode("latin-1")
                         with self._data(passive, conn) as data:
                             data.sendall(sent[: len(sent) // 2] if at == "during" else sent)
@@ -321,6 +334,24 @@ def test_over_ftps_the_source_and_the_job_arrive_whole(user, certs):  # noqa: F8
         changes = {"transport": "ftps", "plain_ftp_accepted": False, "ca_file": str(certs["ca_crt"])}
         assert service(zos, user, **changes).assemble(SOURCE, within_s=5).state is State.READ
         assert "PROT P" in zos.commands and zos.jobs[0][-1] == "/*"
+        zos.replies = {"PROT P": "534 Server is not willing to accept security mechanism on this connection"}
+        with pytest.raises(NotDone) as refused:  # each time after a logon, so it is no silence
+            JobSession.open(service(zos, user, **changes)._system)
+        assert (refused.value.what, refused.value.said) == ("open", Said.REFUSED)
+
+
+@pytest.mark.parametrize("reply, said", [
+    ("550 Command RETR fails: access to X is denied by server.", Said.NOT_AUTHORIZED), ("451 System completion code and reason: 913-38", Said.NOT_AUTHORIZED),
+    ("552 Command LIST fails: X does not exist.", Said.NOTHING), ("550 No data sets found.", Said.NOTHING),
+    ("550 Index 5 is greater than number of spool files for JOB00067", Said.NOTHING), ("451 Data set is out of space.", Said.NO_SPACE),
+    ("550 X used exclusively by someone else.", Said.IN_USE), ("450 Data set X is allocated to another job and is unavailable for RETR command.", Said.IN_USE),
+    ("550 SVC99 RETURN CODE=4 S99INFO=0 S99ERROR=528 HEX=0210 S99ERSN code 0.", Said.IN_USE), ("550 Unable to obtain data set list", Said.REFUSED),
+    ("426 Connection closed; transfer aborted.", None), ("550 LIST command terminated due to server shutdown in progress", None), ("250 List completed successfully.", None)])
+def test_a_reply_says_why_a_request_was_not_done(reply, said):
+    """As IP and SNA Codes has the replies of the server. What is not known is a refusal, and only what a line or a server that goes says is none."""
+    session = JobSession.__new__(JobSession)
+    session._ftp = SimpleNamespace(said=reply)
+    assert session.said() is said
 
 
 def test_a_module_of_any_library_is_disassembled_and_read_in_parts(zos, user):
@@ -406,6 +437,36 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
         assert (report.state, report.submitted, report.reason) == (State.LATE, "unknown", reason)
         assert told(report) == (f"{sentence} It is not known whether the job ran. It was not sent again. "
                                 f"Ask: result of {report.job_id}.")
+
+
+CUT = "+250-JESENTRYLIMIT of 2 reached. Additional entries not displayed\r\n250 List completed successfully."
+NOT_HIS = "200 User DEMOJOB is not authorized to filter on JESJOBNAME, JESJOBNAME remains DEMOJOB*"
+
+
+@pytest.mark.parametrize("name, replies, found", [
+    ("DEMO9A1B", {}, (["JOB00007", "JOB00009"], True)), ("DEMO9A1C", {}, ([], True)), ("DEMO9A1B", {"LIST": CUT}, (["JOB00007", "JOB00009"], False)),
+    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": NOT_HIS, "SITE JESJOBNAME=DEMO9A1B": NOT_HIS}, Said.NOT_AUTHORIZED),
+    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": "500 not now", "SITE JESJOBNAME=DEMO9A1B": "500 not now"}, Said.REFUSED), ("DEMO9A1D", {}, (["JOB00011"], False)),
+], ids=["all", "none", "the list was cut", "a name that the user may not ask for", "a name that is not taken", "a row that cannot be read"])
+def test_the_jobs_of_a_name_are_all_of_them_only_when_the_server_says_so(zos, user, name, replies, found):
+    zos.spool = {"JOB00007": OnSpool(name="DEMO9A1B"), "JOB00008": OnSpool(name="DEMO0001"), "JOB00009": OnSpool(status="INPUT", name="DEMO9A1B"),
+                 "JOB00010": OnSpool(name="DEMO9A1D"), "JOB00011": OnSpool(name="DEMO9A1D")}
+    zos.spool["JOB00010"].listed = lambda number: [JOB_HEADER, f"DEMO9A1D {number}          OUTPUT A        RC=0000"]  # no owner
+    zos.replies = replies
+    with contextlib.closing(JobSession.open(service(zos, user)._system)) as session:
+        if isinstance(found, Said):  # it would be a list of the wrong jobs
+            with pytest.raises(UpstreamError) as refused:
+                session.named(name)
+            assert session.said(refused.value) is found
+            return
+        assert session.named(name) == found
+        assert replies or session.spool_job("JOB00008", "DEMO0001").ended  # a job of another name is found as before
+
+
+def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_without_it(zos, user):
+    with contextlib.closing(JobSession.open(service(zos, replace(user, name="DEMO"))._system)) as session:
+        session.named("DEMO9A1B")
+    assert "LIST" in zos.commands and not any("JESJOBNAME" in one for one in zos.commands)
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
@@ -496,7 +557,8 @@ def test_what_the_server_does_not_do_is_said_and_nothing_runs(zos, user, replies
     assert (report.state, report.reason, report.submitted, zos.jobs) == (state, reason, "no", [])
 
 
-@pytest.mark.parametrize("reply", [UNKNOWN_SETTING, "200 r" + chr(0xDCE9)], ids=["not set", "a reply that is not text"])
+@pytest.mark.parametrize("reply", [UNKNOWN_SETTING, "200 User DEMOJOB is not allowed to use FILETYPE=SEQ", "200 r" + chr(0xDCE9)],
+                         ids=["not set", "not allowed", "a reply that is not text"])
 def test_a_session_left_in_jes_mode_reads_nothing(zos, user, reply):
     """There a RETR of a data set submits it, so the result is read on a new session."""
     def jes_stays():

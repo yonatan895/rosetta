@@ -109,6 +109,7 @@ binder: BOUND
 run_time: CEEMSG
 
 # What the model is told of a program. The lines @ONCE@, @DATA@, @SAID@, @TIME@ and @PATH@ become sentences of ours, and @COPIES@ the program below.
+# What stands behind a line @ALONE@, up to the next hyphen, is left out where a run can have several files.
 tell: |
   @ONCE@
   @DATA@
@@ -116,6 +117,7 @@ tell: |
     RECORDS, and records of exactly 80 and 133 characters, or OPEN ends with file status 39. Begin a record of OUT with the result, not
     with a print control character, and write it without ADVANCING.
   - It is compiled with Enterprise COBOL and bound with Language Environment. Both must end with 0 or 4. There are no copybooks.
+  @ALONE@
   - All of it is in this one source. If that holds several programs, the first one is started, and each ends with END PROGRAM.
   - The argument comes with PROCEDURE DIVISION USING, as a group of the LINKAGE SECTION: its length, PIC S9(4) COMP, 0 for none, and then
     its text. Read no more of the text than that.
@@ -126,6 +128,11 @@ tell: |
   - Fixed form: a comment has * in column 7, names of divisions, sections and paragraphs begin in column 8, and statements stand in columns
     12 to 72. Nothing stands behind column 72. Use no tabs.
   - The compiler's release is not known. Leave out what only new ones have, such as comments with *> and the function TRIM.
+
+# What it is told besides, where a run can have several files: how a program in this language starts the others.
+beside: |
+  - PROGRAM-ID is the name of the file. CALL 'NAME' USING ... calls the program of another file, which the binder joins to it, and RETURN-CODE is
+    then what that one gave back. If a source holds several programs, the first one is started, and each ends with END PROGRAM.
 
 # For the self-test: a program that writes its input as it is, and one with a fault, by which it finds out that `refused` sees what the
 # system says. The 2 is needed where the first line begins with a blank.

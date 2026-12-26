@@ -140,6 +140,8 @@ _JOB_LIKE = re.compile(r"assembl|\bjobs? on\b|\b(?:of|for|delete|remove)\s+(?:(?
 JOB_LOST = ("The connection was lost while an order for a job on z/OS was being handled. It is not known whether a job was sent, and "
             "nothing was sent again. Before you order it once more, look: write \"jobs on\" and the name of the system.")
 JOB_ANSWERED = "Answered by the job service of z/OS, without the manuals"
+# proposed 2026-12-26
+TASK_ANSWERED = "Answered by the service for tasks"
 # The buttons under an answer about a task (docs/agent.md#task-buttons): the orders that the agent says fit next, in the row that Open
 # WebUI has for follow-ups. A press sends the text as its user's next message, so only a whole order of these forms is one.
 ORDERS_MAX = 5
@@ -1085,7 +1087,7 @@ def _source_matched(final: dict[str, Any]) -> bool:
 
 def _status_text(final: dict[str, Any]) -> str:
     if final.get("job") is True:
-        return JOB_ANSWERED
+        return TASK_ANSWERED if final.get("goal") is True else JOB_ANSWERED
     state = final.get("verification_state")
     citations = final.get("citations")
     count = len(citations) if isinstance(citations, list) else 0

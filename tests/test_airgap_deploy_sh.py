@@ -192,6 +192,9 @@ case "$*" in
     printf '%s' "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bearer-secret']}}"*)
     printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['ftp-user']}} {{.data['ftp-password']}} "*) printf 'dQ== cA== ' ;;
+  *'get secret '*"jsonpath={{.data['goals-token']}}"*)
+    printf '%s' "${{FAKE_GOALS_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
   *'get secret tools-pipe '*"jsonpath={{.data['pipe-secret']}}"*)
@@ -4638,6 +4641,23 @@ def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "openshift-user-workload-monitoring" not in rendered and "policy-group: monitoring" not in rendered
     assert re.search(r'METRICS_ENABLED\n\s+value: "true"', rendered, re.MULTILINE)
+
+
+def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
+    from tests.test_systems_file import GOALS
+
+    file = yaml.safe_load(GOALS)
+    file["connectors"] = {"test": file["connectors"]["test"]}  # the cluster stand-in has one value for every token
+    file.pop("default_system", None)
+    (tree[0] / "zos-ca.pem").write_text((REPO / "scripts/ci/chart-options/ca.pem").read_text(encoding="utf-8"), encoding="utf-8")
+    (tree[0] / "systems.yaml").write_text(json.dumps(file, default=str), encoding="utf-8")
+    env = {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
+           "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
+           "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), "FAKE_GOALS_TOKEN_B64": b64("Go5_-" * 8)}
+    r = _owui_deploy(tree, *env.items(), ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
+    assert r.returncode != 0 and "rag-goals, is not Ready within 180s" in r.stderr and "enabled: false under goals" in r.stderr, r.stdout + r.stderr
+    log = _helm_log(tree)
+    assert log.index("deploy/rag-goals") > log.index("deploy/rag-mcp-ftp-test") > log.index("upgrade")
 
 
 def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):

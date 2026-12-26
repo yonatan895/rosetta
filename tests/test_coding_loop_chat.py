@@ -26,7 +26,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
-from rosetta.agent import job_orders, my_tasks, program_orders
+from rosetta.agent import goal_orders, job_orders, my_tasks, program_orders
 from rosetta.agent.zowe_mcp import JOB_REPLY_S, SystemsZoweMCP, ZoweMCPError
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
@@ -121,6 +121,14 @@ def asked(message, *before, systems=("SYST",)):
     (f"remove program {CODE}", ["SYST"], {"action": "program-delete", "id": CODE}),
     ("result of that program", ["SYST"], {"action": "program-result"}),
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"stop program {CODE} on SYST now, it loops!", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"stop program {CODE}, please, it loops", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"result of program {CODE}?", ["SYST"], {"action": "program-result", "id": CODE}),
+    *((f"{line}{more}", ["SYST"], f"nothing was done. Write the order alone, for example: `{line}`") for line, more in (
+        (f"stop program {CODE} on SYST", ", or wait for its end?"), (f"stop program {CODE} on SYST", ": what happens to its data sets then?"),
+        (f"delete program {CODE}", "?"), (f"agree {CODE} on SYST", "?"), (f"stop program {CODE}", f" and program {CODE[::-1]}"))),
+    ("new REXX program on SYST, or is there one already?", ["SYST"], None),
+    ("new rexx program on SYST: does IN hold a zero?", ["SYST"], program_orders.Draft("SYST", "a" * 64, "rexx", "does IN hold a zero?")),
     (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "language": "rexx", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
     (f"agree {CODE}", ["SYST", "SYSU"], f"name one, for example: `agree {CODE} on SYST`. You may use: SYST, SYSU."),
     ("New REXX program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),
@@ -248,7 +256,8 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
     assert chat.buttons == [f"agree {CODE} on SYSA"]
     # A model that may read all of this starts nothing, and neither does a word that names no code.
-    assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    for yes in ("yes, please!", "כן, קדימה"):
+        assert chat.says(yes) == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
     assert system.jobs == [] and gateway.calls == [] and chat.buttons == []
     assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
@@ -459,9 +468,16 @@ def test_the_list_asks_all_systems_at_once_and_waits_20_seconds_for_a_silent_one
     connectors = object.__new__(SystemsZoweMCP)
     connectors.order_job = silent
     monkeypatch.setattr(app_mod, "zowe_mcp", connectors)
+
+    async def late(_request):
+        await asyncio.sleep(1)  # no single step of the call to the worker of the goals is that long
+        return httpx2.Response(200, json={"tasks": []})
+    assert goal_orders.ANSWER_S == 20
+    monkeypatch.setattr(goal_orders, "ANSWER_S", 0.05)
+    monkeypatch.setattr(goal_orders, "client", lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(late)))
     owner = SimpleNamespace(remaining=lambda: None, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
-    text, orders = asyncio.run(app_mod._my_tasks(owner, calls))
-    assert text.split("\n\n") == [job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls] and orders == []
+    text, orders = asyncio.run(app_mod._my_tasks(owner, (*calls, goal_orders.Order("mine", "0" * 64, ()))))
+    assert text.split("\n\n") == [my_tasks.NO_GOALS, *(job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls)] and orders == []
     assert waits == [20.0] * 3
 
 

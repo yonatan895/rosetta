@@ -1,5 +1,5 @@
 # z/OS reads from several systems: one connector for each service user, from a systems file. One of
-# them runs jobs and programs that a model writes.
+# them runs jobs and programs that a model writes, and a worker reaches goals with them.
 LLM_BASE_URL=https://gateway.example.invalid/v1
 LLM_MODEL_REASONING=reasoner
 GATEWAY_CA_CONFIGMAP=gateway-ca
