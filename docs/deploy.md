@@ -2508,7 +2508,8 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
    oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp -- python3 -m rosetta.mcp --site-probe --dataset 'LIBRARY(MEMBER)' --receipt /tmp/receipt.jsonl
    ```
 
-   Add `--library LIBRARY` when `member_list` is on, and `--job-id JOBnnnnn` with a job tool. `--probe` exits 0 when ftps or plain FTP
+   Add `--library LIBRARY` when `member_list` is on. With a job tool run it again with `--job-id JOBnnnnn` alone (proposed 2026-12-26): each run is one
+   session, in which z/OS refuses two commands at most while permissions are missing. `--probe` exits 0 when ftps or plain FTP
    works. The site probe marks each check `pass`, `fail` or `inconclusive` and exits 0 when none failed, 1 when one did, 2 on a configuration
    error, 3 on an unexpected one. Keep its receipt: it holds codes and counts, no names.
 
@@ -2598,13 +2599,20 @@ no new name is sent until the 15 minutes are over. Names read since the bridge s
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
-[limits file](#limits-file), or use lists of names that the user may read, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
+[limits file](#limits-file), or use lists of names that the user may read. When the security
 team corrects a permission, `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp` makes the bridge forget the refused names.
 
 *No limit* (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or job, not over many. Where the security team
 confirms that each FTP logon counts by itself (in Top Secret `TSS MODIFY(STATUS)`, lines VTHRESH for refused accesses and PTHRESH for wrong
-passwords), set both limits to 0, which is none. A refused name is then still not sent again for 10 minutes. Over z/OSMF keep the limits: it
-can serve many reads in one session.
+passwords), set both limits to 0, which is none. A refused name is then still not sent again for 10 minutes. Over z/OSMF keep the limits: one
+logon there serves everybody for hours.
+
+*In one FTP session* (proposed 2026-12-26) z/OS refuses each kind of command once. After the answer "not authorized" the session sends no other
+command of that kind: reads, lists, writes and deletions, each apart for data sets and jobs, and job filters. One command of `dataset_list` can still be refused
+in every catalog below its pattern.
+
+*Test the words* by hand over FTP, with the bridge's user: read a data set that it may not read, and one that does not exist. Only the first
+reply may hold "not authorized". With other words that rule does nothing.
 
 <a id="zos-session-cap"></a>
 ### Sessions, time and name forms
@@ -2624,7 +2632,7 @@ exists, run the site probe: if another form reads, it prints the line for `airga
 put `//` first or the member after the closing quote.
 
 With a fixed form each read sends a name once. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
-refused data set costs two attempts, a refused member four.
+missing data set costs two attempts and a missing member four. One that z/OS answers with "not authorized" costs one.
 
 *In the log:* `mcp bridge: ftp session wait limit=N open=N waiting=K` when a read waits for a session, and with `auto` `mcp bridge: name forms … commands=N` for each read.
 

@@ -88,6 +88,10 @@
    - Output is deleted after a day or by an explicit order, as data sets are, and never because one person has read it: the others may
      still want it. It is only ever deleted for a job that ended: for one that has not, the same command is a cancel. A refused
      delete is said once and stops nothing.
+   - (Proposed 2026-12-26) After a refusal a session sends no more commands of that kind
+     ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)). So a cleaning takes the old jobs in another
+     order each time, and one that may not be deleted does not keep the others. An order deletes old data sets before its own work but leaves the
+     old output on the spool to the cleaning every 6 hours: its number can be another user's job by now, and after that refusal the order could not look for its own.
 8. **A disassembled source counts as whole only after return code 0 of the disassembler:** in data sets a step that runs only then
    leaves a mark, on the spool the log says it. Without it the report says that the source may be incomplete.
 9. **A job that the system starts again after a failure ends as one that ran once.** Its data sets exist by then, so its first step

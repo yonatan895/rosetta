@@ -2237,7 +2237,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 
 | Tool | On z/OS |
 |---|---|
-| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works |
+| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works or z/OS answers "not authorized" |
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |

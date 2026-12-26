@@ -314,7 +314,7 @@ class JobService:
 
     def clean(self, *, within_s: float) -> int | None:
         """Delete the data sets of this service that are older than a day, and the output on the spool that belongs to them.
-        How many data sets went, or None when the system could not be asked. Run once a day; a call for a job cleans too."""
+        How many data sets went, or None when the system could not be asked. A call for a job cleans too, without the spool."""
         try:
             with CallDeadline(time.monotonic() + within_s).running(), self._session() as session:
                 return self._clean(session, self._kept(session), None)[1]
@@ -521,17 +521,20 @@ class JobService:
         return self._now() - made
 
     def _clean(self, session: JobConnection, kept: list[_Kept], limit: int | None) -> tuple[list[_Kept], int]:
-        """Delete what is older than a day, but nothing that is being read."""
+        """Delete what is older than a day, but nothing that is being read. Each time in another order: after one refused deletion the
+        session sends no more of them (ADR-0012), and the same job would always keep those behind it."""
         left: list[_Kept] = []
         deleted = 0
-        for entry in kept:
+        for entry in secrets.SystemRandom().sample(kept, len(kept)):
             with self._alone(entry.job_id) as free:
                 if self._age(entry) <= KEEP_FOR or not free:
                     left.append(entry)
                     continue
                 stay = []
                 for kind in entry.in_order():
-                    if (limit is not None and deleted >= limit) or not session.delete(self._name(entry, kind)):
+                    # A call for a job leaves the number, and so the output on the spool, to `clean`. The number can be another user's job by
+                    # now. z/OS refuses that one, and then this session would not ask for the call's own job.
+                    if limit is not None and (deleted >= limit or kind == entry.number) or not session.delete(self._name(entry, kind)):
                         stay.append(kind)
                     else:
                         deleted += 1

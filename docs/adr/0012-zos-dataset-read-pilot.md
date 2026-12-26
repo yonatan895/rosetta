@@ -88,6 +88,18 @@ job. Where each FTP logon is such a session, a count over many reads protects fr
 not say that it is, so the site's security team confirms it first. z/OSMF can serve many reads in one session, so there
 the limits are kept. A refused name is not sent again for 10 minutes in any case.
 
+In one FTP session z/OS refuses each kind of command once (proposed 2026-12-26). It says "not authorized" when it refuses
+an access, and other words when a name is not there. After "not authorized" the session sends no other command of that
+kind, and the caller gets the same reply. The job filters are one kind; `RETR`, `LIST`, `STOR` and `DELE` are one each
+for data sets and for jobs.
+
+*Not bounded by that:* a `dataset_list` (one command, many catalogs), a catalog that may not be searched ("no data sets
+found"), an open that fails after the check of the FTP server (abend 913, other words), the program that a job runs, and
+z/OSMF, where one logon serves all calls.
+
+*Refused for it:* a new logon after each refusal, which sends the password again; to leave out `SITE JESSTATUS=ALL`, one
+command for three permissions: where z/OS then says only "not found", a job that waits would be called absent.
+
 *Refused:* an empty list that means "no list" (a lost line would widen); one limit for the whole bridge (one person's
 typing errors would stop everybody); a separate switch (one more key that can contradict the list).
 
@@ -367,6 +379,8 @@ What a site does before anybody reads (last changed 2026-12-25). The steps are i
   counts towards a suspension of the user. Run it again only after the cause is fixed. It writes nothing on z/OS, and
   its receipt holds no text, name or address. Exit code 0: no check failed; 1: one failed; 2: refused to start; 3:
   stopped by an unexpected error, with the finished checks kept.
+  With a data set, a library and a job in one run z/OS can refuse four commands in the one session, so the steps ask for
+  the job in a run of its own (proposed 2026-12-26).
 
 | Check | What it shows |
 |---|---|

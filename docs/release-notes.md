@@ -4589,3 +4589,12 @@ Nothing is removed from the extension surface.
 - The two limits on refused names may be 0, which is none ([when](deploy.md#zos-no-lists)). You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 An FTP session no longer repeats what z/OS refused (proposed 2026-12-26)
+
+- After "not authorized" a session sends no other command of that kind. Before, an order that may not see its own job asked for it every second, and a
+  cleaning asked for each old data set. You do nothing, but [test the words](deploy.md#zos-no-lists) once by hand.
+- The old output of jobs on the spool goes with the cleaning every 6 hours, no longer with the next order.
+- Run the site probe for a job by itself ([step 5](deploy.md#zos-read-deploy)).
+
+Nothing is removed from the extension surface.
