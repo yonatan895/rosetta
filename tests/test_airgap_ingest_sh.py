@@ -213,6 +213,7 @@ def _ingest(ingest_tree, *args, **env):
 
 def _part(tree, lines, **env):
     """These shell lines alone, after two of the files that ingest.sh sources."""
+    (tree[0] / "dist").mkdir(exist_ok=True)
     script = tree[0] / "scripts/airgap/part.sh"
     script.write_text(f'. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/one_shot_job.sh"\n{lines}')
     return _session(script, (), {"PATH": system_path(tree[0] / "bin"), "NAMESPACE": "test-ns", **env}, tree[0])
@@ -635,9 +636,9 @@ def test_no_new_ingest_starts_beside_a_job_it_could_not_judge_or_remove(ingest_t
         ({}, 0, ["delete", "apply"], "", f"{NEW_UID}||Complete=True,\n"),
         ({"DELETE": "raced"}, 1, ["delete"], "another job/ingest was created", "0e000000-0000-4000-8000-00000000000e||\n"),
     ):
-        result = _launch(ingest_tree, **env)
-        assert (result[0], result[2], job.read_text()) == (code, changes, left), (env, result[1])
-        assert needle in result[1]
+        ended, stderr, asked = _launch(ingest_tree, **env)
+        assert (ended, asked, job.read_text() if job.exists() else "") == (code, changes, left), (env, stderr)
+        assert needle in stderr
 
 
 def test_a_running_ingest_is_kept_until_its_own_uid_is_confirmed(ingest_tree):
