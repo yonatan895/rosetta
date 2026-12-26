@@ -19,8 +19,9 @@
    allocates it, and its message comes back.
 4. **The first look shows no storage.** It has the abend and reason code, module, CSECT, PSW, registers, address space and the traceback of Language Environment.
    Lines with storage in these reports are left out of the answer and of the listing. Storage comes only with a section that names it, up to 256 bytes at an address,
-   and the answer says that it can hold data of customers. The screening for passwords applies to all of it. What is left out follows from the job, also after dumps
-   are switched off; a job of a kind that is not known is screened as one that read a dump. *The limit:* with results in data sets the whole listing lies
+   and the answer says that it can hold data of customers. The screening for passwords applies to all of it.
+   - What is left out follows from the job, also after dumps are switched off; a job of a kind that is not known is screened as one that read a dump.
+   - *The limit:* with results in data sets the whole listing lies
    under the prefix, where the reading groups of the entry can read it, as they can the results of the other jobs.
 5. **A report counts only behind a mark with the job's id.** The program that failed chose what stands in its dump, but it cannot know the id of a later job.
    A report without its known heading is told as missing, with the message of IPCS where there is one. A value that no report states is not told, and a cause only where the job shows it.
