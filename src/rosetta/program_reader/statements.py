@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 LEGEND = """One line: offset in the section, statement. ? in front: found by its look, not by following the program. L in front of an offset: something jumps there; D and L with an offset name places in the section, & is an address.
 Offsets are hexadecimal, other numbers decimal. word, half and byte are storage of 4, 2 and 1 bytes; bytes(place, n) is n bytes; R5+1C is 1C behind the address in R5. What a place in the program holds stands behind its name: byte(D0040) (at first C'Y'). It is the value before the program runs. Mostly it is a constant, but nothing here proves that; the program can have changed it by then.
 Where an instruction here writes on the place, its name stands alone. (at first) behind a service means its parameters.
-Addresses that the program loads from its own constants are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
+Addresses in the program's own constants, and lists of parameters made of them, are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
