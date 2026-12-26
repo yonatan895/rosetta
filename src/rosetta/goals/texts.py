@@ -57,7 +57,7 @@ STOP_HERE: Final = ("Ends the work and says why the goal cannot be reached, for 
                     "goal. A good end when it is true.")
 IN_WORDS: Final = "the goal in your words, with every assumption and every name that the programs use"
 TESTS: Final = ("at least one ordinary case and one edge case that start the file the user will start, and one for each part that can be tested "
-                "alone. Each output is the whole output, line by line, worked out from the input by hand")
+                "alone, at most 10 in all. Each output is the whole output, line by line, worked out from the input by hand")
 TOUCH: Final = "every data set, member, job and command that the programs change, or: nothing besides their output"
 CANNOT_SHOW: Final = "what these tests cannot show: the size of real data, rights, other programs, special cases"
 
@@ -70,7 +70,6 @@ WITH_USERS: Final = "The proposal is shown to the user, with the tests that the 
 NO_SECOND: Final = ("Not proposed: a second writer, who hears only what the user wrote, could write no test from it that can be held back. Ask the "
                     "user exactly what the input and the output are, and for an example of both; expect different results in your own tests of "
                     "{start}; then propose again.")
-NOT_FIT: Final = "Not proposed: your tests of {start} and those that the user brought do not fit together. Change yours, then propose again."
 BEFORE_YES: Final = "Not run: nothing runs before the user agrees to the newest proposal."
 STORED: Final = "{name} is stored: {n}."
 REPAIRED: Final = " Its form was put right before it was stored: {changed}."
@@ -130,6 +129,7 @@ CHANGED: Final = "Nothing was agreed: the proposal {code} was changed since. Thi
 NOT_NOW: Final = "Nothing was done: this task does not wait for a yes now."
 NOT_HELD: Final = 'Nothing was agreed: "{name}" is no held-back test of this proposal. Those are: {names}.'
 ONE_STAYS: Final = "Nothing was agreed: at least one held-back test must stay. Say what is wrong with them, and new ones are written."
+NOT_ALL: Final = "Nothing was agreed: no program can pass all of these tests, as the page says."
 NOT_A_YES: Final = "Nothing was agreed. To agree, write the line with the code below, because the code says to what."
 NO_TASK: Final = "There is no task {code} that you may see. Nothing was done."
 NOT_YOURS: Final = "Task {code} is not yours. You may look at its result. Nothing was done."
@@ -192,6 +192,8 @@ YOU_START: Final = "You will start {start}."
 TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. Nothing "
                     "runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
+AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
+                  "held-back one out when that is the wrong one.")
 WRITERS: Final = "Who wrote the tests: {names}."
 WROTE: Final = {"model": "the model that writes the programs", "user": "you", "second": "another call of a model that heard only your words"}
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
@@ -207,7 +209,7 @@ TESTED: Final = ("**Tested.** On {system} at {at}, each run in an empty place, e
                  "{n} of {n} tests.")
 CHANGES: Final = "**What the programs change**, as it was agreed. No run checked it, so compare it with the files:"
 TO_USE: Final = "**To take them into use.** Rosetta put nothing into any library. You start {start}{others}."
-OTHERS: Final = "; the other files must lie where it looks for them"
+OTHERS: Final = "; those of the other files that it calls must lie where it looks for them"
 RESTS_ON: Final = "**What it rests on:** the goal as you agreed to it, and what was read."
 BOOKS: Final = "The manuals, {n} searches, from these books:"
 READ: Final = "{source}, from {first} to {last}:"

@@ -19,6 +19,7 @@ from rosetta.agent.live_reads import LiveClients
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.config import Settings
 from rosetta.goals import texts
+from rosetta.goals.goal import proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of
 from rosetta.goals.loop import Reply, Stop
@@ -497,6 +498,34 @@ def test_a_test_that_the_user_shows_is_enough_and_the_second_writer_hears_it(tmp
     rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": []})), line(text="Proposed."), line(WHOLE, RUN), line(text="Done.")))
     assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA"), agree) == ["proposes", "passed"]
     assert [body["test"] for body in of(rig.rows(), "job")] == ["mine", "blank lines"] and "|REPORT KEYS\n|A 1" in rig.model.heard[0]
+
+
+def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
+    mine = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|C 1\noutput:\n|REPORT KEYS\n|C 1\n```"
+    name = "the same case: again, by a name that is too long"
+    files_ = [*PROPOSAL["files"], {"name": "PREP", "language": "sh", "does": "starts RUN for a test"}]
+
+    def proposes(output: str) -> Rig:
+        tests = [*PROPOSAL["tests"], {"name": name, "input": "C 1\n", "output": f"REPORT KEYS\n{output}"},
+                 *({"name": f"by PREP {n}", "start": "PREP", "output": "REPORT KEYS"} for n in range(7))]
+        rig = Rig(tmp_path / output[-1], Script(
+            line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "files": files_}),
+                 call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
+            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"test": name})), line(text="Done.")))
+        assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA")) == ["proposes"]
+        return rig
+    rig = proposes("C 1")
+    none, alone, taken = tool_texts(rig)
+    assert "at least one test must start RUN" in none and "so the user or a test must start it" in alone
+    assert "One test of the second writer is held back" in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 2
+    assert "expect different results" not in said(rig.order("result"))
+    assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that i passed."
+    rig = proposes("C 2")
+    assert tool_texts(rig)[-1] == taken, "the model is not told that the user holds the same case back"
+    page = rig.order("result")
+    assert "the same case - again - by a name that i and mine get the same" in said(page) and not any("agree" in one for one in page["orders"])
+    assert "Nothing was agreed" in said(agree(rig)) and state_of(rig.rows()) == "proposes"
+    assert "Nothing was agreed" not in said(rig.order("agree", rig.proposed(), text="mine")) and state_of(rig.rows()) == "works"
 
 
 # The model server

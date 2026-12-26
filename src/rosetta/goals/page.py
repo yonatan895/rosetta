@@ -147,10 +147,12 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, use
         return
     lines, shown = [], proposal_of(rows)
     if shown and state == "proposes":
-        out.orders.append(f"agree {shown.code}")
-        lines.append(texts.TO_AGREE.format(code=shown.code))
-        if len(shown.held) > 1:
-            lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=shown.held[0].test.name))
+        pairs, held = shown.against(), [case.test.name for case in shown.held]
+        if not pairs:
+            out.orders.append(f"agree {shown.code}")
+            lines.append(texts.TO_AGREE.format(code=shown.code))
+        if len(held) > 1:
+            lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=next((name for pair in pairs for name in pair if name in held), held[0])))
     if shown and state == "doubts":
         lines.append(texts.TEST_IS_WRONG.format(code=shown.code, names=", ".join((newest(rows, "doubt") or {})["tests"])))
     if state in texts.TO_ANSWER:
@@ -174,6 +176,8 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     held = _names(proposal.held)
     out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=held) if held else ""))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
+    if pairs := proposal.against():
+        out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
     out.say(texts.MAY_CHANGE)
     out.block("model", proposal.may_touch)
     out.say(texts.NOT_SHOWN)

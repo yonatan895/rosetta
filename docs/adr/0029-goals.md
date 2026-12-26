@@ -26,9 +26,9 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    a worker that was killed goes on by reading them, and an order that comes twice does nothing twice. A piece of work has a name of its own and one run. After a
    lost answer the same run is asked for again under the same id; a new id is given once, when z/OS shows that a run had begun and no end of it can be found.
 2. **Nothing runs before the yes,** and the yes names the checksum of all that was shown: the goal in the model's words, the files, every test, what the programs may
-   change, the limits. Another proposal needs another yes. A bare "yes" is none.
+   change, the limits. Another proposal needs another yes. A bare "yes" is none. Where two tests get the same and expect different results, no yes is taken.
 3. **The model does not judge itself.** Its own tests are shown to it. A second call of a model, which hears only the user's words, writes others, and at least one is held
-   back from the first; or the user brings them. *The price:* the second writer does not hear a question, only the answer, and its test can be wrong.
+   back from the first; or the user brings them, where the model did not think of the same case itself. *The price:* the second writer does not hear a question, only the answer, and its test can be wrong.
 4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in an empty place, the held-back ones
    once all others passed. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.

@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Protocol
 
-from rosetta.coding_loop.agreement import NotUsable, check_request, check_test
+from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, check_test
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal
@@ -121,6 +121,8 @@ class Worker:
         try:
             goal, brought = read_request(order.text)
             check_request(goal)
+            if len(brought or ()) > TESTS_MAX:
+                raise NotUsable(f"there may be at most {TESTS_MAX} tests")
             for number, test in enumerate(brought or (), 1):
                 check_test(test, number)
             if len({test.name for test in brought or ()}) != len(brought or ()):
@@ -162,6 +164,8 @@ class Worker:
             return "" if agreed(rows) else texts.NOT_NOW
         if state == "proposes" and out and len(out) == len(held):
             return texts.ONE_STAYS
+        if proposal.without(out).against():
+            return texts.NOT_ALL
         if state == "doubts":
             said, out = texts.YES_TO_THE_REST, list(dict.fromkeys([*(newest(rows, "yes") or {"without": ()})["without"], *out]))
         else:

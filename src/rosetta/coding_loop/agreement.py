@@ -134,10 +134,10 @@ class Agreement:
         _probe(self.tests)
 
 
-def check_tests(request: str, tests: Sequence[AgreedTest]) -> None:
+def check_tests(request: str, tests: Sequence[AgreedTest], most: int = TESTS_MAX) -> None:
     """`NotUsable` for tests of one program that cannot be run, or that a program which does nothing or always the same would pass."""
-    if not 2 <= len(tests) <= TESTS_MAX:
-        raise NotUsable(f"there must be 2 to {TESTS_MAX} tests")
+    if not 2 <= len(tests) <= most:
+        raise NotUsable(f"there must be 2 to {most} tests")
     if len({test.shown for test in tests}) != 2:
         raise NotUsable("at least one test must be shown to the model and at least one held back")
     if len({test.name for test in tests}) != len(tests):
@@ -157,7 +157,7 @@ def check_tests(request: str, tests: Sequence[AgreedTest]) -> None:
             if (test.input, test.argument) == (seen.input, seen.argument):
                 raise NotUsable(f"test {number} is held back and has the input and argument of test {other}, which is shown: give "
                                 "it another input")
-        if _given_in(request, test):
+        if given_in(request, test):
             raise NotUsable(f"test {number} is held back, and the request gives its input and its result, which the model that writes the "
                             "program reads there: hold back another one")
     if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
@@ -188,7 +188,7 @@ def check_request(request: str) -> None:
                         "request, so no test may stand in it. Write all tests under one line \"tests:\", or say this in other words")
 
 
-def _given_in(request: str, test: AgreedTest) -> bool:
+def given_in(request: str, test: AgreedTest) -> bool:
     """Whether all that the program gets and what it is to write, or its return code where that is nothing, stand in the request, as an
     example there does."""
     gets, writes = [line.strip() for line in (*test.input, test.argument)], [line.strip() for line in test.output]

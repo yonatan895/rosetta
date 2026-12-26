@@ -9,6 +9,7 @@ import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from itertools import combinations
 from typing import Any
 
 from rosetta.coding_loop.agreement import (
@@ -20,15 +21,19 @@ from rosetta.coding_loop.agreement import (
     check_test,
     check_tests,
     checksum,
+    given_in,
 )
+from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.goals.place import Language
 
 CODE_CHARS = 8
 FILES_MAX = 9
-OWN_TESTS_MAX = 10  # of the model; every check runs all of them
+OWN_TESTS_MAX = 10  # of the model
+ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
 WORDS_MAX = 2000
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
 _HELD_RE = re.compile(HELD_BACK, re.IGNORECASE)
+_NOT_IN_A_NAME_RE = re.compile(r" *[^A-Za-z0-9 _-]+ *")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,21 +93,34 @@ class Proposal:
         """What counts after a yes that leaves held-back tests out by their names."""
         return replace(self, cases=tuple(case for case in self.cases if case.test.shown or case.test.name not in names))
 
-    def with_tests(self, request: str, added: Sequence[AgreedTest]) -> Proposal:
-        """Also with the tests of the second writer or of the user, each of which starts the file that the user will start. A fault names
-        them by their place among these."""
+    def with_tests(self, request: str, users: Sequence[AgreedTest], added: Sequence[AgreedTest] = ()) -> Proposal:
+        """Also with the tests of the user and those `added` by the second writer, each of which starts the file that the user will start.
+        `NotUsable` where they cannot tell a right program from a wrong one; it names a test by its place among the added ones."""
         names = {case.test.name for case in self.cases}
-        more = tuple(Case(self.start, _named_apart(test, names)) for test in added)
-        found = replace(self, cases=self.cases + more)
-        check_tests(request, [case.test for case in (*more, *self.cases) if case.start == self.start])
-        if len({case.test.name for case in found.cases}) != len(found.cases):
-            raise NotUsable("two tests have the same name")
-        return found
+        theirs, more = ([_named_apart(test, names) for test in tests] for tests in (users, added))
+        own = [case.test for case in self.cases if case.start == self.start]
+        seen = {(test.input, test.argument) for test in (*own, *theirs, *more) if test.shown}
+        # What the model thought of too, or reads in the words, holds nothing back from it: it is run, but another one must be there.
+        holding = [test for test in theirs if test.shown or not ((test.input, test.argument) in seen or given_in(request, test))]
+        check_tests(request, [*more, *holding, *own], ALL_TESTS_MAX)
+        return replace(self, cases=(*self.cases, *(Case(self.start, test) for test in (*theirs, *more))))
+
+    def against(self) -> list[tuple[str, str]]:
+        """The pairs of tests that no program can pass both, because they get the same and expect different results."""
+        return [(one.test.name, other.test.name) for one, other in combinations(self.cases, 2)
+                if (one.start, one.test.input, one.test.argument) == (other.start, other.test.input, other.test.argument)
+                and compare(replace(one.test, not_compared=one.test.not_compared + other.test.not_compared),
+                            Evidence(Ran.ENDED, other.test.return_code, other.test.output))]
 
 
 def test_of(row: Mapping[str, Any]) -> AgreedTest:
     return AgreedTest(**{**row, "input": tuple(row["input"]), "output": tuple(row["output"]),
                          "not_compared": tuple(NotCompared(**part) for part in row["not_compared"])})
+
+
+def plain(name: str) -> str:
+    """The name of a test in the signs that every page and order takes: another sign becomes a hyphen."""
+    return _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_")[:40].rstrip(" -_")
 
 
 def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
@@ -145,29 +163,30 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     names = {one.name for one in files}
     if start not in names:
         raise NotUsable(f'"start" must name one of the files: {", ".join(sorted(names))}')
-    if alone := next((title.title for one in files if (title := languages[one.language]).only_started and one.name != start), None):
-        raise NotUsable(f"no other file can start one in {alone}, so it can only be the one that the user starts")
     tests, enough = items("tests", 0), any(any(test.output) for test in brought)
     if len(tests) > OWN_TESTS_MAX:
         raise NotUsable(f"there may be at most {OWN_TESTS_MAX} tests")
     cases = []
     for number, one in enumerate(tests, 1):
-        case = Case(str(one.get("start") or start).strip().upper(), _test(one))
+        case = Case(str(one.get("start") or start).strip().upper(), _test(one, number))
         if case.start not in names:
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
         check_test(case.test, number)
         cases.append(case)
     if len({case.test.name for case in cases}) != len(cases):
         raise NotUsable("two tests have the same name")
+    started = {start, *(case.start for case in cases)}
+    if alone := next((title.title for one in files if (title := languages[one.language]).only_started and one.name not in started), None):
+        raise NotUsable(f"no other file can start one in {alone}, so the user or a test must start it")
     if not enough and not any(case.start == start and any(case.test.output) for case in cases):
         raise NotUsable(f"at least one test must start {start}, the file that the user will start, and expect an output")
     return Proposal(system, goal, files, start, tuple(cases), text(args, "may_touch"), text(args, "not_tested"), tuple(sorted(limits.items())))
 
 
-def _test(one: Mapping[str, Any]) -> AgreedTest:
+def _test(one: Mapping[str, Any], number: int) -> AgreedTest:
     try:
         return AgreedTest(
-            str(one["name"]).strip(), lines_of(one.get("input", "")), lines_of(one["output"]), int(one.get("return_code", 0)), True,
+            plain(str(one["name"])) or f"test {number}", lines_of(one.get("input", "")), lines_of(one["output"]), int(one.get("return_code", 0)), True,
             str(one.get("argument", "")),
             tuple(NotCompared(int(part["first"]), int(part["last"]), None if part.get("line") is None else int(part["line"]))
                   for part in one.get("not_compared") or ()))

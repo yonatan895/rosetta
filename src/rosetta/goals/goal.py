@@ -21,7 +21,16 @@ from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.goals import texts
-from rosetta.goals.agreement import Case, Proposal, drafted, lines_of, test_of
+from rosetta.goals.agreement import (
+    FILES_MAX,
+    OWN_TESTS_MAX,
+    Case,
+    Proposal,
+    drafted,
+    lines_of,
+    plain,
+    test_of,
+)
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, fit
@@ -195,7 +204,8 @@ class Goal:
 
     def tools(self) -> dict[str, Tool]:
         test = {"type": "object", "properties": {
-            "name": _TEXT, "start": {**_TEXT, "description": "the file that is started; without it the file that the user will start"},
+            "name": {**_TEXT, "description": "1 to 40 letters, digits, blanks and hyphens"},
+            "start": {**_TEXT, "description": "the file that is started; without it the file that the user will start"},
             "argument": _TEXT, "input": {**_TEXT, "description": "the records of DD IN, line by line"},
             "output": {**_TEXT, "description": "the whole of DD OUT, line by line"}, "return_code": {"type": "integer"},
             "not_compared": {"type": "array", "description": "columns that differ from run to run, such as a date", "items": {
@@ -207,9 +217,9 @@ class Goal:
                 "required": ["name", "language", "does"]}
         made: tuple[tuple[str, str, Mapping[str, Any], list[str], Callable[[dict[str, Any], str], Awaitable[str]]], ...] = (
             ("propose", texts.PROPOSE, {
-                "goal": {**_TEXT, "description": texts.IN_WORDS}, "files": {"type": "array", "items": file},
+                "goal": {**_TEXT, "description": texts.IN_WORDS}, "files": {"type": "array", "items": file, "maxItems": FILES_MAX},
                 "start": {**_TEXT, "description": "the file that the user will start"},
-                "tests": {"type": "array", "items": test, "description": texts.TESTS},
+                "tests": {"type": "array", "items": test, "maxItems": OWN_TESTS_MAX, "description": texts.TESTS},
                 "may_touch": {**_TEXT, "description": texts.TOUCH}, "not_tested": {**_TEXT, "description": texts.CANNOT_SHOW}},
              ["goal", "files", "start", "tests", "may_touch", "not_tested"], self._propose),
             ("write_file", texts.WRITE_FILE, {"name": _TEXT, "text": {**_TEXT, "description": "all of its lines"}}, ["name", "text"], self._write),
@@ -223,32 +233,34 @@ class Goal:
         rows = self.rows()
         if not any(body["call"] == call for body in of(rows, "proposal")):
             users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
-            brought, shown = any(not test.shown for test in users), [test for test in users if test.shown]
+            shown = [test for test in users if test.shown]
             try:
                 draft = drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown)
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
 
-            def with_tests(added: Sequence[AgreedTest]) -> Proposal:
-                return draft.with_tests(f"{said}\n{draft.goal}", [*users, *added])
+            def with_tests(added: Sequence[AgreedTest] = ()) -> Proposal:
+                return draft.with_tests(f"{said}\n{draft.goal}", users, added)
             try:
-                titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
-                heard = f"{said}\n\n{texts.USER_SHOWS.format(tests=tests_text(shown))}" if shown else said
-                proposal = with_tests(()) if brought else await self.second(titles, heard, with_tests)
+                try:
+                    proposal = with_tests()
+                except NotUsable:  # the user holds none back, or none that is new to the model and tells enough
+                    titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
+                    heard = f"{said}\n\n{texts.USER_SHOWS.format(tests=tests_text(shown))}" if shown else said
+                    proposal = await self.second(titles, heard, with_tests)
             except NotUsable:
                 # Its own words could hold something of a test that is held back.
-                raise Refused((texts.NOT_FIT if brought else texts.NO_SECOND).format(start=draft.start)) from None
+                raise Refused(texts.NO_SECOND.format(start=draft.start)) from None
             self.log.add(self.task, ("proposal", {"call": call, "text": proposal.text, "own": len(draft.cases), "users": len(users)}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
         proposal = Proposal.from_text(body["text"])
-        known = body["own"] + body["users"]
-        if known == len(proposal.cases):
+        added = [case.test for case in proposal.cases[body["own"] + body["users"]:]]
+        if not added:
             return texts.WITH_USERS + texts.TELL
-        added = [case.test for case in proposal.cases[known:] if case.test.shown]
-        return (texts.ADDED_SHOWN.format(tests=tests_text(added, proposal.start)) if added else "The proposal is shown to the user.") + \
-            texts.ADDED_HELD.format(n=_tests(len(proposal.held)).capitalize(), are="is" if len(proposal.held) == 1 else "are",
-                                    them="it" if len(proposal.held) == 1 else "them") + texts.TELL
+        shown, held = [test for test in added if test.shown], sum(not test.shown for test in added)
+        return (texts.ADDED_SHOWN.format(tests=tests_text(shown, proposal.start)) if shown else "The proposal is shown to the user.") + \
+            texts.ADDED_HELD.format(n=_tests(held).capitalize(), are="is" if held == 1 else "are", them="it" if held == 1 else "them") + texts.TELL
 
     async def _write(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
@@ -284,7 +296,7 @@ class Goal:
         if missing := _not_written(proposal, stored):
             raise Refused(f"Not run: {missing}.")
         if name := args.get("test"):
-            case = next((one for one in proposal.shown if one.test.name == name), None)
+            case = next((one for one in proposal.shown if one.test.name in (name, plain(str(name)))), None)
             if case is None:
                 raise Refused(texts.NO_TEST.format(name=name, names=", ".join(one.test.name for one in proposal.shown)))
         else:
