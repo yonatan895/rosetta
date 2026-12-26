@@ -23,6 +23,8 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tests.load_modules import failing_program
+
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
 LOGON = "/zosmf/services/authenticate"
@@ -116,7 +118,8 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
             "$GAMMA": Member(fixed(["GAMMA TEXT"]), ("2025/01/31", "23:59")),
         }),
         DataSet("PROD.EMPTY.LIB", dsorg="PO"),
-        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])])}),
+        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()])}),
+        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([b"IEWPLMH"])}),
         DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
         DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),
         DataSet("PROD.VSAM", dsorg="VS", place="vsam"),
@@ -419,6 +422,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if not member and ds.dsorg == "PO":
             return self._fault(500, 6, 8, 0x201, "fopen() failed")  # GUESS
         options = self.headers.get("X-IBM-Data-Type", "text").split(";")[1:]
+        if self.headers.get("X-IBM-Data-Type") == "binary":
+            return self._send(200, b"".join(ds.members[member].records if member else ds.records), "application/octet-stream")  # BOOK
         page = next((o.partition("=")[2] for o in options if o.startswith("fileEncoding=")), "IBM-1047")
         if self.command == "PUT":
             return self._store(ds, page)

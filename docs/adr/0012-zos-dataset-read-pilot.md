@@ -35,6 +35,7 @@ What can be read, and where the name comes from (last changed 2026-12-26).
 | `member_list` | the members of one library | opt-in (proposed) |
 | `dataset_list` | the data set names that fit a pattern | opt-in |
 | `dataset_lines` | the lines of a long data set that hold a text, or those from a line on | opt-in |
+| `zos_program_text` | what one load module holds, as text ([ADR-0030](0030-program-reader.md)) | opt-in, by a key of its own (2026-12-26) |
 
 - `uss_read` is not approved and is refused even when it is named. Any other operation is a new decision record.
 - In an ordinary turn code takes the target from the user's own question and plans `dataset_read` only. The model never
@@ -344,10 +345,11 @@ product decides alone); a second copy of the policy (two would drift apart).
 
 ### D6. What was read goes to the model and the user's chat, and nowhere else (Option 7A)
 
-What happens to a text of z/OS (last changed 2026-12-23).
+What happens to a text of z/OS (last changed 2026-12-26).
 
 - **Bounds.** Text only, with a limit of 256 KiB by default; an answer says when it was reached. Of a long job log the
-  start and the end are kept.
+  start and the end are kept. A load module is transferred as bytes, and only the text made of it leaves the bridge
+  (2026-12-26, [ADR-0030](0030-program-reader.md)).
 - **Screened** before it reaches the prompt: control characters, and text shaped like a password or a private key, also
   where a log was cut.
 - **Framed** as data that nobody vouches for, with a mark of its own. It never supports a citation of a manual. Every

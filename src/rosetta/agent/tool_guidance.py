@@ -112,6 +112,25 @@ CLOSE: Final = " Close names the site gives: {names}."
 CLOSE_TOGETHER: Final = " They can be read in one step."
 NONE_CLOSE: Final = " The site gives no close name that is left to try."
 _NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(MEMBER)."
+# Of the program reader (ADR-0030), PROPOSED 2026-12-26, PENDING THE MAINTAINER.
+PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
+    "program_object": (
+        "it is a program object, whose layout is not published, so it was not read. Look for its source or its compile "
+        "listing. Else the answer can say that AMBLIST lists it, which a person has to run."
+    ),
+    "not_a_program": (
+        "it is not a load module. The load library stands in the job's STEPLIB or JOBLIB; a library of source, JCL or object "
+        "decks is not one. dataset_read reads text."
+    ),
+    "program_not_whole": (
+        "it did not arrive whole, so nothing of it is shown: the transfer was cut, or the member is damaged. The answer can say so."
+    ),
+    "program_too_large": (
+        "it is too large, or it takes too long to be read. Ask with show part from one offset; if that fails too, it cannot be "
+        "read here."
+    ),
+    "programs_not_read": "programs of this system are not read; asking again does not change that.",
+})
 READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
     "library": _NAME_A_MEMBER,  # by the site's names
@@ -130,6 +149,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "not tried: too many names were refused a short time ago. Ask for no other new data set "
         "name in this turn."
     ),
+    **PROGRAM_TEXTS,
     # accepted 2026-12-24
     NOT_IN_CODE_PAGE: (
         "a text to look for has characters that the bridge's code page does not hold, so nothing was "
@@ -839,7 +859,7 @@ class Guidance:
             text = self._read_text(obs)
             if not text:
                 continue
-            if obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY):  # the name was not at fault
+            if obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY, *PROGRAM_TEXTS):  # the name was not at fault
                 if obs.code == IS_LIBRARY and self._listing:
                     text += REFUSAL_TEXTS["wildcard_list"]
                 lines.append(f"- {obs.target}: {text}")

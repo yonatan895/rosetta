@@ -4712,3 +4712,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Load modules can be read as text (proposed 2026-12-26)
+
+- New key `ZOS_READ_PROGRAM_READER`, or `program_reader` in the systems file, off by default: the model can look into a compiled program and find the place that
+  failed. Read first [who can then read what](deploy.md#program-reader).
+- You do nothing.
+
+Nothing is removed from the extension surface.

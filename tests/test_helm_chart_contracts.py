@@ -3108,7 +3108,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     assert "SECURITY_PRODUCT" not in yaml.safe_dump(list(_zos(zos_chart).values()))
     tools = ["dataset_read", "member_list", "job_status", "jes_spool_read"]
     docs = _zos(zos_chart, {"datasetAllowlist": [], "securityProductDecides": ["datasets", "jobs"],
-                            "enabledTools": tools, "spoolDds": ["CEEDUMP"]})
+                            "enabledTools": tools, "spoolDds": ["CEEDUMP"], "programReader": True})
     for name, entry in env_map(docs["Deployment", "rag-mcp-ftp"], "bridge").items():
         if "value" in entry:
             monkeypatch.setenv(name, entry["value"])
@@ -3116,7 +3116,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
     config = bridge_main._config_from_env()
     assert config.security_product_decides == ("datasets", "jobs")
-    assert (config.dataset_allowlist, config.enabled_tools, config.spool_dds) == ((), tuple(tools), ("CEEDUMP",))
+    assert (config.dataset_allowlist, config.enabled_tools, config.spool_dds) == ((), (*tools, "zos_program_text"), ("CEEDUMP",))
     told = env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_SECURITY_PRODUCT_DECIDES"]["value"]
     settings = Settings(_env_file=None, zowe_mcp_security_product_decides=told)
     assert settings.zos_names_unlisted("datasets") and settings.zos_names_unlisted("jobs")
@@ -3660,12 +3660,12 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
     the agent gains fails here until the chart accepts it. Its source is what the guards ask for."""
-    from rosetta.agent.answer_tools import SOURCE_TOOLS
     from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
+    from rosetta.tool_names import SOURCES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
     (table,) = re.findall(r'define "rosetta.toolNames" -\}\}(.+)\{\{- end -\}\}\n', helpers)
-    assert list(json.loads(table)["source"].items()) == list(SOURCE_TOOLS.items())
+    assert list(json.loads(table)["source"].items()) == list(SOURCES.items())
     assert TOOLS_CATALOGUE.startswith(
         f"toolResearch.tools must be a subset of {', '.join(TOOL_RESEARCH_TOOL_NAMES)} ")
     # The listing rule names no tool: a listed z/OS tool the bridge does not register is
@@ -3726,9 +3726,9 @@ def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monit
     """The chart's source guards, its paced-check rule and the monitoring path follow every tool
     of the agent's table (eight renders: a refusal each and one monitored render per gateway
     tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
-    from rosetta.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.tool_names import SOURCES
 
-    assert _render_misses(owui_chart, dict(SOURCE_TOOLS)) == []
+    assert _render_misses(owui_chart, dict(SOURCES)) == []
     open_path = run_new_template(merge_values(_tools_alone_values(), _METRICS_ON), chart=owui_chart)
     assert ("ServiceMonitor", "rag-agent") in open_path
     assert _render_misses(owui_chart, {"read_memo": "memo"}) == ["chart: no render decision for source memo (read_memo)"]
@@ -4477,14 +4477,14 @@ WRONG_VALUES = {
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
         "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
-        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "spoolDds": [["*"]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
+        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "spoolDds": [["*"]], "programReader": ["true"], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
         "enabled": ["false"], "ftp.plainAccepted": ["false"], "ftp.encoding": ["a b"], "defaultSystem": ["sysa"],
         "ftp.passivePorts.first": [-1, "x"], "ftp.passivePorts.last": [65536],
         "ftp.port": [0, "x"], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33, "x"], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"], ["all"]],
         "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
         "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
     "zosRead.connectors.0": {
-        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], []], "connection": ["https"], "spoolDds": [["*"]], "zosmf.codePage": ["037"],
+        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], []], "connection": ["https"], "spoolDds": [["*"]], "programReader": ["true"], "zosmf.codePage": ["037"],
         "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], []],
         "jobs.prefix": ["ONE"], "jobs.volume": ["VOLUME1"], "jobs.job_prefix": ["LONGER"], "jobs.job_card": ["", "a" * 4097],
         "jobs.code_page": ["IBM-1140"], "jobs.results": ["tape"], "jobs.macro_libraries": [["A" * 45]], "jobs.step_libraries": [["A" * 45]]},

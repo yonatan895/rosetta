@@ -1,0 +1,51 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""What a request for the text of a program may ask for (ADR-0030): the one grammar of the agent, which checks what
+the model wrote, and of the bridge, which checks again."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+SHOWS: Final = ("overview", "place", "part")
+NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
+_SECTION: Final = re.compile(r"[A-Za-z#$@_][A-Za-z0-9#$@_-]{0,7}")
+_OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
+_BYTES: Final = re.compile(r"(?:[0-9A-Fa-f]{2}){1,32}")
+
+
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """`offset`: in the section that is named, else in the program."""
+
+    show: str = "overview"
+    section: str = ""
+    offset: int = 0
+    there: str = ""  # the bytes that a dump shows at the PSW, in hexadecimal digits
+
+    def arguments(self) -> dict[str, str]:
+        return {"show": self.show, **({"section": self.section} if self.section else {}),
+                **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" else {}),
+                **({"bytes_at_psw": self.there} if self.there else {})}
+
+    @property
+    def words(self) -> str:
+        """What it is, for a line that states the read."""
+        if self.show == "overview":
+            return "program overview"
+        return f"program {self.show} {f'{self.section} ' if self.section else ''}{self.offset:X}"
+
+
+def asked(args: Mapping[str, Any]) -> Asked | None:
+    """The request that these arguments make beside the member they name; None when they make none."""
+    if not set(args) <= NAMES or not all(isinstance(value, str) for value in args.values()):
+        return None
+    show, section, offset = args.get("show", "overview"), args.get("section", ""), args.get("offset", "")
+    there = re.sub(r"\s", "", args.get("bytes_at_psw", ""))
+    if (show not in SHOWS or (section and (show == "overview" or not _SECTION.fullmatch(section)))
+            or (offset and (show == "overview" or not _OFFSET.fullmatch(offset))) or (show == "place" and not offset)
+            or (there and (show != "place" or not _BYTES.fullmatch(there)))):
+        return None
+    return Asked(show, section, int(offset or "0", 16), there.upper())

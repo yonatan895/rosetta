@@ -51,7 +51,7 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
     "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
-    "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS",
+    "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS", "ZOS_READ_PROGRAM_READER",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2915,7 +2915,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "bridgeToken": {"secretName": "zos-bridge"},
         "pipeSecret": {"secretName": "zos-pipe"},
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST, "libraryAllowlist": [],
-        "enabledTools": ["dataset_read"], "datasetAttributes": False, "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
+        "enabledTools": ["dataset_read"], "datasetAttributes": False, "programReader": False, "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
         "ftp": {"host": "192.0.2.44", "port": 21, "hostIp": "192.0.2.44",
                 "passivePorts": {"first": 50000, "last": 50100},
                 "transportMode": "plain", "plainAccepted": True, "caBundle": "", "encoding": "latin-1"},

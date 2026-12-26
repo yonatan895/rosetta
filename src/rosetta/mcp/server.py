@@ -30,6 +30,9 @@ from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.mcp.job_output import job_output
+from rosetta.mcp.program_text import program_text
+from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
+from rosetta.tool_names import PROGRAM_TOOL
 
 if TYPE_CHECKING:
     from rosetta.mcp.zosmf_backend import ZosmfService
@@ -126,6 +129,10 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if dataset is None or set(args) - {"dataset", "find", "from_line"}:
             raise ValueError("dataset (required) is a string, beside it find and from_line; nothing else")
         return {"dataset": dataset, "find": args.get("find"), "from_line": args.get("from_line")}
+    if name == PROGRAM_TOOL:
+        if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
+            raise ValueError("library and member (required) are strings")
+        return dict(args)
     raise KeyError(name)
 
 
@@ -329,6 +336,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
     if name == zos_lines.TOOL:
         return dataset_lines(
             backend, config, parsed_args["dataset"], parsed_args["find"], parsed_args["from_line"])
+    if name == PROGRAM_TOOL:
+        return program_text(backend, config, parsed_args)
     raise KeyError(name)
 
 
@@ -439,6 +448,23 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "from_line": {"type": "integer", "minimum": 1, "maximum": zos_lines.FROM_LINE_MAX},
             },
             "required": ["dataset"],
+            "additionalProperties": False,
+        },
+    },
+    PROGRAM_TOOL: {
+        "description": "Read one load module of a load library and return a text about it: what the program holds, "
+        "the instructions around one offset, or the lines of one section. Nothing of the program runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "library": {"type": "string", "description": "Exact load library name, no member"},
+                "member": {"type": "string", "description": "Program name"},
+                "show": {"type": "string", "enum": list(PROGRAM_SHOWS), "description": "overview when omitted"},
+                "section": {"type": "string", "description": "A section of the program, for place and part"},
+                "offset": {"type": "string", "description": "Hexadecimal, in the section named, else in the program"},
+                "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
+            },
+            "required": ["library", "member"],
             "additionalProperties": False,
         },
     },

@@ -60,6 +60,7 @@ FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
     "user_secret": ("ZOS_READ_SECRET", _TEXT),
     "token_secret": ("ZOS_BRIDGE_TOKEN_SECRET", _TEXT),
     "spool_dds": ("ZOS_READ_SPOOL_DDS", {"type": "array", "minItems": 1, "items": _TEXT}),
+    "program_reader": ("ZOS_READ_PROGRAM_READER", {"type": "boolean"}),
     "ftp.host": ("ZOS_FTP_HOST", _TEXT),
     "ftp.host_ip": ("ZOS_FTP_HOST_IP", _TEXT),
     "ftp.port": ("ZOS_FTP_PORT", _PORT),
@@ -492,6 +493,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
             lines.append(f"    output of programs, which can hold customer data: everybody in the groups {own[GROUPS_KEY]} can read {dds} of each job "
                          "that the z/OS user may read" + ("" if "jes_spool_read" in re.split(r"[,\s]+", values.get("ZOS_READ_ENABLED_TOOLS", ""))
                                                           else ", once ZOS_READ_ENABLED_TOOLS names jes_spool_read"))
+        if entry["enabled"] and own.get("ZOS_READ_PROGRAM_READER") == "true":
+            lines.append(f"    programs: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the load modules "
+                         "that the z/OS user may read")
         if jobs := entry.get("jobs"):
             lines.append(f"    jobs on {jobs['system']}: " + (
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "

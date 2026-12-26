@@ -284,9 +284,11 @@ class ZosBackend(Protocol):
         deadline: float,
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
+        binary: bool = False,
     ) -> StreamEnd:
         """Send a data set's text from its start into ``on_chunk`` until it ends, ``on_chunk`` returns
-        False or ``deadline`` passes. After the last two the session is over."""
+        False or ``deadline`` passes. After the last two the session is over. ``binary``: its bytes as they
+        are, for the program reader alone (ADR-0030)."""
         ...
 
     def close(self) -> None:

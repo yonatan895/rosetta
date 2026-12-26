@@ -42,7 +42,7 @@ def _server_side(files: dict[str, Path], name: str = "good") -> ssl.SSLContext:
 
 
 def _config(**given: Any) -> FTPConfig:
-    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS,
+    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True,
                         "security_product_decides": ("datasets", "jobs"), **given})
 
 
@@ -160,6 +160,8 @@ class _Ftp(FakeFTP):
             if not files:
                 raise ftplib.error_perm("550 spool file not found")
             records = files[0].records
+        if [c for c in self.commands if c.startswith("TYPE ")][-1] == "TYPE I":
+            return _FakeDataConn(b"".join(records))
         lines = [from_ebcdic(r).rstrip(" ") if strip else from_ebcdic(r) for r in records]
         return _FakeDataConn("".join(line + "\r\n" for line in lines).encode("latin-1"))
 
@@ -202,6 +204,11 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "read a tape data set": ({"dataset": "PROD.TAPE"}, (OFFLINE,)),
     "read a VSAM cluster": ({"dataset": "PROD.VSAM"}, (OFFLINE,)),
     "read a load module": ({"dataset": "PROD.LOAD", "member": "PGM1"}, ("not_text: ",)),
+    "program, the place that failed": ({"library": "PROD.LOAD", "member": "QTSTPGM", "show": "place", "offset": "12"}, (
+        "Offset 12 of the program is QTSTMAIN+12.", ">>  000C AP    D001C(4),D0020(3)")),
+    "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
+    "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
+    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
     "read past the byte limit": ({"dataset": "PROD.BIG"}, ("RECORD 00001", "truncated")),
     "lines that hold a text": ({"dataset": "PROD.BIG", "find": ["record 02999"]}, ("2999: RECORD 02999 SOME TEXT", "end of the data set")),
     "lines from a line on": ({"dataset": "PROD.BIG", "from_line": 2990}, ("RECORD 03000", "end of the data set")),
@@ -248,7 +255,7 @@ def _tool_for(arguments: dict[str, Any]) -> str:
     if "dataset" in arguments:
         return "dataset_lines" if {"find", "from_line"} & set(arguments) else "dataset_read"
     if "library" in arguments:
-        return "member_list"
+        return "zos_program_text" if "member" in arguments else "member_list"
     if "pattern" in arguments:
         return "dataset_list"
     return "jes_spool_read" if {"ddname", "spool_id"} & set(arguments) else "job_status"

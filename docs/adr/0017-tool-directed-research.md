@@ -309,7 +309,7 @@ stay in code.
 
 ### D3. The sources' own reads, through their bridge or gateway
 
-Which reads exist, and who decides what they return (last changed 2026-12-25).
+Which reads exist, and who decides what they return (last changed 2026-12-26).
 
 The agent holds a closed table of four sources: z/OS, Splunk, GitLab and the manuals. A fifth is a new decision record.
 A turn is offered only tools that the bridge or gateway registers and the operator lists in `TOOL_RESEARCH_TOOLS`
@@ -323,6 +323,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `dataset_list` | a pattern of names with a named first qualifier | the same |
 | `dataset_lines` | one exact name, with a text to find, a line number or both | the same |
 | `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
+| `zos_program_text` (proposed) | one exact load library and member, which text of it, a section and an offset | the same as for `dataset_read`. A key of its own offers it, not the list of tools ([ADR-0030](0030-program-reader.md)) |
 | `splunk_search` | the name of a template and its typed parameters | the gateway writes the search ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)) |
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |

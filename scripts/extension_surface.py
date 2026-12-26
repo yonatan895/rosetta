@@ -145,7 +145,7 @@ ZOS_INPUT = {
     "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_AUDIT_SECRET_KEY": "audit-key",
     "ZOS_TOOL_GROUPS": "users,admins", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
     "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status,jes_spool_read", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
-    "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_READ_SPOOL_DDS": "CEEDUMP", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
+    "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_READ_SPOOL_DDS": "CEEDUMP", "ZOS_READ_PROGRAM_READER": "true", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
     "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
     "ZOS_FTP_ENCODING": "latin-1", "ZOS_BRIDGE_NODES": "worker-a",
     "ZOS_FTP_DATASET_FORM": "'{dsn}'", "ZOS_FTP_MEMBER_FORM": "'{dsn}({member})'",

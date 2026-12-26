@@ -39,7 +39,7 @@ from rosetta.goals.loop import Refused, Stop, Tool
 from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
-from rosetta.tool_names import SOURCES as SOURCE_TOOLS
+from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
 PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by their headings

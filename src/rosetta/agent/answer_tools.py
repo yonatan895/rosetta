@@ -86,12 +86,12 @@ from rosetta.agent.turn_record import (
     tool_call,
     turn_id,
 )
-from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
+from rosetta.config import Settings
 from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import JOB_TOOLS
+from rosetta.tool_names import ALL_SOURCES, JOB_TOOLS
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import names_apart, split_system
@@ -127,8 +127,8 @@ MAX_MANUALS_SEARCHES: Final = 4
 # `tool_research_reads_per_step` can only lower it, and at 1 a step is one read as before.
 MAX_READS_PER_STEP: Final = 8
 # The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
-# (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
-SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
+# (tool_names.py), with the program reader, which no operator's list names.
+SOURCE_TOOLS: Final[Mapping[str, str]] = ALL_SOURCES
 
 
 def _as_made(observation: Observation, number: int) -> Observation:

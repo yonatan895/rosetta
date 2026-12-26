@@ -1,0 +1,114 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""One program of a load library as text (ADR-0030): one binary read of its member, a process of its own that reads
+the bytes, and the text that this process gives back. The bytes stay in memory and no part of the program runs."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, Final, get_args
+
+from rosetta.mcp import bridge
+from rosetta.mcp.backend import ZosBackend
+from rosetta.program_reader import asked as request
+from rosetta.tool_names import PROGRAM_TOOL as TOOL
+
+# A member holds more than the program: its records, its symbols and where its addresses stand.
+MEMBER_MAX_BYTES: Final = 8 * 1024 * 1024
+READ_MAX_S: Final = 20.0  # for the reading process, where the call itself has no deadline
+MARGIN_S: Final = 1.0  # of the call's deadline, for what follows the reading
+# The part of its time after which an overview begins with no further section of the program.
+BEGIN_SHARE: Final = 0.4
+_CHILD: Final = Path(request.__file__).with_name("child.py")
+_ONE_AT_A_TIME = threading.Lock()
+
+# What the bridge answers of a member that is not read (PROPOSED 2026-12-26). The agent has its own words for each code.
+MESSAGES: Final[Mapping[bridge.ProgramErrorCode, str]] = {
+    "program_object": "the member is a program object, whose layout is not published; it was not read",
+    "not_a_program": "the member is not a load module; it was not read",
+    "program_not_whole": "the program did not arrive whole; nothing of it is shown",
+    "program_too_large": "the program is too large or takes too long to be read",
+}
+
+
+def refused(code: bridge.ProgramErrorCode) -> dict[str, Any]:
+    return bridge._tool_error(code, MESSAGES[code])
+
+
+def read_apart(data: bytes, order: Mapping[str, Any], within_s: float) -> dict[str, Any]:
+    """What the reading process says of these bytes: {"text", "whole"}, or {"code"}. It has no environment, and it is
+    ended when its time is over."""
+    line = json.dumps({**order, "seconds": within_s * BEGIN_SHARE}).encode() + b"\n"
+    try:
+        done = subprocess.run([sys.executable, "-I", str(_CHILD)], input=line + data, capture_output=True, env={},
+                              timeout=within_s, check=False)
+    except subprocess.TimeoutExpired:
+        return {"code": "program_too_large"}
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        answer = None
+    if done.returncode == 0 and isinstance(answer, dict) and (
+            isinstance(answer.get("text"), str) or answer.get("code") in get_args(bridge.ProgramErrorCode)):
+        return answer
+    # Its limits ended it, or a fault of its own: only the number, since what it wrote can hold text of the program.
+    print(f"mcp bridge: the program reader ended with code {done.returncode} and no answer", file=sys.stderr, flush=True)
+    return {"code": "program_too_large"}
+
+
+def program_text(
+    backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """The text that `args` ask for of one permitted member. The library's own entry is looked at first, so that no
+    text, no program object and nothing that would be recalled is transferred. One program at a time."""
+    try:
+        dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
+        wanted = request.asked(args)
+        if wanted is None or member is None:
+            raise bridge._InvalidParamsError("no text of a program is asked for")
+        entry = bridge._attributes_for_read(backend, dsn)
+        if entry["location"] != "online":
+            return bridge._tool_error(bridge.NOT_ONLINE, bridge.NOT_ONLINE_MESSAGE)
+        if entry["recfm"] not in bridge.UNDEFINED_RECFM or entry["dsorg"] not in bridge.LIBRARY_DSORGS:
+            return refused("not_a_program")
+        if entry["dsorg"] == "PO-E":
+            return refused("program_object")
+        call = bridge.current_call_deadline()
+
+        def left() -> float:
+            return READ_MAX_S if call is None else call.remaining() - MARGIN_S
+
+        if not _ONE_AT_A_TIME.acquire(timeout=max(0.0, left())):
+            raise TimeoutError("another program is being read")
+        try:
+            data = bytearray()
+
+            def take(chunk: bytes) -> bool:
+                data.extend(chunk)
+                return len(data) <= MEMBER_MAX_BYTES
+
+            ended = backend.stream_dataset(dsn, member, take, deadline=clock() + config.spool_stream_max_s,
+                                           timeout_s=config.timeout_s, clock=clock, binary=True)
+            if ended == "stopped":
+                return refused("program_too_large")
+            if ended != "complete":
+                raise TimeoutError("the program did not arrive in time")
+            if (within_s := left()) < MARGIN_S:
+                raise TimeoutError("no time is left to read the program")
+            body_room, _, _ = bridge._spool_budget(config.max_bytes)
+            answer = read_apart(bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
+                                              "offset": wanted.offset, "there": wanted.there, "room": body_room // 2}, within_s)
+        finally:
+            _ONE_AT_A_TIME.release()
+        if "code" in answer:
+            return refused(answer["code"])
+        target = bridge.canonical_dataset_name(dsn, member)
+        return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
+                "structuredContent": {"truncated": answer["whole"] is not True}}
+    except Exception as exc:  # noqa: BLE001 — mapped to stable codes
+        return bridge._failure(exc)
