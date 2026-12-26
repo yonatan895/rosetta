@@ -760,10 +760,10 @@ this key before one of the two is done.
 
 <a id="drop-old-snapshots"></a>
 **`INGEST_DROP_OLD_SNAPSHOTS`** (default `false`): with `true` an ingest takes no snapshot when it switches, and ends by
-deleting the data snapshots of every older index, those made by hand too: copy one that you need off the cluster first.
-The older indexes stay; they are the way back. Nothing is deleted unless every Qdrant pod, each named in
-`QDRANT_PEER_URLS`, answers and serves the new index. The last `old_snapshots` log line says what is left and why; the
-next ingest tries again.
+deleting the data snapshots of every other published index, those made by hand too: copy one that you need off the
+cluster first. After a way back that is also the newer index. The indexes stay; they are the way back. Nothing is deleted
+unless every Qdrant pod, each named in `QDRANT_PEER_URLS`, answers and serves the new index. The last `old_snapshots` log
+line says how many went, and what stopped the rest; the next ingest tries again.
 
 <a id="dense-quantization"></a>
 **`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. With

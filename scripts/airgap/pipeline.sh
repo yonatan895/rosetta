@@ -114,7 +114,7 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     if [ "$(bool_flag INGEST_HOLD_BEFORE_SWITCH false)" = true ]; then
         echo ""
         echo "==> HELD before the switch: the new generation is built, sealed and verified; the alias still names $LIVE_BEFORE and the current release keeps answering. Nothing was deployed."
-        echo "    Change nothing under the corpus. To switch, at the console: remove INGEST_HOLD_BEFORE_SWITCH from airgap.env (keep INGEST_REINGEST=true) and run sh scripts/tools/run-task.sh airgap:pipeline again: it embeds nothing, verifies the build again, snapshots the current generation, switches and deploys ($REEMBED_RUNBOOK)."
+        echo "    Change nothing under the corpus. To switch, at the console: remove INGEST_HOLD_BEFORE_SWITCH from airgap.env (keep INGEST_REINGEST=true) and run sh scripts/tools/run-task.sh airgap:pipeline again: it embeds nothing, verifies the build again, switches and deploys ($REEMBED_RUNBOOK)."
         exit 0
     fi
     echo ""

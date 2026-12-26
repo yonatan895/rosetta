@@ -1126,8 +1126,8 @@ TUNABLES: tuple[Tunable, ...] = (
     # The snapshots of older published indexes, gone with the ingest (docs/ingest.md#drop-old-snapshots).
     Tunable("INGEST_DROP_OLD_SNAPSHOTS", "bool", False, ("ingest",), "operational",
             "The alias switch takes no safety snapshot, and the ingest ends by deleting the data "
-            "snapshots of every older published index, those made by hand too, once every Qdrant "
-            "pod names the new index. The older indexes stay: they are the way back, a snapshot is "
+            "snapshots of every other published index, those made by hand too, once every Qdrant "
+            "pod names the new index. The indexes stay: they are the way back, a snapshot is "
             "not. What cannot be deleted costs a log line, never the run, and the next ingest tries "
             "again; false takes a snapshot at each switch and deletes none, as before "
             "(docs/ingest.md#drop-old-snapshots).",

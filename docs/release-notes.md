@@ -4672,8 +4672,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-26 An ingest can delete the snapshots of older indexes (proposed 2026-12-26)
 
-- New key `INGEST_DROP_OLD_SNAPSHOTS`, off by default: an ingest takes no snapshot at its switch and deletes those of every older index, those
-  made by hand too ([what it does](deploy.md#drop-old-snapshots)). The older indexes stay.
+- New key `INGEST_DROP_OLD_SNAPSHOTS`, off by default: an ingest takes no snapshot at its switch and deletes those of every other published index,
+  those made by hand too ([what it does](deploy.md#drop-old-snapshots)). The indexes stay.
 - Corrected in the [upgrade guide](install_and_ops.md#upgrade-across-a-rules-change): the index alone is the way back, not a snapshot of it.
 - You do nothing.
 
