@@ -22,13 +22,16 @@ from rosetta.program_reader import child
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.text import Text
 from tests.load_modules import (
+    ASKING,
     MAIN,
     STATEMENTS,
+    TABLE,
     cobol_program,
     ebcdic,
     enterprise_cobol,
     failing_program,
     load_module,
+    overlay,
 )
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
@@ -241,8 +244,10 @@ def test_every_process_tells_a_program_in_the_same_words() -> None:
     (ebcdic("IEWPLMH ") + bytes(80), "program_object"),
     (b"\x02" + ebcdic("ESD") + bytes(76), "not_a_program"),
     (ebcdic("//JOB CARD".ljust(80)), "not_a_program"),
+    (overlay(relocated=True), "not_a_program"),
+    (overlay(relocated=False), "not_a_program"),
     (load_module({"QTSTHUGE": MAIN}).replace(len(MAIN).to_bytes(3, "big"), (5 << 20).to_bytes(3, "big"), 1), "program_too_large"),
-], ids=["a-byte-short", "last-record-missing", "cut-in-the-names", "program-object", "object-deck", "text", "too-large"])
+], ids=["a-byte-short", "last-record-missing", "cut-in-the-names", "program-object", "object-deck", "text", "overlay-with-addresses", "overlay", "too-large"])
 def test_a_member_that_is_no_whole_load_module_is_refused(data: bytes, code: str) -> None:
     text, result, _ = _call(data)
     assert result["isError"] and text == f"{code}: {program_text.MESSAGES[code]}"
@@ -274,6 +279,71 @@ def test_a_password_in_a_program_is_not_shown_wherever_a_line_ends(before: int) 
     data = failing_program(QTSTJCL=ebcdic("X" * before + " PASSWORD=ZQ7KEY9,CLASS=A".ljust(80)))
     text, _, _ = _call(data, show="part", section="QTSTJCL")
     assert "ZQ7" not in text and "KEY9" not in text and "CLASS=A" in text
+
+
+# CLC 0(8,5),VALUE; L 3,VALUE; LH 4,VALUE; MVC 0(8,4),VALUE; LA 1,VALUE; LA 1,the message, SVC 35; L 1,VALUE, SVC 13; the message with the value in it.
+VALUE_USED = bytes.fromhex("90ECD00C 05C0 D5075000C033 5830C033 4840C033 D2074000C033 4110C033 4110C026 0A23 5810C033 0A0D 0000 00160000") + ebcdic(
+    "PASSWORD=ZQ7KEY9J" + "     ")
+
+
+def test_a_value_behind_a_key_word_is_shown_in_no_way() -> None:
+    remark = ebcdic("PASSWORD=ZQ7KEY9J")
+    origin = b"\x08\0\x01\x26\x36\x0c" + bytes([len(remark)]) + remark
+    program = Text(read_module(b"\x80" + bytes([len(origin) + 1]) + origin + load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE})))
+    texts = [program.overview("QTSTPGM", float("inf"))[0], program.part("QTSTMAIN", 0, 9000)[0],
+             *(program.place("QTSTMAIN", at, b"") for at in range(6, 0x46, 2))]
+    there = ebcdic("ZQ7KEY9J")
+    shown = {there[at:at + 2].hex().upper() for at in range(7)} | {"ZQ", "Q7", "7K", "KE", "EY", "Y9", "9J"} | {
+        str(int.from_bytes(there[:n], "big", signed=signed)) for n in (2, 4) for signed in (True, False)}
+    assert [(piece, text) for text in texts for piece in shown if piece in text] == []
+    assert all("Hidden as possible secrets, for the word in front of them: bytes 0039 to 0040." in text for text in texts)
+    assert "WTO 'PASSWORD=********'" in texts[0] and " ABEND: QTSTMAIN+28" in texts[0]  # no code made of asterisks
+    assert "bytes(R4, 8) = 8 times X'5C'" in texts[1] and "L     R3,D0039  ; C'****'" in texts[2]
+    for guess in (there, bytes(8)):  # an answer would tell a value that somebody tries
+        assert "The bytes given were not compared: some of those" in program.place("QTSTMAIN", 0x39, guess)
+
+
+def test_text_behind_a_call_that_does_not_come_back_is_no_instruction() -> None:
+    body = bytes.fromhex("90ECD00C 05C0 18F5 05EF") + ebcdic("PASSWORD=ZQ7KEY9J") + bytes(9)
+    text = _call(load_module({"QTSTMAIN": body}), show="place", offset="13")[0]
+    assert "No instruction is known there" in text and "    0008 BALR" in text and "E9D8" not in text and "Hidden as possible secrets, for the word in front of them: bytes 0013 to 001A. An asterisk" in text
+
+
+def test_a_value_that_looks_like_instructions_is_not_taken_for_them() -> None:
+    """Nothing leads to the value, which reads as two STs, nor to the instructions behind it, one of which seems to jump there."""
+    body = bytes.fromhex("90ECD00C 05C0 98ECD00C 07FE") + b"\0" + ebcdic("PASSWORD=&-&-&-&-") + bytes.fromhex("1B33 4780C010 5030D008 07FE")
+    text = _call(load_module({"QTSTMAIN": body}), show="place", offset="16")[0]
+    assert "No instruction is known there" in text and "? 001E SR    R3,R3" in text and "? 0016" not in text
+
+
+def test_an_instruction_behind_a_key_word_is_told_as_it_stands() -> None:
+    """The text of the WTO ends in PASSWORD: and the program goes on right behind it."""
+    data = load_module({"QTSTMAIN": ASKING})
+    part, place = _call(data, show="part")[0], _call(data, show="place", offset="22", bytes_at_psw="4110C02A0A01")[0]
+    assert "WTO 'TYPE THE PASSWORD:" in part and "WAIT for the ECB at &D0030" in part
+    assert "The bytes given stand at this place." in place and "->  0022 LA    R1,D0030" in place and "Hidden" not in part + place
+
+
+def test_a_cobol_program_hides_the_value_behind_a_key_word_and_not_the_statements() -> None:
+    """One key word stands in front of the constant of the first MOVE, one right in front of the first instruction."""
+    data = enterprise_cobol()
+    for behind in (ebcdic("REPORT01DONE"), bytes.fromhex("18D158C0")):
+        at = data.index(behind)
+        data = data[:at - 9] + ebcdic("PASSWORD=") + data[at:]
+    asked: tuple[dict[str, str], ...] = ({}, {"show": "part", "section": "QTSTCOBL"}, {"show": "place", "offset": "200", "bytes_at_psw": "18D158C090E8"}, {"show": "place", "offset": "228"})
+    overview, part, at_start, move = (_call(data, **one)[0] for one in asked)
+    clean = _call(enterprise_cobol(), show="part", section="QTSTCOBL")[0]
+    assert "REPORT01" in clean and [line for line in clean.splitlines() if line not in part and "REPORT01" not in line and "DONE" not in line] == []
+    assert [text for text in (overview, part, at_start, move) if "REPORT" in text or "D9C5D7" in text or "bytes 0120 to 012B." not in text] == []
+    assert "The bytes given stand at this place." in at_start and "0222 MOVE ALL '*' TO W+020(X8)" in part
+
+
+def test_an_address_behind_a_key_word_is_told_as_it_stands() -> None:
+    body = bytes.fromhex("07FE0000") + ebcdic("PASSWORD   :") + (0x4C).to_bytes(4, "big") + bytes(0x38) + bytes.fromhex("90ECD00C 98ECD00C 07FE")
+    text, _, _ = _call(load_module({"QTSTMAIN": body}, addresses=(0x10,)), show="place", offset="10")
+    assert "D0010 A(D004C)" in text and "Hidden" not in text
+    body = body.replace((0x4C).to_bytes(4, "big"), ebcdic("ZQ7K"), 1)  # no address: a value, whatever the record says
+    assert "E9D8" not in _call(load_module({"QTSTMAIN": body}, addresses=(0x10,)), show="place", offset="10")[0]
 
 
 @pytest.mark.parametrize(("child", "code"), [
