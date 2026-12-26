@@ -36,7 +36,12 @@ DEFAULT_SEAL_PAGE_SIZE = 1000
 
 
 class NotProven(RuntimeError):
-    """A passage taken from the serving generation is not one that its seal covers."""
+    """A passage taken from the serving generation is not one that its seal covers. `revisions` are
+    those of the documents that differ in the new generation, None when none can be named."""
+
+    def __init__(self, message: str = "", revisions: frozenset[str] | None = None) -> None:
+        super().__init__(message)
+        self.revisions = revisions
 
 
 @dataclass(frozen=True)
@@ -327,12 +332,33 @@ def _collection_digest(
     leaves, taken = _leaves(client, collection, excluded_id, page_size, readers, schema, carried)
     if carried is not None:
         theirs = carried.seal["schema"]
-        others, _ = _leaves(client, carried.live, None, page_size, readers, theirs, but=carried.revisions)
-        stage_timing.count(carried_points=len(taken), live_points=len(others))
-        if taken.keys() & others.keys() or (
-                _root(carried.binding, "data", taken | others, theirs) != carried.seal["data"]):
-            raise NotProven
+        try:
+            others, _ = _leaves(client, carried.live, None, page_size, readers, theirs, but=carried.revisions)
+            stage_timing.count(carried_points=len(taken), live_points=len(others))
+            if taken.keys() & others.keys() or (
+                    _root(carried.binding, "data", taken | others, theirs) != carried.seal["data"]):
+                raise NotProven(revisions=_differing(client, collection, carried, taken, others, page_size, readers))
+        except ValueError as exc:  # copies of the serving generation that disagree never end the build
+            raise NotProven from exc
     return _root(binding, role, leaves, schema)
+
+
+def _differing(
+    client: QdrantReader, collection: str, carried: Carried, taken: dict[str, bytes], others: dict[str, bytes],
+    page_size: int, readers: PageWorkers | None,
+) -> frozenset[str] | None:
+    """The carried revisions that `collection` does not hold as the serving generation does, by one more
+    read of that one. None when it is itself not what its seal covers: then it cannot say who is right."""
+    held, _ = _leaves(client, carried.live, None, page_size, readers, carried.seal["schema"])
+    if _root(carried.binding, "data", held, carried.seal["schema"]) != carried.seal["data"]:
+        return None
+    ids = [json.loads(identity) for identity in taken.keys() | held.keys() - others.keys()
+           if taken.get(identity) != held.get(identity)]
+    found = {(point.payload or {}).get("source_rev")
+             for name in (carried.live, collection)  # a lost passage is only in the one, a surplus one in the other
+             for start in range(0, len(ids), page_size)
+             for point in client.retrieve(name, ids[start:start + page_size], with_payload=["source_rev"])}
+    return carried.revisions & found or None
 
 
 def _leaves(

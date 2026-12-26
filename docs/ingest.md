@@ -734,11 +734,16 @@ the serving generation, read there, must together be exactly what the seal of th
 covers. An [access label](#access-labels) that this build changed is put back for the comparison. The
 checks that read the passages come after this read, so what they accept is what the seal covers.
 
-If they are not, the run removes the markers of the carried documents (`action: carry_revoked`), logs
-`action: carry`, `result: refused` and goes through the build once more: it embeds those documents,
-keeps the ones it had embedded and publishes. A second refusal in one run, which only a stop in the
-middle of a marker can leave behind, ends it with `the passages taken from the serving generation are
-not the ones it sealed`; the next run publishes.
+If they are not, the run reads the whole serving generation once more. While that one is what its seal
+covers, each passage that differs in the new generation names its document. The run removes the markers
+of these documents (`action: carry_revoked`), logs `action: carry`, `result: refused` and goes through
+the build once more: it embeds them, keeps the rest and publishes. When the serving generation has
+changed itself or its copies disagree, nothing says who is right: then it embeds every document that it
+had carried.
+
+A second refusal in one run, which only a stop in the middle of a marker or new damage can leave
+behind, ends it with `the passages taken from the serving generation are not the ones it sealed`; the
+next run publishes.
 
 <a id="carry-batch"></a>
 [`INGEST_CARRY_BATCH`](deploy.md#carry-batch) writes the markers of that many carried documents in

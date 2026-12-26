@@ -5762,10 +5762,10 @@ def test_a_rerun_after_a_crash_before_the_switch_follows_the_stored_seal(tmp_pat
 def test_a_carried_passage_that_live_did_not_seal_is_never_published(
         tmp_path, monkeypatch, capsys, seal_schema, damage, where):
     """A vector or a page number that changed after publication, in live or in the copy, at whatever
-    time. What the plan does not see is carried, and the new seal is refused: the same run embeds what
-    was carried, keeps what it had embedded and publishes the original passages. A page number the
-    source catalog cannot take is seen by the plan: that document is embedded at once, and the proof
-    fails only when live itself no longer has what it sealed."""
+    time. What the plan does not see is carried, and the new seal is refused: the same run embeds that
+    document, or everything that was carried when live itself no longer has what it sealed, keeps what
+    it had embedded and publishes the original passages. A page number the source catalog cannot take
+    is seen by the plan: that document is embedded at once, and the proof fails only for live."""
     from rosetta.ingest import run_ingest
 
     if seal_schema:
@@ -5792,15 +5792,48 @@ def test_a_carried_passage_that_live_did_not_seal_is_never_published(
     err, gen2 = capsys.readouterr().err, fake.aliases[ALIAS]
     planned = damage == "page" and where != "copy after the documents"
     first, second = (["doc_a", "doc_c"], ["doc_b"]) if planned else (["doc_c"], ["doc_a", "doc_b"])
-    if planned and where == "copy":
-        second = []
+    if where != "live":
+        second = [] if planned else ["doc_a"]
     assert (sorted(parsed[:len(first)]), sorted(parsed[len(first):])) == (first, second)
     assert ('"action":"carry","result":"refused","reason":"seal"' in err) is bool(second)
     assert not second or f'"markers":{len(second)}' in err
     assert gen2 != gen1 and _doc_points(fake, gen2, DOC_A) == original
     assert _doc_points(fake, gen2, DOC_B) == _doc_points(fake, gen1, DOC_B)
     embedded = {m["doc_id"] for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d) if m.get("carried_from") is None}
-    assert embedded == ({DOC_A, DOC_B} if second else {DOC_A})
+    assert embedded == ({DOC_A, DOC_B} if where == "live" else {DOC_A})
+
+
+def test_a_refused_proof_embeds_again_exactly_the_documents_that_differ(tmp_path, monkeypatch, capsys):
+    """After the copy one passage is lost, one is there twice, one has another text and one another
+    vector, each in a document of its own. The same run embeds these again, with a record that an earlier
+    release refuses, because the others still wait for their proof; then it publishes the original passages."""
+    from rosetta.ingest import run_ingest
+
+    stems = {f"doc_{n}": f"SA24-000{n}-00" for n in range(6)}
+    fake, corpus, progress = _published(tmp_path, monkeypatch, *stems.items())
+    gen1 = fake.aliases[ALIAS]
+    original = {doc: _doc_points(fake, gen1, doc) for doc in stems.values()}
+    damage = dict(zip(stems, ("missing", "surplus", "text", "dense"), strict=False))
+    refused_by_earlier: list[bool] = []
+
+    def spoil():
+        if not refused_by_earlier:
+            for stem, how in damage.items():
+                _spoil(fake.collections[_recorded(progress)["staging"]], stems[stem], how)
+        refused_by_earlier.append(not _an_earlier_release_reads(_recorded(progress)))
+
+    _then(monkeypatch, run_ingest, "_run_impl", spoil)
+    parsed = _capture_parses(monkeypatch)
+    _build_doc_with_id(corpus, "doc_new", DOC_C)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    err, gen2 = capsys.readouterr().err, fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed[0] == "doc_new" and sorted(parsed[1:]) == sorted(damage)
+    assert '"action":"carry","result":"refused","reason":"seal"' in err and f'"markers":{len(damage)}' in err
+    assert {doc: _doc_points(fake, gen2, doc) for doc in stems.values()} == original
+    for stem in stems.keys() - damage.keys():
+        _assert_carried(fake, gen2, stems[stem], gen1)
+    assert refused_by_earlier == [True, True]
 
 
 @pytest.mark.parametrize("both_markers", [False, True])
@@ -6011,7 +6044,9 @@ def _carried_world(own: int, theirs: int):
 def test_a_new_seal_is_made_only_when_everything_carried_is_what_live_sealed(own, theirs):
     """One read of the new build gives its seal, the one it has without the proof, and the proof. Each
     difference between a carried passage and the sealed one refuses it, and so does a passage of live
-    that was not carried and is no longer the sealed one, since the proof rests on all of them."""
+    that was not carried and is no longer the sealed one, since the proof rests on all of them. The
+    refusal names the documents that differ, and none when live is not what it sealed or its copies
+    do not agree."""
     from rosetta.ingest.seal import NotProven
 
     fake, new_seal, plain = _carried_world(own, theirs)
@@ -6023,32 +6058,46 @@ def test_a_new_seal_is_made_only_when_everything_carried_is_what_live_sealed(own
         payload = {**points[at].payload, **changes.pop("payload", {})}
         points[at] = points[at].model_copy(update={"payload": payload, **changes})
 
+    def one_copy_lacks(point):  # the copy that answers the scan has it, the one that answers the read has not
+        fake.retrieve = lambda collection, ids, **wanted: [
+            p for p in PublishFake.retrieve(fake, collection, ids, **wanted) if collection != "live" or p.id != point.id]
+
     first = {collection: list(points) for collection, points in fake.collections.items()}
     one, live_three = fake.collections["new"][0], fake.collections["live"][6]
     faults = {
-        "dense vector": lambda: edit("new", "one", vector={**one.vector, "dense": [0.5, 0.5]}),
-        "sparse value": lambda: edit("new", "two", vector={
-            **one.vector, "bm25": models.SparseVector(indices=[0, 7], values=[1.5, 0.5])}),
-        "text": lambda: edit("new", "two", payload={"text": "another"}),
-        "a field more": lambda: edit("new", "two", payload={"note": 1}),
-        "a relabelled passage": lambda: edit("new", "one", payload={"text": "another"}),
-        "missing": lambda: fake.collections["new"].pop(0),
-        "surplus": lambda: fake.collections["new"].append(
-            one.model_copy(update={"id": "00000000-0000-4000-8000-000000000001"})),
-        "an id of a passage not carried": lambda: fake.collections["new"].append(
-            one.model_copy(update={"id": live_three.id})),
-        "live lost a passage": lambda: fake.collections["live"].pop(6),
-        "live changed": lambda: edit("live", "three", payload={"text": "another"}),
+        "dense vector": ({"one"}, lambda: edit("new", "one", vector={**one.vector, "dense": [0.5, 0.5]})),
+        "sparse value": ({"two"}, lambda: edit("new", "two", vector={
+            **one.vector, "bm25": models.SparseVector(indices=[0, 7], values=[1.5, 0.5])})),
+        "text": ({"two"}, lambda: edit("new", "two", payload={"text": "another"})),
+        "a field more": ({"two"}, lambda: edit("new", "two", payload={"note": 1})),
+        "a relabelled passage": ({"one"}, lambda: edit("new", "one", payload={"text": "another"})),
+        "missing": ({"one"}, lambda: fake.collections["new"].pop(0)),
+        "surplus": ({"one"}, lambda: fake.collections["new"].append(
+            one.model_copy(update={"id": "00000000-0000-4000-8000-000000000001"}))),
+        "an id of a passage not carried": ({"one"}, lambda: fake.collections["new"].append(
+            one.model_copy(update={"id": live_three.id}))),
+        "in both": ({"one", "two"}, lambda: (edit("new", "one", payload={"note": 1}), fake.collections["new"].pop(3))),
+        "live lost a passage": (None, lambda: fake.collections["live"].pop(6)),
+        "live changed": (None, lambda: edit("live", "three", payload={"text": "another"})),
+        "live changed and the new build": (None, lambda: (
+            edit("live", "three", payload={"text": "another"}), edit("new", "two", payload={"text": "another"}))),
+        "the copies of live do not agree": (None, lambda: one_copy_lacks(live_three)),
+        "nor on what was carried": (None, lambda: (
+            one_copy_lacks(fake.collections["live"][0]), edit("new", "two", payload={"text": "another"}))),
     }
-    for name, fault in faults.items():
+    for name, (differ, fault) in faults.items():
         fault()
-        with pytest.raises(NotProven):
+        with pytest.raises(NotProven) as refused:
             pytest.fail(f"proven with: {name} {new_seal()}")
+        assert refused.value.revisions == differ, name
         fake.collections.update({collection: list(points) for collection, points in first.items()})
-    for wrong in ({"revisions": ("one", "two", "three-new")}, {"labels": {}}, {"labels": {"sha-one": None}},
-                  {"labels": {"sha-one": "team"}}):
-        with pytest.raises(NotProven):
+        vars(fake).pop("retrieve", None)
+    for wrong, differ in (({"revisions": ("one", "two", "three-new")}, {"three-new"}), ({"labels": {}}, {"one"}),
+                          ({"labels": {"sha-one": None}}, {"one"}), ({"labels": {"sha-one": "team"}}, {"one"})):
+        with pytest.raises(NotProven) as refused:
             pytest.fail(f"proven with {wrong} {new_seal(**wrong)}")
+        assert refused.value.revisions == differ, wrong
+    edit("live", "two", payload={"text": "another"})  # after the copy: the new build holds what was sealed
     assert new_seal() == plain
 
 
@@ -9582,7 +9631,7 @@ def test_a_relabelled_document_is_carried_only_while_the_rest_of_it_is_what_live
     _then(monkeypatch, run_ingest, "ensure_staging", lambda: parsed or _spoil(
         fake.collections[_recorded(progress)["staging"]], DOC_A, "sparse"))
     assert _run_main(monkeypatch, corpus, progress) == 0
-    assert len(parsed) == 3, "the damaged copy is refused with its new label too"
+    assert parsed == ["doc_a"], "the damaged copy is refused with its new label too"
     assert _labels(fake, fake.aliases[ALIAS]) == {DOC_A: "team-c", DOC_B: "team-c", DOC_C: "everyone"}
 
 

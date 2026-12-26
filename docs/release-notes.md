@@ -4625,8 +4625,9 @@ Nothing is removed from the extension surface.
 
 - What an ingest takes unchanged from the serving index is now proven by the same read that seals the new one. The full read before the first
   document is gone. The log shows the stages `seal` (passages, before the checks) and `receipt` (control records, after the source catalog).
-- If a passage taken over is not the one that was sealed, the log says `"action":"carry","result":"refused"`, and the same run embeds those
-  documents before it switches ([how](ingest.md#carry-proof)). Before, the run embedded every document from the start.
+- If a passage taken over is not the one that was sealed, the log says `"action":"carry","result":"refused"`, and the same run embeds the documents
+  that differ before it switches; all that it took over when the serving index itself has changed ([how](ingest.md#carry-proof)). Before, a vector
+  that changed in the new index after the copy went live unnoticed.
 - Until that proof the publish state file is version 4, which an earlier release refuses. Before you go back to one, finish the ingest or
   [remove the unfinished build](install_and_ops.md#remove-an-unpublished-build).
 
