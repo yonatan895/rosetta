@@ -542,7 +542,7 @@ class Writer:
         first: Any = item.first if item is not None else at
         if first is not None:
             self.shown.add(self.shape.index(first))
-        mark = " ?" if (self.t.doubt or self.l.f.cut_short) and not text.rstrip().endswith("?") else ""
+        mark = " ?" if (self.t.doubt or self.l.f.cut_short or self.l.p.optimized) and not text.rstrip().endswith("?") else ""
         self.t.doubt = False
         self.out.append(Row(None if first is None else first - self.base, depth, text + mark, item, tuple(dict.fromkeys(self.t.now))))
         self.t.now = []

@@ -147,6 +147,13 @@ def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: 
     assert "P-0" not in text and ("QTSTSUB" if not asked else "0230") in text
 
 
+@pytest.mark.parametrize("show", ["part", "place"])
+def test_no_line_of_a_cobol_program_made_with_optimize_is_told_as_certain(show: str) -> None:
+    text, _, _ = _call(enterprise_cobol(optimize=True), show=show, offset="230")
+    assert "\n? OPTIMIZE lets the compiler move, merge and leave out instructions, which this reader has not learned: no line is certain" in text
+    assert "ADD L1+001(P3) TO W+010(P4) ?\n" in text and "CALL 'QTSTSUB' USING W+010(X*) ?\n" in text, text
+
+
 @pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])
 def test_a_cobol_program_whose_time_is_over_is_told_as_far_as_it_was_read(show: str, line: str) -> None:
     told = child.answer(enterprise_cobol(), "QTSTCOBL", show, "QTSTCOBL", 0x230, "", 0.0, 9000)["text"]

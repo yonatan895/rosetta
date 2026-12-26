@@ -102,6 +102,10 @@ class View:
         body = [str(r) for r in self.rows]
         return [x for x in head.program(self.p)[2:] + head.counts(self.p, body) + head.broken(self.l) + head.unseen(self.l) if x.startswith("?")]
 
+    def limits(self) -> list[str]:
+        """why statements of the whole program can be wrong or missing"""
+        return [x for x in head.program(self.p) if x.startswith("?")] + head.broken(self.l)
+
     def title(self) -> str:
         p, c = self.p, self.p.compiled
         when = f"{c[:4]}-{c[4:6]}-{c[6:8]} {c[8:10]}:{c[10:12]}" if len(c) == 14 and c.isdigit() else c
@@ -207,7 +211,7 @@ class View:
         """At most so many lines and characters, then the fields that these lines name; True if they reach the end.
         length: of the section; then: where the next program in it begins."""
         rows = self.rows
-        title = "\n".join([title, *head.broken(self.l)])
+        title = "\n".join([title, *self.limits()])
         if not self.goes_on(start):
             return f"{title}\nNo statement stands at {start:X} or behind it: there the compiler puts its constants and tables.", True
         first = bisect.bisect_left(self.keys, start)
@@ -300,7 +304,7 @@ class View:
     def place(self, at: int, before: int = 14, after: int = 5) -> list[str]:
         """The statements to which the instructions before and at an offset belong. The PSW of a program check points behind the instruction that
         failed, that of a page or segment fault to it: both are told."""
-        out, marks = [self.title(), *head.broken(self.l)], dict[int, str]()
+        out, marks = [self.title(), *self.limits()], dict[int, str]()
         for k in self.asked:
             behind = k.at + k.size - self.p.base == at
             n = self.row_of(k.at)

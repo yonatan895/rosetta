@@ -67,14 +67,14 @@ def cobol_program(cells_end: int = 0x140, storage: int = 0x100) -> bytes:
 _COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 0x294: 0x2C8, 0x298: 0x300, 0x3E8: 0x100}
 
 
-def enterprise_cobol(programs: int = 1, statements: int = 0x200) -> bytes:
+def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False) -> bytes:
     """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
-    they begin; elsewhere than at 200 the program contradicts itself."""
+    they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE."""
     body = bytearray(0x400)
     for at, piece in {
         0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C"),
-        0x68: ebcdic("20201231235959040100"), 0x84: b"\x20\0\x40\x40", 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
+        0x68: ebcdic("20201231235959040100"), 0x84: bytes([0x20, 2 * optimize, 0x40, 0x40]), 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
         0x10C: b"\0\0\0\x01", 0x120: ebcdic("REPORT01DONE  "),
         # LR; L 12, 10, 11, 8, 7: tables, constants, code, WORKING-STORAGE, the caller's item; ICM, TM, OI: called before?
         0x200: bytes.fromhex("18D1 58C090E8 58A0C000 58B0C004 5880912C 58709134 BF2F90F0 914090F4 964090F4"

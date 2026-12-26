@@ -140,6 +140,10 @@ class Program:
         self.fault: Any = None  # why the program could not be opened
         self.limit = Limit()
 
+    @property
+    def optimized(self) -> bool:
+        return "OPTIMIZE" in self.options
+
     def word(self, o: int) -> int:
         return u32(self.t, o)
 

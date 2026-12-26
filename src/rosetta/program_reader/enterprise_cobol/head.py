@@ -116,7 +116,11 @@ def program(p: Program) -> list[str]:
         out.append(
             f"PLACE at {p.base:04X} of the load module: offsets here are from the start of the program, those from the start of the module are {p.base:04X} higher"
         )
-    new = untried(p)
+    new = [o for o in untried(p) if o != "OPTIMIZE"]
+    if p.optimized:
+        out.append(
+            "? OPTIMIZE lets the compiler move, merge and leave out instructions, which this reader has not learned: no line is certain, most stand as instructions"
+        )
     if new:
         out.append("? NOT TRIED before on a program with {}: check the statements that matter".format(", ".join(new)))
     for g in p.gaps:
