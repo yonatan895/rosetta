@@ -305,6 +305,7 @@ def test_a_value_behind_a_key_word_is_shown_in_no_way() -> None:
     assert [(piece, text) for text in texts for piece in shown if piece in text] == []
     assert all("Hidden as possible secrets, for the word in front of them: bytes 0039 to 0040." in text for text in texts)
     assert "WTO 'PASSWORD=********'" in texts[0] and " ABEND: QTSTMAIN+28" in texts[0]  # no code made of asterisks
+    assert "R3 = word(D0039) (at first C'****')\n  0010 R4 = half(D0039) (at first C'**')" in texts[1]
     assert "bytes(R4, 8) = bytes(D0039, 8) (at first 8 times X'5C'" in texts[1] and "L     R3,D0039  ; at first C'****'" in texts[2]
     for guess in (there, bytes(8)):  # an answer would tell a value that somebody tries
         assert "The bytes given were not compared: some of those" in program.place("QTSTMAIN", 0x39, guess)

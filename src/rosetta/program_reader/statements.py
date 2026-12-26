@@ -169,6 +169,8 @@ class Statements:
         if any(c in self.t.cells for c in range(a - 3, a + n)) and any(r.at < a + n and r.at + r.length > a for c in range(a - 3, a + n) if (r := self.t.cells.get(c))):
             return None
         b = self.m.text[a:a + n]
+        if self.m.hides(a, n):
+            return literal(b)  # no number is made of asterisks
         if kind in ("word", "half", "dword"):
             x = int.from_bytes(b, "big", signed=True)
             return str(x) if abs(x) < 1 << 20 else f"X'{b.hex().upper()}'"
@@ -616,7 +618,7 @@ class Statements:
 
     # --- what services and calls are given
     def constant(self, a: int, n: int) -> int | None:
-        return int.from_bytes(self.m.text[a:a + n], "big") if self.fixed(a, n) else None
+        return int.from_bytes(self.m.text[a:a + n], "big") if self.fixed(a, n) and not self.m.hides(a, n) else None
 
     def cell(self, a: int, at: int, length: int = 4) -> Said:
         """The word at a place as it is when the instruction at runs: what stands there from the beginning, or what the program put there shortly before. A str is what is said of it."""
@@ -624,7 +626,7 @@ class Statements:
             if (r := self.t.cells.get(a) or self.t.cells.get(a + 1)) and r.at + r.length == a + 4:
                 n = int.from_bytes(self.m.text[r.at:r.at + r.length], "big")
                 return ("ext", self.m.externals[r.to], n) if r.to in self.m.externals else ("at", n)
-            return ("is", int.from_bytes(self.m.text[a + 4 - length:a + 4], "big"))
+            return None if self.m.hides(a, 4) else ("is", int.from_bytes(self.m.text[a + 4 - length:a + 4], "big"))
         by = [w for x in range(a, a + 4) for w in self.writers.get(x, ()) if at - 80 < w < at]
         if len(by) == 1 and (i := self.f.code.get(by[0])) and i.name in ("ST", "STY", "STCM") and all(j.name != "BC" for j in (self.f.code.get(x) for x in range(by[0], at, 2)) if j):
             r = i.operands[0][1]
