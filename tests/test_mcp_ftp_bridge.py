@@ -3129,6 +3129,9 @@ def test_site_probe_tls_check_on_a_real_loopback_ftps_server(certs) -> None:
         assert checks["zos.tls"]["status"] == "fail" and checks["zos.tls"]["reason"] == "tls_error"
         assert checks["zos.logon"]["reason"] == "not_reached" and receipt.exit_code() == 1
         assert not any(c.startswith(("USER", "PASS")) for c in srv.received_commands)
+    with _MiniFTPSServer(**_tls(certs, "good"), replies={"PROT P": b"536 no\r\n"}) as srv:
+        _, checks = _probe(ProbeFTP(), dataset=None, job=None, port=srv.port, **cfg)
+        assert (checks["zos.tls"]["status"], checks["zos.tls"]["reason"]) == ("fail", "prot_p_refused")
 
 
 def _probe_env(monkeypatch, **ftp: str) -> None:
