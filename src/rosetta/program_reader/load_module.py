@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Iterator
+from collections.abc import Container, Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Final
 
 from rosetta.mcp.logon_screen import VALUE_WORDS
+from rosetta.program_reader import instructions
 
 PROGRAM_MAX: Final = 4 * 1024 * 1024  # bytes of a program in storage; the format itself ends at 16 MiB
 SYMBOLS_MAX: Final = 20_000
@@ -27,16 +29,25 @@ _CHARACTERS: Final = [
 _PROGRAM_OBJECT: Final = "IEWPLMH".encode("cp037")
 _FIRST_BYTES: Final = (0x20, 0x40, 0x80)  # of the record that opens a load module
 # A value behind a key word, in the characters of the program, where a line end stands for what is no character.
-_SECRET: Final = re.compile(rf"(?i)\b(?:{VALUE_WORDS})[ \n]{{0,8}}(?:[=:][ \n]{{0,8}}|\()['\"(]?([^\s,;)'\"]{{1,64}})")
+_SECRET: Final = re.compile(rf"(?i)\b((?:{VALUE_WORDS})[ \n]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})")
 
 
-def without_secrets(text: bytes) -> bytes:
-    """The program with asterisks for each value that stands behind a key word such as PASSWORD=. The bridge's filter
-    reads the finished lines, and a line can end between the two."""
+def _secrets(text: bytes) -> tuple[set[int], set[int]]:
+    """Where key words such as PASSWORD= stand with their sign, and where the values behind them stand. The bridge's
+    filter reads the finished lines, and a line can end between the two."""
     said = "".join(c if c != "." or code == 0x4B else "\n" for code, c in zip(text, ebcdic(text), strict=True))
-    out = bytearray(text)
+    words: set[int] = set()
+    values: set[int] = set()
     for found in _SECRET.finditer(said):
-        out[found.start(1) : found.end(1)] = b"\x5c" * len(found[1])
+        words.update(range(*found.span(1)))
+        values.update(range(*found.span(2)))
+    return words, values
+
+
+def _masked(text: bytes, values: Iterable[int]) -> bytes:
+    out = bytearray(text)
+    for at in values:
+        out[at] = 0x5C
     return bytes(out)
 
 
@@ -73,12 +84,45 @@ class AddressConstant:
 
 @dataclass(slots=True)
 class Module:
+    """`text` is the program as it may be shown: asterisks stand for the values behind key words. Everything that is
+    told of the program comes from it, but for the two methods that look at the bytes as they are."""
+
     text: bytes
     sections: dict[int, Section]  # by number, in the order of their places
     labels: dict[int, tuple[str, int]]  # an entry name inside a section, and its place
     externals: dict[int, str]  # names that are not in the module
     constants: list[AddressConstant]
     binder: str = ""
+    hidden: AbstractSet[int] = frozenset()  # the places of those asterisks; an address constant is none
+    _words: AbstractSet[int] = frozenset()  # the places of the key words
+    _as_it_is: bytes = b""
+
+    def load(self, storage: bytes) -> None:
+        """Takes the program's storage; the address constants are known by now."""
+        self._as_it_is = storage
+        self._words, values = _secrets(storage)
+        for one in self.constants if values else ():
+            place = range(one.at, one.at + one.length)
+            if int.from_bytes(storage[place.start : place.stop], "big") <= len(storage):  # an address, and no characters
+                values.difference_update(place)
+        self.hidden = values
+        self.text = _masked(storage, self.hidden)
+
+    def hides(self, at: int, length: int) -> bool:
+        return bool(self.hidden) and not self.hidden.isdisjoint(range(at, at + length))
+
+    def instruction(self, at: int) -> instructions.Instruction | None:
+        """The instruction at a place, from the bytes as they are. A key word is text, so nothing runs through it into
+        the value behind it."""
+        i = instructions.decode(self._as_it_is, at)
+        return None if i and self._words and not self._words.isdisjoint(range(at, i.end)) else i
+
+    def stands(self, at: int, there: bytes, code: Container[int]) -> bool | None:
+        """Whether these bytes stand at a place; None where one of them is hidden and belongs to no instruction in
+        `code`, since the answer would tell it."""
+        if any(place in self.hidden and place not in code for place in range(at, at + len(there))):
+            return None
+        return self._as_it_is[at : at + len(there)] == there
 
     def section_at(self, at: int) -> Section | None:
         return next((section for section in self.sections.values() if section.holds(at)), None)
@@ -162,12 +206,12 @@ def read(data: bytes) -> Module:
             what, body = record[2] & 0x0F, record[3:]
             origin[what] = origin.get(what, b"") + (body.ljust(248, b"\0")[:248] if what == 1 else body)
         elif kind == "control":
+            if record[0] & 0x0C == 4:  # the end of a segment that is not the last: an overlay, whose parts share addresses
+                raise Refused("not_a_program")
             if record[0] & 2:
                 pointers = _take_constants(record[16 : 16 + _half(record, 6)], pointers, module.constants)
             if record[0] & 1:
                 at = int.from_bytes(record[9:12], "big")
-                if record[0] & 4 and not record[0] & 8:  # the end of a segment: an overlay, whose parts share addresses
-                    raise Refused("not_a_program")
         elif kind == "text":
             texts.append((at, record))
     if not module.sections or not texts:
@@ -179,7 +223,7 @@ def read(data: bytes) -> Module:
     storage = bytearray(size)
     for at, text in sorted(texts):
         storage[at : at + len(text)] = text
-    module.text = without_secrets(bytes(storage))
+    module.load(bytes(storage))
     module.sections = dict(sorted(module.sections.items(), key=lambda one: one[1].at))
     _take_origin(module, origin)
     return module
@@ -258,5 +302,6 @@ def _take_origin(module: Module, origin: dict[int, bytes]) -> None:
     while at + 6 <= len(data):
         number, length = _half(data, at) & 0x7FFF, data[at + 5]
         if number in sections and 0 < length <= 40:
-            sections[number].remarks.append(f"{_day(data[at + 2 : at + 5])} {_name(data[at + 6 : at + 6 + length])}")
+            said = data[at + 6 : at + 6 + length]
+            sections[number].remarks.append(f"{_day(data[at + 2 : at + 5])} {_name(_masked(said, _secrets(said)[1]))}")
         at += 6 + length
