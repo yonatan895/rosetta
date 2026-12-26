@@ -743,10 +743,11 @@ unfinished build](install_and_ops.md#remove-an-unpublished-build), then run agai
 **`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among themselves,
 and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS`, all data on
 every pod and at least as many shards as pods, and each pod must reach the others at these addresses: the run asks each
-one first, which changes nothing. Otherwise, and when it retires documents, the run copies as usual, and a `server_copy`
-line gives the reason. With the reason `fetch` the line before it names the pod, the source and the answer: `500` the pod
-does not reach the source, `400` the source refused the key, `403` this Qdrant may not fetch from addresses, an error
-name: no answer in time.
+one first, which changes nothing.
+
+Otherwise, and when it retires documents, the run copies as usual, and a `server_copy` line gives the reason. With the
+reason `fetch` the line before it names the pod, the source and the answer: `500` the pod does not reach the source,
+`400` the source refused the key, `403` this Qdrant may not fetch from addresses, an error name: no answer in time.
 
 A copy that has begun and cannot be finished in three attempts stops this ingest and every later one, also without the
 key. Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its

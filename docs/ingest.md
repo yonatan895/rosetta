@@ -726,13 +726,15 @@ When the second or third fails, the log says `action: carry`, `result: disabled`
 **The new seal is made only when what was carried is proven,** by the same read of the new
 generation (`seal.py`, `Carried`). The carried passages, vectors included, and every other passage of
 the serving generation, read there, must together be exactly what the seal of the serving generation
-covers. An [access label](#access-labels) that this build changed is put back for the comparison. If
-they are not, the run removes the markers of the carried documents (`action: carry_revoked`), logs
+covers. An [access label](#access-labels) that this build changed is put back for the comparison. This
+read comes before every check that reads the passages: a check that stops at a damaged one would stop
+every run there.
+
+If they are not, the run removes the markers of the carried documents (`action: carry_revoked`), logs
 `action: carry`, `result: refused` and goes through the build once more: it embeds those documents,
 keeps the ones it had embedded and publishes. A second refusal in one run, which only a stop in the
 middle of a marker can leave behind, ends it with `the passages taken from the serving generation are
-not the ones it sealed`; the next run publishes. This read comes before every check that reads the
-passages: a check that stops at a damaged one would stop every run there.
+not the ones it sealed`; the next run publishes.
 
 <a id="carry-batch"></a>
 [`INGEST_CARRY_BATCH`](deploy.md#carry-batch) writes the markers of that many carried documents in
