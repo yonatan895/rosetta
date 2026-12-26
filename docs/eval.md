@@ -960,20 +960,12 @@ What the question sets are, who may read them, and how they change.
 
 ### 7.1 Generated gold candidates
 
-A model writes questions about stored passages, a person checks them, and only then do they form a private question
-set. Use it to compare settings on your own manuals when no expert set exists.
+A model writes questions about stored passages. The [scheduled evaluation](#scheduled-evaluation-at-a-site) asks such
+questions to rank settings on your own manuals.
 
 ```bash
 python -m rosetta.eval.gold_candidates --out PATH --count N --seed S \
   --model-label LABEL [--collection NAME] [--classes a,b]
-python -m rosetta.eval.spot_check export --candidates PATH --out REVIEW --sample N --seed S \
-  [--with-passages --collection NAME]
-python -m rosetta.eval.spot_check record --review REVIEW --id ROW_ID --verdict accept|reject \
-  --reviewer NAME --reviewed-at YYYY-MM-DD [--reason TEXT] [--overwrite]
-python -m rosetta.eval.spot_check report --candidates PATH --review REVIEW \
-  [--min-accept-rate 0.85] [--min-sample 20] [--out REPORT]
-python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --out EVAL \
-  [--mode adjudicated|spot-checked] [--min-accept-rate 0.85] [--min-sample 20]
 ```
 
 **Rules**
@@ -981,6 +973,8 @@ python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --ou
 - An unchecked row is never gold. Every reader of question sets refuses files with candidate, rejected or review
   rows, whatever they are called. Only the [scheduled evaluation](#scheduled-evaluation-at-a-site) asks unchecked
   rows, its own, to rank settings.
+- To use rows elsewhere, a person reads each one and sets `status: "adjudicated"`, `reviewers`, `reviewed_by` and
+  `reviewed_at` (a date) in a file of the accepted rows. No tool does this.
 - A generated row stays marked `source: "generated"` for ever. It never enters a tracked set or a baseline.
 - Questions come from manual text. All files are new, private (mode 0600) and outside git. Reports on such sets show
   row ids instead of questions. `real_manuals` needs `VENUE=rc`.
@@ -996,13 +990,6 @@ python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --ou
 - If every row is `model_error`, the model rejects the effort argument: set `LLM_EFFORT_TRANSPORT=none`. If every row
   is `malformed_question`, the model writes its reasoning into the reply: set `LLM_REASONING_EFFORT_SIMPLE`.
 - Exit 0 at least one row, 1 none (no file is written), 2 refused.
-
-**Checking them**
-
-- `export` draws a sample across classes and overlap; `--with-passages` adds the passage. `report` passes when every
-  sampled row is reviewed, at least 20 are, and 85 % are accepted. A smaller batch never passes.
-- `promote` writes only after a pass: `adjudicated` (default) keeps the accepted rows, `spot-checked` also the
-  unreviewed rest, marked so. Exit 0 passed, 1 not passed, 2 refused.
 
 **Using them.** Rows carry the source chunk and its section (`gold_chunk_ids`), so `eval_retrieval.py` and
 `replay_sweep.py` also score by chunk and section, split by word overlap (`low` below 0.3, `high` from 0.6). Report by

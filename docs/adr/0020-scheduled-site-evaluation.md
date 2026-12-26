@@ -127,8 +127,8 @@
          low; both efforts xhigh).
   10. **Confirmed needs a named reviewer** *(not built)*. Decided by the maintainer,
       2026-12-08: he reviews the sealed check set at his next visit. Proposed: a sealed
-      check set of 20 to 30 rows, generated once and reviewed through the existing
-      spot-check commands, would confirm an arm that already won on a fresh batch; every
+      check set of 20 to 30 rows, generated once and reviewed row by row by a
+      person, would confirm an arm that already won on a fresh batch; every
       read would be a recorded use, and after the registered number of uses the set would
       be spent. Without a reviewed set no recommendation is labelled *confirmed*. The
       night writes no sealed set, and no rehearsal or comparison row can enter one.

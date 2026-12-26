@@ -3639,7 +3639,6 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.eval.gold_candidates",
     "rosetta.eval.page_image_arm",
     "rosetta.eval.reports",
-    "rosetta.eval.spot_check",
 )
 # Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
 # entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.
