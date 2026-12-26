@@ -131,7 +131,7 @@ class Agreement:
         check_tests(self.request, self.tests)
 
     def probe(self) -> None:
-        probe_tests(self.tests)
+        _probe(self.tests)
 
 
 def check_tests(request: str, tests: Sequence[AgreedTest], most: int = TESTS_MAX) -> None:
@@ -162,10 +162,10 @@ def check_tests(request: str, tests: Sequence[AgreedTest], most: int = TESTS_MAX
                             "program reads there: hold back another one")
     if all(any(_gives_result_of(test, seen) for _, seen in shown) for _, test in held):
         raise NotUsable("a held-back test must expect another result than every shown one: add one that does")
-    probe_tests(tests)
+    _probe(tests)
 
 
-def probe_tests(tests: Sequence[AgreedTest]) -> None:
+def _probe(tests: Sequence[AgreedTest]) -> None:
     """The tests are put to programs that do no work, by the judge of the real runs: one that writes nothing and ends with 0, and
     for each shown test one that always writes what that test expects."""
     def passes(always: Evidence) -> bool:

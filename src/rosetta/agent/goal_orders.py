@@ -41,6 +41,8 @@ _AGREE: Final = re.compile(rf"{_LEAD}(?:i )?agreed?(?: to)?(?: task)? {_CODE}(?:
 _NEW: Final = re.compile(rf"{_LEAD}new task(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _ANSWER: Final = re.compile(rf"{_LEAD}answer (?:to )?{_TASK} {_CODE}(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
+_HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
+_ITEM: Final = re.compile(r"\s*(?:(?:[-*]|\d+\.)\s+)?")
 
 # proposed 2026-12-26, as every text below
 NO_GOAL: Final = (
@@ -160,19 +162,24 @@ def _rows(reply: Mapping[str, Any]) -> list[my_tasks.Mine]:
     return [my_tasks.Mine(one["at"], "task", one["system"], one["said"], f"result of task {one['code']}", one["about"]) for one in reply["tasks"]]
 
 
+def _directed(text: str) -> str:
+    """Hebrew lines are laid out from the right: a browser goes by the first letter, which is often one of a name."""
+    return "\n".join(_ITEM.sub(r"\g<0>" + "\N{RIGHT-TO-LEFT MARK}", line, count=1) if _HEBREW.search(line) else line for line in text.split("\n"))
+
+
 def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str, list[str]]:
     """The whole answer and the orders that it offers. What a model wrote stands as a quotation and what a program or a system wrote in a
-    block, under the mark of a read of z/OS."""
+    block, and the mark of a read of z/OS at the end."""
     if reply is None or not ("parts" in reply or "tasks" in reply):
         return NO_ANSWER, []
     if "tasks" in reply:
         rows = _rows(reply)
         return ("\n\n".join([TASKS_ON.format(system=order.system), my_tasks.table(rows, _HEADS)]) if rows
                 else NONE_ON.format(system=order.system)), []
-    given = reply["parts"]
-    parts = [job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=reply["task"]["system"], what="tasks", at=at)] \
-        if any(kind != "say" for kind, _ in given) else []
-    for kind, lines in given:
-        shown = [neutralize_observation_lines(line) for line in lines]
+    parts = []
+    for kind, lines in reply["parts"]:
+        shown = [neutralize_observation_lines(_directed(line) if kind in ("say", "model") else line) for line in lines]
         parts.append("\n".join(f"> {line}".rstrip() for line in shown) if kind == "model" else program_orders.block(kind, shown))
+    if any(kind != "say" for kind, _ in reply["parts"]):
+        parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=reply["task"]["system"], what="tasks", at=at))
     return "\n\n".join(parts), list(reply["orders"])

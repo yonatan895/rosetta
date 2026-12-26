@@ -19,7 +19,7 @@ from rosetta.agent.live_reads import LiveClients
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.agreement import Proposal
+from rosetta.goals.agreement import proposal_from
 from rosetta.goals.goal import judged, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of
@@ -126,7 +126,7 @@ def test_a_yes_leaves_out_the_tests_that_the_user_takes_for_wrong(tmp_path: Path
     assert rig.play(new) == ["proposes"]
     code = rig.proposed()
     assert '"none such". You can leave out: two keys, all together, nothing, blank lines.' in said(rig.order("agree", code, "Nothing, none such"))
-    assert "would pass the tests that stay" in said(rig.order("agree", code, "nothing, blank lines")) and state_of(rig.rows()) == "proposes"
+    assert "no test would stay" in said(rig.order("agree", code, "two keys, all together, nothing, blank lines")) and state_of(rig.rows()) == "proposes"
     assert rig.play(lambda rig: rig.order("agree", code, "Two keys, blank lines")) == ["passed"]
     assert "which the user takes for wrong: two keys, 1 that you never saw." in rig.model.sent[-1]
     assert [body["test"] for body in of(rig.rows(), "job")] == ["all together", "nothing"] and texts.NOT_NEW in said(rig.order("result"))
@@ -143,7 +143,7 @@ def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp
     assert rig.play(answer("Sort the keys, without =.")) == ["proposes"]
     agree(rig)
     assert "They did not pass" in said(rig.order("stop")), "the same files passed, but under another agreement"
-    two_keys = Proposal.from_text(of(rig.rows(), "proposal")[0]["text"]).cases[0]
+    two_keys = proposal_from(of(rig.rows(), "proposal")[0]["text"]).cases[0]
     came = {"ran": "ended", "return_code": 0, "output": two_keys.test.output}
     assert [judged(two_keys, evidence_of({**came, "whole": whole}), "", "SYSA")[0] for whole in (True, False)] == [True, False], "there was more"
 
@@ -264,7 +264,7 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
     assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
     page = said(rig.order("result"), "data")
-    assert "The manuals, 2 searches, from these books:\n  Book 1 1\n" in page and " UTC:\n  SITE.NAMES\n" in page
+    assert "The manuals (searches: 2), from these books:\n  Book 1 1\n" in page and " UTC:\n  SITE.NAMES\n" in page
     assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
 
 
@@ -380,7 +380,7 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
         found = said(rig.order(action, code if action == "agree" else "", text, owner=OTHER))
         assert "Nothing was" in found
     assert len(rig.rows()) == before and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["state"] == "proposes"
-    assert "stopped on request" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
+    assert "SYSA: ended.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert rig.log.all("task") == []
 
 
@@ -510,6 +510,11 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enoug
     assert rig.play(lambda rig: rig.order("new", text=own.replace(SECRET, "A"), system="SYSA")) == ["proposes"] and len(rig.model.heard) == 2
     assert texts.NOT_NEW in said(rig.order("result")) and rig.play(agree) == ["passed"] and texts.NOT_NEW in said(rig.order("result"))
     assert "so no test may stand in it" in said(rig.order("new", text=own.replace("tests:\n", ""), system="SYSA")) and rig.task == ""
+    # Programs without input have one case only.
+    only = line(call("propose", {**PROPOSAL, "tests": [{"name": "it", "output": "REPORT KEYS"}]}))
+    rig = Rig(tmp_path / "only", Script(only, only, *PROPOSES[-1:], line(WHOLE, RUN), line(text="Done."), second=[SECOND.replace(f"|{SECRET} 1\n|\n|{SECRET} 2\n", "")]))
+    assert rig.play(new) == ["proposes"] and tool_texts(rig)[0] == texts.NO_SECOND.format(start="RUN")
+    assert texts.NOT_NEW in said(rig.order("result")) and rig.play(agree) == ["passed"]
 
 
 def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path) -> None:
@@ -522,6 +527,32 @@ def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(t
     assert "|REPORT KEYS\n|A 1" in heard and heard.count("Its head is REPORT KEYS.") == 1 and "I look." not in heard
     assert f"what was read of the site: {name}." in said(rig.order("result"))
     assert rig.play(agree) == ["passed"] and [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough"
+
+
+def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_stay(tmp_path: Path) -> None:
+    known = SECOND.replace("```\n", "```\ntest the same, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", 1)
+    rig = Rig(tmp_path / "same", Script(*PROPOSES, second=[known]))
+    assert rig.play(new) == ["proposes"] and len(rig.model.heard) == 1
+    assert [case.test.name for case in proposal_of(rig.rows()).cases] == ["two keys", "all together", "blank lines"]
+    rig = Rig(tmp_path / "other", Script(*PROPOSES, second=[known.replace("|A 1\n", "|A 01\n").replace("|A 01\n", "|A 1\n", 1)]))
+    assert rig.play(new) == ["proposes"] and "|A 01" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent)
+    assert "all together and the same get the same and expect different results" in said(rig.order("result"))
+
+
+def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path) -> None:
+    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key.", "proposed": "it is counted"}], "assumed": ["Keys are in capitals"]}
+    rig = Rig(tmp_path, Script(
+        line(call("propose", {**whole, "to_decide": [{"point": "An empty key"}]}), call("propose", {**whole, "goal": "so " * 121, "assumed": ["so " * 31]}),
+             call("propose", whole)), line(text="Proposed."), line(call("propose", whole)), line(text="Again.")))
+    assert rig.play(new) == ["proposes"]
+    none, long, _ = tool_texts(rig)
+    assert '"proposed" must be a text' in none and '"goal" has 121 words and may have 80, "assumed" has 31 words and may have 20' in long
+    page = said(rig.order("result"))
+    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "will be built", "The tests.", "cannot show")]
+    assert places == sorted(places)
+    rig.play(lambda rig: rig.order("answer", text="1: no, leave it out, 2. so be it, 3: no point"))
+    answer = '1 ("An empty key - proposed: it is counted"): no, leave it out, 2 ("Keys are in capitals"). so be it, 3: no point'
+    assert of(rig.rows(), "question")[-1]["content"] == answer and answer in rig.model.heard[-1]
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:

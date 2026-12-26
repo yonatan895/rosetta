@@ -69,6 +69,12 @@ def test_a_bare_yes_to_a_question_with_two_answers_is_none() -> None:
     assert goal_orders.order("yes", before, ["SYSA"], "me", {"ops"}) == goal_orders.EITHER
 
 
+def test_a_hebrew_line_is_laid_out_from_the_right() -> None:
+    parts = [("model", ["1. JOB. ריק", "Plain"]), ("say", ["- **RUN** (sh): מריץ"]), ("form", ["|ריק"])]
+    text, _ = goal_orders.answer(goal_orders.Order("result", "", ()), {"parts": parts, "orders": [], "task": {"system": "SYSA"}}, "now")
+    assert "> 1. \N{RIGHT-TO-LEFT MARK}JOB. ריק\n> Plain\n\n- \N{RIGHT-TO-LEFT MARK}**RUN** (sh): מריץ" in text and "\n|ריק\n" in text
+
+
 def test_who_may_order_nowhere_can_only_ask_about_a_task(tmp_path: Path) -> None:
     def said(message: str, owner: str = "me") -> object:
         return goal_orders.order(message, [], [], owner, {"ops"})
@@ -146,8 +152,8 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     code = orders[0].split()[-1]
     assert orders == [f"result of task {code}", f"stop task {code}"]
     text, orders = until("waits for your yes")
-    assert text.startswith("[z/OS observation] SYSA:tasks: read from z/OS") and SECRET in text and "> I propose this." in text
-    assert orders[0].startswith("agree ") and orders[1:] == [f"stop task {code}"] and not rig.stand.started()
+    assert "\n\n[z/OS observation] SYSA:tasks: read from z/OS" in text and SECRET in text and "> I propose this." in text
+    assert len(orders) == 1 and orders[0].startswith("agree ") and f"`stop task {code}`" in text and not rig.stand.started()
     assert say("yes")[0] == program_orders.SAY_THE_CODE.format(line=orders[0])
     assert say("status of my tasks")[1] == [f"result of task {code}"]
     say(orders[0])
@@ -156,4 +162,4 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
     assert say("my tasks", groups=("others",))[1] == [f"result of task {code}"]
     code = say("new task on SYSA\nAnother one.")[1][0].split()[-1]
-    assert "stopped on request" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"
+    assert "ended" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"

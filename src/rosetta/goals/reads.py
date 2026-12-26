@@ -32,7 +32,7 @@ from rosetta.agent.tools import TOOLS
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.agreement import Proposal, test_of
+from rosetta.goals.agreement import proposal_from, test_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of, since
 from rosetta.goals.loop import Refused, Stop, Tool
@@ -207,6 +207,7 @@ class Reads:
 
     def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
         """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing."""
+        what = what.removeprefix(f"{source.partition(' ')[2]}:")  # the source names its system already
         self.log.add(self.task, ("read", {"call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now()}))
 
     def _found(self, query: str, books: Sequence[str], call: str = "c0") -> None:
@@ -265,7 +266,7 @@ class Reads:
     def _without_held(self, text: str, rows: Sequence[Row], runs: Collection[str]) -> str:
         known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
         tests = [test_of(one) for one in rows[0].body["tests"]] + [
-            case.test for body in of(rows, "proposal") for case in Proposal.from_text(body["text"]).cases]
+            case.test for body in of(rows, "proposal") for case in proposal_from(body["text"]).cases]
         held = {word for test in tests if not test.shown for record in (*test.input, *test.output)
                 if len(word := record.strip()) >= HELD_RECORD_MIN and _json(word)[1:-1] not in known}
         lines = text.split("\n")

@@ -21,13 +21,12 @@ from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.goals import texts
 from rosetta.goals.agreement import (
-    FILES_MAX,
-    OWN_TESTS_MAX,
     Case,
     Proposal,
     drafted,
     lines_of,
     plain,
+    proposal_from,
     test_of,
 )
 from rosetta.goals.limits import Limits
@@ -78,7 +77,7 @@ def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
     """The newest proposal, agreed to or not."""
     body = newest(rows, "proposal")
-    return Proposal.from_text(body["text"]) if body else None
+    return proposal_from(body["text"]) if body else None
 
 
 def agreed(rows: Sequence[Row]) -> Proposal | None:
@@ -152,7 +151,7 @@ def tried(evidence: Evidence, wrote: str, system: str) -> str:
 def _left(evidence: Evidence) -> str:
     """The file at fault and the output of a run."""
     file, out = f"\nThe file at fault: {evidence.file}." if evidence.file else "", evidence.output
-    return file + (f"\nOUT, {_count(len(out), 'line')}:\n{fit(chr(10).join(out), OUTPUT_CHARS)}" if evidence.ran is Ran.ENDED else "")
+    return file + (f"\nOUT (lines: {len(out)}):\n{fit(chr(10).join(out), OUTPUT_CHARS)}" if evidence.ran is Ran.ENDED else "")
 
 
 def tests_text(tests: Sequence[AgreedTest], start: str = "") -> str:
@@ -201,17 +200,24 @@ class Goal:
             "not_compared": {"type": "array", "description": "columns that differ from run to run, such as a date", "items": {
                 "type": "object", "properties": {name: {"type": "integer"} for name in ("first", "last", "line")},
                 "required": ["first", "last"]}}}, "required": ["name", "output"]}
+
+        def words(name: str) -> Mapping[str, Any]:
+            most, what = texts.FIELDS[name]
+            return {**_TEXT, "description": f"{what}, at most {most} words"}
+
+        def entries(name: str, one: Mapping[str, Any]) -> Mapping[str, Any]:
+            most, what = texts.LISTS[name]
+            return {"type": "array", "description": f"at most {most}: {what}", "maxItems": most, "items": one}
+        point = {"type": "object", "properties": {name: words(name) for name in ("point", "proposed")}, "required": ["point", "proposed"]}
         file = {"type": "object", "properties": {"name": {**_TEXT, "description": "1 to 8 letters and digits, a letter first"},
-                                                 "language": {**_TEXT, "enum": list(self.spoken.languages)},
-                                                 "does": {**_TEXT, "description": "what it does, in one sentence"}},
+                                                 "language": {**_TEXT, "enum": list(self.spoken.languages)}, "does": words("does")},
                 "required": ["name", "language", "does"]}
         made: tuple[tuple[str, str, Mapping[str, Any], list[str], Callable[[dict[str, Any], str], Awaitable[str]]], ...] = (
             ("propose", texts.PROPOSE, {
-                "goal": {**_TEXT, "description": texts.IN_WORDS}, "files": {"type": "array", "items": file, "maxItems": FILES_MAX},
-                "start": {**_TEXT, "description": "the file that the user will start"},
-                "tests": {"type": "array", "items": test, "maxItems": OWN_TESTS_MAX, "description": texts.TESTS},
-                "may_touch": {**_TEXT, "description": texts.TOUCH}, "not_tested": {**_TEXT, "description": texts.CANNOT_SHOW}},
-             ["goal", "files", "start", "tests", "may_touch", "not_tested"], self._propose),
+                "goal": words("goal"), "to_decide": entries("to_decide", point), "assumed": entries("assumed", words("assumed")),
+                "files": entries("files", file), "start": {**_TEXT, "description": "the file that the user will start"},
+                "tests": entries("tests", test), "may_touch": words("may_touch"), "not_tested": entries("not_tested", words("not_tested"))},
+             ["goal", "to_decide", "assumed", "files", "start", "tests", "may_touch", "not_tested"], self._propose),
             ("write_file", texts.WRITE_FILE, {"name": _TEXT, "text": {**_TEXT, "description": "all of its lines"}}, ["name", "text"], self._write),
             ("run_test", texts.RUN_TEST, {"test": {**_TEXT, "description": "the name of a shown test"}, **a_try}, [], self._run_test),
             ("ask_user", texts.ASK_USER, {"question": _TEXT}, ["question"], partial(self._say, "asked", "question", texts.WAIT)),
@@ -230,28 +236,25 @@ class Goal:
                 raise Refused(f"Not proposed: {fault}.") from None
 
             def with_tests(added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
-                return draft.with_tests(f"{said}\n{draft.goal}", users, added, one_new)
+                return draft.with_tests("\n".join((said, draft.goal, *draft.points)), users, added, one_new)
             try:
+                proposal = with_tests()
+            except NotUsable:  # the user holds none back, or none that is new to the model and tells enough
+                titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
+                site = sites_words(rows, self.limits.window)
+                heard = [said, *([texts.USER_SHOWS.format(tests=tests_text(shown))] if shown else []),
+                         *([texts.SITE_SAYS.format(reads=site)] if site else [])]
                 try:
-                    proposal = with_tests()
-                except NotUsable:  # the user holds none back, or none that is new to the model and tells enough
-                    titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
-                    site = sites_words(rows, self.limits.window)
-                    heard = [said, *([texts.USER_SHOWS.format(tests=tests_text(shown))] if shown else []),
-                             *([texts.SITE_SAYS.format(reads=site)] if site else [])]
-                    try:
-                        proposal = await self.second(titles, "\n\n".join(heard), with_tests)
-                    except NotUsable:
-                        if all(test.shown for test in users):
-                            raise
-                        proposal = with_tests(one_new=False)  # what the user holds back is enough, and the page says that the model thought of it
-            except NotUsable:
-                # Its own words could hold something of a test that is held back.
-                raise Refused(texts.NO_SECOND.format(start=draft.start)) from None
+                    proposal = await self.second(titles, "\n\n".join(heard), with_tests)
+                except NotUsable:  # why is not told, because its words could hold something of a test that is held back
+                    refusal = texts.NO_SECOND.format(start=draft.start)
+                    if all(test.shown for test in users) and not any(body["content"] == refusal for body in of(rows, "message")):
+                        raise Refused(refusal) from None
+                    proposal = with_tests(one_new=False)  # and the page says that no test is new to the model
             self.log.add(self.task, ("proposal", {"call": call, "text": proposal.text, "own": len(draft.cases), "users": len(users)}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
-        proposal = Proposal.from_text(body["text"])
+        proposal = proposal_from(body["text"])
         added = [case.test for case in proposal.cases[body["own"] + body["users"]:]]
         shown, held = [test for test in added if test.shown], sum(not test.shown for test in added)
         return "\n".join([texts.PROPOSED, *([texts.ADDED_SHOWN.format(tests=tests_text(shown, proposal.start))] if shown else []),
@@ -270,7 +273,7 @@ class Goal:
         body = {"name": name, "language": languages[name], "text": "\n".join(told.lines)}
         if next((one for one in reversed(of(rows, "file")) if one["name"] == name), None) != body:
             self.log.add(self.task, ("file", body))
-        stored = texts.STORED.format(name=name, n=_count(len(told.lines), "line")) + (
+        stored = texts.STORED.format(name=name, n=len(told.lines)) + (
             texts.REPAIRED.format(changed="; ".join(told.changed)) if told.changed else "")
         if not told.findings:
             return stored
@@ -444,8 +447,8 @@ class Goal:
         if proposal := agreed(rows) or proposal_of(rows):
             yes = agreed(rows) is not None
             parts.append(texts.AGREEMENT.format(code=proposal.code, yes="the user agreed to it" if yes else "it waits for the user's yes"))
-            parts += [f"Goal: {proposal.goal}", f"The user will start: {proposal.start}", f"It may change: {proposal.may_touch}",
-                      f"Not tested: {proposal.not_tested}", "The tests that you may see:",
+            parts += [f"Goal: {proposal.goal}", "Decided and assumed:", *proposal.points, f"The user will start: {proposal.start}",
+                      f"It may change: {proposal.may_touch}", "Not tested:", proposal.not_tested, "The tests that you may see:",
                       *(tests_text([case.test], case.start) for case in proposal.shown), f"Held back from you: {len(proposal.held)}."]
             stored = files(rows, proposal)
             room = self.limits.window // 2 // max(1, len(stored))  # characters, so about a fifth of the window for all of them
@@ -454,7 +457,7 @@ class Goal:
                 parts.append(f"{one.name} ({one.language}): {one.does}.{text}")
             if (found := verdict(rows, proposal)) and (faults := faults_of(found)):
                 parts += ["The last check found:", *faults]
-        reads = [f"- {body['at']} {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
+        reads = [f"- {body['at']} {body['source']}, {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 
@@ -483,7 +486,3 @@ def _not_written(proposal: Proposal, stored: Mapping[str, str]) -> str:
 
 def _with_languages(proposal: Proposal, stored: Mapping[str, str]) -> dict[str, tuple[str, str]]:
     return {name: (proposal.language_of(name), text) for name, text in stored.items()}
-
-
-def _count(n: int, what: str) -> str:
-    return f"{n} {what}{'' if n == 1 else 's'}"

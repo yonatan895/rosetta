@@ -27,10 +27,7 @@ async def second_tests(ask: Ask, title: str, request: str, fit: Callable[[Sequen
         reply = await ask([{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}])
         last = str(reply.message.get("content") or "")
         try:
-            tests = [replace(test, name=plain(test.name)) for test in read_tests(block_of(last, "all tests"))]
-            if all(test.shown for test in tests):
-                raise NotUsable("no test is held back: write \", held back\" behind the name of the last one")
-            return fit(tests)
+            return fit([replace(test, name=plain(test.name)) for test in read_tests(block_of(last, "all tests"))])
         except (NotUsable, NoProgram) as fault:
             reason = str(fault)
     raise NotUsable(reason)

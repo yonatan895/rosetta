@@ -154,7 +154,7 @@ class Worker:
             return "" if agreed(rows) else texts.NO_PROPOSAL.format(code=order.code)
         if proposal.without(out).against():
             return texts.NOT_ALL
-        if state == "proposes" and not proposal.without(out).tells:
+        if not proposal.without(out).cases:
             return texts.TOO_FEW
         if state == "doubts":
             said, out = texts.YES_TO_THE_REST, list(dict.fromkeys([*(newest(rows, "yes") or {"without": ()})["without"], *out]))
@@ -172,7 +172,10 @@ class Worker:
         owns = bool(rows) and rows[0].body["owner"] == order.owner
         if not owns and not (rows and order.action == "result" and rows[0].body["system"] in self._systems(order.groups)):
             return _said(texts.NO_TASK.format(code=task))
-        state, words = state_of(rows), order.text.strip()
+        state, proposal = state_of(rows), proposal_of(rows)
+        if order.action == "answer" and proposal and state != "asks":  # a question has numbers of its own
+            order = order.model_copy(update={"text": proposal.quoted(order.text)})
+        words = order.text.strip()
         if order.action in ("answer", "delete") and state == "works":
             return self._page(task, order, texts.AT_WORK)
         if order.action == "answer" and state == "stopped":
@@ -320,7 +323,5 @@ def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:
     return [known[one] for one in wanted if one in known], next((one for one in wanted if one and one not in known), "")
 
 
-def _said(text: str, orders: Sequence[str] = ()) -> Page:
-    found = Page(orders=list(orders))
-    found.say(text)
-    return found
+def _said(text: str) -> Page:
+    return Page([("say", [text])])
