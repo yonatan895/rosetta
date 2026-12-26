@@ -570,8 +570,6 @@ class Goal:
                 return None
             if fault := _not_written(proposal, stored) or (texts.NOT_CHANGED if checked else texts.HUNG if self._hangs(stored) else ""):
                 return texts.NOT_HANDED_IN.format(fault=fault) if may else None
-            if len(of(now, "hand_in")) >= self.limits.hand_ins:
-                return None
             self.log.add(self.task, ("hand_in", None))
         more = may and len(of(since(self.rows(), "question"), "hand_in")) < self.limits.hand_ins
         found = newest(since(rows, "message"), "verdict")

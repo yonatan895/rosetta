@@ -184,13 +184,12 @@ class Worker:
         out, unknown = _named(order.text, names)
         if unknown:
             return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
-        other = before != proposal.without(out)
-        if before is not None and not other:  # sent once more: only "go on" goes on
+        if before == proposal.without(out):  # sent once more: only "go on" goes on
             return ""
-        if state not in ("proposes", "stopped") and not (state == "paused" and other) and not (state == "not_finished" and out):
+        if state not in ("proposes", "stopped", "paused") and not (state == "not_finished" and out):
             if before is None:
                 return texts.NO_PROPOSAL.format(code=order.code)
-            return texts.AT_WORK if state == "works" and other else ""
+            return texts.AT_WORK if state == "works" else ""
         if proposal.without(out).against():
             return texts.NOT_ALL
         if not proposal.without(out).cases:
