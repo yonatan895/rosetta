@@ -3634,7 +3634,6 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.serve.__main__",
     "rosetta.eval.answers",
     "rosetta.eval.chat",
-    "rosetta.eval.coverage",
     "rosetta.eval.gold_candidates",
     "rosetta.eval.page_image_arm",
     "rosetta.eval.reports",

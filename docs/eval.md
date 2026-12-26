@@ -778,34 +778,6 @@ Compare the two runs. `--model ID` takes another served model, `--map FILE` anot
 `questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed` and the ids that failed, without any
 question or name. In daily use, `first_read` in the `turn_calls` log line says whether that read brought content.
 
-### Corpus coverage check
-
-Lists which public documents of `evals/corpus-wishlist.json` the served index holds, so that only the missing ones
-are fetched. It only reads `/v1/sources`:
-
-```sh
-oc -n "$NS" port-forward svc/rag-agent 8087:8080 &   # keep it running
-WS=/work/<candidate>/qdrant-pdf-rag                  # any workspace with this tool
-PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
-  --agent-url http://127.0.0.1:8087 \
-  --wishlist "$WS/evals/corpus-wishlist.json" --out coverage.json
-```
-
-- `present`: the form number is served in any edition, or, for an item without a number, its title words fit one
-  document family. `ambiguous`: only the title words fit, or they fit several families. `missing`: neither.
-- It guides fetching and proves nothing: an IBM file without a form number on its cover takes the most frequent
-  number of its first pages, which can be a cited book ([ingest](ingest.md#2-parsing-and-metadata-ibm_pdfpy)).
-- The table and `--out` hold the list's own fields and matched public document numbers. Other matches are only
-  counted, so the file may leave a closed site after the usual review.
-- Exit 0 completed; 1 the catalogue could not be read; 2 bad wish list, or `--out` cannot be written.
-
-### Identifier coverage of a pasted message
-
-`rosetta.eval.identifier_coverage` counts, for one message and its supplied excerpts, the identifiers in the
-message, those that an excerpt begins with, and those that an exact search does not find as written. The last is an
-upper bound, because an entry may be stored under its family form (`IEASYSxx`). It returns three numbers and no
-text, measures [identifier lookups](agent.md#long-messages), and has no command yet.
-
 ### Page-image A/B
 
 `python -m rosetta.eval.page_image_arm` answers one question before anybody builds page images into the product: do

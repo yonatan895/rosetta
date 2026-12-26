@@ -6642,7 +6642,6 @@
 "tests/test_query_filters.py::test_an_entry_under_another_form_is_not_put_first[another letter is another module]": 34,
 "tests/test_query_filters.py::test_an_entry_under_another_form_is_not_put_first[trap]": 44,
 "tests/test_query_filters.py::test_an_identifier_no_chunk_carries_marks_every_hit_as_filled": 30,
-"tests/test_query_filters.py::test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on": 62,
 "tests/test_query_filters.py::test_scope_retention_against_real_local_qdrant_filter_semantics": 49,
 "tests/test_query_filters.py::test_the_fill_leaves_a_trap_question_and_the_callers_scope_as_they_are[caller's product]": 39,
 "tests/test_query_filters.py::test_the_fill_leaves_a_trap_question_and_the_callers_scope_as_they_are[trap]": 43,
