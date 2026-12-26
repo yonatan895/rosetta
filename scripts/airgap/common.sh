@@ -1882,9 +1882,10 @@ zos_connectors() {
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --connectors
 }
 
-# The Secret of the worker that reaches goals (the systems file's goals block), nothing where none runs.
+# The Secret of the worker that reaches goals (the systems file's goals block), nothing where none runs, which
+# keys of the operator file decide too.
 goals_secret() {
-    [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --goals-secret
+    [ -z "${AIRGAP_SYSTEMS:-}" ] || (export_operator_env; python3 -I -B scripts/airgap/systems_file.py --goals-secret)
 }
 
 # The Secrets of the systems file's connectors: each key present, each bearer long enough, and no z/OS user
