@@ -45,6 +45,11 @@ class SourceNotFound(ZosBackendError):
     name_refused = True
 
 
+class NotCataloged(SourceNotFound):
+    """A search of the catalog showed no such data set. A user who may not search that catalog, or from whom
+    names are hidden, is told the same, so it proves no absence."""
+
+
 class JobNotListed(SourceNotFound):
     """JES gave its list of jobs, made with the filters that were asked for, and no job of this number
     is in it. A refusal (550) is the plain ``SourceNotFound``."""

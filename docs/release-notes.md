@@ -4597,3 +4597,11 @@ Nothing is removed from the extension surface.
 - You do nothing: no key, default or message has changed.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 An answer says when the catalog shows no such data set (proposed 2026-12-26)
+
+- Where the security product decides and `dataset_list` is in `ZOS_READ_ENABLED_TOOLS`, a read says so in place of "not found, or may not be read".
+  It counts as a refused name as before.
+- The two limits on refused names may be 0, which is none ([when](deploy.md#zos-no-lists)). You do nothing.
+
+Nothing is removed from the extension surface.

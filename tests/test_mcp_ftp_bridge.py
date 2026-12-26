@@ -55,6 +55,7 @@ class FakeFTP:
     site_replies: dict[str, str | Exception] | None = None
     # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
     mvs_lists: dict[str, list[str] | Exception] | None = None
+    no_file: str = "550 File not found"
 
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -101,7 +102,7 @@ class FakeFTP:
         self.commands.append(cmd)
         arg = cmd.split(" ", 1)[1]
         if arg not in self.files:
-            raise ftplib.error_perm("550 File not found")
+            raise ftplib.error_perm(self.no_file)
         conn = _FakeDataConn(self.files[arg])
         self.data_conns.append(conn)
         return conn
@@ -465,20 +466,23 @@ def test_site_probe_takes_a_library_member_and_refuses_the_bare_library() -> Non
 
 
 class _Host:
-    """One bridge process against a host that reads the names in `files` and answers 550 to any
+    """One bridge process against a host that reads the names in `files` and answers `none` to any
     other; `sent` holds every name-carrying command, across sessions."""
 
-    def __init__(self, *files: str) -> None:
+    def __init__(self, *files: str, lists: bool = False, none: str = "550 refused") -> None:
         self.now = 0.0
         self.sent: list[str] = []
         self.files = set(files)
+        self.none = none
         self.cfg = _config(dataset_allowlist=(),
-                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_lines"),
+                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_lines",
+                                          *(["dataset_list"] if lists else [])),
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
     def read(self, name: str, caller: str = "a" * 64, **search: object) -> str:
-        """`LIB(*)` lists the library's members, any other name is read, or looked through for `find`."""
+        """`LIB(*)` lists the library's members and `HLQ.**` the names, any other name is read, or looked
+        through for `find`."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -486,13 +490,15 @@ class _Host:
             fake = FakeFTP()
             kind = "PS" if library in self.files else "PO"
             entry = [DS_HEADER, f"CPDLB1 2026/11/11      1         2  FB      80  3120  {kind}  {library}"]
-            fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm("550 refused")}
+            fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm(self.none)}
+            fake.no_file = self.none
             fake.files = {f"'{file}'": b"TEXT" for file in self.files}
             fake.commands = self.sent
             return fake
 
         before = len(self.sent)
         asked = (("member_list", {"library": library}) if name.endswith("(*)")
+                 else ("dataset_list", {"pattern": name}) if name.endswith(".**")
                  else ("dataset_lines" if search else "dataset_read", {"dataset": name, **search}))
         reply = server.handle_request(_call(*asked, _meta={server.CALLER_META: caller}), self.cfg, connect)
         if _said(reply).startswith("names_held:"):
@@ -504,6 +510,8 @@ REFUSED = "not_readable: the target was not found, or the z/OS user may not read
 HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
 IS_LIBRARY = "is_library: the data set is a library; name one member of it"
 NOT_ON_SPOOL = "not_on_spool: JES lists no such job for the z/OS user"
+NOT_CATALOGED = ("not_cataloged: the catalog shows the z/OS user no such data set: it does not exist, or the user may "
+                 "not see it")
 
 
 def test_without_a_list_an_exact_name_is_the_security_products_to_decide() -> None:
@@ -543,6 +551,20 @@ def test_a_refused_name_is_not_sent_again_for_ten_minutes() -> None:
     host.now = 601.0
     host.files = {"PAY.SECRET.DATA"}  # the permission was corrected
     assert host.read("PAY.SECRET.DATA") == "read"
+
+
+def test_a_name_that_the_catalog_does_not_show_counts_as_refused_and_keeps_its_own_words() -> None:
+    none, names = "550 No data sets found.", ("PAY.NONE", "PAY.NONE(M)", "PAY.NONE(*)", "PAY.NONE.**")
+    host = _Host("PAY.LIB(M)", lists=True, none=none)
+    assert [host.read(name) for name in names] == [NOT_CATALOGED] * 4
+    sent = len(host.sent)
+    host.now = 599.0
+    assert [host.read(name, "b" * 64) for name in names] == [NOT_CATALOGED] * 4 and len(host.sent) == sent
+    assert host.read("PAY.LIB(M)") == HELD  # each was one refused name of the person
+    assert host.read("PAY.LIB(X)", "b" * 64) == REFUSED  # these words to a read are not the catalog's
+    # Where no names may be listed the answer does not tell what exists; and no other reply says it.
+    assert [_Host(none=none).read(name) for name in names[:3]] == [REFUSED] * 3
+    assert [_Host(lists=True, none="550 No data sets found for you").read(name) for name in names] == [REFUSED] * 4
 
 
 def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_limit() -> None:
@@ -588,13 +610,18 @@ def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_
     assert set(waits) == {10.0}  # the longest that a reader waits
 
 
-def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:
-    """zos.max_refused_names and zos.max_refused_names_per_person of limits.yaml."""
-    monkeypatch.setattr(refused_names, "CALLER_MAX", 1)
-    monkeypatch.setattr(refused_names, "BRIDGE_MAX", 2)
+@pytest.mark.parametrize(("person", "everybody", "callers", "held"), [
+    (1, 2, "aabc", [1, 3]), (1, 0, "abcdea", [5]), (0, 0, "a" * 14, []),
+], ids=["lower", "none-for-all", "none"])
+def test_a_site_lowers_the_refused_names_or_sets_no_limit(monkeypatch, person: int, everybody: int, callers: str, held: list[int]) -> None:
+    """zos.max_refused_names_per_person and zos.max_refused_names of limits.yaml."""
+    monkeypatch.setattr(refused_names, "CALLER_MAX", person)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", everybody)
     host = _Host()
-    asked = [host.read(f"GUESS.N{n}", person * 64) for n, person in enumerate("aabc")]
-    assert asked == [REFUSED, HELD, REFUSED, HELD]
+    asked = [host.read(f"GUESS.N{n}", caller * 64) for n, caller in enumerate(callers)]
+    assert asked == [HELD if n in held else REFUSED for n in range(len(callers))]
+    sent = len(host.sent)
+    assert host.read("GUESS.N0", "f" * 64) == REFUSED and len(host.sent) == sent  # still not sent again
 
 
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:

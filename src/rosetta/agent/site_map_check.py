@@ -6,7 +6,7 @@ z/OS does not give.
 Run in the agent pod, with the pod's environment. Without `--read` nothing is asked of z/OS. With
 it, each different library is listed once through the bridge, as a chat's `member_list` is, one
 after the other. Where the security product decides, a library that does not exist and one the
-z/OS user may not read look the same, and each counts against the limits the chats share
+z/OS user may not read can look the same, and each counts against the limits the chats share
 (mcp/refused_names.py): the run therefore stops after `REFUSED_MAX` of them, at the first other
 fault, and says where to go on. The limit itself is unchanged, and a library that was listed
 costs the chats no count afterwards. Printed are places in the file and systems, never a name.
@@ -21,6 +21,13 @@ import hashlib
 import sys
 from collections.abc import Callable, Iterator
 
+from rosetta.agent.live_state import (
+    NAME_REFUSED,
+    NOT_CATALOGED_TEXT,
+    ZosListing,
+    library_request,
+    read_named,
+)
 from rosetta.config import Settings
 from rosetta.site_map import SiteMap
 from rosetta.zos_names import on_system, split_system
@@ -35,6 +42,7 @@ SAYS = {
     "denied": "not on the bridge's list (ZOS_READ_LIBRARY_ALLOWLIST)",
     "not_found": "not found, or it may not be read",
     "not_readable": "does not exist, or the z/OS user may not read it",
+    "not_cataloged": NOT_CATALOGED_TEXT,  # proposed 2026-12-26
 }
 
 
@@ -85,7 +93,7 @@ def check(
             return 3
         say(f"{'OK         ' if code is None else 'NOT GIVEN  '} {number} {place}: {SAYS[code]}")
         bad = bad or code is not None
-        refused += code == "not_readable"
+        refused += code in NAME_REFUSED
         if refused >= REFUSED_MAX and number < len(todo):
             say(f"STOPPED     after {refused} refused names, so that the chats keep theirs; go on in 15 minutes "
                 f"with --from {number + 1}")
@@ -109,7 +117,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not args.read:
         return check(site, None, only=args.system, systems=settings.several_systems())
-    from rosetta.agent.live_state import ZosListing, library_request, read_named
     from rosetta.agent.zowe_mcp import ZoweMCPError, build_zowe_mcp
 
     bridge = build_zowe_mcp(settings)

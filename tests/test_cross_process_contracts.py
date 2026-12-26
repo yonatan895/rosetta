@@ -291,7 +291,7 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
             assert (seen.outcome, seen.code, seen.target) == ("truncated", sent, "QQ1.A.PARMLIB(PROG00)")
             _not_whole_everywhere(seen)
     # z/OS answered these: a dashboard counts them as empty, every other word as a failure or a refusal.
-    answered = {"not_found", "not_readable", "not_on_spool", "is_library"}
+    answered = {"not_found", "not_readable", "not_cataloged", "not_on_spool", "is_library"}
     for word in get_args(bridge.ErrorCode.__value__):
         for tool in _ZOS_READS:
             seen = _held_of(tool, bridge._tool_error(word, "fixed words"))

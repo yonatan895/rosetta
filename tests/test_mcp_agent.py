@@ -698,6 +698,8 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
     ("is_library", "no_target", "this is a library, so one member of it must be named"),
     ("not_on_spool", "not_found", ("JES lists no job with this number for the z/OS user; its output is most likely no "
                                    "longer on the spool")),
+    ("not_cataloged", "not_found", ("the catalog shows the z/OS user no such data set: it does not exist, or the user may not "
+                                    "see it; the same name is not tried again for 10 minutes")),
 ])
 def test_what_a_bridge_without_lists_says_of_a_name_reaches_the_answer_as_its_fixed_text(code, outcome, message) -> None:
     """From the bridge's error text to the notice: the code alone crosses, never the text behind it."""
