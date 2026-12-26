@@ -11,7 +11,9 @@ class Limits:
     agrees to, so a change here reaches only later proposals."""
 
     calls: int = 300  # reads, runs and all other calls of tools, over the whole goal
-    jobs: int = 60  # every check takes one for each agreed test, and as many are kept for the last check
+    # Every check takes one for each agreed test (8 to 16 of them, seen so far), and as many are kept for the last check. Before the first check a
+    # model made 25 to 35 tries.
+    jobs: int = 120
     hand_ins: int = 6  # each time the model says that it is done, after a yes
     tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
     window: int = 262_144  # tokens: the model's window, or this much of a larger one

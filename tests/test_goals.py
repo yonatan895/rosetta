@@ -84,7 +84,7 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
         ("COUNT", "COUNT"), ("RUN", "COUNT", "RUN")}, "a file that no other can start goes along only where it is started"
     for text in (SECRET, "Passage 1", "REPORT KEYS", "Count the lines"):
         assert text not in caplog.text
-    assert "**Tested.**" in said(rig.order("stop")) and "8 of 60 test runs, 2 of 6 hand-ins" in said(rig.order("result")), "a late stop takes nothing back"
+    assert "**Tested.**" in said(rig.order("stop")) and "8 of 120 test runs, 2 of 6 hand-ins" in said(rig.order("result")), "a late stop takes nothing back"
     rig.order("answer", text="Sort the keys.")
     assert "did not pass" not in said(rig.order("stop")), "these files did"
 
@@ -491,7 +491,7 @@ def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_i
     wrong, told, ran = tool_texts(rig)[-3:]
     assert "cannot run like this, so correct it before a run. Line 2: " in wrong and "Passage 9 on WTO TEXT='A'." in wrong
     assert "Its form was put right before it was stored: " in told and "cannot run" not in told and ran.endswith("The file at fault: LONG.")
-    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 60 test runs" in said(rig.order("result"))
+    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 120 test runs" in said(rig.order("result"))
     assert [one["passed"] for one in of(rig.rows(), "verdict")[0]["results"]] == [False, None, None], "the other tests would be refused as well"
 
 
