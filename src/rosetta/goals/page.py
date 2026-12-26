@@ -21,6 +21,7 @@ from rosetta.goals.goal import (
     judged,
     passed,
     proposal_of,
+    runs_of,
     tests_text,
     tree,
     verdict,
@@ -108,7 +109,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
                      {"name": one.name, "language": one.language, "text": files(rows, proposal)[one.name]}
                      for one in proposal.files if one.name in files(rows, proposal)] if proposal else []}
     if state == "works":
-        out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(of(rows, "job"))))
+        out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(runs_of(rows))))
         out.block("data", "\n".join(_steps(rows)[-STEPS_SHOWN:]))
     elif state in ("paused", "stopped"):
         out.say(str(newest(now, "stopped")["text"]))  # type: ignore[index]
@@ -135,7 +136,7 @@ def _told(now: Sequence[Row]) -> str:
 
 def _used(rows: Sequence[Row], proposal: Proposal) -> dict[str, tuple[int, int]]:
     """What the goal took of each agreed limit, and the limit."""
-    took = {"calls": len(calls_of(of(rows, "message"))), "jobs": len(of(rows, "job")), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
+    took = {"calls": len(calls_of(of(rows, "message"))), "jobs": len(runs_of(rows)), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
             "tokens": tokens_of(rows)}
     return {name: (took[name], most) for name, most in proposal.limits}
 

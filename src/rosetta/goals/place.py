@@ -48,12 +48,19 @@ class Seen:
 
 
 @dataclass(frozen=True, slots=True)
-class Spoken:
-    """What a system can run, in words for the model."""
+class Language:
+    title: str
+    about: str  # how its programs run there, in words for the model
+    wrote: str  # stands before what a program wrote besides its output
+    only_started: bool  # no other file can start such a program, so it goes along only in the run that starts it
 
-    languages: Mapping[str, str]  # the name of each, and how its programs run there
-    titles: Mapping[str, str]
-    together: str
+
+@dataclass(frozen=True, slots=True)
+class Spoken:
+    """What a system can run."""
+
+    languages: Mapping[str, Language]
+    together: str  # how files start each other, in words for the model
 
 
 class Place:
@@ -81,8 +88,8 @@ class Place:
 
     async def spoken(self) -> Spoken:
         said = await self._ask("GET", f"?system={self.system}", ABOUT_S)
-        languages = said["languages"]
-        return Spoken({one["name"]: one["about"] for one in languages}, {one["name"]: one["title"] for one in languages}, said["together"])
+        return Spoken({one["name"]: Language(one["title"], one["about"], one["wrote"], one["only_started"]) for one in said["languages"]},
+                      said["together"])
 
     async def start(self, run: Mapping[str, Any]) -> Mapping[str, Any]:
         """The job, or the reason why these files cannot be run. Sending it again does nothing twice."""

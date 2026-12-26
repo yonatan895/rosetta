@@ -16,9 +16,12 @@ from fastapi.responses import JSONResponse
 
 from rosetta.goals.place import NOT_KNOWN
 
-LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output."},
-             {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1."}]
-NOT_HERE = {"name": "hlasm", "title": "HLASM", "about": "- for the form of a file only: this stand-in has no assembler."}
+LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output.",
+              "wrote": "It wrote to standard error", "only_started": False},
+             {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1.",
+              "wrote": "The shell wrote", "only_started": True}]
+NOT_HERE = {"name": "hlasm", "title": "HLASM", "about": "- for the form of a file only: this stand-in has no assembler.",
+            "wrote": "The assembler wrote", "only_started": False}
 TOGETHER = "The files of a goal lie beside each other. A sh file starts an awk file with: awk -f NAME"
 # The first step makes a file that must be new, so a second start of the same id starts nothing. Not a folder: the mkdir of some systems lets two
 # through that come at the same moment.
@@ -37,6 +40,7 @@ class Stand:
         self.refuse: dict[str, Any] | None = None  # what every call answers instead
         self.refused = 0
         self.lose = 0  # of how many more runs no end is found
+        self.lacks = ""  # why no program starts now
         self.asked: list[tuple[str, str]] = []
         self.app = FastAPI()
         for method, path, answer in (("POST", "/runs", self.start), ("POST", "/runs/look", self.look), ("DELETE", "/runs/{run}", self.delete),
@@ -97,6 +101,8 @@ class Stand:
         if self.lose:
             self.lose -= 1
             return answer | {"state": "not_known", "evidence": NOT_KNOWN}
+        if self.lacks:
+            return answer | {"state": "done", "evidence": NOT_KNOWN | {"ran": "not_started", "said": [self.lacks]}}
         code, said = int((home / "code").read_text()), (home / "said").read_text().splitlines()[:40]
         kind = "refused" if any("syntax error" in line for line in said) else "abnormal" if code > 128 else "ended"
         return answer | {"state": "done", "evidence": {

@@ -21,6 +21,7 @@ from rosetta.coding_loop.agreement import (
     check_tests,
     checksum,
 )
+from rosetta.goals.place import Language
 
 CODE_CHARS = 8
 FILES_MAX = 9
@@ -113,17 +114,19 @@ def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
     return replace(test, name=name)
 
 
-def drafted(args: Mapping[str, Any], system: str, languages: Collection[str], limits: Mapping[str, int]) -> Proposal:
-    """What the model proposes. `NotUsable` says in words for the model what is wrong."""
+def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Language], limits: Mapping[str, int],
+            brought: Sequence[AgreedTest] = ()) -> Proposal:
+    """What the model proposes. It needs no test of its own where its user `brought` some that it sees. `NotUsable` says in words for the
+    model what is wrong."""
     def text(of: Mapping[str, Any], key: str, most: int = WORDS_MAX) -> str:
         value = of.get(key)
         if not isinstance(value, str) or not value.strip() or len(value) > most:
             raise NotUsable(f'"{key}" must be a text of 1 to {most} characters')
         return value.strip()
 
-    def items(key: str) -> Sequence[Mapping[str, Any]]:
-        value = args.get(key)
-        if not isinstance(value, list) or not value or not all(isinstance(one, dict) for one in value):
+    def items(key: str, least: int = 1) -> Sequence[Mapping[str, Any]]:
+        value = args.get(key) or []
+        if not isinstance(value, list) or len(value) < least or not all(isinstance(one, dict) for one in value):
             raise NotUsable(f'"{key}" must be a list of objects')
         return value
 
@@ -142,12 +145,13 @@ def drafted(args: Mapping[str, Any], system: str, languages: Collection[str], li
     names = {one.name for one in files}
     if start not in names:
         raise NotUsable(f'"start" must name one of the files: {", ".join(sorted(names))}')
-    if any(one.language == "jcl" and one.name != start for one in files):
-        raise NotUsable("a JCL file can only be the one that the user starts")
-    if len(items("tests")) > OWN_TESTS_MAX:
+    if alone := next((title.title for one in files if (title := languages[one.language]).only_started and one.name != start), None):
+        raise NotUsable(f"no other file can start one in {alone}, so it can only be the one that the user starts")
+    tests, enough = items("tests", 0), any(any(test.output) for test in brought)
+    if len(tests) > OWN_TESTS_MAX:
         raise NotUsable(f"there may be at most {OWN_TESTS_MAX} tests")
     cases = []
-    for number, one in enumerate(items("tests"), 1):
+    for number, one in enumerate(tests, 1):
         case = Case(str(one.get("start") or start).strip().upper(), _test(one))
         if case.start not in names:
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
@@ -155,7 +159,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Collection[str], li
         cases.append(case)
     if len({case.test.name for case in cases}) != len(cases):
         raise NotUsable("two tests have the same name")
-    if not any(case.start == start and any(case.test.output) for case in cases):
+    if not enough and not any(case.start == start and any(case.test.output) for case in cases):
         raise NotUsable(f"at least one test must start {start}, the file that the user will start, and expect an output")
     return Proposal(system, goal, files, start, tuple(cases), text(args, "may_touch"), text(args, "not_tested"), tuple(sorted(limits.items())))
 

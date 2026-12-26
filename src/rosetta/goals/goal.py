@@ -18,7 +18,6 @@ from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.agreement import AgreedTest, NotUsable, check_test, checksum
 from rosetta.coding_loop.answer import NoProgram, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
-from rosetta.coding_loop.languages import KNOWN
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.goals import texts
@@ -35,21 +34,28 @@ from rosetta.goals.place import (
     Spoken,
     evidence_of,
 )
+from rosetta.goals.refused import Statement, refused
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
 _TEXT: Mapping[str, Any] = {"type": "string"}
 type Second = Callable[[str, str, Callable[[Sequence[AgreedTest]], Proposal]], Awaitable[Proposal]]
-type Explain = Callable[[Sequence[str], str], Awaitable[str]]
+type Explain = Callable[[Sequence[str], str, Sequence[Statement]], Awaitable[str]]
 
 
-async def _nothing(said: Sequence[str], code: str) -> str:
+async def _nothing(said: Sequence[str], code: str, statements: Sequence[Statement]) -> str:
     return ""
 
 
 def users_words(rows: Sequence[Row]) -> str:
-    """The goal as it was typed and what its user answered since: all that the second writer hears."""
+    """The goal as it was typed and what its user answered since. The second writer hears these and the tests that the user shows, no more."""
     later = [body["text"] for body in of(rows, "order") if body.get("text")]
     return "\n\n".join([str(rows[0].body["goal"]), *([texts.SAID_LATER, *later] if later else [])])
+
+
+def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:
+    """The runs that count: not those whose files the connector refused, because no job came of them."""
+    refused_ = {body["id"] for body in of(rows, "ran") if body["evidence"] is None}
+    return [body for body in of(rows, "job") if body["id"] not in refused_]
 
 
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
@@ -91,13 +97,14 @@ class Found:
 
     evidence: Evidence | None
     cannot: str = ""
-    file: str = ""
+    file: str = ""  # the one at fault, where that is known
     whole: bool = True
 
     @classmethod
     def from_row(cls, body: Mapping[str, Any]) -> Found:
-        evidence = body["evidence"] or {}
-        return cls(evidence_of(evidence) if evidence else None, body["cannot"], evidence.get("file") or "", evidence.get("whole", True))
+        if (evidence := body["evidence"]) is None:
+            return cls(None, body["cannot"], body["file"])
+        return cls(evidence_of(evidence), "", evidence.get("file") or "", evidence.get("whole", True))
 
     @property
     def tells(self) -> bool:
@@ -117,8 +124,7 @@ def judged(case: Case, found: Found, wrote: str, system: str) -> tuple[bool | No
     if evidence is None:
         return False, f"Test {test.name}: {found.cannot}"
     if why := not_tested(evidence, system):
-        said = "".join(f"\n{line}" for line in evidence.said) if evidence.ran is Ran.NOT_STARTED else ""
-        return None, f"Test {test.name} was not tested: {why}.{said}"
+        return None, f"Test {test.name} was not tested: {why}."
     fault = compare(test, evidence, wrote=wrote)
     if fault is None:
         return True, f"Test {test.name} passed."
@@ -137,13 +143,12 @@ def tried(found: Found, wrote: str, system: str) -> str:
     """What came of a try, for the model."""
     evidence = found.evidence
     if evidence is None:
-        return f"Not run. {found.cannot}"
-    if evidence.ran is not Ran.NOT_STARTED and (why := not_tested(evidence, system)):
+        return found.cannot
+    if why := not_tested(evidence, system):
         return f"It is not known what came: {why}."
     code = f", code {evidence.code}" if evidence.code else ""
     how = {Ran.ENDED: f"It ended with return code {evidence.return_code}.", Ran.ABNORMAL: f"It ended abnormally{code}.",
-           Ran.REFUSED: "The system refused it.", Ran.CHANGED: "It ended, and it changed its own files or its input.",
-           Ran.NOT_STARTED: "The program did not start."}.get(evidence.ran, "")
+           Ran.REFUSED: "The system refused it.", Ran.CHANGED: "It ended, and it changed its own files or its input."}.get(evidence.ran, "")
     file = f" The file at fault: {found.file}." if found.file else ""
     out = f"\nOUT, {len(evidence.output)} lines{'' if found.whole else ', the first ones'}:\n{fit(chr(10).join(evidence.output), OUTPUT_CHARS)}"
     said = f"\n{wrote}:\n" + "\n".join(evidence.said) if evidence.said else ""
@@ -156,7 +161,7 @@ def tests_text(tests: Sequence[AgreedTest], start: str = "") -> str:
 
 class Goal:
     """One goal of a user on the test system of `place`. `second` writes the tests that are held back; `explain` gives what the manuals say
-    of the messages or the code of a failed run."""
+    of a finding: of its messages, its code and the statements that were refused."""
 
     def __init__(self, log: Log, task: str, place: Place, spoken: Spoken, second: Second, limits: Limits, explain: Explain = _nothing,
                  ids: Callable[[], tuple[str, str]] = new_run, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
@@ -175,7 +180,7 @@ class Goal:
         steps = [reads] * bool(reads) + list(texts.STEPS)
         system = texts.SYSTEM.format(
             system=self.place.system, steps="\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1)),
-            languages="\n\n".join(f"{self.spoken.titles[name]} (\"{name}\"):\n{about}" for name, about in self.spoken.languages.items()),
+            languages="\n\n".join(f"{one.title} (\"{name}\"):\n{one.about}" for name, one in self.spoken.languages.items()),
             together=self.spoken.together, calls=self.limits.calls, jobs=self.limits.jobs)
         goal = [texts.GOAL.format(system=self.place.system, goal=header["goal"])]
         if shown:
@@ -217,18 +222,19 @@ class Goal:
     async def _propose(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
         if not any(body["call"] == call for body in of(rows, "proposal")):
+            users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
+            brought, shown = any(not test.shown for test in users), [test for test in users if test.shown]
             try:
-                draft = drafted(args, self.place.system, list(self.spoken.languages), self.limits.agreed())
+                draft = drafted(args, self.place.system, self.spoken.languages, self.limits.agreed(), shown)
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
-            users, said = tuple(map(test_of, rows[0].body["tests"])), users_words(rows)
-            brought = any(not test.shown for test in users)
 
             def with_tests(added: Sequence[AgreedTest]) -> Proposal:
                 return draft.with_tests(f"{said}\n{draft.goal}", [*users, *added])
             try:
-                titles = " and ".join(dict.fromkeys(self.spoken.titles[one.language] for one in draft.files))
-                proposal = with_tests(()) if brought else await self.second(titles, said, with_tests)
+                titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
+                heard = f"{said}\n\n{texts.USER_SHOWS.format(tests=tests_text(shown))}" if shown else said
+                proposal = with_tests(()) if brought else await self.second(titles, heard, with_tests)
             except NotUsable:
                 # Its own words could hold something of a test that is held back.
                 raise Refused((texts.NOT_FIT if brought else texts.NO_SECOND).format(start=draft.start)) from None
@@ -258,17 +264,16 @@ class Goal:
         body = {"name": name, "language": languages[name], "text": text}
         if next((one for one in reversed(of(rows, "file")) if one["name"] == name), None) != body:
             self.log.add(self.task, ("file", body))
-        fault = _form(languages[name], text)
+        # The connector refuses these too, and more, but only when the file is sent.
+        faults = [f"Line {one.line}: {one.text}" for one in told.findings]
+        try:
+            records(text)
+        except NoProgram as fault:
+            faults.append(str(fault).replace(", so it was not run", ""))
+        found = Found(None, " ".join(faults), name)
         return (texts.STORED.format(name=name, n=_count(len(told.lines), "line"))
                 + (texts.REPAIRED.format(changed="; ".join(told.changed)) if told.changed else "")
-                + (texts.FORM.format(fault=fault) if fault else ""))
-
-    def _not_ready(self, proposal: Proposal, stored: Mapping[str, str]) -> str:
-        """Why the files as they are cannot run, or ""."""
-        if missing := [one.name for one in proposal.files if one.name not in stored]:
-            return texts.NOT_WRITTEN.format(names=f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'}")
-        faults = {name: _form(proposal.language_of(name), text) for name, text in stored.items()}
-        return "; ".join(f"{name}: {fault}" for name, fault in faults.items() if fault)
+                + (texts.FORM.format(fault=found.cannot) + await self._explained(found, {name: (languages[name], text)}, name) if faults else ""))
 
     async def _run_test(self, args: dict[str, Any], call: str) -> str:
         rows = self.rows()
@@ -276,8 +281,8 @@ class Goal:
         if proposal is None:
             raise Refused(texts.BEFORE_YES)
         stored = files(rows, proposal)
-        if fault := self._not_ready(proposal, stored):
-            raise Refused(f"Not run: {fault}.")
+        if missing := _not_written(proposal, stored):
+            raise Refused(f"Not run: {missing}.")
         if name := args.get("test"):
             case = next((one for one in proposal.shown if one.test.name == name), None)
             if case is None:
@@ -294,18 +299,20 @@ class Goal:
         found = await self._run(call, case, proposal, stored, keep=len(proposal.cases))
         wrote = self._wrote(proposal, case)
         ok, text = judged(case, found, wrote, self.place.system) if name else (False, tried(found, wrote, self.place.system))
-        return text if ok else text + await self._explained(found)
+        return text if ok else text + await self._explained(found, _with_languages(proposal, stored), case.start)
 
-    async def _explained(self, found: Found) -> str:
-        """What the manuals say of a run that broke off, if anything."""
-        evidence = found.evidence
-        if evidence is None or evidence.ran is Ran.ENDED and not evidence.return_code:
-            return ""
-        said = await self._explain(evidence.said, evidence.code or "")
-        return f"\n{said}" if said else ""
+    async def _explained(self, found: Found, files_: Mapping[str, tuple[str, str]], start: str) -> str:
+        """What the manuals say of files that were refused or of a run that broke off, if anything."""
+        evidence, said, code = found.evidence, [found.cannot], ""
+        if evidence is not None:
+            if evidence.ran is Ran.ENDED and not evidence.return_code:
+                return ""
+            said, code = list(evidence.said), evidence.code or ""
+        told = await self._explain(said, code, refused(said, files_, found.file or start, ours=evidence is None))
+        return f"\n{told}" if told else ""
 
     def _wrote(self, proposal: Proposal, case: Case) -> str:
-        spoken = KNOWN.get(proposal.language_of(case.start))
+        spoken = self.spoken.languages.get(proposal.language_of(case.start))
         return spoken.wrote if spoken else "It wrote"
 
     async def _ask(self, args: dict[str, Any], call: str) -> str:
@@ -327,9 +334,9 @@ class Goal:
         """What one start of exactly these files gives, in data sets of its own. `work` names what it is for: after a restart, or when an
         answer was lost, the same work is the same run. Runs come one after another, and `keep` of them are left for later. When the place
         was at fault the work is done once more, under a new id, which counts too."""
-        # No other file can start one of JCL, so it goes along only where it is started itself.
+        alone = {name for name, one in self.spoken.languages.items() if one.only_started}
         sent = [{"name": one.name, "language": one.language, "text": stored[one.name]} for one in proposal.files
-                if one.language != "jcl" or one.name == case.start]
+                if one.language not in alone or one.name == case.start]
         run = {"system": self.place.system, "files": sent, "start": case.start, "argument": case.test.argument, "input": list(case.test.input)}
         while True:
             rows = self.rows()
@@ -340,7 +347,7 @@ class Goal:
                 if done and (done[-1].tells or len(done) > 1):
                     return done[-1]
                 await self._clear(rows)
-                if len(jobs) >= self.limits.jobs - keep:
+                if len(runs_of(rows)) >= self.limits.jobs - keep:
                     raise Refused(texts.KEPT.format(n=keep) if keep else texts.NO_RUN)
                 used = {body["id"] for _, (_, body, _) in self.log.all("job")}
                 run_id, mark = next(pair for pair in iter(self._ids, None) if pair[0] not in used)
@@ -353,7 +360,7 @@ class Goal:
         sent, at = next((row.body, row.at) for row in self.rows() if row.kind == "sent" and row.body["id"] == job["id"])
         until = at + self.limits.run_minutes * 60
         evidence: Mapping[str, Any] | None = NOT_KNOWN
-        cannot = ""
+        cannot, file = "", ""
         where: dict[str, Any] = {}
         try:
             while True:
@@ -368,13 +375,15 @@ class Goal:
                 await self._sleep(self.limits.look_s)
             evidence = seen.evidence
         except CannotRun as fault:
-            evidence, cannot = None, f"{fault.file}: {fault.text}" if fault.file else fault.text
+            evidence, cannot, file = None, fault.text, fault.file or ""
         except (OtherRun, TimeOver):
             pass
-        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "cannot": cannot, "job": where}))
+        self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "cannot": cannot, "file": file, "job": where}))
         if evidence and evidence.get("unknown") == Unknown.LOGON:
             raise Stop("logon", texts.LOGON.format(system=self.place.system))
         await self._clear(self.rows())
+        if evidence and evidence["ran"] == Ran.NOT_STARTED and evidence["said"]:  # no other run changes that
+            raise Stop("system", texts.LACKS.format(system=self.place.system, said=" ".join(evidence["said"])), final=False)
 
     async def _clear(self, rows: Sequence[Row]) -> None:
         """Delete what ended runs left, so that no later run can read a held-back test there; `Stop` when something of it stays."""
@@ -409,14 +418,14 @@ class Goal:
             self.log.add(self.task, ("hand_in", None))
             count += 1
         more, stored = may and count < self.limits.hand_ins, files(rows, proposal)
-        if fault := self._not_ready(proposal, stored):
-            return texts.NOT_FINISHED.format(fault=fault) if more else None
+        if missing := _not_written(proposal, stored):
+            return texts.NOT_FINISHED.format(fault=missing) if more else None
         found = newest(since(rows, "message"), "verdict")
         if found is None:
             found = await self._check(proposal, stored)
             self.log.add(self.task, ("verdict", found))
         if found["faults"]:
-            return texts.FAILED.format(faults="\n\n".join(found["faults"])) if more else None
+            return texts.FAILED.format(faults=fit("\n\n".join(found["faults"]), self.limits.one_result)) if more else None
         if not (failed := held_failures(found)):
             return None
         times = sum(one["agreed"] == proposal.code and not one["faults"] and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
@@ -432,15 +441,16 @@ class Goal:
         number = len(of(self.rows(), "hand_in"))
         results: list[dict[str, Any]] = []
         faults: list[str] = []
-        abnormal = 0
+        abnormal, cannot = 0, False
         for case in (*proposal.shown, *proposal.held):
             ok: bool | None = None
-            if case.test.shown or all(one["passed"] for one in results if one["shown"]):
+            if not cannot and (case.test.shown or all(one["passed"] for one in results if one["shown"])):
                 try:
                     run = await self._run(f"{number}:{case.start}:{case.test.name}", case, proposal, stored)
                     ok, why = judged(case, run, self._wrote(proposal, case), self.place.system)
                     if ok is False and case.test.shown:
-                        faults.append(why + await self._explained(run))
+                        faults.append(why + await self._explained(run, _with_languages(proposal, stored), case.start))
+                    cannot = run.evidence is None  # the same files would be refused again
                     abnormal += not case.test.shown and run.evidence is not None and run.evidence.ran is Ran.ABNORMAL
                 except Refused:  # no run is left, which only the user can change
                     pass
@@ -487,14 +497,14 @@ async def answered[T](place: Place, ask: Callable[[], Awaitable[T]], until: floa
         await sleep(every_s)
 
 
-def _form(language: str, text: str) -> str:
-    """What is certainly wrong with a file, so that no run is spent on it, or ""."""
-    try:
-        lines = records(text)
-    except NoProgram as fault:
-        return str(fault).removesuffix(", so it was not run.").removesuffix(".")
-    spoken = KNOWN.get(language)
-    return (spoken.fault(lines) or "").removeprefix("The program was not run. ").rstrip(".") if spoken else ""
+def _not_written(proposal: Proposal, stored: Mapping[str, str]) -> str:
+    """Which files are missing, in words for the model, or ""."""
+    missing = [one.name for one in proposal.files if one.name not in stored]
+    return texts.NOT_WRITTEN.format(names=f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'}") if missing else ""
+
+
+def _with_languages(proposal: Proposal, stored: Mapping[str, str]) -> dict[str, tuple[str, str]]:
+    return {name: (proposal.language_of(name), text) for name, text in stored.items()}
 
 
 def _count(n: int, what: str) -> str:

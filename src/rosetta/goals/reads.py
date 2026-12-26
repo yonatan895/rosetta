@@ -14,6 +14,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import chain, zip_longest
 from typing import Any
 
 import httpx2
@@ -33,18 +34,22 @@ from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal, test_of
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of
+from rosetta.goals.log import Log, Row, of, since
 from rosetta.goals.loop import Refused, Stop, Tool
+from rosetta.goals.refused import Statement
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
 PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by their headings
+WORDS, BESIDE = 2, 5  # beside a finding: the messages and codes looked up, and the passages of each search for a refused statement
 SEARCH_S = 60.0
 SEARCH_WAITS_S = (2.0, 10.0, 30.0)
 FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
 HELD_RECORD_MIN = 4  # characters: a shorter record of a held-back test says nothing
-_ANY = {"type": "object", "properties": {}}  # the record's own line says what a tool takes
+# How a tool's line writes an argument: its name, then a text, a list, a number or an object.
+_ARGUMENT_RE = re.compile(r'"(\w+)": (["\[<{])')
+_KINDS = {'"': "string", "[": "array", "<": "integer", "{": "object"}
 
 Search = Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]]
 
@@ -156,10 +161,13 @@ class Reads:
         return frozenset(self.log.rows(self.task, "order")[-1].body["groups"])
 
     def tools(self) -> dict[str, Tool]:
+        groups = self._groups()
+        several = [ARGUMENT] if self.sources.systems(groups) else []
         found = [Tool(name, texts.MANUALS, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, self._search,
                       source="manuals") if name == "manuals_search"
-                 else Tool(name, self.sources.about(name), _ANY, partial(self._read, name), source=SOURCE_TOOLS[name])
-                 for name in self.sources.offered(self._groups())]
+                 else Tool(name, about := self.sources.about(name), _arguments(about, several if SOURCE_TOOLS[name] == "zos" else ()),
+                           partial(self._read, name), source=SOURCE_TOOLS[name])
+                 for name in self.sources.offered(groups)]
         return {tool.name: tool for tool in found}
 
     def about(self) -> str:
@@ -174,21 +182,44 @@ class Reads:
             self._found(goal[:FIRST_QUERY_CHARS], books)
         return text
 
-    async def explained(self, said: Sequence[str], code: str) -> str:
-        """What the manuals say of the first message of a failed run, or of its abend code, that was not looked up for this task before."""
+    async def explained(self, said: Sequence[str], code: str, statements: Sequence[Statement]) -> str:
+        """What the manuals say of a finding: of its messages and its abend code, and of each statement that was refused, asked as it stands
+        and by its name. What the conversation holds already is not looked up again."""
         if "manuals_search" not in self.tools() or self.sources.search is None:
             return ""
-        before = {body["what"] for body in of(self.log.rows(self.task, "read"), "read")}
+        before = {body["what"] for body in of(since(self.log.rows(self.task, "start", "read"), "start"), "read")}
         words = [*(name for line in said for name in MSG_RE.findall(line)), *([f"system completion code {code[1:]}"] if code.startswith("S") else [])]
-        for word in [word for word in dict.fromkeys(words) if word not in before][:1]:
-            with contextlib.suppress(Refused):
-                async with self.sources.place("manuals"):
-                    hits = await self.sources.search(word)
-                hit = next((hit for hit in hits if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
+        found: list[str] = []
+        with contextlib.suppress(Refused):  # the manuals cannot be searched now
+            for word in [word for word in dict.fromkeys(words) if word not in before][:WORDS]:
+                hit = next((hit for hit in await self._hits(word) if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
                 if hit is not None:
                     self._found(word, _book(hit))
-                    return f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}"
-        return ""
+                    found.append(f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}")
+            for one in statements:
+                queries = [query for query in dict.fromkeys((one.text, one.name)) if query and query not in before]
+                if not queries:
+                    continue
+                ranked = [_best(await self._hits(query), one.name) for query in queries]
+                room = self.limits.one_result * 3 // 4 - sum(map(len, found))
+                shown: dict[str, str] = {}
+                for passage, book in filter(None, chain.from_iterable(zip_longest(*ranked))):  # the best of both searches first
+                    if len(passage) <= room - sum(map(len, shown)):
+                        shown[passage] = book
+                if not shown:
+                    break
+                before.update(queries)
+                for query in queries:
+                    self._found(query, ", ".join(dict.fromkeys(shown.values())))
+                found.append(f"{texts.EXPLAINED.format(what=one.text)}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
+        return "\n".join(found)
+
+    async def _hits(self, query: str) -> Sequence[Mapping[str, Any]]:
+        """What the manuals have for a query that code makes."""
+        if self.sources.search is None or screen_followup_query(query, set(), self.sources.settings) is not None:
+            return ()
+        async with self.sources.place("manuals"):
+            return await self.sources.search(query)
 
     def _down(self, tool: str, source: str, what: str, how: str, at: str | None) -> None:
         self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "how": how, "at": at or utc_now()}))
@@ -255,6 +286,19 @@ class Reads:
         lines = text.split("\n")
         kept = [line for line in lines if not any(word in line for word in held) and not any(word in runs for word in _words(line))]
         return "\n".join(kept) + (f"\n{texts.LEFT_OUT.format(n=len(lines) - len(kept))}" if len(kept) < len(lines) else "")
+
+
+def _arguments(about: str, more: Sequence[str]) -> dict[str, Any]:
+    """The names and kinds of a tool's arguments as its own words write them, so that nothing here can differ from them."""
+    outer = re.sub(r"\[\{.*?\}\]", "[", about.partition("\n")[0])
+    found = {name: {"type": _KINDS[kind]} for name, kind in _ARGUMENT_RE.findall(outer)}
+    return {"type": "object", "properties": found | {name: {"type": "string"} for name in more}}
+
+
+def _best(hits: Sequence[Mapping[str, Any]], name: str) -> list[tuple[str, str]]:
+    """The first passages of a search, each with its book; those that hold the name of the statement come before all others."""
+    holds = re.compile(rf"(?<![\w@#$-]){re.escape(name)}(?![\w@#$-])", re.IGNORECASE)
+    return sorted(((_passage(hit), _book(hit)) for hit in hits), key=lambda one: holds.search(one[0]) is None)[:BESIDE]
 
 
 def _book(hit: Mapping[str, Any]) -> str:

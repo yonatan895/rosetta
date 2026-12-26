@@ -36,9 +36,11 @@ STEPS: Final = (
     "When the goal cannot be reached, say so with stop_here and why. That is a good end when it is true.",
 )
 GOAL: Final = "The user's goal for {system}:\n{goal}"
-USERS_TESTS: Final = ("The user brings these tests. They are a part of every proposal and start the file that the user will start:\n{tests}")
+USERS_TESTS: Final = ("The user brings these tests. They are a part of every proposal and start the file that the user will start, so propose one "
+                      "of your own only for what they leave out:\n{tests}")
 USERS_HELD: Final = "The user also holds {n} back. You do not see {them}; they run in the last check."
 SAID_LATER: Final = "What the user answered to questions since:"
+USER_SHOWS: Final = "The user's own tests, which who writes the programs sees too:\n{tests}"
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
 YES: Final = "The user agreed to the proposal {code}{without}. Runs may start now. Write the files, try them, and hand in."
 WITHOUT: Final = ", without {n} that the user takes for wrong and that you never saw"
@@ -72,7 +74,7 @@ NOT_FIT: Final = "Not proposed: your tests of {start} and those that the user br
 BEFORE_YES: Final = "Not run: nothing runs before the user agrees to the newest proposal."
 STORED: Final = "{name} is stored: {n}."
 REPAIRED: Final = " Its form was put right before it was stored: {changed}."
-FORM: Final = " It cannot run like this, so correct it before a run: {fault}"
+FORM: Final = " It cannot run like this, so correct it before a run. {fault}"
 NOT_A_FILE: Final = '"{name}" is no file of the proposal. Its files are: {names}. For another one propose again.'
 NOT_WRITTEN: Final = "{names} not written yet"
 NO_TEST: Final = 'There is no shown test "{name}". The shown tests are: {names}.'
@@ -139,6 +141,7 @@ STOPPED: Final = "You stopped it. What a test run left on z/OS is deleted."
 DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 NO_CONNECTOR: Final = ("The connector of {system} gives no answer, so the task waits. When its operators corrected that, answer the task: go on.")
+LACKS: Final = ("{system} can run no program in this language now, so the task waits. {said} When somebody corrected that, answer the task: go on.")
 NO_LANGUAGE: Final = ("The connector of {system} names no language in which programs can run there now, so the task waits. When its operators corrected "
                       "that, answer the task: go on.")
 RIGHTS_OLD: Final = ("Your last word to this task is more than {hours} hours old. Rosetta acts with your rights only as long as you come back to it, so "

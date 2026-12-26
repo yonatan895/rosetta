@@ -20,14 +20,16 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of
+from rosetta.goals.log import Log, of
 from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import state_of
 from rosetta.goals.reads import first_look
+from rosetta.goals.refused import Statement, refused
 from tests.helpers_goals import (
     GOAL,
     OTHER,
+    OWNER,
     PROPOSAL,
     PROPOSES,
     RIGHT,
@@ -75,6 +77,8 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
     assert GOAL in rig.model.heard[0] and "Empty lines are left out" not in rig.model.heard[0], "the second writer hears the user alone"
     works = [body["work"] for body in of(rig.rows(), "job")]
     assert len(works) == len(set(works)) == len(rig.stand.started()) and not list(rig.stand.folder.iterdir()), "each work once, nothing left"
+    assert {(body["start"], *(file["name"] for file in body["files"])) for body in of(rig.rows(), "sent")} == {
+        ("COUNT", "COUNT"), ("RUN", "COUNT", "RUN")}, "a file that no other can start goes along only where it is started"
     for text in (SECRET, "Passage 1", "REPORT KEYS", "Count the lines"):
         assert text not in caplog.text
     assert "**Tested.**" in said(rig.order("stop")) and "8 of 60 test runs, 2 of 6 hand-ins" in said(rig.order("result")), "a late stop takes nothing back"
@@ -112,44 +116,52 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
     assert rig.play(agree) == ["passed"] and len(rig.stand.started()) == 4
 
 
-def test_passed_is_said_of_exactly_the_files_that_ran(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(text="Changed as you wished.")),
-              Limits(hand_ins=1, **SMALL))
+def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp_path: Path) -> None:
+    other = {**PROPOSAL, "goal": f"{PROPOSAL['goal']} The keys are sorted."}
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(text="Changed as you wished."),
+                               line(call("propose", other), WHOLE), line(text="Proposed.")), Limits(hand_ins=1, **SMALL))
     assert rig.play(new, agree, answer("Write = between key and count.")) == ["proposes", "passed", "not_finished"]
     page = said(rig.order("result"))
     assert "They did not pass" in page and "not tested" in page and "**Tested.**" not in page
+    assert len(rig.stand.started()) == 3, "no hand-in was left, so nothing was checked again"
+    assert rig.play(answer("Sort the keys, without =.")) == ["proposes"]
+    agree(rig)
+    assert "They did not pass" in said(rig.order("stop")), "the same files passed, but under another agreement"
 
 
-@pytest.mark.parametrize("after", range(3, 75, 9))
-def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: int) -> None:
+@pytest.mark.parametrize(("kind", "written"), [
+    ("proposal", True), ("job", True), ("ran", False), ("ran", True), ("clearing", True), ("cleared", False), ("hand_in", True), ("verdict", False),
+    ("verdict", True)])
+def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, kind: str, written: bool) -> None:
     class Killed(BaseException):
         pass
 
-    count = [0]
+    dead = []
 
     class Dying(Log):
         def add(self, task: str, *rows: Any) -> None:
-            if count[0] >= after:
-                raise Killed
-            super().add(task, *rows)
-            count[0] += 1
-            if count[0] == after and after % 2:  # after the row was written, or before the next one
+            now = any(one == kind for one, _ in rows)
+            if written or not now and not dead:
+                super().add(task, *rows)
+            if now or dead:
+                dead.append(kind)
                 raise Killed
 
     async def until_killed(rig: Rig) -> None:
         async with rig.working():
-            while count[0] < after and state_of(rig.rows() or [Row("task", {}, 0)]) == "works":
+            while not dead and state_of(rig.rows()) == "works":
                 await asyncio.sleep(0.002)
 
     first = Rig(tmp_path, Script(*WAY), log=Dying(str(tmp_path / "goals.db")))
     try:
         new(first)
         asyncio.run(until_killed(first))
-        if state_of(first.rows()) == "proposes" and count[0] < after:
+        if not dead:
             agree(first)
             asyncio.run(until_killed(first))
     except Killed:
         pass
+    assert dead
     first.log.close()
     second = Rig(tmp_path, Script(*WAY))
     if state_of(second.rows()) in ("works", "proposes"):
@@ -277,6 +289,15 @@ def test_a_connector_that_is_silent_or_can_run_nothing_lets_the_task_wait_for_it
     assert rig.play(answer("go on")) == ["not_finished"]
 
 
+def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tried_again(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(call("run_test", {"test": "two keys"})), line(text="Done.")))
+    rig.stand.lacks = "No compiler is there."
+    assert rig.play(new, agree) == ["proposes", "paused"] and len(rig.stand.started()) == 1
+    assert "No compiler is there. When somebody corrected that" in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
+    rig.stand.lacks = ""
+    assert rig.play(answer("go on")) == ["passed"]
+
+
 def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path) -> None:
     class Full(Log):
         def add(self, task: str, *rows: Any) -> None:
@@ -373,12 +394,14 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
 
 
 def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> None:
-    broken = {"id": "x", "type": "function", "function": {"name": "ask_user", "arguments": "{\"question"}}
+    broken = {"id": "x", "type": "function", "function": {"name": "dataset_lines", "arguments": "{\"dataset"}}
     rig = Rig(tmp_path, Script(line(broken, call("submit", {}), call("write_file", {"name": "A", "text": "B"})), line(WHOLE, cut=True), line(),
-                               line(call("ask_user", {"question": "Which?"})), line(text="I wait.")))
+                               line(call("ask_user", {"question": "Which?"})), line(text="I wait.")), **{**zos(lambda: ""), "catalogue": ("dataset_lines",)})
     assert rig.play(new) == ["asks"]
-    wrong, unknown, no_file = tool_texts(rig)[:3]
+    unknown, no_file, wrong = tool_texts(rig)[:3]
     assert wrong.startswith("The arguments were not one JSON object") and 'no tool "submit"' in unknown and "nothing is proposed yet" in no_file
+    assert {name: kind["type"] for name, kind in json.loads(wrong.partition(" takes ")[2]).items()} == {
+        "dataset": "string", "find": "array", "from_line": "integer", "system": "string"}, "as the tool's own line writes them"
     assert [text in rig.model.sent[-1] for text in (texts.CUT, texts.EMPTY)] == [True, True]
     assert rig.order("result")["task"]["question"] == "Which?"
 
@@ -390,13 +413,22 @@ def test_done_without_a_file_is_not_done(tmp_path: Path) -> None:
         texts.NOT_FINISHED.format(fault="COUNT, RUN are not written yet")] * (Limits().hand_ins - 1)
 
 
-def test_a_question_to_the_user_holds_no_other_task_up(tmp_path: Path) -> None:
+def test_one_task_of_a_user_is_at_work_and_one_that_asks_holds_no_other_up(tmp_path: Path) -> None:
     rig = Rig(tmp_path, Script(line(call("ask_user", {"question": "Which?"})), line(text="I wait.")))
     assert rig.play(new) == ["asks"]
-    asks = rig.task
-    rig.worker.model = Script(*WAY)
-    assert rig.play(lambda rig: rig.order("new", text=f"{GOAL} Now.", system="SYSA"), agree) == ["proposes", "passed"]
-    assert rig.task != asks and state_of(rig.log.rows(asks)) == "asks"
+    asks, at_work = rig.task, []
+
+    def says_no() -> dict[str, Any]:
+        at_work.append(sorted(rig.log.rows(task)[0].body["owner"] for task in rig.worker._at_work))
+        return line(text="No.")
+
+    def three_more(rig: Rig) -> None:
+        for text, owner in (("One.", OWNER), ("Another.", OTHER), ("Two.", OWNER)):
+            rig.order("new", text=text, owner=owner, system="SYSA")
+
+    rig.worker.model = Script(says_no)
+    assert rig.play(three_more) == ["not_finished"] and at_work[0] == [OWNER, OTHER] and len(at_work) == 3
+    assert [OWNER, OWNER] not in at_work and state_of(rig.log.rows(asks)) == "asks"
 
 
 def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_path: Path) -> None:
@@ -410,22 +442,39 @@ def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_
     assert asyncio.run(first_look(rig.sources, (), goal)) == ("", ""), "a user without a group reads nothing"
 
 
-def test_a_failed_run_brings_once_what_the_manuals_say_of_its_message(tmp_path: Path) -> None:
-    fails, runs = call("write_file", {"name": "RUN", "text": "echo IEC141I 013-18 >&2\nexit 12\n"}), call("run_test", {"test": "all together"})
+def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_and_its_statement(tmp_path: Path) -> None:
+    text = "echo REPORT KEYS\nawk -f COUNT\necho 'IEC141I 013-18, in line 4' >&2\nkill -ABRT $$\n"  # its output is right
+    fails, runs = call("write_file", {"name": "RUN", "text": text}), call("run_test", {"test": "all together"})
     rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, fails), line(runs, runs), line(RUN), line(text="Done.")))
     assert rig.play(new, agree) == ["proposes", "passed"]
-    assert ["IEC141I means that a record is missing." in text for text in tool_texts(rig)[-3:]] == [True, False, False]
+    first, again = tool_texts(rig)[-3:-1]
+    assert "ended abnormally" in first and "IEC141I means that a record is missing." in first and "What the manuals say of kill -ABRT $$:" in first
+    assert [first.count(f"Passage {n} on") for n in (9, 1, 4, 5)] == [3, 1, 1, 0], "of the code, the statement and its name; then the first ones"
+    assert "ended abnormally" in again and "manuals" not in again
+
+
+def test_a_finding_names_the_statements_that_were_refused_and_a_programs_own_words_do_not() -> None:
+    files = {"MAIN": ("hlasm", "MAIN     CSECT\n* WTO\nSAY      WTO   TEXT=(R2)"), "R1": ("rexx", "/* REXX */\nx = outtrap('L.')"),
+             "PRT": ("cobol", "000100     INSPECT TXT TALLYING N")}
+    said = ["MAIN, R1:", "  IEW2456E SYMBOL WTO UNRESOLVED, in line 3: SAY WTO", "PRT:", "  Line 1: INSPECT TXT TALLYING N",
+            "    IGYPS2121-S TXT was not defined", "MAIN:", "  I am at line 3 now", "  IRX0040I Error running R1, line 2: Incorrect call to routine"]
+    assert [(one.text, one.name) for one in refused(said, files, "MAIN")] == [
+        ("INSPECT TXT TALLYING N", "INSPECT"), ("x = outtrap('L.')", "OUTTRAP")]
+    assert refused(["Line 2: this is a comment", "Line 3: an operand is wrong"], files, "MAIN", ours=True) == [Statement("SAY WTO TEXT=(R2)", "WTO")]
 
 
 def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_it_cannot_run(tmp_path: Path) -> None:
     three = {**PROPOSAL, "files": [*PROPOSAL["files"], {"name": "LONG", "language": "hlasm", "does": "nothing"}]}
-    text = f"LONG     CSECT\n         BR    14{' ' * 20}this comment runs past the column in which a statement ends\n         END"
-    rig = Rig(tmp_path, Script(line(call("propose", three)), line(text="Proposed."), line(WHOLE, RUN, call("write_file", {"name": "LONG", "text": text})),
+    texts_ = [f"LONG     CSECT\n{lines}\n         END" for lines in (
+        "WTO TEXT='A'", f"         BR    14{' ' * 20}this comment runs past the column in which a statement ends")]
+    rig = Rig(tmp_path, Script(line(call("propose", three)), line(text="Proposed."),
+                               line(WHOLE, RUN, *(call("write_file", {"name": "LONG", "text": text}) for text in texts_)),
                                line(call("run_test", {"test": "two keys"})), line(text="Done.")))
     assert rig.play(new, agree) == ["proposes", "not_finished"]
-    told, ran = tool_texts(rig)[-2:]
-    assert "Its form was put right before it was stored: " in told and "cannot run" not in told and "LONG was not run." in ran
-    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72
+    wrong, told, ran = tool_texts(rig)[-3:]
+    assert "cannot run like this, so correct it before a run. Line 2: " in wrong and "Passage 9 on WTO TEXT='A'." in wrong
+    assert "Its form was put right before it was stored: " in told and "cannot run" not in told and ran.startswith("Test two keys: LONG was not run.")
+    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 60 test runs" in said(rig.order("result"))
 
 
 def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_one(tmp_path: Path) -> None:
@@ -436,6 +485,13 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_one(t
     assert rig.play(lambda rig: rig.order("new", text=own, system="SYSA"), agree) == ["proposes", "passed"]
     assert rig.model.heard == [] and SECRET not in "".join(rig.model.sent) and "The user also holds one test back" in rig.model.sent[0]
     assert "so no test may stand in it" in said(rig.order("new", text=own.replace("tests:\n", ""), system="SYSA")) and rig.task == ""
+
+
+def test_a_test_that_the_user_shows_is_enough_and_the_second_writer_hears_it(tmp_path: Path) -> None:
+    mine = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n```"
+    rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": []})), line(text="Proposed."), line(WHOLE, RUN), line(text="Done.")))
+    assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA"), agree) == ["proposes", "passed"]
+    assert [body["test"] for body in of(rig.rows(), "job")] == ["mine", "blank lines"] and "|REPORT KEYS\n|A 1" in rig.model.heard[0]
 
 
 # The model server

@@ -1,4 +1,4 @@
-"""A worker of goals to test: a scripted model, a stand-in for the connector (fake_runs) and a search that knows three passages. The model
+"""A worker of goals to test: a scripted model, a stand-in for the connector (fake_runs) and a search that finds eleven passages. The model
 says its lines in order, so what a test shows is the machine and never what a model can do."""
 
 from __future__ import annotations
@@ -126,8 +126,8 @@ async def search(query: str) -> Sequence[Mapping[str, Any]]:
         raise Refused(texts.NO_MANUALS)
     if MSG_RE.fullmatch(query):
         return [{"cite": "MSGS, p. 1", "title": "Messages", "heading": query, "text": f"{query} means that a record is missing."}]
-    return [{"cite": f"BOOK{n}, p. {n}", "title": f"Book {n}", "version": "1", "heading": f"Heading {n}", "text": f"Passage {n} on reports."}
-            for n in range(1, 12)]
+    return [{"cite": f"BOOK{n}, p. {n}", "title": f"Book {n}", "version": "1", "heading": f"Heading {n}",
+             "text": f"Passage {n} on {query if n == 9 else 'reports'}."} for n in range(1, 12)]
 
 
 class Rig:
