@@ -564,6 +564,9 @@ _SECTIONS: Final = _words(
 _UNDEFINED: Final = "`{}` is not defined in the module."
 _NO_LABEL: Final = _words(
     "AMODE RMODE XATTR CATTR ALIAS TITLE PUNCH USING PRINT PUSH POP")
+_LABEL: Final = (
+    "the label `{}` is not in its form: a label starts in column 1 and has no colon, and an operation stands behind it in "
+    "the same line.")
 # Assembler instructions whose operand names no symbol of the module, or none that can be read here.
 _PLAIN: Final = _words(
     "TITLE PRINT SPACE EJECT PUSH POP AMODE RMODE LTORG CNOP PUNCH REPRO ACONTROL ADATA EXTRN WXTRN "
@@ -581,6 +584,7 @@ _FIELD_MACROS: Final = _words(
     "IEANTASM SYSSTATE ACB RPL EXLST GENCB MODCB SHOWCB TESTCB POINT READ WRITE NOTE BLDL FIND STOW RDJFCB "
     "WTOR STIMERM TTIMER EXTRACT ISGENQ DSPSERV ALESERV CONVTOD STCKCONV")
 _REGISTER_RE = re.compile(r"R(?:1[0-5]|[0-9])")
+_IN_BRACKETS_RE = re.compile(r"\((R(?:1[0-5]|[0-9]))\)")  # an operand of a macro that is a register
 _MACHINE: Final = _words(
     "A AH AHI AFI AG AGF AGFR AGHI AGR AGSI AL ALC ALCR ALFI ALG ALGR ALR AP AR ASI AY BAKR BAL BALR BAS "
     "BASR BASSM BC BCR BCT BCTG BCTR BCTGR BRAS BRASL BRC BRCL BRCT BRCTG BRXH BRXLE BSM BXH BXLE C CDS "
@@ -593,6 +597,19 @@ _MACHINE: Final = _words(
     "RISBG RLL RLLG S SG SGR SGF SGFR SH SL SLA SLDA SLDL SLG SLGR SLL SLLG SLR SP SPM SR SRA SRAG SRDA "
     "SRDL SRL SRLG SRP SRST ST STAM STC STCK STCKE STCKF STCM STCMH STG STH STM STMG STMH STRL STY SVC SY "
     "TM TMH TML TMLL TMLH TP TR TRE TROO TRT UNPK UNPKU X XC XG XGR XI XILF XR ZAP "
+    "AGHIK AGRK AHIK AHY ALCG ALCGR ALGF ALGFI ALGFR ALGRK ALGSI ALRK ALSI ALY ARK BRXHG BRXLG BXHG BXLEG CDSY "
+    "CGFI CGFRL CGHRL CGHSI CGIB CGIT CGRB CGRL CGRT CHRL CHSI CHY CIB CIT CKSM CLCLU CLFHSI CLFIT CLGF CLGFI "
+    "CLGFR CLGFRL CLGHRL CLGHSI CLGIB CLGIJ CLGIT CLGRB CLGRL CLGRT CLHHSI CLHRL CLIB CLIY CLMH CLMY CLRB CLRL "
+    "CLRT CLY CPYA CRB CRL CRT CSY CUSE CVBY CVDY DLG DLGR DLR DSGF DSGFR EAR EPAIR EPAR EREG EREGG ESAIR ESAR "
+    "ESTA FLOGR IAC ICMY ICY IIHH IIHL IILH IILL IPK IPTE ISKE IVSK LAA LAAG LAAL LAALG LAEY LAMY LAN LAO LAX "
+    "LBR LCGR LCTL LCTLG LD LDR LDY LE LER LEY LGB LGBR LGFRL LGHR LGHRL LGRL LHY LLGCR LLGFRL LLGH LLGHR LLHR "
+    "LLHRL LLIHH LLIHL LLILH LLILL LNGR LOC LOCGHI LOCHI LPGR LPSW LPSWE LRA LRAG LRAY LRVG LRVGR LRVH LRVR "
+    "LTGF LTGFR LZDR LZER ML MLG MLGR MLR MSGF MSGFI MSGFR MSTA MSY MVCDK MVCLU MVCOS MVCP MVCS MVCSK MVPG NGRK "
+    "NIHH NIHL NIY NRK NY OGRK OIHF OIHH OIHL OILH OIY ORK OY PC PKA PKU PLO POPCNT PT PTI RISBGN RNSBG ROSBG "
+    "RXSBG SAC SACF SAR SCK SCKC SGRK SHY SIGP SLAG SLAK SLB SLBG SLBGR SLBR SLFI SLGF SLGFI SLGFR SLGRK SLLK "
+    "SLRK SLY SPKA SPT SPX SRAK SRK SRLK SRSTU SSAIR SSAR SSKE SSM STAMY STAP STCKC STCMY STCTG STCTL STCY STD "
+    "STDY STE STEY STFL STFLE STGRL STHY STIDP STNSM STOC STOCG STOSM STPT STPX STRV STRVG STRVH STSI TAR TB "
+    "TMHH TMHL TPROT TRACE TRACG TRAP2 TRAP4 TROT TRTO TRTR TRTT TS UNPKA UPT XGRK XIHF XIY XRK XY "
     "B BR BE BNE BH BNH BL BNL BZ BNZ BO BNO BP BNP BM BNM BER BNER BHR BNHR BLR BNLR BZR BNZR BOR BNOR "
     "BPR BNPR BMR BNMR J JE JNE JH JNH JL JNL JZ JNZ JO JNO JP JNP JM JNM JNOP JAS JASL JC JCT JCTG JXH "
     "JXLE JLU JLE JLNE JLH JLNH JLL JLNL JLZ JLNZ")
@@ -827,6 +844,8 @@ class _Operands:
 
 def _used(statement: _Line) -> set[str]:
     """The names of the module that a statement's operands use."""
+    if statement.operation in _QUIET_MACROS:
+        return set(_IN_BRACKETS_RE.findall(_hlasm_field(statement.operand.upper(), 0, False)[2]))
     if statement.operation not in _MACHINE | _WITH_SYMBOLS | {"DC"} or not statement.operand:
         return set()
     operands = _Operands(statement.operand)
@@ -892,12 +911,27 @@ def _check_hlasm(lines: list[str], check: Check, *, plain_tag: bool) -> bool:
     return True
 
 
+def _meant_label(statement: _Line) -> str:
+    """The label that stands alone in its line, has a colon, or stands where the operation belongs. For the last one only
+    the name of a register is certain, before EQU: any other word there may be a macro."""
+    name, operation = statement.name, statement.operation
+    if not name and _REGISTER_RE.fullmatch(operation) and statement.operand.upper() == "EQU":
+        return operation
+    label = name.removesuffix(":")
+    return label if _SYMBOL_RE.fullmatch(label) and (label != name or not operation) else ""
+
+
 def _check_module(module: list[_Line], check: Check) -> None:
     known = _PLAIN | _WITH_SYMBOLS | _QUIET_MACROS | _MACHINE | {"YREGS"}
     defined: dict[str, int] = {}
     others: set[str] = set()  # sections, names of other modules, labels of operations not known here
+    operations = set[str]()
     for statement in module:
         name, operation = statement.name, statement.operation
+        if label := _meant_label(statement):
+            check.add(statement.number, _LABEL.format(label))
+            name, operation = label, operation if name and operation else "EQU"
+        operations.add(operation)
         if operation == "YREGS":
             defined.update({f"R{n}": statement.number for n in range(16)})
         elif operation in ("EXTRN", "WXTRN"):
@@ -911,16 +945,18 @@ def _check_module(module: list[_Line], check: Check) -> None:
         else:
             defined[name] = statement.number
     rule = "undefined labels"
-    hidden = {statement.operation for statement in module} - known
+    hidden = operations - known
     if hidden:
         check.skipped[rule] = "it uses operations that the check does not know, such as macros or COPY"
     if hidden - _FIELD_MACROS:
         return
-    try:
-        used = [(statement.number, _used(statement)) for statement in module]
-    except _Unread:
-        check.skipped[rule] = "it has an operand that the check cannot read to its end"
-        return
+    used = list[tuple[int, set[str]]]()
+    for statement in module:
+        try:
+            used.append((statement.number, _used(statement)))
+        except _Unread:
+            hidden.add(statement.operation)
+            check.skipped[rule] = "it has an operand that the check cannot read to its end"
     told = defined.keys() | others
     for number, names in used:
         for symbol in sorted(names - told):
