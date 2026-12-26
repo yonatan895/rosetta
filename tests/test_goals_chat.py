@@ -47,6 +47,7 @@ def order(*what: str) -> goal_orders.Order:
     ("new task on SYSA started at 10:00\nIEF403I J - STARTED", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
     ("New task on SYSA fails with S0C7, why?", None),
     ("new task on SYSB: count", program_orders.NOT_THERE.format(system="SYSB", systems="SYSA")),
+    (f"new task on SYSA\n{'x' * 100_001}", goal_orders.TOO_LONG.format(n=100_001, most=100_000)),
     ("new task on SYSA", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
     ("new task on the board is mine", None),
     (f"agree {CODE.upper()}", order("agree", "", CODE)),
@@ -78,7 +79,7 @@ def test_what_a_message_orders(message: str, found: object) -> None:
     (f"yes, agree {CODE}", "works", "The manuals say so.", True), (f"how is task {CODE}?", "passed", "The manuals say so.", True),
     (f"how is task {CODE[::-1]}?", "proposes", "The manuals say so.", False)])
 def test_what_is_meant_for_a_task_of_the_chat_never_goes_to_the_manuals(message: str, state: str, between: str, meant: bool) -> None:
-    page = f"{texts.HEAD.format(code=CODE, system='SYSA', state=texts.STATES[state], at='now')}\n\n```text\n- `agree 00000000`\n```\n\n{OFFER}"
+    page = f"{texts.HEAD.format(code=CODE, system='SYSA', state=texts.STATES[state], at='now', rests='')}\n\n```text\n- `agree 00000000`\n```\n\n{OFFER}"
     before = [ChatMessage(role="assistant", content=text) for text in filter(None, (page, between))]
     assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) is None
     assert goal_orders.meant(message, before) == (goal_orders.MEANT.format(lines=OFFER) if meant else None)
@@ -167,14 +168,14 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     code = orders[0].split()[-1]
     assert orders == [f"result of task {code}", f"stop task {code}"]
     text, orders = until("waits for your yes")
-    assert "\n\n[z/OS observation] SYSA:tasks: read from z/OS" in text and SECRET in text and "> I propose this." in text
+    assert "[z/OS observation]" not in text and SECRET in text and "> I propose this." in text, "nothing came from there yet"
     assert len(orders) == 1 and orders[0].startswith("agree ") and f"`stop task {code}`" in text and not rig.stand.started()
     asked, offers = say("yes")
     assert asked.startswith("Nothing was done. For the task of this chat") and f"`{orders[0]}`" in asked and offers == orders
     assert say("status of my tasks")[1] == [f"result of task {code}"]
     say(orders[0])
     text, orders = until("passed all agreed tests")
-    assert "```awk\nNF {" in text and "```sh\necho REPORT KEYS" in text and orders == []
+    assert "```awk\nNF {" in text and "```sh\necho REPORT KEYS" in text and orders == [] and "\n\n[z/OS observation] SYSA:tasks: read from z/OS" in text
     assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
     assert say("my tasks", groups=("others",))[1] == [f"result of task {code}"]
     code = say("new task on SYSA\nAnother one.")[1][0].split()[-1]

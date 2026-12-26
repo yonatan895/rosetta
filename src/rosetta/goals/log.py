@@ -78,6 +78,7 @@ class Log:
 
     def drop(self, tasks: Iterable[str]) -> None:
         self._db.executemany("DELETE FROM row WHERE task = ?", [(task,) for task in tasks])
+        self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # else the text stays in the second file of the store
 
 
 def of(rows: Iterable[Row], *kinds: str) -> list[Any]:

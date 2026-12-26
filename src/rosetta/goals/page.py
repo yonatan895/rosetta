@@ -17,6 +17,7 @@ from rosetta.goals.agreement import Case, Proposal
 from rosetta.goals.goal import (
     agreed,
     files,
+    held_failures,
     passed,
     proposal_of,
     runs_of,
@@ -25,14 +26,18 @@ from rosetta.goals.goal import (
     users_words,
     verdict,
 )
+from rosetta.goals.limits import Limits
 from rosetta.goals.log import Row, newest, of, since
 from rosetta.goals.loop import calls_of, tokens_of
 from rosetta.goals.place import evidence_of
 
-ABOUT_CHARS = 60
+ABOUT_CHARS, WISH_CHARS = 60, 200
+DAY_S = 86_400.0
 STEPS_SHOWN = 10
 ENDED = ("passed", "not_finished", "stopped")
-SMALL = ("task", "order", "question", "asked", "cannot", "doubt", "proposal", "yes", "file", "verdict", "read", "stopped", "end")  # for a list
+LIVE = ("works", "asks", "proposes", "paused")
+LAST = ("task", "order", "end", "stopped")  # the newest of these says how long a task is kept
+SMALL = (*LAST, "question", "asked", "cannot", "proposal", "yes", "file", "verdict", "read")  # for a list
 
 Part = tuple[str, list[str]]  # "say": our sentences; "model": words of the model; "form" and "data": a block; or the language of a file
 
@@ -61,12 +66,20 @@ def state_of(rows: Sequence[Row]) -> str:
         return "works"
     if of(now, "asked"):
         return "asks"
-    if of(now, "doubt"):
-        return "doubts"
     proposal = agreed(rows)
     if proposal is None and proposal_of(rows) is not None and not of(now, "cannot"):
         return "proposes"
     return "passed" if proposal and passed(verdict(rows, proposal)) else "not_finished"
+
+
+def stopped_by_user(rows: Sequence[Row]) -> bool:
+    """So that a word of its user takes it up again."""
+    return state_of(rows) == "stopped" and newest(rows, "stopped")["reason"] == "user"  # type: ignore[index]
+
+
+def seen(rows: Sequence[Row]) -> bool:
+    """Whether its user has given an order since it came to rest, and so knows how it stands."""
+    return next(row.kind for row in reversed(rows) if row.kind in LAST) == "order" or stopped_by_user(rows)
 
 
 def sources(rows: Sequence[Row]) -> list[str]:
@@ -75,8 +88,7 @@ def sources(rows: Sequence[Row]) -> list[str]:
 
 
 def about(rows: Sequence[Row]) -> str:
-    first = str(rows[0].body["goal"]).strip().split("\n")[0]
-    return first if len(first) <= ABOUT_CHARS else first[: ABOUT_CHARS - 3].rstrip() + "..."
+    return _short(str(rows[0].body["goal"]).strip().split("\n")[0], ABOUT_CHARS)
 
 
 def when(at: float) -> str:
@@ -90,26 +102,29 @@ def line(code: str, rows: Sequence[Row], sees: bool, waits: bool = False) -> dic
             "said": texts.STATES["waits" if waits else state], "about": about(rows) if sees else ""}
 
 
-def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = False) -> Page:
-    """All of it, for a user who may see this task. Only its owner is told the orders that change something."""
+def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits, waits: bool = False) -> Page:
+    """All of it, for a user who may see this task. Who does not own it is told of one order that changes something, to stop it."""
     head = line(code, rows, sees, waits)
     state, system = head["state"], head["system"]
     out = Page(task={name: head[name] for name in ("code", "system", "state", "at", "sources", "about")})
-    out.say(texts.HEAD.format(code=code, system=system, state=head["said"], at=when(rows[0].at)))
+    rests = "" if state == "works" else texts.RESTS.format(at=when(next(row.at for row in reversed(rows) if row.kind in ("end", "stopped"))))
+    out.say(texts.HEAD.format(code=code, system=system, state=head["said"], at=when(rows[0].at), rests=rests))
     if not sees:
         read = ", ".join(map(texts.source_name, sources(rows))) or "nothing so far"
         out.say(texts.NOT_FOR_YOU.format(system=system, sources=read) if owns or of(rows, "yes") else texts.NOT_YET)
+        _ways(out, code, state, rows, False, False)
         return out
     now = since(list(rows), "question")
     proposal, told = agreed(rows) or proposal_of(rows), _told(now)
     stored = files(rows, proposal) if proposal else {}
-    out.task |= {"told": told, "proposal": proposal.code if proposal else "", "question": (newest(now, "asked") or {}).get("question", ""),
+    out.task |= {"live": bool(runs_of(rows)) or any(source.startswith("zos") for source in sources(rows)), "told": told, "proposal": proposal.code if proposal else "", "question": (newest(now, "asked") or {}).get("question", ""),
                  "start": proposal.start if proposal else "",
                  "files": [{"name": name, "language": proposal.language_of(name), "text": text} for name, text in stored.items()] if proposal else []}
     if agreed(rows) and state != "passed":
-        at, left = next((row.at, row.body["without"]) for row in reversed(rows) if row.kind == "yes")
-        more = texts.ANOTHER_YES.format(code=out.task["proposal"]) if owns and state == "works" else ""
-        out.say(texts.AGREED.format(at=when(at), left=f"without these tests: {', '.join(left)}" if left else "with all tests of the proposal") + more)
+        yes = next(row for row in reversed(rows) if row.kind == "yes")
+        left = f"without these tests: {', '.join(yes.body['without'])}" if yes.body["without"] else "with all tests of the proposal"
+        more = texts.ANOTHER_YES.format(code=yes.body["code"]) if owns and state == "works" else ""
+        out.say(texts.AGREED.format(at=when(yes.at), left=left) + more)
     if state == "works":
         steps = _steps(rows)[-STEPS_SHOWN:]
         out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(runs_of(rows))) + (texts.LAST_STEPS if steps else ""))
@@ -118,18 +133,19 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
         out.say(str(newest(now, "stopped")["text"]) + (_runs_left(rows, system) if state == "stopped" else ""))  # type: ignore[index]
     elif state == "asks":
         out.block("model", out.task["question"])
-    elif state == "doubts" and proposal:
-        _doubt(out, rows, proposal, newest(now, "doubt")["tests"])  # type: ignore[index]
     elif state == "proposes" and proposal:
         _proposal(out, rows, proposal, told)
     elif state == "passed" and proposal:
         _result(out, rows, proposal, told)
-    if state in ("doubts", "not_finished", "paused", "stopped"):
-        _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told, tests=state != "doubts")
-    used = _used(rows, proposal) if proposal and state in ENDED + ("doubts", "paused") else {}
-    if used:
-        out.say(texts.USED.format(**{name: f"{took:,} of {most:,}" for name, (took, most) in used.items()}))
-    _ways(out, code, state, rows, owns, any(took >= most for took, most in used.values()))
+    if state in ("not_finished", "paused", "stopped"):
+        _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told)
+    used = _used(rows)
+    used_up = state in ENDED and any(took >= getattr(limits, name) for name, took in used.items())
+    if used_up or agreed(rows) and state in (*ENDED, "paused"):
+        out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
+    if state in ENDED:
+        out.say(texts.KEPT_UNTIL.format(at=when(max(row.at for row in rows if row.kind in LAST) + limits.keep_days * DAY_S)))
+    _ways(out, code, state, rows, owns, used_up)
     return out
 
 
@@ -144,17 +160,22 @@ def _told(now: Sequence[Row]) -> str:
     return next((str(body["content"]) for body in reversed(of(now, "message")) if body["role"] == "assistant" and body.get("content")), "")
 
 
-def _used(rows: Sequence[Row], proposal: Proposal) -> dict[str, tuple[int, int]]:
-    """What the goal took of each agreed limit, and the limit."""
-    took = {"calls": len(calls_of(of(rows, "message"))), "jobs": len(runs_of(rows)), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
+def _used(rows: Sequence[Row]) -> dict[str, int]:
+    """What the goal took of each of its limits."""
+    return {"calls": len(calls_of(of(rows, "message"))), "jobs": len(runs_of(rows)), "hand_ins": len(of(since(list(rows), "yes"), "hand_in")),
             "tokens": tokens_of(rows)}
-    return {name: (took[name], most) for name, most in proposal.limits}
 
 
 def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, used_up: bool) -> None:
     """The orders that fit next, each as a whole line."""
-    if not owns:
-        return
+    lines = _own_ways(out, code, state, rows, used_up) if owns else []
+    if state in LIVE:
+        lines.append(texts.TO_STOP.format(code=code))
+    if lines:
+        out.say("\n".join(f"- {one}" for one in lines))
+
+
+def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: bool) -> list[str]:
     lines, shown = [], proposal_of(rows)
     if shown and state == "proposes":
         pairs = shown.against()
@@ -162,17 +183,15 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, use
             out.orders.append(f"agree {shown.code}")
             lines.append(texts.TO_AGREE.format(code=shown.code))
         lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=pairs[0][1] if pairs else "NAME, NAME"))
-    if shown and state == "doubts":
-        lines.append(texts.TEST_IS_WRONG.format(code=shown.code, names=", ".join((newest(rows, "doubt") or {})["tests"])))
-    if state in texts.TO_ANSWER and (state != "stopped" or newest(rows, "stopped")["reason"] == "user"):  # type: ignore[index]
+    if state == "not_finished" and (proposal := agreed(rows)) and (failed := held_failures(verdict(rows, proposal))):
+        yes = newest(rows, "yes") or {}
+        lines.append(texts.TEST_IS_WRONG.format(code=yes["code"], names=", ".join([*yes["without"], *failed])))
+    if state in texts.TO_ANSWER and (state != "stopped" or stopped_by_user(rows)):
         lines.append(texts.USED_UP if used_up and state in ENDED else texts.TO_ANSWER[state].format(code=code))
     if state == "works":  # else the chat would put an end into the field where an answer is asked for
         out.orders += [f"result of task {code}", f"stop task {code}"]
         lines.append(texts.TO_SEE.format(code=code))
-    if state in ("works", "asks", "doubts", "proposes", "paused"):
-        lines.append(texts.TO_STOP.format(code=code))
-    if lines:
-        out.say("\n".join(f"- {one}" for one in lines))
+    return lines
 
 
 def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> None:
@@ -188,19 +207,20 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     else:
         out.say(texts.NOTHING_READ)
     out.block("model", proposal.goal, texts.IT_WILL_BE)
-    out.say("\n".join(f"- {texts.FILE.format(name=one.name, language=one.language, does=one.does)}" for one in proposal.files),
-            texts.YOU_START.format(start=proposal.start))
+    out.block("model", "\n".join(f"{one.name} ({one.language}): {one.does}" for one in proposal.files), texts.THE_FILES.format(start=proposal.start))
     held = _names(proposal.held)
     asked = newest(rows, "proposal") or {"own": 0, "users": 0}
     added = _names(proposal.cases[asked["own"] + asked["users"]:])
     out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=held) if held else ""),
-            *([texts.ADDED.format(names=added)] if added else []), *([] if _any_new(rows, proposal) else [texts.NOT_NEW]))
+            *([texts.ADDED.format(names=added)] if added else []), *([] if _new(rows, proposal) else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
     if pairs := proposal.against():
         out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
     out.block("model", proposal.may_touch, texts.MAY_CHANGE)
     out.block("model", proposal.not_tested, texts.NOT_SHOWN)
-    out.say(texts.LIMITS.format(**{name: f"{value:,}" for name, value in proposal.limits}), texts.WHO_SEES.format(system=proposal.system))
+    used, most = _used(rows), dict(proposal.limits)
+    out.say(texts.LIMITS.format(calls=f"{most['calls']:,}", jobs=f"{most['jobs']:,}", used=f"{used['calls']:,}", runs=f"{used['jobs']:,}"),
+            texts.WHO_SEES.format(system=proposal.system))
 
 
 def _changed(old: Proposal, new: Proposal, at: float) -> str:
@@ -215,26 +235,15 @@ def _changed(old: Proposal, new: Proposal, at: float) -> str:
     return texts.CHANGED.format(at=when(at), parts=", ".join(parts))
 
 
-def _any_new(rows: Sequence[Row], proposal: Proposal) -> bool:
-    return bool(proposal.new_to_the_model("\n".join((users_words(rows), proposal.goal, *proposal.points))))
-
-
-def _doubt(out: Page, rows: Sequence[Row], proposal: Proposal, names: Sequence[str]) -> None:
-    out.say(texts.WHO_IS_WRONG)
-    why = {one["test"]: one["why"] for one in (verdict(rows, proposal) or {"results": ()})["results"]}
-    for case in proposal.held:
-        if case.test.name in names:
-            out.block("form", tests_text([case.test], case.start))
-            out.block("data", why.get(case.test.name, ""))
+def _new(rows: Sequence[Row], proposal: Proposal) -> list[str]:
+    """The held-back tests of which the model knows nothing."""
+    return proposal.new_to_the_model("\n".join((users_words(rows), proposal.goal, *proposal.points)))
 
 
 def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> None:
-    yes = newest(rows, "yes") or {}
-    first = [texts.ONE_SYSTEM.format(system=proposal.system), texts.NOT_LOOKED_AT]
-    if left := ", ".join(yes.get("without", ())):
-        first.append(texts.LEFT_AT_YES.format(names=left))
+    first = [texts.ONE_SYSTEM.format(system=proposal.system), texts.NOT_LOOKED_AT, *_left_out(rows), *_wishes(rows)]
     first += [texts.PART_NOT_COMPARED.format(name=case.test.name) for case in proposal.cases if case.test.not_compared]
-    first += [] if _any_new(rows, proposal) else [texts.NOT_NEW]
+    first += [] if _new(rows, proposal) else [texts.NOT_NEW]
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first))
     out.block("model", proposal.not_tested, texts.MODEL_SAYS_NOT_TESTED)
     ended = next(row.at for row in reversed(rows) if row.kind == "verdict")
@@ -248,30 +257,61 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.block("model", told, texts.LAST_WORDS)
 
 
-def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, why: str, told: str, tests: bool) -> None:
+def _left_out(rows: Sequence[Row]) -> list[str]:
+    """The tests that a yes left out, and which of them had failed before it."""
+    at = max(n for n, row in enumerate(rows) if row.kind == "yes")
+    before = newest(rows[:at], "verdict") or {"results": ()}
+    failed = {one["test"] for one in before["results"] if one["passed"] is False}
+    left = rows[at].body["without"]
+    parts = ((texts.LEFT_AT_YES, [name for name in left if name not in failed]), (texts.FAILED_AND_LEFT, [name for name in left if name in failed]))
+    return [text.format(names=", ".join(names)) for text, names in parts if names]
+
+
+def _wishes(rows: Sequence[Row]) -> list[str]:
+    """What the user asked for after the yes, so that no agreed test looks at it. The first message after a yes is the yes itself."""
+    wishes = [body["content"].strip() for body in of(since(list(rows), "yes"), "question")[1:]]
+    wishes = [f'"{_short(one, WISH_CHARS)}"' for one in wishes if one.casefold() != texts.GOES_ON]
+    changed = of(since(list(rows), "question"), "file")
+    return [texts.WISHED.format(wishes=", ".join(wishes)) + ("" if changed else texts.NO_FILE_CHANGED)] if wishes else []
+
+
+def _short(text: str, most: int) -> str:
+    first = text.strip().split("\n")[0]
+    return first if first == text.strip() and len(first) <= most else first[: most - 3].rstrip() + "..."
+
+
+def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, why: str, told: str) -> None:
     out.block("model", "\n".join(filter(None, (why, told))), texts.LAST_WORDS)
     if proposal is None or not files(rows, proposal):
         return
-    if tests and agreed(rows):
+    found = verdict(rows, proposal)
+    if agreed(rows):
         out.block("form", "\n".join(_outcomes(rows, proposal)), texts.TESTS_NOW)
-    out.say(texts.FILES_NOW + ("" if passed(verdict(rows, proposal)) else texts.NOT_PASSED))
+        failed = held_failures(found)
+        out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.held if case.test.name in failed), texts.WHO_IS_WRONG)
+    out.say(texts.FILES_NOW + ("" if passed(found) else texts.NOT_PASSED))
     _files(out, rows, proposal)
+    at = next((n for n in range(len(rows) - 1, 0, -1) if rows[n].kind == "verdict" and passed(rows[n].body)), 0)
+    if at and not passed(found) and (then := agreed(rows[: at + 1])):
+        out.say(texts.FILES_THAT_PASSED.format(at=when(rows[at].at)))
+        _files(out, rows[: at + 1], then)
 
 
 def _files(out: Page, rows: Sequence[Row], proposal: Proposal) -> None:
     stored = files(rows, proposal)
     for one in proposal.files:
-        out.say(texts.FILE.format(name=one.name, language=one.language, does=one.does) + ("" if one.name in stored else f" {texts.NOT_THERE}"))
+        out.say(texts.FILE.format(name=one.name, language=one.language) + ("" if one.name in stored else f" {texts.NOT_THERE}"))
+        out.block("model", one.does)
         out.block(one.language, stored.get(one.name, ""))
 
 
 def _outcomes(rows: Sequence[Row], proposal: Proposal) -> list[str]:
     """Each agreed test, and what the last check of exactly these files says of it. The user sees also why a held-back one failed."""
     last = {one["test"]: one for one in (verdict(rows, proposal) or {"results": ()})["results"]}
-    lines = []
+    lines, new = [], _new(rows, proposal)
     for case in proposal.cases:
         found = last.get(case.test.name, {"passed": None, "why": ""})
-        held = "" if case.test.shown else ", held back from the model"
+        held = "" if case.test.shown else ", held back from the model" if case.test.name in new else ", held back, but the model knows this case"
         lines.append(f"{case.test.name}{held}: {({True: 'passed', False: 'failed', None: 'not tested'})[found['passed']]}")
         lines += [f"  {one}" for one in found["why"].split("\n")] if found["passed"] is False else []
     return lines

@@ -13,7 +13,7 @@
 
 | Sentence | For this worker |
 |---|---|
-| ADR-0017, D1: "The reply is one strict JSON object", and "Refused: native tool calling", because it depends on switches of the engine | Native calls: a hundred steps need several calls in one reply, each result bound to its call, and the model's thinking between them. That the engine gives them is not taken on trust: the worker first makes one call there and back, and takes no goal when that fails. The chat keeps its JSON |
+| ADR-0017, D1: "The reply is one strict JSON object", and "Refused: native tool calling", because it depends on switches of the engine | Native calls: a hundred steps need several calls in one reply, each result bound to its call, and the model's thinking between them. That the engine gives them is not taken on trust: the worker first makes one call there and back, and no task begins until that works. The chat keeps its JSON |
 | ADR-0017, D8: a model is qualified before a tool is switched on | The operator's list of tools and the checks of each read hold here too. A qualification for this loop does not exist: until one does, or the maintainer accepts a measurement, it is a trial |
 | ADR-0028, decision 15: nobody is shown a held-back test after the yes, and a task is the group's | Its owner is shown one that failed twice (decision 4). A task is shown to fewer people (decision 8) |
 | ADR-0028, decision 16: the loop runs in the connector | It runs in a pod of its own (decision 9). The connector only runs files and says what came |
@@ -37,13 +37,13 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 5. **What is held back has one door.** No text of such a test, of its run or of the second writer is given to the model. Reads are the way around that, so data sets and jobs of
    runs are refused, and a line is left out that names a held-back run or holds one of its records of four characters or more. *What the door cannot see:* what a program copied
    elsewhere in another form, a shorter record, and what the user writes about it. Before a run starts, the data of the one before are deleted.
-6. **Work is counted, not time:** calls, runs, hand-ins and tokens, as agreed. Runs for the last check are kept from the start. The clock ends only the wait for a run. At a limit
+6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept from the start. The clock ends only the wait for a run. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such.
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
    acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its
    messages, its code and each refused statement; and the form that a language needs.
-8. **Who sees a task:** who may order programs on its system and may use every source that it read. All others see its state and the names of those sources. Only its owner
-   agrees, answers, stops and deletes.
+8. **Who sees a task:** before the first yes its owner, because a goal may hold what is not for everybody. After it also who may order programs on its system and may use every source
+   that it read; others see its state and the names of those sources. Whoever may order on the system may stop it; only its owner agrees, answers and deletes.
 9. **A pod of its own.** The connector holds the z/OS password, and a model that chooses its reads does not belong beside it; the agent restarts with every release and has replicas.
    The worker has one replica, one claim, its own key of the model, and takes orders from the agent alone. It has the bearers of the live sources and no z/OS user.
 10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own.

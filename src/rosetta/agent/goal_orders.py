@@ -19,7 +19,7 @@ from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.coding_loop import proposal
 from rosetta.config import Settings
-from rosetta.goals.texts import LISTED, STATES
+from rosetta.goals.texts import LISTED, STATES, TEXT_CHARS_MAX
 from rosetta.ports import ChatMessage
 from rosetta.zos_names import ZOS_SYSTEM
 
@@ -67,7 +67,8 @@ MEANT: Final = (
     "Nothing was done. For the task of this chat write one of these lines, alone in a message. A question about something else ends with a "
     "question mark.\n{lines}"
 )
-NO_ANSWER: Final = "The service that works on tasks gave no answer. This may have been done or not. Send it again: nothing is done twice."
+NO_ANSWER: Final = "The service that works on tasks gave no answer, so this may have been done or not. Look first: `{look}`"
+TOO_LONG: Final = "Nothing was done: this has {n:,} characters. A goal with its tests, or an answer, may have {most:,}."
 TASKS_ON: Final = f"**The tasks on {{system}}**, of everybody, the newest first, at most {LISTED}:"
 NONE_ON: Final = "No task on {system} is kept that you may see."
 _HEADS: Final = ("When (UTC)", "What", "What was asked for", "State", "To see it, write")
@@ -93,6 +94,8 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
         # The owner of a task may stop and delete it whatever groups they have now, so the worker judges an order with a code.
         if not owner or not systems and not code:
             return program_orders.NOT_OPEN
+        if len(text) > TEXT_CHARS_MAX:
+            return TOO_LONG.format(n=len(text), most=TEXT_CHARS_MAX)
         return Order(action, owner, tuple(sorted(groups)), system, code.lower(), text)
 
     lines = message.replace("\r\n", "\n").split("\n")
@@ -189,9 +192,9 @@ def _directed(text: str) -> str:
 
 def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str, list[str]]:
     """The whole answer and the orders that it offers. What a model wrote stands as a quotation and what a program or a system wrote in a
-    block, and the mark of a read of z/OS at the end."""
+    block, and at the end the mark of a read of z/OS where the task holds something from there."""
     if reply is None or not ("parts" in reply or "tasks" in reply):
-        return NO_ANSWER, []
+        return NO_ANSWER.format(look=f"result of task {order.code}" if order.code else "my tasks"), []
     if "tasks" in reply:
         rows = _rows(reply)
         return ("\n\n".join([TASKS_ON.format(system=order.system), my_tasks.table(rows, _HEADS)]) if rows
@@ -200,6 +203,6 @@ def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str,
     for kind, lines in reply["parts"]:
         shown = [neutralize_observation_lines(_directed(line) if kind in ("say", "model") else line) for line in lines]
         parts.append("\n".join(f"> {line}".rstrip() for line in shown) if kind == "model" else program_orders.block(kind, shown))
-    if any(kind != "say" for kind, _ in reply["parts"]):
+    if reply["task"].get("live") and any(kind != "say" for kind, _ in reply["parts"]):
         parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=reply["task"]["system"], what="tasks", at=at))
     return "\n\n".join(parts), list(reply["orders"])

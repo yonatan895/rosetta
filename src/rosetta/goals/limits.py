@@ -7,8 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class Limits:
-    """Work is counted, not time: a task may wait for a job, for the model or for its user. The first four are a part of what the user
-    agrees to, so a change here reaches only later proposals."""
+    """Work is counted, not time: a task may wait for a job, for the model or for its user. The first four count for the whole goal."""
 
     calls: int = 300  # reads, runs and all other calls of tools, over the whole goal
     # Every check takes one for each agreed test (8 to 16 of them, seen so far), and as many are kept for the last check. Before the first check a
@@ -35,4 +34,5 @@ class Limits:
         return self.window * 11 // 20
 
     def agreed(self) -> dict[str, int]:
-        return {"calls": self.calls, "jobs": self.jobs, "hand_ins": self.hand_ins, "tokens": self.tokens}
+        """What a proposal names, so that its user agrees to it; a change here reaches only later proposals."""
+        return {"calls": self.calls, "jobs": self.jobs}

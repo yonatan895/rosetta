@@ -74,6 +74,12 @@ def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:
     return [body for body in of(rows, "job") if body["id"] not in not_sent]
 
 
+def limits_of(rows: Sequence[Row], limits: Limits) -> Limits:
+    """What counts for this goal: what its user agreed to goes before the settings of now."""
+    proposal = agreed(rows)
+    return replace(limits, **dict(proposal.limits)) if proposal else limits
+
+
 def given_up(rows: Sequence[Row]) -> list[tuple[str, Any]]:
     """The rows for runs that nobody waits for any more. What comes of them is not known, so whoever goes on makes new ones."""
     ended = {body["id"] for body in of(rows, "ran")}
@@ -113,9 +119,9 @@ def passed(found: Mapping[str, Any] | None) -> bool:
     return found is not None and all(one["passed"] for one in found["results"])
 
 
-def held_failures(found: Mapping[str, Any]) -> list[str]:
-    """The held-back tests that a check found to fail."""
-    return [one["test"] for one in found["results"] if one["passed"] is False and not one["shown"]]
+def held_failures(found: Mapping[str, Any] | None) -> list[str]:
+    """The held-back tests that a check found to fail. They run only once every shown one passed."""
+    return [one["test"] for one in found["results"] if one["passed"] is False and not one["shown"]] if found else []
 
 
 def faults_of(found: Mapping[str, Any]) -> list[str]:
@@ -420,11 +426,8 @@ class Goal:
             self.log.add(self.task, ("verdict", found))
         if faults := faults_of(found):
             return texts.FAILED.format(faults=fit("\n\n".join(faults), self.limits.one_result)) if more else None
-        if not (failed := held_failures(found)):
-            return None
-        told = sum(one["agreed"] == proposal.code and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
-        if not more or told > 1:
-            self.log.add(self.task, ("doubt", {"tests": failed}))
+        failed, told = held_failures(found), sum(one["agreed"] == proposal.code and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
+        if not failed or not more or told > 1:
             return None
         what = "The held-back test" if len(proposal.held) == 1 else f"{len(failed)} of the {len(proposal.held)} held-back tests"
         return texts.FAILED.format(faults=texts.HELD_FAILED.format(what=what))

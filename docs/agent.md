@@ -2212,12 +2212,15 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
   runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
-- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong. A second call of a model
+- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
+  are wrong. A second call of a model
   adds tests from the user's words and from what was read of the site, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
-  sources. Only its owner agrees, answers, stops and deletes.
+  sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
+- **What a page of the end says:** what was not tested, what was asked for after the yes, which tests the yes left out and whether they had failed, the files, and until when they are kept. If later work does not
+  pass, the files that had passed stand there too.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key

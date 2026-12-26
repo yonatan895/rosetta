@@ -51,8 +51,8 @@ FIRST_LOOK: Final = "Looked up for these words before you began, by a program an
 YES: Final = "The user agreed to the proposal {code}{without}. Runs may start now. Write the files, try them, and hand in."
 WITHOUT: Final = ", without these tests, which the user takes for wrong: {names}"
 UNSEEN: Final = "{n} that you never saw"
-YES_TO_THE_REST: Final = ("The user looked at the test that you did not see and takes the test for wrong, not your files. It is left out. If nothing "
-                          "else is to change, hand in again.")
+YES_AGAIN: Final = ("The user agreed again to the proposal {code}{without}. The files stay as you wrote them. If nothing else is to change, "
+                    "hand in again.")
 
 PROPOSE: Final = ("Proposes what you will build and how it will be proven, for the user's yes. Read first what the site and the manuals say, and "
                   "propose once; a changed proposal needs a new yes. The user sees what is to be decided and what is assumed with numbers, "
@@ -70,6 +70,7 @@ FIELDS: Final = {
     "proposed": (20, "what the programs do about it unless the user says otherwise: an answer, not a question"),
     "assumed": (20, "one thing"), "not_tested": (20, "one thing"), "does": (20, "what it does"),
     "may_touch": (40, "every data set, member, job and command that the programs change, or: nothing besides their output")}
+TEST_LINES_MAX: Final = 200  # of input and output, in all tests that the model proposes: a person checks each
 # The entries that a list may have, and what they are.
 LISTS: Final = {
     "to_decide": (5, ("what nothing that you read settles and the user may want otherwise, the weightiest first. Look for it once more before you "
@@ -82,7 +83,7 @@ LISTS: Final = {
                    "alone. A list or table of the site that the programs read changes one day: let them read it through a DD, and give one test a "
                    "list of its own, with every form that its page allows. That list stands in the input of the test, where the user reads it, "
                    "and a job that only tests start builds it from there. Each output is the whole output, line by line, worked out from the "
-                   "input by hand")),
+                   f"input by hand. All tests together may have {TEST_LINES_MAX} lines")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
 
 PROPOSED: Final = "The proposal is shown to the user, with all tests. Its points are numbered through, first to_decide, then assumed."
@@ -152,19 +153,24 @@ GO_ON: Final = "Go on with this work.\n\n{state}\n\nWhat you wrote before the ne
 
 NOT_ON: Final = "No goal is taken from you for {system}. You may give goals for: {systems}. Nothing was done."
 NOT_TAKEN: Final = "Nothing was started: {fault}."
+NOT_YOURS: Final = "Nothing was agreed: only who gave this goal can agree to it."
+NO_MORE: Final = "Nothing was agreed: you may not have programs written for {system} any more. You can still stop this task and delete it."
 NO_PROPOSAL: Final = "Nothing was agreed: no task waits for a yes to {code} now. A proposal that was changed has a new code; look at the task."
 NO_SUCH_TEST: Final = 'Nothing was agreed: no test that you can leave out is called "{name}". You can leave out: {names}.'
 TOO_FEW: Final = "Nothing was agreed: no test would stay. Say what is wrong with them."
 NOT_ALL: Final = "Nothing was agreed: no program can pass all of these tests, as the page says."
 NOT_AN_ANSWER: Final = "Nothing was done: that is no answer. To agree, write the line with the code below, because the code says to what."
-NO_TASK: Final = "Nothing was done: there is no task {code} of yours."
-AT_WORK: Final = "Nothing was done: the task is at work. Wait until it asks or ends, or stop it."
+NO_TASK: Final = "Nothing was done: there is no task {code} of yours. A task is kept for {days} days after its user's last order."
+AT_WORK: Final = "Nothing was done, because the task has work to do. Wait until it asks or ends, or stop it."
+TAKEN: Final = "Your answer of {at} was taken, and nothing is done twice. This is how the task stands now:"
+GIVEN_BEFORE: Final = "You gave this goal at {at}, and this is what came of it. To have it done anew, send it once more."
 HAS_ENDED: Final = "Nothing was done: this task has ended for good. Give the goal again."
 STOPPED: Final = "You stopped it. No further test run starts."
+STOPPED_BY_OTHER: Final = "Somebody else who may have programs written for {system} stopped it. No further test run starts."
 NOT_GONE: Final = (" One that is on {system} already goes on to its own end, and what it changes stays changed. Not deleted there yet: the data of {names}. "
                    "That is tried again every few minutes, and this page says when it is done.")
 ALL_GONE: Final = " The data of its test runs on {system} are deleted. What else the programs changed there stays changed."
-DELETED: Final = "Task {code} is deleted, with all that was kept of it."
+DELETED: Final = "Task {code} is deleted, with all that the service kept of it. What a chat has shown stays in the chat."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 # Why a task waits: the page adds how it goes on.
 NO_CONNECTOR: Final = "The connector of {system} gives no answer that Rosetta can read. Its operators must correct that."
@@ -175,6 +181,7 @@ RIGHTS_GONE: Final = "Your groups may no longer have programs written for {syste
 
 # For the user, about a task
 
+TEXT_CHARS_MAX: Final = 100_000  # of a goal with its tests, or of an answer
 LISTED: Final = 20  # tasks in a list, the newest
 SOURCE_NAMES: Final = {"manuals": "the manuals", "zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
 
@@ -186,12 +193,13 @@ def source_name(source: str) -> str:
 
 
 STATES: Final = {
-    "waits": "waits for its turn", "works": "at work", "asks": "asks you something", "doubts": "asks you whether a test is wrong", "proposes": "waits for your yes",
+    "waits": "waits for its turn", "works": "at work", "asks": "asks you something", "proposes": "waits for your yes",
     "paused": "waits for you", "passed": "passed all agreed tests", "not_finished": "not finished", "stopped": "stopped"}
-HEAD: Final = "**Task {code} on {system}: {state}.** Given {at}."
+HEAD: Final = "**Task {code} on {system}: {state}.** Given {at}{rests}."
+RESTS: Final = ", in this state since {at}"
 NOT_FOR_YOU: Final = ("Only its state is shown to you. To see more you must be allowed to have programs written for {system} and to read all that it "
                       "read: {sources}.")
-SO_FAR: Final = "So far {calls} calls and {runs} test runs."
+SO_FAR: Final = "So far {calls} steps and {runs} test runs."
 LAST_STEPS: Final = " The last steps:"
 NOT_YET: Final = "Only its state is shown to you, because its user has agreed to nothing yet."
 TO_AGREE: Final = "To agree to exactly this: `agree {code}`"
@@ -199,16 +207,15 @@ TO_LEAVE_OUT: Final = "To agree without tests that are wrong: `agree {code} with
 TO_ANSWER: Final = {
     "asks": ("To answer: `answer task {code}: <your answer>`. Write whole sentences: who writes the held-back tests reads your answer and not "
              "the question."),
-    "doubts": "The programs are wrong: `answer task {code}: <what is wrong, in your words>`. The model reads your words and still not the test.",
     "proposes": ("To have something changed: `answer task {code}: <what is to change>`, or for a point with a number `answer task {code}: 1: <what you "
                  "want instead>`. The model reads your words, so do not write there what a held-back test holds."),
     "paused": "To go on: `answer task {code}: go on`",
     "stopped": "To go on after all: `answer task {code}: go on`",
     "passed": "To have something changed: `answer task {code}: <what is to change>`",
     "not_finished": "To go on with it: `answer task {code}: <what it should know or do>`"}
-WHO_IS_WRONG: Final = ("Every test that the model could see passed. A test that it does not see failed twice: either the programs or this test is wrong, "
-                       "and you decide which. This is the test, and what came:")
-TEST_IS_WRONG: Final = "The test is wrong: `agree {code} without {names}`"
+WHO_IS_WRONG: Final = ("**Every test that the model could see passed. This, which it never sees, failed.** Either the programs or the test is wrong, and "
+                       "only you can say which. The model reads your answer, so write there what the programs do wrong, and not what the test holds:")
+TEST_IS_WRONG: Final = "If the test is wrong: `agree {code} without {names}`"
 TO_SEE: Final = "To see how it stands: `result of task {code}`"
 TO_STOP: Final = "To stop it: `stop task {code}`"
 TO_DECIDE: Final = "**For you to decide.** Your yes takes what is proposed here. For something else, answer with the number:"
@@ -223,11 +230,11 @@ PARTS: Final = {"to_decide": "what you are to decide", "assumed": "what is assum
 AGREED: Final = "Agreed at {at}, {left}."
 ANOTHER_YES: Final = " That cannot be changed while it works. To leave out another test, stop the task and write `agree {code} without NAME`."
 WHO_SEES: Final = ("Only you see this proposal. If you agree, everybody who may have programs written on {system} and may read what is named above sees the "
-                   "task: the goal, the tests, the programs and their results.")
+                   "task: the goal, the tests, the programs and their results, and may stop it.")
 IT_WILL_BE: Final = "**What will be built**, in the model's words:"
-FILE: Final = "**{name}** ({language}): {does}"
+THE_FILES: Final = "**The files**, in the model's words. You will start {start}:"
+FILE: Final = "**{name}** ({language}):"
 NOT_THERE: Final = "Not written yet."
-YOU_START: Final = "You will start {start}."
 TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. Nothing "
                     "runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
@@ -239,11 +246,16 @@ AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the s
                   "wrong one out.")
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
 NOT_SHOWN: Final = "**What these tests cannot show**, in the model's words:"
-LIMITS: Final = "It may make {calls} calls and {jobs} test runs, hand in {hand_ins} times, and use {tokens} tokens."
+LIMITS: Final = ("It may take {calls} steps, each a read, a file or a test run, and make {jobs} test runs. Used so far: {used} steps and {runs} test "
+                 "runs.")
 NOT_TESTED: Final = "**Not tested.** Read this first:"
 ONE_SYSTEM: Final = "Everything outside of {system}: real data, its size, the rights of other users, other releases."
 NOT_LOOKED_AT: Final = "What else the programs changed, and what a second run on the same data does."
-LEFT_AT_YES: Final = "You left these tests out when you agreed: {names}."
+LEFT_AT_YES: Final = "These tests were left out at the yes: {names}."
+FAILED_AND_LEFT: Final = "These tests failed, and the user took the tests for wrong and not the programs: {names}."
+WISHED: Final = "After the yes this was asked for too, and no test of it was agreed: {wishes}."
+NO_FILE_CHANGED: Final = " No file was changed for it."
+GOES_ON: Final = "go on"
 PART_NOT_COMPARED: Final = "Test {name} leaves out the columns that were agreed not to be compared."
 MODEL_SAYS_NOT_TESTED: Final = "In the model's words:"
 TESTED: Final = ("**Tested.** On {system} at {at}, each run in an empty place, exactly the files below (checksum {sum}) gave the agreed output in "
@@ -259,13 +271,15 @@ LAST_WORDS: Final = "**The model's last words**, checked by nobody:"
 TESTS_NOW: Final = "**The agreed tests** on the files as they are now:"
 FILES_NOW: Final = "**The files as they are now.**"
 NOT_PASSED: Final = " They did not pass, so do not use them as they are:"
-USED: Final = "Used, of what was agreed: {calls} calls, {jobs} test runs, {hand_ins} hand-ins, {tokens} tokens."
-USED_UP: Final = "What was agreed for this goal is used up. To go on, give the goal again, with what you know now."
+FILES_THAT_PASSED: Final = "**The files that passed at {at}**, with the tests of then:"
+USED: Final = "Used: {calls} steps, {jobs} test runs."
+USED_UP: Final = "What this goal may use is used up. To go on, give it again, with what you know now."
+KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
 LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run starts until they are gone, because a held-back test could be read "
                "there. Delete them, or ask somebody who may.")
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
-NO_TOOLS: Final = "The model server gives no tool calls, so no goal is taken."
+NO_TOOLS: Final = "The model server answered without a call of a tool, so no task can begin. It is asked again every minute."
 
 # Why a task ended.
 LOGON: Final = "{system} refused the logon of {what}. Nothing tries that logon again. Give the goal again when somebody corrected it."

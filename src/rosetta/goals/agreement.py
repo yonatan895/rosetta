@@ -25,7 +25,7 @@ from rosetta.coding_loop.agreement import (
 )
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.goals.place import Language
-from rosetta.goals.texts import FIELDS, LISTS
+from rosetta.goals.texts import FIELDS, LISTS, TEST_LINES_MAX
 
 CODE_CHARS = 8
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
@@ -194,6 +194,8 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
         check_test(case.test, number)
         cases.append(case)
+    if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:
+        raise NotUsable(f"the user must check every line of the tests, and these have {n} together; {TEST_LINES_MAX} are possible")
     started = {start, *(case.start for case in cases)}
     if alone := next((title.title for one in files if (title := languages[one.language]).only_started and one.name not in started), None):
         raise NotUsable(f"no other file can start one in {alone}, so the user or a test must start it")
