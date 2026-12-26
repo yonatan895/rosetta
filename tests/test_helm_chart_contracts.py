@@ -3,6 +3,7 @@ OAuth/Route, OpenObserve, collector, ServiceMonitor and explicit ingest profiles
 Operator-to-render round trips live in test_map_values and the airgap suites.
 """
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -1004,25 +1005,6 @@ def test_openwebui_is_on_by_default_and_the_bare_render_fails_closed_with_a_fixe
     )
     assert expected in r.stderr
     assert "rag-openwebui" not in r.stdout
-
-
-@pytest.mark.parametrize("key", OWUI_FAIL_CLOSED_KEYS)
-def test_openwebui_fail_closed_names_exactly_the_one_missing_input(owui_chart, key):
-    """One input at a time: a check on its neighbour, such as the administrator roles in place of the sign-in roles, shows only here."""
-    values = _bare_default_values()
-    values.update(json.loads(json.dumps(OWUI_ON)))
-    section, _, rest = key.partition(".")
-    node = values[section]
-    path = rest.split(".")
-    for part in path[:-1]:
-        node = node[part]
-    node[path[-1]] = [] if path[-1] == "cidrs" else ""
-    r = _helm_template_with_values(values, chart=owui_chart)
-    assert r.returncode != 0
-    assert f"inputs are missing: {key}. Set them, or opt out with --set openwebui.enabled=false" in r.stderr
-    # Values (host, client id, CA) never reach the diagnostic.
-    for leaked in ("docs.apps.example.internal", "docs-frontend", "FAKE-CA-BUNDLE"):
-        assert leaked not in r.stderr
 
 
 def test_openwebui_opt_out_is_byte_identical_to_a_chart_without_the_component(tmp_path):
@@ -4780,6 +4762,40 @@ SYNTHETIC = (
     "zos-", "rag-tools-", "splunk-gw", "gitlab-gw", "site-ca", "idx_other", "st:a", "1st", "F8", "zq-", "docs-admins", "staff", "TEAM",
     "team-example", "gitlab_search", "no_such_tool", "other-key", "OTHER_ENV", "SYS1", ".example", "192.0.2", "26843545", SECRET_KEY_BODY,
     "PRIVATE KEY", "junk", "%%%", "not json", "not a certificate", "app_test")
+
+
+# What each source cannot do without: how the refusal of a deployment that lacks only this begins, and what is taken away for it. Each line is
+# a round. It takes one input from each source, and never two that stand near each other.
+def _alone(missing: str, *names: str) -> list[tuple[str, ...]]:
+    return [(f"{missing}{name}. ", *name.split(", ")) for name in names]
+
+
+OF_BOTH_GATEWAYS = "teamTools.model.egress.cidrs", "gateway.apiKeySecretName", "models.reasoning.baseUrl, models.reasoning.model"  # the schema wants both or none
+ALONE = [list(filter(None, inputs)) for inputs in itertools.zip_longest(
+    _alone(OWUI_MISSING, *OWUI_FAIL_CLOSED_KEYS),
+    [*_alone(SPLUNK_MISSING, *_each("teamTools.splunk.{}", "secretName", "config", "caBundle", "splunkEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS),
+     ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", "toolResearch.splunk.secretName")],
+    [*_alone(GITLAB_MISSING, *_each("teamTools.gitlab.{}", "secretName", "config", "caBundle", "gitlabEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS),
+     (f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", "toolResearch.gitlab.secretName")],
+    [*_alone(ZOS_MISSING, *_each("zosRead.{}", "secretName", "datasetAllowlist", "ftp.host", "ftp.hostIp", "ftp.caBundle")),
+     *((f"{ZOS_MISSING}zosRead.ftp.passivePorts. ", f"zosRead.ftp.passivePorts.{end}") for end in ("first", "last")),
+     *((f"zosRead.enabled=true refused without {key}", key) for key in _each("zosRead.{}.secretName", "auditKey", "bridgeToken", "pipeSecret")),
+     ("toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName", "toolResearch.pipeSecret.secretName")])]
+
+
+def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
+    """The table above takes many away at once, and there a check that asks for its neighbour still refuses."""
+    for lacking in ALONE:
+        values = _everything()
+        for path, value in {"teamTools.splunk.authMode": "oidc", "teamTools.gitlab.authMode": "oidc", "zosRead.ftp.transportMode": "ftps",
+                            "zosRead.ftp.caBundle": SPLUNK_CA}.items():
+            set_path(values, path, value)
+        for key in itertools.chain(*(keys for _, *keys in lacking)):
+            set_path(values, key, 0 if ".passivePorts." in key else [] if key.endswith(("cidrs", "Allowlist")) else "")
+            if key == "teamTools.model.egress.cidrs":
+                set_path(values, "toolResearch.tools", ["dataset_read"])  # a gateway that the agent calls needs none
+        messages = refusals(values)
+        assert [start for start, *_ in lacking if not any(message.startswith(start) for message in messages)] == [], sorted(messages)
 
 
 def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):

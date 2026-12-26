@@ -89,8 +89,9 @@
 
    The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
    in one way: [columns, marks and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the program that
-   is stored, run and shown to the model. From JCL also go a JOB statement that says nothing of a step, a `//` at the end and empty lines
-   between statements: the job around the program has the first, and would end at the others.
+   is stored, run and shown to the model. From JCL also go a JOB statement that says nothing of a step, with a `//*MAIN` behind it
+   that only names a system, a `//` at the end and empty lines between statements: the job around the program has the first two, would end at
+   the third, and reads the others as data.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
@@ -279,3 +280,16 @@ For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the she
   A program in JCL stands in the text of its job. Which characters beyond ASCII the request for a job takes, only a real z/OSMF can show, so there a program with one is a finding before any job.
 - **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it and the step of its procedure, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
   that a logon renewed during a run goes unnoticed; and what a look every 2 seconds for up to 30 minutes costs that server. Where one is otherwise, a run ends as "not known" and never as passed.
+
+## Amendment (proposed 2026-12-26): runs that another service orders
+
+- **Status:** proposed. Built, and there wherever programs are on; nothing happens until a service with the connector's token asks. Tested with the stand-ins of both connections, never with a real z/OS.
+- **Context.** A service in a pod of its own writes programs that belong together. It must not hold the z/OS password (decision 16).
+- **Decision.** The connector runs files for it ([contract](../agent.md#runs)) and says what came, in the record of decision 6. It judges nothing and keeps nothing: the order, the tests and the log of the work are that service's.
+  Languages, proofs and the job around a program are those of the loop, and one file gives the same job as there.
+- **Several files.** One job makes each ready by the steps of its language, puts it under its name into a library of the run and starts one, which can start the others. A program in JCL or Java stands in no library, so only the run that starts it has it.
+- **What this changes: "never sent again" (decision 5).** The same order may come until it has an answer, and its job is sent again when nobody can say whether the first one came. Its first steps make a data set that must be new, so z/OS ends a second job before any
+  program. The number with which a job proves its end is made of the whole order and of the finished job. So another order under this id, or a job from before the settings changed, is seen and never read as this one.
+- **What stays open.** A program can run twice under one id if it deletes all that its own job made, and a second job is there already, or JES shows nothing of the first and the connector was restarted.
+- **Afterwards** the service deletes the run, before it starts the next one: a held-back input stands there. Data sets and jobs of runs are known by their names (`run_ids.py`), so the tools with which a model reads can refuse them.
+- **How files start each other** was tried on MVS 3.8: a JCL step and an exec a load module, a CLIST and an exec another exec, a module another one. From IBM's books alone: the return code that a CLIST has of an exec, an exec that starts a CLIST, `CALL` in COBOL.

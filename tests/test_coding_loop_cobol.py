@@ -2,10 +2,12 @@
 language. The messages of the compiler, the binder and Language Environment are written here in the form that IBM's books show."""
 
 import json
+import time
 import types
 
 import pytest
 
+from rosetta.coding_loop.described import described
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import End
@@ -13,6 +15,7 @@ from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.zos_jobs.endpoint import job_system
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
+    DESCRIBED,
     OTHERS,
     PREFIX,
     PROGRAMS,
@@ -64,6 +67,22 @@ def test_what_the_compiler_said_is_told_under_the_programs_own_lines():
                                     *(f"IGYPS2121-S X{n} is not defined." for n in (12, 13, 14)), "Not shown: 3 more."]
 
 
+def test_a_language_that_a_file_describes_costs_time_only_in_step_with_the_length_of_the_text():
+    """A site writes the forms of text itself, and nothing else runs in the connector meanwhile. With one search for a whole form, or the program read
+    again for each message, the longest texts took from 10 seconds to many minutes."""
+    spoken = described("site4", DESCRIBED["cobol"] | {
+        "uncounted": "CBL", "wrong": [{"has": "A *B *C * D", "tell": "no."}, {"first_line": "*REXX*", "tell": "this is REXX."}]})
+    program = ["       CBL X", *(f"           CALL 'X{n}'." for n in range(3398)), "       PROGRAM-ID. TOTALS."]
+    listing = ["9" * 5000 + " IGYPS2121-S   X.", *(f"{n:>7}  IGYPS2121-S   X{n} is not defined." for n in range(1, 2001))]
+    unknown = [f" IEW2456E 9207 SYMBOL Y{n} UNRESOLVED.  MEMBER COULD NOT BE INCLUDED." for n in range(2000)]
+    ran = [f" CEE3207S Exception {n}. From compile unit TOTALS at entry point TOTALS at statement {n} at address 0001." for n in range(1, 2001)]
+    began = time.process_time()
+    assert spoken.fault(["1 REXX", *["A B C" + " " * 65 + "+"] * 1700, *[" " * 70 + "+"] * 1698, "E"]) == "The program was not run. Line 1: this is REXX."
+    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:2] == ["Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
+    assert spoken.ended(left(program, CEEMSG=ran), None)[:2] == ["Line 2: CALL 'X0'.", "  CEE3207S Exception 1."]
+    assert time.process_time() - began < 2  # it takes 0.05
+
+
 def test_what_the_binder_said_is_told_under_the_call_of_the_name():
     warned = ["      5  IGYDS1089-W   A warning."]
     bound = [" IEW2454W 9203 SYMBOL WEAK UNRESOLVED.  NO AUTOCALL (NCAL) SPECIFIED.",
@@ -77,9 +96,10 @@ def test_what_the_binder_said_is_told_under_the_call_of_the_name():
 @pytest.mark.parametrize("change, words", [
     (lambda text: f"CBL ARITH(EXTEND),NOFLAGSTD\n{text}\n      *{'-' * 80}\n{'           DISPLAY TOTAL':<66}*> a comment that goes on", None),
     (lambda text: f"//COB EXEC IGYWCLG\n//COBOL.SYSIN DD *\n{text}\n/*", "Line 1: this is JCL. Give the source alone."),
+    (lambda text: f"{text}\n/*\n//", "Line 14: this is JCL. Give the source alone."),
     (lambda text: text.replace("AMOUNT", f"AMOUNT{'':45}"), "Line 10: the compiler does not read what stands behind column 72."),
     (lambda text: f"000100 process apost,nof\n{text}", "Line 1: FLAG can hide messages of the compiler."),
-], ids=["good", "inside its job", "too long a line", "options over ours"])
+], ids=["good", "inside its job", "a job behind it", "too long a line", "options over ours"])
 def test_what_would_go_wrong_without_a_word_of_the_compiler_is_refused_before_a_job(change, words):
     fault = COBOL.fault(change("\n".join(SOURCE if words else COBOL.copies)).split("\n"))
     assert fault == (words and f"The program was not run. {words}")

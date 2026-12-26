@@ -15,6 +15,7 @@ import random
 import re
 import signal
 import sqlite3
+import time
 import types
 from dataclasses import replace
 from pathlib import Path
@@ -1413,7 +1414,7 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
 
 
 @pytest.mark.parametrize("text, starts", [
-    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
+    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* 1\nADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
 def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
     rexx = language("rexx")
@@ -1461,6 +1462,15 @@ def test_a_clist_that_tso_would_read_otherwise_than_it_stands_is_refused_before_
     for wrong, word in ((["PROFILE NOMS"], "NOMSGID"), (["PROF + /* QUIET */", "  NOMSG"], "NOMSGID"), (["WRITE IKJ56500I COMMAND &C NOT FOUND"], "WRITE"),
                         (["IF &RC > 0 THEN +", "  writenr &str( ikj56526i STMT 4)"], "WRITE")):
         assert word in (told := fault(["PROC 0", *wrong])) and told.startswith("The program was not run. Line 2: "), wrong
+
+
+def test_the_check_of_a_clist_takes_time_only_in_step_with_its_length():
+    """Nothing else runs in the connector meanwhile. A search that began again at each such word took 40 seconds for this one statement."""
+    statement = ["PROF " * 14 + "+"] * 3400
+    started = time.process_time()
+    assert language("clist").fault(["PROC 0", *statement, "MSGID"]) is None
+    assert "NOMSGID" in language("clist").fault(["PROC 0", *statement, "NOMSGID"])
+    assert time.process_time() - started < 5
 
 
 @program("SHOWS A MESSAGE")
@@ -1737,10 +1747,10 @@ def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path
 
 @pytest.mark.parametrize("tells, name, ran, code, unknown", [
     (True, "SAYS 0, ENDS 8", Ran.ENDED, 8, None), (True, "SAYS 8, ENDS 0", Ran.ENDED, 0, None), (False, "SAYS 0, ENDS 8", Ran.NOT_KNOWN, None, Unknown.NO_CODES),
-    (False, "ABEND", Ran.ABNORMAL, None, None), (True, "FILLS THE LOG", Ran.NOT_KNOWN, None, Unknown.TOO_LONG)])
-def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, tells, name, ran, code, unknown):
+    (False, "ABEND", Ran.ABNORMAL, None, None), (False, "REFUSED", Ran.REFUSED, None, None), (True, "FILLS THE LOG", Ran.NOT_KNOWN, None, Unknown.TOO_LONG)])
+def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, made, tells, name, ran, code, unknown):
     zos.tells = tells
-    done, _ = World(tmp_path / "w", zos, "spool").play(name)
+    done, _ = World(tmp_path / "w", zos, "spool", language="made" if name == "REFUSED" else "rexx").play(name)
     first = done.runs[0].evidence
     assert (first.ran, first.return_code, first.unknown) == (ran, code, unknown)
     if unknown:
@@ -2041,8 +2051,8 @@ def test_every_language_fits_into_a_run_of_nine_files_with_the_longest_names(tmp
             others = [name for name in (*LANGUAGES, "site4") if library_of(language(name))]
             files = [(f"FILE{n}ABC", (*others, *others)[n] if n < 8 else spoken, ("public class Any {}",)) for n in range(9)]
             jcl = runs.jcl("J00A0000", "0" * 16, replace(together(*files), argument="X" * 40))
-            assert max(map(len, jcl)) <= 71
             job = re.sub(r",\n// +", ",", "\n".join(jcl))
+            assert max(map(len, jcl)) <= 71 and (spoken == "jcl" or re.search(rf"//GO +EXEC PGM=\w+,REGION={language(spoken).region},", job))
             names, made = re.findall(r"(?m)^//(\S+) +EXEC ", job), re.findall(r"DSN=(\S+?),DISP=\(NEW", job)
             made = [name for name in made if name != f"{run}.RC"]  # one of several steps makes it
             assert len(set(names)) == len(names) > 15 < len(made) == len(set(made)) and set(re.findall(r"DSN=\*\.(\w+)\.", job)) <= set(names)
@@ -2089,6 +2099,7 @@ def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
     """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
     assert KNOWN.keys() >= LANGUAGES.keys()
     assert [spoken.name for spoken in KNOWN.values() if tuple(spoken.repair(spoken.copies)) != spoken.copies] == []
+    assert tuple(KNOWN["rexx"].repair(["say 1 /* not //* 2 */"])) == ("say 1 /* not // * 2 */",)
     loop = Path(loops.__file__).parent
     named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
     for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):
