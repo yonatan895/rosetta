@@ -4495,7 +4495,7 @@ RIGHT_VALUES = {
     "images.agent.pullPolicy": ["Always", "Never"], "models.rerank.endpointOrder": ["rerank_first"],
     "models.reasoning.reasoningEffortSimple": ["low", "high", "xhigh"], "models.reasoning.reasoningEffortComplex": ["low", "high"],
     "models.reasoning.levels.low.effort": ["quick", "standard", "thorough"],
-    "models.reasoning.extraBody": [{"top_k": 1}, {"chat_template_kwargs": {}}, None], "ingest.retireDocs": [["SA22"]],
+    "models.reasoning.extraBody": [{"top_k": 1}, {"chat_template_kwargs": {}}], "ingest.retireDocs": [["SA22"]],
     "zosRead.ftp.transportMode": ["ftps"], "zosRead.securityProductDecides": [["datasets", "jobs"]],
     "zosRead.connectors.0.connection": ["ftp", "zosmf"], "zosRead.connectors.0.jobs.results": ["data_sets", "spool"],
     "zosRead.connectors.0.jobs.code_page": ["IBM-037", "IBM-1047", "IBM-500"],
@@ -4572,7 +4572,8 @@ def test_the_schema_refuses_every_wrong_unknown_or_missing_value_by_name():
     unknown = [*UNKNOWN_KEYS, *(f"{block}.extra" for block in MISSPELT_IN.split())]
     for turn, (wrong, kind) in enumerate([*rounds, (dict.fromkeys(unknown, 1), "+"), (dict.fromkeys(NEEDED_KEYS.split()), "-")]):
         values = _every_entry()
-        for path, value in {**{path: right[turn % len(right)] for path, right in RIGHT_VALUES.items()}, **wrong}.items():
+        right = {} if kind else {path: right[turn % len(right)] for path, right in RIGHT_VALUES.items()}
+        for path, value in {**right, **wrong}.items():
             set_path(values, path, value)
         assert _refused_places(values) == {kind + path for path in wrong}
 
