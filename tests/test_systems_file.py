@@ -301,14 +301,17 @@ def test_the_output_of_programs_is_opened_for_one_connector_and_the_deploy_names
                 _selected(tmp_path, text))
 
 
-def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path):
-    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ")
+@pytest.mark.parametrize(("field", "variable", "kind", "what"), [
+    ("program_reader", "MCP_PROGRAM_READER", "programs", "load modules"),
+    ("java_reader", "MCP_JAVA_READER", "Java classes", "Java classes and jars in z/OS UNIX")])
+def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path, field, variable, kind, what):
+    text = EXAMPLE.replace(f"    # {field}: ", f"    {field}: ")
     without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
     assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
-    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_PROGRAM_READER"] == "true"
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])[variable] == "true"
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
-    assert [one.program_reader for one in systems.connectors] == [False, True]
-    assert ("    programs: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the load modules that the "
+    assert [getattr(one, field) for one in systems.connectors] == [False, True]
+    assert (f"    {kind}: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the {what} that the "
             "z/OS user may read") in systems_file.describe(_selected(tmp_path, text))
 
 

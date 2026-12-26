@@ -61,6 +61,7 @@ FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
     "token_secret": ("ZOS_BRIDGE_TOKEN_SECRET", _TEXT),
     "spool_dds": ("ZOS_READ_SPOOL_DDS", {"type": "array", "minItems": 1, "items": _TEXT}),
     "program_reader": ("ZOS_READ_PROGRAM_READER", {"type": "boolean"}),
+    "java_reader": ("ZOS_READ_JAVA_READER", {"type": "boolean"}),
     "ftp.host": ("ZOS_FTP_HOST", _TEXT),
     "ftp.host_ip": ("ZOS_FTP_HOST_IP", _TEXT),
     "ftp.port": ("ZOS_FTP_PORT", _PORT),
@@ -496,6 +497,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
         if entry["enabled"] and own.get("ZOS_READ_PROGRAM_READER") == "true":
             lines.append(f"    programs: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the load modules "
                          "that the z/OS user may read")
+        if entry["enabled"] and own.get("ZOS_READ_JAVA_READER") == "true":
+            lines.append(f"    Java classes: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the Java "
+                         "classes and jars in z/OS UNIX that the z/OS user may read")
         if jobs := entry.get("jobs"):
             lines.append(f"    jobs on {jobs['system']}: " + (
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "

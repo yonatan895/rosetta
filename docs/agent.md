@@ -1434,6 +1434,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`), `section`, `offset`, `bytes_at_psw` |
+| `zos_java_text` (proposed) | [one Java class](#java-reader) of a z/OS UNIX file, as text | `path`, optionally `class`, `method`, and `line` or `offset` |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
 | `read_file` | one file of a GitLab project | `project`, `file_path`, optionally `ref` |
@@ -2312,6 +2313,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
 | `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of one of its files |
 | `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
+| `zos_java_text` (proposed) | one binary `RETR` of the path |
 
 - **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
 - **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
@@ -2319,6 +2321,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - **Size.** A read keeps the start of the text. A job log over the limit keeps a start, a quarter of the limit, and its end, with a mark where the middle is missing. One too long to receive whole (16 MiB or 8 s) keeps only its start ([limits](deploy.md#limits-file)).
 - <a id="job-output"></a>**Output of programs** (proposed), where the site [lists DD names](deploy.md#job-output). Without `ddname` the answer lists these files with number, step, procedure step and size, and counts the others. Several files of one name bring that list and none is read: each can be another step's. A file comes as its first 150 and last 50 lines, with the places of a dump's headings; `from_line` or `find` bring others, within the same limits.
 - <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, what is called, files and messages; `place` the instructions around an offset and where their fields were set; `part` the lines from an offset on, for an assembler program as statements. An offset counts in the section named, else in the program. A line with `?` only looks like an instruction. A program object, a member that did not arrive whole or one that is too large is refused with its own code.
+- <a id="java-reader"></a>**Java classes** (proposed, [ADR-0031](adr/0031-java-reader.md)), where the site [switched it on](deploy.md#java-reader). `path` alone shows what a class holds, or which classes are in a jar; `line` the instructions of a source line and what they call; `method` those of a method, which `offset` continues. A class without line numbers says so. Only the form of the path is checked here: z/OS decides, and each refused path counts as a [refused name](deploy.md#zos-no-lists). A file that is no class, is damaged or is too large is refused with its own code.
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 

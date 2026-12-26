@@ -4720,3 +4720,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Java classes can be read as text (proposed 2026-12-26)
+
+- New key `ZOS_READ_JAVA_READER`, or `java_reader` in the systems file, off by default: the model can look into a compiled Java class in z/OS UNIX and find
+  the line of a stack trace. Read first [who can then read what](deploy.md#java-reader).
+- You do nothing.
+
+Nothing is removed from the extension surface.
