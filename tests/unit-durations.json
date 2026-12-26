@@ -6469,7 +6469,6 @@
 "tests/test_ops_cli.py::test_status_mapping_and_no_server_text_echo[422-7-request_rejected]": 23,
 "tests/test_ops_cli.py::test_stream_never_prints_a_completed_answer_without_final[error_event-chunks1-stream_failed]": 28,
 "tests/test_ops_cli.py::test_tls_verification_is_enforced_and_ca_file_is_honoured": 135,
-"tests/test_packing_diagnostic.py::test_profiles_parse_and_apply_through_settings_validation": 30,
 "tests/test_parallel_guard.py::test_escapes_dollars_when_systemd_lacks_no_expand": 134,
 "tests/test_parallel_guard.py::test_forwards_exact_argv_under_the_memory_cap": 83,
 "tests/test_parallel_guard.py::test_missing_systemd_run_refuses_unless_no_memory_cap": 49,

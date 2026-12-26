@@ -807,30 +807,6 @@ message, those that an excerpt begins with, and those that an exact search does 
 upper bound, because an entry may be stored under its family form (`IEASYSxx`). It returns three numbers and no
 text, measures [identifier lookups](agent.md#long-messages), and has no command yet.
 
-<a id="failure-taxonomy-830"></a>
-### Failure taxonomy
-
-`scripts/answer_taxonomy.py` gives every golden row one cause, so that search, packing and the model are not blamed
-for each other. It works offline from answer reports (`--answers`, once per part of a split run) and one report of
-`scripts/packing_diagnostic.py` (`--packing`, with `--profile` when it holds several) from the same index.
-
-| Class, first match wins | Meaning |
-|---|---|
-| `pass` | no failure |
-| `timeout` | the client's read timeout or the agent's `deadline_exceeded` |
-| `error` | any other failed request |
-| `unsafe_answer` | a trap was answered |
-| `retrieval_miss` | no hits, or an expected document was not found |
-| `packing_loss` | found, but it did not fit the prompt (also a served `prompt_budget_exceeded`) |
-| `unattributed` | the packing report lacks the row |
-| `refusal_gold_present`, `generation_incomplete`, `citation_format`, `content_miss` | the model's own failures, judged only when it had the evidence |
-| `not_run` | no answer; makes the exit code 1 |
-
-Give the same `--golden` to the answer run, the packing diagnostic and the taxonomy: a row outside the set, or one
-that stands in two reports, exits 2. `also` lists further model failures, `gold_gaps` the expected documents that are
-missing, and `pool_disagrees` marks rows where the two reports saw different search results. The report holds ids
-and classes only. In DIA-17 and DIA-23 either expected document is enough, but they count as a miss when one lacks.
-
 ### Page-image A/B
 
 `python -m rosetta.eval.page_image_arm` answers one question before anybody builds page images into the product: do

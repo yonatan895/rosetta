@@ -1,7 +1,7 @@
 # xhigh answer baseline (record)
 
 Status: dated record for issue #830 criteria 1 and 2, runs 2026-10-22 to 2026-10-23. Tool:
-[`scripts/answer_taxonomy.py`](../../scripts/answer_taxonomy.py) ([taxonomy](../eval.md#failure-taxonomy-830)). Candidate: `main` `308f70b`.
+`scripts/answer_taxonomy.py` (in the history only). Candidate: `main` `308f70b`.
 Identifiers, counts, classes, states and latencies only: no query, answer, reasoning or manual text. Raw reports stay outside git.
 
 ## Setup
