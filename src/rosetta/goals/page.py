@@ -6,7 +6,8 @@ stands first.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -18,6 +19,7 @@ from rosetta.goals.goal import (
     agreed,
     files,
     held_failures,
+    left_of,
     passed,
     proposal_of,
     runs_of,
@@ -27,7 +29,7 @@ from rosetta.goals.goal import (
     verdict,
 )
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Row, newest, of, since
+from rosetta.goals.log import TURN, Row, newest, of, since
 from rosetta.goals.loop import calls_of, tokens_of
 from rosetta.goals.place import evidence_of
 
@@ -37,7 +39,7 @@ STEPS_SHOWN = 10
 ENDED = ("passed", "not_finished", "stopped")
 LIVE = ("works", "asks", "proposes", "paused")
 LAST = ("task", "order", "end", "stopped")  # the newest of these says how long a task is kept
-SMALL = (*LAST, "question", "asked", "cannot", "proposal", "yes", "file", "verdict", "read")  # for a list
+SMALL = (*LAST, *TURN, "asked", "cannot", "proposal", "yes", "file", "verdict", "read")  # for a list
 
 Part = tuple[str, list[str]]  # "say": our sentences; "model": words of the model; "form" and "data": a block; or the language of a file
 
@@ -59,9 +61,9 @@ class Page:
 
 def state_of(rows: Sequence[Row]) -> str:
     """One of the keys of `texts.STATES` but "waits"."""
-    now = since(list(rows), "question")
+    now = since(list(rows), *TURN)
     if stop := newest(now, "stopped"):
-        return "stopped" if stop["final"] else "paused"
+        return "stopped" if stop["reason"] == "user" else "paused"
     if not of(now, "end"):
         return "works"
     if of(now, "asked"):
@@ -72,14 +74,9 @@ def state_of(rows: Sequence[Row]) -> str:
     return "passed" if proposal and passed(verdict(rows, proposal)) else "not_finished"
 
 
-def stopped_by_user(rows: Sequence[Row]) -> bool:
-    """So that a word of its user takes it up again."""
-    return state_of(rows) == "stopped" and newest(rows, "stopped")["reason"] == "user"  # type: ignore[index]
-
-
 def seen(rows: Sequence[Row]) -> bool:
     """Whether its user has given an order since it came to rest, and so knows how it stands."""
-    return next(row.kind for row in reversed(rows) if row.kind in LAST) == "order" or stopped_by_user(rows)
+    return next(row.kind for row in reversed(rows) if row.kind in LAST) == "order" or state_of(rows) == "stopped"
 
 
 def sources(rows: Sequence[Row]) -> list[str]:
@@ -151,8 +148,8 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
 
 def _runs_left(rows: Sequence[Row], system: str) -> str:
     """What is true now of the runs of a task that was stopped."""
-    gone, runs = {body["id"] for body in of(rows, "cleared")}, [body["id"] for body in runs_of(rows)]
-    left = [run for run in runs if run not in gone]
+    runs = {body["id"] for body in runs_of(rows)}
+    left = [run for run in left_of(rows) if run in runs]
     return texts.NOT_GONE.format(system=system, names=", ".join(left)) if left else texts.ALL_GONE.format(system=system) if runs else ""
 
 
@@ -186,7 +183,7 @@ def _own_ways(out: Page, code: str, state: str, rows: Sequence[Row], used_up: bo
     if state == "not_finished" and (proposal := agreed(rows)) and (failed := held_failures(verdict(rows, proposal))):
         yes = newest(rows, "yes") or {}
         lines.append(texts.TEST_IS_WRONG.format(code=yes["code"], names=", ".join([*yes["without"], *failed])))
-    if state in texts.TO_ANSWER and (state != "stopped" or stopped_by_user(rows)):
+    if state in texts.TO_ANSWER:
         lines.append(texts.USED_UP if used_up and state in ENDED else texts.TO_ANSWER[state].format(code=code))
     if state == "works":  # else the chat would put an end into the field where an answer is asked for
         out.orders += [f"result of task {code}", f"stop task {code}"]
@@ -215,6 +212,8 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=", ".join(new)) if new else ""),
             *([texts.ADDED.format(names=added)] if added else []), *([texts.KNOWN_ARE.format(names=known)] if known else []), *([] if new else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
+    if alone := _never_started(proposal, {}):
+        out.say(texts.NOT_BY_ITSELF.format(names=", ".join(alone)))
     if pairs := proposal.against():
         out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
     out.block("model", proposal.may_touch, texts.MAY_CHANGE)
@@ -245,6 +244,7 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     first = [texts.ONE_SYSTEM.format(system=proposal.system), texts.NOT_LOOKED_AT, *_left_out(rows), *_wishes(rows)]
     first += [texts.PART_NOT_COMPARED.format(name=case.test.name) for case in proposal.cases if case.test.not_compared]
     first += [] if _new(rows, proposal) else [texts.NOT_NEW]
+    first += [texts.NEVER_STARTED.format(name=name) for name in _never_started(proposal, files(rows, proposal))]
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first))
     out.block("model", proposal.not_tested, texts.MODEL_SAYS_NOT_TESTED)
     ended = next(row.at for row in reversed(rows) if row.kind == "verdict")
@@ -257,6 +257,16 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.block("model", "\n".join((proposal.goal, *proposal.points)), texts.RESTS_ON)
     out.block("data", "\n".join(_reads(rows)))
     out.block("model", told, texts.LAST_WORDS)
+
+
+def _never_started(proposal: Proposal, stored: Mapping[str, str]) -> list[str]:
+    """The files that no test starts and that none which is started names, also not through another one."""
+    reached, new = set[str](), {case.start for case in proposal.cases}
+    while new:
+        reached |= new
+        words = "\n".join(stored.get(name, "") for name in new)
+        new = {one.name for one in proposal.files if one.name not in reached and re.search(rf"(?<![\w@#$]){one.name}(?![\w@#$])", words, re.IGNORECASE)}
+    return [one.name for one in proposal.files if one.name not in reached]
 
 
 def _left_out(rows: Sequence[Row]) -> list[str]:

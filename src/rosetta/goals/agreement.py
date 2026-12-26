@@ -108,7 +108,7 @@ class Proposal:
         Of the added ones, a case that the model knows from another test or from these `words` is shown to it, and left out when it says the
         same. Where `one_new` must be held back, `NotUsable` says why these tests do not tell a right program from a wrong one; but where two
         shown ones contradict each other the user must say more first."""
-        names = {case.test.name for case in self.cases}
+        names = {case.test.name.lower() for case in self.cases}
         theirs, more = ([_named_apart(test, names) for test in tests] for tests in (users, added))
         own = [case.test for case in self.cases if case.start == self.start]
         said = {replace(test, name="") for test in (*own, *theirs)}
@@ -144,11 +144,12 @@ def plain(name: str) -> str:
 
 
 def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
+    """Apart in more than capitals, because a user who leaves a test out may write its name in any."""
     name, at = test.name, 1
-    while name in names:
+    while name.lower() in names:
         at += 1
         name = f"{test.name[:36]} {at}"
-    names.add(name)
+    names.add(name.lower())
     return replace(test, name=name)
 
 

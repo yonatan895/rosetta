@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.agreement import AgreedTest, NotUsable, check_test, checksum
-from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.goals import texts
@@ -30,7 +30,7 @@ from rosetta.goals.agreement import (
     test_of,
 )
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, newest, of, since
+from rosetta.goals.log import TURN, Log, Row, newest, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, fit
 from rosetta.goals.place import (
     NOT_KNOWN,
@@ -46,6 +46,8 @@ from rosetta.goals.refused import Statement, refused
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
+HELD_RECORD_MIN, IN_A_LINE_MIN = 4, 8  # characters of a held-back test that hide a line, and of its output within a longer line
+SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
 _TEXT: Mapping[str, Any] = {"type": "string"}
 type Second = Callable[[str, str, Callable[[Sequence[AgreedTest]], Proposal]], Awaitable[Proposal]]
 type Explain = Callable[[Sequence[str], str, Sequence[Statement]], Awaitable[str]]
@@ -84,6 +86,33 @@ def given_up(rows: Sequence[Row]) -> list[tuple[str, Any]]:
     """The rows for runs that nobody waits for any more. What comes of them is not known, so whoever goes on makes new ones."""
     ended = {body["id"] for body in of(rows, "ran")}
     return [("ran", {"id": body["id"], "evidence": NOT_KNOWN, "sent": True, "job": {}}) for body in of(rows, "job") if body["id"] not in ended]
+
+
+def left_of(rows: Sequence[Row]) -> dict[str, str | None]:
+    """The runs whose data may still be on z/OS, each with the number of its job where that is known."""
+    gone, numbers = {body["id"] for body in of(rows, "cleared")}, {body["id"]: body["job"].get("number") for body in of(rows, "ran")}
+    return {body["id"]: numbers.get(body["id"]) for body in of(rows, "job") if body["id"] not in gone}
+
+
+def without_held(text: str, rows: Sequence[Row], hides: Callable[[str], bool] = lambda _: False) -> str:
+    """What comes back from the site, without the lines that hold words of a held-back test, and those that `hides` names. A read may meet
+    them there and so may a later run, because a program can keep what it was given. A short output such as NONE stands in many texts, so it
+    hides only a line that is nothing else."""
+    known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
+    held = [test for test in [*map(test_of, rows[0].body["tests"]), *(
+        case.test for body in of(rows, "proposal") for case in proposal_from(body["text"]).cases)] if not test.shown]
+
+    def words(records: Iterable[str]) -> set[str]:
+        return {word for word in map(str.strip, records) if len(word) >= HELD_RECORD_MIN and _json(word)[1:-1] not in known}
+    given, wanted = words(word for test in held for word in (*test.input, test.argument)), words(word for test in held for word in test.output)
+    inside = given | {word for word in wanted if len(word) >= IN_A_LINE_MIN}
+    lines = text.split("\n")
+    kept = [line for line in lines if line.strip() not in wanted and not any(word in line for word in inside) and not hides(line)]
+    return "\n".join(kept) + (f"\n{texts.LEFT_OUT.format(n=len(lines) - len(kept))}" if len(kept) < len(lines) else "")
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
@@ -172,12 +201,12 @@ def tests_text(tests: Sequence[AgreedTest], start: str = "") -> str:
 
 class Goal:
     """One goal of a user on the test system of `place`. `second` writes the tests that are held back; `explain` gives what the manuals say
-    of a finding: of its messages, its code and the statements that were refused."""
+    of a finding: of its messages, its code and the statements that were refused; `may` raises `Stop` when nobody may act for the user."""
 
     def __init__(self, log: Log, task: str, place: Place, spoken: Spoken, second: Second, explain: Explain, limits: Limits,
-                 sleep: Callable[[float], Awaitable[None]]) -> None:
+                 sleep: Callable[[float], Awaitable[None]], may: Callable[[], None]) -> None:
         self.log, self.task, self.place, self.spoken, self.second, self.limits = log, task, place, spoken, second, limits
-        self._explain, self._sleep = explain, sleep
+        self._explain, self._sleep, self._may = explain, sleep, may
 
     def rows(self) -> list[Row]:
         return self.log.rows(self.task)
@@ -319,6 +348,7 @@ class Goal:
         found = await self._run(call, case, proposal, stored, keep=len(proposal.cases))
         wrote = self._wrote(proposal, case)
         ok, text = judged(case, found, wrote, self.place.system) if name else (False, tried(found, wrote, self.place.system))
+        text = without_held(text, self.rows())
         return text if ok else text + await self._explained(found, _with_languages(proposal, stored), case.start)
 
     async def _explained(self, found: Evidence, files_: Mapping[str, tuple[str, str]], start: str) -> str:
@@ -356,7 +386,7 @@ class Goal:
             job = next((one for one in jobs if one["id"] not in ended), None)
             if job is None:
                 done = [ended[one["id"]] for one in jobs if one["work"] == work]
-                if done and (not not_tested(done[-1]) or len(done) > 1):
+                if done and (not not_tested(done[-1]) or sum(one["work"] == work for one in of(since(rows, *TURN), "job")) > 1):
                     return done[-1]
                 await self._clear(rows)
                 if len(runs_of(rows)) >= self.limits.jobs - keep:
@@ -368,8 +398,9 @@ class Goal:
             await self._finish(job)
 
     async def _finish(self, job: Mapping[str, Any]) -> None:
-        """Send a run, or after a restart send the same one again, and write down how it ended."""
-        sent, at = next((row.body, row.at) for row in self.rows() if row.kind == "sent" and row.body["id"] == job["id"])
+        """Send a run, or after a restart send the same one again, and write down how it ended. While it goes on there, or nothing is known of it,
+        it is never given up: then the task waits for its user, and the same run is looked at again."""
+        sent = next(body for body in of(self.rows(), "sent") if body["id"] == job["id"])
         evidence: Mapping[str, Any] = NOT_KNOWN
         where: Mapping[str, Any] = {}
         taken = True
@@ -382,30 +413,29 @@ class Goal:
             where = seen.job
             return seen
         try:
-            seen = await self._until(look, lambda seen: seen.state not in ("waiting", "running"), at)
-            evidence = seen and seen.evidence or NOT_KNOWN
+            seen = await self._until(look, lambda seen: seen.state not in ("waiting", "running"))
+            if seen.state in ("waiting", "running"):
+                raise Stop("run", texts.RUN_LONG.format(system=self.place.system, minutes=f"{self.limits.run_minutes:g}",
+                                                         job=" ".join(filter(None, (where.get("name"), where.get("number")))) or job["id"]))
+            evidence = seen.evidence or NOT_KNOWN
         except CannotRun as fault:
             evidence, taken = {"ran": Ran.REFUSED, "said": [fault.text], "file": fault.file or None}, False
         except OtherRun:
             pass
         self.log.add(self.task, ("ran", {"id": job["id"], "evidence": evidence, "sent": taken, "job": where}))
-        if evidence.get("unknown") == Unknown.LOGON:
-            raise Stop("logon", texts.LOGON.format(system=self.place.system, what="the test runs"))
         await self._clear(self.rows())
         if evidence["ran"] == Ran.NOT_STARTED and evidence.get("said"):  # no other run changes that
-            raise Stop("system", texts.LACKS.format(system=self.place.system, said=" ".join(evidence["said"])), final=False)
+            raise Stop("system", texts.LACKS.format(system=self.place.system, said=" ".join(evidence["said"])))
 
     async def _clear(self, rows: Sequence[Row]) -> None:
         """Delete what ended runs left, so that no later run can read a held-back test there; `Stop` when something of it stays."""
-        gone = {body["id"] for body in of(rows, "cleared")}
-        for run_id, number in [(body["id"], body["job"].get("number")) for body in of(rows, "ran") if body["id"] not in gone]:
-            left = await self._until(partial(self.place.delete, run_id, number), lambda left: not left, self.log.clock())
-            if left is None or left:
-                raise Stop("left", texts.LEFT.format(names=", ".join(left or [f"the run {run_id}"])), final=False)
+        for run_id, number in left_of(rows).items():
+            if left := await self._until(partial(self.place.delete, run_id, number), lambda left: not left):
+                raise Stop("left", texts.LEFT.format(names=", ".join(left)))
             self.log.add(self.task, ("cleared", {"id": run_id}))
 
-    async def _until[T](self, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], since_: float) -> T | None:
-        return await asked(self.place, ask, ended, since_ + self.limits.run_minutes * 60, self.log.clock, self.limits.look_s, self._sleep)
+    async def _until[T](self, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool]) -> T:
+        return await asked(self.place, ask, ended, self.limits, self.log.clock, self._sleep, self._may)
 
     async def gate(self, may: bool) -> str | None:
         """The model says that it is done: what is missing, or None when its turn ends. When every shown test passed and a held-back one did
@@ -427,7 +457,7 @@ class Goal:
             found = await self._check(proposal, stored)
             self.log.add(self.task, ("verdict", found))
         if faults := faults_of(found):
-            return texts.FAILED.format(faults=fit("\n\n".join(faults), self.limits.one_result)) if more else None
+            return texts.FAILED.format(faults=fit(without_held("\n\n".join(faults), self.rows()), self.limits.one_result)) if more else None
         failed, told = held_failures(found), sum(one["agreed"] == proposal.code and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
         if not failed or not more or told > 1:
             return None
@@ -472,21 +502,25 @@ class Goal:
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 
-async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], until: float, clock: Callable[[], float],
-                   every_s: float, sleep: Callable[[float], Awaitable[None]]) -> T | None:
-    """The connector's answer, asked again until it has `ended` or the time is over: the last one then, None where none came. When a
-    person must act first, the task ends."""
-    last: T | None = None
+async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], limits: Limits, clock: Callable[[], float],
+                   sleep: Callable[[float], Awaitable[None]], may: Callable[[], None]) -> T:
+    """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time begins anew after a call that
+    got no answer, since nothing is known then. So it is asked for as long as the worker `may` act for its user, who gives that a `Stop`."""
+    until, wait = clock() + limits.run_minutes * 60, limits.look_s
     while True:
+        may()
         try:
-            if ended(last := await ask()):
-                return last
+            last = await ask()
         except NotReady as fault:
             if fault.final:
-                raise Stop("connector", texts.CONNECTOR.format(system=place.system, text=fault.text)) from None
-        if clock() > until:
-            return last
-        await sleep(every_s)
+                raise Stop("connector", texts.CONNECTOR.format(system=place.system, text=fault.text.rstrip("."))) from None
+            place.silent_since = place.silent_since or clock()
+            until, wait = clock() + limits.run_minutes * 60, min(2 * wait, SILENT_S)
+        else:
+            place.silent_since, wait = None, limits.look_s
+            if ended(last) or clock() > until:
+                return last
+        await sleep(wait)
 
 
 def _not_written(proposal: Proposal, stored: Mapping[str, str]) -> str:

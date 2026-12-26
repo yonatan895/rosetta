@@ -2219,6 +2219,8 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
+- **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
+  same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
 - **What a page of the end says:** what was not tested, what was asked for after the yes, which tests the yes left out and whether they had failed, the files, and until when they are kept. If later work does not
   pass, the files that had passed stand there too.

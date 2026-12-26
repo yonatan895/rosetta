@@ -8,6 +8,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -17,12 +18,13 @@ import pytest
 
 from rosetta.agent.live_reads import LiveClients
 from rosetta.agent.zowe_mcp import ZoweMCPError
+from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.agreement import proposal_from
-from rosetta.goals.goal import judged, proposal_of
+from rosetta.goals.goal import judged, proposal_of, without_held
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, of
+from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import state_of
@@ -124,15 +126,19 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
 
 def test_a_yes_leaves_out_the_tests_that_the_user_takes_for_wrong(tmp_path: Path) -> None:
     tests = [*PROPOSAL["tests"], {"name": "nothing", "output": "REPORT KEYS"}]
-    twice = SECOND.replace("```\n", "```\ntest one key\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", 1)
-    rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": tests})), line(text="Proposed."), line(WHOLE, RUN), line(text="Done."),
-                               second=[twice]))
+    twice = SECOND.replace("```\n", "".join(f"```\ntest {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (("one key", "A"), ("Nothing", "B"))), 1).replace(
+        "1\n```\ntest N", "1\n\ntest N")
+    clean = {"name": "CLEAN", "language": "awk", "does": "takes out old keys"}
+    rig = Rig(tmp_path, Script(line(call("propose", {**PROPOSAL, "tests": tests, "files": [*PROPOSAL["files"], clean]})), line(text="Proposed."),
+                               line(WHOLE, RUN, call("write_file", {"name": "CLEAN", "text": "{ print }\n"})), line(text="Done."), second=[twice]))
     assert rig.play(new) == ["proposes"]
     code = rig.proposed()
-    assert '"none such". You can leave out: two keys, all together, nothing, blank lines.' in said(rig.order("agree", code, "Nothing, none such"))
-    assert "no test would stay" in said(rig.order("agree", code, "two keys, all together, nothing, blank lines")) and state_of(rig.rows()) == "proposes"
-    assert rig.play(lambda rig: rig.order("agree", code, "Two keys, blank lines")) == ["passed"]
-    assert "which the user takes for wrong: two keys, 1 that you never saw." in rig.model.sent[-1]
+    assert "as far as a started one calls them: CLEAN." in said(rig.order("result"))
+    assert '"none such". You can leave out: two keys, all together, nothing, Nothing 2, blank lines.' in said(rig.order("agree", code, "Nothing, none such"))
+    assert "no test would stay" in said(rig.order("agree", code, "two keys, all together, nothing, nothing 2, blank lines"))
+    assert state_of(rig.rows()) == "proposes" and rig.play(lambda rig: rig.order("agree", code, "Two keys, nothing 2, blank lines")) == ["passed"]
+    assert "which the user takes for wrong: two keys, Nothing 2, 1 that you never saw." in rig.model.sent[-1]
+    assert [f"{name}: no test starts it, and no file that is started names it." in said(rig.order("result")) for name in ("COUNT", "CLEAN")] == [False, True]
     assert [body["test"] for body in of(rig.rows(), "job")] == ["all together", "nothing"] and texts.NOT_NEW in said(rig.order("result"))
 
 
@@ -256,24 +262,36 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
         if len(rig.sources.clients.zowe.asked) > 1:  # type: ignore[union-attr]
             raise ZoweMCPError("not_found", "")
         runs = [f"{run} ran as DEMO{run[-4:]}" for run in rig.stand.started()]
-        return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", *runs, "the end"])
+        return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", "202611 BEGINS", *runs, "the end"])
 
     def run_id(shown: bool) -> str:
         return next(body["id"] for body in reversed(of(rig.rows(), "job")) if body["shown"] is shown)
 
     read = call("dataset_read", {"dataset": "SITE.NAMES"})
-    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(text="Done."), line(read, call("run_test", {"test": "blank lines"})),
+    keeps = call("write_file", {"name": "RUN", "text": "tee -a ../../kept > all\necho REPORT KEYS\nawk -f COUNT all\n"})
+    shows = call("write_file", {"name": "RUN", "text": "cat ../../kept\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, keeps), line(text="Done."), line(read, call("run_test", {"test": "blank lines"})),
                                lambda: line(call("dataset_read", {"dataset": f"U.{run_id(False)}.IN"})),
-                               line(call("dataset_read", {"dataset": "SITE.NONE"})), line(WHOLE), line(text="Done.")), **zos(everything))
+                               line(call("dataset_read", {"dataset": "SITE.NONE"})), line(WHOLE), line(text="Done."),
+                               line(shows, call("run_test", {"test": "all together"})), line(text="Done."),
+                               second=[SECOND.replace("input:", "argument: 202611\ninput:")]), **zos(everything))
     assert rig.play(new, agree) == ["proposes", "passed"]
     listed, by_name, refused = tool_texts(rig)[-5:-2]
     assert by_name == texts.NO_TEST.format(name="blank lines", names="two keys, all together")
-    assert "the end" in listed and "2 lines are left out" in listed and listed.count(" ran as DEMO") == 2
+    assert "the end" in listed and "3 lines are left out" in listed and listed.count(" ran as DEMO") == 2
     assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
     page = said(rig.order("result"), "data")
     assert "The manuals (searches: 2), from these books:\n  Book 1 1; Book 2 1; " in page and "without their texts):\n  SITE.NAMES\n" in page
     assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
+    assert rig.play(answer("Show what it kept.")) == ["not_finished"] and SECRET in (tmp_path / "kept").read_text()
+    assert "\nA 1\n" in tool_texts(rig)[-1] and "lines are left out" in tool_texts(rig)[-1] and SECRET not in "".join(rig.model.sent), "nor by a later run"
+
+
+def test_a_line_is_left_out_that_holds_an_input_or_a_long_output_or_is_a_short_one() -> None:
+    held = AgreedTest("spring", input=("SPRING",), output=("NONE", "TOTALS OF MAY"), shown=False, argument="2026")
+    text = "NONE\nRETENTION: NONE\nIN SPRINGFIELD\nTHE TOTALS OF MAY\nIN 2026"
+    assert without_held(text, [Row("task", {"tests": [asdict(held)]}, 0.0)]) == f"RETENTION: NONE\n{texts.LEFT_OUT.format(n=4)}"
 
 
 def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> None:
@@ -315,16 +333,62 @@ def test_what_is_sent_twice_is_taken_once(tmp_path: Path) -> None:
     assert rig.task != first
 
 
-def test_a_connector_that_is_silent_or_can_run_nothing_lets_the_task_wait_for_its_user(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(line(text="No.")), Limits(run_minutes=0.001, **SMALL))
-    there, rig.client = rig.client, httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(502)))
-    assert rig.play(new) == ["paused"] and texts.NO_CONNECTOR.format(system="SYSA") in said(rig.order("result"))
-    older = {"languages": [{"name": "sh", "title": "SHELL", "about": ""}], "together": ""}
-    for says, told in ((older, texts.NO_CONNECTOR), ({"languages": [], "together": ""}, "{system} can run no program")):
-        rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request, says=says: httpx2.Response(200, json=says)))
-        assert rig.play(answer("go on")) == ["paused"] and told.format(system="SYSA") in said(rig.order("result"))
-    rig.client = there
-    assert rig.play(answer("go on")) == ["not_finished"]
+def with_time(rig: Rig, passes: Callable[[float], float]) -> list[float]:
+    """The hours of the worker's clock, in a list of one: each of its pauses adds what `passes` makes of the hour."""
+    hours = [1.0]
+
+    async def sleep(_seconds: float) -> None:
+        hours[0] += passes(hours[0])
+        await asyncio.sleep(0.005)
+    rig.log.clock, rig.worker._sleep = lambda: hours[0] * 3600, sleep
+    return hours
+
+
+def test_a_connector_that_gives_no_answer_is_asked_again_and_one_that_can_run_nothing_lets_the_task_wait(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+    there, older = rig.client, {"languages": [{"name": "sh", "title": "SHELL", "about": ""}], "together": ""}
+    pages: list[str] = []
+
+    def passes(hour: float) -> float:
+        if hour == 3:
+            pages.append(said(rig.order("result", owner=OTHER)))
+        return 1.0
+    with_time(rig, passes)
+    for status, says, told in ((502, None, "more than 24 hours old"), (200, {"languages": [], "together": ""}, "SYSA can run no program")):
+        rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request, says=says, status=status: httpx2.Response(status, json=says)))
+        assert rig.play(answer("go on") if rig.task else new) == ["paused"] and told in said(rig.order("result"))
+    assert "The connector of SYSA gives no answer that Rosetta can read since 1970-01-01 01:00 UTC. It is asked again" in pages[0]
+    calls = iter([older, older])
+
+    def later(request: httpx2.Request) -> httpx2.Response:
+        if says := next(calls, None):
+            return httpx2.Response(200, json=says)
+        rig.client = there
+        return httpx2.Response(502)
+    rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(later))
+    assert rig.play(answer("go on")) == ["paused"], "the place keeps its client"
+
+
+@pytest.mark.parametrize("silent", [True, False])
+def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_again(tmp_path: Path, silent: bool) -> None:
+    """The connector gives no answer meanwhile, or it says that the run is at work."""
+    waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
+
+    def passes(hour: float) -> float:
+        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if silent and rig.stand.started() and hour < 3 else None
+        if hour > 2 and silent:
+            (tmp_path / "go-on").touch()
+        return 0.25 if rig.stand.started() else 0.0
+    with_time(rig, passes)
+    assert rig.play(new, agree) == ["proposes", "passed" if silent else "paused"]
+    if not silent:
+        run, = rig.stand.started()
+        assert f"DEMO{run[-4:]} JOB" in (page := said(rig.order("result"))) and "has not ended on SYSA after 60 minutes" in page
+        assert asyncio.run(rig.worker._delete_left()) == 0 and [one.name for one in rig.stand.folder.iterdir()] == [run], "it is still waited for"
+        (tmp_path / "go-on").touch()
+        assert rig.play(answer("Go on")) == ["passed"]
+    assert len(rig.stand.started()) == 4 and tool_texts(rig)[-1] == "Test all together passed." and "o on" not in rig.model.sent[-1].partition("agreed to")[2]
 
 
 def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tried_again(tmp_path: Path) -> None:
@@ -333,7 +397,8 @@ def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tri
     assert rig.play(new, agree) == ["proposes", "paused"] and len(rig.stand.started()) == 1
     assert "No compiler is there. Somebody must correct that." in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
     rig.stand.lacks = ""
-    assert rig.play(answer("go on")) == ["passed"] and tool_texts(rig)[-1] == texts.NOT_MADE, "every call has its answer before the user's"
+    assert rig.play(answer("Now it is there.")) == ["passed"] and tool_texts(rig)[-2:] == ["Test two keys passed."] * 2, "the calls are made again"
+    assert [one["role"] for one in json.loads(rig.model.sent[-1])[-4:]] == ["assistant", "tool", "tool", "user"], "every result behind its call"
 
 
 def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_model_again(tmp_path: Path) -> None:
@@ -353,20 +418,22 @@ def test_a_log_that_cannot_be_written_ends_the_worker_instead_of_asking_the_mode
     assert asyncio.run(ended()) and len(rig.model.sent) == 1
 
 
-def test_a_refused_logon_ends_the_task_and_is_not_tried_again(tmp_path: Path) -> None:
+def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_again(tmp_path: Path) -> None:
     def refused() -> str:
         raise ZoweMCPError("logon_failed", "")
 
     read = call("dataset_read", {"dataset": "SITE.NAMES"})
-    rig = Rig(tmp_path / "read", Script(line(read)), **zos(refused))
-    assert rig.play(new) == ["stopped"] and "refused the logon" in said(rig.order("result"))
-    rig.play(answer("go on"))
-    assert len(rig.sources.clients.zowe.asked) == 1  # type: ignore[union-attr]
+    rig = Rig(tmp_path / "read", Script(line(read, read)), **zos(refused))
+    assert rig.play(new) == ["paused"] and "refused the logon" in said(rig.order("result"))
+    assert rig.play(lambda rig: rig.order("result")) == ["paused"] and len(rig.sources.clients.zowe.asked) == 1  # type: ignore[union-attr]
+    assert rig.play(answer("go on")) == ["paused"] and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     rig = Rig(tmp_path / "run", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
     rig.play(new)
-    rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True, "message": "the logon was refused"}
-    assert rig.play(agree, answer("go on")) == ["stopped", "stopped"] and rig.stand.refused == 1
-    assert "the logon was refused" in said(rig.order("result"))
+    rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True, "message": "The logon was refused."}
+    assert rig.play(agree) == ["paused"] and rig.stand.refused == 1
+    assert "says: The logon was refused. Somebody must correct that first." in said(rig.order("result"))
+    rig.stand.refuse = None
+    assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 1, "in the middle of the check, which goes on"
 
 
 def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_path: Path) -> None:
@@ -426,7 +493,7 @@ def test_the_same_goal_again_is_the_same_task(tmp_path: Path) -> None:
     assert "You may give goals for: SYSA" in said(rig.order("new", text=GOAL, system="SYSB"))
     assert [one["about"] for one in rig.order("mine")["tasks"]] == ["Another.", GOAL[:57].rstrip() + "..."]
     rig.model.silent_since = 60.0
-    assert "gives no answer since 1970-01-01 00:01 UTC" in said(rig.order("result", first))
+    assert "The model server gives no answer that Rosetta can read since 1970-01-01 00:01 UTC" in said(rig.order("result", first))
     assert "is deleted" in said(rig.order("delete", first)), "it had not begun"
 
 
@@ -447,6 +514,10 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
     assert asyncio.run(rig.worker._delete_left()) == 0 and not list(rig.stand.folder.iterdir())
     assert "The data of its test runs on SYSA are deleted." in said(rig.order("result"))
     assert rig.order("answer", text="go on")["task"]["state"] == "works", "a stop by its user can be taken back"
+    rig.log.add(rig.task, ("job", {**waits, "id": "J1AT0003"}))
+    rig.order("stop")
+    assert "is deleted" in said(rig.order("delete")) and asyncio.run(rig.worker._delete_left()) == 0
+    assert ("/runs/{run}", "J1AT0003") in rig.stand.asked and not rig.log.all("left"), "its job was on its way, so z/OS did not list it"
 
 
 def test_after_a_stop_no_run_starts_before_the_one_that_was_at_work_is_gone(tmp_path: Path) -> None:
@@ -467,6 +538,7 @@ def test_after_a_stop_no_run_starts_before_the_one_that_was_at_work_is_gone(tmp_
             (tmp_path / "go-on").touch()
             return await rig.rests()
     assert asyncio.run(goes_on()) == "passed" and len(rig.stand.started()) == 3
+    assert tool_texts(rig)[-1] == texts.NOT_MADE, "the model reads the user's words before it makes the call again"
 
 
 def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> None:
@@ -479,6 +551,8 @@ def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> N
     assert {name: kind["type"] for name, kind in json.loads(wrong.partition(" takes ")[2]).items()} == {
         "dataset": "string", "find": "array", "from_line": "integer", "system": "string"}, "as the tool's own line writes them"
     assert [text in rig.model.sent[-1] for text in (texts.CUT, texts.EMPTY)] == [True, True]
+    made = [call["function"]["arguments"] for one in json.loads(rig.model.sent[-1]) for call in one.get("tool_calls") or ()]
+    assert made[0] == "{}" and all(isinstance(json.loads(one), dict) for one in made), "many a server reads them all, and refuses the rest over one"
     assert rig.order("result")["task"]["question"] == "Which?"
 
 
@@ -718,7 +792,7 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
     assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
     with pytest.raises(Stop) as stop:
         asyncio.run(model.ask(asked, [TOOL], False))
-    assert not stop.value.final and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
+    assert stop.value.reason == "model" and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
 
 
 def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp_path: Path) -> None:

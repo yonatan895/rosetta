@@ -131,7 +131,7 @@ NO_RIGHT: Final = "Not read: this user may not use that source. Go on without it
 THE_REST: Final = ' The "system" was right, so the fault is in the rest.'
 PATH_WITH_SPACE: Final = "Not read: a file whose path holds a space cannot be read."
 A_RUN: Final = "Not read: this belongs to a test run. What came of a run is told only by run_test."
-LEFT_OUT: Final = "({n} lines are left out: they belong to a test that is held back from you.)"
+LEFT_OUT: Final = "({n} lines are left out: they hold words of a test that is held back from you, or belong to its run.)"
 
 EXPLAINED: Final = "What the manuals say of {what}:"
 
@@ -139,8 +139,6 @@ EXPLAINED: Final = "What the manuals say of {what}:"
 
 NOT_MADE: Final = "Not made: the task stopped before it. Make the call again if you still need it."
 OUR_FAULT: Final = "The call failed through a fault inside Rosetta, not through your arguments. Try it once more or take another way."
-ENDS_HERE: Final = "The task ends here."
-WAITS_HERE: Final = "The task waits here for its user."
 LAST: Final = ("No more calls are possible for this goal: {why}. Write now for the user: what is shown, and by which read or run, and what is "
         "still open. Not finishing is allowed.")
 CUT: Final = "Your last reply was cut at the length limit, so nothing of it was taken. Write it again, shorter, with one file in a reply."
@@ -165,7 +163,6 @@ NO_TASK: Final = "Nothing was done: there is no task {code} of yours. A task is 
 AT_WORK: Final = "Nothing was done, because the task has work to do. Wait until it asks or ends, or stop it."
 TAKEN: Final = "Your answer of {at} was taken, and nothing is done twice. This is how the task stands now:"
 GIVEN_BEFORE: Final = "You gave this goal at {at}, and this is what came of it. To have it done anew, send it once more."
-HAS_ENDED: Final = "Nothing was done: this task has ended for good. Give the goal again."
 STOPPED: Final = "You stopped it. No further test run starts."
 STOPPED_BY_OTHER: Final = "Somebody else who may have programs written for {system} stopped it. No further test run starts."
 NOT_GONE: Final = (" One that is on {system} already goes on to its own end, and what it changes stays changed. Not deleted there yet: the data of {names}. "
@@ -174,10 +171,13 @@ ALL_GONE: Final = " The data of its test runs on {system} are deleted. What else
 DELETED: Final = "Task {code} is deleted, with all that the service kept of it. What a chat has shown stays in the chat."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 # Why a task waits: the page adds how it goes on.
-NO_CONNECTOR: Final = "The connector of {system} gives no answer that Rosetta can read. Its operators must correct that."
+RUN_LONG: Final = ("The test run {job} has not ended on {system} after {minutes} minutes: it waits there, or it is at work. No other run starts before "
+                   "it has ended. Look at it there, and have it ended if it hangs.")
+LOGON: Final = "{system} refused the logon of Rosetta's reads. Somebody must correct that first."
+CONNECTOR: Final = "The connector of {system} says: {text}. Somebody must correct that first."
 LACKS: Final = "{system} can run no program in this language now. {said} Somebody must correct that."
 RIGHTS_OLD: Final = "Your last word to this task is more than {hours} hours old, and Rosetta acts with your rights only as long as you come back to it."
-SILENT: Final = "The model server gives no answer since {at}. It is asked again until it does, and the task goes on then."
+SILENT: Final = "{who} gives no answer that Rosetta can read since {at}. It is asked again until it does, and the task goes on then."
 RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}."
 
 # For the user, about a task
@@ -244,6 +244,7 @@ ADDED: Final = ("A second call of a model wrote these, from your words and from 
                 "one stops a right program.")
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the same case by itself. Programs made only to pass them "
                   "would pass, so read or try them yourself before you use them.")
+NOT_BY_ITSELF: Final = "No test starts these files by themselves, so they are tested only as far as a started one calls them: {names}."
 AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
                   "wrong one out.")
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
@@ -252,15 +253,17 @@ LIMITS: Final = ("It may take {calls} steps, each a read, a file or a test run, 
                  "runs.")
 NOT_TESTED: Final = "**Not tested.** Read this first:"
 ONE_SYSTEM: Final = "Everything outside of {system}: real data, its size, the rights of other users, other releases."
-NOT_LOOKED_AT: Final = "What else the programs changed, and what a second run on the same data does."
+NOT_LOOKED_AT: Final = ("What else the programs changed, what a second run on the same data does, and whether they work on a system where they never "
+                        "ran.")
 LEFT_AT_YES: Final = "These tests were left out at the yes: {names}."
 FAILED_AND_LEFT: Final = "These tests failed, and the user took the tests for wrong and not the programs: {names}."
 WISHED: Final = "After the yes this was asked for too, and no test of it was agreed: {wishes}."
 NO_FILE_CHANGED: Final = " No file was changed for it."
 GOES_ON: Final = "go on"
 PART_NOT_COMPARED: Final = "Test {name} leaves out the columns that were agreed not to be compared."
-MODEL_SAYS_NOT_TESTED: Final = "In the model's words:"
-TESTED: Final = ("**Tested.** On {system} at {at}, each run in an empty place, exactly the files below (checksum {sum}) gave the agreed output in "
+NEVER_STARTED: Final = "{name}: no test starts it, and no file that is started names it."
+MODEL_SAYS_NOT_TESTED: Final = "In the model's words, written before any run:"
+TESTED: Final = ("**Tested.** On {system} at {at}, each run in new data sets of its own, exactly the files below (checksum {sum}) gave the agreed output in "
                  "{n} of {n} tests.")
 CHANGES: Final = "**What the programs change**, as it was agreed. No run checked it, so compare it with the files:"
 TO_USE: Final = "**To take them into use.** Rosetta put nothing into any library. You start {start}{others}."
@@ -282,7 +285,3 @@ LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run s
                "there. Delete them, or ask somebody who may.")
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
 NO_TOOLS: Final = "The model server answered without a call of a tool, so no task can begin. It is asked again every minute."
-
-# Why a task ended.
-LOGON: Final = "{system} refused the logon of {what}. Nothing tries that logon again. Give the goal again when somebody corrected it."
-CONNECTOR: Final = "The connector of {system} says: {text}. Give the goal again when somebody corrected that."

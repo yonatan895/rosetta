@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import partial
@@ -24,10 +25,10 @@ from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import plain, proposal_from
-from rosetta.goals.goal import Goal, agreed, asked, given_up, limits_of, proposal_of
+from rosetta.goals.goal import Goal, agreed, asked, given_up, left_of, limits_of, proposal_of
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of
-from rosetta.goals.loop import Message, Reply, Stop, go, question
+from rosetta.goals.log import TURN, Log, Row, of
+from rosetta.goals.loop import Message, Reply, Stop, broken_off, go, question
 from rosetta.goals.model import GoalModel, NoTools
 from rosetta.goals.page import (
     DAY_S,
@@ -40,7 +41,6 @@ from rosetta.goals.page import (
     seen,
     sources,
     state_of,
-    stopped_by_user,
     when,
 )
 from rosetta.goals.place import NotReady, Place
@@ -76,6 +76,7 @@ class Worker:
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.log, self.sources, self.limits, self.model, self._place_of, self._sleep = log_, sources_, limits, model, place_of, sleep
         self._at_work: dict[str, asyncio.Task[None]] = {}
+        self._places: dict[str, Place] = {}  # of the tasks at work
         self._changed, self._left = asyncio.Event(), asyncio.Event()
         self._no_tools = ""  # why nothing can begin
 
@@ -106,7 +107,9 @@ class Worker:
         rows = self.log.rows(task)
         found = page(task, rows, self._sees(rows, order), rows[0].body["owner"] == order.owner, limits_of(rows, self.limits), self._waits(task, rows))
         if not said and found.task["state"] == "works":
-            said = self._no_tools or (texts.SILENT.format(at=when(silent)) if (silent := self.model.silent_since) else "")
+            asks = [("The model server", self.model.silent_since), *((f"The connector of {place.system}", place.silent_since) for place in (
+                self._places.get(task),) if place)]
+            said = self._no_tools or next((texts.SILENT.format(who=who, at=when(at)) for who, at in asks if at), "")
         if said:
             found.parts.insert(0, ("say", [said]))
         return found
@@ -134,7 +137,7 @@ class Worker:
                 raise NotUsable(f"there may be at most {TESTS_MAX} tests")
             for number, test in enumerate(brought, 1):
                 check_test(test, number)
-            if len({test.name for test in brought}) != len(brought):
+            if len({test.name.lower() for test in brought}) != len(brought):
                 raise NotUsable("two tests have the same name")
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
@@ -163,7 +166,7 @@ class Worker:
 
     def _agreed(self, task: str, rows: Sequence[Row], order: Order) -> str:
         """The yes to the newest proposal without the tests that its user takes for wrong. One that was given already is changed by another one
-        once the task is stopped, or has ended without passing; else it says why it was not taken."""
+        once the task no longer works and has not passed; else it says why it was not taken."""
         proposal, before, state = proposal_of(rows), agreed(rows), state_of(rows)
         if proposal is None or proposal.code != order.code:
             return texts.NO_PROPOSAL.format(code=order.code)
@@ -171,10 +174,11 @@ class Worker:
         out, unknown = _named(order.text, names)
         if unknown:
             return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
-        if state != "proposes" and not stopped_by_user(rows) and not (state == "not_finished" and out):
+        other = before != proposal.without(out)
+        if state not in ("proposes", "stopped") and not (state == "paused" and other) and not (state == "not_finished" and out):
             if before is None:
                 return texts.NO_PROPOSAL.format(code=order.code)
-            return texts.AT_WORK if state == "works" and before != proposal.without(out) else ""
+            return texts.AT_WORK if state == "works" and other else ""
         if proposal.without(out).against():
             return texts.NOT_ALL
         if not proposal.without(out).cases:
@@ -182,7 +186,7 @@ class Worker:
         unseen = len(set(out) & set(held))
         left = [*(name for name in out if name not in held), *([texts.UNSEEN.format(n=unseen)] if unseen else [])]
         said = (texts.YES_AGAIN if before else texts.YES).format(code=order.code, without=texts.WITHOUT.format(names=", ".join(left)) if out else "")
-        self.log.add(task, order.row(), ("yes", {"code": order.code, "without": out}), *question(rows, said))
+        self.log.add(task, order.row(), ("yes", {"code": order.code, "without": out}), question(said))
         return ""
 
     def _about(self, order: Order) -> Page:
@@ -201,25 +205,32 @@ class Worker:
             return self._page(task, order, texts.TAKEN.format(at=when(last.at)))
         if order.action == "answer" and state == "works" or order.action == "delete" and task in self._at_work:
             return self._page(task, order, texts.AT_WORK)
-        if order.action == "answer" and state == "stopped" and not stopped_by_user(rows):
-            return self._page(task, order, texts.HAS_ENDED)
         if order.action == "answer" and (not typed or state == "proposes" and YES.fullmatch(typed) or _A_YES_RE.match(typed)):
             return self._page(task, order, texts.NOT_AN_ANSWER)
         if order.action == "delete":
-            self.log.drop([task])
+            self._drop([task])
             self._left.set()
             return _said(texts.DELETED.format(code=task))
-        if order.action == "answer":
-            self.log.add(task, order.row(words), *question(rows, words))
+        if order.action == "answer":  # a pause broke nothing off, so without other words the model need not hear of it
+            goes_on = state == "paused" and typed.casefold() == texts.GOES_ON
+            self.log.add(task, order.row(words), ("goes_on", None) if goes_on else question(words))
         elif order.action == "stop" and state not in ENDED:
             text = texts.STOPPED if owns else texts.STOPPED_BY_OTHER.format(system=rows[0].body["system"])
-            self.log.add(task, *([order.row()] if owns else []), *given_up(rows), ("stopped", {"reason": "user", "text": text, "final": True}))
+            self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
             if working := self._at_work.get(task):
                 working.cancel()
             self._left.set()
         elif owns and state != "stopped":
             self.log.add(task, order.row())  # the user's groups as they are now
         return self._page(task, order)
+
+    def _drop(self, tasks: Sequence[str]) -> None:
+        """All of them, but for the ids of runs that may have left something: z/OS does not list a run whose job is still on its way."""
+        for task in tasks:
+            rows = self.log.rows(task)
+            for run, number in left_of(rows).items():
+                self.log.add(run, ("left", {"system": rows[0].body["system"], "number": number}))
+        self.log.drop(tasks)
 
     # The work
 
@@ -245,7 +256,7 @@ class Worker:
     def _start(self, group: asyncio.TaskGroup) -> None:
         """Begin what waits, the oldest first; one user has one task at work at a time."""
         found: dict[str, list[Row]] = {}
-        for task, row in self.log.all("task", "question", "end", "stopped"):
+        for task, row in self.log.all("task", *TURN, "end", "stopped"):
             found.setdefault(task, []).append(row)
         busy = {found[task][0].body["owner"] for task in self._at_work if task in found}
         for _, task in sorted((rows[-1].at, task) for task, rows in found.items() if rows[0].kind == "task" and self._waits(task, rows)):
@@ -255,28 +266,32 @@ class Worker:
                 self._at_work[task] = group.create_task(self._work(task))
 
     async def _work(self, task: str) -> None:
-        """Until its turn ends. What ends it otherwise is a row too, but for a stop by its user, which has one already, and an end of the
-        worker, after which it goes on."""
+        """Until its turn ends. What lets it wait for its user is a row too, but for a stop, which has one already, and an end of the worker,
+        after which it goes on."""
         try:
             await self._turn(task)
         except Stop as stop:
-            self.log.add(task, *(given_up(self.log.rows(task)) if stop.final else ()), ("stopped", {"reason": stop.reason, "text": stop.text, "final": stop.final}))
+            self.log.add(task, ("stopped", {"reason": stop.reason, "text": stop.text}))
+        except sqlite3.Error:  # a log that cannot be written: another process goes on from what it holds
+            raise
         except Exception as fault:
             log.error(json_log("goals", "task_failed", task=task), exc_info=fault)
-            self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT, "final": False}))
+            self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT}))
         finally:
             self._at_work.pop(task, None)
+            self._places.pop(task, None)
             self._changed.set()
 
     async def _turn(self, task: str) -> None:
         await self.sources.complete()
         rows = self.log.rows(task)
         system, limits = rows[0].body["system"], limits_of(rows, self.limits)
+        may = partial(self._may_go_on, task, system)
 
         async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
-            self._may_go_on(task, system)
+            may()
             reply = await self.model.ask(messages, tools, may_call)
-            self._may_go_on(task, system)  # the wait may have been long
+            may()  # the wait may have been long
             return reply
 
         async def ask_second(messages: Sequence[Message]) -> Reply:
@@ -284,13 +299,12 @@ class Worker:
             self.log.add(task, reply.used)
             return reply
 
-        place, reads = self._place_of(system), Reads(self.sources, self.log, task, system, limits)
-        spoken = await asked(place, place.spoken, lambda _: True, self.log.clock() + limits.run_minutes * 60, self.log.clock, limits.look_s, self._sleep)
-        if spoken is None:
-            raise Stop("connector", texts.NO_CONNECTOR.format(system=system), final=False)
+        place = self._places[task] = self._place_of(system)
+        reads = Reads(self.sources, self.log, task, system, limits)
+        spoken = await asked(place, place.spoken, lambda _: True, limits, self.log.clock, self._sleep, may)
         if not spoken.languages:
-            raise Stop("connector", texts.LACKS.format(system=system, said="Its connector names none."), final=False)
-        goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep)
+            raise Stop("connector", texts.LACKS.format(system=system, said="Its connector names none."))
+        goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep, may)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))
         await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.state)
@@ -299,9 +313,9 @@ class Worker:
         """`Stop` when the user's last order is too old to act for them, or their groups may no longer order on this system."""
         last = self.log.rows(task, "order")[-1]
         if self.log.clock() - last.at > self.limits.rights_hours * 3600:
-            raise Stop("rights", texts.RIGHTS_OLD.format(hours=f"{self.limits.rights_hours:g}"), final=False)
+            raise Stop("rights", texts.RIGHTS_OLD.format(hours=f"{self.limits.rights_hours:g}"))
         if system not in self._systems(last.body["groups"]):
-            raise Stop("rights", texts.RIGHTS_GONE.format(system=system), final=False)
+            raise Stop("rights", texts.RIGHTS_GONE.format(system=system))
 
     async def end(self, others: Sequence[asyncio.Task[None]]) -> None:
         """The process ends: every task stops where it is, and its rows say how it goes on."""
@@ -315,7 +329,7 @@ class Worker:
             self._left.clear()
             last = {task: row.at for task, row in self.log.all(*LAST)}  # the newest of each
             old = [task for task, at in last.items() if self.log.clock() - at > self.limits.keep_days * DAY_S and task not in self._at_work]
-            self.log.drop(old)
+            self._drop(old)
             left = await self._delete_left()
             log.info(json_log("goals", "tidy", dropped=len(old), left=left))
             with contextlib.suppress(TimeoutError):
@@ -336,6 +350,8 @@ class Worker:
                         left += 1
                     elif self.log.rows(task, "task"):
                         self.log.add(task, ("cleared", {"id": run}))
+                    elif run in ended:  # its task was dropped, and now nothing of it is left to be deleted
+                        self.log.drop([run])
             except NotReady:
                 left += 1
         return left
@@ -348,7 +364,8 @@ class Worker:
         """The runs on this system whose data may be there still although nobody waits for them, each with its task and the number of its job."""
         here = {task for task, row in self.log.all("task") if row.body["system"] == system} - set(self._at_work)
         gone = {body["id"] for _, (_, body, _) in self.log.all("cleared")}
-        return {body["id"]: (task, body["job"].get("number")) for task, (_, body, _) in self.log.all("ran") if task in here and body["id"] not in gone}
+        ended = {body["id"]: (task, body["job"].get("number")) for task, (_, body, _) in self.log.all("ran") if task in here and body["id"] not in gone}
+        return ended | {run: ("", body["number"]) for run, (_, body, _) in self.log.all("left") if body["system"] == system}
 
 
 def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:

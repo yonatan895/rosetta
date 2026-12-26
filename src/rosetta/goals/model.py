@@ -110,7 +110,7 @@ class GoalModel:
             except httpx2.HTTPStatusError as fault:
                 code = fault.response.status_code
                 if code < 500 and code not in _LATER:
-                    raise Stop("model", texts.MODEL_REFUSED.format(code=code), final=False) from None
+                    raise Stop("model", texts.MODEL_REFUSED.format(code=code)) from None
                 why = f"status {code}"
             except (httpx2.HTTPError, EOFError, ValueError) as fault:
                 why = error_type(fault)

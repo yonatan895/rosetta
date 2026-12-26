@@ -32,14 +32,17 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    brings them, where the model did not think of the same case itself. The second writer hears the user's words, what was read of the site, and of the first only
    the point that the user answers by its number. *The price:* it hears an answer without its question, and its test can be wrong, so the page names its tests. Programs
    without input have one case only: a proposal is refused once, then taken, and the page says that none is new.
-4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in an empty place, the held-back ones
+4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in new data sets of its own, the held-back ones
    once all others passed. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.
-5. **What is held back has one door.** No text of such a test, of its run or of the second writer is given to the model. Reads are the way around that, so data sets and jobs of
-   runs are refused, and a line is left out that names a held-back run or holds one of its records of four characters or more. *What the door cannot see:* what a program copied
-   elsewhere in another form, a shorter record, and what the user writes about it. Before a run starts, the data of the one before are deleted.
-6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept from the start. The clock ends only the wait for a run. At a limit
-   the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such.
+5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model. Two ways lead around that: a read, and a run of a program
+   that kept what it was given. So data sets and jobs of runs are refused, and both come without each line that names a held-back run or holds words of such a test: an input or argument
+   of four characters, an output of eight, or a shorter one that is the whole line. *What the door cannot see:* a copy in another form, a shorter record, and what
+   the user writes about it. Before a run the data of the last one are deleted.
+6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept from the start. At a limit
+   the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such. Before that only a person's
+   stop ends a task. Whatever else is in the way, as a refused logon or a run that has not ended after an hour, lets it wait; "go on" makes the same call again and takes up the
+   same run. A system that gives no answer is asked again.
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
    acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its
    messages, its code and each refused statement; and the form that a language needs.
@@ -52,7 +55,7 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 ## What is promised, and what is not
 
 "Passed" means: on that system, at that time, each agreed test gave the agreed output with exactly the files shown. It does not mean that a program is right, that it changed nothing else, or that a second
-run on the same data does the same; the page says so. The empty place is the run's own data sets: what a program left elsewhere stays, and a later test can meet it. The user of the jobs has all its rights, as [ADR-0028](0028-coding-loop.md#what-rests-on-the-sites-profile-alone) says.
+run on the same data does the same; the page says so. Each run has new data sets of its own: what a program left elsewhere stays, and a later test can meet it. The user of the jobs has all its rights, as [ADR-0028](0028-coding-loop.md#what-rests-on-the-sites-profile-alone) says.
 
 The store holds goals, programs, passages of manuals and what was read of the site, on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
 
@@ -61,5 +64,5 @@ The store holds goals, programs, passages of manuals and what was read of the si
 - **A shell in a closed box, with copies of the site's files.** Typed tools that can run a program do as well in the studies we know, names with `$` break in a shell, and a copy
   of z/OS judges wrongly in both directions. It would be an image and a pod more.
 - **The loop in the agent,** or in the connector: decision 9.
-- **A list of names that may be read.** The security product decides. A refused logon ends the task and is never tried again.
+- **A list of names that may be read.** The security product decides. After a refused logon the task waits, and no other is tried before its user says so.
 - **A tool that opens a whole section of a manual.** Useful, but it needs new code in the retrieval. The search gives passages whole, and other headings to ask for.

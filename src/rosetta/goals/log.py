@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
 
 SCHEMA = 1
+TURN = ("question", "goes_on")  # a word of its user, with which the task works again: for the model, or only to go on where it was
 
 
 class LogHeld(RuntimeError):

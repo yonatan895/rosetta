@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -28,11 +29,12 @@ class Refused(Exception):
 
 
 class Stop(Exception):
-    """The task cannot go on: for good when `final`, else until its user answers. `reason` is one of a closed set, the text for the user."""
+    """The task cannot go on before a person has done something. `reason` is one of a closed set, the text is for its user, whose word takes it
+    up again where it was: a call that this broke off is made again."""
 
-    def __init__(self, reason: str, text: str, final: bool = True) -> None:
+    def __init__(self, reason: str, text: str) -> None:
         super().__init__(text)
-        self.reason, self.text, self.final = reason, text, final
+        self.reason, self.text = reason, text
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,9 +71,31 @@ Gate = Callable[[bool], Awaitable[str | None]]  # what is missing, or None
 
 
 def messages(rows: Sequence[Row]) -> list[Message]:
-    """What the model is sent: everything since the newest start."""
+    """What the model is sent: everything since the newest start, each result behind its call, whatever its user wrote before it came."""
     begun = since(list(rows), "start")
-    return [*(of(begun, "start") or [[]])[0], *of(begun, "question", "message")]
+    said = of(begun, "question", "message")
+    results = {one["tool_call_id"]: one for one in said if one["role"] == "tool"}
+    sent = [*(of(begun, "start") or [[]])[0]]
+    for one in said:
+        if one["role"] != "tool":
+            sent += [one, *(results[call["id"]] for call in one.get("tool_calls") or () if call["id"] in results)]
+    return sent
+
+
+def _args(call: Message) -> dict[str, Any] | None:
+    """The arguments of a call, None when they are not one JSON object."""
+    try:
+        args = json.loads(call["function"]["arguments"] or "{}")
+    except ValueError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
+def _readable(message: Message) -> Message:
+    """As every server takes it: many read the arguments of all earlier calls, and one that is no JSON object would end the conversation."""
+    calls = [call if call["function"]["arguments"] and _args(call) is not None else {**call, "function": {**call["function"], "arguments": "{}"}}
+             for call in message.get("tool_calls") or ()]
+    return {**message, "tool_calls": calls} if calls else message
 
 
 def calls_of(sent: Sequence[Message]) -> list[Message]:
@@ -87,10 +111,14 @@ def _result(call: Message, text: str) -> tuple[str, Message]:
     return "message", {"role": "tool", "tool_call_id": call["id"], "content": text}
 
 
-def question(rows: Sequence[Row], text: str) -> list[tuple[str, Message]]:
-    """The rows of what the user says next. A call that the end of the task left open gets its answer before it, so that the conversation
-    stays whole."""
-    return [*(_result(call, texts.NOT_MADE) for call in unanswered(messages(rows))), ("question", {"role": "user", "content": text})]
+def question(text: str) -> tuple[str, Message]:
+    """The row of what the user says next."""
+    return "question", {"role": "user", "content": text}
+
+
+def broken_off(rows: Sequence[Row]) -> list[tuple[str, Message]]:
+    """The answers to the calls that a stop by its user left open: the model reads the user's next words before it makes them again."""
+    return [_result(call, texts.NOT_MADE) for call in unanswered(messages(rows))]
 
 
 def tokens_of(rows: Sequence[Row]) -> int:
@@ -123,21 +151,21 @@ def fit(text: str, most: int) -> str:
 
 async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limits: Limits, gate: Gate, state: Callable[[], str]) -> None:
     """Work until the model writes to the user and `gate(may it still call)` finds nothing missing; then the turn ends with
-    the row `end`. `state()` is what a new conversation begins with. `Stop` ends the task."""
+    the row `end`. `state()` is what a new conversation begins with. A call that `Stop` breaks off stays open, and is made again when the
+    task goes on."""
     specs = [tool.spec for tool in tools.values()]
+
+    async def asked(sent: Sequence[Message], may_call: bool) -> Reply:
+        return await model([_readable(one) for one in sent], specs, may_call)
 
     async def made(call: Message, before: int) -> str:
         """What a call brought. `before` it the goal made so many."""
-        name, given = call["function"]["name"], call["function"]["arguments"]
+        name, args = call["function"]["name"], _args(call)
         if before >= limits.calls:
             raise Refused("Not made: the calls of this goal are used up.")
         if name not in tools:
             raise Refused(f'There is no tool "{name}". The tools are: {", ".join(tools)}.')
-        try:
-            args = json.loads(given or "{}")
-        except ValueError:
-            args = None
-        if not isinstance(args, dict):
+        if args is None:
             raise Refused(f"The arguments were not one JSON object. {name} takes {json.dumps(tools[name].parameters.get('properties', {}))}")
         return await tools[name].run(args, call["id"])
 
@@ -145,20 +173,18 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         rows = log.rows(task)
         sent, every = messages(rows), calls_of(of(rows, "message"))
         if todo := unanswered(sent):  # one after another, each written down before the next
-            call, stop = todo[0], None
+            call = todo[0]
             try:
                 step = next(len(one["tool_calls"]) for one in sent if call in (one.get("tool_calls") or ()))
                 text = fit(await made(call, every.index(call)), min(limits.one_result, 2 * limits.one_result // step))
             except Refused as no:
                 text = str(no)
-            except Stop as no:
-                stop, text = no, texts.ENDS_HERE if no.final else texts.WAITS_HERE
+            except Stop, sqlite3.Error:  # the task waits, or the process ends because the log cannot be written: nothing is said of this call
+                raise
             except Exception as fault:
                 log_.error(json_log("goals", "call_failed", task=task, tool=call["function"]["name"]), exc_info=fault)
                 text = texts.OUR_FAULT
             log.add(task, _result(call, text))
-            if stop:
-                raise stop
             continue
         why = ("its calls are used up" if len(every) >= limits.calls
                else "its tokens are used up" if tokens_of(rows) >= limits.tokens
@@ -177,11 +203,11 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
         if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):
-            note = await model([*sent, {"role": "user", "content": texts.HANDOVER}], specs, False)
+            note = await asked([*sent, {"role": "user", "content": texts.HANDOVER}], False)
             log.add(task, note.used, ("start", [*(one for one in sent if one["role"] == "system"), {
                 "role": "user", "content": texts.GO_ON.format(state=state(), note=note.message.get("content") or "(nothing)")}]))
             continue
-        reply = await model(sent, specs, not why)
+        reply = await asked(sent, not why)
         message = {"role": "assistant", **reply.message}
         if why or reply.cut:
             message.pop("tool_calls", None)

@@ -66,6 +66,7 @@ class Spoken:
 class Place:
     def __init__(self, client: httpx2.AsyncClient, url: str, token: str, system: str) -> None:
         self._client, self._url, self.system = client, url.rstrip("/"), system
+        self.silent_since: float | None = None  # when it stopped to answer
         self._headers = {"Authorization": f"Bearer {token}"}
 
     async def _ask[T](self, read: Callable[[Any], T], method: str, path: str, within_s: float, **sent: Any) -> T:
@@ -98,8 +99,11 @@ class Place:
         return await self._ask(lambda said: dict(said["job"]), "POST", "", START_S, json=run)
 
     async def look(self, run: Mapping[str, Any]) -> Seen:
-        return await self._ask(lambda said: Seen(said["state"], said.get("evidence"), said["job"]), "POST", "/look", LOOK_S,
-                               json={**run, "wait_s": WAIT_S})
+        def read(said: Any) -> Seen:
+            if evidence := said.get("evidence"):
+                evidence_of(evidence)  # one with a word that is not known here is no answer, and nothing of it is written down
+            return Seen(said["state"], evidence, said["job"])
+        return await self._ask(read, "POST", "/look", LOOK_S, json={**run, "wait_s": WAIT_S})
 
     async def delete(self, run_id: str, number: str | None) -> list[str]:
         """The names of what is still there; none once all of it is gone and nothing of the run can start any more."""

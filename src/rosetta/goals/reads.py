@@ -32,9 +32,9 @@ from rosetta.agent.tools import TOOLS
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
 from rosetta.goals import texts
-from rosetta.goals.agreement import proposal_from, test_of
+from rosetta.goals.goal import without_held
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of, since
+from rosetta.goals.log import Log, of, since
 from rosetta.goals.loop import Refused, Stop, Tool
 from rosetta.goals.refused import Statement
 from rosetta.regexes import MSG_RE
@@ -45,7 +45,6 @@ PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by 
 WORDS, BESIDE = 2, 5  # beside a finding: the messages and codes looked up, and the passages of each search for a refused statement
 SEARCH_S = 60.0
 FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
-HELD_RECORD_MIN = 4  # characters: a shorter record of a held-back test says nothing
 # How a tool's line writes an argument: its name, then a text, a list, a number or an object.
 _ARGUMENT_RE = re.compile(r'"(\w+)": (["\[<{])')
 _KINDS = {'"': "string", "[": "array", "<": "integer", "{": "object"}
@@ -249,10 +248,11 @@ class Reads:
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
         self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
         if seen.code == "logon_failed":
-            raise Stop("logon", texts.LOGON.format(system=system or "z/OS", what="Rosetta's reads"))
+            raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))
         if not seen.has_content:
             raise Refused(f"Nothing was read: {seen.failure}.")
-        return self._without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, {name for name, shown in runs.items() if not shown})
+        held = {name for name, shown in runs.items() if not shown}
+        return without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, lambda line: not held.isdisjoint(_words(line)))
 
     def _owner(self) -> str:
         return str(self.log.rows(self.task, "task")[0].body["owner"])
@@ -262,16 +262,6 @@ class Reads:
         shown = {body["id"]: body["shown"] for _, (_, body, _) in self.log.all("job")}
         jobs = {str(name): shown[body["id"]] for _, (_, body, _) in self.log.all("ran") for name in (body["job"] or {}).values() if name}
         return jobs | shown
-
-    def _without_held(self, text: str, rows: Sequence[Row], runs: Collection[str]) -> str:
-        known = _json([row.body for row in rows if row.kind in ("start", "question", "message")])
-        tests = [test_of(one) for one in rows[0].body["tests"]] + [
-            case.test for body in of(rows, "proposal") for case in proposal_from(body["text"]).cases]
-        held = {word for test in tests if not test.shown for record in (*test.input, *test.output)
-                if len(word := record.strip()) >= HELD_RECORD_MIN and _json(word)[1:-1] not in known}
-        lines = text.split("\n")
-        kept = [line for line in lines if not any(word in line for word in held) and not any(word in runs for word in _words(line))]
-        return "\n".join(kept) + (f"\n{texts.LEFT_OUT.format(n=len(lines) - len(kept))}" if len(kept) < len(lines) else "")
 
 
 def _arguments(about: str, more: Sequence[str]) -> dict[str, Any]:
