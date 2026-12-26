@@ -382,7 +382,7 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
         found = said(rig.order(action, code if action == "agree" else "", text, owner=OTHER))
         assert "Nothing was" in found
     assert len(rig.rows()) == before and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["state"] == "proposes"
-    assert "SYSA: ended.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
+    assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert rig.log.all("task") == []
 
 
@@ -407,8 +407,33 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
         (rig.stand.folder / run / "run.json").touch()
     assert asyncio.run(rig.worker._delete_left()) == 0
     assert [one.name for one in rig.stand.folder.iterdir()] == ["J1AT0001"]
-    rig.order("stop")
+    rig.stand.refuse = {"code": "not_ready", "message": "x"}
+    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("stop")) and asyncio.run(rig.worker._delete_left()) == 1
+    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("result")), "the page says what is true now"
+    rig.stand.refuse = None
     assert asyncio.run(rig.worker._delete_left()) == 0 and not list(rig.stand.folder.iterdir())
+    assert "The data of its test runs on SYSA are deleted." in said(rig.order("result"))
+    assert rig.order("answer", text="go on")["task"]["state"] == "works", "a stop by its user can be taken back"
+
+
+def test_after_a_stop_no_run_starts_before_the_one_that_was_at_work_is_gone(tmp_path: Path) -> None:
+    waits = call("write_file", {"name": "RUN", "text": "touch ../../at-work\nuntil [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
+    rig.play(new)
+
+    async def goes_on() -> str:
+        async with rig.working():
+            agree(rig)
+            while not (tmp_path / "at-work").exists():
+                await asyncio.sleep(0.005)
+            rig.order("stop")
+            rig.order("agree", rig.proposed(), "two keys")
+            while [path for path, _ in rig.stand.asked].count("/runs/{run}") < 3:
+                await asyncio.sleep(0.005)
+            assert len(rig.stand.started()) == 1
+            (tmp_path / "go-on").touch()
+            return await rig.rests()
+    assert asyncio.run(goes_on()) == "passed" and len(rig.stand.started()) == 3
 
 
 def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> None:

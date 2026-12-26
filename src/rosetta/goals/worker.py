@@ -23,7 +23,7 @@ from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal, plain, proposal_from
-from rosetta.goals.goal import Goal, agreed, asked, proposal_of
+from rosetta.goals.goal import Goal, agreed, asked, given_up, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
 from rosetta.goals.loop import Message, Reply, Stop, go, question
@@ -152,11 +152,12 @@ class Worker:
         """The yes to a proposal without the tests that its user takes for wrong, or to the rest of it once a held-back test failed twice;
         else why it was not taken."""
         state, held = state_of(rows), [case.test.name for case in proposal.held]
+        waits = state == "proposes" or state == "stopped" and newest(rows, "stopped")["reason"] == "user"  # type: ignore[index]
         names = held if state == "doubts" else [case.test.name for case in proposal.cases]
         out, unknown = _named(order.text, names)
         if unknown:
             return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
-        if state != "proposes" and not (state == "doubts" and out):
+        if not waits and not (state == "doubts" and out):
             return "" if agreed(rows) else texts.NO_PROPOSAL.format(code=order.code)
         if proposal.without(out).against():
             return texts.NOT_ALL
@@ -184,7 +185,7 @@ class Worker:
         words = order.text.strip()
         if order.action in ("answer", "delete") and state == "works":
             return self._page(task, order, texts.AT_WORK)
-        if order.action == "answer" and state == "stopped":
+        if order.action == "answer" and state == "stopped" and newest(rows, "stopped")["reason"] != "user":  # type: ignore[index]
             return self._page(task, order, texts.HAS_ENDED)
         if order.action == "answer" and (not words or state == "proposes" and YES.fullmatch(words)):
             return self._page(task, order, texts.NOT_AN_ANSWER)
@@ -195,7 +196,7 @@ class Worker:
         if order.action == "answer":
             self.log.add(task, order.row, *question(rows, words))
         elif order.action == "stop" and state not in ENDED:
-            self.log.add(task, order.row, ("stopped", {"reason": "user", "text": texts.STOPPED, "final": True}))
+            self.log.add(task, order.row, *given_up(rows), ("stopped", {"reason": "user", "text": texts.STOPPED, "final": True}))
             if working := self._at_work.get(task):
                 working.cancel()
             self._left.set()
@@ -241,7 +242,7 @@ class Worker:
         try:
             await self._turn(task)
         except Stop as stop:
-            self.log.add(task, ("stopped", {"reason": stop.reason, "text": stop.text, "final": stop.final}))
+            self.log.add(task, *(given_up(self.log.rows(task)) if stop.final else ()), ("stopped", {"reason": stop.reason, "text": stop.text, "final": stop.final}))
         except Exception as fault:
             log.error(json_log("goals", "task_failed", task=task), exc_info=fault)
             self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT, "final": False}))
@@ -304,22 +305,33 @@ class Worker:
                 await asyncio.wait_for(self._left.wait(), AGAIN_S if left else DAY_S)
 
     async def _delete_left(self) -> int:
-        """How many runs, or systems that gave no answer, are still to be looked at."""
+        """Delete what runs left for which no task waits, and write down what is gone. How many runs, or systems that gave no answer, are still
+        to be looked at."""
         config, left = self.sources.settings.several_systems(), 0
         for system in config.programs if config else ():
             place = self._place_of(system)
             try:
-                for run in await place.left():
-                    left += run not in self._awaited() and bool(await place.delete(run, None))
+                for run in dict.fromkeys([*(ended := self._ended(system)), *await place.left()]):
+                    if run in self._awaited():
+                        continue
+                    task, number = ended.get(run, ("", None))
+                    if await place.delete(run, number):
+                        left += 1
+                    elif self.log.rows(task, "task"):
+                        self.log.add(task, ("cleared", {"id": run}))
             except NotReady:
                 left += 1
         return left
 
     def _awaited(self) -> set[str]:
         """The runs that a task still waits for."""
-        ended = {body["id"] for _, (_, body, _) in self.log.all("ran")}
-        return {body["id"] for task, (_, body, _) in self.log.all("job") if body["id"] not in ended
-                and state_of(self.log.rows(task, "question", "end", "stopped")) != "stopped"}
+        return {body["id"] for _, (_, body, _) in self.log.all("job")} - {body["id"] for _, (_, body, _) in self.log.all("ran")}
+
+    def _ended(self, system: str) -> dict[str, tuple[str, str | None]]:
+        """The runs on this system whose data may be there still although nobody waits for them, each with its task and the number of its job."""
+        here = {task for task, row in self.log.all("task") if row.body["system"] == system} - set(self._at_work)
+        gone = {body["id"] for _, (_, body, _) in self.log.all("cleared")}
+        return {body["id"]: (task, body["job"].get("number")) for task, (_, body, _) in self.log.all("ran") if task in here and body["id"] not in gone}
 
 
 def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:

@@ -160,7 +160,10 @@ NOT_AN_ANSWER: Final = "Nothing was done: that is no answer. To agree, write the
 NO_TASK: Final = "Nothing was done: there is no task {code} of yours."
 AT_WORK: Final = "Nothing was done: the task is at work. Wait until it asks or ends, or stop it."
 HAS_ENDED: Final = "Nothing was done: this task has ended for good. Give the goal again."
-STOPPED: Final = "You stopped it. What a test run left on z/OS is deleted."
+STOPPED: Final = "You stopped it. No further test run starts."
+NOT_GONE: Final = (" One that is on {system} already goes on to its own end, and what it changes stays changed. Not deleted there yet: the data of {names}. "
+                   "That is tried again every few minutes, and this page says when it is done.")
+ALL_GONE: Final = " The data of its test runs on {system} are deleted. What else the programs changed there stays changed."
 DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
 # Why a task waits: the page adds how it goes on.
@@ -184,7 +187,7 @@ def source_name(source: str) -> str:
 
 STATES: Final = {
     "waits": "waits for its turn", "works": "at work", "asks": "asks you something", "doubts": "asks you whether a test is wrong", "proposes": "waits for your yes",
-    "paused": "waits for you", "passed": "passed all agreed tests", "not_finished": "not finished", "stopped": "ended"}
+    "paused": "waits for you", "passed": "passed all agreed tests", "not_finished": "not finished", "stopped": "stopped"}
 HEAD: Final = "**Task {code} on {system}: {state}.** Given {at}."
 NOT_FOR_YOU: Final = ("Only its state is shown to you. To see more you must be allowed to have programs written for {system} and to read all that it "
                       "read: {sources}.")
@@ -199,13 +202,14 @@ TO_ANSWER: Final = {
     "proposes": ("To have something changed: `answer task {code}: <what is to change>`, or for a point with a number `answer task {code}: 1: <what you "
                  "want instead>`. The model reads your words, so do not write there what a held-back test holds."),
     "paused": "To go on: `answer task {code}: go on`",
+    "stopped": "To go on after all: `answer task {code}: go on`",
     "passed": "To have something changed: `answer task {code}: <what is to change>`",
     "not_finished": "To go on with it: `answer task {code}: <what it should know or do>`"}
 WHO_IS_WRONG: Final = ("Every test that the model could see passed. A test that it does not see failed twice: either the programs or this test is wrong, "
                        "and you decide which. This is the test, and what came:")
 TEST_IS_WRONG: Final = "The test is wrong: `agree {code} without {names}`"
 TO_SEE: Final = "To see how it stands: `result of task {code}`"
-TO_STOP: Final = "To end it: `stop task {code}`"
+TO_STOP: Final = "To stop it: `stop task {code}`"
 TO_DECIDE: Final = "**For you to decide.** Your yes takes what is proposed here. For something else, answer with the number:"
 ASSUMED: Final = "**Assumed**, because the model read it nowhere. Your yes takes all of it as true:"
 IT_WILL_BE: Final = "**What will be built**, in the model's words:"

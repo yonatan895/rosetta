@@ -110,7 +110,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
         out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(runs_of(rows))) + (texts.LAST_STEPS if steps else ""))
         out.block("data", "\n".join(steps))
     elif state in ("paused", "stopped"):
-        out.say(str(newest(now, "stopped")["text"]))  # type: ignore[index]
+        out.say(str(newest(now, "stopped")["text"]) + (_runs_left(rows, system) if state == "stopped" else ""))  # type: ignore[index]
     elif state == "asks":
         out.block("model", out.task["question"])
     elif state == "doubts" and proposal:
@@ -126,6 +126,13 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
         out.say(texts.USED.format(**{name: f"{took:,} of {most:,}" for name, (took, most) in used.items()}))
     _ways(out, code, state, rows, owns, any(took >= most for took, most in used.values()))
     return out
+
+
+def _runs_left(rows: Sequence[Row], system: str) -> str:
+    """What is true now of the runs of a task that was stopped."""
+    gone, runs = {body["id"] for body in of(rows, "cleared")}, [body["id"] for body in runs_of(rows)]
+    left = [run for run in runs if run not in gone]
+    return texts.NOT_GONE.format(system=system, names=", ".join(left)) if left else texts.ALL_GONE.format(system=system) if runs else ""
 
 
 def _told(now: Sequence[Row]) -> str:
@@ -152,7 +159,7 @@ def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, use
         lines.append(texts.TO_LEAVE_OUT.format(code=shown.code, name=pairs[0][1] if pairs else "NAME, NAME"))
     if shown and state == "doubts":
         lines.append(texts.TEST_IS_WRONG.format(code=shown.code, names=", ".join((newest(rows, "doubt") or {})["tests"])))
-    if state in texts.TO_ANSWER:
+    if state in texts.TO_ANSWER and (state != "stopped" or newest(rows, "stopped")["reason"] == "user"):  # type: ignore[index]
         lines.append(texts.USED_UP if used_up and state in ENDED else texts.TO_ANSWER[state].format(code=code))
     if state == "works":  # else the chat would put an end into the field where an answer is asked for
         out.orders += [f"result of task {code}", f"stop task {code}"]

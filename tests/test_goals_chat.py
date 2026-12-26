@@ -178,4 +178,4 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
     assert say("my tasks", groups=("others",))[1] == [f"result of task {code}"]
     code = say("new task on SYSA\nAnother one.")[1][0].split()[-1]
-    assert "ended" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"
+    assert "SYSA: stopped.**" in say(f"stop task {code}", groups=("others",))[0], "whatever groups its owner has now"

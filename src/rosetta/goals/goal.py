@@ -74,6 +74,12 @@ def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:
     return [body for body in of(rows, "job") if body["id"] not in not_sent]
 
 
+def given_up(rows: Sequence[Row]) -> list[tuple[str, Any]]:
+    """The rows for runs that nobody waits for any more. What comes of them is not known, so whoever goes on makes new ones."""
+    ended = {body["id"] for body in of(rows, "ran")}
+    return [("ran", {"id": body["id"], "evidence": NOT_KNOWN, "sent": True, "job": {}}) for body in of(rows, "job") if body["id"] not in ended]
+
+
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
     """The newest proposal, agreed to or not."""
     body = newest(rows, "proposal")
