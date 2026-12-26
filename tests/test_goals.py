@@ -1026,7 +1026,7 @@ def a_call(word: str = "ok") -> httpx2.Response:
     return stream({"reasoning_content": "hm"}, *({"tool_calls": [part]} for part in parts), finish="tool_calls")
 
 
-def served(*replies: httpx2.Response | Exception) -> tuple[GoalModel, list[dict[str, Any]], list[float]]:
+def served(*replies: httpx2.Response | Exception, **settings: Any) -> tuple[GoalModel, list[dict[str, Any]], list[float]]:
     bodies: list[dict[str, Any]] = []
     waits: list[float] = []
 
@@ -1040,8 +1040,8 @@ def served(*replies: httpx2.Response | Exception) -> tuple[GoalModel, list[dict[
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    settings = Settings(_env_file=None, llm_base_url="http://model/v1", llm_api_key="k", llm_model_reasoning="m")
-    return GoalModel(settings, httpx2.AsyncClient(transport=httpx2.MockTransport(reply)), sleep), bodies, waits
+    found = Settings(_env_file=None, llm_base_url="http://model/v1", llm_api_key="k", llm_model_reasoning="m", **settings)
+    return GoalModel(found, httpx2.AsyncClient(transport=httpx2.MockTransport(reply)), sleep), bodies, waits
 
 
 def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_person() -> None:
@@ -1121,3 +1121,19 @@ def test_after_a_new_start_too_a_task_says_why_it_cannot_go_on_and_since_when(tm
     assert [json.loads(one.message) for one in caplog.records if "model_not_checked" in one.message] == [
         {"request_id": "goals", "action": "model_not_checked", "error": error, "status": code}
         for error, code in (*(("HTTPStatusError", code) for code in codes), ("ConnectError", None))]
+
+
+def test_pieces_of_another_form_and_a_stream_of_comments_alone_are_no_answer_and_it_is_asked_again() -> None:
+    async def comments() -> Any:
+        while True:
+            yield b": still here\n\n"
+            await asyncio.sleep(0.01)
+
+    parts = ({"name": "echo", "arguments": {"word": "ok"}}, {"name": ["echo"], "arguments": "{}"})
+    model, bodies, _ = served(httpx2.Response(200, text="data: [1]\n\n"), *(stream({"tool_calls": [{"index": 0, "function": part}]}) for part in parts),
+                              httpx2.Response(200, content=comments()), a_call("it"), answer_timeout_s=0.3)
+
+    async def asked() -> Reply:
+        async with asyncio.timeout(5):
+            return await model.ask([{"role": "user", "content": "go"}], [TOOL], True)
+    assert asyncio.run(asked()).message["tool_calls"][0]["function"]["arguments"] == '{"word":"it"}' and len(bodies) == 5

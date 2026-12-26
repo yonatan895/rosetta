@@ -2,7 +2,8 @@
 
 It calls the tools in the form that the gateway takes as `tools` and gives back as `tool_calls`, read as a stream; `_call_form` and
 `_reply` alone know that form. Its messages go back as they came, its thinking among them. When the gateway cannot answer now (no
-connection, 402, 429 or 5xx) the call is made again after a wait, without an end; anything else a person must correct.
+connection, 402, 429 or 5xx) or answers in another form, the call is made again after a wait, without an end; anything else a person must
+correct.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ async def _reply(chunks: AsyncIterator[Mapping[str, Any]]) -> Reply:
             for part in delta.get("tool_calls") or ():
                 call = calls.setdefault(part.get("index", len(calls)), {"name": "", "arguments": ""})
                 function = part.get("function") or {}
-                call["name"] = call["name"] or function.get("name") or ""
+                call["name"] = call["name"] or "" + (function.get("name") or "")  # as below a TypeError where it is no text
                 call["arguments"] += function.get("arguments") or ""
             finish = choice.get("finish_reason") or finish
     if not finish:
@@ -107,18 +108,25 @@ class GoalModel:
                                  stream=True, max_tokens=self._answer, args=self._args) | _call_form(tools, may_call)
 
         async def chunks(reply: httpx2.Response) -> AsyncIterator[Mapping[str, Any]]:
+            heard = time.monotonic()
             async for line in reply.aiter_lines():
                 data = line.removeprefix("data:").strip()
                 if data == "[DONE]":
                     return
                 if data != line.strip():  # else a comment, or another field of the event
+                    heard = time.monotonic()
                     yield json.loads(data)
+                elif time.monotonic() - heard > settings.answer_timeout_s:
+                    raise EOFError  # comments alone keep a connection open for ever, and are no answer
 
         async with self._client.stream(
                 "POST", self._url, json=body, headers=bearer_auth_headers(settings.llm_api_key),
                 timeout=httpx2.Timeout(settings.answer_timeout_s, connect=15.0)) as reply:
             reply.raise_for_status()
-            return await _reply(chunks(reply))
+            try:
+                return await _reply(chunks(reply))
+            except (AttributeError, TypeError) as fault:
+                raise ValueError("a part of the answer has another form") from fault
 
     async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
         """The answer, however long the gateway cannot give one; `Stop` when a person must act first."""
