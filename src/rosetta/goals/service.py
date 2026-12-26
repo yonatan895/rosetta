@@ -33,6 +33,7 @@ from rosetta.goals.reads import Listed, Sources, manuals
 from rosetta.goals.worker import Order, Worker
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
+from rosetta.zos_names import bare
 
 log = logging.getLogger("goals")
 
@@ -139,7 +140,7 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
         def place(system: str) -> Place:
             connector = config.connector_of(system)
             assert connector is not None  # of the programs' systems, each of which has one
-            return Place(client, connector.url, tokens[connector.id], system)
+            return Place(client, connector.url, tokens[connector.id], bare(system))
 
         async with reading(settings, client) as sources:
             rows = Log(settings.goals_store_path)

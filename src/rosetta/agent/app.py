@@ -271,7 +271,7 @@ from rosetta.tracing import (
     start_span,
     use_span,
 )
-from rosetta.zos_names import on_system
+from rosetta.zos_names import bare, logged_system, on_system
 from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
 from rosetta.zos_systems import choose as choose_systems
 
@@ -468,6 +468,8 @@ class _RequestSpan:
         self.earlier_readings: Readings | None = None
         # The z/OS systems the turn may read, at a site with several (_turn_systems).
         self.zos_systems: TurnSystems | None = None
+        # Those on which its user may run jobs, as they name them, each with its name in the systems file.
+        self.job_systems: Mapping[str, str] = {}
         # The user's messages of the chat, and what stands for those no longer in it (ChatRequest.said_before).
         self.said_before: tuple[str | None, ...] = ()
         self.said: tuple[str, ...] = ()
@@ -1301,7 +1303,7 @@ def _turn_systems(
     site = settings.site_map()
     if owner.zos_systems is None:
         owner.zos_systems = choose_systems(config, site, facts.groups, (*owner.said_before, *(owner.said or said)))
-    return owner.zos_systems, read_question(config, site, said)
+    return owner.zos_systems, read_question(config, site, said, owner.zos_systems.replies)
 
 
 async def _attach_zos_observation(
@@ -1342,6 +1344,7 @@ async def _attach_zos_observation(
             return
         system = systems.only if systems is not None else ""
         target = target and on_system(system, target)
+        system = systems.place(system) if systems is not None else ""
         say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
@@ -1413,6 +1416,8 @@ async def _attach_tool_research(
             return observation
 
     async def _call(asked: SourceRead, step: int, timeout_s: float) -> Observation:
+        if systems is not None and asked.system:
+            asked = replace(asked, system=systems.place(asked.system))
         # A z/OS read belongs to the turn's span in its worker thread too.
         with use_span(owner.span, end_on_exit=False) if SOURCE_TOOLS[asked.tool] == "zos" else contextlib.nullcontext():
             return await live_reads.read_live(
@@ -1461,7 +1466,8 @@ async def _attach_tool_research(
             settings, catalogue,
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
-            systems=("",) if systems is None else systems.systems,
+            # What was read with one account says nothing of another, and a chat does not say which it was.
+            systems=("",) if systems is None else [one for one in systems.systems if systems.names[one] == one],
         )
         ledger = await run_tool_research(
             searched=core_input.searched_texts,
@@ -4637,20 +4643,22 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
         return None
     tag = entry_tag("zos_read", settings, headers := owner.request.scope.get("headers") or ()) or entry_tag(
         "tool_research", settings, headers)
-    permitted = systems.job_systems(groups) if tag is not None else ()
+    owner.job_systems = systems.job_systems(groups) if tag is not None else {}
+    permitted = tuple(owner.job_systems)
     *before, newest = req.messages
     if newest.role != "user":
         return None
-    programs, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
+    written, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
+    programs = {name: written[place] for name, place in owner.job_systems.items() if place in written}
     order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "", hebrew=bool(settings.goals_url))
     if isinstance(order, tuple) and settings.goals_url and tag:  # who may order nowhere now still has the goals that they gave
         return (*order, goal_orders.Order("mine", tag, tuple(sorted(groups))))
-    if order is None and programs:
-        allowed, refusal = tuple(one for one in permitted if one in programs), program_orders.NOT_OPEN
+    if order is None and written:
+        allowed, refusal = tuple(programs), program_orders.NOT_OPEN
         if settings.goals_url:
             order = goal_orders.order(newest.content, before, allowed, tag or "", groups)
         if order is None:
-            order = program_orders.order(newest.content, before, {one: programs[one] for one in allowed}, tag or "")
+            order = program_orders.order(newest.content, before, programs, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
         found = job_orders.read(newest.content, permitted)
@@ -4747,9 +4755,10 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> tuple[str, l
     reply = await _ask_connector(owner, call)
     if isinstance(reply, str):
         return reply, []
+    # A button of the docs Pipe takes a system alone, and `job_orders.place` finds the account in this answer.
     if call.about_program:
-        return program_orders.answer(call, reply), job_orders.offered(program_orders.sentences(reply), call.system)
-    return job_orders.answer(call, reply, utc_now()), job_orders.offered(reply["text"], call.system)
+        return program_orders.answer(call, reply), job_orders.offered(program_orders.sentences(reply), bare(call.system))
+    return job_orders.answer(call, reply, utc_now()), job_orders.offered(reply["text"], bare(call.system))
 
 
 async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: float = JOB_WITHIN_S) -> Mapping[str, Any] | str:
@@ -4757,7 +4766,7 @@ async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: flo
     settings, client = _settings_of(None), zowe_mcp
     left = owner.remaining()
     within_s = most_s if left is None else min(most_s, left - JOB_REPLY_S - 2.0)
-    action = call.request["action"]
+    action, place = call.request["action"], owner.job_systems.get(call.system, call.system)
     sends = action in ("assemble", "disassemble")
     outcome, reply, text = "not_sent", {}, ""
     if settings.zowe_mcp_dry_run:
@@ -4766,7 +4775,7 @@ async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: flo
         text = job_orders.NO_TIME if isinstance(client, SystemsZoweMCP) else job_orders.NOT_REACHED.format(system=call.system)
     else:
         try:
-            reply = await asyncio.to_thread(client.order_job, call.system, call.request, within_s)
+            reply = await asyncio.to_thread(client.order_job, place, call.request, within_s)
             outcome = "answered"
         except ZoweMCPError as exc:
             outcome = exc.code
@@ -4777,7 +4786,7 @@ async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: flo
             text = text.format(system=call.system)
     headers = owner.request.scope.get("headers") or ()
     log.info(json_log(
-        owner.request.state.request_id, "job_order", outcome=outcome, order=action, system=call.system,
+        owner.request.state.request_id, "job_order", outcome=outcome, order=action, **logged_system(place),
         job=reply.get("id") or call.request.get("id"), submitted=reply.get("submitted"),
         audit_tag=entry_tag("zos_read", settings, headers) or entry_tag("tool_research", settings, headers)))
     return text or reply

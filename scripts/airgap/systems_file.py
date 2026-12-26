@@ -350,18 +350,15 @@ def load(text: str) -> dict[str, Any]:
     body = blocks["connectors"]
     if body.kind != "mapping" or not 0 < len(body.pairs) <= CONNECTORS_MAX:
         raise models_file.Refused(body.line, f"connectors must map 1 to {CONNECTORS_MAX} names to their settings")
-    connectors = []
-    system_of: dict[str, str] = {}
+    connectors: list[dict[str, Any]] = []
     secret_of: dict[str, str] = {}
     for key, value in models_file.fields(body, "connectors"):
         if _ID.fullmatch(key.text) is None:
             raise models_file.Refused(key.line, "a connector's name must be 1 to 16 of a-z 0-9 and -, starting with a "
                                                 "letter and ending with a letter or digit")
         entry = {"id": key.text, **_connector(value, f"connectors.{key.text}", [*own])}
-        for system in entry["systems"]:
-            if system_of.setdefault(system, key.text) != key.text or entry["systems"].count(system) > 1:
-                raise models_file.Refused(key.line, f"connectors.{key.text}.systems names a system that is named "
-                                                    "already: one connector speaks for a system")
+        if len(set(entry["systems"])) < len(entry["systems"]):
+            raise models_file.Refused(key.line, f"connectors.{key.text}.systems names a system twice")
         for field in ("user_secret", "token_secret"):
             secret = entry["settings"][FIELDS[field][0]]
             if secret in secret_of:
@@ -369,6 +366,7 @@ def load(text: str) -> dict[str, Any]:
                                                     f"{secret_of[secret]}: each z/OS user and each token has a Secret of "
                                                     "its own, so that no two processes hold one password")
             secret_of[secret] = f"connectors.{key.text}.{field}"
+        _keep_apart(entry, connectors, key.line)
         connectors.append(entry)
     key_of: dict[str, str] = {}  # the connectors may share one: it is a key for this work, whatever system does it
     for entry in connectors:
@@ -378,7 +376,7 @@ def load(text: str) -> dict[str, Any]:
                                                      f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
             key_of[programs["key_secret"]] = f"connectors.{entry['id']}.jobs.programs.key_secret"
     default = _system(blocks["default_system"], "default_system") if "default_system" in blocks else ""
-    if default and default not in system_of:
+    if default and not any(default in entry["systems"] for entry in connectors):
         raise models_file.Refused(blocks["default_system"].line, "default_system names a system that no connector speaks for")
     if not any(entry["enabled"] for entry in connectors):
         raise models_file.Refused(body.line, "every connector has enabled: false; to turn z/OS reads off, set "
@@ -388,6 +386,35 @@ def load(text: str) -> dict[str, Any]:
     return {"default": default, "connectors": connectors, "own": [name for name in named if name in own],
             "described": {name: held for name in named if (held := own.get(name) or ours(name))},
             **({"goals": _goals(blocks["goals"], connectors, secret_of | key_of)} if "goals" in blocks else {})}
+
+
+def _keep_apart(entry: Mapping[str, Any], others: Sequence[Mapping[str, Any]], line: int) -> None:
+    """On one system the jobs of each z/OS user need a path of their own. The rights that a user has under its path hold for all that stands
+    there, and the worker of the goals deletes there each run that is not of this connector's tasks."""
+    for other in others:
+        if not _reached(entry) & _reached(other):
+            continue
+        for field, path in _paths(entry).items():
+            for there, held in _paths(other).items():
+                if f"{path}.".startswith(f"{held}.") or f"{held}.".startswith(f"{path}."):
+                    raise models_file.Refused(line, f"connectors.{entry['id']}.{field} and connectors.{other['id']}.{there} are the same path, or one "
+                                                    "lies inside the other, and both entries reach one z/OS system: a z/OS user may change and "
+                                                    "delete all that stands under its path, so give each a path of its own")
+
+
+def _reached(entry: Mapping[str, Any]) -> set[str]:
+    """Names and addresses of the system behind a connector. Two connectors that have one in common reach the same system."""
+    own = entry["settings"]
+    said = [own.get(key, "").lower() for key in ("ZOS_FTP_HOST", "ZOS_FTP_HOST_IP", "zosmf.host", "zosmf.host_ip")]
+    return {*entry["systems"], (programs_of(entry) or {}).get("sysname", ""), *said} - {""}
+
+
+def _paths(entry: Mapping[str, Any]) -> dict[str, str]:
+    """The paths under which the jobs of a connector write, by their fields; none where it runs no jobs."""
+    if not entry["enabled"] or not (entry.get("jobs") or {}).get("enabled"):
+        return {}
+    programs = programs_of(entry)
+    return {"jobs.prefix": entry["jobs"]["prefix"], **({"jobs.programs.prefix": programs["prefix"]} if programs else {})}
 
 
 def _goals(node: models_file.Node, entries: Sequence[Mapping[str, Any]], secret_of: Mapping[str, str]) -> dict[str, Any]:
@@ -517,6 +544,12 @@ def describe(values: Mapping[str, str]) -> list[str]:
             if jobs["enabled"] and card.systems and where not in card.systems:
                 lines.append(f"    NOTE: SYSTEM= in job_card says {', '.join(card.systems)}, and these jobs are for {where}. If that is not the "
                              "same system, they run on the wrong one")
+    having: dict[str, list[str]] = {}
+    for entry in connectors(values):
+        for system in entry["systems"]:
+            having.setdefault(system, []).append(entry["id"])
+    lines += [f"  NOTE: {system} is in the entries {', '.join(ids)}, each with a z/OS account of its own. A user in the groups of more than one of "
+              f"them is asked which to use, and writes it as in {system} as {ids[0]}" for system, ids in having.items() if len(ids) > 1]
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):

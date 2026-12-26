@@ -2074,7 +2074,7 @@ Each live source (z/OS, Splunk, GitLab) is open only to members of the Open WebU
 <a id="several-zos-systems"></a>
 ### Several z/OS systems
 
-A site can run one connector (a z/OS bridge) for each z/OS service user, each for one or more systems. This section says which system a turn reads. It applies only with a [systems file](deploy.md#systems-file); `src/rosetta/zos_systems.py` decides.
+A site can run one connector (a z/OS bridge) for each z/OS service user, each for one or more systems. This section says which system a turn reads, and with which user. It applies only with a [systems file](deploy.md#systems-file); `src/rosetta/zos_systems.py` decides.
 
 **Which system.** Code chooses once a turn, among the systems that [the user's groups](#tool-groups) permit. The first of these that applies:
 
@@ -2088,7 +2088,9 @@ Only the user's own messages count, never an answer, an excerpt or a read text. 
 
 **Never another system in its place.** When the named system is not open to the user, has no connector or looks mistyped, z/OS is not read: the facts of one system would pass for those of another. An answer that needed the read then begins by asking which of the user's systems is meant. A reply that is only a system's name goes on with the question before it.
 
-**`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too. The audit line also has `system`. "Not found" holds for that system only, and the answer says this.
+**Several accounts on one system** (2026-12-26). Two teams can each have a connector for `SYST`. A user who may use one of them writes and reads `SYST` and learns of no other. Who may use both is asked, and answers `pay` or `SYST as pay`, with the name of the entry in the systems file. That account holds until the user names another; closing lines and lists show it, and the model never chooses it. What one account has read is not used for another.
+
+**`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too, always without the account. The audit line also has `system`, and `connector` where several have it. "Not found" holds for that system only, and the answer says this.
 
 **Several systems in one turn.** The model picks among them with the argument `system`; any other is refused. What a read leads to (members, libraries, lists, jobs) stays on its system. An ordinary answer makes one read, so it reads only when one system is meant, and else asks.
 
@@ -2112,7 +2114,8 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 
 - **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. A message that holds an order and more, or that starts like one and names a permitted system, is answered with how to write one, and nothing is sent. Any other message is an ordinary question.
 - **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
-- **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user.
+- **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user. Who has [several accounts](#several-zos-systems) there
+  gets no job, program or task without one: `assemble this on SYST as pay`. An id or a code that the chat shows brings its account along.
 - **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly, or ask for [their tasks](#my-tasks), read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
 - **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders. At a site with jobs the Pipe also does not ask a question with a word like "assemble" again after a lost connection.
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
@@ -2223,7 +2226,7 @@ more than 133 characters fails its test, where its end was cut off before and no
   book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
-  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. A task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one; on another system it reads with the account that the user named, or asks. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs

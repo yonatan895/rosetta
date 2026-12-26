@@ -751,10 +751,9 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- fail "zosRead.connectors: each entry must name its systems and the groups that may use it" -}}
 {{- end -}}
 {{- $names := list (printf "connector %s" $z.id) (printf "Secret %s" $z.secretName) (printf "Secret %s" ($z.bridgeToken | default dict).secretName) -}}
-{{- range $z.systems }}{{ $names = append $names (printf "system %s" .) }}{{ end -}}
 {{- range $names -}}
 {{- if has . $seen -}}
-{{- fail "zosRead.connectors: a name, a system or a Secret stands twice: each z/OS user and each token has a Secret of its own, and one connector speaks for a system" -}}
+{{- fail "zosRead.connectors: a name or a Secret stands twice: each z/OS user and each token has a Secret of its own" -}}
 {{- end -}}
 {{- $seen = append $seen . -}}
 {{- end -}}

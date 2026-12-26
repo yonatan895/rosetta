@@ -60,8 +60,8 @@
    named as the macro's.
 5. **Several systems: one block for each connector,** for one system of it. An entry without the block runs no job. There is no default system
    for jobs, also where only one is permitted: an order without a system is answered with a question that names the permitted ones. A
-   job on the wrong system would be a real job there. Two blocks with one prefix are named at validation: on systems that share disks each would list and delete the
-   other's jobs, and the file cannot show whether they do.
+   job on the wrong system would be a real job there. Two blocks with one prefix are refused for one system ([ADR-0012](0012-zos-dataset-read-pilot.md), D4, item 11) and named
+   for two: on systems that share disks each would list and delete the other's jobs, and the file cannot show whether they do.
 6. **The JOB statement is the site's own text,** one for each block, with a place for the job's name (`@JOB@`) and one for the id
    (`@ID@`).
    - Behind it may stand the JES3 statements that say something of the job as a whole: `MAIN`, `FORMAT`, `NET`,

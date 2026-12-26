@@ -4720,3 +4720,11 @@ Nothing is removed from the extension surface.
 - The chat no longer checks a C block that begins with a `//` comment as JCL.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Several teams can use one z/OS system, each with its own z/OS account
+
+- A system may stand in several entries of `systems.yaml` ([set-up](deploy.md#systems-file-teams)). The user's groups choose the account; who has several is asked, and writes `SYST as pay`.
+- Changed: `airgap:validate` refuses two entries that reach one system and write under one path, or one inside the other. Before, equal paths gave a NOTE.
+- With one entry for each system you do nothing.
+
+Nothing is removed from the extension surface.

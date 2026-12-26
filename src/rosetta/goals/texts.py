@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Final
 
+from rosetta.zos_names import bare
+
 # For the model
 
 SYSTEM: Final = """\
@@ -156,6 +158,8 @@ NOTHING_FOUND: Final = "The manuals hold nothing that fits this query. That does
 NO_MANUALS: Final = "The manuals cannot be searched now. Go on with something else and try again later."
 NOT_SEARCHED: Final = "Not searched: the text is empty, too long, or asks for something that is not looked up. Write a short query in other words."
 NO_RIGHT: Final = "Not read: this user may not use that source. Go on without it, and say in the goal or at the end what is missing."
+WHICH_ACCOUNT: Final = ("Not read: this user has {system} with more than one z/OS account and has not said which to read it with. If you need it, ask with "
+                        "ask_user and name them: {systems}.")
 THE_REST: Final = ' The "system" was right, so the fault is in the rest.'
 PATH_WITH_SPACE: Final = "Not read: a file whose path holds a space cannot be read."
 A_RUN: Final = "Not read: this belongs to a test run. What came of a run is told only by run_test."
@@ -230,6 +234,9 @@ WHY_NOT: Final = {
     "not_deleted": "{system} refused it",
     "in_use": "a job of that run may still be at work"}
 RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}."
+# proposed 2026-12-26, as WHICH_ACCOUNT
+ACCOUNT_GONE: Final = ("This task goes on with the z/OS account with which it began on {system}, or not at all: your groups may not use that one any more, "
+                       "or it is not known which one it was. Give the goal again, or delete this task.")
 
 # For the user, about a task
 
@@ -239,9 +246,9 @@ SOURCE_NAMES: Final = {"manuals": "the manuals", "zos": "z/OS", "splunk": "Splun
 
 
 def source_name(source: str) -> str:
-    """A source as it stands in a row: "splunk", or "zos SYSA" where there are several systems."""
+    """A source as it stands in a row: "splunk", or "zos SYSA" where there are several systems. Its reader may not know of other accounts."""
     name, _, system = source.partition(" ")
-    return f"{SOURCE_NAMES[name]} {system}".strip()
+    return f"{SOURCE_NAMES[name]} {bare(system)}".strip()
 
 
 STATES: Final = {

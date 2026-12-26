@@ -40,6 +40,7 @@ from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
+from rosetta.zos_names import bare
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
 PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by their headings
@@ -90,21 +91,30 @@ class Sources:
         return self._places.setdefault(source, asyncio.Semaphore(max(1, SOURCES[source].in_flight(self.settings))))
 
     def permitted(self, groups: Collection[str]) -> frozenset[str]:
-        """The sources that a user in these groups may read, as a read is written down: "manuals", "splunk", or a z/OS system by its name."""
+        """The sources that a user in these groups may read, as a read is written down: "manuals", "splunk", or a z/OS system by its name in
+        the systems file."""
         live = [source for source in LIVE_SOURCES if refusal(self.settings, source, groups) is None]
         if (config := self.settings.several_systems()) is not None and "zos" in live:
-            live = [one for one in live if one != "zos"] + [f"zos {system}" for system in config.permitted(groups)]
+            live = [one for one in live if one != "zos"] + [f"zos {system}" for system in config.permitted(groups).values()]
         return frozenset(["manuals", *live])
+
+    def known(self, source: str, groups: Collection[str]) -> frozenset[str]:
+        """A source in the rows of a user in these groups as it is written down now; all that it could be, where other entries got the
+        system since."""
+        name, _, system = source.partition(" ")
+        config = self.settings.several_systems()
+        there = config.known(system, config.permitted(groups).values()) if config and system else ()
+        return frozenset(f"{name} {one}" for one in there) or frozenset([source])
 
     def offered(self, groups: Collection[str]) -> list[str]:
         """The tools that a user in these groups may use now; none for a user without a group."""
         may = {one.partition(" ")[0] for one in self.permitted(groups)} if groups else set()
         return ["manuals_search"] * bool(may and self.search) + [name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"}]
 
-    def systems(self, groups: Collection[str]) -> TurnSystems | None:
+    def systems(self, groups: Collection[str], place: str = "", said: Sequence[str] = ()) -> TurnSystems | None:
         """The systems that the model may name in a z/OS read, None where there is only one."""
         config = self.settings.several_systems()
-        return every(config, self.settings.site_map(), groups) if config else None
+        return every(config, self.settings.site_map(), groups, place, said) if config else None
 
     def about(self, tool: str) -> str:
         """What the chat's planner is told of a tool, without its name before it."""
@@ -121,14 +131,14 @@ class Sources:
             return await self.search(query)
 
 
-async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, Hits]:
+async def first_look(sources: Sources, groups: Collection[str], goal: str, place: str = "") -> tuple[str, Hits]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
     the passages that this shows."""
     tools, passages = sources.offered(groups), ""
     shown: Hits = ()
     if not tools:
         return "", shown
-    guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups))
+    guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups, place, (goal,)))
     if "manuals_search" in tools:
         with contextlib.suppress(Refused):
             passages, shown = await searched(sources, goal[:FIRST_QUERY_CHARS])
@@ -175,7 +185,7 @@ class Reads:
         return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", turn.section() if turn and zos else ""]))
 
     async def first_look(self, goal: str) -> str:
-        text, shown = await first_look(self.sources, self._groups(), goal)
+        text, shown = await first_look(self.sources, self._groups(), goal, self.system)
         if shown:
             self._found(texts.GOAL_WORDS, shown, FIRST)
         return text
@@ -209,7 +219,7 @@ class Reads:
     def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None, **told: Sequence[str]) -> None:
         """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing; `told` tells the
         words of its source from ours."""
-        what = what.removeprefix(f"{source.partition(' ')[2]}:")  # the source names its system already
+        what = what.removeprefix(f"{bare(source.partition(' ')[2])}:")  # the source names its system already
         self.log.add(self.task, ("read", {
             "call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now(), **told}))
 
@@ -228,14 +238,18 @@ class Reads:
         return text
 
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
-        sources, source, where, system = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], ""
+        sources, source, where, system, place = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], "", ""
         groups = self._groups()
-        if source == "zos" and (turn := sources.systems(groups)) is not None:
-            there = turn.take(args) or turn.take({**args, ARGUMENT: self.system})
+        said = [body.get("typed") or body.get("goal", "") for _, body, _ in self.log.rows(self.task, "task", "order")]
+        if source == "zos" and (turn := sources.systems(groups, self.system, said)) is not None:
+            there = turn.take(args) or turn.take({**args, ARGUMENT: bare(self.system)})
             if there is None:
                 raise Refused(turn.section())
             args, system = there
-            where = f"zos {system}"
+            if system not in turn.names:
+                raise Refused(texts.WHICH_ACCOUNT.format(system=system, systems=", ".join(name for name in turn.permitted if bare(name) == system)))
+            place = turn.place(system)
+            where = f"zos {place}"
         if where not in sources.permitted(groups):
             raise Refused(texts.NO_RIGHT)
         asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
@@ -246,7 +260,7 @@ class Reads:
         runs = self._runs()
         if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):
             raise Refused(texts.A_RUN)
-        asked = asked.on(system)
+        asked = asked.on(place)
         async with sources.place(source):
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),

@@ -238,7 +238,7 @@ the request's ID alone; admitting other namespaces during the pilot.
 
 ### D4. z/OS itself enforces read-only, and the bridge is one small workload with one address
 
-Where the control lies, and how the bridge is reached (last changed 2026-12-25).
+Where the control lies, and how the bridge is reached (last changed 2026-12-26).
 
 - **z/OS decides.** The site gives the user read access to the listed data sets and nothing wider, or, where the security
   product decides alone, to what the groups may read; and no right to submit a job or to write over FTP. It records that before the pilot. The bridge's fixed set of commands and its lists
@@ -286,8 +286,8 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 2. **Only the security product's profile of that user decides what is read,** never a list of this product, so that the
    two cannot conflict. A hint of the site changes what the model is told and refuses nothing. The product still decides
    which groups may use a connector.
-3. An entry may name several systems when they share a catalog and a security database. A system stands in one entry
-   only.
+3. An entry may name several systems when they share a catalog and a security database, and several entries may name one
+   system (item 8).
 4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach, and their user
    needs more rights than reading (ADR-0027).
 5. Every name carries its system, from the check of a request to the audit line (`SYSA:SYS1.PARMLIB(IEASYS00)`). "Not
@@ -295,14 +295,23 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 6. A call names its system, and a connector refuses a call for another one before any logon.
 7. A refused logon stops its own connector only. Deploy asks the running connectors first, and refuses to start a pod
    with a password that was refused and not changed since ([the check](../deploy.md#zos-logon-stop)).
+8. **Several accounts on one system** (2026-12-26). Teams that share a system each have a z/OS user there, with its own rights
+   and work path. The user's groups choose the entry. Who may use one gets that one and does not learn that there are others.
+   Who may use several, as a member of two teams or an admin, is asked: neither code nor the model guesses.
+9. An account has the name of its entry, `SYST as pay`, and only who has several sees it. `SYSTEM:NAME` does not carry it: a
+   data set is the same one for every account.
+10. What one account has read is not used again for another. A task goes on with the account with which it began, or not at all.
+11. The work paths of two entries for one system lie apart, neither in the other, because a z/OS user may change and delete all
+    that stands under its path. Validation refuses the file where a name or an address shows that both reach one system.
 
 The product cannot prove that an entry's host is the system that it names; the operator does, with the site check. All
 connectors share one label, so one `EgressIP` on it is one address for all their users.
 
 *Refused:* one bridge with several passwords (a fault or a leak would open all systems); a system that the model names
 freely (a wrong guess reads the wrong one and looks right); a name without its system where only one is meant (the
-chat's next question may mean another); a list of names in the entry (item 2); keeping the count of refused logons on a
-volume (one more thing to lose, and a corrected password would need a second step).
+chat's next question may mean another); an account that the model chooses (nobody would see with whose rights it acts); a
+title for an account (the site has named its entry); a list of names in the entry (item 2); keeping the count of refused
+logons on a volume (one more thing to lose, and a corrected password would need a second step).
 
 ### D5. The transport is pinned, and nothing falls back
 
@@ -449,7 +458,7 @@ What holds, what it rests on, and who can change that.
 | G4. What was read stays out of logs, telemetry, Qdrant, the feedback store and the export for the coding agents' machine | D6, as far as product code writes them. With `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store holds answers that may quote a read | a release; a person may commit a draft that quotes an answer |
 | G5. The bridge has one source address and uses passive mode | the `EgressIP`, the network rule, the firewall. With node addresses (proposed): the permitted nodes | cluster admins, namespace admins, the site's network and security teams |
 | With several systems: an answer never reads on another system than the one it names | D4, items 5 and 6 | the operator, with an entry whose host is not the system it names |
-| With several systems: one that a user's groups do not permit is shown neither by name nor by content | the [choice of the systems](../agent.md#several-zos-systems) from the user's groups | the operator, with a hint, which all groups of its entry see |
+| With several systems: a system or an account that a user's groups do not permit is neither used nor shown, and one of several accounts is used only once the user has named it | the [choice of the systems](../agent.md#several-zos-systems) from the user's groups | the operator, with a hint, which all groups of its entry see |
 
 ## What this record changes in others
 

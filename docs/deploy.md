@@ -1894,7 +1894,8 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 **Dumps and output of programs** (proposed). `ZOS_READ_SPOOL_DDS=CEEDUMP,SYSUDUMP,SYSOUT`, or `spool_dds` in the
 [systems file](#systems-file), opens these files of a job. **They can hold customers' data, which goes to the model
 and into chats.** Everybody in a connector's groups can read what its one z/OS user may read. For fewer people, write
-a second entry for the system under a name they ask for, with its own z/OS user, a small group and the DD names.
+[a second entry for the system](#systems-file-teams) with its own z/OS user, a small group and the DD names. Who is in the
+groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 `airgap:validate` shows who can read what.
 
 <a id="dataset-list"></a>
@@ -2681,7 +2682,7 @@ The systems file gives each z/OS user a bridge of its own, called a connector, w
 or stopped stops no other.
 
 1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS user. Systems that share their catalog and their security
-   database may share an entry; no system stands in two entries.
+   database may share an entry, and [two teams on one system](#systems-file-teams) have an entry each.
 2. Create the two Secrets of each entry, for its z/OS user and for its token, as in step 3 above. No two connectors may hold the same password or token.
    The docs Pipe's Secret and the audit key stay one for all.
 3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys it replaces: `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists
@@ -2704,6 +2705,9 @@ or stopped stops no other.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
   that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
+- <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
+  and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.
+  `airgap:validate` lists such systems. An earlier release refuses the file.
 - **`goals`,** beside `default_system`, turns on [the worker that reaches goals](#goals).
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.
 
@@ -2743,7 +2747,8 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
 - **Sessions.** An order holds one session of the connector for up to 45 seconds. Where `ftp.max_sessions` is set, add one for each order that may wait at the same time.
 - **Readers too.** With results in data sets, the reading groups of the entry can read what lies under the path; if they must not, give jobs an entry with a z/OS user of its own.
-- **One path for each system** where systems share disks or a catalog: else each sees and deletes the jobs of the other, and `airgap:validate` prints a NOTE.
+- **One path for each z/OS user.** Two entries that reach one system, as their `systems`, `sysname` or addresses show, are refused with one path, or with one inside the other: each user
+  may delete what stands under its own. For systems that only share disks or a catalog `airgap:validate` prints a NOTE when the path is the same.
 - **A refused logon** stops jobs and reads of the entry together. In a dry run no order reaches z/OS.
 - **Log:** the agent's `"action":"job_order"` with outcome, system, id and audit tag; the connector's `zos jobs: …` with system, id, job number and state. Never source or output.
 - **To turn it off,** delete the jobs in the chat, then set `enabled: false` or remove the block, and deploy. Afterwards nobody deletes their data sets.

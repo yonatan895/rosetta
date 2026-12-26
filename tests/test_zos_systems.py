@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import httpx
 import httpx2
@@ -18,7 +19,7 @@ import pytest
 from scripts.airgap import systems_file
 
 from rosetta import site_map, zos_names, zos_systems
-from rosetta.agent import answer_tools, chat_compact, live_state, state_of_play
+from rosetta.agent import answer_tools, chat_compact, live_state, site_map_check, state_of_play
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
@@ -47,6 +48,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _post_as,
     _shown,
     chat_client,
+    tools,
     zos,
 )
 from tests.test_feedback_replay import _agent, _records
@@ -68,9 +70,14 @@ _SYSTEMS = {"default": "", "connectors": [
      "hints": [{"name": "OPS.SHARED.PROCLIB", "says": "shared with SYST, prefer the libraries of SYSA"}]},
     {"id": "test", "url": "http://test", "systems": ["SYST"], "groups": ["testers", "admins"], "hints": []}]}
 _CONFIG = zos_systems.load(json.dumps(_SYSTEMS))
+# Two teams have SYST, each with a z/OS account of its own.
+_TEAMS = {"default": "", "connectors": [
+    {"id": "pay", "url": "http://pay", "systems": ["SYSA", "SYST"], "groups": ["payers"], "hints": [{"name": "PAY.JCL", "says": "ours"}]},
+    {"id": "billing", "url": "http://billing", "systems": ["SYST"], "groups": ["billers"], "hints": [{"name": "PAY.JCL", "says": "not ours"}]}]}
 _SITE = site_map.load(EXAMPLE)
 _WHICH = "Which z/OS system do you mean? Name one of: {}. No z/OS system was read for this answer."
-_TOKENS = {"prod": "token-prod", "test": "token-test"}
+_ACCOUNT = _WHICH.replace("system do", "account do")
+_TOKENS = {name: f"token-{name}" for name in ("prod", "test", "pay", "billing")}
 
 
 def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
@@ -115,11 +122,14 @@ def test_code_chooses_the_system_from_the_users_words_and_groups(said, groups, s
 
 
 def test_a_turn_may_ask_for_the_job_output_that_is_listed_for_its_own_systems():
-    config = zos_systems.load(json.dumps(_SYSTEMS | {"connectors": [
-        one | {"spool_dds": [dd]} for one, dd in zip(_SYSTEMS["connectors"], ("CEEDUMP", "SYSOUT"), strict=True)]}))
-    for said, dds in (("SYSA", ["CEEDUMP"]), ("SYSA and SYST", ["CEEDUMP", "SYSOUT"]), ("SYSX", [])):
-        check = tools_for(_settings(), _turn(said, config=config))["jes_spool_read"].check
-        assert [dd for dd in ("CEEDUMP", "SYSOUT") if check({"job_id": "JOB04711", "ddname": dd}, (), {})] == dds
+    """Of two teams on one system each has the names of its own entry, and who is in both those of the account that they name."""
+    for file, said, groups, dds in (
+            (_SYSTEMS, "SYSA", ("admins",), ["CEEDUMP"]), (_SYSTEMS, "SYSA and SYST", ("admins",), ["CEEDUMP", "SYSOUT"]), (_SYSTEMS, "SYSX", ("admins",), []),
+            (_TEAMS, "SYST", ("payers",), ["CEEDUMP"]), (_TEAMS, "SYST as billing", _BOTH, ["SYSOUT"]), (_TEAMS, "SYST", _BOTH, [])):
+        config = zos_systems.load(json.dumps(file | {"connectors": [
+            one | {"spool_dds": [dd]} for one, dd in zip(file["connectors"], ("CEEDUMP", "SYSOUT"), strict=True)]}))
+        check = tools_for(_settings(), _turn(said, groups=groups, site=None, config=config))["jes_spool_read"].check
+        assert [dd for dd in ("CEEDUMP", "SYSOUT") if check({"job_id": "JOB04711", "ddname": dd}, (), {})] == dds, (said, groups)
 
 
 def test_without_a_default_the_question_names_only_the_users_own_systems():
@@ -130,6 +140,70 @@ def test_without_a_default_the_question_names_only_the_users_own_systems():
     said = ("Show PAY.JCL(A)", "SYSB")
     assert _turn(*said, site=None, config=bare).systems == ("SYSB",)
     assert zos_systems.read_question(bare, None, said) == "Show PAY.JCL(A)"
+
+
+_BOTH, _OF_PAY, _OF_BILLING = ("payers", "billers"), {"SYST": "SYST as pay"}, {"SYST": "SYST as billing"}
+_EITHER = _ACCOUNT.format("SYST as pay, SYST as billing")
+
+
+@pytest.mark.parametrize(("said", "groups", "places", "says"), [
+    # One permitted entry has the system: that one, whatever stands behind the name. Nothing tells of the other.
+    (("Show PAY.JCL(A) on SYST",), ("billers",), _OF_BILLING, ""),
+    (("Show PAY.JCL(A) on SYST as pay",), ("billers",), _OF_BILLING, ""),
+    (("Show PAY.JCL(A)",), ("billers",), _OF_BILLING, "z/OS was read on SYST: the one system open to you here."),
+    # Two have it: the user's words decide, else it is asked.
+    (("Show PAY.JCL(A) on SYST",), _BOTH, {}, _EITHER),
+    (("Show PAY.JCL(A) on syst  As Pay, please",), _BOTH, _OF_PAY, ""),
+    (("Show SYST as billing:PAY.JCL(A)",), _BOTH, _OF_BILLING, ""),
+    (("Is PAY.JCL(A) on SYST as pay the one on SYST as billing?",), _BOTH, {}, _EITHER),
+    (("Show PAY.JCL(A) on SYST as payroll",), _BOTH, {}, _EITHER),
+    (("Show PAY.JCL(A)",), _BOTH, {}, _WHICH.format("SYSA, SYST as pay, SYST as billing")),
+    # The reply goes on with the question before it, and with the other system which that one names.
+    (("Show PAY.JCL(A) on SYST", "SYST as billing"), _BOTH, _OF_BILLING, ""),
+    (("Show PAY.JCL(A) on SYST", "pay"), _BOTH, _OF_PAY, ""),
+    (("Show PAY.JCL(A)", "SYST", "as billing."), _BOTH, _OF_BILLING, ""),
+    (("Compare PAY.JCL(A) on SYSA and SYST", "SYST as billing"), _BOTH, {"SYSA": "SYSA", **_OF_BILLING}, ""),
+    (("Show PAY.JCL(A) on SYSA", "pay"), _BOTH, {"SYSA": "SYSA"}, ""),  # an answer to no question
+    # A follow-up question keeps the account, and the answer says so. After messages that nobody knows it is asked again.
+    (("What is on SYST as pay?", "Show PAY.JCL(A)"), _BOTH, _OF_PAY,
+     "z/OS was read on SYST as pay: the last system you named in this chat."),
+    (("What is on SYST as pay?", "Show PAY.JCL(A) on SYST"), _BOTH, _OF_PAY,
+     "z/OS was read on SYST as pay: the z/OS account you named last for it in this chat."),
+    (("on SYST as pay", None, "Show PAY.JCL(A) on SYST"), _BOTH, {}, _EITHER),
+], ids=["one-team", "one-team-other-words", "one-team-only", "asked", "named", "typed", "two-named", "no-such", "no-system", "reply", "reply-entry",
+        "reply-twice", "reply-two-systems", "no-reply", "follow-up", "follow-up-system", "gone"])
+def test_the_account_on_a_system_of_two_teams_is_the_users_own_or_the_one_they_name(said, groups, places, says):
+    config = zos_systems.load(json.dumps(_TEAMS))
+    turn = _turn(*said, groups=groups, site=None, config=config)
+    assert {name: turn.place(name) for name in turn.systems} == places
+    if not places and says:
+        assert turn.question() == says
+        return
+    closing = turn.closing(["SYST:OPS.JCL(A)"]) if "SYST" in places else ""
+    assert closing == says
+    known = [text for text in said if text]
+    target = live_state.docs_question_target(zos_systems.read_question(config, None, known, turn.replies))
+    assert target == ("PAY.JCL(A)" if "SYST" in places else None)
+    if places == _OF_PAY:
+        # The planner names the system alone, and never another account. A hint is that of the account's own entry.
+        assert turn.take({"dataset": "A.B"}) == turn.take({"dataset": "A.B", "system": "SYST as pay"}) == ({"dataset": "A.B"}, "SYST")
+        assert turn.take({"dataset": "A.B", "system": "SYST as billing"}) is None
+        assert (turn.lanes(), turn.hints()) == ({"zos/pay"}, ["- SYST:PAY.JCL: ours"])
+
+
+def test_nothing_tells_a_user_of_one_team_that_another_one_has_the_system_too():
+    """In any chat all is as at a site whose file has SYST in the user's own entry alone."""
+    rng, spoken = random.Random(0), (*_SPOKEN[:12], "SYST as pay", "SYST as billing", "pay", "as billing", "PAY.JCL(A) on SYST", None)
+    pay, billing = _TEAMS["connectors"]
+    for group, entries in ("payers", [pay]), ("billers", [{**pay, "systems": ["SYSA"]}, billing]):
+        for _ in range(300):
+            said, seen = rng.choices(spoken, k=rng.randint(1, 4)), []
+            for file in (_TEAMS, {"default": "", "connectors": entries}):
+                config = zos_systems.load(json.dumps(file))
+                turn = _turn(*said, groups=(group,), site=None, config=config)
+                seen.append((turn.systems, turn.names, turn.question(), turn.closing([f"{name}:PAY.JCL(A)" for name in turn.systems]), turn.section(),
+                             turn.hints(), zos_systems.named_last(config, None, (group,), said)))
+            assert seen[0] == seen[1] and "SYST as" not in str(seen), said
 
 
 @pytest.mark.parametrize(("args", "taken"), [
@@ -339,7 +413,8 @@ class _Side:
 def sides(monkeypatch):
     for name, token in _TOKENS.items():
         monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name.upper()}", token)
-    return {"prod": _Side(("SYSA", "SYSB"), {"PAY.JCL(NIGHT1)": "ON PROD"}), "test": _Side(("SYST",), {"PAY.JCL(NIGHT1)": "ON TEST"})}
+    return {"prod": _Side(("SYSA", "SYSB"), {"PAY.JCL(NIGHT1)": "ON PROD"}), "test": _Side(("SYST",), {"PAY.JCL(NIGHT1)": "ON TEST"}),
+            "pay": _Side(("SYSA", "SYST"), {"PAY.JCL(NIGHT1)": "OF PAY"}), "billing": _Side(("SYST",), {"PAY.JCL(NIGHT1)": "OF BILLING"})}
 
 
 def _client(sides, config=_SYSTEMS) -> SystemsZoweMCP:
@@ -366,6 +441,61 @@ def test_a_read_reaches_the_connector_of_its_system_with_that_connectors_token(s
         ("SYSA", ["SYSA:PAY.JCL(NIGHT1)"]), ("SYST", ["SYST:PAY.JCL(NIGHT1)"])]
     with pytest.raises(ZoweMCPError, match="no z/OS connector speaks for this system"):
         client.call_tool("dataset_read", {"dataset": "A.B"}, system="SYSX")
+
+
+def test_two_teams_on_one_system_each_read_with_their_own_account(tools, sides, monkeypatch, caplog):  # noqa: F811
+    """Through the chat: who has two accounts is asked, and the reply goes on with the question before it."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(_TEAMS))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    monkeypatch.setattr(app_mod, "zowe_mcp", client := _client(sides, _TEAMS))
+    _permit(monkeypatch, zos="payers,billers")
+    first = {"role": "user", "content": "Explain PAY.JCL(NIGHT1) on SYST"}
+    asked = {"role": "assistant", "content": _EITHER}
+
+    def answer(groups, question, *history):
+        before = [sides[one].logons for one in ("pay", "billing")]
+        text = _shown(_post_as(tools, [*groups], _chat_payload(question, history=[*history]))[0], True)[0]
+        return text, [sides[one].logons - n for one, n in zip(("pay", "billing"), before, strict=True)]
+
+    text, read = answer(["billers"], first["content"])
+    assert read == [0, 1] and text.startswith("[z/OS observation] SYST:PAY.JCL(NIGHT1): read from z/OS")
+    assert " as " not in text.partition("\n\n")[0] and "SYST as" not in text and "pay" not in text
+    text, read = answer(_BOTH, first["content"])
+    assert read == [0, 0] and text.startswith(_EITHER)
+    text, read = answer(_BOTH, "pay", first, asked)
+    assert read == [1, 0] and text.startswith("[z/OS observation] SYST:PAY.JCL(NIGHT1): read from z/OS")
+    text, read = answer(_BOTH, "And what does PAY.JCL(NIGHT1) do?", first, asked, {"role": "user", "content": "SYST as billing"}, asked)
+    assert read == [0, 1] and "z/OS was read on SYST as billing: the last system you named in this chat." in text
+    audit = [json.loads(r.getMessage()) for r in caplog.records if '"live_fetch"' in r.getMessage()]
+    assert [(line["system"], line["connector"]) for line in audit] == [("SYST", "billing"), ("SYST", "pay"), ("SYST", "billing")]
+    # A system without its account leads to no connector at all.
+    with pytest.raises(ZoweMCPError, match="no z/OS connector speaks for this system"):
+        client.call_tool("dataset_read", {"dataset": "A.B"}, system="SYST")
+    # Research is told of what the chat read before, but not to who has two accounts: the chat does not say which one read it.
+    monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
+    for groups, told in (["billers"], True), ([*_BOTH], False):
+        tools.plan('{"done": true}')
+        _, prompts = _post_as(tools, groups, _chat_payload(
+            "What else runs on SYST as pay?", history=[first, {"role": "assistant", "content": text}], tool_research=True))
+        assert ("- z/OS dataset_read SYST:PAY.JCL(NIGHT1), outcome: complete" in prompts[0][1][1]) is told
+    tools.plan(json.dumps({"tool": "dataset_read", "args": {"dataset": "PAY.JCL(NIGHT1)"}}), '{"done": true}')
+    before = sides["pay"].logons
+    _post_as(tools, [*_BOTH], _chat_payload("What does PAY.JCL start on SYST as pay?", tool_research=True))
+    assert sides["pay"].logons == before + 1
+
+
+def test_the_check_of_the_site_map_asks_with_each_account_of_a_system(sides, monkeypatch, capsys):
+    site = {"systems": {"SYSA": {}, "SYST": {}}, "roles": {"joblib": {"purpose": "jobs", "libraries": ["PAY.JCL"]}}}
+    settings = _settings(site, zos_systems=json.dumps(_TEAMS))
+    monkeypatch.setattr(site_map_check, "Settings", lambda: settings)
+    monkeypatch.setattr("rosetta.agent.zowe_mcp.build_zowe_mcp", lambda _: _client(sides, _TEAMS))
+    for one in ("pay", "billing"):
+        sides[one].config = replace(sides[one].config, enabled_tools=("dataset_read", "member_list"))
+    assert site_map_check.main(["--read"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"OK          {n} roles.joblib on {system}, library 1: given" for n, system in ((1, "SYSA"), (2, "SYST as billing"))]
+    assert [sides[one].logons for one in ("pay", "billing")] == [1, 1], "one name counts once with one account"
 
 
 def test_a_call_sent_to_the_wrong_connector_reads_nothing(sides):
@@ -613,6 +743,16 @@ def test_a_summary_states_the_system_named_last_and_it_is_read_back(said, groups
     assert back == {"none": "", "not clear": None, "": None}.get(stated, stated)
     if stated.startswith("SYS"):
         assert _turn(back, "and PAY.JCL(B)?").systems == tuple(stated.split(", "))
+
+
+def test_a_summary_states_the_account_too_and_only_to_a_user_who_has_two():
+    config = zos_systems.load(json.dumps(_TEAMS))
+    for said, groups, stated, places in (
+            (("on SYST as billing", "What is a DD?"), _BOTH, "SYST as billing", _OF_BILLING), (("on SYST",), _BOTH, "SYST", {}),
+            (("SYST as pay or SYST as billing?",), _BOTH, "not clear", {}), (("on SYST as billing",), ("payers",), "SYST", _OF_PAY)):
+        assert zos_systems.named_last(config, None, groups, said) == stated
+        turn = _turn(zos_systems.from_summary(stated), "and PAY.JCL(B)?", groups=groups, site=None, config=config)
+        assert {name: turn.place(name) for name in turn.systems} == places
 
 
 @pytest.mark.anyio
