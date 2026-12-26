@@ -581,12 +581,13 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enoug
 
 def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path) -> None:
     mine = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n```"
-    again = [{"name": "the same again", "input": "A 1", "output": "REPORT KEYS\nA 1"}]
+    again = [{"name": "the same again", "input": "A 1", "output": "REPORT KEYS\nA 1"}] * 11
     rig = Rig(tmp_path, Script(line(*[call("dataset_read", {"dataset": "SITE.NAMES"})] * 2, text="I look."), line(call("propose", {**PROPOSAL, "tests": again})),
                                line(text="Proposed."), line(WHOLE, RUN), line(text="Done."),
                                second=[SECOND.replace("blank lines", "blank lines/ that no program is ever to count")]), **zos(lambda: "Its head is REPORT KEYS."))
     assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA")) == ["proposes"]
     heard, name = rig.model.heard[0], "blank lines - that no program is ever to"
+    assert texts.COPIES.format(n=11) in tool_texts(rig)[-1], "and they do not count into the ten"
     assert "|REPORT KEYS\n|A 1" in heard and heard.count("Its head is REPORT KEYS.") == 1 and "I look." not in heard
     assert f"what was read of the site: {name}." in said(rig.order("result"))
     assert rig.play(agree) == ["passed"] and [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough, and once"

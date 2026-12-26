@@ -80,13 +80,14 @@ LISTS: Final = {
                      "belongs under to_decide")),
     "files": (9, "the programs"),
     "tests": (10, ("at least one ordinary case and one edge case that start the file the user will start, and one for each part that can be tested "
-                   "alone. A list or table of the site that the programs read changes one day: let them read it through a DD, and give one test a "
+                   "alone. Those of the user count besides, so do not repeat them. A list or table of the site that the programs read changes one day: let them read it through a DD, and give one test a "
                    "list of its own, with every form that its page allows. That list stands in the input of the test, where the user reads it, "
                    "and a job that only tests start builds it from there. Each output is the whole output, line by line, worked out from the "
                    f"input by hand. All tests together may have {TEST_LINES_MAX} lines")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
 
 PROPOSED: Final = "The proposal is shown to the user, with all tests. Its points are numbered through, first to_decide, then assumed."
+COPIES: Final = "Left out of your tests, because the user brought the same: {n}."
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
                       "which are now a part of it:\n{tests}")
 ADDED_HELD: Final = "Tests of the second writer that are held back from you, and that the user sees: {n}."

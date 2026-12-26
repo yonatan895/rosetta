@@ -165,10 +165,10 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
             long.append(f'"{name}" has {n} words and may have {most}')
         return value.strip()
 
-    def entries(name: str, kind: type = dict) -> Sequence[Any]:
+    def entries(name: str, kind: type = dict, besides: int = 0) -> Sequence[Any]:
         value = args.get(name) or []
         value = [value] if isinstance(value, kind) else value
-        if not isinstance(value, list) or len(value) > LISTS[name][0] or not all(isinstance(one, kind) for one in value):
+        if not isinstance(value, list) or len(value) > LISTS[name][0] + besides or not all(isinstance(one, kind) for one in value):
             raise NotUsable(f'"{name}" must be a list of at most {LISTS[name][0]} {"objects" if kind is dict else "texts"}')
         return value
 
@@ -188,13 +188,15 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     if start not in names:
         raise NotUsable(f'"start" must name one of "files": {", ".join(sorted(names)) or "there is none"}')
     enough, cases, taken = any(any(test.output) for test in brought), [], set[str]()
-    for number, one in enumerate(entries("tests"), 1):
+    for number, one in enumerate(entries("tests", besides=len(brought)), 1):
         case = Case(str(one.get("start") or start).strip().upper(), _test(one, number))
         if case.start not in names:
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
         check_test(case.test, number)
         if case.start != start or replace(case.test, name="") not in [replace(test, name="") for test in brought]:  # else every check runs it twice
             cases.append(replace(case, test=_named_apart(case.test, taken)))
+    if len(cases) > (most := LISTS["tests"][0]):
+        raise NotUsable(f"there may be {most} tests besides those of the user, and these are {len(cases)}")
     if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:
         raise NotUsable(f"the user must check every line of the tests, and these have {n} together; {TEST_LINES_MAX} are possible")
     started = {start, *(case.start for case in cases)}

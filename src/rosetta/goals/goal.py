@@ -270,7 +270,8 @@ class Goal:
         proposal = proposal_from(body["text"])
         added = [case.test for case in proposal.cases[body["own"] + body["users"]:]]
         shown, held = [test for test in added if test.shown], sum(not test.shown for test in added)
-        return "\n".join([texts.PROPOSED, *([texts.ADDED_SHOWN.format(tests=tests_text(shown, proposal.start))] if shown else []),
+        copies = len(tests) - body["own"] if isinstance(tests := args.get("tests"), list) else 0
+        return "\n".join([texts.PROPOSED, *([texts.COPIES.format(n=copies)] if copies else []), *([texts.ADDED_SHOWN.format(tests=tests_text(shown, proposal.start))] if shown else []),
                           *([texts.ADDED_HELD.format(n=held)] if held else []), texts.TELL])
 
     async def _write(self, args: dict[str, Any], call: str) -> str:
