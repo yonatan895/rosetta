@@ -4554,6 +4554,7 @@ Nothing is removed from the extension surface.
 - Where jobs on a test system are on, the orders that fit an answer stand under it as buttons. A press sends the order as if the user had
   typed it.
 - "my tasks" lists a user's programs on all systems, and the newest jobs apart.
+- A bare "yes" under a proposal shows it again with its button, if it still waits.
 - You do nothing: the deploy installs the docs Pipe as always.
 
 Nothing is removed from the extension surface.
