@@ -20,6 +20,7 @@ from rosetta.agent.answer import (
     build_chat_messages,
     build_messages,
     parse_answer,
+    priced_excerpt_tokens,
 )
 from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError, VllmTokenizer
 from rosetta.config import Settings
@@ -71,6 +72,13 @@ def _hit(text: str, chunk_type: str = "syntax", units=None, index: str = "c1", p
         message_ids=(),
         **kwargs,
     )
+
+
+CHAPTER, TOPIC = "Chapter 4. Copying data sets", "LISTDATA"
+
+
+def _in_chapter(text: str, heading: str = f"{CHAPTER} > {TOPIC}") -> SearchHit:
+    return _hit(text).model_copy(update={"heading": heading})
 
 
 # The per-excerpt source-metadata line these (product-less) fixture hits render.
@@ -302,7 +310,7 @@ class _CharCountTokenizer:
 
 def test_verify_trim_snaps_to_statement_boundary():
     lines = [f"//S{i:02d} EXEC PGM=P{i:02d},PARM=ABCDEFGHIJ" for i in range(12)]
-    hit = _hit("\n".join(lines))
+    hit = _in_chapter("\n".join([*lines[:3], CHAPTER, *lines[3:]]))  # the title of a page break inside is not sent
     tokenizer = _CharCountTokenizer()
     wide = _tokenizer_settings(llm_max_model_len=131072)
     full = tokenizer.count_messages(build_messages("q", [hit], tokenizer=tokenizer, settings=wide).messages)
@@ -314,7 +322,8 @@ def test_verify_trim_snaps_to_statement_boundary():
     entry = prepared.evidence.entries[0]
     assert entry.truncated is True and 1 <= entry.units_retained < 12
     shipped = _supplied(prepared).removesuffix(_TRUNCATED_SUFFIX).splitlines()
-    assert shipped and all(line in lines for line in shipped)
+    assert shipped == [line for line in hit.text[:entry.included_chars].splitlines() if line != CHAPTER]
+    assert len(shipped) > 3 and all(line in lines for line in shipped)
 
     # A prefix excerpt without atomic units (narrative prose) trims the same way.
     prose = _hit("Background sentence. " * 60, chunk_type="narrative", units=())
@@ -947,6 +956,47 @@ def test_projection_equals_shipped_slice_non_prefix_and_omits_unsupplied():
     ]
     omitted = set(prepared.evidence.omitted_indices)
     assert omitted.isdisjoint(e.index for e in prepared.supplied)
+
+
+# The titles that a page break leaves in a listing.
+
+
+@pytest.mark.parametrize("before,path,after", [
+    pytest.param("//SYSIN DD *\n", ("Part II: Utilities",), " SORT FIELDS=(1,8,CH,A)\n OMIT COND=(9,1,CH,EQ,C'X')\n/*",
+                 id="in-the-data-of-a-job"),
+    pytest.param("count = count + 1;\nFigure 7. A loop\nCounting records\n", (CHAPTER,), "|\n\nrc = close(file);",
+                 id="after-a-caption-and-before-a-change-bar"),
+    pytest.param("exit\n/* the first step */\n", ("Appendix B. Samples", "PROCEDURE"),
+                 "first: procedure\nsay 1 /* its number */", id="with-the-topic-beside-it"),
+])
+def test_the_titles_of_a_page_break_are_not_read_as_lines_of_a_listing(before, path, after):
+    """The model gets what it would get without them; the positions and the units stay those of the stored passage."""
+    foot = "".join(f" {title}\n" for title in reversed(path))
+    stored, clean = (_in_chapter(text, " > ".join(path)) for text in (before + foot + after, before + after))
+    prepared, expected = build_messages("q", [stored]), build_messages("q", [clean])
+    assert prepared.messages == expected.messages
+    assert prepared.supplied[0].text == clean.text
+    assert priced_excerpt_tokens(stored) == priced_excerpt_tokens(clean)
+    entry = prepared.evidence.entries[0]
+    assert (entry.start_char, entry.included_chars, entry.source_chars) == (0, len(stored.text), len(stored.text))
+    assert (entry.truncated, entry.units_retained) == (False, entry.units_total)
+
+
+@pytest.mark.parametrize("hit", [
+    pytest.param(_in_chapter(f"{CHAPTER}\n//STEP1  EXEC PGM=SORT\n//SORTIN DD DSN=MY.INPUT"), id="the-first-line"),
+    pytest.param(_in_chapter(f"//STEP1  EXEC PGM=SORT\n{CHAPTER}\nThe step sorts one file."), id="where-a-listing-ends"),
+    pytest.param(_in_chapter(f"count = 1;\nThe loop\ncounts all\nrecords.\n{CHAPTER}\nrc = close(file);"),
+                 id="code-only-beyond-three-lines"),
+    pytest.param(_in_chapter(f"count = 1;\nThe loop.\n{CHAPTER}\nIt counts the records of one file;\nrc = close(file);"),
+                 id="text-on-both-sides"),
+    pytest.param(_in_chapter(f"//STEP1  EXEC PGM=SORT\n{CHAPTER} 57\n//SORTIN DD DSN=MY.INPUT"),
+                 id="more-than-the-title"),
+    pytest.param(_in_chapter(f"/* the name */\n{TOPIC}\n/* its place */"), id="a-topic-that-is-a-statement"),
+    pytest.param(_in_chapter(f"/* REXX */\n{CHAPTER}\n/* the end */").as_placed("shelf"), id="an-approved-script"),
+])
+def test_any_other_line_is_read_as_it_is_stored(hit):
+    prepared = build_messages("q", [hit])
+    assert _supplied(prepared) == prepared.supplied[0].text == hit.text
 
 
 def _depth_hits(n: int, per_doc: int, chars: int) -> list[SearchHit]:

@@ -1,4 +1,4 @@
-"""What a file must say that describes a language of programs (ADR-0028, docs/deploy.md#zos-programs): the one set of rules for the deploy,
+"""What a file must say that describes a language of programs (ADR-0028, docs/deploy.md#site-languages): the one set of rules for the deploy,
 which reads the file, and for the service, which works with it. `coding_loop/languages/cobol.yaml` explains each field.
 
 Standard library only, nothing of the package and Python 3.9: the deploy loads this file on the operator's host. A site's file is trusted as
@@ -43,8 +43,8 @@ _SHORT_RE = re.compile(r"[A-Z#$][A-Z0-9#$]{0,6}")
 _STATEMENT_RE = re.compile(r"//(\S*) +(EXEC|DD) +(\S.*)")
 _GOES_ON_RE = re.compile(r"// {1,13}(\S.*)")
 _OPERANDS_RE = re.compile(r"(?:[^\s']|'[^']*')*")
-_OF_THE_RUN_RE = re.compile(r"\bDSN=@WORK@\.@ID@\.([^,\s()]*)")
-_TEMPORARY_RE = re.compile(r"\bDSN=&&([^,\s()]*)")
+_OF_THE_RUN_RE = re.compile(r"\bDSN(?:AME)?=@WORK@\.@ID@\.([^,\s()]*)")
+_TEMPORARY_RE = re.compile(r"\bDSN(?:AME)?=&&([^,\s()]*)")
 _PART_RE = re.compile(rf"\[[^\]]+\]|{LINE}|.")
 _WHOLE_RE = re.compile(r"(?:[^\[\]{}]|\[[^\[\]{}]+\]|\{(?:[^\[\]{}]|\[[^\[\]{}]+\])+\})+")
 _MEANS = {"?": ".", "*": ".*?", " ": " +", "{": "(?:", "}": ")", LINE: "([0-9]+)"}
@@ -101,8 +101,9 @@ def _cond(tests: Sequence[str], after: str) -> list[str]:
 
 
 def starts(held: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The ways to start a program, each with its `pgm` and `parm`, and all but the last with `has`."""
-    return [{"pgm": "PROGRAM", "parm": ARGUMENT, **one} for one in _many(held.get("start", {}))]
+    """The ways to start a program, each with its `pgm` and `parm`, and all but the last with `has`. The argument is the PARM, if the steps do
+    not have it."""
+    return [{"pgm": "PROGRAM", "parm": "" if ARGUMENT in held["steps"] else ARGUMENT, **one} for one in _many(held.get("start", {}))]
 
 
 def before(held: Mapping[str, Any], kind: str) -> bool:
@@ -113,7 +114,7 @@ def before(held: Mapping[str, Any], kind: str) -> bool:
 def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
     """The lines of a program, with blanks where a comment stands."""
     marks = [r"/\*.*?(?:\*/|$)" if mark == "/*" else ("" if column == "any" else f"(?<=^.{{{column - 1}}})") + re.escape(mark) + ".*"
-             for mark, column in held.get("comment", {}).items()]
+             for mark, column in sorted(held.get("comment", {}).items(), key=lambda one: -len(one[0]))]  # the chart gives them back in another order
     comment = re.compile("|".join(marks) or "(?!)")
     return [comment.sub(lambda found: " " * len(found[0]), line).rstrip() for line in program]
 
@@ -285,8 +286,10 @@ def _check_steps(held: Mapping[str, Any]) -> None:
             raise Mistake(place, "a tab or a character outside ASCII stands here", number)
         if not LONGEST.keys() >= set(_PLACE_RE.findall(line)) or "@" in _PLACE_RE.sub("", line):
             raise Mistake(place, f"an @ stands only around these names: {', '.join(LONGEST)}. {GO} has a line of its own", number)
-        if (long := len(_PLACE_RE.sub(lambda found: "X" * LONGEST[found[1]], line))) > LAST_COLUMN:
-            raise Mistake(place, f"with the longest names this line has {long} columns, and {LAST_COLUMN} are the most", number)
+        comma = re.fullmatch(r"//\S* +EXEC .*[^,]", line) is not None
+        if (long := comma + len(_PLACE_RE.sub(lambda found: "X" * LONGEST[found[1]], line))) > LAST_COLUMN:
+            raise Mistake(place, f"with the longest names{' and the comma before its COND' if comma else ''} this line has {long} columns, and "
+                                 f"{LAST_COLUMN} are the most", number)
         if re.search(r"\bSYSOUT=(?!\*)", line):
             raise Mistake(place, "SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class", number)
     names: list[str] = []
@@ -341,9 +344,11 @@ def _check_start(held: Mapping[str, Any]) -> None:
         _fields(place, one, _START)
         if ("has" in one) is (number == len(_many(given))):
             raise Mistake(place, "every way to start needs has, but the last one, which is for all other programs, has none")
-        if re.fullmatch(r"[A-Z#$@][A-Z0-9#$@]{0,7}", one.get("pgm", "PROGRAM")) is None:
+    for number, one in enumerate(starts(held), 1):
+        place = ("start", number) if isinstance(given, list) else ("start",)
+        if re.fullmatch(r"[A-Z#$@][A-Z0-9#$@]{0,7}", one["pgm"]) is None:
             raise Mistake((*place, "pgm"), "must be the name of a program, in capitals")
-        parm = one.get("parm", ARGUMENT)
+        parm = one["parm"]
         if re.fullmatch("[ -%(-~]*", parm) is None or len(parm.replace(ARGUMENT, "X" * LONGEST["ARGUMENT"])) > PARM_MAX:
             raise Mistake((*place, "parm"), f"must be at most {PARM_MAX} characters with an argument of {LONGEST['ARGUMENT']}, without ' and &")
         if ARGUMENT not in parm + held["steps"]:

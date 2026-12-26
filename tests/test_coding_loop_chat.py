@@ -14,8 +14,10 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -26,7 +28,8 @@ from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
+from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
 from rosetta.mcp.bridge import LogonBreaker
@@ -45,11 +48,13 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
     DESCRIBED,
     HELD,
+    MAKERS,
     OTHERS,
     PREFIX,
     PROGRAMS,
     SHOWN,
     STATEMENT,
+    UNIX_PATHS,
     Mainframe,
     behind_zosmf,
     certs,
@@ -483,11 +488,12 @@ def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_l
 def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_path):  # noqa: F811
     system, _ = operator
     _, service = behind_zosmf(system, start_zosmf)
-    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"]) | {"results": "spool"})
+    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"], own=["rexx"]) | {"results": "spool"})
     client = TestClient(create_app(service.config, service.open, auth_token="t" * 32, breaker=LogonBreaker(), jobs=jobs, zosmf=service),
                         headers={"Authorization": "Bearer " + "t" * 32})
     told = client.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-    assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
+    # The one that the site describes comes first, because it is closed until then.
+    assert told["ok"] and told["text"].endswith("\na run of a REXX program: ok, on SYSA\na run of a MADE program: ok, on SYSA"), told["text"]
 
 
 @pytest.mark.parametrize("does, says, copied, seen", [
@@ -498,7 +504,7 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")
@@ -515,22 +521,32 @@ SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
 
 @pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
 def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
-    monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step: step.said("ST4012E LINE 2 - WHAT IS MISTAKE?") or 0)
     form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
-    assert chat.says(form) == closed
-    told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-    assert told["ok"] and told["text"].endswith("\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
-                                                "Line 2: MISTAKE ST4012E LINE 2 - WHAT IS MISTAKE?")
+    for says, good, seen in (("WHAT IS THIS?", False, "so leave the language out of `languages`. It wrote: WHAT IS THIS?"),
+                             ("ST4012E LINE 2 - WHAT?", True, (
+                                 "\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
+                                 "Line 2: MISTAKE ST4012E LINE 2 - WHAT?"))):
+        assert chat.says(form) == closed
+        monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step, says=says: step.said(says) or 0)
+        told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+        assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
-    # With another description, in the same store, what waits for a yes waits for the self-test again.
-    other = block(tmp_path, languages=["site4"], described={"site4": SITE4 | {"title": "Site/5"}}, own=["site4"])
-    order = {"action": "program-agree", "owner": "a" * 64, "id": agree.split()[1]}
-    assert closed.replace("Site/4", "Site/5") in connector(chat.site.system, tmp_path, other)[1](**order).text
-    gateway.programs = ["for the self-test", "MISTAKE", "SUM"]
+    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
+    # When there is no time for all, one that waits for it does not come behind one that is open.
+    runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
+        "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
+    lines, _ = service.Programs(runs, None, tmp_path / "programs.sqlite3", Limits()).try_runs(0)
+    assert [line.partition(":")[0] for line in lines[::2]] == ["a run of a Site/5 program", "a run of a Site/4 program"]
+    gateway.programs = ["for the self-tests"] * 2 + ["MISTAKE", "SUM"]
     chat.says(agree)
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
-    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT IS MISTAKE?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    # When the file no longer has it, what was written can still be read.
+    del KNOWN["site4"]
+    assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")
 
 
 def elsewhere(system):
@@ -569,6 +585,20 @@ def test_the_self_test_says_what_a_program_would_meet(operator, monkeypatch, wro
     wrong(system)
     told = ask("self-test", within_s=20).json()
     assert not told["ok"] and told["text"].endswith(f"\na run of a MADE program: failed: {says}\na run of a REXX program: {next_one}")
+
+
+@pytest.mark.parametrize("lacks, says", [
+    ([], "ok, on SYSA"),
+    (["ROSETTA ACCESS"], ("failed: its job J00T0000, JOB00002, ended before its program started. The user of these jobs has no access to z/OS UNIX, "
+                          "and Java needs it"))], ids=["nothing", "access"])
+def test_the_self_test_says_what_java_lacks_on_a_system(gateway, tmp_path, monkeypatch, lacks, says):
+    for name in ("java", "rexx"):
+        monkeypatch.setitem(PROGRAMS, language(name).copies[1], PROGRAMS["COPIES"])
+    monkeypatch.setitem(MAKERS, "JAVAC", ("IN", "", lambda source, name: (lacks, 8 if lacks else 0)))
+    system = Mainframe()
+    with contextlib.closing(system):
+        told = connector(system, tmp_path, block(tmp_path, languages=["java", "rexx"], **UNIX_PATHS))[1]("self-test").json()
+    assert told["text"].endswith(f"\na run of a Java program: {says}\na run of a REXX program: ok, on SYSA") and told["ok"] is not bool(lacks)
 
 
 @pytest.mark.parametrize("chat", [{"path": "claim/programs.sqlite3"}], indirect=True)

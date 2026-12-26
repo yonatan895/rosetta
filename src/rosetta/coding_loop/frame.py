@@ -12,6 +12,8 @@ statements. The line `//*PROGRAM` stands for the lines of a program that is step
 A run can have several files. Each is made ready by the steps of its language, which get the file's number behind their names and behind those of
 their data sets, and it stands under its own name in one of three libraries of the run. The languages know nothing of that: each writes its
 steps for one file.
+
+The program's step, or one before it, needs the run's `SRC` or `IN`. So a job that still waits when both are deleted does not come to the program.
 """
 
 from __future__ import annotations
@@ -157,10 +159,10 @@ class Frame:
         make, begun, run = language.steps.partition("@BEGUN@\n")
         if not begun or steps_of(make) != tuple(language.makes) or self.steps.intersection(steps_of(language.steps)):
             raise TemplateError(f"the steps of {language.name} are not those of its record, or have a name of {self.name}")
-        return self._filled(language.name, make, run)
+        return self._filled(language.name, make, run, language.region)
 
-    def _filled(self, what: str, make: str, run: str) -> JobTemplate:
-        text = self._text.replace("@MAKE@\n", make).replace("@RUN@\n", run).replace("@GO@\n", _GO)
+    def _filled(self, what: str, make: str, run: str, region: str) -> JobTemplate:
+        text = self._text.replace("@MAKE@\n", make).replace("@RUN@\n", run).replace("@GO@\n", _GO.replace("@REGION@", region))
         return JobTemplate(f"{self.name} with {what}", text, self._needed)
 
     def layout(self, files: Sequence[File]) -> Layout:
@@ -206,7 +208,7 @@ class Frame:
             once = {kind for _, kind in _DATA_SET_RE.findall(_run_part(language))}
             kinds.append({kind: f"{kind}{number[language.name] if kind in once else n}" for _, kind in _DATA_SET_RE.findall(language.steps)
                           if kind not in _OF_ALL} | {"SRC": f"SRC{n}", "SAID": said.get(language.name, "")})
-        template = self._filled(f"{len(files)} files", make, run if own_steps else begins + "".join(dds.values()))
+        template = self._filled(f"{len(files)} files", make, run if own_steps else begins + "".join(dds.values()), started.region)
         names = steps_of("\n".join(template.lines))
         if len(set(names)) < len(names):
             raise TemplateError(f"with a number behind it a step has a name of {self.name}, or of another step")

@@ -1,7 +1,7 @@
 # COBOL: a program that is compiled, bound and started from a library of its own job.
 #
 # This file also explains how a language is described. A site describes one of its own in the file of its z/OS systems, under
-# `languages: NAME:` (docs/deploy.md#zos-programs). Under the name of one of ours it writes only the fields that are to differ. Quote a
+# `languages: NAME:` (docs/deploy.md#site-languages). Under the name of one of ours it writes only the fields that are to differ. Quote a
 # text that begins with a sign.
 #
 # The compiler's release is not asked for: the options, data sets and messages used here are the same in releases 4 and 6 of Enterprise COBOL.
@@ -73,8 +73,9 @@ steps: |
 # out, so what would run is not what one reads.
 good: {COB: 4, BIND: 4}
 
-# What the last step starts: `pgm`, if not the member PROGRAM, and its `parm` with @ARGUMENT@, the argument of a test. A slash beside that is
-# written only where the argument has one: the part of a PARM behind its last slash is for Language Environment. rexx.yaml has two ways to start.
+# What the last step starts: `pgm`, if not the member PROGRAM, and its `parm`, if not the argument of a test alone, @ARGUMENT@. The steps can
+# hold @ARGUMENT@ instead, as in clist.yaml. A slash beside it is written only where the argument has one: the part of a PARM behind its last
+# slash is for Language Environment. rexx.yaml has two ways to start.
 start: {parm: "@ARGUMENT@/"}
 
 # How a comment begins, and in which column it does (`any`). It goes to the end of its line, and one with /* to its */.

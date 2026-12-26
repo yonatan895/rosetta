@@ -96,11 +96,12 @@ _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
 # The fields of the programs block in it (ADR-0028) besides enabled and the two lists; `prefix` is that of the jobs with one qualifier
-# more where none is set.
-_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
+# more where none is set. The paths that a language needs have no default, and are there only where they are set.
+_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int | None]] = {
     "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
-    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
+    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30),
+    **dict.fromkeys(job_form.PATHS, (_TEXT, None))}
 _RUNS, _GATEWAY_IPS_MAX = ".RUNS", 4
 _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
@@ -140,7 +141,7 @@ def _groups(node: models_file.Node, where: str) -> list[str]:
 
 
 def _languages(node: models_file.Node) -> dict[str, dict[str, Any]]:
-    """The languages of programs that the site describes itself (docs/deploy.md#zos-programs), judged by the rules of the service, also where no
+    """The languages of programs that the site describes itself (docs/deploy.md#site-languages), judged by the rules of the service, also where no
     connector names them. Of one of ours only what differs is written."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, "languages must map names to descriptions")
@@ -171,7 +172,8 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any], descr
     """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
-    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"languages": [], "gateway_ip": []}
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items() if default is not None} | {
+        "languages": [], "gateway_ip": []}
     lines = {}
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
@@ -194,7 +196,8 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any], descr
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
         job_form.check_programs(results=jobs["results"], described=described, **{
-            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")})
+            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")},
+            paths={name: held[name] for name in job_form.PATHS if name in held})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
     return held
@@ -457,19 +460,26 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+            card = jobstatement.JobStatement.parse(jobs["job_card"])
+            where = jobs["system"]
             if programs := jobs.get("programs"):
                 on = jobs["enabled"] and programs["enabled"]
+                where = programs["sysname"] if on else where
                 lines.append("    programs that a model writes: " + (
                     f"ON in {', '.join(programs['languages'])} for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
                     f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
-                    f"{programs['key_secret']}" if on else "off (enabled: false)"))
+                    f"{programs['key_secret']}{''.join(f'; {name} {programs[name]}' for name in job_form.PATHS if name in programs)}"
+                    if on else "off (enabled: false)"))
                 if on and (own := [name for name in programs["languages"] if name in held["own"]]):
                     lines.append(f"    NOTE: this file describes {', '.join(own)}. No program is written in them before the self-test has passed "
                                  "with these descriptions")
-                if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
+                if on and not card.names_system:
                     lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "
                                  "no program there and the user's task ends. Name it with SYSTEM=, SYSAFF= or SCHENV= on the JOB "
                                  "statement, or with //*MAIN SYSTEM=")
+            if jobs["enabled"] and card.systems and where not in card.systems:
+                lines.append(f"    NOTE: SYSTEM= in job_card says {', '.join(card.systems)}, and these jobs are for {where}. If that is not the "
+                             "same system, they run on the wrong one")
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):

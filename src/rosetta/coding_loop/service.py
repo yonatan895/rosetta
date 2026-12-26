@@ -35,7 +35,7 @@ from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
 from rosetta.coding_loop.store import Damaged, Run, TaskStore, Why, WorkerHeld, Yes
 from rosetta.config import Settings
 from rosetta.zos_jobs.connection import LINK_ERRORS, JobConnection, NotSent, log
-from rosetta.zos_jobs.form import check_programs
+from rosetta.zos_jobs.form import PATHS, check_programs
 from rosetta.zos_jobs.system import JobSystem
 
 # How a part of an answer is shown, and its lines: a sentence of ours ("say"), our text form in a block ("form"), what was read from the
@@ -73,12 +73,11 @@ def _proposal(agreement: Agreement) -> Answer:
 
 
 class Programs:
-    """The programs that are written on one test system. Thread-safe; `start` begins the work. `own` are the languages that the site describes
-    itself, each with the checksum of its description: nothing is written in one before its self-test has passed with exactly that."""
+    """The programs that are written on one test system. Thread-safe; `start` begins the work."""
 
-    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits, own: Mapping[str, str] | None = None) -> None:
+    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits) -> None:
         self.system = runs.system.name
-        self.runs, self._model, self._path, self._limits, self._own = runs, model, path, limits, own or {}
+        self.runs, self._model, self._path, self._limits = runs, model, path, limits
         self._store: TaskStore | None = None
         self._opening = threading.Lock()
         self._agreed = threading.Event()
@@ -125,12 +124,10 @@ class Programs:
 
     def offers(self, name: str) -> bool:
         """Whether programs in this language may be run: one that the site describes only as its self-test proved it."""
-        return name not in self._own or self._opened().proven(name) == self._own[name]
+        return self._opened().proven(name, language(name).own)
 
     def _closed(self, name: str) -> Answer | None:
-        if self.offers(name):
-            return None
-        return _say(texts.NOT_TRIED.format(title=language(name).title, system=self.system))
+        return None if self.offers(name) else _say(texts.NOT_TRIED.format(title=language(name).title, system=self.system))
 
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
         if closed := self._closed(name):
@@ -233,7 +230,7 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in self.runs.languages.values():
+            for one in sorted(self.runs.languages.values(), key=self._open):  # first those that wait for it
                 passed = True
                 for what, trial, ends in _tries(one):
                     told, fine = "not tried", False
@@ -241,14 +238,21 @@ class Programs:
                         told, fine, free = self._tried(trial, ends, until)
                     lines.append(f"{what}: {told}")
                     passed = passed and fine
-                if passed and one.name in self._own:
+                if passed and one.own:
                     try:
-                        self._opened().prove(one.name, self._own[one.name])
+                        self._opened().prove(one.name, one.own)
                     except Exception as exc:  # noqa: BLE001 - as in `check`
                         lines.append(f"what is kept of the self-test of {one.title}: failed: {what_failed(exc)}")
                         passed = False
                 good = good and passed
         return lines, good
+
+    def _open(self, one: Language) -> bool:
+        """Whether programs are written in it. A store that fails keeps no language from its self-test, and `check` tells of it."""
+        try:
+            return self._opened().proven(one.name, one.own)
+        except Exception:  # noqa: BLE001 - as in `check`
+            return False
 
     def _tried(self, trial: Trial, ends: Ran, until: float) -> tuple[str, bool, bool]:
         """What to tell of the run, whether it was good, and whether another one with its id can follow and may end otherwise."""
@@ -329,9 +333,10 @@ class Programs:
 
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
+    paths = {name: held[name] for name in PATHS if name in held}
     check_programs(prefix=held["prefix"], sysname=held["sysname"], languages=held["languages"], results=system.results,
-                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], described=held["described"])
-    KNOWN.update({name: described(name, one) for name, one in held["described"].items()})
-    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [KNOWN[name] for name in held["languages"]])
-    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]),
-                    {name: checksum(json.dumps(held["described"][name], sort_keys=True)) for name in held["own"]})
+                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], described=held["described"], paths=paths)
+    for name, one in held["described"].items():
+        KNOWN[name] = replace(described(name, one), own=checksum(json.dumps(one, sort_keys=True)) if name in held["own"] else "")
+    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [KNOWN[name] for name in held["languages"]], paths=paths)
+    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))

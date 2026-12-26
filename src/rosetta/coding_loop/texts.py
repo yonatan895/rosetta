@@ -50,9 +50,10 @@ _WHY: dict[Why, str] = {
                    "start the program. Ask the operators of this service to send its jobs to {system} only.",
     Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
     Why.OTHER_AGREEMENT: "Stopped: this service no longer runs what was agreed to. It is for another system, its language is not set for this "
-                         "one any more, or what is stored of it was changed. Propose it again.",
+                         "one any more or was described anew, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
+_LACKS = "Stopped: the job {run} ended before the program started. {lacks}."
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
     Unknown.NOT_REACHED: "there was then no working connection to look for its end",
@@ -93,10 +94,11 @@ def told_end(task: Task) -> str:
     else:
         assert task.why is not None
         count = len(task.versions)
-        text = _WHY[task.why].format(
+        lacks = "".join(last.evidence.said) if task.why is Why.NOT_STARTED and last and last.evidence else ""
+        text = (_LACKS if lacks else _WHY[task.why]).format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             other=last.evidence.system if last and last.evidence else "",
-            versions=f"{count} version{'' if count == 1 else 's'}")
+            versions=f"{count} version{'' if count == 1 else 's'}", lacks=lacks)
     return text + _furthest(task) + _left(task)
 
 
@@ -230,13 +232,16 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{why}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
+    if seen.ran is Ran.NOT_STARTED and seen.said:
+        return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
+    wrote = f". It wrote: {' '.join(line.strip() for line in seen.said)[:300]}" if seen.said else ""
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
-                "pass its tests, so leave the language out of `languages`")
+                f"pass its tests, so leave the language out of `languages`{wrote}")
     if seen.ran is Ran.REFUSED:
         part = "" if seen.return_code is None else "a part of "
         return f"its job {_named(run)} ended, and the system refused {part}its program: {' '.join(line.strip() for line in seen.said)}"
-    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
+    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why{wrote}"
 
 
 def _named(run: Run) -> str:

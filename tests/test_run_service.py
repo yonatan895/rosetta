@@ -577,7 +577,7 @@ def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_
         assert not example or spoken.fault([line.removeprefix(" " * (len(example[0]) - len(example[0].lstrip()))) for line in example]) is None
     assert {one["name"] for one in told["languages"] if language(one["name"]).alone} == {"cobol", "hlasm"}
     assert "REXX in the library of DD SYSEXEC, HLASM and COBOL in the library of DD STEPLIB, CLIST in the library of DD SYSPROC." in told["together"]
-    assert "No other file can start one in JCL." in told["together"]
+    assert "No other file can start one in JCL or Java." in told["together"]
     service._offers = lambda name: name == "jcl"
     assert ([one["name"] for one in service.about(now())["languages"]], service.about(now())["together"]) == (["jcl"], "")
 
@@ -600,7 +600,7 @@ def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tm
     assert client.get("/runs/left").status_code == 400 and zos.commands == []
     assert client.get("/runs", params=on).json() == {
         "languages": [], "together": "", "limits": {"files": 9, "lines": 3400, "line": 80, "argument": 40, "output": 2000}}
-    service.started._opened().prove("rexx", service.started._own["rexx"])  # its self-test has passed
+    service.started._opened().prove("rexx", language("rexx").own)  # its self-test has passed
     assert [one["name"] for one in client.get("/runs", params=on).json()["languages"]] == ["rexx"]
     sent = client.post("/runs", json=asked)
     job = {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": zos.number()}}
