@@ -4529,3 +4529,12 @@ Nothing is removed from the extension surface.
   [remove the unfinished build](install_and_ops.md#remove-an-unpublished-build).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A read of Qdrant that fails no longer costs a finished build (proposed 2026-12-26)
+
+- If Qdrant did not answer at the moment when an ingest read under which model and rules an index was built, the ingest took it for an index
+  without that record. The unfinished build could then only be continued with `INGEST_REINGEST=true`, which embeds everything. Now the ingest
+  stops, and the same command goes on where it was.
+- You do nothing.
+
+Nothing is removed from the extension surface.

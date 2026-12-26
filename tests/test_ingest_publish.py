@@ -684,8 +684,7 @@ def _seed_manifest_point(fake, staging, **payload):
 
 @pytest.mark.parametrize(
     "case",
-    ["missing", "wrong-record-type", "manifest-not-dict", "manifest-bad-schema", "state-not-string",
-     "retrieve-raises"],
+    ["missing", "wrong-record-type", "manifest-not-dict", "manifest-bad-schema", "state-not-string"],
 )
 def test_verify_all_complete_refuses_unreadable_manifest_on_populated_staging(case):
     from rosetta.ingest.representation import STATE_COMMITTED, build_manifest
@@ -704,13 +703,6 @@ def test_verify_all_complete_refuses_unreadable_manifest_on_populated_staging(ca
         _seed_manifest_point(fake, staging, **{**record, "manifest": {"bad": "schema"}})
     elif case == "state-not-string":
         _seed_manifest_point(fake, staging, **{**record, "state": 123})
-    elif case == "retrieve-raises":
-        fake.collections["stg-unreadable__completions"] = []
-
-        def exploding(*args, **kwargs):
-            raise RuntimeError("Database connection timed out")
-
-        fake.retrieve = exploding
     problems = verify_all_complete(fake, staging, [("doc.pdf", "a" * 64)], {}, rules_v, "||")
     assert "stg-unreadable: missing or unreadable metadata manifest" in problems
     if case == "missing":
@@ -5784,6 +5776,41 @@ def test_after_a_refused_proof_nothing_is_carried_again_also_when_the_number_of_
     assert gen2 != gen1 and parsed == ["doc_c", "doc_a"]
     assert len(fake.collections[gen2]) == len(fake.collections[gen1])
     assert _doc_points(fake, gen2, DOC_A) == original
+
+
+def test_whichever_read_of_a_contract_fails_the_run_stops_and_the_same_command_goes_on(tmp_path, monkeypatch):
+    """The representation contract of live or of the new generation cannot be read once, at each place
+    an ordinary run reads one: read as "there is none", it would open a migration that only
+    --reingest continues, or put live's markers in place of the build's own."""
+    from rosetta.ingest.representation import manifest_point_id
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    retrieve, reads, fail_at = fake.retrieve, 0, 0
+
+    def failing(collection, ids, **kwargs):
+        nonlocal reads
+        if list(ids) == [manifest_point_id(collection)]:
+            reads += 1
+            if reads == fail_at:
+                raise ConnectionError("synthetic upstream text")
+        return retrieve(collection, ids, **kwargs)
+
+    monkeypatch.setattr(fake, "retrieve", failing)
+    parsed = _capture_parses(monkeypatch)
+    while True:
+        before, reads, fail_at = fake.aliases[ALIAS], 0, fail_at + 1
+        new = f"doc_{fail_at:02d}"
+        _build_doc_with_id(corpus, new, f"SA23-{fail_at:04d}-00")
+        try:
+            assert _run_main(monkeypatch, corpus, progress) == 0
+            assert reads < fail_at, f"the run went on without the contract it asked for in read {fail_at}"
+            break
+        except ConnectionError:
+            assert fake.aliases[ALIAS] == before
+        parsed.clear()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        assert fake.aliases[ALIAS] != before and set(parsed) <= {new}
+    assert fail_at > 5
 
 
 def _an_earlier_release_reads(record: dict) -> bool:
