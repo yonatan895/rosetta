@@ -602,7 +602,8 @@ def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_
     told = service.about(now())
     for one in told["languages"]:
         spoken = language(one["name"])
-        assert one == {"name": spoken.name, "title": spoken.title, "about": spoken.about, "wrote": spoken.wrote, "only_started": spoken.name in ("jcl", "java")}
+        assert one == {"name": spoken.name, "title": spoken.title, "about": spoken.about, "wrote": spoken.wrote, "only_started": spoken.name in ("jcl", "java"),
+                       "use": f"{spoken.use}{spoken.use_beside}"}
         assert f"{spoken.title}:\n{spoken.beside}" in told["together"]
         rest = spoken.how
         for part in spoken.alone:  # what holds only for a program without other files

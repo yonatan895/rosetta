@@ -52,6 +52,7 @@ class Language:
     about: str  # how its programs run there, in words for the model
     wrote: str  # stands before what a program wrote besides its output
     only_started: bool  # no other file can start such a program, so it goes along only in the run that starts it
+    use: str = ""  # how such a program runs outside of the tests, in words for its user
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,8 +89,8 @@ class Place:
 
     async def spoken(self) -> Spoken:
         def read(said: Any) -> Spoken:
-            return Spoken({one["name"]: Language(one["title"], one["about"], one["wrote"], one["only_started"]) for one in said["languages"]},
-                          said["together"])
+            return Spoken({one["name"]: Language(one["title"], one["about"], one["wrote"], one["only_started"], one.get("use", ""))
+                           for one in said["languages"]}, said["together"])
         return await self._ask(read, "GET", f"?system={self.system}", ABOUT_S)
 
     async def start(self, run: Mapping[str, Any]) -> Mapping[str, Any]:

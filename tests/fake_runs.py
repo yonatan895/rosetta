@@ -19,7 +19,7 @@ from rosetta.goals.place import NOT_KNOWN
 LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output.",
               "wrote": "It wrote to standard error", "only_started": False},
              {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1.",
-              "wrote": "The shell wrote", "only_started": True}]
+              "wrote": "The shell wrote", "only_started": True, "use": "Start it with sh."}]
 NOT_HERE = {"name": "hlasm", "title": "HLASM", "about": "- for the form of a file only: this stand-in has no assembler.",
             "wrote": "The assembler wrote", "only_started": False}
 TOGETHER = "The files of a goal lie beside each other. A sh file starts an awk file with: awk -f NAME"

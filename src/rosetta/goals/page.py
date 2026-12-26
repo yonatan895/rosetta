@@ -208,11 +208,12 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
         out.say(texts.NOTHING_READ)
     out.block("model", proposal.goal, texts.IT_WILL_BE)
     out.block("model", "\n".join(f"{one.name} ({one.language}): {one.does}" for one in proposal.files), texts.THE_FILES.format(start=proposal.start))
-    held = _names(proposal.held)
+    new = _new(rows, proposal)
+    known = ", ".join(case.test.name for case in proposal.held if case.test.name not in new)
     asked = newest(rows, "proposal") or {"own": 0, "users": 0}
     added = _names(proposal.cases[asked["own"] + asked["users"]:])
-    out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=held) if held else ""),
-            *([texts.ADDED.format(names=added)] if added else []), *([] if _new(rows, proposal) else [texts.NOT_NEW]))
+    out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=", ".join(new)) if new else ""),
+            *([texts.ADDED.format(names=added)] if added else []), *([texts.KNOWN_ARE.format(names=known)] if known else []), *([] if new else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
     if pairs := proposal.against():
         out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
@@ -250,7 +251,8 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.say(texts.TESTED.format(n=len(proposal.cases), system=proposal.system, at=when(ended), sum=tree(proposal, files(rows, proposal))[:12]))
     out.block("form", "\n".join(_outcomes(rows, proposal)))
     out.block("model", proposal.may_touch, texts.CHANGES)
-    out.say(texts.TO_USE.format(start=proposal.start, others=texts.OTHERS if len(proposal.files) > 1 else ""))
+    out.say(texts.TO_USE.format(start=proposal.start, others=texts.OTHERS if len(proposal.files) > 1 else ""),
+            *(f"{name}: {words}" for name, words in (newest(rows, "proposal") or {}).get("use", {}).items()))
     _files(out, rows, proposal)
     out.block("model", "\n".join((proposal.goal, *proposal.points)), texts.RESTS_ON)
     out.block("data", "\n".join(_reads(rows)))

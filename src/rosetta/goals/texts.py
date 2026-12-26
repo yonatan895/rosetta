@@ -238,6 +238,7 @@ NOT_THERE: Final = "Not written yet."
 TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. Nothing "
                     "runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
+KNOWN_ARE: Final = "These are held back too, but the model thought of the same case by itself, so they show little: {names}."
 ADDED: Final = ("A second call of a model wrote these, from your words and from what was read of the site: {names}. Check them first, because a wrong "
                 "one stops a right program.")
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the same case by itself. Programs made only to pass them "

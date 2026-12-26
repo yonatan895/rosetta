@@ -263,7 +263,8 @@ class Goal:
                     if all(test.shown for test in users) and not any(body["content"] == refusal for body in of(rows, "message")):
                         raise Refused(refusal) from None
                     proposal = with_tests(one_new=False)  # and the page says that no test is new to the model
-            self.log.add(self.task, ("proposal", {"call": call, "text": proposal.text, "own": len(draft.cases), "users": len(users)}))
+            use = {one.name: words for one in draft.files if (words := self.spoken.languages[one.language].use)}
+            self.log.add(self.task, ("proposal", {"call": call, "text": proposal.text, "own": len(draft.cases), "users": len(users), "use": use}))
             rows = self.rows()
         body = next(body for body in reversed(of(rows, "proposal")) if body["call"] == call)
         proposal = proposal_from(body["text"])

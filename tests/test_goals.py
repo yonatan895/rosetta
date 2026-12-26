@@ -73,6 +73,7 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
     page = rig.order("result")
     assert said(page).index("Not tested") < said(page).index("**Tested.**") and page["orders"] == []
     assert [file["name"] for file in page["task"]["files"]] == ["COUNT", "RUN"] and "NF {" in page["task"]["files"][0]["text"]
+    assert "RUN: Start it with sh." in said(page) and "COUNT: " not in said(page), "how a program runs outside, where its language says that"
     sent = rig.model.sent
     assert all(later.startswith(earlier[:-1]) for earlier, later in pairwise(sent)), "every request repeats the one before"
     assert SECRET not in "".join(sent) and "blank lines" not in "".join(sent), "nothing of the held-back test is ever sent"
@@ -567,7 +568,8 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enoug
     rig = Rig(tmp_path / "known", Script(line(call("propose", {**PROPOSAL, "tests": tests})), *PROPOSES[-1:], line(WHOLE, RUN), line(text="Done."),
                                          second=["I cannot work out an output."]))
     assert rig.play(lambda rig: rig.order("new", text=own.replace(SECRET, "A"), system="SYSA")) == ["proposes"] and len(rig.model.heard) == 2
-    assert texts.NOT_NEW in said(rig.order("result")) and rig.play(agree) == ["passed"] and texts.NOT_NEW in said(rig.order("result"))
+    assert texts.KNOWN_ARE.format(names="mine") + "\n" + texts.NOT_NEW in said(rig.order("result")) and "never sees" not in said(rig.order("result"))
+    assert rig.play(agree) == ["passed"] and texts.NOT_NEW in said(rig.order("result"))
     assert "mine, held back, but the model knows this case: passed" in said(rig.order("result"))
     assert "so no test may stand in it" in said(rig.order("new", text=own.replace("tests:\n", ""), system="SYSA")) and rig.task == ""
     # Programs without input have one case only.
@@ -579,14 +581,15 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enoug
 
 def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path) -> None:
     mine = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n```"
-    rig = Rig(tmp_path, Script(line(*[call("dataset_read", {"dataset": "SITE.NAMES"})] * 2, text="I look."), line(call("propose", {**PROPOSAL, "tests": []})),
+    again = [{"name": "the same again", "input": "A 1", "output": "REPORT KEYS\nA 1"}]
+    rig = Rig(tmp_path, Script(line(*[call("dataset_read", {"dataset": "SITE.NAMES"})] * 2, text="I look."), line(call("propose", {**PROPOSAL, "tests": again})),
                                line(text="Proposed."), line(WHOLE, RUN), line(text="Done."),
                                second=[SECOND.replace("blank lines", "blank lines/ that no program is ever to count")]), **zos(lambda: "Its head is REPORT KEYS."))
     assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA")) == ["proposes"]
     heard, name = rig.model.heard[0], "blank lines - that no program is ever to"
     assert "|REPORT KEYS\n|A 1" in heard and heard.count("Its head is REPORT KEYS.") == 1 and "I look." not in heard
     assert f"what was read of the site: {name}." in said(rig.order("result"))
-    assert rig.play(agree) == ["passed"] and [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough"
+    assert rig.play(agree) == ["passed"] and [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough, and once"
 
 
 def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_stay(tmp_path: Path) -> None:

@@ -189,11 +189,12 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
         raise NotUsable(f'"start" must name one of "files": {", ".join(sorted(names)) or "there is none"}')
     enough, cases, taken = any(any(test.output) for test in brought), [], set[str]()
     for number, one in enumerate(entries("tests"), 1):
-        case = Case(str(one.get("start") or start).strip().upper(), _named_apart(_test(one, number), taken))
+        case = Case(str(one.get("start") or start).strip().upper(), _test(one, number))
         if case.start not in names:
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
         check_test(case.test, number)
-        cases.append(case)
+        if case.start != start or replace(case.test, name="") not in [replace(test, name="") for test in brought]:  # else every check runs it twice
+            cases.append(replace(case, test=_named_apart(case.test, taken)))
     if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:
         raise NotUsable(f"the user must check every line of the tests, and these have {n} together; {TEST_LINES_MAX} are possible")
     started = {start, *(case.start for case in cases)}

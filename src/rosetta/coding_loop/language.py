@@ -90,6 +90,7 @@ class Language:
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    use_beside: str = ""  # goes behind `use` where a run can have several files
     alone: tuple[str, ...] = ()  # the parts of `how` that hold only for a program without other files
     beside: str = ""  # what the model is told besides, where a run can have several files: how a program starts the others
     region: str = "64M"  # of the step GO
