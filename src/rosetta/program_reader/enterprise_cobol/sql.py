@@ -294,20 +294,15 @@ def statement(it: Any, t: Any) -> Any:
     """EXEC SQL ... END-EXEC; t: the writer of operands"""
     b = it.sql
     t.l.unseen.setdefault("EXEC SQL", []).append(it.first)
+    t.guess()
     if not b.ok:
-        t.guess()
         return "EXEC SQL ? USING {} END-EXEC".format(" ".join(t.expr(a) for a in it.args))
-    if b.doubt:
-        t.guess()
 
     def one(v: Any, before: Any = "") -> Any:
         f, ind = v
         return before + t.expr(f) + (" INDICATOR " + before + t.expr(ind) if ind else "")
 
-    kind = KIND.get(b.type)
-    if kind is None:
-        t.guess()
-        kind = f"statement of type {b.type}"
+    kind = KIND.get(b.type) or f"statement of type {b.type}"
     s = f"EXEC SQL {kind} SECTION {b.section} STATEMENT {b.number} OF {b.name}"
     if b.given:
         s += " INTO " + " ".join(one(v) for v in b.given)

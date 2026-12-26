@@ -33,7 +33,8 @@
    the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
    key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
 8. **A COBOL program is told as COBOL,** if a compiler from COBOL/370 to Enterprise COBOL 4 made it: paragraphs, conditions, files by DD name, fields by offset and type, CICS
-   commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`.
+   commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`;
+   what only the books tell has a `?` too, and no way of telling a line leaves it out.
    A program that this reader cannot open is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
    something is missing.
 

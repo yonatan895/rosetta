@@ -19,8 +19,8 @@ class Module:
 
     def __init__(self, form: str) -> None:
         self.form = form
-        self.text = bytearray()
-        self.instruction: Callable[[int], instructions.Instruction | None] = lambda at: instructions.decode(bytes(self.text), at)  # from the bytes as they are
+        self.text: Any = bytearray()
+        self.instruction: Callable[[int], instructions.Instruction | None] = lambda at: instructions.decode(self.text, at)  # from the bytes as they are
         self.hides: Callable[[int, int], bool] = lambda at, length: False
         self.sections: list[Section] = []
         self.relocs: dict[int, int] = {}  # offset of an address constant -> its length

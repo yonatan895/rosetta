@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader import instructions
-from rosetta.program_reader.enterprise_cobol.module import Module
+
+if TYPE_CHECKING:
+    from rosetta.program_reader.enterprise_cobol.module import Module
 
 MASK_FIRST = ("BC", "BCR", "BRC", "BRCL")
 
