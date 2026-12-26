@@ -3312,20 +3312,30 @@ def _assert_probe_error_receipt(receipt: Receipt, error_class: str) -> dict[str,
     return records
 
 
-@pytest.mark.parametrize(("name", "value"), [
-    ("USER", "MRKUSRQ\n"), ("USER", "MRKUS\rRQ"), ("PASSWORD", "MRKPWDQ9\n"), ("PASSWORD", "MRKPW\rDQ9")])
-def test_site_probe_cli_refuses_cr_or_lf_in_credentials_before_any_connection(
-    monkeypatch, capsys, tmp_path: Path, name: str, value: str
+@pytest.mark.parametrize(("argv", "name", "value", "where"), [
+    ("--site-probe --receipt", "USER", "MRKUS\rRQ", "key ftp-user of Secret zos-read"),
+    ("--site-probe --receipt", "PASSWORD", "MRKPWDQ9\n", "key ftp-password of Secret zos-read"),
+    ("--transport http --port", "PASSWORD", "MRKPWDQ9\n", "key ftp-password of Secret zos-read"),
+    ("--transport stdio --port", "PASSWORD", "MRKPW\rDQ9", "MCP_FTP_PASSWORD"),  # started by hand
+], ids=["probe-user", "probe-password", "bridge", "by-hand"])
+def test_a_line_end_in_the_user_or_password_ends_the_start_before_anything_is_sent(
+    monkeypatch, capsys, tmp_path: Path, argv: str, name: str, value: str, where: str
 ) -> None:
-    # A Secret with a trailing newline, say: exit 2 with a fixed message.
-    out_file = tmp_path / "receipt.jsonl"
+    # ftplib refuses to send it, and that would count as a refused logon.
+    out_file, started = tmp_path / "7", list[str]()
+    for entry in ("create_app", "serve_http", "serve_stdio"):  # the application starts the worker of the programs
+        monkeypatch.setattr(mcp_main, entry, lambda *_a, **_k: started.append("started"))
     with _MiniFTPSServer() as srv:
         _probe_env(monkeypatch, HOST="127.0.0.1", PORT=str(srv.port), **{name: value})
-        assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET, "--receipt", str(out_file)]) == 2
-        assert srv.connections == 0
+        monkeypatch.setenv("MCP_BRIDGE_AUTH_TOKEN", "tok")
+        if "Secret" in where:
+            monkeypatch.setenv("MCP_FTP_SECRET_NAME", "zos-read")
+        assert mcp_main.main([*argv.split(), str(out_file) if "receipt" in argv else out_file.name]) == 2
+        assert srv.connections == 0 and started == []
     printed = capsys.readouterr()
     assert printed.out == "" and not out_file.exists()
-    assert printed.err == "mcp bridge site probe: MCP_FTP_USER and MCP_FTP_PASSWORD must not contain CR or LF\n"
+    assert printed.err == (f"mcp bridge{' site probe' if 'probe' in argv else ''}: invalid configuration ({where} holds a line end, "
+                           "CR or LF: write it again without one. Nothing was sent to z/OS)\n")
 
 
 @pytest.mark.parametrize(("replies", "logon", "error"), [

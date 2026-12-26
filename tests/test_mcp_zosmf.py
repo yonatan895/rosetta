@@ -648,7 +648,9 @@ def test_the_process_serves_four_calls_at_once_and_speaks_of_z_os(up, monkeypatc
 
     (tmp_path / "ca.pem").write_text("no certificate", encoding="utf-8")
     for name, value, line in (("MCP_ZOSMF_CA_FILE", str(tmp_path / "ca.pem"), "MCP_ZOSMF_CA_FILE cannot be read as PEM certificates"),
-                              ("MCP_ZOSMF_HOST", "", "MCP_ZOSMF_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set")):
+                              ("MCP_ZOSMF_HOST", "", "MCP_ZOSMF_HOST, MCP_FTP_USER, and MCP_FTP_PASSWORD must all be set"),
+                              # HTTP would carry it, so z/OS would refuse the user.
+                              ("MCP_FTP_PASSWORD", f"{PASSWORD}\n", "(MCP_FTP_PASSWORD holds a line end, CR or LF: ")):
         monkeypatch.setenv(name, value)
         assert mcp_main.main(["--transport", "http"]) == 2 and line in capsys.readouterr().err
 

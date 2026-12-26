@@ -4686,3 +4686,12 @@ Nothing is removed from the extension surface.
 - You do nothing if your login may delete pods, as a namespace admin may.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A line end behind a z/OS password is found before any logon (proposed 2026-12-26)
+
+- With a line end in `ftp-user` or `ftp-password` the z/OS bridge started, reported a refused logon at the first question and stopped all
+  reads. Now validate and deploy refuse such a Secret (`E_ZOS_LINE_END`), and the bridge does not start with it. The message names the key
+  ([what to do](deploy.md#zos-logon-stop)).
+- Where z/OS reads work today you do nothing.
+
+Nothing is removed from the extension surface.

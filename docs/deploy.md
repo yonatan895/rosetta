@@ -2576,11 +2576,16 @@ documentation answer. The pod's log has one of these lines:
 
 *What to do.* Do not restart the pod to try again: every new pod sends the password once more. Ask the security team whether a
 logon was refused, why, and whether the user is suspended. Then:
-1. correct the Secret if the password was wrong or expired;
-2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again;
+1. correct the Secret if the password was wrong or expired:
+   `read -rs P; printf %s "$P" | oc -n "$NAMESPACE" set data secret/<ZOS_READ_SECRET> --from-file=ftp-password=/dev/stdin; unset P`;
+2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which reads the Secret again, then wait for the new pod:
+   `oc -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=120s`;
 3. run the site probe once: its one logon tests the password.
 
 Do the same after every password change. Change the password in the Secret and on z/OS at the same time, before it expires.
+
+*A line end behind the user or the password* (proposed 2026-12-26) is found before any logon. Validate and deploy refuse it
+(`E_ZOS_LINE_END`), and a bridge that reads one does not start: its log names the Secret and the key. Correct it as in step 1.
 
 *How many refused passwords one mistake can send.* Ask the security team how many refused passwords suspend this user, and stay below. Each bridge
 pod sends at most one, or two when a logon ended without an answer. Every restart, every deploy that changes the pod and every move to

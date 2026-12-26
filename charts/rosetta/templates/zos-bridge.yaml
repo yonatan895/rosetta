@@ -257,6 +257,9 @@ spec:
                 secretKeyRef:
                   name: {{ $z.secretName }}
                   key: ftp-password
+            # Named by the message about a line end in one of the two.
+            - name: MCP_FTP_SECRET_NAME
+              value: {{ $z.secretName | quote }}
             - name: MCP_BRIDGE_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:

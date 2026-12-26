@@ -234,7 +234,7 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
         assert not env.get("MCP_DATASET_ALLOWLIST") and not env.get("MCP_JES_JOBNAME_PREFIXES")
         # Every Secret the pod names is its own.
         named = {one["secretKeyRef"]["name"] for one in env.values() if isinstance(one, dict) and "secretKeyRef" in one}
-        assert named == {f"zos-user-{name}", f"zos-token-{name}"}
+        assert named == {f"zos-user-{name}", f"zos-token-{name}"} and env["MCP_FTP_SECRET_NAME"] == f"zos-user-{name}"
         # Its label is on its pod, its Service and its rule, and on no other connector's.
         labels = bridge["spec"]["template"]["metadata"]["labels"]
         assert labels["app"] == "rag-mcp-ftp" and labels["zos-connector"] == name  # refuse_stopped_logons finds it so
@@ -523,7 +523,8 @@ _SINGLE = "NAMESPACE=ns\nZOS_READ_SECRET={}\n"
 
 
 def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _pods(), text: str = EXAMPLE,
-               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is"):
+               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true", missing: str = "no-key-is",
+               user_and_password: str = "dQ== c2FtZQ=="):
     """The real check over a scripted kubectl, which keeps the one ConfigMap it is given. The Secrets zos-user-test
     and zos-user-copy hold one password."""
     make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
@@ -545,7 +546,7 @@ case "$*" in
   *"delete configmap rag-zos-logon-stops"*) rm -f {tmp_path}/kept.json ;;
   *" apply "*) cat > {tmp_path}/kept.json ;;
   *zos-token-*) printf %s {"YWFh" * 12} ;;
-  *zos-user-test*|*zos-user-copy*) printf %s 'dQ== c2FtZQ== ' ;;
+  *zos-user-test*|*zos-user-copy*) printf %s '{user_and_password} ' ;;
   *) printf %s 'dQ== b3RoZXI= ' ;;
 esac
 """, encoding="utf-8")
@@ -622,6 +623,15 @@ def test_a_deploy_stops_where_the_programs_have_no_key_for_the_model(tmp_path):
     for text, stops in ((PROGRAMS, True), (JOBS, False)):
         done = _preflight(tmp_path, "False", check="require_zos_connector_secrets", text=text, missing="llm-api-key")
         assert ("required Secret key is missing or empty: llm-api-key" in done.stderr) is stops, done.stderr
+
+
+@pytest.mark.parametrize(("env", "user_and_password", "key"), [
+    (_FILE, "dQ== c2FtZQo=", "ftp-password"), (_SINGLE.format("zos-user-test"), "dQ0= c2FtZQ==", "ftp-user")], ids=["file", "single-keys"])
+def test_a_z_os_user_or_password_with_a_line_end_is_refused_before_a_bridge_starts_with_it(tmp_path, env, user_and_password, key):
+    done = _preflight(tmp_path, "False", check="require_zos_read_secrets", env=env, user_and_password=user_and_password)
+    assert done.returncode != 0 and "went-on" not in done.stdout
+    assert f"E_ZOS_LINE_END: Secret zos-user-test key {key} holds a line end" in done.stderr
+    assert not any(value in done.stdout + done.stderr for value in ("same", *user_and_password.split()))
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):
