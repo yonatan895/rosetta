@@ -4700,7 +4700,8 @@ async def _job_stream(
     owner.stream_terminal = True
     yield format_openai_chunk(chat_id, llm_model, delta_content=text)
     _record_endpoint(owner.request, "chat", "ok", owner.started, hits=0)
-    yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields(orders))
+    goal = isinstance(order[-1] if isinstance(order, tuple) else order, goal_orders.Order)
+    yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=job_orders.final_fields(orders, goal))
     yield format_openai_done()
 
 

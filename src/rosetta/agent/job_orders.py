@@ -317,10 +317,10 @@ def offered(sentences: str, system: str = "") -> list[str]:
     return list(dict.fromkeys(f"{order}{named or on}" for order, named in _OFFERED.findall(sentences)))
 
 
-def final_fields(orders: Sequence[str] = ()) -> dict[str, Any]:
-    """The final frame's fields: an answer without evidence that is never recorded or rated. `job` lets the docs Pipe say so, and
-    `orders` are the whole lines that fit next (`offered`)."""
-    return {**state_of_play.final_fields(), "job": True} | ({"orders": list(orders)} if orders else {})
+def final_fields(orders: Sequence[str] = (), goal: bool = False) -> dict[str, Any]:
+    """The final frame's fields: an answer without evidence that is never recorded or rated. `job` lets the docs Pipe say so, `goal` that
+    the worker of the goals gave it, and `orders` are the whole lines that fit next (`offered`)."""
+    return {**state_of_play.final_fields(), "job": True} | ({"goal": True} if goal else {}) | ({"orders": list(orders)} if orders else {})
 
 
 def answer(call: Call, reply: Mapping[str, Any], at: str) -> str:

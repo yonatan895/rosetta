@@ -137,7 +137,7 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
         response, prompts = _post_as(tools, list(groups), _chat_payload(message, history=history))
         assert prompts == []
         text, final = _shown(response, True)
-        assert final["job"] is True and final["citations"] == []
+        assert final["job"] is True and final.get("goal", False) is (message != "yes") and final["citations"] == []
         history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": text}])
         return text, final.get("orders", [])
 

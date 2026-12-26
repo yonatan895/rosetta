@@ -2186,7 +2186,8 @@ one. A saved chat keeps them with the answer.
 programs of each system and twenty [goals](#goals), each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
 day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
 
-**Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
+**Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits. The last chunk of an answer from the worker
+of the goals has `goal` beside `job`, and the docs Pipe then names the service for tasks above it.
 
 <a id="goals"></a>
 ### A goal that ends in tested programs
