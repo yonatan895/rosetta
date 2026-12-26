@@ -17,11 +17,19 @@
 3. **A cut transfer is never read.** A load module says how long each record is and which is the last. If one is missing or runs over the end, nothing is shown.
 4. **The library's entry decides first.** Only a library with undefined record format on disk is read. A program object, which a PDSE holds, is refused: only z/OS's own
    programs know its layout. An overlay program and an object deck are refused too.
-5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text, one at a time. When it
+5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text; as many at once as the pod has memory for, four at most. When it
    fails or takes too long, the answer is a refusal.
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
    there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.
-   A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
+   - A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
+   - A value from the module stands alone only where nothing can change it: no instruction found writes on it, and no address in the same run of data (from one instruction
+   to the next) is loaded, handed on or stored, except by a register that is only a base; in a COBOL program only the compiler's constants last.
+   - Everywhere else the place stands with its name and "at first" before the value, in a part, around a place and in a DISPLAY, also where the program most likely never changes it: how far a routine or a
+   service writes behind an address cannot be seen. Addresses are followed as the constants hold them at first.
+   - "The caller's registers" and "return" are said only where
+   registers 13 and 14 still hold, on every way that is known, what the caller gave.
+   - Lengths of stores and condition codes that LLVM leaves out or gives differently are laid
+   over its table from the Principles of Operation; a test holds the whole table against what the statements say.
 7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
    the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
    key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.

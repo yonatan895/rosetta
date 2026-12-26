@@ -1471,7 +1471,7 @@ async def _attach_tool_research(
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
             # What was read with one account says nothing of another, and a chat does not say which it was.
-            systems=("",) if systems is None else [one for one in systems.systems if systems.names[one] == one],
+            systems=("",) if systems is None else [one for one in systems.systems if not systems.several_accounts(one)],
         )
         ledger = await run_tool_research(
             searched=core_input.searched_texts,

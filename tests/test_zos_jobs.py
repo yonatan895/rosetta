@@ -1273,13 +1273,13 @@ def test_each_state_of_a_jobs_output_has_its_sentence_and_reading_deletes_nothin
     assert not wrong, "\n".join(map(str, wrong[:10]))
     assert played == sentences
     if route == "spool":  # the self-test's letter, or any other: the id does not say what the job was for
-        zos.data = {name.replace(job_id, "J7KT0001"): (volume, [line.replace(job_id, "J7KT0001") for line in lines])
+        zos.data = {name.replace(job_id, "J7KS0001"): (volume, [line.replace(job_id, "J7KS0001") for line in lines])
                     for name, (volume, lines) in kept[0].items()}
         zos.spool, zos.replies = kept[1], {}
-        zos.spool[JOB].files = [(dd, [line.replace(job_id, "J7KT0001") for line in lines]) for dd, lines in zos.spool[JOB].files]
-        report = system.result("J7KT0001", within_s=5)
+        zos.spool[JOB].files = [(dd, [line.replace(job_id, "J7KS0001") for line in lines]) for dd, lines in zos.spool[JOB].files]
+        report = system.result("J7KS0001", within_s=5)
         assert (report.reason, report.text, "nothing was deleted" in told(report)) == (Reason.NO_KIND, (), True)
-        assert system.part("J7KT0001", "LOG", 1, within_s=5).lines and JOB in zos.spool
+        assert system.part("J7KS0001", "LOG", 1, within_s=5).lines and JOB in zos.spool
 
 
 def test_an_output_that_goes_between_the_list_and_the_read_is_told_as_missing(zos, user):

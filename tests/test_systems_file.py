@@ -387,8 +387,12 @@ def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_th
     assert _env(found["Deployment", "rag-mcp-ftp-test"])[variable] == "true"
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
     assert [getattr(one, field) for one in systems.connectors] == [False, True]
-    assert (f"    {kind}: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the {what} that the "
-            "z/OS user may read") in systems_file.describe(_selected(tmp_path, text))
+    line = (f"    {kind}: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the {what} that the "
+            "z/OS user may read")
+    later = f"{line}, once tool research is on with at least one tool in TOOL_RESEARCH_TOOLS"
+    for on, tools, expected in (("", "", later), ("true", " , ", later), ("", "dataset_read", later), ("true", "dataset_read", line)):
+        given = _selected(tmp_path, text) | {"TOOL_RESEARCH_ENABLED": on, "TOOL_RESEARCH_TOOLS": tools}
+        assert expected in systems_file.describe(given)
 
 
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):

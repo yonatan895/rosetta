@@ -477,6 +477,39 @@ def test_a_member_of_two_teams_says_with_which_account_a_program_is_written_and_
     site.system.close()
 
 
+def test_a_program_and_a_job_stay_with_the_connector_that_began_them_when_the_systems_file_changes(tools, gateway, monkeypatch, tmp_path):  # noqa: F811
+    """One entry has SYSA for both teams. In the middle of the work the second team gets an entry of its own; later the file is as before."""
+    monkeypatch.setattr(loop, "POLL_S", 0.02)
+    site = Site(monkeypatch, tmp_path, system=Mainframe(), block=block(tmp_path), programs=True, second="SYSA")
+    site.others, _ = connector(site.system, tmp_path, block(tmp_path, "others.sqlite3", prefix="OTHER.WORK") | {"prefix": "OTHER.JOBS"})
+    chat, entries, held, waiting = Chat(tools, site, monkeypatch), site.config["connectors"], threading.Event(), threading.Event()
+    gateway.before = lambda: (waiting.set(), held.wait(20))
+    theirs = partial(chat.says, user="b", groups=("others",))
+
+    def now(**teams):
+        site.config["connectors"] = [one | {"jobs": one["jobs"] | {"groups": teams[one["id"]]}} for one in entries if one["id"] in teams]
+        monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(site.config))
+        monkeypatch.setattr(app_mod, "zowe_mcp", site.client(httpx2.Client(transport=httpx2.MockTransport(site.answer))))
+        site.sent.clear()
+    now(a=["builders", "others"])
+    with monkeypatch.context() as patch:
+        patch.setattr(site.system, "execute", lambda *_: None)  # the job does not end
+        theirs("disassemble M of A.LOAD on SYSA")
+        job, = chat.buttons
+    theirs(MINE)
+    theirs(f"agree {CODE}")
+    assert waiting.wait(20) and job in theirs("my tasks") and f"result of program {CODE}" in theirs("my tasks")
+    now(a=["builders"], b=["others"])
+    held.set()
+    none = texts.NOT_FOUND.format(system="SYSA", code=CODE, days=30)
+    assert [theirs(f"{order} program {CODE}") for order in ("result of", "delete")] == [none] * 2 and "Nothing is kept on SYSA under this id." in theirs(job)
+    assert my_tasks.NONE in theirs("my tasks") and {host for host, _ in site.sent} == {"sysb"}
+    chat.until("passes the 2 agreed tests", f"result of program {CODE}")  # it went on where it began, for who may use that account
+    now(a=["builders", "others"])
+    assert "passes the 2 agreed tests" in theirs(f"result of program {CODE}") and job in theirs("my tasks")
+    site.system.close()
+
+
 def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_knows_whose_they_are(chat):
     """The connector of SYSB gives no answer: this site has the system of one only."""
     chat.site.system.execute = lambda *_: None  # the job does not end

@@ -303,6 +303,8 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 9. An account has the name of its entry, `SYST as pay`, and only who has several sees it. `SYSTEM:NAME` does not carry it: a
    data set is the same one for every account.
 10. What one account has read is not used again for another. A task goes on with the account with which it began, or not at all.
+    A chat lists its reads without the account, so they count only while one entry has the system, whichever account made them
+    (proposed 2026-12-26).
 11. The work paths of two entries for one system lie apart, neither in the other, because a z/OS user may change and delete all
     that stands under its path. Validation refuses the file where a name or an address shows that both reach one system.
 

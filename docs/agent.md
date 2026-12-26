@@ -2090,7 +2090,9 @@ Only the user's own messages count, never an answer, an excerpt or a read text. 
 
 **Never another system in its place.** When the named system is not open to the user, has no connector or looks mistyped, z/OS is not read: the facts of one system would pass for those of another. An answer that needed the read then begins by asking which of the user's systems is meant. A reply that is only a system's name goes on with the question before it.
 
-**Several accounts on one system** (2026-12-26). Two teams can each have a connector for `SYST`. A user who may use one of them writes and reads `SYST` and learns of no other. Who may use both is asked, and answers `pay` or `SYST as pay`, with the name of the entry in the systems file. That account holds until the user names another; closing lines and lists show it, and the model never chooses it. What one account has read is not used for another.
+**Several accounts on one system** (2026-12-26). Two teams can each have a connector for `SYST`. A user who may use one of them writes and reads `SYST` and learns of no other. Who may use both is asked, and answers `pay` or `SYST as pay`, with the name of the entry in the systems file. That account holds until the user names another; closing lines and lists show it, and the model never chooses it.
+
+**What one account has read is not used for another** (proposed 2026-12-26). A [task](#goals) says from the start with which account it works, also while one entry has the system. A chat names its reads `SYST:NAME`, without the account, so they count only while one entry has `SYST`. After a return to one entry, or under a new name of it, they count again, whichever account made them: names, times and outcomes in the user's own chat, never contents for somebody else.
 
 **`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too, always without the account. The audit line also has `system`, and `connector` where several have it. "Not found" holds for that system only, and the answer says this.
 
@@ -2129,7 +2131,7 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 
 - **Sections:** the same order with `, section NAME` behind it, one job each: `trace`, `blocks`, `conditions`, `stack`, `cobol`, `pli`, `c`, `errors`, `console`, and at an address `where 1B2042DC asid 0044`, `code` and `storage`, these two also with `length 64`, up to 256. Longer ones have pages: `listing of ID page 2`.
 - **Storage** of the program shows only in a section that was asked for, screened for passwords.
-- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing. No value is guessed.
+- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing, an abnormal end by its code. No value is guessed.
 
 <a id="programs"></a>
 ### Programs for a z/OS test system
@@ -2237,7 +2239,9 @@ more than 133 characters fails its test, where its end was cut off before and no
   book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
-  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. A task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one; on another system it reads with the account that the user named, or asks. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+- **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
+  the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs

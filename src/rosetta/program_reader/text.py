@@ -73,12 +73,20 @@ class Text:
         self.returns = functools.cache(self._returns)
         self.cobol = functools.cache(self._cobol)
         self.as_cobol = functools.cache(self._as_cobol)
+        self.behind_words: dict[int, set[int]] = {}  # section told as COBOL: the places behind a key word where its instructions stand
 
     def _as_cobol(self, number: int) -> tuple[list[str], int]:
         """The overview of a section that is told as COBOL, and the bytes of its instructions; nothing for all others."""
         mine = [s.number for s in self.m.sections.values() if enterprise_cobol.is_yours(self.m, s)]
-        told = enterprise_cobol.told(self.m, self.m.sections[number], None, self.until) if number in mine else None
+        told = self.told(self.m.sections[number])
         return (told.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), told.followed) if told else ([], 0)
+
+    def told(self, s: Section, at: int | None = None) -> enterprise_cobol.views.Compiled | None:
+        """The programs of a section as COBOL; None for all others."""
+        told = enterprise_cobol.told(self.m, s, at, self.until) if enterprise_cobol.is_yours(self.m, s) else None
+        if told:
+            self.behind_words[s.number] = told.instructed(self.m.hidden)
+        return told
 
     def _flow(self, number: int) -> flow.Flow:
         return flow.follow(self.m, self.m.sections[number])
@@ -155,6 +163,8 @@ class Text:
 
     def instructed(self, s: Section) -> set[int]:
         """The bytes of the instructions found in a section."""
+        if s.number in self.behind_words:
+            return self.behind_words[s.number]
         return {b for at, i in self.flow(s.number).code.items() for b in range(at, i.end)}
 
     # --- what a call or a service is given
@@ -165,7 +175,13 @@ class Text:
         size = [w + str(int.from_bytes(b[o:o + 2], "big")) for w, o in (("LRECL=", 82), ("BLKSIZE=", 62)) if any(b[o:o + 2])]
         return "{} ({})".format(ebcdic(b[40:48]).strip(" .") or "a DD name set at run time", " ".join([", ".join(how) or "no access said"] + (["RECFM=" + kind] if kind else []) + size))
 
-    def service(self, i: instructions.Instruction, regs: flow.Registers) -> str:
+    def service(self, i: instructions.Instruction, regs: flow.Registers, f: flow.Flow) -> str:
+        read: list[tuple[int, int]] = []
+        said = self.asked(i, regs, read)
+        return said + ("" if all(f.lasts(*one) for one in read) else " (at first)")
+
+    def asked(self, i: instructions.Instruction, regs: flow.Registers, read: list[tuple[int, int]]) -> str:
+        """A service with what the program holds for it; `read` takes the places that the words come from."""
         n, (r0, r1, r15) = i.operands[0][1], (regs[0], regs[1], regs[15])
         name = SERVICES.get(n, f"SVC {n}")
         at = r1[1] if r1 and r1[0] == "at" else None
@@ -174,6 +190,7 @@ class Text:
             files: list[str] = []
             while first is not None and len(files) < 16 and 0 <= first <= len(self.m.text) - step:
                 d, option = self.word(first + step - 4), self.m.text[first]
+                read.append((first, step))
                 files.append((self.dcb(d).split(" (")[0] if d in self.dcbs else "a file") + (" " + OPENED.get(option & 15, "?") if n in (19, 22) else ""))
                 if option & 0x80:
                     break
@@ -184,10 +201,13 @@ class Text:
             return f"ABEND S{system:03X}" if system else f"ABEND U{user:04}"
         if n == 35 and at is not None and (length := int.from_bytes(self.m.text[at:at + 2], "big")) in range(5, 130):
             said = self.text_at(at + 4, length - 4)
+            read.append((at, length))
             return f"WTO '{said}'" if said.strip(".") else "WTO of a text made at run time"
         if n in (6, 7, 42) and r15 and r15[0] == "at" and (a := self.word(r15[1])) is not None or n in (8, 9) and r0 and r0[0] == "at" and (a := r0[1]) is not None:
+            read += [(a, 8)] + ([(r15[1], 4)] if n in (6, 7, 42) and r15 else [])
             return f"{name} '{self.text_at(a, 8)}'"
         if n in (48, 56) and at is not None and (q := self.word(at + 4)) is not None:
+            read += [(at + 4, 4), (q, 8)]
             return f"{name} '{self.text_at(q, 8)}'"
         return name
 
@@ -204,7 +224,7 @@ class Text:
         return ROUTINES.get(chain[0], f"system routine {chain[0]}") if chain[1:] == [772, 16] else "a program call"
 
     def called(self, value: flow.Value, home: Section, f: flow.Flow | None = None) -> str:
-        if value is None:
+        if value is None or value[0] == "was":
             return "an address not known here"
         if value[0] == "ext":
             return str(value[1])
@@ -269,14 +289,14 @@ class Text:
             out.append(label + ("({})".format(",".join(inner)) if inner else ""))
             written = stores and n == places[0]
             if set("ls") & set(i.facts) and not written and not loose and name not in ("EX", "EXRL") and not label.startswith("L"):
-                changing = any(w for _, _, w in f.uses.get(where[1], ())) or any(d <= where[1] < d + flow.FILE_BLOCK for d in self.dcbs)
-                value = self.constant(where[1], min(32, flow.span(i, len([p for p in places if p < n]))), i.name, s)
-                notes.append(("at first " if changing else "") + value)
+                length = 0 if i.name in flow.MANY else min(32, flow.span(i, len([p for p in places if p < n])))
+                value = self.constant(where[1], length, i.name, s)
+                notes.append(("" if f.lasts(where[1], length or 4) else "at first ") + value)
             elif i.name in ("LA", "LARL", "LAY", "LAE") and label.startswith("D") and not loose:
                 if where[1] in self.dcbs:
                     notes.append("file " + self.dcb(where[1]))
                 elif re.fullmatch(r"[^.]{4,}", t := ebcdic(self.m.text[where[1]:where[1] + 24])) and t.strip():
-                    notes.append(f"C'{t}'...")
+                    notes.append(f"{"" if f.lasts(where[1], 24) else "at first "}C'{t}'...")
         if i.name in flow.LINKS and not (operands[-1][0] == "r" and operands[-1][1] == 0):
             value = f.calls.get(at)
             jumped = value and value[0] == "at" and operands[0][1] in (0, 1, 15) and at < value[1] <= i.end + 4096
@@ -288,7 +308,7 @@ class Text:
             else:
                 notes.append("calls " + self.called(value, s, f) + self.given(regs, s, f))
         elif i.name == "SVC":
-            notes.append(self.service(i, regs))
+            notes.append(self.service(i, regs, f))
         elif i.name == "PC":
             notes.append(self.linked(f, i))
         elif (back := self.performed(f, at)) is not None:
@@ -297,9 +317,11 @@ class Text:
             r = operands[-1][1]
             if f.frames and r and (to := f.leads.get(at)) and regs[r] and regs[r][0] in ("at", "from") and r != 14:
                 notes.append("end of a performed part, goes on at " + first([self.label(a, s, f) for a in sorted(to)], 12))
+            elif name == "BR" and (r, 14) in f.callers.get(at, ()):
+                notes.append("returns")
             elif r and regs[r] and regs[r][0] in ("at", "ext", "from"):
                 notes.append("to " + self.called(regs[r], s, f))
-            elif name == "BR" and r == 14:
+            elif name == "BR" and at in f.back:
                 notes.append("returns")
         elif i.name in ("EX", "EXRL"):
             notes.append(f"runs that instruction with its second byte changed by R{operands[0][1]}")
@@ -314,7 +336,12 @@ class Text:
         return length + [f"R{register}" for register in (*by, loose or None) if register is not None]
 
     def reader(self, home: Section) -> Callable[[int, int], str]:
-        return lambda at, length: self.constant(at, length, "", home)
+        """What a place in the program holds: alone if that lasts, else with the name of the place."""
+        def shown(at: int, length: int) -> str:
+            value = self.constant(at, length, "", home)
+            return value if self.flow(home.number).lasts(at, length) else f"{self.label(at, home)}({length}) at first {value}"
+
+        return shown
 
     def group(self, f: flow.Flow, at: int) -> tuple[int, str] | None:
         """In a COBOL program: instructions from `at` on that only prepare one thing, and what it is: (end, text).
@@ -512,7 +539,7 @@ class Text:
                     calls.setdefault(self.called(value, s), []).append(f"{s.name}+{at - s.at:X}")
             for at, i in f.code.items():
                 if i.name in ("SVC", "PC"):
-                    what = self.service(i, f.regs[at]) if i.name == "SVC" else self.linked(f, i)
+                    what = self.service(i, f.regs[at], f) if i.name == "SVC" else self.linked(f, i)
                     services.setdefault(what, []).append(f"{s.name}+{at - s.at:X}")
         return calls, services
 
@@ -582,11 +609,13 @@ class Text:
             return meant, True
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
-        if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s, None, self.until):
-                return told.part(start, "\n".join([head, *self.hidden([s], [s], s.at)]), LINES_MAX, room)
-            head += " " + NOT_UNDERSTOOD
+        told = self.told(s)
         head = "\n".join([head, *self.hidden([s], [s], s.at)])
+        if told:
+            text, whole = told.part(start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            return self.elsewhere(s, text), whole
+        if enterprise_cobol.is_yours(self.m, s):
+            head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
         if f.code and not f.frames:
             text, whole = statements.part(self, s, start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
@@ -607,6 +636,7 @@ class Text:
         if isinstance(meant, str):
             return meant
         s, at = meant[0], meant[0].at + meant[1]
+        told = self.told(s, at - s.at)
         out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
         out += self.hidden([s], [s], s.at)
         same = self.m.stands(at, there, self.instructed(s))
@@ -616,9 +646,9 @@ class Text:
             out.append("The bytes given were not compared: some of those that stand at this place are hidden.")
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
+        if told:
+            return self.elsewhere(s, "\n".join([*out, *told.place(at - s.at)]))
         if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s, at - s.at, self.until):
-                return "\n".join([*out, *told.place(at - s.at)])
             out.append(NOT_UNDERSTOOD)
         f = self.flow(s.number)
         failed = next((i for back in (2, 4, 6) if (i := f.code.get(at - back)) and i.end == at), None)

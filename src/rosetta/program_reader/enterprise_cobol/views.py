@@ -7,7 +7,7 @@ from __future__ import annotations
 import bisect
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
@@ -423,6 +423,10 @@ class Compiled:
             p.limit = share(over, len(self.begin) - n) if seconds else Limit()
             self.views.append(View(p, at if at is not None and self.holds(at) == n else None))
             self.followed += sum(k.size for k in self.views[n].f.ins.values())
+
+    def instructed(self, places: Iterable[int]) -> set[int]:
+        """those of these places in the module on which an instruction stands"""
+        return {at for at in places for view in self.views if any(at - o < view.f.ins[o].size for o in range(at - 5, at + 1) if o in view.f.ins)}
 
     def holds(self, at: int) -> int:
         """number of the program in which an offset stands"""

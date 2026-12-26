@@ -30,6 +30,7 @@ RESULTS = ("data_sets", "spool")
 # for its day, 20 jobs about 75 cylinders. On the spool it holds 7 tracks there, and its output is what LINES= lets it be.
 KEPT_DEFAULT = {"data_sets": 20, "spool": 60}
 KEPT_MAX = 200
+DUMP_LIBRARIES_MAX = 20
 # Our languages of the programs that a model writes (ADR-0028), each with the `results` by which the end of such a program can be proven.
 # `rosetta/coding_loop/languages/` has a module or a file for each. One that a site describes itself can be proven by both.
 LANGUAGES = {"rexx": ("data_sets", "spool"), "hlasm": ("data_sets", "spool"), "jcl": ("spool",), "clist": ("data_sets", "spool"),
@@ -67,6 +68,8 @@ def module_name(text: str) -> str | None:
 def check_dumps(*, miglib: Sequence[str], parmlib: Sequence[str]) -> None:
     """The same for the libraries that IPCS takes from the system that wrote the dumps (ADR-0032)."""
     for field, names in (("miglib", miglib), ("parmlib", parmlib)):
+        if len(names) > DUMP_LIBRARIES_MAX:
+            raise FormError(field, f"may hold at most {DUMP_LIBRARIES_MAX} data set names")
         if any(library_name(name) != name for name in names):
             raise FormError(field, "must hold data set names in upper case")
 

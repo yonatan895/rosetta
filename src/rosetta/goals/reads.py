@@ -91,19 +91,18 @@ class Sources:
         return self._places.setdefault(source, asyncio.Semaphore(max(1, SOURCES[source].in_flight(self.settings))))
 
     def permitted(self, groups: Collection[str]) -> frozenset[str]:
-        """The sources that a user in these groups may read, as a read is written down: "manuals", "splunk", or a z/OS system by its name in
-        the systems file."""
+        """The sources that a user in these groups may read: "manuals", "splunk", or a z/OS system by its name in the systems file, which a stored
+        read has with its account."""
         live = [source for source in LIVE_SOURCES if refusal(self.settings, source, groups) is None]
         if (config := self.settings.several_systems()) is not None and "zos" in live:
             live = [one for one in live if one != "zos"] + [f"zos {system}" for system in config.permitted(groups).values()]
         return frozenset(["manuals", *live])
 
-    def known(self, source: str, groups: Collection[str]) -> frozenset[str]:
-        """A source in the rows of a user in these groups as it is written down now; all that it could be, where other entries got the
-        system since."""
+    def known(self, source: str) -> frozenset[str]:
+        """The source of a stored read as `permitted` names it now; all that it could be, where the row does not say the account."""
         name, _, system = source.partition(" ")
         config = self.settings.several_systems()
-        there = config.known(system, config.permitted(groups).values()) if config and system else ()
+        there = config.known(system) if config and system else ()
         return frozenset(f"{name} {one}" for one in there) or frozenset([source])
 
     def offered(self, groups: Collection[str]) -> list[str]:
@@ -238,7 +237,8 @@ class Reads:
         return text
 
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
-        sources, source, where, system, place = self.sources, SOURCE_TOOLS[name], SOURCE_TOOLS[name], "", ""
+        sources, source, system, place = self.sources, SOURCE_TOOLS[name], "", ""
+        where = kept = source
         groups = self._groups()
         said = [body.get("typed") or body.get("goal", "") for _, body, _ in self.log.rows(self.task, "task", "order")]
         if source == "zos" and (turn := sources.systems(groups, self.system, said)) is not None:
@@ -249,7 +249,7 @@ class Reads:
             if system not in turn.names:
                 raise Refused(texts.WHICH_ACCOUNT.format(system=system, systems=", ".join(name for name in turn.permitted if bare(name) == system)))
             place = turn.place(system)
-            where = f"zos {place}"
+            where, kept = f"zos {place}", f"zos {turn.config.kept(place)}"
         if where not in sources.permitted(groups):
             raise Refused(texts.NO_RIGHT)
         asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
@@ -266,7 +266,7 @@ class Reads:
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
         text = seen.prompt_block(self.limits.one_result // 3)[0] if seen.has_content else ""
-        self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
+        self._down(call, name, kept, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
                    ours=not_its_own(seen, text) if text else [], held=[one for one in dict.fromkeys(names_in(text)) if runs.get(one) is False])
         if seen.code == "logon_failed":
             raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))

@@ -91,8 +91,7 @@ _SLOT = timedelta(minutes=4)
 _ID_RE = re.compile(r"J([0-9][0-9A-Z])[A-Z][0-9A-Z]{4}")
 # The letter in the middle of an id says what the job is for. A letter, so that no id reads as a job number, J and seven digits.
 _LETTER: dict[Kind, str] = {"assemble": "A", "disassemble": "D", "dump": "T"}
-# The self-test's, and the one that it has where T says that a job reads a dump.
-_TEST_LETTER, _TEST_LETTER_BESIDE_DUMPS = "T", "S"
+_TEST_LETTER = "S"
 # The data sets each template makes, besides the finished record.
 _MADE: dict[Kind, tuple[str, ...]] = {"assemble": ("SRC", "LIST", "MSGS"), "disassemble": ("SRC", "LIST", "DSM", "OK"),
                                       "dump": ("SRC", "LIST", "MSGS")}
@@ -214,9 +213,9 @@ class JobService:
         return self._system.dumps is not None
 
     def _kind(self, job_id: str) -> Kind | None:
-        """What a job is for. Its JCL on the spool cannot say: MSGLEVEL can leave the steps out there."""
-        kind = next((kind for kind, letter in _LETTER.items() if letter == job_id[3]), None)
-        return None if kind == "dump" and not self.reads_dumps else kind
+        """What a job was for, whatever this system runs now; None for the self-test and for a kind that this release does not know.
+        Its JCL on the spool cannot say: MSGLEVEL can leave the steps out there."""
+        return next((kind for kind, letter in _LETTER.items() if letter == job_id[3:4]), None)
 
     def jcl(self, kind: Kind, *, library: str | None = None, macro_libraries: Sequence[str] | None = None) -> list[str]:
         """The finished job as it would be submitted now, with an example id. Nothing is sent. `ValueError` for a name
@@ -294,7 +293,7 @@ class JobService:
                 output = self._output(session, self._find(session, wanted))
                 if not output.has(kind) or number < 1:
                     raise Refused(Reason.MISSING)
-                if self._kind(wanted) == "dump":
+                if self._kind(wanted) not in ("assemble", "disassemble"):  # what is not known can hold a dump
                     return PartReport(*dump_page(output, kind, number, wanted))
                 notes: tuple[str, ...] = () if kind != "DSM" or output.ended_with_0() else (_MAYBE_INCOMPLETE,)
                 lines, more = page(output, kind, number)
@@ -313,7 +312,7 @@ class JobService:
             return JobList(self._system.name, reason=refusal.reason)
         except LINK_ERRORS as exc:
             return JobList(self._system.name, reason=_why(exc, None))
-        rows = [JobRow(entry.job_id, self._kind(entry.job_id), self._now() - self._age(entry) - _SLOT, entry.number,
+        rows = [JobRow(entry.job_id, "self-test" if entry.job_id[3] == _TEST_LETTER else self._kind(entry.job_id), self._now() - self._age(entry) - _SLOT, entry.number,
                        "ended" if "DONE" in entry.kinds else "no_end" if self._age(entry) >= LOST_AFTER else "waiting")
                 for entry in kept]
         return JobList(self._system.name, tuple(sorted(rows, key=lambda row: row.sent, reverse=True)), self._system.max_kept)
@@ -359,7 +358,7 @@ class JobService:
         stage of a job's life. At the end it deletes what the job left; what a failed test leaves is the cleaning's."""
         deadline = CallDeadline(time.monotonic() + within_s)
         now = self._now()
-        kept = _Kept(now.strftime("%y%j"), _new_id(now, _TEST_LETTER_BESIDE_DUMPS if self.reads_dumps else _TEST_LETTER), ("DONE",))
+        kept = _Kept(now.strftime("%y%j"), _new_id(now, _TEST_LETTER), ("DONE",))
         test = _Testing(remarks=[Reason.COND] if self._system.job_statement.has_cond else [])
         reason: Reason | None = None
         try:
@@ -883,7 +882,7 @@ class JobService:
             if job is None and not set(MADE[kind]) <= set(kept.kinds):
                 kept = self._find(session, kept.job_id)  # the list can be older than the job's end
             output: Output = self._own_output(session, kept, job) if job else self._output(session, kept)
-            report = outcome(output, kind, report)
+            report = replace(outcome(output, kind, report), look_again=self._system.dumps is not None)
         except Refused as refusal:
             return replace(report, reason=refusal.reason)
         except LINK_ERRORS as exc:

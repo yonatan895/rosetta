@@ -2,8 +2,8 @@
 """Which bytes of a section are instructions, and what the registers hold there: found by following it from its entries.
 
 A register's value is ("at", offset) for a place in the program, ("is", number), ("ext", name, offset) for a place outside,
-("from", offset or (name, offset)) for what stood in a place that changes, ("of", offset) for one of a table of
-addresses, or None for unknown. Two ways into one
+("was", number) for a number that stands in a place at first and may be another one when it is loaded, ("from", offset
+or (name, offset)) for what stood in a place that changes, ("of", offset) for one of a table of addresses, or None for unknown. Two ways into one
 instruction that disagree make a value unknown, so what is said holds on every way that was seen. By convention, not by
 proof: register 15 holds the entry's address, and a program that is called keeps registers 2 to 13."""
 from __future__ import annotations
@@ -26,7 +26,10 @@ FILE_BLOCK: Final = 88  # bytes of a data control block
 COPIES = {"LR", "LGR", "LTR", "LTGR", "LGFR", "LLGTR", "LLGFR"}
 WORDS = {"L", "LY", "LG", "LGF", "LLGF", "LLGT", "LT", "LTG", "LRL", "LGRL", "LGFRL", "LLGFRL"}
 SUMS = {"A", "S", "AH", "SH", "AL", "SL", "AY", "SY"}
-ONE_BYTE = {"MVI", "NI", "OI", "XI", "CLI", "TM", "MVIY", "NIY", "OIY", "XIY", "CLIY", "TMY", "STC", "IC", "STCY", "ICY"}
+MANY = {"LM": 4, "LMY": 4, "LMH": 4, "LMG": 8, "STM": 4, "STMY": 4, "STMH": 4, "STMG": 8, "LAM": 4, "LAMY": 4, "STAM": 4, "STAMY": 4, "LCTL": 4, "LCTLG": 8, "STCTL": 4, "STCTG": 8, "VLM": 16, "VSTM": 16}  # bytes for each register from the first to the last
+MASKED = {"ICM", "ICMY", "ICMH", "STCM", "STCMY", "STCMH", "CLM", "CLMY", "CLMH"}  # a byte for each bit of the mask
+SUMMED = {"AR", "ALR", "AGR", "ALGR", "AGFR", "SR", "SLR", "SGR", "SLGR", "AHI", "AGHI", "AFI", "AGFI", "A", "AY", "AH", "AHY", "AL", "ALY", "AG", "AGF", "ALG", "S", "SY", "SH", "SHY", "SL", "SLY", "SG", "SGF", "SLG"}
+NUMBERS = ("is", "was")
 MOVES = {"BC", "BCR", "BRC", "BRCL"}  # branches with a mask
 LINKS = {"BAL", "BALR", "BAS", "BASR", "BRAS", "BRASL", "BASSM"}
 ENDS = {"PR", "LPSW", "LPSWE", "BSM"}
@@ -64,18 +67,33 @@ class Flow:
     back: set[int] = field(default_factory=set)  # branches back to the caller of a routine inside
     comes: dict[int, set[int]] = field(default_factory=dict)  # call of a routine inside: where the program goes on behind it
     routines: dict[int, dict[int, Routine | None]] = field(default_factory=dict)  # routine inside: by the register with the return address, None if not followed to its end
+    open: bytes = b""  # for each byte of the section: whether it may change while the program runs (`_Follower.opened`)
+    callers: dict[int, frozenset[tuple[int, int]]] = field(default_factory=dict)  # before the instruction: (register, 13 or 14) where a register still holds what the caller gave in that one
+
+    def lasts(self, at: int, length: int) -> bool:
+        """Whether nothing can change these bytes of the program, as far as its instructions are known."""
+        at -= self.section.at
+        return at >= 0 and at + length <= len(self.open) and not any(self.open[at:at + length])
 
 
 def shifted(value: Value, n: int) -> Value:
     return None if value is None or value[0] in ("from", "of") else (*value[:-1], value[-1] + n)
 
 
+def added(a: Value, b: Value, sign: int = 1) -> Value:
+    """A value and a number. An address that a first value leads to is followed; a number made with one is no more certain than it."""
+    if a is None or b is None or b[0] not in NUMBERS:
+        return None
+    out = shifted(a, sign * b[1])
+    return ("was", out[1]) if out and out[0] == "is" and b[0] == "was" else out
+
+
 def less(a: Value, b: Value) -> Value:
     """The difference of two values: a number from a place, or two places in the program."""
     if a is None or b is None or b[0] in ("from", "of"):
         return None
-    if b[0] == "is":
-        return shifted(a, -b[1])
+    if b[0] in NUMBERS:
+        return added(a, b, -1)
     return ("is", a[1] - b[1]) if a[0] == b[0] == "at" else None
 
 
@@ -102,7 +120,7 @@ def address(regs: Registers, a: instructions.Address) -> tuple[Value, int | None
         if not register:
             return ("is", 0)
         value = regs[register]
-        return None if value is None or value[0] in ("from", "of") else value
+        return None if value is None or value[0] in ("from", "of", "was") else value
 
     base, index = held(a.base), held(a.indexed)
     loose = None
@@ -121,11 +139,14 @@ def address(regs: Registers, a: instructions.Address) -> tuple[Value, int | None
 
 def span(i: instructions.Instruction, n: int) -> int:
     """How many bytes the n-th storage operand covers: its own length, else that of the first (MVC, CLC and their like have only one); 0 where the bytes do not say."""
+    if i.name in MANY:
+        many: int = (i.operands[1][1] - i.operands[0][1]) % (32 if i.operands[0][0] == "v" else 16) + 1
+        return many * MANY[i.name]
+    if i.name in MASKED:
+        return max(int(i.operands[1][1]).bit_count(), 1)
     lengths = [one.length for one in i.addresses]
     if not lengths:
         return i.length
-    if i.name in ONE_BYTE:
-        return 1
     if n and i.name in ("TR", "TRT", "TRTR"):
         return 256
     return lengths[n] or (lengths[0] if i.name not in ("ED", "EDMK") else 0) or i.length
@@ -177,6 +198,8 @@ class _Follower:
         self.taken_by: dict[tuple[int, int, int], set[int]] = {}  # the loads from there
         self.steadied: tuple[int, Registers] = (-1, [])
         self.steps = 0  # taken through routines inside
+        self.open = bytearray(s.length)
+        self.up_to: set[int] = set()  # where an EXECUTE writes with a length that only runs know
 
     def at(self, n: int) -> instructions.Instruction | None:
         if n not in self.decoded:
@@ -191,7 +214,7 @@ class _Follower:
 
     # --- values
     def word(self, at: int, length: int = 4) -> Value:
-        """What a load finds: the address constant or the number that the binder left there, unless the section writes on it."""
+        """What a load finds: the address constant or the number that the binder left there, unless the section writes on it. An address is followed as it stands at first."""
         if at < 0 or at + length > len(self.text) or not self.stored.isdisjoint(range(at, at + length)):
             return None
         for r in (self.cells.get(a) for a in range(at, at + length)):
@@ -200,7 +223,11 @@ class _Follower:
                     return None
                 n = int.from_bytes(self.text[r.at:r.at + r.length], "big")
                 return ("ext", self.names[r.to], n) if r.to in self.names else ("at", n)
-        return None if self.m.hides(at, length) else ("is", int.from_bytes(self.text[at:at + length], "big", signed=True))
+        if self.m.hides(at, length):
+            return None
+        inside = at - self.s.at
+        lasts = self.frames or inside >= 0 and inside + length <= self.s.length and not any(self.open[inside:inside + length])
+        return ("is" if lasts else "was", int.from_bytes(self.text[at:at + length], "big", signed=True))
 
     def held(self, name: str, at: int) -> Value:
         """What a load from outside finds: what the frame says, else the one thing that the program itself puts there."""
@@ -287,20 +314,20 @@ class _Follower:
             out[r1] = ("is", 0)
         elif name in ("AR", "ALR", "AGR"):
             a, b = regs[r1], regs[second]
-            out[r1] = shifted(a, b[1]) if b and b[0] == "is" else shifted(b, a[1]) if a and a[0] == "is" else None
+            out[r1] = added(a, b) or added(b, a)
         elif name in ("SR", "SLR", "SGR", "SLGR"):
             out[r1] = less(regs[r1], regs[second])
         elif name == "OR":
             out[r1] = self.flagged(regs[r1], regs[second])
         elif name in ("O", "N") and (held := regs[r1]) and held[0] in ("at", "ext"):
             mask = self.read(regs, second)
-            out[r1] = held if mask and mask[0] == "is" and not (mask[1] if name == "O" else ~mask[1]) & 0xFFFFFF else None
+            out[r1] = held if mask and mask[0] in NUMBERS and not (mask[1] if name == "O" else ~mask[1]) & 0xFFFFFF else None
         elif name == "ICM" and second == 8:
             out[r1] = held if (held := regs[r1]) and held[0] in ("at", "ext") else None
         elif name in SUMS:
             a, b = regs[r1], self.read(regs, second, 2 if name in ("AH", "SH") else 4)
             if b:
-                out[r1] = less(a, b) if name[0] == "S" else shifted(a, b[1]) if b[0] == "is" else shifted(b, a[1]) if a and a[0] == "is" else None
+                out[r1] = less(a, b) if name[0] == "S" else added(a, b) or added(b, a)
         elif name in ("SLL", "SRL") and (held := regs[r1]) and held[0] == "is" and held[1] >= 0 and not second.base:
             by = second.displacement % 64
             n = held[1] << by if name == "SLL" else held[1] >> by
@@ -347,7 +374,7 @@ class _Follower:
         if a[0] == b[0] == "is":
             return ("is", a[1] | b[1])
         for place, flag in ((a, b), (b, a)):
-            if place[0] in ("at", "ext") and flag[0] == "is" and not flag[1] & 0xFFFFFF:
+            if place[0] in ("at", "ext") and flag[0] in NUMBERS and not flag[1] & 0xFFFFFF:
                 return place
         return None
 
@@ -695,7 +722,7 @@ class _Follower:
             if sure:
                 f.sure.add(at)
             f.targets.setdefault(at, set()).add(i.at)
-            self.note(run, regs)
+            self.note(run, regs, bool(i.operands[0][1]))
             out = self.lost(regs) if run.name == "SVC" else self.after(run, regs)
         self.go(i.end, out, sure)
 
@@ -704,8 +731,8 @@ class _Follower:
         for n in self.jumps(at):
             self.go(n, regs, sure, i.at)
 
-    def note(self, i: instructions.Instruction, regs: Registers) -> None:
-        """Remember which places of the program an instruction reads and writes."""
+    def note(self, i: instructions.Instruction, regs: Registers, executed: bool = False) -> None:
+        """Remember which places of the program an instruction reads and writes. `executed`: by an EXECUTE whose register gives the length."""
         if not set("ls") & set(i.facts) or i.name in ("EX", "EXRL"):
             return
         operands = [(k, v) for k, v in i.operands if k == "@" or k == "j" and not set("bk") & set(i.facts)]
@@ -714,9 +741,9 @@ class _Follower:
             if where is None or where[0] not in ("at", "ext") or where[0] == "at" and not 0 <= where[1] < len(self.text):
                 continue
             length = span(i, n)
-            if i.name in ("STM", "LM", "STMG", "LMG"):
-                length = ((i.operands[1][1] - i.operands[0][1]) % 16 + 1) * (8 if i.name.endswith("G") else 4)
             writes = "s" in i.facts and n == 0
+            if executed and writes and where[0] == "at" and k == "@" and v.length is not None:
+                self.up_to.add(where[1])
             if where[0] == "ext":
                 use, there = (i.at, 0 if loose else length, writes), self.flow.outside.setdefault(where[1:], [])
                 if use not in there:
@@ -730,6 +757,161 @@ class _Follower:
                 self.flow.uses[where[1]].append(use)
             if writes and not any(where[1] in r for r in self.firm):
                 self.stored.update(range(where[1], where[1] + max(1, 0 if loose else length)))
+
+    # --- what may change
+    def opened(self) -> bytearray:
+        """Which bytes of the section may change while the program runs. A place lasts only if no instruction known here writes on it and nothing
+        else can get at it: no address of a place in the same run of data, from one instruction to the next, is loaded, handed on or stored, and no
+        store with a register that is not known goes there. A base register, which has one address nearly everywhere, is no such address as long as
+        it is only a base; STM of more than four registers counts as saving them. In a COBOL program the constants last, nothing else does."""
+        f, first, size = self.flow, self.s.at, self.s.length
+        out = bytearray(b"\1" * size)
+        if self.frames:
+            for constants in self.firm:
+                out[constants.start - first:constants.stop - first] = bytes(len(constants))
+            return out
+        out = bytearray(size)
+        code = bytearray(size)
+        for at, i in f.code.items():
+            if at in f.sure or not f.sure:
+                code[at - first:i.end - first] = b"\1" * i.size
+
+        def lend(at: int, reckoned: bool = False) -> None:
+            """`reckoned`: with something unknown added to the address."""
+            at -= first
+            if not 0 <= at < size or code[at]:
+                if reckoned:
+                    out[:] = b"\1" * size
+                return
+            if out[at] != 2:
+                begin, end = code.rfind(1, 0, at) + 1, code.find(1, at)
+                out[begin:end if end >= 0 else size] = b"\2" * ((end if end >= 0 else size) - begin)
+
+        steady = [self.steady(r) for r in range(16)] if f.sure else [None] * 16
+        for at, i in f.code.items():
+            regs, ops = f.regs[at], i.operands
+            behind = self.after(i, regs)
+            for held in (regs, behind):
+                for v, base in zip(held, steady, strict=True):
+                    if v and v[0] == "at" and v != base:
+                        lend(v[1])
+            if "s" in i.facts and (i.name not in MANY or (ops[1][1] - ops[0][1]) % 16 < 4):
+                numbers = range(ops[0][1], ops[0][1] + (ops[1][1] - ops[0][1]) % 16 + 1) if i.name in MANY and ops[0][0] == "r" else [n for k, n in ops if k == "r"]
+                for n in numbers:
+                    if (v := regs[n % 16]) and v[0] == "at":
+                        lend(v[1])
+            if i.name in SUMMED and behind[ops[0][1]] is None:
+                for v in (regs[ops[0][1]], regs[ops[1][1]] if ops[1][0] == "r" and i.name[0] == "A" else None):
+                    if v and v[0] == "at":
+                        lend(v[1], True)
+            elif i.name in ("LA", "LAY", "LAE", "LAEY") and (where := address(regs, ops[1][1])[0]) and where[0] == "at" and behind[ops[0][1]] is None:
+                lend(where[1], True)
+        for at, uses in f.uses.items():
+            for _, length, writes in uses:
+                if writes and not length:
+                    lend(at, True)
+        for r in self.cells.values():
+            if r.to not in self.names:
+                to = int.from_bytes(self.text[r.at:r.at + r.length], "big")
+                if ("at", to) not in steady or r.at not in f.uses:
+                    lend(to)
+        for _, at in self.m.labels.values():
+            lend(at)
+        ranges = [(at, length) for at, uses in f.uses.items() for _, length, writes in uses if writes]
+        ranges += [(at, FILE_BLOCK) for at in file_blocks(self.text)] + [(at, 256) for at in self.up_to]
+        for at, length in ranges:
+            for n in range(max(at - first, 0), min(at - first + length, size)):
+                out[n] = out[n] or 1
+        return out
+
+    def callers(self) -> dict[int, frozenset[tuple[int, int]]]:
+        """Before each instruction: which registers hold on every way what registers 13 and 14 held at the entry: the caller's save area and the address
+        to return to. Fetched again from where the program stored it, or for 14 from its place in the caller's save area, it is the same; so is what
+        the program's own save area leads back to, once the program has put the caller's into one."""
+        f = self.flow
+        kept: dict[Any, int] = {}
+        numbers: Registers = [("is", r) for r in range(16)]
+        writes: dict[int, set[int]] = {}
+        out: dict[int, frozenset[tuple[int, int]]] = {}
+        entry = frozenset({(13, 13), (14, 14)})
+        begins = [a for a in self.m.entries(self.s) if a in f.code]
+
+        def word(a: instructions.Address, regs: Registers, more: int) -> Any:
+            where, loose = address(regs, a)
+            return None if loose else shifted(where, more)
+
+        def behind(i: instructions.Instruction, regs: Registers, now: dict[int, int], new: dict[Any, int]) -> dict[int, int]:
+            if i.at not in writes:
+                writes[i.at] = {r for r, v in enumerate(self.after(i, numbers)) if v != numbers[r]}
+            then = {r: v for r, v in now.items() if r not in writes[i.at]}
+            if i.name in COPIES and i.operands[1][1] in now:
+                then[i.operands[0][1]] = now[i.operands[1][1]]
+            wide = 8 if i.name in ("LG", "STG", "LMG", "STMG") else 4
+            if i.name in ("LMG", "STMG"):
+                first, last = i.operands[0][1], i.operands[1][1]
+                words = [((first + n) % 16, i.operands[2][1], 8 * n) for n in range((last - first) % 16 + 1)]
+            else:
+                words = [(i.operands[0][1], i.operands[1][1], 0)] if i.name in ("LG", "STG") else self.put(i)
+            back = 128 if wide == 8 else 4  # in a save area: the word that leads to the one before
+            for r, a, more in words:
+                base = a.base or a.indexed if not (a.base and a.indexed) else 0
+                at, whose = word(a, regs, more), now.get(base) if base else None
+                if i.name.startswith("ST"):
+                    if at is not None:
+                        new[at] = now.get(r, 0) if new.get(at, now.get(r, 0)) == now.get(r, 0) else 0
+                    if now.get(r) == 13:
+                        new["chain"] = 13
+                elif whose == 13:
+                    if a.displacement + more == (8 if wide == 8 else 12):
+                        then[r] = 14
+                elif known := kept.get(at) or (kept.get("chain") if 13 in (r, base) and a.displacement + more == back else 0):
+                    then[r] = known
+            return then
+
+        def spread(begin: int, start: frozenset[tuple[int, int]], new: dict[Any, int]) -> None:
+            before, work = set(out), [(begin, start, -1)]
+            ways: dict[int, dict[int, frozenset[tuple[int, int]]]] = {}  # by the instruction before: a way that says something else later replaces what it said
+            visits = Counter[int]()
+            while work:
+                at, state, by = work.pop()
+                if at not in f.code or at in before:
+                    continue
+                visits[at] += 1
+                ways.setdefault(at, {})[by] = state
+                here = frozenset.intersection(*ways[at].values(), *([out[at]] if visits[at] > 32 else []))
+                if here == out.get(at):
+                    continue
+                out[at] = here
+                i = f.code[at]
+                then = behind(i, f.regs[at], dict(here), new)
+                lost = {r: v for r, v in then.items() if r not in (0, 1, 14, 15)}
+                if i.name in LINKS and at in f.calls and (at in f.comes or at not in f.leads):
+                    where, link = f.calls[at], i.operands[0][1]
+                    did = f.routines.get(where[1], {}).get(link) if where and where[0] == "at" else None
+                    if did:
+                        lost = {r: v for r, v in then.items() if r not in did[1]}
+                    elif where and where[0] == "at":
+                        lost = {r: v for r, v in lost.items() if r not in self.changed.get(where[1], ())}
+                    work += [(to, frozenset(lost.items()), at) for to in f.comes.get(at, (i.end,))]
+                elif not jumps_away(i):
+                    work.append((i.end, frozenset((lost if i.name in ("SVC", "PC") else then).items()), at))
+                anew = i.name in LINKS and i.operands[0][1] == 14  # a program called inside has a caller of its own
+                work += [(to, entry if anew and self.header(to) else frozenset((lost if at in f.calls and i.name not in LINKS else then).items()), at) for to in f.leads.get(at, ())]
+
+        led = {to for ways in (f.leads, f.comes) for places in ways.values() for to in places} | {i.end for i in f.code.values() if not jumps_away(i)}
+        rest = sorted((a for a in f.code if a not in begins), key=lambda a: (a in led, a))
+        for _ in range(8):
+            new = dict[Any, int]()
+            out.clear()
+            for begin in begins or rest[:1]:
+                spread(begin, entry, new)
+            for at in rest:
+                if at not in out:
+                    spread(at, entry if self.header(at) else frozenset(), new)
+            if new == kept:
+                break
+            kept = new
+        return out
 
     # --- what nothing leads to
     def gaps(self) -> list[Start]:
@@ -919,7 +1101,7 @@ class _Follower:
         self.flow, self.dead = Flow(self.s), set()
         return self.looks(at, bytearray(self.s.length + 6), regs) is not None
     def reckoned(self) -> tuple[Any, ...]:
-        return (len(self.stored), {k: len(v) for k, v in self.changed.items()}, sum(map(len, self.kept.values())), len(self.record))
+        return (len(self.stored), sum(map(bool, self.open)), {k: len(v) for k, v in self.changed.items()}, sum(map(len, self.kept.values())), len(self.record))
 
 
 def follow(m: Module, s: Section) -> Flow:
@@ -940,6 +1122,7 @@ def follow(m: Module, s: Section) -> Flow:
                 break
             one.run(more)
         one.routines(turn > 2)
+        one.open = bytearray(map(max, one.open, one.opened(), strict=True))
         if before == one.reckoned():
             break
     found = one.flow  # in the order of the addresses, not in that of the search
@@ -949,5 +1132,6 @@ def follow(m: Module, s: Section) -> Flow:
         old = ways.get(link, ((), {}))
         ways[link] = None if did is None or old is None else (tuple(sorted({*old[0], *did[0]})), {**old[1], **did[1]})
     found.code, found.calls = dict(sorted(found.code.items())), dict(sorted(found.calls.items()))
+    found.open, found.callers = bytes(one.open), one.callers()
     found.uses, found.outside = {at: sorted(by) for at, by in found.uses.items()}, {at: sorted(by) for at, by in found.outside.items()}
     return found

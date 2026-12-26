@@ -104,7 +104,7 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
             return lambda: _reported(service.disassemble(library, module, section, within_s=within_s))
         case "dump" if service.reads_dumps:
             name, section, address, asid = named("dump"), *(named(key) if asked.get(key) else None for key in ("section", "address", "asid"))
-            length = int(asked["length"]) if asked.get("length") else None
+            length = int(asked["length"]) if asked.get("length") is not None else None
             return lambda: _reported(service.dump(name, section, address=address, asid=asid, length=length, within_s=within_s))
         case "result":
             job_id = named("id")

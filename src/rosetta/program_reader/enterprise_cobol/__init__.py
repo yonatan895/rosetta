@@ -37,7 +37,7 @@ def told(m: Module, s: Section, at: int | None = None, until: float | None = Non
     which it is told as far as it was read, with what is missing.
     None: this reader does not understand it, and the general text has to do."""
     own = module.Module("load module")
-    own.text = bytearray(m.text)
+    own.text, own.instruction, own.hides = bytearray(m.text), m.instruction, m.hides
     own.sections = [module.Section(one.name, one.at, one.length, "CM" if one.common else "SD") for one in m.sections.values()]
     own.sections += [module.Section(name, place, 0, "LR") for name, place in m.labels.values()]
     own.relocs = {c.at: c.length for c in m.constants}

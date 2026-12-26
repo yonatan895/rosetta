@@ -43,7 +43,7 @@ FIRST: Final[dict[str, Report]] = {
 # The reports on request, by the word of the order.
 SECTIONS: Final[dict[str, Report]] = {
     "where": Report("WHERE {address}. ASID(X'{asid}')", "what lies at the address", before=_MAPPED, storage=False),
-    "code": Report("LIST {address}. ASID(X'{asid}') LENGTH({length}) INSTRUCTION", "the instructions at the address", storage=False),
+    "code": Report("LIST {address}. ASID(X'{asid}') LENGTH({length}) INSTRUCTION", "the instructions at the address"),
     "storage": Report("LIST {address}. ASID(X'{asid}') LENGTH({length}) AREA", "the storage at the address"),
     "trace": Report("SYSTRACE TIME(LOCAL)", "the system trace", storage=False),
     "blocks": Report("SUMMARY FORMAT TCBERROR EXCLUDE(GLOBAL)", "the control blocks of the task that failed"),
@@ -112,12 +112,23 @@ LINE: Final = re.compile(rf"NOTE '(?:DUMP [A-Z0-9#$@.-]{{3,44}}|ROSETTA J[0-9A-Z
 
 _MARK_RE = re.compile(r"ROSETTA (J[0-9A-Z]{7}) ([A-Z]{1,10})")
 _CODE_RE = re.compile(r"\b(?:BLS|IKJ|IDC|IEC|ICH|CEE|CSV)[0-9]{3,5}[A-Z]\b")
-# What comes when the directory of an earlier job is not there, as it should be, and when one is made.
-_EXPECTED_RE = re.compile(r"IDC(?:0[0-9]{3}|3012|3009)I")
+# What comes when the directory of an earlier job is not there, as it should be, and when one is made. IDC3009I has the reason of any
+# failure, and is expected only directly behind the message that nothing was there to delete.
+_EXPECTED_RE = re.compile(r"IDC(?:0[0-9]{3}|3012)I")
+_STOPPED_RE = re.compile(r"IKJ56641I +([A-Z#$@][A-Z0-9#$@]{0,7}) ENDED DUE TO ERROR")
+_ABEND_CODE_RE = re.compile(r"\b(SYSTEM|USER) ABEND CODE +([0-9A-F]{3,4})\b")
+_NO_IPCS_RE = re.compile(r"IKJ56500I COMMAND IPCS NOT FOUND")
 _SAID_MAX = 40
 _WORD = r"[0-9A-F]{8}"
-# A row of storage: an offset or an address, then words, or words with their characters beside them.
-_STORAGE_RE = re.compile(rf"\s*(?:\+[0-9A-F]+\s.*?{_WORD}\b|.*{_WORD}\s+{_WORD}.*[|*].*[|*]\s*$|[0-9A-F]{{8}}\s+{_WORD}\s+{_WORD})")
+_WORDS = rf"{_WORD}(?:_{_WORD})?"
+# A row of storage, in the forms that the books show: an offset and data, however short; an address with a period, or the low half of one
+# behind an underscore; words alone, of 4 or 8 bytes; and data with its characters beside it.
+_STORAGE_RE = re.compile(
+    rf"\s*(?:\+[0-9A-F_]+\.?\s+(?:[0-9A-F]{{2,}}\b|.*?{_WORD}\b)|(?:{_WORDS}|_[0-9A-F]{{7}})\.(?:[\s:]|\Z)|_[0-9A-F]{{7}}\s"
+    rf"|{_WORDS}\s+{_WORDS}\s+{_WORD}|{_WORD}_{_WORD}\s+{_WORD}|.*{_WORDS}\s+{_WORDS}.*[|*\]].*[|*\]]\s*\Z|.*\|.*\|\s*\Z)")
+# A message can go on for two more lines. Only an address with its period is known at once as a report behind one.
+_MESSAGE_GOES_ON: Final = 2
+_ANSWER_RE = re.compile(r"(?:.*[\s_])?[0-9A-F]{4,8}\.\s")
 _TRACEBACK_ROWS_MAX = 50
 # What stands behind a traceback, and how many other lines, such as the head of a page, may stand in one.
 _AFTER_TRACEBACK_RE = re.compile(r"\s*(?:Condition Information|Parameters|Control Blocks|Storage for|Run-?Time|Enclave|Process|.*(?:Registers|Variables)\b)",
@@ -167,6 +178,10 @@ class DumpScan:
     said: list[str] = field(default_factory=list)  # the lines with the messages
     traceback: list[str] = field(default_factory=list)
     left_out: int = 0
+    stopped: tuple[str, str] | None = None  # the command that ended abnormally, as TSO says it, and its code
+    no_ipcs: bool = False
+    _nothing_there: bool = False  # the message before said so
+    _goes_on: int = 0  # lines that can still belong to the message before
     _facts: dict[str, str] = field(default_factory=dict)
     _differences: list[str] = field(default_factory=list)
     _psw: tuple[str, str, str] | None = None
@@ -183,20 +198,23 @@ class DumpScan:
         """Take one line; whether it may be shown without having been asked for."""
         if (mark := _MARK_RE.fullmatch(line[line.find("ROSETTA "):].rstrip())) and mark[1] == self.job_id:
             self.marks.append(mark[2])
-            self._in_registers, self._strange = False, None
+            self._in_registers, self._strange, self._goes_on = False, None, 0
             return False
         if self.name is None and not self.marks and (named := re.fullmatch(r"\W{0,3}DUMP ([A-Z0-9#$@.-]+)", line.rstrip())):
             self.name = named[1]
-        self.message(line)
+        shown = not (_STORAGE_RE.match(line) or _STORAGE_RE.match(line[1:]))
+        if shown:  # storage can hold the text of a message
+            self.message(line)
         now = self.marks[-1] if self.marks else ""
         report = FIRST.get(now)
         if report is None:
-            if line.strip(" 01-") and not _CODE_RE.search(line) and "IPCS PRINT LOG" not in line:
-                self.made.add(now)
-            return True
+            self._section(now, line)
+            # Storage only where a section was asked for. A mark that this release does not know is none.
+            shown = shown or now.lower() in SECTIONS
+            self.left_out += not shown
+            return shown
         if report.shows and report.shows.search(line.upper()):
             self.made.add(now)
-        shown = not (_STORAGE_RE.match(line) or _STORAGE_RE.match(line[1:]))
         if now == "CEEDUMP":
             shown = self._language(line)
         elif now == "FAILDATA":
@@ -208,10 +226,29 @@ class DumpScan:
         self.left_out += not shown
         return shown
 
+    def _section(self, now: str, line: str) -> None:
+        """Whether IPCS made the report: by a line that is neither a message, nor the rest of one, nor a heading."""
+        text = (line[1:] if line[:1] in "01-" else line).strip()
+        if _CODE_RE.search(line):
+            self._goes_on = _MESSAGE_GOES_ON
+        elif text and "IPCS PRINT LOG" not in line and not text.startswith("LIST "):
+            if not self._goes_on or _ANSWER_RE.match(text):
+                self.made.add(now)
+            self._goes_on = max(0, self._goes_on - 1)
+
     def message(self, line: str) -> None:
         """What IPCS and TSO say, here or in the output of TSO."""
-        if (codes := [code for code in _CODE_RE.findall(line) if not _EXPECTED_RE.match(code)]) and len(self.said) < _SAID_MAX:
+        found = _CODE_RE.findall(line)
+        codes = [code for code in found if not (_EXPECTED_RE.match(code) or code == "IDC3009I" and self._nothing_there)]
+        if found:
+            self._nothing_there = found[-1] == "IDC3012I"
+        if codes and len(self.said) < _SAID_MAX:
             self.said.append(line.strip())
+        if stopped := _STOPPED_RE.search(line):
+            self.stopped = (stopped[1], "")
+        elif self.stopped and not self.stopped[1] and (abend := _ABEND_CODE_RE.search(line)):
+            self.stopped = (self.stopped[0], f"S{abend[2][-3:]}" if abend[1] == "SYSTEM" else f"U{abend[2]:0>4}")
+        self.no_ipcs = self.no_ipcs or bool(_NO_IPCS_RE.search(line))
         self.codes += [code for code in dict.fromkeys(codes) if code not in self.codes]
         if re.search(r"Dump of z/OS|level (?:differs|same)|BLS21001I|IPCS level", line, re.IGNORECASE) and len(self._heads) < 20:
             self._heads.append(line.strip())
@@ -253,7 +290,7 @@ class DumpScan:
             self._strange = 0
             return True
         if self._strange is None or not text.strip():
-            return not text.strip() or bool(_CODE_RE.search(line))
+            return not text.strip() or bool(_CODE_RE.search(line)) and not _STORAGE_RE.match(text)
         if re.match(r"\s*(?:DSA\s|[0-9]{1,5}\s+\S)|\s{12,}\S", text) and not _STORAGE_RE.match(text):
             self._strange = 0
             self.traceback.append(text)
@@ -318,4 +355,4 @@ class DumpScan:
             name=self.name, section=asked, level=level, its_level=its_level, ipcs_level=ipcs_level, codes=tuple(self.codes),
             missing=tuple(report.says for name, report in wanted.items() if name not in self.made),
             nothing=not self.made.intersection(wanted), whole="END" in self.marks, storage=bool(asked and SECTIONS[asked].storage),
-            abend=self._abend or bool(self._completions), at=at, asid=self._asid if at else "")
+            abend=self._abend or bool(self._completions), at=at, asid=self._asid if at else "", stopped=self.stopped, no_ipcs=self.no_ipcs)

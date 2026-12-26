@@ -1904,6 +1904,9 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
 
+A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
+and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
+
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
 [systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
@@ -2723,6 +2726,7 @@ or stopped stops no other.
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
 - <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
   and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.
+  Keep that name (proposed 2026-12-26): under a new one its tasks wait and its programs are not found, only its jobs, by their path. Never give an old name to another team, which would get those tasks and programs.
   `airgap:validate` lists such systems. An earlier release refuses the file.
 - **`goals`,** beside `default_system`, turns on [the worker that reaches goals](#goals).
 - **One address for all connectors** uses the label `app: rag-mcp-ftp`; for an address of its own, use the label `zos-connector: NAME` as well.

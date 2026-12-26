@@ -535,6 +535,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
         return []
     lines = [f"z/OS systems from {held['file']} (sha256 {held['digest']}): {len(connectors(values))} connectors"
              + (f", default {held['default']}" if held["default"] else "")]
+    # Tool research gives the readers of programs and Java classes only beside a listed tool.
+    once = ("" if values.get("TOOL_RESEARCH_ENABLED") == "true" and values.get("TOOL_RESEARCH_TOOLS", "").strip(", \t\r\n") else
+            ", once tool research is on with at least one tool in TOOL_RESEARCH_TOOLS")
     for entry in held["connectors"]:
         own = entry["settings"]
         reached = f"{own.get('ZOS_FTP_HOST')} port {own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}"
@@ -549,10 +552,10 @@ def describe(values: Mapping[str, str]) -> list[str]:
                                                           else ", once ZOS_READ_ENABLED_TOOLS names jes_spool_read"))
         if entry["enabled"] and own.get("ZOS_READ_PROGRAM_READER") == "true":
             lines.append(f"    programs: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the load modules "
-                         "that the z/OS user may read")
+                         f"that the z/OS user may read{once}")
         if entry["enabled"] and own.get("ZOS_READ_JAVA_READER") == "true":
             lines.append(f"    Java classes: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the Java "
-                         "classes and jars in z/OS UNIX that the z/OS user may read")
+                         f"classes and jars in z/OS UNIX that the z/OS user may read{once}")
         if jobs := entry.get("jobs"):
             lines.append(f"    jobs on {jobs['system']}: " + (
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "

@@ -60,7 +60,9 @@ class Flow:
         p = self.p
         o = min(p.code, p.main)
         while o < p.end:
-            k = disasm.one(self.t, o)
+            k = disasm.one(p.m, o)
+            if k is not None and self.unknown and p.m.hides(o, k.size):
+                k = None  # behind bytes that are no instruction, this can be the value of a key word
             if k is None or o + k.size > p.end:
                 if any(self.t[o : p.end]):
                     self.unknown.append((o, "bytes that are no instruction"))
@@ -238,7 +240,7 @@ class Flow:
 
     def executed(self, k: Any, r: Any) -> Any:
         e = self.ea(r, k.b2, k.d2, k.x)
-        return disasm.one(self.t, e[1]) if e and e[0] == "M" else None
+        return disasm.one(self.p.m, e[1]) if e and e[0] == "M" else None
 
     def goes(self, k: Ins, st: dict[str, Any]) -> tuple[Any, ...]:
         """(targets, falls through)."""

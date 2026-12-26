@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
+
+from rosetta.program_reader import instructions
 
 
 class Section:
@@ -12,11 +15,13 @@ class Section:
 
 
 class Module:
-    """text: bytes with address constants as offsets in it; sections; names: {offset of an address constant: name of another module}"""
+    """text: bytes as they may be shown, with address constants as offsets in it; sections; names: {offset of an address constant: name of another module}"""
 
     def __init__(self, form: str) -> None:
         self.form = form
         self.text = bytearray()
+        self.instruction: Callable[[int], instructions.Instruction | None] = lambda at: instructions.decode(bytes(self.text), at)  # from the bytes as they are
+        self.hides: Callable[[int, int], bool] = lambda at, length: False
         self.sections: list[Section] = []
         self.relocs: dict[int, int] = {}  # offset of an address constant -> its length
         self.names: dict[int, str] = {}

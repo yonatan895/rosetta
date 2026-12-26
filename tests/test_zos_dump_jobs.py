@@ -53,15 +53,17 @@ CEEDUMP = [
     "    1     1B7041D0   1B204000   1B204000   +000002DC  20261201   COBOL",
     "  Control Blocks for Active Routines:", "    DSA for PAYRATE: 1B7041D0",
     "      +000000  FLAGS.... 1002      member... 9100      BKC...... 1B704030",
-    "      +000010 1B7041E0  C3E4E2E3 D6D4C5D9 40E2D4C9 E3C80000  |CUSTOMER SMITH..|"]
+    "      +000010 1B7041E0  C3E4E2E3 D6D4C5D9 40E2D4C9 E3C80000  |CUSTOMER SMITH..|",
+    "      +000020 1B704200  C3C5C5F3 F2F0F7E2 40E2D4C9 E3C80000  |CEE3207S SMITH..|"]
 FIRST = {"SYSTEM": SYSTEM, "FAILDATA": FAILDATA, "KEYFIELD": KEYFIELD, "CEEDUMP": CEEDUMP}
 
 
 class Ipcs:
     """Runs the reports of a job as its commands in SYSTSIN ask for them: `reports` has the lines of each by its name."""
 
-    def __init__(self, reports, head=SAME, tso=("IDC3012I ENTRY DEMO.SYSA.WORK.DDIR NOT FOUND", "READY"), ends=True):
-        self.reports, self.head, self.tso, self.ends = reports, list(head), list(tso), ends
+    def __init__(self, reports, head=SAME, tso=("IDC3012I ENTRY DEMO.SYSA.WORK.DDIR NOT FOUND", "READY"), ends=True,
+                 log=("IEF142I DEMOJOBA IPCS - STEP WAS EXECUTED - COND CODE 0000",)):
+        self.reports, self.head, self.tso, self.ends, self.log = reports, list(head), list(tso), ends, log
 
     def listing(self, jcl):
         lines = ["1IPCS PRINT LOG FOR USER DEMOJOB"]
@@ -79,8 +81,7 @@ class Ipcs:
     def __call__(self, system, job_id, work):
         made = {"LIST": self.listing(system.jobs[-1]), "MSGS": [f" {one}" for one in self.tso]}
         if any("IPCSPRNT DD SYSOUT=*" in line for line in system.jobs[-1]):
-            spooled([("IPCSPRNT", made["LIST"]), ("SYSTSPRT", made["MSGS"])],
-                    log=("IEF142I DEMOJOBA IPCS - STEP WAS EXECUTED - COND CODE 0000",))(system, job_id, work)
+            spooled([("IPCSPRNT", made["LIST"]), ("SYSTSPRT", made["MSGS"])], log=self.log)(system, job_id, work)
             return
         system.data |= {f"{work}.{job_id}.{kind}": ("WORK01", lines) for kind, lines in made.items()}
         system.data[f"{work}.{job_id}.DONE"] = ("WORK01", [f"ROSETTA DONE {job_id}"])
@@ -118,12 +119,98 @@ def test_a_first_look_tells_the_abend_its_place_the_registers_and_the_traceback(
     assert other.text[0] == "Completion code in the control block of the task: system 0C7, user 4039" and "no abend code" not in told(other)
 
 
+# Storage as the books show it in reports and by LIST: short data, addresses above the bar, words alone.
+ROWS = ["  +002    C4C4D5C1    D4C5                                |DDNAME          |", "    +0AA    0003", "  _0092000. 00000001 00091058 ]........]",
+        "  _0092018  00000001_0008E058", "00000050_1B7041E0. C3E4E2E3", "  00000001_00091058  00000001_00090058", "         F4F9F0C1 E3E2C2F5 F7F10000",
+        "00887060. 00000200", "                       |SMITH...|"]
+AREA = ["LIST 1B7041E0. ASID(X'0044') LENGTH(X'40') AREA", "1B7041E0. C3E4E2E3 D6D4C5D9 40E2D4C9 E3C80000 | CUSTOMER SMITH.. |",
+        "1B7041F0. D7C1E2E2 E6D6D9C4 7EE2C5C3 D9C5E300 | PASSWORD=SECRET1 |"]
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+def test_what_a_dump_job_left_is_screened_the_same_with_dumps_switched_off(zos, user, route):  # noqa: F811
+    reports = Ipcs(FIRST | {"STORAGE": AREA})
+    system, off = reader(zos, user, reports, results=route), service(zos, user, results=route)
+    first = system.dump(DUMP, within_s=5)
+    asked = system.dump(DUMP, "storage", address="1B7041E0", asid="44", within_s=5)
+    for report in (first, asked):
+        before, after = (one.part(report.job_id, "LIST", 1, within_s=5) for one in (system, off))
+        assert after == before and after.lines and "SECRET1" not in str(after) and ("SMITH" in str(after)) == (report is asked)
+        found = off.result(report.job_id, within_s=5)
+        assert found.text == report.text and "read dump" not in told(found) and "More sections" not in told(found)
+        assert f"{report.job_id}: dump, sent " in str(told_jobs(off.jobs(within_s=5)))
+    # A kind of job, or a report, that a later release makes and this one does not know.
+    other = f"{asked.job_id[:3]}Z{asked.job_id[4:]}"
+    zos.data |= {name.replace(asked.job_id, other): (volume, [line.replace(asked.job_id, other).replace("STORAGE", "LATER") for line in lines])
+                 for name, (volume, lines) in zos.data.items() if asked.job_id in name}
+    for job in zos.spool.values():
+        job.files = [(dd, [line.replace(asked.job_id, other).replace("STORAGE", "LATER") for line in lines]) for dd, lines in job.files]
+    listing = system.part(other, "LIST", 1, within_s=5)
+    assert listing.lines and "SMITH" not in str(listing) and "SECRET1" not in str(listing) and listing.notes
+    assert f"{other}: another kind of job, sent " in str(told_jobs(system.jobs(within_s=5)))
+
+
+IN_LOG = "IEF450I DEMOJOBA IPCS - ABEND={} U0000 REASON=00000010"
+CAN_BE = ("It can be that the data set is not there, that this service may not read it, or that it is no dump for IPCS: the output of "
+          "SYSUDUMP, SYSABEND and CEEDUMP is text, to be read as the output of its job.")
+NO_STORAGE = "z/OS had not enough storage for it. The step asks for 128 MB; a REGION on the JOB statement can allow less. Show this to an operator."
+ENDED = ["IKJ56641I IPCS ENDED DUE TO ERROR+", "IKJ56640I SYSTEM ABEND CODE 878   REASON CODE 0010"]
+
+
+@pytest.mark.parametrize("route, log, tso, reason, says", [
+    ("spool", IN_LOG.format("S322"), [], Reason.NO_REPORT, ("It left no message. Step IPCS ended abnormally, code S322. Its processor time was used "
+     "up. The step asks for 5 minutes; a TIME on the JOB statement can allow less. Show this to an operator.")),
+    ("spool", IN_LOG.format("S80A"), [], Reason.NO_REPORT, f"It left no message. Step IPCS ended abnormally, code S80A. {NO_STORAGE}"),
+    ("data_sets", "", ENDED, Reason.NO_REPORT, f"What it said is below. The command IPCS ended abnormally, code S878. {NO_STORAGE}"),
+    ("spool", IN_LOG.format("S0C4"), [], Reason.NO_REPORT, "It left no message. Step IPCS ended abnormally, code S0C4. Ask: log of {id}."),
+    ("spool", "IEF272I DEMOJOBA IPCS - STEP WAS NOT EXECUTED", [], Reason.NO_REPORT, "It left no message. Step IPCS was not run. Ask: log of {id}."),
+    ("spool", "IEF142I DEMOJOBA IPCS - STEP WAS EXECUTED - COND CODE 0012", [], Reason.NO_REPORT,
+     f"It left no message. The job's log shows return code 12 for step IPCS. {CAN_BE}"),
+    ("data_sets", "", [], Reason.NO_REPORT, f"It left no message. The job's own log may say why. {CAN_BE}"),
+    ("data_sets", "", ["BLS21101I Dump directory in use"], Reason.NO_REPORT,
+     "What it said is below. The directory that IPCS needs was in use. Order it again in a few minutes."),
+    ("data_sets", "", ["IDC3009I ** VSAM CATALOG RETURN CODE IS 56 - REASON CODE IS IGG0CLFT-6"], Reason.NO_REPORT,
+     ("What it said is below. z/OS reported an error with the directory that IPCS needs, a VSAM data set under the prefix of this service. "
+      "Show the message to an operator.")),
+    ("data_sets", "", ["IKJ56500I COMMAND IPCS NOT FOUND"], Reason.NO_REPORT,
+     "What it said is below. z/OS did not find the command IPCS. Show this to an operator."),
+    ("spool", IN_LOG.format("S222"), [], Reason.CANCELLED,
+     "The job {id} was cancelled on SYSA, job JOB04711. Step IPCS ended abnormally, code S222. If nobody meant to cancel it, order it again."),
+    ("spool", "IEF453I DEMOJOBA - JOB FAILED - JCL ERROR", [], Reason.JCL_ERROR, "Ask: log of {id}."),
+], ids=["time", "storage", "storage-in-tso", "abend", "not-run", "return-code", "silent", "in-use", "no-directory", "no-ipcs", "cancelled", "jcl"])
+def test_a_job_without_a_report_says_what_happened_to_it(zos, user, route, log, tso, reason, says):  # noqa: F811
+    absent = ["IDC3012I ENTRY DEMO.SYSA.WORK.DDIR NOT FOUND", "IDC3009I ** VSAM CATALOG RETURN CODE IS 8 - REASON CODE IS IGG0CLEG-42"]
+    report = reader(zos, user, Ipcs({}, head=[], tso=[*absent, *tso], ends=False, log=[log]), results=route).dump(DUMP, within_s=5)
+    assert report.reason == reason and told(report).endswith(says.format(id=report.job_id))
+    if reason is Reason.NO_REPORT:  # that no directory was left from before is no message
+        assert list(report.text) == tso
+
+
+def test_a_look_that_ended_abnormally_halfway_says_so_beside_what_it_found(zos, user):  # noqa: F811
+    half = Ipcs({"SYSTEM": SYSTEM}, ends=False, log=[IN_LOG.format("S322")])
+    said = told(reader(zos, user, half, results="spool").dump(DUMP, within_s=5))
+    assert "something can be missing. Step IPCS ended abnormally, code S322. Its processor time was used up." in said
+    assert "It names no abend code. IPCS made no report of the data of the error" in said and "Language Environment has" not in said
+
+
+def test_a_listing_over_the_limit_is_told_from_its_begin(zos, user, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("rosetta.zos_jobs.results.RESULT_MAX_BYTES", 20_000)
+    system = reader(zos, user, Ipcs(FIRST | {"CEEDUMP": [*CEEDUMP, *(f"    control block {n}" for n in range(2_000))]}))
+    report = system.dump(DUMP, within_s=5)
+    longer = "The listing is longer than the 8 MB that this service reads, so "
+    assert "CSECT: PAYRATE" in report.text and f"{longer}something can be missing." in told(report)
+    at, seen = 1, 0
+    while (listing := system.part(report.job_id, "LIST", at, within_s=5)).more:
+        at, seen = at + 1, seen + len(listing.lines)
+    assert listing.reason is None and listing.lines and f"{longer}what follows is not shown." in listing.notes
+
+
 def test_storage_is_shown_only_in_a_section_that_was_asked_for_and_passwords_never(zos, user):  # noqa: F811
-    system = reader(zos, user, Ipcs(FIRST | {
-        "STORAGE": ["LIST 1B7041E0. ASID(X'0044') LENGTH(X'40') AREA", "1B7041E0. C3E4E2E3 D6D4C5D9 40E2D4C9 E3C80000 | CUSTOMER SMITH.. |",
-                    "1B7041F0. D7C1E2E2 E6D6D9C4 7EE2C5C3 D9C5E300 | PASSWORD=SECRET1 |"]}))
+    kept = "       0-3  00000001_00000002 00000003_00000004"  # registers
+    system = reader(zos, user, Ipcs(FIRST | {"FAILDATA": [*FAILDATA, *ROWS, kept], "STORAGE": AREA, "CODE": AREA}))
     first = system.dump(DUMP, within_s=5)
     listing = system.part(first.job_id, "LIST", 1, within_s=5)
+    assert not {f" {row}" for row in ROWS} & set(listing.lines) and f" {kept}" in listing.lines
     assert "SMITH" in str(CEEDUMP) and "SMITH" not in str((first, listing)) and "C3E4E2E3" not in str(listing.lines)
     assert "System abend code: 00C7" in str(listing.lines) and "Exception" in str(listing.lines)
     assert listing.notes == ("Lines that hold storage of the program are left out.",)
@@ -132,6 +219,7 @@ def test_storage_is_shown_only_in_a_section_that_was_asked_for_and_passwords_nev
     assert "CUSTOMER SMITH" in str(asked.text) and "SECRET1" not in str(asked.text)
     assert "SECRET1" not in str(system.part(asked.job_id, "LIST", 1, within_s=5).lines)
     assert told(asked).startswith(f"The section storage of the dump {DUMP} on SYSA, job JOB04712. It can hold data of customers.")
+    assert "It can hold data of customers." in told(system.dump(DUMP, "code", address="9B7041E0", asid="44", within_s=5))
 
 
 def test_a_long_section_is_read_in_pages(zos, user):  # noqa: F811
@@ -156,11 +244,12 @@ LATER = ["BLS21001I IPCS for z/OS 02.04.00-0", "BLS18224I Dump of z/OS 02.05.00-
      "It names no abend code: a dump that an operator or a trap asked for has none. IPCS made no report of the data of the error."),
     (Ipcs(FIRST, ends=False), None, None, "The output stops before the end of the IPCS session, so something can be missing."),
     (Ipcs({}, head=[], tso=["IKJ56228I DATA SET PAY.DUMP.D361 NOT IN CATALOG OR CATALOG CAN NOT BE ACCESSED"]), None, Reason.NO_REPORT,
-     f"IPCS made no report of the dump {DUMP} on SYSA, job JOB04711. What it said is below. Either the data set is not there,"),
-    (Ipcs({}, head=[], tso=["READY"]), None, Reason.NO_REPORT, "It left no message. Either the data set is not there,"),
+     f"IPCS made no report of the dump {DUMP} on SYSA, job JOB04711. What it said is below. The job's own log may say why. It can be"),
     (Ipcs({"WHERE": ["BLS18451I Unable to identify the area at ASID(X'0044') address 1B2042DC"]}), "where", Reason.NO_REPORT,
      f"IPCS made no report of what lies at the address from the dump {DUMP} on SYSA, job JOB04711. What it said is below. IPCS cannot say"),
-], ids=["other-level", "level-unsaid", "no-traceback", "no-abend", "cut", "not-found", "silent", "unknown-address"])
+    (Ipcs({"WHERE": ["BLS18451I Unable to identify the area at ASID(X'0044') address", "          1B2042DC"]}), "where", Reason.NO_REPORT, "IPCS cannot say"),
+    (Ipcs({"WHERE": ["BLS18104I Symbol X not found", "ASID(X'0044') 1B2042DC. AREA(CURRENT)+42DC IN PRIVATE"]}), "where", None, "The section where"),
+], ids=["other-level", "level-unsaid", "no-traceback", "no-abend", "cut", "not-found", "unknown-address", "message-of-two-lines", "answer-behind-a-message"])
 def test_what_ipcs_could_not_do_is_said_in_words(zos, user, ipcs, section, reason, says):  # noqa: F811
     at = {"address": "1B2042DC", "asid": "0044"} if section else {}
     report = reader(zos, user, ipcs).dump(DUMP, section, **at, within_s=5)
@@ -220,7 +309,8 @@ def test_a_dump_job_that_the_system_starts_again_ends_in_a_whole_report(zos, use
 @pytest.mark.parametrize("asked", [
     {"dump": "PAY.DUMP')"}, {"dump": "PAY"}, {"section": "tso"}, {"section": "where"}, {"section": "where", "address": "1B2042DC"},
     {"section": "where", "address": "1B2042DC. TSO", "asid": "0044"}, {"section": "trace", "address": "1B2042DC", "asid": "0044"},
-    {"section": "storage", "address": "0", "asid": "1", "length": 257}, {"section": "storage", "address": "0", "asid": "1", "length": -1}])
+    {"section": "storage", "address": "0", "asid": "1", "length": 257}, {"section": "storage", "address": "0", "asid": "1", "length": 0},
+    {"section": "storage", "address": "0", "asid": "1", "length": -1}])
 def test_no_text_of_a_caller_reaches_ipcs_as_a_command(zos, user, asked):  # noqa: F811
     reply = order(reader(zos, user, Ipcs(FIRST)), {"action": "dump", "dump": DUMP, "within_s": 5} | asked)()
     assert (reply["submitted"], zos.jobs, zos.data) == ("no", [], {}) and "othing was sent." in reply["text"]
@@ -231,6 +321,8 @@ def test_without_the_setting_no_dump_is_read(zos, user):  # noqa: F811
     for asked in ({"action": "dump", "dump": DUMP}, {"action": "jcl", "kind": "dump"}):
         with pytest.raises(ValueError):
             order(system, asked)
-    assert zos.commands == [] and system.self_test(within_s=2).job_id[3] == "T"
+    assert zos.commands == [] and system.self_test(within_s=2).job_id[3] == "S"
     with pytest.raises(FormError, match="miglib must hold data set names"):
         DumpSettings(("SYS1.MIGLIB(X)",))
+    with pytest.raises(FormError, match="parmlib may hold at most 20 data set names"):
+        DumpSettings(parmlib=("SYS1.PARMLIB",) * 21)
