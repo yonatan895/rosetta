@@ -485,8 +485,7 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
     arms = effective.get("SITE_EVAL_ARMS", "")
     for said in refusals(
             effective, tunables.overrides, *model_config.REASONING_CHECKS, *model_config.REQUEST_CHECKS, _a_full_agent_waits,
-            model_config.network_policy, model_config.feedback_config, model_config.openwebui_config,
-            model_config.team_tools_config, model_config.zos_read_config, model_config.group_statement,
+            *model_config.ACCESS_CHECKS, model_config.team_tools_config, model_config.zos_read_config, model_config.group_statement,
             model_config.require_zos_bridge_agent_bounds, model_config.require_one_text_around_hits,
             model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
             model_config.require_model_modes_on, limits_file.require_limits_fit, model_config.require_every_model_starts,

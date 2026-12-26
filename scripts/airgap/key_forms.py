@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import ssl
 import sys
 from collections.abc import Callable, Mapping
 from fractions import Fraction
@@ -132,18 +133,107 @@ def _bytes(key: str, raw: str) -> str:
     return raw
 
 
-# --- lists, times and the model's own arguments ---
+# --- names, lists and times ---
+
+
+def _shaped(pattern: str, said: str, longest: int = 0) -> Callable[[str, str], str]:
+    """The reader of a text that has one shape."""
+    shape = re.compile(pattern)
+
+    def read(key: str, raw: str) -> str:
+        if raw and (shape.fullmatch(raw) is None or 0 < longest < len(raw)):
+            raise ValueError(f"{key} must {said}")
+        return raw
+
+    return read
+
+
+def _distinct(key: str, items: list[str], one: str) -> list[str]:
+    if len(set(items)) != len(items):
+        raise ValueError(f"{key} must not repeat a {one}")
+    return items
+
+
+def _namespaces(key: str, raw: str) -> list[str]:
+    names = raw.split(",") if raw else []
+    if any(re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", name) is None for name in names):
+        raise ValueError(f"{key} must be comma-separated namespace names (lowercase DNS-1123 labels, no spaces)")
+    return _distinct(key, names, "namespace")
+
+
+def _cidrs(key: str, raw: str) -> list[str]:
+    networks = [part.strip() for part in raw.split(",") if part.strip()]
+    for network in networks:
+        if re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])", network) is None or any(
+                int(part) > 255 for part in network.split("/")[0].split(".")):
+            raise ValueError(f"{key} must be comma-separated IPv4 CIDRs")
+    return _distinct(key, networks, "CIDR")
+
+
+def _port(key: str, raw: str) -> int:
+    if re.fullmatch(r"[0-9]{1,5}", raw) is None or not 1 <= int(raw) <= 65535:
+        raise ValueError(f"{key} must be a TCP port from 1 to 65535")
+    return int(raw)
+
+
+# The roles-claim value the IdP issues to every signed-in user (docs/deploy.md): revocation through the IdP needs a
+# roles claim on every sign-in. It, or *, in a role list would admit every signed-in user.
+BASELINE_ROLE = "signed-in"
+
+
+def _roles(key: str, raw: str) -> str:
+    if raw and re.fullmatch(r"[^,\s]+(?:,[^,\s]+)*", raw) is None:
+        raise ValueError(f"{key} must be a comma-separated list of role names")
+    if {"*", BASELINE_ROLE} & set(raw.split(",")):
+        raise ValueError(f"{key} must not contain * or {BASELINE_ROLE} (the baseline role every signed-in user carries)")
+    return raw
 
 
 def _lines(_key: str, raw: str) -> list[str]:
     return [item for item in (part.strip(" \t") for part in re.split(r"[,\n]", raw)) if item]
 
 
-def _time(key: str, raw: str) -> str:
-    if re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", raw) is None:
-        raise ValueError(f"{key} must be a time HH:MM from 00:00 to 23:59")
-    return raw
+# --- the files of the site ---
 
+
+def _file(key: str, path: str) -> str:
+    """The exact text of a file of the site: its bytes as UTF-8, line endings kept."""
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise ValueError(f"{key} is unreadable (a UTF-8 text file is required)") from None
+    if not text.strip():
+        raise ValueError(f"{key} is blank")
+    return text
+
+
+_PEM_BLOCK = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(.*?)-----END \1-----", re.DOTALL)
+
+
+def certificates(key: str, text: str) -> str:
+    """Only PEM certificates with whitespace between them, each of which OpenSSL loads.
+    files/openwebui/ca_trust.py applies the same rule to the IdP's bundle in the pod."""
+    blocks = list(_PEM_BLOCK.finditer(text))
+    try:
+        if not blocks or _PEM_BLOCK.sub("", text).strip() or any(block.group(1) != "CERTIFICATE" for block in blocks):
+            raise ValueError
+        for block in blocks:
+            der = ssl.PEM_cert_to_DER_cert(block.group(0) + "\n")
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
+    except (ValueError, ssl.SSLError):
+        raise ValueError(f"{key} must hold only PEM certificates that load "
+                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)") from None
+    return text
+
+
+def _certificate_file(key: str, path: str) -> str:
+    return certificates(key, _file(key, path)) if path else ""
+
+
+# --- the model's own arguments ---
 
 REASONING_EFFORTS = OPERATOR_KEYS_BY_NAME["LLM_REASONING_EFFORT_SIMPLE"].allowed_values
 
@@ -250,11 +340,23 @@ def _request_body(key: str, raw: str) -> dict | None:
 
 # By the row's form, else by its type.
 READERS: Mapping[str, Callable[[str, str], Any]] = {
-    "str": _text, "path": _text, "secret-ref": _text, "int": _whole_number, "float": _number, "enum": _choice,
+    "str": _text, "path": _text, "int": _whole_number, "float": _number, "enum": _choice,
     "bool": lambda key, raw: parse_strict_bool(key, raw, False),
+    "secret-ref": _shaped(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?", "be a DNS-subdomain Secret name", 253),
     "any": _text, "seconds": _seconds, "user id": _user_id, "address": address, "collector": _collector,
     "optional switch": _optional_switch, "lenient switch": lambda _key, raw: lenient_bool(raw),
     "only true": lambda _key, raw: raw == "true",
-    "cpu": _cpu, "bytes": _bytes, "lines": _lines, "time": _time, "effort": _effort, "efforts": _efforts,
-    "request body": _request_body,
+    "cpu": _cpu, "bytes": _bytes, "lines": _lines, "effort": _effort, "efforts": _efforts,
+    "request body": _request_body, "namespaces": _namespaces, "cidrs": _cidrs, "port": _port, "roles": _roles,
+    "file": _file, "certificates": _certificate_file,
+    "time": _shaped(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", "be a time HH:MM from 00:00 to 23:59"),
+    "volume": _shaped(r"[1-9][0-9]*(?:Mi|Gi|Ti)", "be a quantity such as 10Gi (Mi, Gi or Ti)"),
+    "host name": _shaped(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+",
+                         "be a lowercase DNS host name (no scheme or path)", 253),
+    "provider address": _shaped(r"https://[^\s/]+(?:/\S*)?/\.well-known/openid-configuration",
+                                "be the https://.../.well-known/openid-configuration URL of the identity team's client"),
+    "client id": _shaped(r"[^\s,]+", "not contain spaces or commas", 255),
+    "claim": _shaped(r"[A-Za-z0-9_:/.-]+", "be a claim name (letters, digits, _ : / . -)"),
+    "scopes": _shaped(r"(?=(?:\S+ )*openid(?: |$))[A-Za-z0-9_:/.-]+(?: [A-Za-z0-9_:/.-]+)*",
+                      "be space-separated scope names including openid"),
 }

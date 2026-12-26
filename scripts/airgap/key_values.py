@@ -58,6 +58,10 @@ class Keys:
         """The keys among `names` that are not refused themselves: for a rule that judges each alone."""
         return (name for name in names if not refusals(self.raw, own(name)))
 
+    def missing(self, *names: str) -> list[str]:
+        """The keys among `names` that hold nothing. One that is refused itself is not missing."""
+        return [name for name in self.readable(*names) if not self[name]]
+
 
 def refusals(values: Mapping[str, str], *checks: Check) -> list[str]:
     """Every text of `checks`, none twice."""

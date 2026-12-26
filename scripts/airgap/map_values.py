@@ -39,6 +39,8 @@ except ModuleNotFoundError:
     )
 
 DEFAULT_OUT = "dist/rosetta-release-values.yaml"
+# The parts of the chart that write nothing while they are off.
+SWITCHES = {"feedback.": "FEEDBACK_ENABLED", "openwebui.": "OPENWEBUI_ENABLED"}
 
 
 def die(*texts: str) -> typing.NoReturn:
@@ -125,10 +127,7 @@ def _idp_ca(values: Mapping[str, str]) -> str:
         raise ValueError("OPENWEBUI_IDP_CA_FILE is unreadable") from None
     if not text.strip():
         raise ValueError("OPENWEBUI_IDP_CA_FILE is blank")
-    if not model_config.pem_certificates(text):
-        raise ValueError("OPENWEBUI_IDP_CA_FILE must hold only PEM certificates that load "
-                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
-    return text
+    return key_forms.certificates("OPENWEBUI_IDP_CA_FILE", text)
 
 
 def _route_ca(values: Mapping[str, str]) -> str:
@@ -275,8 +274,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     checks = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
-        owner("networkPolicy", model_config.network_policy), owner("feedback", model_config.feedback_config),
-        owner("openwebui", model_config.openwebui_config), owner("idpCa", _idp_ca),
+        *model_config.ACCESS_CHECKS, owner("idpCa", _idp_ca),
         owner("teamTools", model_config.team_tools_config), owner("zosRead", model_config.zos_read_config),
         owner("toolResearch", model_config.tool_research_config), owner("groupStatement", model_config.group_statement),
         owner("siteEval", model_config.site_eval_config), owner("tunables", tunables.overrides), _site_map_is_used,
@@ -302,11 +300,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if said:
         die(*said)
 
+    off = tuple(place for place, switch in SWITCHES.items() if not keys[switch])
     values = block(os.environ, "", without=(
-        "gateway.caConfigMapName", "networkPolicy.", "feedback.", "openwebui.", "teamTools.", "zosRead.", "toolResearch.",
-        "siteEval.", "ingest."))
+        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "teamTools.", "zosRead.", "toolResearch.", "siteEval.", "ingest.", *off))
     tracing, endpoint, monitored = observability()
-    policy_enabled, policy_namespaces = held["networkPolicy"]
+    policy_enabled, policy_namespaces = keys["AGENT_NETWORK_POLICY"], keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]
 
     def image(path: str, tag: str, role: str = "") -> dict[str, str]:
         """Tag only without a verified digest: pinned digests live in images.txt, enforced at pack/load and pod-image check."""
@@ -323,8 +321,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         # metrics on (metrics.collector.enabled stays null and follows it).
         if keys["METRICS_ENABLED"]:
             images["otelcol"] = image("otel/opentelemetry-collector-contrib", "0.160.0")
-    openwebui = held["openwebui"]
-    if openwebui:
+    # Default on in the chart: an explicit opt-out must reach the render.
+    openwebui = values.setdefault("openwebui", {"enabled": False})
+    if openwebui["enabled"]:
         images["openwebui"] = image("rosetta-openwebui", "v0.13.4-slim", "OPENWEBUI")
         # ADR-0007 E1: the allow-list proxy sidecar of the same pod.
         images["openwebuiProxy"] = image("nginxinc/nginx-unprivileged", "1.30.6-alpine", "OPENWEBUI_PROXY")
@@ -342,7 +341,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if file.get("levels"):
         values["models"]["reasoning"]["levels"] = file["levels"]
 
-    if held["feedback"]:
+    if "feedback" in values:
         # Protected unmeasured defaults, not operator keys.
         values["resources"]["feedback"] = {
             "requests": {"cpu": "50m", "memory": "64Mi"},
@@ -367,15 +366,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         ("QDRANT_PEER_URLS", "QDRANT_INGEST_TIMEOUT_S", *names_at("ingest.collectionPolicy.")) if generations_args else ())}
     job = block(os.environ if ingest else {key: value for key, value in os.environ.items() if key in counted}, "ingest.")["ingest"]
     values.update({
-        **{name: held[name] for name in ("feedback", "teamTools", "zosRead", "toolResearch", "groupStatement", "siteEval",
-                                         "tunables", "limits") if held.get(name)},
+        **{name: held[name] for name in ("teamTools", "zosRead", "toolResearch", "groupStatement", "siteEval", "tunables",
+                                         "limits") if held.get(name)},
         "networkPolicy": {"enabled": policy_enabled, "allowedNamespaces": policy_namespaces},
         "gateway": {
             **values["gateway"],
             "caConfigMapName": env("GATEWAY_CA_CONFIGMAP"),
         },
-        # Default on in the chart: an explicit opt-out must reach the render.
-        "openwebui": openwebui or {"enabled": False},
         "replicaCount": 3,  # rag-agent replicas; no operator key
         "images": images,
         "tracing": {**values["tracing"], "enabled": tracing, "endpoint": endpoint},

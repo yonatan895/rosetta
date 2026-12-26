@@ -11,7 +11,6 @@ import json
 import math
 import os
 import re
-import ssl
 import sys
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -84,13 +83,6 @@ MODEL_CONFIG_KEYS = ("GATEWAY_BASE_URL", "EMBED_BASE_URL", "EMBED_MODEL", "RERAN
     "models.reasoning.", "models.embedding.max", "request", "ingest.embed", "ingest.qdrantIngest", "ingest.context"))
 # The switches of the chart that take only a boolean's spelling.
 OPERATOR_BOOL_KEYS = tuple(row.name for row in OPERATOR_KEYS if row.key_type == "bool" and row.helm_path and not row.form)
-
-# Agent ingress NetworkPolicy: default ON; the allow-list names
-# extra namespaces that may reach the agent HTTP port.
-NETWORK_POLICY_KEY = "AGENT_NETWORK_POLICY"
-NETWORK_POLICY_NAMESPACES_KEY = "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"
-_DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
-
 
 # The operator boolean keys' one reading (tunables.py, where a lifted range reads its key too).
 parse_strict_bool = tunables.parse_strict_bool
@@ -241,72 +233,62 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
         )
 
 
-def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
-    """(enabled, allowed namespaces) for the agent ingress NetworkPolicy. The list is comma-separated
-    DNS-1123 labels (no spaces, empties or repeats); anything else, or a list with the policy
-    disabled, fails closed. Diagnostics name the key, never the value."""
-    enabled = parse_strict_bool(NETWORK_POLICY_KEY, values.get(NETWORK_POLICY_KEY, ""), True)
-    raw = values.get(NETWORK_POLICY_NAMESPACES_KEY, "")
-    names = raw.split(",") if raw != "" else []
-    if any(_DNS_LABEL.fullmatch(name) is None for name in names):
-        raise ValueError(
-            f"{NETWORK_POLICY_NAMESPACES_KEY} must be comma-separated namespace names "
-            "(lowercase DNS-1123 labels, no spaces)"
-        )
-    if len(set(names)) != len(names):
-        raise ValueError(f"{NETWORK_POLICY_NAMESPACES_KEY} must not repeat a namespace")
-    if names and not enabled:
-        raise ValueError(
-            f"{NETWORK_POLICY_NAMESPACES_KEY} requires {NETWORK_POLICY_KEY} to be enabled: "
-            "refusing an allow-list for a policy that is not rendered"
-        )
-    return enabled, names
+# --- the agent's callers, the feedback store (ADR-0005) and Open WebUI (ADR-0007) ---
 
 
-# Answer-feedback service (ADR-0005), default OFF. The enabled flag
-# is a strict boolean; the secret is the operator-created Secret holding the
-# bearer token; size and retention are the operator's data decisions.
-FEEDBACK_DEFAULT_STORAGE_SIZE = "10Gi"
-FEEDBACK_DEFAULT_RETENTION_DAYS = 180  # ADR-0005; Settings bounds 1..3650
-# Site tunables (tunables.py) of the agent, which starts with one only with the store on.
-STORE_ADDITIONS = ("FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED")
-_DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
-_QUANTITY = re.compile(r"[1-9][0-9]*(?:Mi|Gi|Ti)")
+@rule
+def _allow_list_has_a_policy(keys: Keys) -> Iterator[str]:
+    if keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"] and not keys["AGENT_NETWORK_POLICY"]:
+        yield ("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES requires AGENT_NETWORK_POLICY to be enabled: "
+               "refusing an allow-list for a policy that is not rendered")
 
 
-def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The feedback service selection, or None while off. Shapes are checked whenever a key is set,
-    the secret only when enabled. Enabling without the agent NetworkPolicy fails closed (the bearer
-    token would be the only ingress control). Diagnostics name the key, never the value."""
-    enabled = parse_strict_bool("FEEDBACK_ENABLED", values.get("FEEDBACK_ENABLED", ""), False)
-    secret = values.get("FEEDBACK_SECRET", "")
-    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
-        raise ValueError("FEEDBACK_SECRET must be a DNS-subdomain Secret name")
-    size = values.get("FEEDBACK_STORAGE_SIZE", "") or FEEDBACK_DEFAULT_STORAGE_SIZE
-    if _QUANTITY.fullmatch(size) is None:
-        raise ValueError("FEEDBACK_STORAGE_SIZE must be a quantity such as 10Gi (Mi, Gi or Ti)")
-    raw_days = values.get("FEEDBACK_RETENTION_DAYS", "")
-    days = FEEDBACK_DEFAULT_RETENTION_DAYS
-    if raw_days != "":
-        if re.fullmatch(r"[0-9]+", raw_days) is None or not 1 <= int(raw_days) <= 3650:
-            raise ValueError("FEEDBACK_RETENTION_DAYS must be an integer from 1 to 3650")
-        days = int(raw_days)
-    if not enabled:
-        for key in STORE_ADDITIONS:
-            raw = values.get(key, "")
-            if raw and tunables.BY_NAME[key].parse(raw):
-                raise ValueError(f"{key}=true needs FEEDBACK_ENABLED=true")
-        return None
-    if not secret:
-        raise ValueError("FEEDBACK_SECRET is required when FEEDBACK_ENABLED=true "
-                         "(operator-created Secret with data key service-token)")
-    if not parse_strict_bool(NETWORK_POLICY_KEY, values.get(NETWORK_POLICY_KEY, ""), True):
-        raise ValueError(
-            f"FEEDBACK_ENABLED=true requires {NETWORK_POLICY_KEY} to be enabled: the "
-            "feedback store's agent-only ingress limit is the NetworkPolicy; refusing to "
-            "expose it on a bearer token alone"
-        )
-    return {"enabled": True, "secretName": secret, "storageSize": size, "retentionDays": days}
+@rule
+def _store_has_its_secret(keys: Keys) -> Iterator[str]:
+    if keys["FEEDBACK_ENABLED"] and not keys["FEEDBACK_SECRET"]:
+        yield "FEEDBACK_SECRET is required when FEEDBACK_ENABLED=true (operator-created Secret with data key service-token)"
+
+
+@rule
+def _store_is_closed(keys: Keys) -> Iterator[str]:
+    if keys["FEEDBACK_ENABLED"] and not keys["AGENT_NETWORK_POLICY"]:
+        yield ("FEEDBACK_ENABLED=true requires AGENT_NETWORK_POLICY to be enabled: the feedback store's agent-only ingress "
+               "limit is the NetworkPolicy; refusing to expose it on a bearer token alone")
+
+
+@rule
+def _store_is_on(keys: Keys) -> Iterator[str]:
+    """What only the store keeps: the agent does not start with it, nor the chart render it, while the store is off."""
+    said = dict.fromkeys(("FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED"), "needs FEEDBACK_ENABLED=true")
+    said["OPENWEBUI_RATINGS_ENABLED"] = ("requires FEEDBACK_ENABLED=true: Open WebUI ratings are stored only by the agent's "
+                                         "feedback store (ADR-0005)")
+    for name in keys.readable(*said):
+        if keys[name] and not keys["FEEDBACK_ENABLED"]:
+            yield f"{name}=true {said[name]}"
+
+
+@rule
+def _openwebui_is_whole(keys: Keys) -> Iterator[str]:
+    """At least one CIDR: a network policy names the way to the IdP by its addresses, never by its name."""
+    missing = keys.missing(
+        "OPENWEBUI_SECRET", "OPENWEBUI_HOST", "OPENWEBUI_OIDC_PROVIDER_URL", "OPENWEBUI_OIDC_CLIENT_ID",
+        "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES", "OPENWEBUI_IDP_EGRESS_CIDRS")
+    if keys["OPENWEBUI_ENABLED"] and missing:
+        yield (f"Open WebUI is enabled by default (ADR-0008) but required inputs are missing: {', '.join(missing)}. "
+               "Set them, or opt out with OPENWEBUI_ENABLED=false")
+
+
+# The IdP's certificates are a file that only a render reads (map_values.py).
+OPENWEBUI_CHECKS = (own(*(name for name in names_at("openwebui.") if name != "OPENWEBUI_IDP_CA_FILE")), _openwebui_is_whole)
+ACCESS_CHECKS = (own(*names_at("networkPolicy.", "feedback.")), _allow_list_has_a_policy, _store_has_its_secret,
+                 _store_is_closed, _store_is_on, *OPENWEBUI_CHECKS)
+
+
+def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `openwebui` values, or None while Open WebUI is off."""
+    require(values, _store_is_on, *OPENWEBUI_CHECKS)
+    on = Keys(values)["OPENWEBUI_ENABLED"]
+    return block(values, "openwebui.", without=("openwebui.oidc.caBundle",))["openwebui"] if on else None
 
 
 @rule
@@ -325,147 +307,6 @@ def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
     because the arms check runs in preflight, before any render."""
     require(values, own(*names_at("siteEval.")), _site_eval_admitted)
     return block(values, "siteEval.").get("siteEval")
-
-
-# Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the
-# chart's purge sidecar enforces it.
-OPENWEBUI_DEFAULT_RETENTION_DAYS = 30
-OPENWEBUI_DEFAULT_STORAGE_SIZE = "10Gi"
-_HOSTNAME = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+")
-_PROVIDER_URL = re.compile(r"https://[^\s/]+(?:/\S*)?/\.well-known/openid-configuration")
-_CLAIM = re.compile(r"[A-Za-z0-9_:/.-]+")
-_SCOPES = re.compile(r"[A-Za-z0-9_:/.-]+(?: [A-Za-z0-9_:/.-]+)*")
-# The roles-claim value the IdP issues to every signed-in user (docs/deploy.md).
-OPENWEBUI_BASELINE_ROLE = "signed-in"
-# The chart's scope set (values.yaml openwebui.oidc.scopes); AD FS sites set their own.
-OPENWEBUI_DEFAULT_SCOPES = "openid email profile groups offline_access"
-_NAME_LIST = re.compile(r"[^,\s]+(?:,[^,\s]+)*")
-_CIDR = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])")
-
-
-_PEM_BLOCK = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(.*?)-----END \1-----", re.DOTALL)
-
-
-def pem_certificates(text: str) -> bool:
-    """True when text is only PEM CERTIFICATE blocks (whitespace between) that OpenSSL all loads.
-    For the IdP, Splunk gateway and z/OS FTPS CA bundles; files/openwebui/ca_trust.py applies the
-    same rule to the IdP bundle in the pod."""
-    blocks = list(_PEM_BLOCK.finditer(text))
-    if not blocks or _PEM_BLOCK.sub("", text).strip():
-        return False
-    for block in blocks:
-        if block.group(1) != "CERTIFICATE":
-            return False
-        try:
-            der = ssl.PEM_cert_to_DER_cert(block.group(0) + "\n")
-            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
-        except (ValueError, ssl.SSLError):
-            return False
-    return True
-
-
-def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The Open WebUI selection as chart values, or None while off. Shapes are checked whenever a key
-    is set; Secret, host, OIDC client, roles and IdP CIDRs only when enabled (at least one CIDR: IdP
-    egress is NetworkPolicy ipBlocks, which cannot match DNS). Diagnostics name keys, never values."""
-    enabled = parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True)
-    secret = values.get("OPENWEBUI_SECRET", "")
-    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
-        raise ValueError("OPENWEBUI_SECRET must be a DNS-subdomain Secret name")
-    host = values.get("OPENWEBUI_HOST", "")
-    if host and (len(host) > 253 or _HOSTNAME.fullmatch(host) is None):
-        raise ValueError("OPENWEBUI_HOST must be a lowercase DNS host name (no scheme or path)")
-    raw_days = values.get("OPENWEBUI_RETENTION_DAYS", "")
-    days = OPENWEBUI_DEFAULT_RETENTION_DAYS
-    if raw_days != "":
-        if re.fullmatch(r"[0-9]+", raw_days) is None or not 1 <= int(raw_days) <= 3650:
-            raise ValueError("OPENWEBUI_RETENTION_DAYS must be an integer from 1 to 3650")
-        days = int(raw_days)
-    size = values.get("OPENWEBUI_STORAGE_SIZE", "") or OPENWEBUI_DEFAULT_STORAGE_SIZE
-    if _QUANTITY.fullmatch(size) is None:
-        raise ValueError("OPENWEBUI_STORAGE_SIZE must be a quantity such as 10Gi (Mi, Gi or Ti)")
-    provider = values.get("OPENWEBUI_OIDC_PROVIDER_URL", "")
-    if provider and _PROVIDER_URL.fullmatch(provider) is None:
-        raise ValueError("OPENWEBUI_OIDC_PROVIDER_URL must be the https://.../.well-known/"
-                         "openid-configuration URL of the identity team's client")
-    client_id = values.get("OPENWEBUI_OIDC_CLIENT_ID", "")
-    if client_id and (len(client_id) > 255 or re.search(r"[\s,]", client_id)):
-        raise ValueError("OPENWEBUI_OIDC_CLIENT_ID must not contain spaces or commas")
-    claims = {}
-    for key, default in (("OPENWEBUI_OIDC_GROUP_CLAIM", "groups"),
-                         ("OPENWEBUI_OIDC_ROLES_CLAIM", "roles"),
-                         ("OPENWEBUI_OIDC_EMAIL_CLAIM", "email"),
-                         ("OPENWEBUI_OIDC_USERNAME_CLAIM", "name")):
-        claims[key] = values.get(key, "") or default
-        if _CLAIM.fullmatch(claims[key]) is None:
-            raise ValueError(f"{key} must be a claim name (letters, digits, _ : / . -)")
-    scopes = values.get("OPENWEBUI_OIDC_SCOPES", "") or OPENWEBUI_DEFAULT_SCOPES
-    if _SCOPES.fullmatch(scopes) is None or "openid" not in scopes.split(" "):
-        raise ValueError("OPENWEBUI_OIDC_SCOPES must be space-separated scope names "
-                         "including openid")
-    roles = {}
-    for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES"):
-        roles[key] = values.get(key, "")
-        if roles[key] and _NAME_LIST.fullmatch(roles[key]) is None:
-            raise ValueError(f"{key} must be a comma-separated list of role names")
-        # Revocation through the IdP needs a roles claim on every sign-in, so the
-        # IdP issues the baseline value signed-in to every user (docs/deploy.md,
-        # AD FS). It, or *, in a role list would admit every signed-in user.
-        if set(roles[key].split(",")) & {"*", OPENWEBUI_BASELINE_ROLE}:
-            raise ValueError(f"{key} must not contain * or {OPENWEBUI_BASELINE_ROLE} (the baseline "
-                             "role every signed-in user carries)")
-    cidrs = [part.strip() for part in values.get("OPENWEBUI_IDP_EGRESS_CIDRS", "").split(",")
-             if part.strip()]
-    for cidr in cidrs:
-        if _CIDR.fullmatch(cidr) is None or any(int(o) > 255 for o in cidr.split("/")[0].split(".")):
-            raise ValueError("OPENWEBUI_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs")
-    if len(set(cidrs)) != len(cidrs):
-        raise ValueError("OPENWEBUI_IDP_EGRESS_CIDRS must not repeat a CIDR")
-    raw_port = values.get("OPENWEBUI_IDP_EGRESS_PORT", "") or "443"
-    if re.fullmatch(r"[0-9]{1,5}", raw_port) is None or not 1 <= int(raw_port) <= 65535:
-        raise ValueError("OPENWEBUI_IDP_EGRESS_PORT must be a TCP port from 1 to 65535")
-    # Ratings: unset writes no chart value, so the chart follows
-    # feedback.enabled; an explicit spelling is carried, false included. True needs the store
-    # (the chart refuses it too).
-    raw_ratings = values.get("OPENWEBUI_RATINGS_ENABLED", "")
-    ratings = (None if raw_ratings == ""
-               else parse_strict_bool("OPENWEBUI_RATINGS_ENABLED", raw_ratings, False))
-    if ratings and not parse_strict_bool("FEEDBACK_ENABLED", values.get("FEEDBACK_ENABLED", ""), False):
-        raise ValueError("OPENWEBUI_RATINGS_ENABLED=true requires FEEDBACK_ENABLED=true: Open WebUI "
-                         "ratings are stored only by the agent's feedback store (ADR-0005)")
-    if not enabled:
-        return None
-    required = {"OPENWEBUI_SECRET": secret, "OPENWEBUI_HOST": host,
-                "OPENWEBUI_OIDC_PROVIDER_URL": provider, "OPENWEBUI_OIDC_CLIENT_ID": client_id,
-                **roles, "OPENWEBUI_IDP_EGRESS_CIDRS": cidrs}
-    missing = [key for key, value in required.items() if not value]
-    if missing:
-        # The service CA is not an operator input on the live path (deploy.sh
-        # fetches it); map_values enforces it only for dry-run rendering.
-        # One fixed message: key names only, never values.
-        raise ValueError("Open WebUI is enabled by default (ADR-0008) but required inputs are "
-                         f"missing: {', '.join(missing)}. Set them, or opt out with "
-                         "OPENWEBUI_ENABLED=false")
-    return {
-        "enabled": True,
-        "secretName": secret,
-        "host": host,
-        "retentionDays": days,
-        "storageSize": size,
-        "oidc": {
-            "providerUrl": provider,
-            "clientId": client_id,
-            "groupClaim": claims["OPENWEBUI_OIDC_GROUP_CLAIM"],
-            "rolesClaim": claims["OPENWEBUI_OIDC_ROLES_CLAIM"],
-            "allowedRoles": roles["OPENWEBUI_OIDC_ALLOWED_ROLES"],
-            "adminRoles": roles["OPENWEBUI_OIDC_ADMIN_ROLES"],
-            "scopes": scopes,
-            "emailClaim": claims["OPENWEBUI_OIDC_EMAIL_CLAIM"],
-            "usernameClaim": claims["OPENWEBUI_OIDC_USERNAME_CLAIM"],
-        },
-        "idpEgress": {"cidrs": cidrs, "port": int(raw_port)},
-        **({} if ratings is None else {"ratings": {"enabled": ratings}}),
-    }
 
 
 # Team tools (ADR-0015): the Splunk gateway behind Open WebUI, default OFF. The chart mounts the
@@ -487,35 +328,6 @@ GITLAB_AUTH_MODES = ("oidc", "bearer")
 # rosetta.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
 GITLAB_JOB_LOG_READ_DEFAULT = 20
 GITLAB_TOOL_TIMEOUT_DEFAULT = 30
-
-
-def _cidr_list(key: str, raw: str) -> list[str]:
-    cidrs = [part.strip() for part in raw.split(",") if part.strip()]
-    for cidr in cidrs:
-        if _CIDR.fullmatch(cidr) is None or any(int(o) > 255 for o in cidr.split("/")[0].split(".")):
-            raise ValueError(f"{key} must be comma-separated IPv4 CIDRs")
-    if len(set(cidrs)) != len(cidrs):
-        raise ValueError(f"{key} must not repeat a CIDR")
-    return cidrs
-
-
-def _tcp_port(key: str, raw: str, default: int) -> int:
-    raw = raw or str(default)
-    if re.fullmatch(r"[0-9]{1,5}", raw) is None or not 1 <= int(raw) <= 65535:
-        raise ValueError(f"{key} must be a TCP port from 1 to 65535")
-    return int(raw)
-
-
-def _site_text(key: str, path: str) -> str:
-    """A site file's exact text (bytes decoded as UTF-8; line endings kept)."""
-    try:
-        with open(path, "rb") as handle:
-            text = handle.read().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        raise ValueError(f"{key} is unreadable (a UTF-8 text file is required)") from None
-    if not text.strip():
-        raise ValueError(f"{key} is blank")
-    return text
 
 
 def _positive_number(value: object) -> bool:
@@ -713,13 +525,11 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     mode = values.get("GITLAB_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in GITLAB_AUTH_MODES:
         raise ValueError("GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer")
-    secret = values.get("GITLAB_GATEWAY_SECRET", "")
-    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
-        raise ValueError("GITLAB_GATEWAY_SECRET must be a DNS-subdomain Secret name")
-    gitlab_cidrs = _cidr_list("GITLAB_GATEWAY_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_EGRESS_CIDRS", ""))
-    gitlab_port = _tcp_port("GITLAB_GATEWAY_EGRESS_PORT", values.get("GITLAB_GATEWAY_EGRESS_PORT", ""), 443)
-    idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
-    idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
+    secret = Keys(values)["GITLAB_GATEWAY_SECRET"]
+    gitlab_cidrs = Keys(values)["GITLAB_GATEWAY_EGRESS_CIDRS"]
+    gitlab_port = Keys(values)["GITLAB_GATEWAY_EGRESS_PORT"]
+    idp_cidrs = Keys(values)["GITLAB_GATEWAY_IDP_EGRESS_CIDRS"]
+    idp_port = Keys(values)["GITLAB_GATEWAY_IDP_EGRESS_PORT"]
     resources = _chart_resources(values, "GITLAB_GATEWAY")
     if not enabled:
         return None
@@ -744,14 +554,11 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     if missing:
         raise ValueError(f"GITLAB_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
                          f"{', '.join(missing)}. Set them, or keep GITLAB_GATEWAY_ENABLED=false")
-    config = _site_text("GITLAB_GATEWAY_CONFIG_FILE", config_file)
+    config = Keys(values)["GITLAB_GATEWAY_CONFIG_FILE"]
     _gitlab_gateway_config(config, mode)
     if mode == "oidc":
         _require_gateway_groups(config, "GITLAB", groups)
-    ca_bundle = _site_text("GITLAB_GATEWAY_CA_FILE", ca_file)
-    if not pem_certificates(ca_bundle):
-        raise ValueError("GITLAB_GATEWAY_CA_FILE must hold only PEM certificates that load "
-                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    ca_bundle = Keys(values)["GITLAB_GATEWAY_CA_FILE"]
     return {
         "enabled": True,
         "authMode": mode,
@@ -773,15 +580,13 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in SPLUNK_AUTH_MODES:
         raise ValueError("SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer")
-    secret = values.get("SPLUNK_GATEWAY_SECRET", "")
-    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
-        raise ValueError("SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name")
-    model_cidrs = _cidr_list("TEAM_MODEL_EGRESS_CIDRS", values.get("TEAM_MODEL_EGRESS_CIDRS", ""))
-    model_port = _tcp_port("TEAM_MODEL_EGRESS_PORT", values.get("TEAM_MODEL_EGRESS_PORT", ""), 443)
-    splunk_cidrs = _cidr_list("SPLUNK_EGRESS_CIDRS", values.get("SPLUNK_EGRESS_CIDRS", ""))
-    splunk_port = _tcp_port("SPLUNK_EGRESS_PORT", values.get("SPLUNK_EGRESS_PORT", ""), 8089)
-    idp_cidrs = _cidr_list("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", values.get("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", ""))
-    idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
+    secret = Keys(values)["SPLUNK_GATEWAY_SECRET"]
+    model_cidrs = Keys(values)["TEAM_MODEL_EGRESS_CIDRS"]
+    model_port = Keys(values)["TEAM_MODEL_EGRESS_PORT"]
+    splunk_cidrs = Keys(values)["SPLUNK_EGRESS_CIDRS"]
+    splunk_port = Keys(values)["SPLUNK_EGRESS_PORT"]
+    idp_cidrs = Keys(values)["SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"]
+    idp_port = Keys(values)["SPLUNK_GATEWAY_IDP_EGRESS_PORT"]
     resources = _chart_resources(values, "SPLUNK_GATEWAY")
     if not enabled:
         gitlab = _gitlab_gateway(values, model_cidrs)
@@ -809,14 +614,11 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if missing:
         raise ValueError(f"SPLUNK_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
                          f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
-    config = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", config_file)
+    config = Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"]
     _splunk_backend(values, config)
     if mode == "oidc":
         _require_gateway_groups(config, "SPLUNK", groups)
-    ca_bundle = _site_text("SPLUNK_GATEWAY_CA_FILE", ca_file)
-    if not pem_certificates(ca_bundle):
-        raise ValueError("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
-                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    ca_bundle = Keys(values)["SPLUNK_GATEWAY_CA_FILE"]
     gitlab = _gitlab_gateway(values, model_cidrs)
     return {
         "model": {"egress": {"cidrs": model_cidrs, "port": model_port}},
@@ -1054,8 +856,7 @@ def _programs(
     if held is None:
         return {}
     secret, addresses = held["key_secret"], held["gateway_ip"]
-    if len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None:
-        raise ValueError("jobs.programs.key_secret must be a DNS-subdomain Secret name")
+    key_forms.READERS["secret-ref"]("jobs.programs.key_secret", secret or "-")  # an empty one is no name either
     if secret in others:
         raise ValueError(f"jobs.programs.key_secret is the Secret of {others[secret]}: it must have its own")
     url = urlsplit(values.get("LLM_BASE_URL", ""))
@@ -1088,17 +889,9 @@ def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:
     page = values.get("zosmf.code_page", "")
     if page and _ZOSMF_CODE_PAGE.fullmatch(page) is None:
         raise ValueError("zosmf.code_page must be written as IBM-1047 is: IBM- and 3 to 5 digits")
-    return {"host": host, "port": _tcp_port("zosmf.port", values.get("zosmf.port", ""), 443), "hostIp": host_ip,
+    return {"host": host, "port": key_forms.READERS["port"]("zosmf.port", values.get("zosmf.port", "") or "443"), "hostIp": host_ip,
             # Written only when set: unset, z/OSMF's own default holds.
             **({"codePage": page} if page else {})}
-
-
-def _zos_ca_bundle(key: str, path: str) -> str:
-    bundle = _site_text(key, path)
-    if not pem_certificates(bundle):
-        raise ValueError(f"{key} must hold only PEM certificates that load "
-                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
-    return bundle
 
 
 def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
@@ -1110,18 +903,10 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     dataset_attributes = parse_strict_bool(
         "ZOS_READ_DATASET_ATTRIBUTES", values.get("ZOS_READ_DATASET_ATTRIBUTES", ""), False)
     plain_accepted = parse_strict_bool("ZOS_FTP_PLAIN_ACCEPTED", values.get("ZOS_FTP_PLAIN_ACCEPTED", ""), False)
-    secret = values.get("ZOS_READ_SECRET", "")
-    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
-        raise ValueError("ZOS_READ_SECRET must be a DNS-subdomain Secret name")
-    audit_secret = values.get("ZOS_READ_AUDIT_SECRET", "")
-    if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
-        raise ValueError("ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name")
-    token_secret = values.get("ZOS_BRIDGE_TOKEN_SECRET", "")
-    if token_secret and (len(token_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(token_secret) is None):
-        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name")
-    pipe_secret = values.get("ZOS_READ_PIPE_SECRET", "")
-    if pipe_secret and (len(pipe_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(pipe_secret) is None):
-        raise ValueError("ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name")
+    secret = Keys(values)["ZOS_READ_SECRET"]
+    audit_secret = Keys(values)["ZOS_READ_AUDIT_SECRET"]
+    token_secret = Keys(values)["ZOS_BRIDGE_TOKEN_SECRET"]
+    pipe_secret = Keys(values)["ZOS_READ_PIPE_SECRET"]
     audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
@@ -1139,7 +924,7 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
     host = values.get("ZOS_FTP_HOST", "")
     if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
         raise ValueError("ZOS_FTP_HOST must be a host name or an IPv4 address (no scheme, port or path)")
-    port = _tcp_port("ZOS_FTP_PORT", values.get("ZOS_FTP_PORT", ""), 21)
+    port = Keys(values)["ZOS_FTP_PORT"]
     host_ip = values.get("ZOS_FTP_HOST_IP", "")
     if host_ip and not _ipv4(host_ip):
         raise ValueError("ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)")
@@ -1179,10 +964,9 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
         return None
     # ADR-0012 D3 guard (c): no reader outside signed-in team members. No Route reaches
     # the agent (ADR-0018: the chart renders none and deploy refuses any other).
-    policy_enabled, policy_namespaces = network_policy(values)
-    if not policy_enabled:
+    if not Keys(values)["AGENT_NETWORK_POLICY"]:
         raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {_ZOS_GUARD_C}")
-    if policy_namespaces:
+    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
         raise ValueError("ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: "
                          f"{_ZOS_GUARD_C}")
     # ADR-0012 D3 guard (b) as proposed 2026-12-22: the groups that may read are named.
@@ -1240,9 +1024,9 @@ def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
                          "owner's written acceptance of plain FTP (ADR-0012 D5)")
     ca_bundle = ""
     if over_zosmf:
-        zosmf["caBundle"] = _zos_ca_bundle("zosmf.ca_file", values["zosmf.ca_file"])
+        zosmf["caBundle"] = key_forms.READERS["certificates"]("zosmf.ca_file", values["zosmf.ca_file"])
     elif mode == "ftps":
-        ca_bundle = _zos_ca_bundle("ZOS_FTP_CA_FILE", ca_file)
+        ca_bundle = Keys(values)["ZOS_FTP_CA_FILE"]
     if set(tools) & set(tool_names.JOB_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
@@ -1508,8 +1292,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False) or (
             not values.get("SPLUNK_GATEWAY_CONFIG_FILE")):
         return 0, 0, (0, 0, 0), 0
-    backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
-                                                 values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+    backend = _splunk_backend(values, Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])
     marked = [template for template in backend.templates if template.offer_to_agent]
     lines = [(_template_lines(template, min(backend.max_rows, int(limits_file.value("splunk.max_rows", values)))),
               sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
@@ -1605,7 +1388,7 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
     if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
         return None
-    text = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", ""))
+    text = Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"]
     catalogue = _splunk_backend(values, text).catalogue
     if catalogue is None:
         return None
@@ -1648,10 +1431,9 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
     # The caller paths of ADR-0012 D3 guard (c) are closed for this tool too (ADR-0017 D4).
     paths = ("the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; "
              "ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-    policy_enabled, policy_namespaces = network_policy(values)
-    if not policy_enabled:
+    if not Keys(values)["AGENT_NETWORK_POLICY"]:
         raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: {paths}")
-    if policy_namespaces:
+    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
         raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
     if not secret:
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent "
@@ -1665,7 +1447,7 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
                          "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
                          "agent's gateway secret has its own Secret, rotation and readers")
     try:
-        doc = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+        doc = json.loads(Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])
         backend = doc["backend"]
         allowed, templates = backend["allowed_indexes"], backend.get("templates")
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -1700,7 +1482,7 @@ def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
                          "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
                          "remove splunk_explore from it")
     try:
-        catalogue = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))["backend"]["catalogue"]
+        catalogue = json.loads(Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])["backend"]["catalogue"]
     except (ValueError, KeyError, TypeError):
         catalogue = None
     if not isinstance(catalogue, dict):
@@ -1722,10 +1504,9 @@ def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
                          f"GITLAB_GATEWAY_ENABLED=true, {remove}")
     paths = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
              f"guard (c)); change it, {remove}")
-    policy_enabled, policy_namespaces = network_policy(values)
-    if not policy_enabled:
+    if not Keys(values)["AGENT_NETWORK_POLICY"]:
         raise ValueError(f"{named} with AGENT_NETWORK_POLICY=false: {paths}")
-    if policy_namespaces:
+    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
         raise ValueError(f"{named} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
     if not secret:
         raise ValueError(f"{named} without TOOL_RESEARCH_GITLAB_SECRET: the "
@@ -1796,24 +1577,16 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     GitLab reads' the GitLab gateway's (_tool_research_gitlab).
     A selection the agent would refuse to start with is refused here, before any change."""
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
-    pipe_secret = values.get("TOOL_RESEARCH_PIPE_SECRET", "")
-    if pipe_secret and (len(pipe_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(pipe_secret) is None):
-        raise ValueError("TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain Secret name")
-    audit_secret = values.get("TOOL_RESEARCH_AUDIT_SECRET", "")
-    if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
-        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be a DNS-subdomain Secret name")
+    pipe_secret = Keys(values)["TOOL_RESEARCH_PIPE_SECRET"]
+    audit_secret = Keys(values)["TOOL_RESEARCH_AUDIT_SECRET"]
     audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
     # splunk_search's inputs are checked and written whenever set; the chart renders them only
     # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
-    splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
+    splunk_secret = Keys(values)["TOOL_RESEARCH_SPLUNK_SECRET"]
     paced_check = tunables.long_answers_allowed(values)
-    if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
-        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
-    gitlab_secret = values.get("TOOL_RESEARCH_GITLAB_SECRET", "")
-    if gitlab_secret and (len(gitlab_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(gitlab_secret) is None):
-        raise ValueError("TOOL_RESEARCH_GITLAB_SECRET must be a DNS-subdomain Secret name")
+    gitlab_secret = Keys(values)["TOOL_RESEARCH_GITLAB_SECRET"]
     smf: dict[str, dict[str, object]] = {}
     for source, smf_key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items():
         site_names = _smf_site_names(source, values.get(smf_key, ""))
@@ -2374,8 +2147,8 @@ def main(argv: list[str] | None = None) -> int:
             require(values, require_no_retired_keys, qdrant_sizing)
             print("\n".join(qdrant_sizing(values)))
             return 0
-        require(values, validate_operator_booleans, network_policy, feedback_config, openwebui_config, team_tools_config,
-                zos_read_config, group_statement, tool_research_config, site_eval_config, tunables.overrides,
+        require(values, validate_operator_booleans, *ACCESS_CHECKS, team_tools_config, zos_read_config,
+                group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,
                 require_chat_compact_fits, require_answer_window, require_splunk_templates_fit,
