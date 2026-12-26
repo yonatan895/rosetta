@@ -843,7 +843,7 @@ def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on
         assert left == 5
         clock[0] += wait
     assert minutes == {"J1AT0001": [*range(60, day, 10), day, 2 * day, 3 * day], "J1AT0002": [day, 2 * day, 3 * day],
-                       "J1AT0003": [*range(60, 60 + day, 10), 60 + day, 60 + 2 * day], **dict.fromkeys(("J1AT0004", "J1AT0005"), [60, 60 + day, 60 + 2 * day])}
+                       "J1AT0003": [*range(60, 60 + day, 10), 60 + day, 60 + 2 * day], **{run: [60, 60 + day, 60 + 2 * day] for run in ("J1AT0004", "J1AT0005")}}
     assert "or once a day where SYSA refuses it" in said(rig.order("result"))
     rig.stand.keeps, rig.stand.whole = {}.get, False
     clock[0] += DAY_S
