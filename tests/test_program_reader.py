@@ -150,7 +150,7 @@ def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: 
 @pytest.mark.parametrize("show", ["part", "place"])
 def test_what_optimize_can_change_is_said_in_every_part_of_a_cobol_program(show: str) -> None:
     text, _, _ = _call(enterprise_cobol(optimize=True), show=show, offset="230")
-    assert "\n? OPTIMIZE lets the compiler put performed paragraphs in line and move, merge or leave out statements" in text
+    assert "\n? OPTIMIZE lets the compiler put performed paragraphs in line" in text and "learned it from one program by compiler 2.2 only" in text
     assert "ADD L1+001(P3) TO W+010(P4)\n" in text, text
 
 
