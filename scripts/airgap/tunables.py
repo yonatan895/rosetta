@@ -68,11 +68,11 @@ Value = Union[int, float, bool, str]  # noqa: UP007
 
 
 class Refusals(ValueError):
-    """Every refusal of a check at once, none twice: `texts`, each a fixed message."""
+    """Every refusal of a check at once, none twice: `texts`, each a fixed message. The first is the error's own message."""
 
     def __init__(self, texts: Iterable[str]) -> None:
         self.texts = tuple(dict.fromkeys(texts))
-        super().__init__("\n".join(self.texts))
+        super().__init__(self.texts[0])
 
 
 def texts_of(exc: ValueError) -> tuple[str, ...]:

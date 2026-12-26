@@ -1300,7 +1300,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         f"Comma-separated tool switches for the mode, a subset of {', '.join(_tunables.QUALIFIED_TOOLS)} (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
-        lifecycle="switch",
+        form="tools", lifecycle="switch",
     ),
     OperatorKey(
         "TOOL_RESEARCH_PIPE_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
@@ -1337,7 +1337,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
         "faster failed-steps search) and job_number (the field that holds SMF30JNM) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
-        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", form="SMF names", lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
@@ -1345,7 +1345,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "sourcetype, retention_days, job, dataset, record_type, and optionally system (the field that holds the system "
         "id; with it here and in the SMF 62 key, the searches over data set use are offered) (unset: no SMF 14/15 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
-        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", form="SMF names", lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
@@ -1354,7 +1354,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "field that says whether the open succeeded) and opened_value (what it holds when it did, 1 when left out) "
         "(unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
-        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", lifecycle="site-fact",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", form="SMF names", lifecycle="site-fact",
     ),
     OperatorKey(
         "LONG_ANSWER_CHECK_PASSED", _SEC_TOOL_RESEARCH, "bool", False,

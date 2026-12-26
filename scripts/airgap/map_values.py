@@ -159,10 +159,8 @@ def observability() -> tuple[bool, str, bool]:
     endpoint, monitor = keys["OTEL_EXPORTER_OTLP_ENDPOINT"], keys["SERVICEMONITOR_ENABLED"]
     # The same caller paths are closed while tool research lists a tool of a source that closes
     # them, a gateway's (ADR-0017 D4); a name outside the table is refused by the mapper.
-    listed = {item.strip() for item in re.split(r"[,\n]", os.environ.get("TOOL_RESEARCH_TOOLS", ""))}
     gateway_reads = keys["TOOL_RESEARCH_ENABLED"] and any(
-        model_config.TOOL_RESEARCH_SOURCE_CLOSES_CALLERS.get(source, True)
-        for source in (model_config.TOOL_RESEARCH_TOOL_SOURCES.get(name) for name in listed) if source is not None)
+        model_config.TOOL_RESEARCH_SOURCE_CLOSES_CALLERS.get(source, True) for source in model_config.research_sources(keys))
     # ADR-0012 D3(c) amendment: with z/OS reads on no monitoring namespace reaches
     # the agent port, so no ServiceMonitor is deployed; metrics stay on.
     return (endpoint is not None, endpoint or "", (keys["METRICS_ENABLED"] if monitor is None else monitor)

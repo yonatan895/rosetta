@@ -373,9 +373,14 @@ GITLAB_JOB_LOG_READ_DEFAULT, GITLAB_TOOL_TIMEOUT_DEFAULT = 20, 30
 
 
 class _Gateway(NamedTuple):
-    """What differs between the gateways beside their names: the key of the addresses that one reads from, its tools, its
-    CA, and the seconds of its backend that must end before a tool call does, with the bound they have besides."""
+    """What differs between the gateways beside their names: how a text names it, the tools that read through it, what they
+    do and its ADR; the key of the addresses that one reads from, its tools, its CA, and the seconds of its backend that must
+    end before a tool call does, with the bound they have besides."""
 
+    title: str
+    reads: str
+    does: str
+    adr: str
     egress: str
     tools: tuple[str, ...]
     ca_path: str
@@ -387,9 +392,11 @@ class _Gateway(NamedTuple):
 
 
 GATEWAYS = {
-    "SPLUNK": _Gateway("SPLUNK_EGRESS_CIDRS", ("splunk_search",), SPLUNK_GATEWAY_CA_PATH, "timeout_s",
+    "SPLUNK": _Gateway("Splunk", "tool reads", "search Splunk", "ADR-0015",
+                       "SPLUNK_EGRESS_CIDRS", ("splunk_search",), SPLUNK_GATEWAY_CA_PATH, "timeout_s",
                        SPLUNK_BACKEND_TIMEOUT_DEFAULT, "below 60", lambda s: s < 60, SPLUNK_TOOL_TIMEOUT_DEFAULT),
-    "GITLAB": _Gateway("GITLAB_GATEWAY_EGRESS_CIDRS", tuple(tool_names.of("gitlab")), GITLAB_GATEWAY_CA_PATH, "max_job_log_read_s",
+    "GITLAB": _Gateway("GitLab", "tools read", "read GitLab", "ADR-0014",
+                       "GITLAB_GATEWAY_EGRESS_CIDRS", tuple(tool_names.of("gitlab")), GITLAB_GATEWAY_CA_PATH, "max_job_log_read_s",
                        GITLAB_JOB_LOG_READ_DEFAULT, "at most 120", lambda s: s <= 120, GITLAB_TOOL_TIMEOUT_DEFAULT),
 }
 
@@ -531,7 +538,7 @@ def _gateway_has_openwebui(keys: Keys, name: str) -> Iterator[str]:
 
 def _agent_calls(keys: Keys, *tools: str) -> bool:
     """Whether tool research lists one of `tools`: the agent is then a caller of their gateway."""
-    return any(tool in key_forms.items(keys.raw.get("TOOL_RESEARCH_TOOLS", "")) for tool in tools)
+    return any(tool in keys["TOOL_RESEARCH_TOOLS"] for tool in tools)
 
 
 def _gateway_is_whole(keys: Keys, name: str) -> Iterator[str]:
@@ -873,118 +880,21 @@ TOOL_RESEARCH_QUALIFIED_TOOLS = tunables.QUALIFIED_TOOLS
 # missing here closes them.
 TOOL_RESEARCH_SOURCE_CLOSES_CALLERS = {"zos": False, "manuals": False, "splunk": True, "gitlab": True}
 
-# splunk_search's site names (ADR-0017 D3): one operator key per SMF source of the gateway's
-# fixed templates, each comma-separated name=value pairs with exactly that source's names. No
-# default: an unset key offers none of that source's templates. The names are site facts, so
-# a refusal names the key and the rule, never a supplied name or value.
-TOOL_RESEARCH_SPLUNK_SMF_KEYS: dict[str, str] = {
-    "smf30": "TOOL_RESEARCH_SPLUNK_SMF30",
-    "smf14_15": "TOOL_RESEARCH_SPLUNK_SMF14_15",
-    "smf62_64": "TOOL_RESEARCH_SPLUNK_SMF62_64",
-}
-_SMF_COMMON = ("index", "sourcetype", "retention_days", "job")
-TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
-    "smf30": (*_SMF_COMMON, "step", "procstep", "program", "completion", "abend", "subtype"),
-    "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
-    "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
-}
-# Names a source may add: the data file owns their patterns and defaults (`optional`); one without a
-# pattern is a site field name.
-TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {
-    "smf30": ("subtype_value", "good_code", "job_number"),
-    "smf14_15": ("system",),
-    "smf62_64": ("system", "opened", "opened_value"),
-}
-_SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
-_SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_SMF_RETENTION = re.compile(r"[0-9]{1,3}")
-# The gateway's data file: its `site_field_names` is the one rule for a site field name, read
-# here from the checkout as the gateway reads it from its package (gateways/smf.FieldRule).
-SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src",
-                                  "rosetta", "gateways", "smf_templates.json")
-
-
-def _smf_data(key: str) -> dict:
-    """One block of the gateway's SMF data file."""
-    try:
-        with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
-            return json.load(handle)[key]
-    except (OSError, ValueError, KeyError):
-        raise ValueError("the Splunk gateway's SMF templates file (src/rosetta/gateways/smf_templates.json) "
-                         "is missing or unreadable in this checkout") from None
-
-
-def smf_field_name_ok(field: str, value: str) -> bool:
-    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
-    rule = _smf_data("site_field_names")
-    if re.fullmatch(rule["pattern"], value) is None:
-        return False
-    lower = value.lower()
-    if lower in rule["reserved"] or re.fullmatch(rule["reserved_pattern"], lower):
-        return False
-    return lower not in rule["template_names"] or lower == rule["own_names"].get(field)
-
-
-def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
-    """One SMF source's site names from its operator key, or None while it is unset."""
-    if not raw.strip():
-        return None
-    key, wanted = TOOL_RESEARCH_SPLUNK_SMF_KEYS[source], TOOL_RESEARCH_SPLUNK_SMF_NAMES[source]
-    optional = TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL.get(source, ())
-    names: dict[str, object] = {}
-    for item in (part.strip() for part in raw.split(",")):
-        if not item:
-            continue
-        name, sep, value = item.partition("=")
-        name, value = name.strip(), value.strip()
-        if not sep or not name or not value:
-            raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
-        if name not in (*wanted, *optional):
-            also = f", and optionally {', '.join(optional)}" if optional else ""
-            raise ValueError(f"{key} may name only {', '.join(wanted)}{also}; the other name is not shown")
-        if name in names:
-            raise ValueError(f"{key} names one of its site names twice; the value is not shown")
-        if name == "index":
-            if _SMF_INDEX.fullmatch(value) is None:
-                raise ValueError(f"{key} index must be 1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with "
-                                 "'-'; the value is not shown")
-        elif name == "sourcetype":
-            if _SMF_SOURCETYPE.fullmatch(value) is None:
-                raise ValueError(f"{key} sourcetype must be 1 to 128 of A-Z, a-z, 0-9, '_', '.', ':' or '-'; "
-                                 "the value is not shown")
-        elif name == "retention_days":
-            if _SMF_RETENTION.fullmatch(value) is None or not 1 <= int(value) <= 366:
-                raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
-            names[name] = int(value)
-            continue
-        elif name in optional and (pattern := _smf_data("sources")[source]["optional"][name].get("pattern")):
-            if re.fullmatch(pattern, value) is None:
-                raise ValueError(f"{key} {name} must match {pattern}; the value is not shown")
-        elif not smf_field_name_ok(name, value):
-            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
-                             "'_' or single dots between them, and none of the names the Splunk gateway refuses (site_field_names in "
-                             "src/rosetta/gateways/smf_templates.json: search keywords, index and time "
-                             "modifiers, and the templates' own names); the value is not shown")
-        names[name] = value
-    missing = [name for name in wanted if name not in names]
-    if missing:
-        raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
-    return {name: names[name] for name in (*wanted, *optional) if name in names}
+smf_field_name_ok = key_forms.smf_field_name_ok
 
 
 def smf_not_offered(values: Mapping[str, str]) -> str | None:
     """What validate says when the gateway leaves out built-in searches because a data set source
     does not give a name they need (gateways/smf.not_offered, the same text); no refusal. None when
     they are offered, or neither source is set."""
-    given = {source: _smf_site_names(source, values.get(key, "")) or {}
-             for source, key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items()}
+    given = {source: Keys(values)[key] or {} for source, key in key_forms.SMF_KEYS.items()}
     if not any(given.values()):
         return None   # nothing to read the gateway's data file for
-    lacking = [source for template in _smf_data("templates") if template.get("needs")
+    lacking = [source for template in key_forms.smf_data("templates") if template.get("needs")
                and any(given[source] for source in template["sources"])
                for source in template["sources"] if not set(template["needs"]) <= set(given[source])]
-    keys = " and ".join(TOOL_RESEARCH_SPLUNK_SMF_KEYS[source] for source in dict.fromkeys(lacking))
-    return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
+    keys = " and ".join(key_forms.SMF_KEYS[source] for source in dict.fromkeys(lacking))
+    return str(key_forms.smf_data("not_offered")).replace("{keys}", keys) if lacking else None
 
 
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
@@ -1067,49 +977,44 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     return len(marked), chars, (taken(0, 2)[1], least, most), backend.max_rows
 
 
-def _plans_splunk(values: Mapping[str, str]) -> bool:
-    """Whether this model's planning prompt lists the Splunk templates."""
-    return (parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
-            and "splunk_search" in key_forms.items(values.get("TOOL_RESEARCH_TOOLS", ""))
-            and "splunk_search" in (values.get("LLM_TOOLS") or "splunk_search").split(","))
+def _plans(keys: Keys, tool: str) -> bool:
+    """Whether this model's planning prompt lists `tool`."""
+    return keys["TOOL_RESEARCH_ENABLED"] and _agent_calls(keys, tool) and tool in (keys["LLM_TOOLS"] or tool).split(",")
 
 
-def _model_window(values: Mapping[str, str]) -> int:
-    """The model's window; the default for a malformed one, which its owner refuses."""
-    raw = values.get("LLM_MAX_MODEL_LEN", "")
-    return int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else int(_default("LLM_MAX_MODEL_LEN"))
+def _planning(values: Mapping[str, str], tool: str) -> list[Keys]:
+    """The keys of each model whose planning prompt lists `tool`."""
+    models = [Keys(values), *(Keys(own_values) for _, own_values in other_model_values(values))]
+    return [keys for keys in models if _plans(keys, tool)]
 
 
-def _splunk_room(values: Mapping[str, str]) -> int:
+def _splunk_room(keys: Keys) -> int:
     """The tokens this model's window leaves a planning prompt beside its reply."""
-    reply = int(tunables.effective(values)["tool_research_plan_max_tokens"])
-    return _model_window(values) - reply - TOKEN_SAFETY_MARGIN
+    return int(keys["LLM_MAX_MODEL_LEN"] - keys["TOOL_RESEARCH_PLAN_MAX_TOKENS"] - TOKEN_SAFETY_MARGIN)
 
 
-def require_splunk_templates_fit(values: Mapping[str, str]) -> None:
+@rule
+def require_splunk_templates_fit(keys: Keys) -> Iterator[str]:
     """The gateway's own check of its file, then that the marked templates can fit the window of this
     model: refused only when they cannot in the shortest form the agent has before it leaves one out, even
-    with the most characters a token. Call it after the
-    owners of the keys it reads."""
-    marked, _, (least, _, _), _ = _marked_templates(values)
-    if not marked or not _plans_splunk(values):
+    with the most characters a token."""
+    marked, _, (least, _, _), _ = _marked_templates(keys.raw)
+    if not marked or not _plans(keys, "splunk_search"):
         return
-    room = _splunk_room(values) - SPLUNK_PLANNING_REST_TOKENS[0]
+    room = _splunk_room(keys) - SPLUNK_PLANNING_REST_TOKENS[0]
     if least > room:
-        raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take at least "
-                         f"{least} tokens of a planning prompt even when each is shown by "
-                         "its name only, and this model's window "
-                         f"(LLM_MAX_MODEL_LEN) leaves at most {max(0, room)}: the agent would leave some of them out. "
-                         "Shorten descriptions and value lists, or mark fewer")
+        yield (f"the {marked} Splunk templates marked with offer_to_agent take at least {least} tokens of a planning prompt "
+               "even when each is shown by its name only, and this model's window (LLM_MAX_MODEL_LEN) leaves at most "
+               f"{max(0, room)}: the agent would leave some of them out. Shorten descriptions and value lists, or mark fewer")
 
 
 def splunk_templates_size(values: Mapping[str, str]) -> str | None:
     """What validate says of the marked templates' share of the smallest window that reads them."""
     marked, chars, (_, least, most), rows = _marked_templates(values)
-    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if _plans_splunk(own)]
+    planning = _planning(values, "splunk_search")
     if not marked or not planning:
         return None
-    window = min(map(_model_window, planning))
+    window = min(keys["LLM_MAX_MODEL_LEN"] for keys in planning)
     room = min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
     share = " to ".join(f"{100 * tokens / window:.1f}%" for tokens in (least, most))
     asked = limits_file.value("splunk.max_rows", values)
@@ -1136,13 +1041,8 @@ SPLUNK_EXPLORE_HEAD_CHARS = 1589
 def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     """What validate says of the general search's lines in the smallest window that plans with it, beside the
     marked templates as usual."""
-    def plans(own: Mapping[str, str]) -> bool:
-        return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
-                and "splunk_explore" in key_forms.items(own.get("TOOL_RESEARCH_TOOLS", ""))
-                and "splunk_explore" in (own.get("LLM_TOOLS") or "splunk_explore").split(","))
-
-    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
-    if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+    planning = _planning(values, "splunk_explore")
+    if not planning or not Keys(values)["SPLUNK_GATEWAY_ENABLED"]:
         return None
     catalogue = _splunk_backend(Keys(values)).catalogue
     if catalogue is None:
@@ -1153,7 +1053,7 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     # Each source's line stands behind "  - ".
     chars = SPLUNK_EXPLORE_HEAD_CHARS + len(listed) + 5 * len(catalogue.sources)
     least, most = (math.ceil(chars / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
-    window, room = min(map(_model_window, planning)), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    window, room = min(keys["LLM_MAX_MODEL_LEN"] for keys in planning), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
     templates = _marked_templates(values)[2][2]
     return (f"The general Splunk search (splunk_explore) adds {chars} characters to each planning prompt, {least} to {most} "
             f"tokens by the kind of text; its catalogue holds {len(catalogue.sources)} sources."
@@ -1165,128 +1065,199 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
                "give that model fewer tools" if most + templates > room else ""))
 
 
-TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
-    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
-    "answer that may take longer than 300 s (D10 step 5). It needs LONG_ANSWER_CHECK_PASSED=true (set it once "
-    "sh scripts/airgap/long_answer_check.sh has passed) and an operation "
-    "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
-    "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+def research_sources(keys: Keys) -> set[str]:
+    """What the site's tools read. A guard is its source's, so it holds for every tool of that source."""
+    return {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in keys["TOOL_RESEARCH_TOOLS"] if tool in TOOL_RESEARCH_TOOL_SOURCES}
 
 
-def _tool_research_splunk(values: Mapping[str, str], secret: str,
-                          smf: dict[str, dict[str, object]]) -> dict[str, object]:
-    """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
-    is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
-    names or the site marks a template of its own for the agent, and each SMF index is one the gateway may search. Who may use the tool is
-    SPLUNK_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
-    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
-                         "reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set "
-                         "SPLUNK_GATEWAY_ENABLED=true, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-    # The caller paths of ADR-0012 D3 guard (c) are closed for this tool too (ADR-0017 D4).
-    paths = ("the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; "
-             "ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-    if not Keys(values)["AGENT_NETWORK_POLICY"]:
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY=false: {paths}")
-    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names splunk_search with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
-    if not secret:
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent "
-                         "calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
-                         "D4). Create the Secret (key agent-secret) and set it, or remove splunk_search from "
-                         "TOOL_RESEARCH_TOOLS")
-    others = ("SPLUNK_GATEWAY_SECRET", "TOOL_RESEARCH_PIPE_SECRET", "TOOL_RESEARCH_AUDIT_SECRET", "ZOS_READ_SECRET",
-              "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")
-    if secret in [values.get(key, "") for key in others]:
-        raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, "
-                         "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
-                         "agent's gateway secret has its own Secret, rotation and readers")
+@rule
+def _tools_are_ours(keys: Keys) -> Iterator[str]:
+    """ADR-0017 D10: a name outside the closed list is refused whatever the switch says, and a tool without the mode."""
+    tools = keys["TOOL_RESEARCH_TOOLS"]
+    if any(tool not in TOOL_RESEARCH_TOOL_SOURCES for tool in tools):
+        yield (f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} (ADR-0017 D3); tool names are not "
+               "shown")
+    if tools and not keys["TOOL_RESEARCH_ENABLED"]:
+        yield ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the "
+               "mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
+
+
+@rule
+def _zos_tools_can_read(keys: Keys) -> Iterator[str]:
+    """The agent offers the whole list only when the bridge registers every z/OS tool on it, else nothing (ADR-0017 D3,
+    answer_tools.start_catalogue). Both lists are known here, so a list that the bridge's would leave empty is refused
+    instead of deployed as a mode that refuses every turn."""
+    tools = [tool for tool in keys["TOOL_RESEARCH_TOOLS"] if TOOL_RESEARCH_TOOL_SOURCES.get(tool) == "zos"]
+    named = f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')}"
+    if tools and not keys["ZOS_READ_ENABLED"]:
+        yield (f"{named} without ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
+               f"ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove {tool_names.listed(tool_names.ZOS_TOOLS)} from "
+               "TOOL_RESEARCH_TOOLS")
+    if not set(tools) <= set(keys["ZOS_READ_ENABLED_TOOLS"]):
+        yield (f"{named} that ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list "
+               "only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
+               "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
+               "remove it from TOOL_RESEARCH_TOOLS")
+
+
+# The mode's own secret and one audit tag are what the agent takes a tool-research request by
+# (app.require_tool_research, live_state.entry_tag), with z/OS reads on or off.
+_ZOS_SECRETS = ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")
+
+
+def _tools_have_the_pipes_secret(keys: Keys) -> Iterator[str]:
+    others = (*_ZOS_SECRETS, "TOOL_RESEARCH_AUDIT_SECRET")
+    if not keys["TOOL_RESEARCH_PIPE_SECRET"]:
+        yield ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers "
+               "a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). "
+               "Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS")
+    elif keys["TOOL_RESEARCH_PIPE_SECRET"] in [keys.raw.get(other) for other in others]:
+        yield (f"TOOL_RESEARCH_PIPE_SECRET must differ from {tool_names.listed(others)}: the "
+               "entry's secret has its own Secret, rotation and readers")
+
+
+def _tools_have_one_tag(keys: Keys) -> Iterator[str]:
+    """A user has one audit tag on every audit line: the z/OS read's while reads are on, the entry's own otherwise."""
+    tag = keys["TOOL_RESEARCH_AUDIT_SECRET"], keys["TOOL_RESEARCH_AUDIT_SECRET_KEY"]
+    if keys["ZOS_READ_ENABLED"]:
+        if tag[0] and tag != (keys["ZOS_READ_AUDIT_SECRET"], keys["ZOS_READ_AUDIT_SECRET_KEY"]):
+            yield ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the "
+                   "same data key, while ZOS_READ_ENABLED=true: a user has one audit tag on every "
+                   "audit line (ADR-0017 D4). Clear TOOL_RESEARCH_AUDIT_SECRET, or set it and "
+                   "TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
+    elif not tag[0] and keys["OPENWEBUI_ENABLED"]:
+        yield ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while "
+               "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
+               "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
+               "and set it, or clear TOOL_RESEARCH_TOOLS")
+
+
+def _tools_are_qualified(keys: Keys) -> Iterator[str]:
+    if any(tool in TOOL_RESEARCH_TOOL_SOURCES and tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in keys["TOOL_RESEARCH_TOOLS"]):
+        yield ("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
+               "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
+               "shown. Remove it from TOOL_RESEARCH_TOOLS")
+
+
+# ADR-0017 D4's guards of the tools that read through a gateway, whose second caller the agent is. Who may use them are the
+# groups that the gateway's own rules require (_gateway_has_groups).
+
+
+def _names_and_remedy(name: str) -> tuple[str, str]:
+    tools = GATEWAYS[name].tools
+    return (f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tools, 'or')}",
+            f"or remove {tool_names.listed(tools)} from TOOL_RESEARCH_TOOLS")
+
+
+def _tools_have_their_gateway(keys: Keys, name: str) -> Iterator[str]:
+    gateway, (named, remove) = GATEWAYS[name], _names_and_remedy(name)
+    if not keys[f"{name}_GATEWAY_ENABLED"]:
+        yield (f"{named} without {name}_GATEWAY_ENABLED=true: the {gateway.reads} through the {gateway.title} gateway, as its "
+               f"second caller (ADR-0017 D4; {gateway.adr}). Set {name}_GATEWAY_ENABLED=true, {remove}")
+
+
+def _tools_callers_are_ours(keys: Keys, name: str) -> Iterator[str]:
+    named, remove = _names_and_remedy(name)
+    paths = (f"the agent's callers are limited to this namespace while it can {GATEWAYS[name].does} (ADR-0017 D4; "
+             f"ADR-0012 D3 guard (c)); change it, {remove}")
+    if not keys["AGENT_NETWORK_POLICY"]:
+        yield f"{named} with AGENT_NETWORK_POLICY=false: {paths}"
+    if keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
+        yield f"{named} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}"
+
+
+def _agent_has_its_bearer(keys: Keys, name: str) -> Iterator[str]:
+    named, remove = _names_and_remedy(name)
+    key = f"TOOL_RESEARCH_{name}_SECRET"
+    others = (f"{name}_GATEWAY_SECRET", *(("TOOL_RESEARCH_SPLUNK_SECRET",) if name == "GITLAB" else ()),
+              "TOOL_RESEARCH_PIPE_SECRET", "TOOL_RESEARCH_AUDIT_SECRET")
+    if not keys[key]:
+        yield (f"{named} without {key}: the agent calls the {GATEWAYS[name].title} gateway with a bearer secret of its own, never "
+               f"Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it, {remove}")
+    elif keys[key] in [keys.raw.get(other) for other in (*others, *_ZOS_SECRETS)]:
+        yield (f"{key} must differ from {', '.join(others)} and every z/OS read Secret: the "
+               "agent's gateway secret has its own Secret, rotation and readers")
+
+
+def _gitlab_readers_sign_in(keys: Keys) -> Iterator[str]:
+    named, remove = _names_and_remedy("GITLAB")
+    if not key_forms.items(keys.raw.get("OPENWEBUI_OIDC_ALLOWED_ROLES", "")):
+        yield (f"{named} without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed sign-in role establishes who reaches the tools "
+               f"(ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in roles, {remove}")
+
+
+def _splunk_searches(keys: Keys) -> dict[str, Any] | None:
+    """`backend` of the gateway's configuration; None for a file that is missing or that the gateway's own rules refuse,
+    which say so: nothing is claimed of what such a file holds."""
+    text = keys["SPLUNK_GATEWAY_CONFIG_FILE"]
     try:
-        doc = json.loads(Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])
-        backend = doc["backend"]
-        allowed, templates = backend["allowed_indexes"], backend.get("templates")
-    except (ValueError, KeyError, TypeError, AttributeError):
-        backend, allowed, templates = {}, [], None
-    own = isinstance(templates, list) and any(
-        isinstance(t, dict) and t.get("offer_to_agent") is True for t in templates)
-    if not smf and not own:
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
-                         "TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 and "
-                         "TOOL_RESEARCH_SPLUNK_SMF62_64 (the gateway's SMF templates have no default site names, "
-                         "ADR-0017 D3), or mark a template of your own with offer_to_agent in "
-                         "SPLUNK_GATEWAY_CONFIG_FILE, or remove splunk_search from TOOL_RESEARCH_TOOLS")
-    # The gateway searches only its allowed indexes and refuses to start with an SMF index
-    # outside them (one replica: the Team model's tools would go down with it).
-    for source, site_names in smf.items():
-        if not isinstance(allowed, list) or site_names["index"] not in allowed:
-            raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
-                             "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
-                             "the value is not shown")
-    if smf and isinstance(backend.get("max_window_s"), int) and backend["max_window_s"] < 86400:
-        raise ValueError("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
-                         "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
-    return {"secretName": secret, "smf": smf}
-
-
-def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
-    """splunk_explore beside splunk_search, whose guards it shares, and with a catalogue in the gateway's
-    configuration. What the catalogue holds the gateway's own rules have checked by now (_splunk_backend); what it claims
-    of Splunk only --check-catalogue --run compares."""
-    if "splunk_search" not in tools:
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
-                         "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
-                         "remove splunk_explore from it")
-    try:
-        catalogue = json.loads(Keys(values)["SPLUNK_GATEWAY_CONFIG_FILE"])["backend"]["catalogue"]
+        backend = json.loads(text)["backend"]
     except (ValueError, KeyError, TypeError):
-        catalogue = None
-    if not isinstance(catalogue, dict):
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
-                         "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
-                         "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
+        return None
+    return backend if isinstance(backend, dict) else None
 
 
-def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
-    """ADR-0017 D4's render guards of the GitLab reads, in the chart helper's order:
-    the agent is the GitLab gateway's second caller (ADR-0014 D4 as amended), with a bearer
-    Secret of its own, closed caller paths and listed sign-in roles. Who may use the tools is
-    GITLAB_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
-    named = f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.of('gitlab'), 'or')}"
-    remove = f"or remove {tool_names.listed(tool_names.of('gitlab'))} from TOOL_RESEARCH_TOOLS"
-    if not parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False):
-        raise ValueError(f"{named} without GITLAB_GATEWAY_ENABLED=true: the "
-                         "tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
-                         f"GITLAB_GATEWAY_ENABLED=true, {remove}")
-    paths = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
-             f"guard (c)); change it, {remove}")
-    if not Keys(values)["AGENT_NETWORK_POLICY"]:
-        raise ValueError(f"{named} with AGENT_NETWORK_POLICY=false: {paths}")
-    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
-        raise ValueError(f"{named} with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {paths}")
-    if not secret:
-        raise ValueError(f"{named} without TOOL_RESEARCH_GITLAB_SECRET: the "
-                         "agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 "
-                         f"D4). Create the Secret (key agent-secret) and set it, {remove}")
-    others = ("GITLAB_GATEWAY_SECRET", "TOOL_RESEARCH_SPLUNK_SECRET", "TOOL_RESEARCH_PIPE_SECRET",
-              "TOOL_RESEARCH_AUDIT_SECRET", "ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET", "ZOS_READ_PIPE_SECRET",
-              "ZOS_READ_AUDIT_SECRET")
-    if secret in [values.get(key, "") for key in others]:
-        raise ValueError("TOOL_RESEARCH_GITLAB_SECRET must differ from GITLAB_GATEWAY_SECRET, "
-                         "TOOL_RESEARCH_SPLUNK_SECRET, TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every "
-                         "z/OS read Secret: the agent's gateway secret has its own Secret, rotation and readers")
-    allowed = [role.strip() for role in values.get("OPENWEBUI_OIDC_ALLOWED_ROLES", "").split(",") if role.strip()]
-    if not allowed:
-        raise ValueError(f"{named} without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
-                         "listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). "
-                         f"Set the sign-in roles, {remove}")
+def _splunk_has_a_search(keys: Keys) -> Iterator[str]:
+    backend = _splunk_searches(keys)
+    if backend is None or any(keys.raw.get(key, "").strip() for key in key_forms.SMF_KEYS.values()):
+        return
+    templates = backend.get("templates")
+    if not isinstance(templates, list) or not any(isinstance(one, dict) and one.get("offer_to_agent") is True for one in templates):
+        yield ("TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
+               f"{tool_names.listed(key_forms.SMF_KEYS.values())} (the gateway's SMF templates have no default site names, "
+               "ADR-0017 D3), or mark a template of your own with offer_to_agent in "
+               "SPLUNK_GATEWAY_CONFIG_FILE, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+
+
+def _smf_is_admitted(keys: Keys) -> Iterator[str]:
+    """The gateway searches only its allowed indexes and refuses to start with an SMF index outside them (one replica: the
+    Team model's tools would go down with it)."""
+    backend = _splunk_searches(keys)
+    sources = {key: keys[key] for key in keys.readable(*key_forms.SMF_KEYS.values()) if keys[key]}
+    if backend is None:
+        return
+    allowed, window = backend.get("allowed_indexes"), backend.get("max_window_s")
+    for key, names in sources.items():
+        if not isinstance(allowed, list) or names["index"] not in allowed:
+            yield (f"{key} index must be listed in backend.allowed_indexes of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to "
+                   "start otherwise (ADR-0015 D2); the value is not shown")
+    if sources and isinstance(window, int) and window < 86400:
+        yield ("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
+               "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
+
+
+def _splunk_may_take_long(keys: Keys) -> Iterator[str]:
+    """ADR-0017 D6 and D10 step 5: the recorded check lifts the interim bound of the deadline, which then lies between 300 s
+    and the route timeout."""
+    if not (tunables.long_answers_allowed(keys.raw) and (
+            keys["TOOL_RESEARCH_DEADLINE_S"] or keys["REQUEST_DEADLINE_S"]) > OPERATION_DEADLINE_INTERIM_S):
+        yield ("TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+               "answer that may take longer than 300 s (D10 step 5). It needs LONG_ANSWER_CHECK_PASSED=true (set it once "
+               "sh scripts/airgap/long_answer_check.sh has passed) and an operation "
+               "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
+               "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+
+
+def _explore_has_a_catalogue(keys: Keys) -> Iterator[str]:
+    """splunk_explore stands beside splunk_search, whose guards it shares. What the catalogue holds are the gateway's own rules
+    (_splunk_backend); what it claims of Splunk only --check-catalogue --run compares."""
+    if not _agent_calls(keys, "splunk_explore"):
+        return
+    backend = _splunk_searches(keys)
+    if not _agent_calls(keys, "splunk_search"):
+        yield ("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
+               "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
+               "remove splunk_explore from it")
+    if backend is not None and not isinstance(backend.get("catalogue"), dict):
+        yield ("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
+               "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
+               "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
 
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
 # these scripts run on the bastion without the agent package (`python3 -I`), so they cannot
-# ask it. Its numbers, by the agent's Setting names, are site tunables: `tunables.effective`
-# gives each as the agent pod will hold it, the operator's value when the key is set and the
-# agent's default otherwise (the registry holds the defaults, and its tests check them
-# against the agent's Settings). No tool timeout is among them: the agent's rule counts none
+# ask it. Its numbers, by the agent's Setting names, are site tunables, each as the agent pod will
+# hold it. No tool timeout is among them: the agent's rule counts none
 # (at run time it cuts a call still running when the answer's reserved time begins). Tests
 # drive this rule and the agent's Settings with one table.
 TOOL_RESEARCH_RULE_SETTINGS = (
@@ -1299,8 +1270,7 @@ def _tool_research_numbers(settings: Mapping[str, float]) -> dict[str, float]:
     unknown = sorted(set(settings) - set(TOOL_RESEARCH_RULE_SETTINGS))
     if unknown:
         raise TypeError(f"not a number of the tool-research start-up rule: {', '.join(unknown)}")
-    defaults = tunables.effective({})
-    return {**{name: float(defaults[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}, **settings}
+    return {**{name: float(Keys({})[name.upper()]) for name in TOOL_RESEARCH_RULE_SETTINGS}, **settings}
 
 
 def tool_research_needed_s(**settings: float) -> float:
@@ -1315,173 +1285,88 @@ def tool_research_starts(request_deadline_s: float, **settings: float) -> bool:
     """Whether the agent starts with the mode on: the request deadline is set, and the seconds
     the mode needs are strictly below the mode's own deadline when one is set, else below the
     request deadline."""
-    own = _tool_research_numbers(settings)["tool_research_deadline_s"]
-    deadline = own if own > 0 else request_deadline_s
+    own_deadline = _tool_research_numbers(settings)["tool_research_deadline_s"]
+    deadline = own_deadline if own_deadline > 0 else request_deadline_s
     return request_deadline_s > 0 and tool_research_needed_s(**settings) < deadline
 
 
+def _research_is_below_the_interim_bound(keys: Keys) -> Iterator[str]:
+    if (not tunables.long_answers_allowed(keys.raw) and keys["TOOL_RESEARCH_DEADLINE_S"] <= 0
+            and keys["REQUEST_DEADLINE_S"] >= OPERATION_DEADLINE_INTERIM_S):
+        yield (f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
+               "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an answer may "
+               f"take {OPERATION_DEADLINE_INTERIM_S} s or more only where sh scripts/airgap/long_answer_check.sh has "
+               "passed (ADR-0017 D6). Then set LONG_ANSWER_CHECK_PASSED=true; else set TOOL_RESEARCH_DEADLINE_S, lower "
+               "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+
+
+def _research_starts(keys: Keys) -> Iterator[str]:
+    """A selection that the agent would refuse to start with. Either deadline of a turn stays below the route timeout and,
+    until the paced check is recorded, below ADR-0017 D6's interim 300 s."""
+    held = {name: float(keys[name.upper()]) for name in TOOL_RESEARCH_RULE_SETTINGS}
+    stage, reserve, own_deadline = held.values()
+    route, deadline, needed = keys["ROUTE_TIMEOUT_S"], keys["REQUEST_DEADLINE_S"], tool_research_needed_s(**held)
+    ceiling = route if tunables.long_answers_allowed(keys.raw) else min(route, OPERATION_DEADLINE_INTERIM_S)
+    if tool_research_starts(deadline, **held):
+        return
+    # REQUEST_DEADLINE_S is whole seconds below the ceiling, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum
+    # that reaches it fits under no deadline, so the refusal names the sum's keys instead.
+    highest = ceiling - 1
+    if needed >= highest:
+        yield ("TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S "
+               f"below {highest}: the agent refuses to start unless its stage budget ({stage:g} s) plus its "
+               f"answer reserve ({reserve:g} s) is strictly below the operation deadline (ADR-0017 D2, D6), and "
+               f"no deadline above {highest} can be set. Lower TOOL_RESEARCH_STAGE_BUDGET_S or "
+               "TOOL_RESEARCH_ANSWER_RESERVE_S, or set TOOL_RESEARCH_ENABLED=false")
+    elif own_deadline > 0 and deadline <= 0:
+        yield ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 0: the agent refuses to start with the "
+               "mode on and no request deadline, whatever TOOL_RESEARCH_DEADLINE_S is (ADR-0017 D2, D6). Set "
+               "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+    elif own_deadline > 0:
+        yield (f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed:g}: the agent refuses "
+               f"to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
+               "strictly below the mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
+               "TOOL_RESEARCH_ENABLED=false")
+    else:
+        yield (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
+               f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
+               f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
+               f"{ceiling}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+
+
+def _while_it_reads(source: str, texts: Callable[..., Iterable[str]], *of: str) -> Check:
+    """`texts` while the mode is on with a tool of `source`, "" for any tool."""
+    return rule(lambda keys: texts(keys, *of) if keys["TOOL_RESEARCH_ENABLED"] and (
+        source in research_sources(keys) if source else keys["TOOL_RESEARCH_TOOLS"]) else ())
+
+
+RESEARCH_CHECKS = (
+    own_at("toolResearch."), _tools_are_ours, _zos_tools_can_read,
+    *(_while_it_reads("", texts) for texts in (_tools_have_the_pipes_secret, _tools_have_one_tag)),
+    *(_while_it_reads(name.lower(), texts, name) for name in GATEWAYS for texts in (
+        _tools_have_their_gateway, _tools_callers_are_ours, _agent_has_its_bearer)),
+    _while_it_reads("gitlab", _gitlab_readers_sign_in),
+    *(_while_it_reads("splunk", texts) for texts in (_splunk_has_a_search, _smf_is_admitted)),
+    *(_while_on("TOOL_RESEARCH_ENABLED", texts) for texts in (
+        lambda keys: refusals(keys.raw, *REQUEST_CHECKS), _research_is_below_the_interim_bound, _research_starts)),
+    *(_while_it_reads("splunk", texts) for texts in (_splunk_may_take_long, _explore_has_a_catalogue)),
+    _while_it_reads("", _tools_are_qualified))
+
+
 def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `toolResearch` values, or None while the mode is off (off writes nothing but
-    the paced-check record, which the mode deadline's lifted range needs at every layer).
-    ADR-0017 D10 refuses a tool switch without the mode switch or without its render guards
-    (D4); dataset_read's guards are the z/OS read's, which `zos_read_config` owns, so call
-    that owner first. A name outside the closed list is refused whatever the switch says.
-    A listed tool needs the entry's own Secret, whatever the z/OS read's switch says, and
-    one audit-tag key: the z/OS read's while reads are on, the entry's own otherwise.
-    splunk_search's guards are the gateway's caller rules (_tool_research_splunk), and the
-    GitLab reads' the GitLab gateway's (_tool_research_gitlab).
-    A selection the agent would refuse to start with is refused here, before any change."""
-    enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
-    pipe_secret = Keys(values)["TOOL_RESEARCH_PIPE_SECRET"]
-    audit_secret = Keys(values)["TOOL_RESEARCH_AUDIT_SECRET"]
-    audit_key = Keys(values)["TOOL_RESEARCH_AUDIT_SECRET_KEY"]
-    # splunk_search's inputs are checked and written whenever set; the chart renders them only
-    # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
-    splunk_secret = Keys(values)["TOOL_RESEARCH_SPLUNK_SECRET"]
-    paced_check = tunables.long_answers_allowed(values)
-    gitlab_secret = Keys(values)["TOOL_RESEARCH_GITLAB_SECRET"]
-    smf: dict[str, dict[str, object]] = {}
-    for source, smf_key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items():
-        site_names = _smf_site_names(source, values.get(smf_key, ""))
-        if site_names is not None:
-            smf[source] = site_names
-    tools = list(dict.fromkeys(key_forms.items(values.get("TOOL_RESEARCH_TOOLS", ""))))
-    if any(tool not in TOOL_RESEARCH_TOOL_SOURCES for tool in tools):
-        raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
-                         "(ADR-0017 D3); tool names are not shown")
-    if tools and not enabled:
-        raise ValueError("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the "
-                         "mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
-    # Each guard is its source's, so it holds for every tool of that source.
-    sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
-    if "zos" in sources and not parse_strict_bool(
-            "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')} without "
-                         "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
-                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
-                         f"{tool_names.listed(tool_names.ZOS_TOOLS)} from TOOL_RESEARCH_TOOLS")
-    # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
-    # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
-    # the bridge's would leave empty is refused instead of deployed as a mode that refuses
-    # every turn. The bridge's list is the effective one, its default set when the key is unset.
-    registered = Keys(values)["ZOS_READ_ENABLED_TOOLS"]
-    unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
-    if unregistered:
-        raise ValueError(f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')} that "
-                         "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
-                         "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
-                         "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
-                         "remove it from TOOL_RESEARCH_TOOLS")
-    if not enabled:
-        # The paced-check record lifts the mode deadline's range (tunables.py) whatever the
-        # switch says, so the chart and the agent get it too: the ingest and generations
-        # renders switch the mode off and keep the deadline keys.
-        return {"splunk": {"pacedCheck": True}} if paced_check else None
-    # The mode's own secret and one audit tag are what the agent takes a tool-research request
-    # by (app.require_tool_research, live_state.entry_tag), with z/OS reads on or
-    # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
-    # those are all a read in the mode needs: the refusal above is what keeps it behind them.
-    if tools:
-        zos_on = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
-        if not pipe_secret:
-            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers "
-                             "a tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). "
-                             "Create the Secret (key pipe-secret) and set it, or clear TOOL_RESEARCH_TOOLS")
-        others = [values.get(key, "") for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET",
-                                                 "ZOS_READ_PIPE_SECRET", "ZOS_READ_AUDIT_SECRET")]
-        if pipe_secret in (*others, audit_secret):
-            raise ValueError("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, "
-                             "ZOS_READ_PIPE_SECRET, ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the "
-                             "entry's secret has its own Secret, rotation and readers")
-        if zos_on:
-            # One audit tag for a user on every audit line: the read's key, named again or not.
-            zos_key = Keys(values)["ZOS_READ_AUDIT_SECRET_KEY"]
-            if audit_secret and (audit_secret, audit_key) != (values.get("ZOS_READ_AUDIT_SECRET", ""), zos_key):
-                raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the "
-                                 "same data key, while ZOS_READ_ENABLED=true: a user has one audit tag on every "
-                                 "audit line (ADR-0017 D4). Clear TOOL_RESEARCH_AUDIT_SECRET, or set it and "
-                                 "TOOL_RESEARCH_AUDIT_SECRET_KEY to the z/OS read's")
-        elif not audit_secret and parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
-            raise ValueError("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while "
-                             "ZOS_READ_ENABLED=false: the docs Pipe tags every tool-research call with a keyed "
-                             "audit tag (ADR-0017 D4) and makes no such call without its key. Create the Secret "
-                             "and set it, or clear TOOL_RESEARCH_TOOLS")
-    if "splunk" in sources:
-        _tool_research_splunk(values, splunk_secret, smf)
-    if "gitlab" in sources:
-        _tool_research_gitlab(values, gitlab_secret)
-    splunk = {**({"secretName": splunk_secret} if splunk_secret else {}), **({"smf": smf} if smf else {}),
-              **({"pacedCheck": True} if paced_check else {})}
-    # The deadline as the agent pod will get it: the operator's key, else the chart default.
-    # `request_overrides` keeps its own refusals of a malformed key.
-    deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    # The rule's own numbers as the pod will hold them; a set key outside its range is
-    # refused here with its fixed message.
-    held = tunables.effective(values)
-    rule = {name: float(held[name]) for name in TOOL_RESEARCH_RULE_SETTINGS}
-    # Either deadline of a tool-research turn stays below the route timeout and, until the
-    # paced check is recorded, below ADR-0017 D6's interim 300 s, whichever is lower; the
-    # recorded check lifts the interim bound (decided 2026-12-10).
-    ceiling = route_timeout(values) if paced_check else min(route_timeout(values), OPERATION_DEADLINE_INTERIM_S)
-    if not paced_check and rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
-        raise ValueError(
-            f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
-            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an answer may "
-            f"take {OPERATION_DEADLINE_INTERIM_S} s or more only where sh scripts/airgap/long_answer_check.sh has "
-            "passed (ADR-0017 D6). Then set LONG_ANSWER_CHECK_PASSED=true; else set TOOL_RESEARCH_DEADLINE_S, lower "
-            "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
-    if not tool_research_starts(deadline, **rule):
-        stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
-        needed = tool_research_needed_s(**rule)
-        own = rule["tool_research_deadline_s"]
-        # The highest deadline either key takes: REQUEST_DEADLINE_S is whole seconds below the
-        # ceiling, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum that
-        # reaches it fits under no deadline, so the refusal names the sum's keys instead.
-        highest = ceiling - 1
-        if needed >= highest:
-            raise ValueError(
-                "TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S "
-                f"below {highest}: the agent refuses to start unless its stage budget ({stage:g} s) plus its "
-                f"answer reserve ({reserve:g} s) is strictly below the operation deadline (ADR-0017 D2, D6), and "
-                f"no deadline above {highest} can be set. Lower TOOL_RESEARCH_STAGE_BUDGET_S or "
-                "TOOL_RESEARCH_ANSWER_RESERVE_S, or set TOOL_RESEARCH_ENABLED=false")
-        if own > 0 and deadline <= 0:
-            raise ValueError(
-                "TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 0: the agent refuses to start with the "
-                "mode on and no request deadline, whatever TOOL_RESEARCH_DEADLINE_S is (ADR-0017 D2, D6). Set "
-                "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
-        if own > 0:
-            raise ValueError(
-                f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed:g}: the agent refuses "
-                f"to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
-                "strictly below the mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
-                "TOOL_RESEARCH_ENABLED=false")
-        raise ValueError(
-            f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
-            f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
-            f"strictly below the request deadline (ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below "
-            f"{ceiling}. Set REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
-    # ADR-0017 D6 and D10 step 5: no Splunk tool before the paced check and an approved
-    # operation deadline above 300 s. The recorded check lifts the interim bound above, so the
-    # deadline then lies between 300 s and the route timeout (ROUTE_TIMEOUT_S of 302 or more).
-    operation_deadline = rule["tool_research_deadline_s"] or deadline
-    if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
-        raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
-    if "splunk_explore" in tools:
-        _tool_research_explore(values, tools)
-    if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
-        raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
-                         "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
-                         "shown. Remove it from TOOL_RESEARCH_TOOLS")
-    # A Secret reference is written only when the operator names one, so a selection
-    # without one writes what it did.
-    return {
-        "enabled": True, "tools": tools,
-        **({"pipeSecret": {"secretName": pipe_secret}} if pipe_secret else {}),
-        **({"auditKey": {"secretName": audit_secret, "key": audit_key}} if audit_secret else {}),
-        **({"splunk": splunk} if splunk else {}),
-        **({"gitlab": {"secretName": gitlab_secret}} if gitlab_secret else {}),
-    }
+    """The chart's `toolResearch` values, or None while the mode is off. Off writes nothing but the paced-check record, which
+    lifts the mode deadline's range (tunables.py) at every layer: the ingest and generations renders switch the mode off and
+    keep the deadline keys."""
+    require(values, *RESEARCH_CHECKS)
+    paced = {"pacedCheck": True} if tunables.long_answers_allowed(values) else {}
+    one = block(values, "toolResearch.", without=("toolResearch.splunk.pacedCheck",)).get("toolResearch")
+    if one is None:
+        return {"splunk": paced} if paced else None
+    if "secretName" not in one["auditKey"]:
+        del one["auditKey"]
+    if paced or "splunk" in one:
+        one["splunk"] = {**one.get("splunk", {}), **paced}
+    return dict(one)
 
 
 # The agent's start-up rule for research mode (config.Settings._research_mode_bounds, ADR-0013
@@ -1645,8 +1530,9 @@ def route_timeout(values: Mapping[str, str]) -> int:
     return int(Keys(values)["ROUTE_TIMEOUT_S"])
 
 
-REQUEST_CHECKS = (own("ROUTE_TIMEOUT_S", *names_at("request")), _research_ends_before_the_route, _requests_end_before_the_route,
-                  _bodies_fit_their_budget, _bodies_wait_less_than_the_route)
+REQUEST_CHECKS: tuple[Check, ...] = (
+    own("ROUTE_TIMEOUT_S", *names_at("request")), _research_ends_before_the_route, _requests_end_before_the_route,
+    _bodies_fit_their_budget, _bodies_wait_less_than_the_route)
 
 
 def request_overrides(values: Mapping[str, str]) -> dict[str, Any]:

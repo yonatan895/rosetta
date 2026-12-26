@@ -292,6 +292,76 @@ def _codec(key: str, raw: str) -> str:
     return raw
 
 
+# --- the site's names for the Splunk gateway's SMF templates (ADR-0017 D3) ---
+# One key holds the names of one source, name=value pairs with exactly the names of that source. The gateway's data file
+# owns the rule for a field name and what a source may have besides. No text shows a name or a value of the site.
+
+_SMF_COMMON = ("index", "sourcetype", "retention_days", "job")
+SMF_NAMES: dict[str, tuple[str, ...]] = {
+    "smf30": (*_SMF_COMMON, "step", "procstep", "program", "completion", "abend", "subtype"),
+    "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
+    "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
+}
+SMF_KEYS = {source: next(row.name for row in OPERATOR_KEYS_BY_NAME.values() if row.helm_path == f"toolResearch.splunk.smf.{source}")
+            for source in SMF_NAMES}
+_SMF_SHAPES = {
+    "index": (r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}", "must be 1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with '-'"),
+    "sourcetype": (r"[A-Za-z0-9_.:-]{1,128}", "must be 1 to 128 of A-Z, a-z, 0-9, '_', '.', ':' or '-'"),
+    "retention_days": (r"0{0,2}[1-9]|0?[1-9][0-9]|[12][0-9]{2}|3[0-5][0-9]|36[0-6]", "must be an integer from 1 to 366"),
+}
+
+
+def smf_data(key: str) -> Any:
+    """One block of the gateway's SMF data file, in this checkout."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src", "rosetta", "gateways",
+                               "smf_templates.json"), encoding="utf-8") as handle:
+            return json.load(handle)[key]
+    except (OSError, ValueError, KeyError):
+        raise ValueError("the Splunk gateway's SMF templates file (src/rosetta/gateways/smf_templates.json) "
+                         "is missing or unreadable in this checkout") from None
+
+
+def smf_field_name_ok(field: str, value: str) -> bool:
+    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+    rule, lower = smf_data("site_field_names"), value.lower()
+    if re.fullmatch(rule["pattern"], value) is None or lower in rule["reserved"] or re.fullmatch(rule["reserved_pattern"], lower):
+        return False
+    return lower not in rule["template_names"] or lower == rule["own_names"].get(field)
+
+
+def _smf_names(key: str, raw: str) -> dict[str, object] | None:
+    """None offers none of the source's templates."""
+    if not raw.strip():
+        return None
+    source = next(source for source, name in SMF_KEYS.items() if name == key)
+    wanted, optional = SMF_NAMES[source], smf_data("sources")[source].get("optional", {})
+    names: dict[str, object] = {}
+    for item in filter(None, (part.strip() for part in raw.split(","))):
+        name, _, value = (part.strip() for part in item.partition("="))
+        if not name or not value:
+            raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
+        if name not in (*wanted, *optional):
+            also = f", and optionally {', '.join(optional)}" if optional else ""
+            raise ValueError(f"{key} may name only {', '.join(wanted)}{also}; the other name is not shown")
+        if name in names:
+            raise ValueError(f"{key} names one of its site names twice; the value is not shown")
+        pattern = optional.get(name, {}).get("pattern", "")
+        shape, said = _SMF_SHAPES.get(name, (pattern, f"must match {pattern}"))
+        if shape and re.fullmatch(shape, value) is None:
+            raise ValueError(f"{key} {name} {said}; the value is not shown")
+        if not shape and not smf_field_name_ok(name, value):
+            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
+                             "'_' or single dots between them, and none of the names the Splunk gateway refuses (site_field_names in "
+                             "src/rosetta/gateways/smf_templates.json: search keywords, index and time "
+                             "modifiers, and the templates' own names); the value is not shown")
+        names[name] = int(value) if name == "retention_days" else value
+    missing = [name for name in wanted if name not in names]
+    if missing:
+        raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
+    return {name: names[name] for name in (*wanted, *optional) if name in names}
+
+
 # --- the files of the site ---
 
 
@@ -454,7 +524,7 @@ READERS: Mapping[str, Callable[[str, str], Any]] = {
     "data key": _shaped(r"[-._a-zA-Z0-9]+", "be a Secret data key (letters, digits, '-', '_', '.')", 253),
     "data sets": _or_security_product(data_sets), "libraries": libraries, "job names": _or_security_product(job_prefixes),
     "job owners": job_prefixes, "bridge tools": _bridge_tools, "nodes": _nodes, "IPv4": _ipv4, "port range": _port_range,
-    "codec": _codec, "sessions": lambda key, raw: _whole_number(key, raw) or None,
+    "SMF names": _smf_names, "tools": lambda _key, raw: list(dict.fromkeys(items(raw))), "codec": _codec, "sessions": lambda key, raw: _whole_number(key, raw) or None,
     "z/OS host": _shaped(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?", "be a host name or an IPv4 address (no scheme, port or path)", 253),
     "transport": _shaped("ftps|plain", "be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
     "data set form": _shaped(r"auto|(?://)?'\{dsn\}'", _NAME_FORM.format("{dsn} between two quotes"), 32),
