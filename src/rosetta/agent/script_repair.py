@@ -11,28 +11,33 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from itertools import zip_longest
 from textwrap import TextWrapper
 from typing import Final
 
 from rosetta.agent.script_check import (
     _BEHIND_16,
     _KEYWORD_RE,
+    _LABEL,
     _LAST,
     _MACHINE,
     _NO_OPERAND,
     _PLAIN,
     _REGISTER_RE,
     _RUNS_PAST,
-    _SEQUENCE_RE,
+    _SYMBOL_RE,
     _UNDEFINED,
     _WITH_SYMBOLS,
     Check,
     Finding,
+    _card,
     _hlasm_field,
     _HlasmReader,
+    _meant_label,
     _operand_end,
     _read_jcl,
     _rexx_parts,
@@ -57,9 +62,21 @@ class _Text:
     lines: Sequence[str]
     at: int = 0  # how many of them are in `out`
     out: list[str] = field(default_factory=list)
+    cards: list[str] = field(init=False)  # the lines without the numbers in their columns 73 to 80
+
+    def __post_init__(self) -> None:
+        self.cards = [line if len(line) > RECORD else _card(line) for line in self.lines]
 
     def replace(self, first: int, end: int, new: Sequence[str]) -> None:
-        self.out += [*self.lines[self.at:first], *new]
+        """The numbers stay where they are. Nothing is replaced where a number can be the end of a word, or has no room."""
+        old = list(zip(self.lines[first:end], self.cards[first:end], strict=True))
+        numbers = [line[_LAST + 1:] if line != card else "" for line, card in old][:len(new)]
+        if (any(line != card and " " not in line[_LAST - 1:_LAST + 1] for line, card in old)
+                or any(number and len(line) > _LAST + 1 for line, number in zip(new, numbers, strict=False))):
+            return
+        self.out += [*self.lines[self.at:first],
+                     *(f"{line:<{_LAST + 1}}{number}" if number else line
+                       for line, number in zip_longest(new, numbers, fillvalue=""))]
         self.at = end
 
     def whole(self) -> list[str]:
@@ -197,24 +214,50 @@ def _last_comma(piece: str) -> int:
 
 
 def _hlasm_columns(lines: list[str]) -> list[str]:
-    reader = _HlasmReader(Check("HLASM"))
-    reader.read(lines)
-    if (reader.check.skipped or not _OTHER_LINES.isdisjoint(read.operation for read in reader.out)
-            or any(_SEQUENCE_RE.fullmatch(line[_LAST + 1:RECORD]) for line in lines)):
+    reader, text = _HlasmReader(Check("HLASM")), _Text(lines)
+    cards = text.cards
+    reader.read(cards)
+    if reader.check.skipped or not _OTHER_LINES.isdisjoint(read.operation for read in reader.out):
         return lines
-    begins, text = [read.number for read in reader.out], _Text(lines)
-    for number in sorted({finding.line for finding in reader.check.findings} | _too_long(lines)):
-        if lines[number - 1].startswith(("*", ".*")):
-            behind = "".join(lines[number:number + 1])
+    begins = [read.number for read in reader.out]
+    for number in sorted({finding.line for finding in reader.check.findings} | _too_long(cards)):
+        if cards[number - 1].startswith(("*", ".*")):
+            behind = "".join(cards[number:number + 1])
             if number > text.at and (behind[:15].strip() or not behind):  # else the comment goes on there
-                text.replace(number - 1, number, _shorter(lines[number - 1]))
+                text.replace(number - 1, number, _shorter(cards[number - 1]))
         elif place := bisect_right(begins, number):
-            while place > 1 and _only_operand(lines, begins[place - 1] - 1):
+            while place > 1 and _only_operand(cards, begins[place - 1] - 1):
                 place -= 1
             first = begins[place - 1] - 1
-            if first >= text.at and (read := _hlasm_statement(lines, first)):
+            if first >= text.at and (read := _hlasm_statement(cards, first)):
                 text.replace(first, *read)
     return text.whole()
+
+
+def _hlasm_labels(lines: list[str]) -> list[str]:
+    """The labels that the check calls wrong, in their form. Alone in its line one gets DS 0H, if a branch goes to it and a
+    machine instruction follows: before data that would give it another length, before a macro perhaps another address,
+    and a field that has lost its DS is no place in the code."""
+    told = _texts("hlasm", lines)
+    reader = _HlasmReader(Check("HLASM"))
+    reader.read(lines)
+    names, new = Counter(_meant_label(read) or read.name for read in reader.out), list(lines)
+    targets = {name for read in reader.out if read.operation in _MACHINE and read.operation[0] in "BJ"
+               for name in _SYMBOL_RE.findall(read.operand.upper())}
+    for read, behind in zip_longest(reader.out, reader.out[1:]):
+        label, line = _meant_label(read), lines[read.number - 1]
+        if _LABEL.format(label) not in told or names[label] > 1:
+            continue
+        if not read.name:
+            indent = len(line) - len(line.lstrip())
+            line = line[indent:indent + len(label)] + " " * indent + line[indent + len(label):]
+        elif read.operation:
+            line = line.replace(":", " ", 1)
+        elif label in targets and behind and behind.operation in _MACHINE and _card(line).upper() == read.name:
+            head = f"{line[:len(label)]:<8} DS    0H"
+            line = head + line[len(head):] if len(head) <= _LAST else line
+        new[read.number - 1] = line
+    return new
 
 
 def _hlasm_registers(lines: list[str]) -> list[str]:
@@ -224,8 +267,8 @@ def _hlasm_registers(lines: list[str]) -> list[str]:
         return lines
     reader = _HlasmReader(Check("HLASM"))
     reader.read(lines)
-    own = {read.name: (read.operation, read.operand.split(",")[0]) for read in reader.out
-           if _REGISTER_RE.fullmatch(read.name)}
+    own = {name: (read.operation, read.operand.split(",")[0]) for read in reader.out
+           if _REGISTER_RE.fullmatch(name := _meant_label(read) or read.name)}
     ends = [read.number for read in reader.out if read.operation == "END"]
     if len(ends) != 1 or any(told != ("EQU", name[1:]) for name, told in own.items()):
         return lines
@@ -252,7 +295,7 @@ def _rexx_comments(lines: list[str]) -> list[str]:
         text = code[start:end]
         marks = text.count("/*")
         if end < 0 or not marks or "\n" in text and len(_PLAIN_MARK_RE.findall(text)) < marks:
-            return lines
+            break
         new = text.replace("/*", "/ *")
         if "\n" not in text and new.endswith(" " * (marks + 1)):
             new = new[:-marks]
@@ -384,18 +427,19 @@ def _jcl_comma(piece: str) -> int:
 
 
 def _jcl_columns(lines: list[str]) -> list[str]:
-    check = Check("JCL")
-    job, text = _read_jcl(lines, check), _Text(lines)
-    if any(_SEQUENCE_RE.fullmatch(line[_LAST + 1:RECORD]) for line in lines) or all(line[:1] in ("", " ") for line in lines):
+    check, text = Check("JCL"), _Text(lines)
+    cards = text.cards
+    job = _read_jcl(cards, check)
+    if all(line[:1] in ("", " ") for line in lines):
         return lines
     statement = {number: first for first, numbers in job.parts.items() for number in range(first, numbers[-1] + 1)}
     wrong = {finding.line for finding in check.findings if finding.text in (_RUNS_PAST, _BEHIND_16)}
-    for number in sorted(wrong | _too_long(lines)):
+    for number in sorted(wrong | _too_long(cards)):
         first = statement.get(number, 0)
-        if first > text.at and (new := _jcl_statement(lines, job.parts[first])):
+        if first > text.at and (new := _jcl_statement(cards, job.parts[first])):
             text.replace(first - 1, job.parts[first][-1], new)
         elif not first and number in job.comments:
-            text.replace(number - 1, number, _jcl_shorter(lines[number - 1]))
+            text.replace(number - 1, number, _jcl_shorter(cards[number - 1]))
     return text.whole()
 
 
@@ -429,6 +473,7 @@ def _jcl_statement(lines: Sequence[str], numbers: Sequence[int]) -> list[str] | 
 _STEPS: Final[dict[str, tuple[tuple[Callable[[list[str]], list[str]], str], ...]]] = {
     "hlasm": (
         (_hlasm_columns, "text was moved into its columns: 1 to 71, a mark in 72, a continued operand from 16 on"),
+        (_hlasm_labels, "a label was put right: in column 1, without a colon, with an operation behind it (DS 0H)"),
         (_hlasm_registers, "an EQU was added for each register name that had none")),
     "rexx": (
         (_rexx_comments, "a /* in the text of a comment got a blank, so that the comment ends"),
@@ -462,7 +507,9 @@ def repaired(form: str, lines: Sequence[str]) -> Repaired:
     text is of another language, all lines stay as they are."""
     text, changed = [line.rstrip(" ") for line in lines], list[str]()
     check = check_script(form, "\n".join(text))
-    if check is not None and check.language == form.upper():
+    # With a number in its first line an exec is read without the columns 73 to 80.
+    numbered = form == "rexx" and any(_card(line) != line for line in text[:1])
+    if check is not None and check.language == form.upper() and not numbered:
         for step, words in _STEPS.get(form, ()):
             new = step(step(text))  # a line that was read as part of the one before can have a fault of its own
             if new != text:

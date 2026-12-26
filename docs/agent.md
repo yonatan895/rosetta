@@ -659,7 +659,7 @@ run, and no model is called.
 |---|---|
 | JCL | columns and continuation, statement form and names, quotes and parentheses, duplicate DD names in a step, pairs of IF/ENDIF and PROC/PEND |
 | REXX | comments, quotes, pairs of DO/SELECT and END |
-| HLASM | columns 16, 71 and 72; in a complete module also double labels, names that are not defined and a missing END |
+| HLASM | columns 16, 71 and 72; in a complete module also the form of labels, double labels, names that are not defined and a missing END |
 | C | comments, quotes, braces and brackets |
 
 - *The section* says what was checked, what was not and why, and at most 10 findings for each script. A rule that cannot be sure
@@ -675,9 +675,12 @@ run, and no model is called.
 
 **The repair of the form** (`agent/script_repair.py`) puts HLASM, REXX and JCL right without a model: lines in; lines out, in words
 what was changed, and what the check still finds. It starts only at a finding of the check or at a line of more than 80 characters,
-so every other text stays as it is, and it changes only what can be read in one way. It moves an operand, a remark, a mark in
-column 72 or a comment, divides a line, and adds an `EQU` for a register name. What the text says stays the same. Everything else
-stays a finding. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
+so every other text stays as it is. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
+
+*What it changes* is only what can be read in one way. It moves an operand, a remark, a mark in column 72, a label or a comment,
+divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone and that a branch goes to. Numbers in
+columns 73 to 80 stay there; an exec with one in its first line is not changed. What the text says stays the same, and everything
+else stays a finding.
 
 ## 6. Lifespan, pools, timeouts
 

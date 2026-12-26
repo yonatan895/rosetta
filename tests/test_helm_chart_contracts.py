@@ -4597,6 +4597,8 @@ REFUSED = {
         ("zosRead.enabled=true refused without zosRead.bridgeToken.secretName", {"zosRead.bridgeToken.secretName": ""}),
         ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", {"toolResearch.splunk.secretName": ""}),
         ("toolResearch.tools names splunk_search with nothing to search with", {"toolResearch.splunk.smf": {}}),
+        ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty",
+         {"zosRead.enabledTools": ["dataset_read", "jes_spool_read"]}),
         (f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", {"toolResearch.gitlab.secretName": ""}),
     ],
     "nobody named and no network policy": [
@@ -4773,14 +4775,17 @@ def _alone(missing: str, *names: str) -> list[tuple[str, ...]]:
 OF_BOTH_GATEWAYS = "teamTools.model.egress.cidrs", "gateway.apiKeySecretName", "models.reasoning.baseUrl, models.reasoning.model"  # the schema wants both or none
 ALONE = [list(filter(None, inputs)) for inputs in itertools.zip_longest(
     _alone(OWUI_MISSING, *OWUI_FAIL_CLOSED_KEYS),
-    [*_alone(SPLUNK_MISSING, *_each("teamTools.splunk.{}", "secretName", "config", "caBundle", "splunkEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS),
-     ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", "toolResearch.splunk.secretName")],
-    [*_alone(GITLAB_MISSING, *_each("teamTools.gitlab.{}", "secretName", "config", "caBundle", "gitlabEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS),
-     (f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", "toolResearch.gitlab.secretName")],
+    [*_alone(SPLUNK_MISSING, *_each("teamTools.splunk.{}", "secretName", "config", "caBundle", "splunkEgress.cidrs", "idpEgress.cidrs")),
+     ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", "toolResearch.splunk.secretName"),
+     *_alone(SPLUNK_MISSING, *OF_BOTH_GATEWAYS)],
+    # One place behind Splunk's list: in step, a check of GitLab's input that asks for Splunk's would find that one missing too.
+    [(f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", "toolResearch.gitlab.secretName"),
+     *_alone(GITLAB_MISSING, *_each("teamTools.gitlab.{}", "secretName", "config", "caBundle", "gitlabEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS)],
     [*_alone(ZOS_MISSING, *_each("zosRead.{}", "secretName", "datasetAllowlist", "ftp.host", "ftp.hostIp", "ftp.caBundle")),
      *((f"{ZOS_MISSING}zosRead.ftp.passivePorts. ", f"zosRead.ftp.passivePorts.{end}") for end in ("first", "last")),
      *((f"zosRead.enabled=true refused without {key}", key) for key in _each("zosRead.{}.secretName", "auditKey", "bridgeToken", "pipeSecret")),
-     ("toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName", "toolResearch.pipeSecret.secretName")])]
+     ("toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName", "toolResearch.pipeSecret.secretName"),
+     ("zosRead.auditKey.key must not be empty", "zosRead.auditKey.key")])]
 
 
 def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
@@ -4796,6 +4801,23 @@ def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
                 set_path(values, "toolResearch.tools", ["dataset_read"])  # a gateway that the agent calls needs none
         messages = refusals(values)
         assert [start for start, *_ in lacking if not any(message.startswith(start) for message in messages)] == [], sorted(messages)
+
+
+def test_the_agents_own_secret_for_a_gateway_is_none_of_the_other_secrets():
+    """Each other Secret alone: a name that falls out of one of the two lists is seen only then."""
+    secrets = {"toolResearch.pipeSecret": "rag-tools-pipe", "toolResearch.auditKey": "rag-tools-audit", "zosRead": "zos-read",
+               "zosRead.bridgeToken": "zos-bridge", "zosRead.pipeSecret": "zos-pipe", "zosRead.auditKey": "zos-audit"}
+    # Never the same name for both in one round: GitLab's list holds Splunk's secret too.
+    others = {"splunk": ["splunk-gw", *secrets.values()], "gitlab": [*secrets.values(), "gitlab-gw", "rag-tools-splunk"]}
+    for taken in itertools.zip_longest(*others.values()):
+        values = _everything()
+        for part, name in {"teamTools.splunk": "splunk-gw", "teamTools.gitlab": "gitlab-gw", **secrets}.items():
+            set_path(values, f"{part}.secretName", name)
+        for gateway, name in zip(others, taken, strict=True):
+            set_path(values, f"toolResearch.{gateway}.secretName", name or f"rag-tools-{gateway}")
+        wanted = {f"toolResearch.{gateway}.secretName must differ from " for gateway, name in zip(others, taken, strict=True) if name}
+        messages = refusals(values)
+        assert {start for start in wanted if any(message.startswith(start) for message in messages)} == wanted, taken
 
 
 def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):

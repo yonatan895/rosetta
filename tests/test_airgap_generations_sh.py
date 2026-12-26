@@ -137,6 +137,7 @@ case "$call" in
             if [ "$v" = null ]; then rm -f "cluster/${pair%=*}"; else put "${pair%=*}" "$v"; fi
         done
         scaled "$want"
+        [ "$kind-${AFTER_JOB:-}" != restore-scaled ] || scaled 1
         [ "$kind-${PAUSE_AT:-}" != stop-stop ] || pause ;;
     '-n test-ns get pods -l app=rag-agent '*)
         readable agent-pods
@@ -159,6 +160,7 @@ case "$call" in
         value pods
         [ "$v" = 0 ] ;;
     '-n test-ns rollout status deployment/rag-agent '*)
+        [ "${AFTER_JOB:-}" != not-ready ] || exit 1
         value replicas; put pods "$v" ;;
     '-n test-ns get deployments,statefulsets,replicasets,pods -o json')
         value replicas; replicas=$v
@@ -226,7 +228,12 @@ case "$call" in
         case "${JOB_OUTCOME:-}" in fail | hang) exec /bin/sleep 60 ;; esac
         until_there failed-pid
         [ "${JOB_OUTCOME:-}" != timeout ] || exit 1
-        job 'Complete=True,' 'Succeeded|' ;;
+        job 'Complete=True,' 'Succeeded|'
+        case "${AFTER_JOB:-}" in
+            unreadable) put unreadable-agent '' ;;
+            record) put prior two ;;
+            template) put image @OTHER_AGENT@; changed ;;
+        esac ;;
     '-n test-ns wait --for=condition=failed job/generations '*)
         if [ -n "${PROBE_EXIT_DELAY:-}" ]; then
             # A client that takes a while to end after TERM, as a real one can.
@@ -1249,6 +1256,22 @@ def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_re
     assert '"spec":{"replicas":2}' in result.stderr
     assert [p["spec"]["replicas"] for p in _patches(tree)] == [0, 2, 2, 2]  # the stop, then three attempts
     assert _agent(tree) == _held(agent)
+
+
+@pytest.mark.parametrize(("after", "said"), [
+    ("unreadable", "so a replica count held by a disposal could not be restored"),
+    ("record", "is not a replica count; the agent was not restored"),
+    ("template", "agent image changed after the agent was stopped"),
+    ("scaled", "could not be set back to 2 replica(s). Restore it with: "),
+    ("not-ready", "did not become ready within"),
+])
+def test_a_disposal_that_succeeds_without_its_agent_back_does_not_end_with_0(site, after, said):
+    """Nothing else is wrong here, so the exit code says that the chat is down."""
+    tree, _ = site
+    result = _dispose(tree, AFTER_JOB=after)
+    assert _get(tree, "job-generations") == "Complete=True,"
+    assert result.returncode == 1 and said in result.stderr, result.stdout + result.stderr
+    assert "agent ready" not in result.stdout
 
 
 def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):

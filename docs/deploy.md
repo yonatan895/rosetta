@@ -2739,7 +2739,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
 - **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
   MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
-  with stand-ins under MVS 3.8; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
+  with stand-ins; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
