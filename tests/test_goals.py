@@ -550,8 +550,8 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
     page = said(rig.order("result"))
     places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "will be built", "The tests.", "cannot show")]
     assert places == sorted(places)
-    rig.play(lambda rig: rig.order("answer", text="1: no, leave it out, 2. so be it, 3: no point"))
-    answer = '1 ("An empty key - proposed: it is counted"): no, leave it out, 2 ("Keys are in capitals"). so be it, 3: no point'
+    rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2. so be it, 3: no point"))
+    answer = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"). so be it, 3: no point'
     assert of(rig.rows(), "question")[-1]["content"] == answer and answer in rig.model.heard[-1]
 
 

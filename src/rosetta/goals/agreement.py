@@ -29,7 +29,7 @@ from rosetta.goals.texts import FIELDS, LISTS
 
 CODE_CHARS = 8
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
-_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *[:.)](?: |$))")  # "2: no, 3: as you say"
+_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *(?:[:)](?!\d)|\.(?: |$)))")  # "2: no, 3: as you say"
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
 _NOT_IN_A_NAME_RE = re.compile(r" *[^A-Za-z0-9 _-]+ *")
 
