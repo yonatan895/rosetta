@@ -603,11 +603,12 @@ def test_verify_all_complete_matrix(monkeypatch):
         chunks,
         _vectors(3),
         staging,
-        _DocLocks(),
+        locks := _DocLocks(),
         None,
         False,
         src_labels="||",
     )
+    assert next(iter(locks._locks)).endswith("a" * 64)  # one lock for the same bytes, whatever their name
 
     inv: dict[str, InventoryRecord] = {
         "ok.pdf": InventoryRecord(
@@ -2112,6 +2113,7 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    before = fake.aliases[ALIAS]
     a, b = corpus / "doc_a.pdf", corpus / "doc_b.pdf"
     a.unlink()
     _crash_at_cutover(monkeypatch, run_ingest, after=True)
@@ -2129,6 +2131,10 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
             _run_main(monkeypatch, corpus, progress, *changed)
         assert (sidecar.read_bytes(), progress.read_bytes()) == saved
         assert fake.aliases[ALIAS] == current
+    fake.aliases[ALIAS] = before  # switched back by hand: a build is published once
+    with pytest.raises(RuntimeError, match="aliases are inconsistent"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A)
+    fake.aliases[ALIAS] = current
     moved = b.rename(corpus / "moved.pdf")
     with pytest.raises(RuntimeError, match="recorded identity.*put them back as they were and run it again"):
         _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A)
@@ -2158,6 +2164,7 @@ def test_retry_with_reordered_or_repeated_retire_flags_resumes(tmp_path, monkeyp
     _crash_at_cutover(monkeypatch, run_ingest, after=after_swap)
     with pytest.raises(RuntimeError, match="interrupted cutover"):
         _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A, "--retire-doc", DOC_B)
+    assert '"retired"' not in progress.read_text()
     assert _run_main(
         monkeypatch, corpus, progress,
         "--retire-doc", DOC_B, "--retire-doc", DOC_A, "--retire-doc", DOC_B,
@@ -4182,7 +4189,8 @@ def test_page_worker_keys_reach_the_publish_passes(tmp_path, monkeypatch, capsys
     copy, the carry guard and the publication seal of an incremental publish, which carries
     and publishes as at 1; a seal pool that cannot start a worker fails the run and never
     reads as a seal mismatch that disables carry."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
 
     from rosetta.ingest import page_workers
 
@@ -4207,6 +4215,11 @@ def test_page_worker_keys_reach_the_publish_passes(tmp_path, monkeypatch, capsys
     else:
         with pytest.raises(page_workers.PageWorkerLost):
             _run_main(monkeypatch, corpus, progress)
+        killed = Future()
+        killed.set_exception(BrokenProcessPool())
+        monkeypatch.setattr(_CannotStart, "submit", lambda *_args: killed)
+        with pytest.raises(page_workers.PageWorkerLost):
+            page_workers.run_pages(page_workers.PageWorkers(_settings(), 1), [1], str, print)
     err = capsys.readouterr().err
     passes = [record for record in (json.loads(line) for line in err.splitlines() if line.startswith("{"))
               if record.get("action") in ("copy", "seal_read")]
@@ -6216,6 +6229,7 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
     parsed, collections, published content) equals the run with INGEST_FINISH_INTERRUPTED_COPY
     off: no new error, no embedded work rewritten."""
     monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
+    monkeypatch.setenv("INGEST_SCAN_PAGE_SIZE", "100")
     if case == "first_embedded":
         fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
         _two_doc_corpus(corpus)
@@ -6236,9 +6250,9 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
         fake.collections[staging].append(
             fake.collections[staging][0].model_copy(update={"id": "00000000-0000-4000-8000-00000000f0f0"}))
     elif case == "ingest_write":
-        fake.collections[staging + "__completions"] = [models.PointStruct(
-            id="00000000-0000-4000-8000-00000000f1f1", vector={"dense": [0.0] * fake.dim},
-            payload={"doc_id": DOC_A, "target_collection": staging})]
+        fake.collections[staging + "__completions"] = [models.PointStruct(  # it stands on the second page
+            id=f"00000000-0000-4000-8000-0000000{n:05}", vector={"dense": [0.0] * fake.dim},
+            payload={"doc_id": DOC_A, "target_collection": target}) for n, target in enumerate(["live"] * 100 + [staging])]
     before_rerun = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
 
     as_before = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,

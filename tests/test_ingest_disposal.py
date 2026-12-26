@@ -1169,13 +1169,15 @@ def test_a_build_that_may_be_published_or_was_not_shown_is_never_removed(tmp_pat
     assert sorted(p.name for p in tmp_path.iterdir()) == files
 
 
-def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, capsys):
+@pytest.mark.parametrize("deletes", [1, 3], ids=["with copies left", "after the last copy"])
+def test_a_build_an_alias_names_after_the_plan_keeps_its_collections(tmp_path, capsys, deletes):
     store = left_over(3)
     digest = digest_of(give_up(store, tmp_path)[1])
-    store.on_delete = lambda *_: store.aliases.update({ALIAS: NEVER})  # by hand, while the command runs
+    # By hand, while the command runs.
+    store.on_delete = lambda *_: len(store.calls) == deletes and store.aliases.update({ALIAS: NEVER})
     rc, _ = give_up(store, tmp_path, "--execute", "--plan-digest", digest)
     assert rc == gen.EXIT_REFUSED and "E_PUBLISHED" in capsys.readouterr().err
-    assert set(PAIR) <= set(store.collections) and len(store.calls) == 1
+    assert set(PAIR) <= set(store.collections) and len(store.calls) == deletes
 
 
 # --- the real entry point ---------------------------------------------------------

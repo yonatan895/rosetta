@@ -208,10 +208,11 @@ def test_extra_patch_is_refused_without_ci_rehearsal(ingest_tree, operator_file)
 def test_resource_only_patch_is_accepted_in_a_ci_rehearsal(ingest_tree):
     _use_patching_kubectl(ingest_tree)
     patch = _write_patch(ingest_tree, RESOURCE_PATCH)
-    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch), ("CI_REHEARSAL", "1"))
+    unproven = "sha256:" + "1" * 64  # of the caller's shell
+    r = _run_ingest(ingest_tree, ("INGEST_EXTRA_PATCH", patch), ("CI_REHEARSAL", "1"), ("IMAGE_DIGEST_INGEST", unproven))
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert "cpu: 250m" in rendered
+    assert "cpu: 250m" in rendered and unproven not in rendered
 
 
 @pytest.mark.parametrize("patch", [
@@ -268,7 +269,8 @@ case "$*" in
     # The Job stays until its pod, which may hold the publisher lock, has stopped.
     echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
   *"wait --for=delete"*) rm -f job ;;
-  "apply -f dist/ingest-rendered.yaml") [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
+  "apply -f dist/ingest-rendered.yaml") [ ! -e job ] || exit 24; [ "$(tail -n1 bin/kubectl.lock)" = take ] || exit 25
+    echo "$NEW_UID||" > job ;;
   *"wait --for=condition=complete"*)
     case "$OUTCOME" in
       complete) echo "$NEW_UID||Complete=True," > job ;;
