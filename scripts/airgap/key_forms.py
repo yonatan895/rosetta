@@ -20,12 +20,12 @@ from typing import Any
 
 try:
     from scripts.airgap.key_table import OPERATOR_KEYS_BY_NAME
-    from scripts.airgap.tunables import parse_strict_bool, shown
+    from scripts.airgap.tunables import parse_strict_bool, shown, tool_names
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     from key_table import OPERATOR_KEYS_BY_NAME  # type: ignore[no-redef]
-    from tunables import parse_strict_bool, shown  # type: ignore[no-redef]
+    from tunables import parse_strict_bool, shown, tool_names  # type: ignore[no-redef]
 
 
 def _text(_key: str, raw: str) -> str:
@@ -198,6 +198,100 @@ def _lines(_key: str, raw: str) -> list[str]:
     return [item for item in (part.strip(" \t") for part in re.split(r"[,\n]", raw)) if item]
 
 
+# --- z/OS: the bridge's own rules (src/rosetta/mcp), which the bastion cannot import; tests hold both against each other ---
+
+# Written in place of a list: the site's security product alone decides which names the bridge's z/OS user may
+# read (ADR-0012 D2 as amended). A word, never an empty key: a lost line must not widen what is read. It is no valid
+# data set name or prefix, which has at most 8 characters before a dot.
+SECURITY_PRODUCT = "security-product"
+ZOS_DEFAULT_TOOLS = ("dataset_read",)
+# The pilot subset, and beside it the lists and the search inside a data set (ADR-0012 D2 as amended). The
+# member listing needs the library list; a data set list shows only names either list permits, and the bridge
+# starts with neither empty; the search reads what dataset_read may read.
+ZOS_APPROVED_TOOLS = (*ZOS_DEFAULT_TOOLS, *tool_names.JOB_TOOLS)
+ZOS_LISTING_TOOLS = tuple(tool for tool in tool_names.ZOS_TOOLS if tool not in ZOS_APPROVED_TOOLS)
+ZOS_ADMITTED = (f"{', '.join(ZOS_APPROVED_TOOLS)} (ADR-0012 D7), {tool_names.listed(ZOS_LISTING_TOOLS)} "
+                "(ADR-0012 D2 as amended)")
+_QUALIFIER, _MEMBER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}", r"[A-Z#$@][A-Z0-9#$@]{0,7}"
+_NAME_FORM = "be a quoted name form of at most 32 characters: {}, optionally after //, and otherwise only the characters ' ( ) /"
+
+
+def _upper_names(raw: str, shape: str, refusal: str) -> list[str]:
+    """The names in upper case, each once."""
+    names = items(raw)
+    if any(not name.isascii() or re.fullmatch(shape, name.upper()) is None for name in names):
+        raise ValueError(f"{refusal}; names are not shown")
+    return list(dict.fromkeys(name.upper() for name in names))
+
+
+def data_sets(key: str, raw: str) -> list[str]:
+    return _upper_names(raw, rf"(?=[^(]{{1,44}}(?:\(|$)){_QUALIFIER}(?:\.{_QUALIFIER}){{0,21}}(?:\({_MEMBER}\))?",
+                        f"{key} must hold exact dataset or PDS(MEMBER) names, comma-separated (no wildcard, quote, relative "
+                        "generation or blank inside a name)")
+
+
+def libraries(key: str, raw: str) -> list[str]:
+    return _upper_names(raw, rf"(?=.{{1,44}}$){_QUALIFIER}(?:\.{_QUALIFIER}){{0,21}}",
+                        f"{key} must hold exact library names, comma-separated (no member, wildcard, quote, relative "
+                        "generation or blank inside a name)")
+
+
+def job_prefixes(key: str, raw: str) -> list[str]:
+    prefixes = items(raw)
+    if any(not prefix.isascii() or re.fullmatch(_MEMBER, prefix.upper()) is None for prefix in prefixes):
+        raise ValueError(f"{key} must hold exact prefixes of 1 to 8 characters, comma-separated (no wildcard); values are "
+                         "not shown")
+    return list(dict.fromkeys(prefix.upper() for prefix in prefixes))
+
+
+def _or_security_product(read: Callable[[str, str], list[str]]) -> Callable[[str, str], list[str]]:
+    return lambda key, raw: [] if raw.strip() == SECURITY_PRODUCT else read(key, raw)
+
+
+def _bridge_tools(key: str, raw: str) -> list[str]:
+    tools = list(dict.fromkeys(items(raw)))
+    if not tools or not set(tools) <= set(tool_names.ZOS_TOOLS):
+        raise ValueError(f"{key} must be a subset of {ZOS_ADMITTED}; uss_read and any other tool stay unapproved")
+    return tools
+
+
+def _nodes(key: str, raw: str) -> list[str] | None:
+    """A required node affinity on kubernetes.io/hostname, case kept; None leaves scheduling as it is."""
+    nodes = items(raw)
+    if any(re.fullmatch(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?", node) is None for node in nodes):
+        raise ValueError(f"{key} must hold node names, comma-separated, each the node's kubernetes.io/hostname label value (1 to 63 "
+                         "letters, digits, '-', '_' or '.', beginning and ending with a letter or digit); names are not shown")
+    return list(dict.fromkeys(nodes)) or None
+
+
+def is_ipv4(text: str) -> bool:
+    return re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", text) is not None and all(int(part) <= 255 for part in text.split("."))
+
+
+def _ipv4(key: str, raw: str) -> str:
+    if raw and not is_ipv4(raw):
+        raise ValueError(f"{key} must be one IPv4 address (no prefix length)")
+    return raw
+
+
+def _port_range(key: str, raw: str) -> dict[str, int]:
+    ends = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", raw)
+    if raw and (ends is None or not 1 <= int(ends[1]) <= int(ends[2]) <= 65535):
+        raise ValueError(f"{key} must be FIRST-LAST, two TCP ports with FIRST not above LAST (the server's FTP.DATA "
+                         "PASSIVEDATAPORTS)")
+    return {"first": int(ends[1]), "last": int(ends[2])} if ends else {}
+
+
+def _codec(key: str, raw: str) -> str:
+    try:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", raw) is None:
+            raise LookupError
+        "".encode(raw)
+    except LookupError:
+        raise ValueError(f"{key} must be a Python text codec name such as latin-1 or utf-8") from None
+    return raw
+
+
 # --- the files of the site ---
 
 
@@ -357,6 +451,16 @@ READERS: Mapping[str, Callable[[str, str], Any]] = {
     "cpu": _cpu, "bytes": _bytes, "lines": _lines, "effort": _effort, "efforts": _efforts,
     "request body": _request_body, "namespaces": _namespaces, "cidrs": _cidrs, "port": _port, "roles": _roles,
     "file": _file, "certificates": _certificate_file,
+    "data key": _shaped(r"[-._a-zA-Z0-9]+", "be a Secret data key (letters, digits, '-', '_', '.')", 253),
+    "data sets": _or_security_product(data_sets), "libraries": libraries, "job names": _or_security_product(job_prefixes),
+    "job owners": job_prefixes, "bridge tools": _bridge_tools, "nodes": _nodes, "IPv4": _ipv4, "port range": _port_range,
+    "codec": _codec, "sessions": lambda key, raw: _whole_number(key, raw) or None,
+    "z/OS host": _shaped(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?", "be a host name or an IPv4 address (no scheme, port or path)", 253),
+    "transport": _shaped("ftps|plain", "be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
+    "data set form": _shaped(r"auto|(?://)?'\{dsn\}'", _NAME_FORM.format("{dsn} between two quotes"), 32),
+    "member form": _shaped(r"auto|(?://)?'\{dsn\}(?:\(\{member\}\)'|'\(\{member\}\))", _NAME_FORM.format(
+        "{dsn} after the opening quote and ({member}) right after {dsn} or after the closing quote"), 32),
+    "code page": _shaped(r"IBM-[0-9]{3,5}", "be written as IBM-1047 is: IBM- and 3 to 5 digits"),  # of z/OSMF
     "time": _shaped(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", "be a time HH:MM from 00:00 to 23:59"),
     "volume": _shaped(r"[1-9][0-9]*(?:Mi|Gi|Ti)", "be a quantity such as 10Gi (Mi, Gi or Ti)"),
     "host name": _shaped(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+",

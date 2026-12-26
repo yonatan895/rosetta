@@ -33,12 +33,16 @@ Check = Callable[[Mapping[str, str]], Any]
 
 # Where the chart, or the pod, has the default itself: a key of these places is written only when it is set.
 ONLY_WHEN_SET = ("models.reasoning.", "models.embedding.maxInputChars", "request", "openobserve.", "siteEval.",
-                 "ingest.embed", "ingest.qdrantIngest")
+                 "ingest.embed", "ingest.qdrantIngest", "zosRead.ftp.datasetForm", "zosRead.ftp.memberForm")
 
 # The parts of the chart with a switch. While all its switches are off, a part writes nothing and its files are not read.
 SWITCHES = {"feedback.": ("FEEDBACK_ENABLED",), "openwebui.": ("OPENWEBUI_ENABLED",),
             "teamTools.model.": ("SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED"),
-            "teamTools.splunk.": ("SPLUNK_GATEWAY_ENABLED",), "teamTools.gitlab.": ("GITLAB_GATEWAY_ENABLED",)}
+            "teamTools.splunk.": ("SPLUNK_GATEWAY_ENABLED",), "teamTools.gitlab.": ("GITLAB_GATEWAY_ENABLED",),
+            "zosRead.": ("ZOS_READ_ENABLED",)}
+# What only an entry of a systems file has (systems_file.py): the form of each field, and its text while it is unset.
+FIELDS = {"zosmf.host": ("z/OS host", ""), "zosmf.host_ip": ("IPv4", ""), "zosmf.port": ("port", "443"),
+          "zosmf.code_page": ("code page", ""), "zosmf.ca_file": ("certificates", "")}
 
 
 class Keys:
@@ -54,6 +58,9 @@ class Keys:
         raw = self.raw.get(name, "")
         if name in tunables.BY_NAME:
             return tunables.BY_NAME[name].parse(raw, self.raw) if raw else tunables.BY_NAME[name].default
+        if name in FIELDS:
+            form, unset = FIELDS[name]
+            return key_forms.READERS[form](name, raw or unset)
         row = OPERATOR_KEYS_BY_NAME[name]
         if row.form:
             return key_forms.READERS[row.form](name, raw or ("" if row.default is None else tunables.shown(row.default)))

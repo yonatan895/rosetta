@@ -1139,19 +1139,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_AUDIT_SECRET_KEY", _SEC_ZOS, "str", "audit-key",
         "Data key of the audit-tag key in ZOS_READ_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="zosRead.auditKey.key",
-        lifecycle="derived",
+        form="data key", lifecycle="derived",
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
         "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled), or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.datasetAllowlist",
-        lifecycle="interlock",
+        form="data sets", lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_LIBRARY_ALLOWLIST", _SEC_ZOS, "str", "",
         "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library or a wildcard, and with member_list enabled one bounded listing of its members (ADR-0012 D2 as amended).",
         _EX_MAP, helm_path="zosRead.libraryAllowlist",
-        lifecycle="interlock",
+        form="libraries", lifecycle="interlock",
     ),
     OperatorKey(
         "SITE_MAP_FILE", _SEC_ZOS, "str", "",
@@ -1163,7 +1163,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
         "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list (needs ZOS_READ_LIBRARY_ALLOWLIST), dataset_list (finds data set names by a pattern whose first qualifier is written out) and dataset_lines (finds the lines of one long data set that hold a text).",
         _EX_MAP, helm_path="zosRead.enabledTools",
-        lifecycle="interlock",
+        form="bridge tools", lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ATTRIBUTES", _SEC_ZOS, "bool", False,
@@ -1177,25 +1177,25 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES jobname prefixes for the opt-in JES tools, or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
-        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", lifecycle="site-fact",
+        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", form="job names", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_JES_OWNER_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES owner prefixes for the opt-in JES tools.",
         _EX_MAP, helm_path="zosRead.jesOwnerPrefixes",
-        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", lifecycle="site-fact",
+        acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", form="job owners", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",
-        lifecycle="site-fact",
+        form="z/OS host", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST_IP", _SEC_ZOS, "str", "",
         "The one IPv4 address of the z/OS host for the bridge egress rule (defaults to an IPv4 ZOS_FTP_HOST).",
         _EX_MAP, helm_path="zosRead.ftp.hostIp",
-        lifecycle="derived",
+        form="IPv4", lifecycle="derived",
     ),
     OperatorKey(
         "ZOS_FTP_PORT", _SEC_ZOS, "int", 21,
@@ -1207,13 +1207,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_FTP_PASSIVE_PORTS", _SEC_ZOS, "str", "",
         "FIRST-LAST, the server's FTP.DATA PASSIVEDATAPORTS for the bridge egress (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.passivePorts",
-        lifecycle="site-fact",
+        form="port range", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_TRANSPORT_MODE", _SEC_ZOS, "enum", "",
         "Pinned transport, ftps (verified, fail closed) or plain (owner-accepted); no default, no fallback.",
         _EX_MAP, helm_path="zosRead.ftp.transportMode", allowed_values=("ftps", "plain"),
-        lifecycle="interlock",
+        form="transport", lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_FTP_PLAIN_ACCEPTED", _SEC_ZOS, "bool", False,
@@ -1225,27 +1225,27 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_FTP_CA_FILE", _SEC_ZOS, "path", "",
         "PEM file of the site CA that verifies the z/OS FTPS server (ftps mode; never committed).",
         _EX_MAP, helm_path="zosRead.ftp.caBundle",
-        acts_with="ZOS_READ_ENABLED ZOS_FTP_TRANSPORT_MODE=ftps", form="certificates", lifecycle="site-fact",
+        acts_with="ZOS_READ_ENABLED ZOS_FTP_TRANSPORT_MODE=ftps", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_ENCODING", _SEC_ZOS, "str", "latin-1",
         "Python codec for text-mode FTP output (the server's SBDATACONN network page).",
         _EX_MAP, helm_path="zosRead.ftp.encoding",
-        lifecycle="site-fact",
+        form="codec", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_DATASET_FORM", _SEC_ZOS, "str", "",
         "How the bridge writes a data set name on the FTP wire: '{dsn}', optionally after //; unset: '{dsn}'; "
         "auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.datasetForm",
-        lifecycle="site-fact",
+        form="data set form", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_MEMBER_FORM", _SEC_ZOS, "str", "",
         "How the bridge writes a member name on the FTP wire: '{dsn}({member})' or '{dsn}'({member}), optionally "
         "after //; unset: '{dsn}({member})'; auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.memberForm",
-        lifecycle="site-fact",
+        form="member form", lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_MAX_SESSIONS", _SEC_ZOS, "int", 0,
@@ -1254,7 +1254,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "holds open, not what a stalled FTP server still counts as logged on after the bridge closed its side "
         "(docs/deploy.md#zos-session-cap).",
         _EX_MAP, helm_path="zosRead.ftp.maxSessions", min_value=0, max_value=32,
-        lifecycle="capacity",
+        form="sessions", lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
@@ -1285,7 +1285,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Optional comma-separated node names (kubernetes.io/hostname values) the bridge pod must run on, so "
         "the site permits a few node addresses; empty keeps today's scheduling.",
         _EX_MAP, helm_path="zosRead.nodeNames",
-        lifecycle="site-fact",
+        form="nodes", lifecycle="site-fact",
     ),
 
     # --- Tool-directed research (default OFF) ---
@@ -1318,7 +1318,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
         "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="toolResearch.auditKey.key",
-        lifecycle="derived",
+        form="data key", lifecycle="derived",
     ),
     # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's second caller, and the site
     # names of the gateway's fixed SMF templates. No default: unset, a source's templates are

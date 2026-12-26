@@ -12,7 +12,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
@@ -564,12 +564,12 @@ def _gateway_starts(keys: Keys, name: str) -> Iterator[str]:
                    "the gateway would admit others by their own token; names are not shown")
 
 
-def _while_on(name: str, texts: Callable[[Keys, str], Iterator[str]]) -> Check:
-    return rule(lambda keys: texts(keys, name) if keys[f"{name}_GATEWAY_ENABLED"] else ())
+def _while_on(switch: str, texts: Callable[..., Iterable[str]], *of: str) -> Check:
+    return rule(lambda keys: texts(keys, *of) if keys[switch] else ())
 
 
 TEAM_CHECKS = (own_at("teamTools."), *(sized(f"{name}_GATEWAY") for name in GATEWAYS), *(
-    _while_on(name, texts) for name in GATEWAYS for texts in (
+    _while_on(f"{name}_GATEWAY_ENABLED", texts, name) for name in GATEWAYS for texts in (
         _gateway_has_openwebui, _gateway_has_groups, _gateway_is_whole, _gateway_starts)))
 
 
@@ -579,180 +579,196 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return block(values, "teamTools.").get("teamTools")
 
 
-# Read-only z/OS dataset reads (pilot; ADR-0012 D3 (b)(c), D5, D7 refusals, repeated by the chart),
-# default OFF; FEEDBACK_ENABLED=true is allowed (D6). The bastion cannot import the bridge, so its
-# name and prefix rules are repeated here (pinned in tests/test_map_values.py).
-# Diagnostics name keys, never roles, dataset names, addresses or paths.
-ZOS_DEFAULT_TOOLS = ("dataset_read",)
-# The pilot subset, and beside it the lists and the search inside a data set (ADR-0012 D2 as amended). The
-# member listing needs the library list; a data set list shows only names either list permits, and the bridge
-# starts with neither empty; the search reads what dataset_read may read.
-ZOS_APPROVED_TOOLS = (*ZOS_DEFAULT_TOOLS, *tool_names.JOB_TOOLS)
-ZOS_LISTING_TOOLS = tuple(tool for tool in tool_names.ZOS_TOOLS if tool not in ZOS_APPROVED_TOOLS)
-ZOS_ADMITTED = (f"{', '.join(ZOS_APPROVED_TOOLS)} (ADR-0012 D7), {tool_names.listed(ZOS_LISTING_TOOLS)} "
-                "(ADR-0012 D2 as amended)")
-ZOS_TRANSPORT_MODES = ("ftps", "plain")
-ZOS_DEFAULT_ENCODING = "latin-1"
-ZOS_DEFAULT_AUDIT_KEY = "audit-key"
+# --- reads from z/OS (ADR-0012 D3 (b)(c), D5 and D7, repeated by the chart) ---
+# No text shows a role, a data set, an address or a path.
+ZOS_DEFAULT_TOOLS, ZOS_APPROVED_TOOLS, ZOS_LISTING_TOOLS = (
+    key_forms.ZOS_DEFAULT_TOOLS, key_forms.ZOS_APPROVED_TOOLS, key_forms.ZOS_LISTING_TOOLS)
+ZOS_ADMITTED = key_forms.ZOS_ADMITTED
+zos_dataset_allowlist, zos_library_allowlist, zos_jes_prefixes = key_forms.data_sets, key_forms.libraries, key_forms.job_prefixes
 # Cross-process bridge/agent defaults (rosetta.config.Settings and rosetta.mcp.bridge.FTPConfig;
 # the bastion cannot import them; tests/test_cross_process_contracts.py pins both sides).
 ZOS_BRIDGE_MAX_BYTES_DEFAULT = 262144
 ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT = 8.0
 ZOS_AGENT_TIMEOUT_DEFAULT_S = 15.0
 _ZOS_UNWIRED_BOUND_KEYS = ("ZOWE_MCP_MAX_BYTES", "MCP_FTP_MAX_BYTES", "MCP_FTP_SPOOL_STREAM_MAX_S")
-_ZOS_QUALIFIER = re.compile(r"[A-Z#$@][A-Z0-9#$@-]{0,7}")
-_ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
-_ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
-_ZOS_HOST = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?")
-_IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
-_ZOSMF_CODE_PAGE = re.compile(r"IBM-[0-9]{3,5}")  # as rosetta.mcp.bridge checks it
-_ZOS_ENCODING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
-# The bridge's wire name forms, restated from src/rosetta/mcp/name_forms.py (this module is
-# stdlib-only); tests/test_mcp_ftp_bridge.py refuses the same malformed forms in both.
-ZOS_NAME_FORM_MAX_CHARS = 32
-_ZOS_DATASET_FORM = re.compile(r"(?://)?'\{dsn\}'")
-_ZOS_MEMBER_FORM = re.compile(r"(?://)?'\{dsn\}(?:\(\{member\}\)'|'\(\{member\}\))")
 
 
 def zos_name_form(key: str, raw: str, *, member: bool) -> str:
-    """A wire name form key: empty when unset (the bridge keeps its default); `auto` (the bridge
-    finds the form at run time); a malformed form is refused naming the key, never its text."""
-    if raw in ("", "auto"):
-        return raw
-    if len(raw) > ZOS_NAME_FORM_MAX_CHARS or (_ZOS_MEMBER_FORM if member else _ZOS_DATASET_FORM).fullmatch(raw) is None:
-        raise ValueError(
-            f"{key} must be a quoted name form of at most {ZOS_NAME_FORM_MAX_CHARS} characters: "
-            + ("{dsn} after the opening quote and ({member}) right after {dsn} or after the closing quote"
-               if member else "{dsn} between two quotes")
-            + ", optionally after //, and otherwise only the characters ' ( ) /")
-    return raw
-# The bridge's session cap (ZOS_FTP_MAX_SESSIONS): 0 is no limit; above the most worker threads the
-# bridge's HTTP transport ever has (32), a value could never bind.
-ZOS_MAX_SESSIONS_CEILING = 32
+    """A wire name form; empty when unset, so that the bridge keeps its default."""
+    form: str = key_forms.READERS["member form" if member else "data set form"](key, raw)
+    return form
 
 
-def zos_max_sessions(raw: str) -> int:
-    """The session cap key: 0 when unset (no limit, nothing rendered); the refusal names the key."""
-    raw = raw or "0"
-    if re.fullmatch(r"[0-9]{1,2}", raw) is None or int(raw) > ZOS_MAX_SESSIONS_CEILING:
-        raise ValueError(f"ZOS_FTP_MAX_SESSIONS must be an integer from 0 to {ZOS_MAX_SESSIONS_CEILING}")
-    return int(raw)
+def _security_product_decides(keys: Keys) -> list[str]:
+    """The kinds of name that are left to the site's security product."""
+    kinds = {"datasets": "ZOS_READ_DATASET_ALLOWLIST", "jobs": "ZOS_READ_JES_JOBNAME_PREFIXES"}
+    return [kind for kind, key in kinds.items() if keys.raw.get(key, "").strip() == key_forms.SECURITY_PRODUCT]
 
 
-# A kubernetes.io/hostname label value: what the bridge's node pin matches (ZOS_BRIDGE_NODES).
-_K8S_LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?")
-_ZOS_GUARD_C = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
-                "or keep ZOS_READ_ENABLED=false")
+@rule
+def _one_of_both_decides(keys: Keys) -> Iterator[str]:
+    for key, other in (("ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST"),
+                       ("ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES")):
+        if keys.raw.get(key, "").strip() == key_forms.SECURITY_PRODUCT and keys.given(other):
+            yield (f"{key}={key_forms.SECURITY_PRODUCT} needs an empty {other}: either the security product "
+                   "alone decides, or a list narrows what it permits")
 
 
-def _zos_items(raw: str) -> list[str]:
-    return [item.strip() for item in re.split(r"[,\n]", raw) if item.strip()]
+def _zos_callers_are_ours(keys: Keys) -> Iterator[str]:
+    """Guard (c): no Route reaches the agent (ADR-0018), and no other namespace may."""
+    guard = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
+             "or keep ZOS_READ_ENABLED=false")
+    if not keys["AGENT_NETWORK_POLICY"]:
+        yield f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {guard}"
+    if keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
+        yield f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: {guard}"
 
 
-def zos_bridge_tools(values: Mapping[str, str]) -> list[str]:
-    """The tools the bridge registers, as deployment writes them (`zosRead.enabledTools`): the
-    operator's ZOS_READ_ENABLED_TOOLS in order without duplicates, else the default set. Checked
-    against the approved tools by `zos_read_config`."""
-    raw = values.get("ZOS_READ_ENABLED_TOOLS", "")
-    return list(dict.fromkeys(_zos_items(raw))) if raw else list(ZOS_DEFAULT_TOOLS)
+def _zos_users_are_known(keys: Keys) -> Iterator[str]:
+    """Guard (b): the groups that may read are named, and the docs Pipe tags each call. Without Open WebUI: a dry run."""
+    if keys["OPENWEBUI_ENABLED"]:
+        yield from _groups_are_named(keys, "ZOS_READ_ENABLED", "ZOS_TOOL_GROUPS")
+    elif not keys["ZOS_READ_DRY_RUN"]:
+        yield ("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true: live reads "
+               "need the docs Pipe's sign-in role list and audit tag (ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn "
+               "Open WebUI on")
 
 
-def _zos_disallowed(text: str) -> bool:
-    return any(ord(ch) < 32 or ord(ch) >= 127 or ch in _ZOS_FORBIDDEN for ch in text)
+def _zos_calls_are_tagged(keys: Keys) -> Iterator[str]:
+    if keys["OPENWEBUI_ENABLED"] and not keys["ZOS_READ_AUDIT_SECRET"]:
+        yield ("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every agent call with a keyed "
+               "audit tag (ADR-0012 D3(d)) and answers nothing without its key. Create the Secret and set it, or keep "
+               "ZOS_READ_ENABLED=false")
+    elif keys["OPENWEBUI_ENABLED"] and keys["ZOS_READ_AUDIT_SECRET"] == keys["ZOS_READ_SECRET"]:
+        yield ("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not reference the Secret that "
+               "holds the z/OS ID")
 
 
-def zos_dataset_allowlist(key: str, raw: str) -> list[str]:
-    """Exact dataset or PDS(MEMBER) names in the bridge's canonical (upper-case)
-    form, first spelling kept once. The bridge's parse_dataset_allowlist rule."""
-    message = (f"{key} must hold exact dataset or PDS(MEMBER) names, comma-separated (no wildcard, quote, "
-               "relative generation or blank inside a name); names are not shown")
-    names: list[str] = []
-    for item in _zos_items(raw):
-        if _zos_disallowed(item) or " " in item:
-            raise ValueError(message)
-        dsn, member = item, None
-        if "(" in item or ")" in item:
-            if item.count("(") != 1 or item.count(")") != 1 or not item.endswith(")"):
-                raise ValueError(message)
-            dsn, _, rest = item.partition("(")
-            member = rest[:-1].upper()
-            if _ZOS_MEMBER.fullmatch(member) is None:
-                raise ValueError(message)
-        dsn = dsn.upper()
-        qualifiers = dsn.split(".")
-        if (not dsn or len(dsn) > 44 or len(qualifiers) > 22
-                or any(_ZOS_QUALIFIER.fullmatch(part) is None for part in qualifiers)):
-            raise ValueError(message)
-        name = f"{dsn}({member})" if member else dsn
-        if name not in names:
-            names.append(name)
-    return names
+def _zos_bridge_has_its_token(keys: Keys) -> Iterator[str]:
+    if not keys["ZOS_BRIDGE_TOKEN_SECRET"]:
+        yield ("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only callers with its bearer "
+               "(ADR-0012 D4). Create the Secret (key bridge-token) and set it, or keep ZOS_READ_ENABLED=false")
+    elif keys["ZOS_BRIDGE_TOKEN_SECRET"] in (keys["ZOS_READ_SECRET"], keys["ZOS_READ_AUDIT_SECRET"]):
+        yield ("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the bearer has its own "
+               "Secret, rotation and readers")
 
 
-def zos_library_allowlist(key: str, raw: str) -> list[str]:
-    """Exact library (partitioned dataset) names, no member, canonical upper case, first
-    spelling kept once. The bridge's parse_library_allowlist rule (ADR-0012 D2 as amended)."""
-    message = (f"{key} must hold exact library names, comma-separated (no member, wildcard, quote, "
-               "relative generation or blank inside a name); names are not shown")
-    try:
-        names = zos_dataset_allowlist(key, raw)
-    except ValueError:
-        raise ValueError(message) from None
-    if any("(" in name for name in names):
-        raise ValueError(message)
-    return names
+def _zos_pipe_has_its_secret(keys: Keys) -> Iterator[str]:
+    """In a dry run too: the agent and Open WebUI both reference it."""
+    if not keys["ZOS_READ_PIPE_SECRET"]:
+        yield ("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
+               "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+               "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
+    elif keys["ZOS_READ_PIPE_SECRET"] in (keys["ZOS_READ_SECRET"], keys["ZOS_BRIDGE_TOKEN_SECRET"], keys["ZOS_READ_AUDIT_SECRET"]):
+        yield ("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and ZOS_READ_AUDIT_SECRET: the "
+               "Pipe secret has its own Secret, rotation and readers")
 
 
-def zos_jes_prefixes(key: str, raw: str) -> list[str]:
-    """Exact JES jobname or owner prefixes (the bridge's parse_jes_prefixes rule)."""
-    prefixes: list[str] = []
-    for item in _zos_items(raw):
-        upper = item.upper()
-        if _zos_disallowed(item) or " " in item or _ZOS_MEMBER.fullmatch(upper) is None:
-            raise ValueError(f"{key} must hold exact prefixes of 1 to 8 characters, comma-separated "
-                             "(no wildcard); values are not shown")
-        if upper not in prefixes:
-            prefixes.append(upper)
-    return prefixes
+def _over_zosmf(keys: Keys) -> bool:
+    return keys.raw.get("connection") == "zosmf"
 
 
-def zos_bridge_nodes(raw: str) -> list[str]:
-    """Node names the bridge pod must run on (a required node affinity on kubernetes.io/hostname),
-    case kept, first spelling once; empty leaves scheduling as it is."""
-    nodes: list[str] = []
-    for item in _zos_items(raw):
-        if _K8S_LABEL_VALUE.fullmatch(item) is None:
-            raise ValueError("ZOS_BRIDGE_NODES must hold node names, comma-separated, each the node's "
-                             "kubernetes.io/hostname label value (1 to 63 letters, digits, '-', '_' or '.', "
-                             "beginning and ending with a letter or digit); names are not shown")
-        if item not in nodes:
-            nodes.append(item)
-    return nodes
+def _zos_is_whole(keys: Keys) -> Iterator[str]:
+    """Either list of names admits reads; with both empty the text names the first one."""
+    missing = keys.missing("ZOS_READ_SECRET")
+    lists = keys.missing("ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST")
+    if len(lists) == 2 and "datasets" not in _security_product_decides(keys):
+        missing += lists[:1]
+    host, wanted = "ZOS_FTP_HOST", ["ZOS_FTP_HOST", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS"]
+    if _over_zosmf(keys):
+        host, wanted = "zosmf.host", ["zosmf.host_ip", "zosmf.ca_file"]
+    elif keys.raw.get("ZOS_FTP_TRANSPORT_MODE") == "ftps":
+        wanted.append("ZOS_FTP_CA_FILE")
+    # An IPv4 host is its own address.
+    missing += [name for name in keys.missing(*wanted) if not (name.lower().endswith("host_ip") and key_forms.is_ipv4(keys.raw.get(host, "")))]
+    if missing:
+        yield (f"ZOS_READ_ENABLED=true but required inputs are missing: {', '.join(missing)}. "
+               "Set them, or keep ZOS_READ_ENABLED=false")
 
 
-def _ipv4(text: str) -> bool:
-    return _IPV4.fullmatch(text) is not None and all(int(part) <= 255 for part in text.split("."))
+@rule
+def _zosmf_is_one_host(keys: Keys) -> Iterator[str]:
+    """The connection that an entry does not name may stand in the file, for the day it changes."""
+    if key_forms.is_ipv4(keys["zosmf.host"]) and keys["zosmf.host_ip"] not in ("", keys["zosmf.host"]):
+        yield "zosmf.host is an IPv4 address that differs from zosmf.host_ip: the bridge reaches one z/OS host"
 
 
-# Written in place of a list: the site's security product alone decides which names the bridge's
-# z/OS user may read (ADR-0012 D2 as proposed 2026-12-22). A word, never an empty key: a lost line
-# must not widen what is read. It is no valid data set name or prefix (a qualifier has at most 8).
-ZOS_SECURITY_PRODUCT = "security-product"
+def _zos_ftp_is_one_host(keys: Keys) -> Iterator[str]:
+    if key_forms.is_ipv4(keys["ZOS_FTP_HOST"]) and keys["ZOS_FTP_HOST_IP"] not in ("", keys["ZOS_FTP_HOST"]):
+        yield ("ZOS_FTP_HOST is an IPv4 address that differs from ZOS_FTP_HOST_IP: the bridge "
+               "reaches one z/OS host")
 
 
-def zos_security_product_decides(values: Mapping[str, str]) -> list[str]:
-    """The kinds of name (datasets, jobs) left to the security product; the other list of the kind
-    must then be empty."""
-    kinds = []
-    for kind, key, other in (("datasets", "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST"),
-                             ("jobs", "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES")):
-        if values.get(key, "").strip() != ZOS_SECURITY_PRODUCT:
-            continue
-        if values.get(other, ""):
-            raise ValueError(f"{key}={ZOS_SECURITY_PRODUCT} needs an empty {other}: either the security product "
-                             "alone decides, or a list narrows what it permits")
-        kinds.append(kind)
-    return kinds
+def _zos_transport_is_pinned(keys: Keys) -> Iterator[str]:
+    mode = keys["ZOS_FTP_TRANSPORT_MODE"]
+    if not mode and not _over_zosmf(keys):
+        key_forms.READERS["transport"]("ZOS_FTP_TRANSPORT_MODE", "unset")
+    if mode == "plain" and not keys["ZOS_FTP_PLAIN_ACCEPTED"] and not _over_zosmf(keys):
+        yield ("ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true: the site security "
+               "owner's written acceptance of plain FTP (ADR-0012 D5)")
+
+
+def _zos_certificates(keys: Keys) -> str:
+    """Of the connection in use: the bridge sends a password to a server that it has verified, or over accepted plain FTP."""
+    if _over_zosmf(keys):
+        return str(keys["zosmf.ca_file"])
+    path = keys["ZOS_FTP_CA_FILE"] if keys["ZOS_FTP_TRANSPORT_MODE"] == "ftps" else ""
+    return str(key_forms.READERS["certificates"]("ZOS_FTP_CA_FILE", path))
+
+
+def _zos_server_is_verified(keys: Keys) -> Iterable[str]:
+    _zos_certificates(keys)
+    return ()
+
+
+def _zos_tools_have_names(keys: Keys) -> Iterator[str]:
+    tools, decided = keys["ZOS_READ_ENABLED_TOOLS"], _security_product_decides(keys)
+    if set(tools) & set(tool_names.JOB_TOOLS) and "jobs" not in decided and not (
+            keys["ZOS_READ_JES_JOBNAME_PREFIXES"] or keys["ZOS_READ_JES_OWNER_PREFIXES"]):
+        yield ("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
+               "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
+    if "member_list" in tools and "datasets" not in decided and not keys["ZOS_READ_LIBRARY_ALLOWLIST"]:
+        yield ("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
+               "the bridge would deny every listing")
+
+
+ZOS_CHECKS = (
+    own_at("zosRead."), own("zosmf.host", "zosmf.host_ip", "zosmf.port", "zosmf.code_page"), sized("ZOS_BRIDGE"),
+    _one_of_both_decides, _zosmf_is_one_host, *(_while_on("ZOS_READ_ENABLED", texts) for texts in (
+        _zos_callers_are_ours, _zos_users_are_known, _zos_calls_are_tagged, _zos_bridge_has_its_token, _zos_pipe_has_its_secret,
+        _zos_transport_is_pinned, _zos_is_whole, _zos_ftp_is_one_host, _zos_server_is_verified, _zos_tools_have_names)))
+
+
+def _zos_values(values: Mapping[str, str]) -> dict[str, Any] | None:
+    """The `zosRead` values of one z/OS user whose checks hold, None while z/OS reads are off."""
+    keys, one = Keys(values), block(values, "zosRead.").get("zosRead")
+    if one is None:
+        return None
+    if decided := _security_product_decides(keys):
+        one["securityProductDecides"] = decided
+    if _over_zosmf(keys):
+        del one["ftp"]
+        page = keys["zosmf.code_page"]  # written only when set: unset, z/OSMF's own default holds
+        one.update(connection="zosmf", zosmf={
+            "host": keys["zosmf.host"], "port": keys["zosmf.port"], "hostIp": keys["zosmf.host_ip"] or keys["zosmf.host"],
+            "caBundle": _zos_certificates(keys), **({"codePage": page} if page else {})})
+    else:
+        one["ftp"].update(hostIp=one["ftp"]["hostIp"] or one["ftp"]["host"], caBundle=_zos_certificates(keys),
+                          plainAccepted=one["ftp"]["transportMode"] == "plain")
+    return one
+
+
+def _connector_faults(values: Mapping[str, str], entry: Mapping[str, Any], others: Mapping[str, str], held: Mapping[str, Any]) -> list[str]:
+    """What the entry's own rules and those between it and the rest of the site refuse."""
+
+    @rule
+    def of_its_own(keys: Keys) -> Iterator[str]:
+        for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
+            if keys.raw[key] in others:
+                yield f"{key} is the Secret of {others[keys.raw[key]]}: it must have its own"
+
+    return refusals({**values, **entry["settings"]}, *ZOS_CHECKS, of_its_own,
+                    lambda _: _programs(values, systems_file.programs_of(entry), others, held))
 
 
 def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
@@ -761,34 +777,36 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     differs between entries is written under `connectors`."""
     entries = systems_file.connectors(values)
     if not entries:
-        return _zos_read_one(values)
+        require(values, *ZOS_CHECKS)
+        return _zos_values(values)
     held = systems_file.resolved(values)
     others = {values[key]: key for key in values if key.endswith("_SECRET") and values[key]}
+    said: list[str] = []
+    heard: set[str] = set()
+    for entry in entries:
+        faults = _connector_faults(values, entry, others, held)
+        # A fault of the site's own keys is said once, for the first connector.
+        said += [f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(text)}" for text in faults
+                 if text not in heard or systems_file.in_fields(text) != text]
+        heard.update(faults)
+    if said:
+        raise tunables.Refusals(said)
     shared: dict[str, object] | None = None
     connectors = []
     for entry in entries:
-        own = {**values, **entry["settings"]}
-        try:
-            one = _zos_read_one(own)
-            for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
-                if own[key] in others:
-                    raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
-            programs = _programs(values, systems_file.programs_of(entry), others, held)
-        except ValueError as exc:
-            raise tunables.Refusals([f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(text)}"
-                                     for text in tunables.texts_of(exc)]) from None
+        own_values = {**values, **entry["settings"]}
+        one = _zos_values(own_values)
         if one is None:
-            continue
+            return None
+        jobs = {**{key: value for key, value in entry["jobs"].items() if key not in ("enabled", "programs")},
+                **_programs(values, systems_file.programs_of(entry), others, held)} if entry.get("jobs", {}).get("enabled") else None
         connectors.append({"id": entry["id"], "systems": entry["systems"],
-                           "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
-                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key not in ("enabled", "programs")}
-                              | programs} if entry.get("jobs", {}).get("enabled") else {}),
+                           "groups": own_values[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
+                           **({"jobs": jobs} if jobs else {}),
                            **{key: one.pop(key) for key in list(one)
                               if key in ("secretName", "bridgeToken", "ftp", "connection", "zosmf")}})
         shared = one
-    if shared is None:
-        return None
-    return {**shared, "defaultSystem": held["default"], "connectors": connectors}
+    return {**(shared or {}), "defaultSystem": held["default"], "connectors": connectors}
 
 
 def _programs(
@@ -806,211 +824,15 @@ def _programs(
     host = url.hostname or ""
     if not host:
         raise ValueError("jobs.programs needs LLM_BASE_URL (or GATEWAY_BASE_URL): a model writes the programs")
-    if _ipv4(host) and addresses and host not in addresses:
+    if key_forms.is_ipv4(host) and addresses and host not in addresses:
         raise ValueError("jobs.programs.gateway_ip lacks the address in LLM_BASE_URL: the programs' model is called there")
-    if not addresses and not _ipv4(host):
+    if not addresses and not key_forms.is_ipv4(host):
         raise ValueError("jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL: a network "
                          "policy cannot match a name")
     return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": addresses or [host],
                          "gateway_port": url.port or (443 if url.scheme == "https" else 80),
                          "described": {name: one for name, one in file["described"].items() if name in held["languages"]},
                          "own": [name for name in file["own"] if name in held["languages"]]}}
-
-
-def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:
-    """The `zosmf` block of a systems file's entry, its shapes checked. A certificate authority has no
-    default and no way round it: the bridge sends the password to a server it has verified or not at all."""
-    host, host_ip = values.get("zosmf.host", ""), values.get("zosmf.host_ip", "")
-    if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
-        raise ValueError("zosmf.host must be a host name or an IPv4 address (no scheme, port or path)")
-    if host_ip and not _ipv4(host_ip):
-        raise ValueError("zosmf.host_ip must be one IPv4 address (no prefix length)")
-    if not host_ip and _ipv4(host):
-        host_ip = host
-    if _ipv4(host) and host != host_ip:
-        raise ValueError("zosmf.host is an IPv4 address that differs from zosmf.host_ip: the bridge reaches one z/OS host")
-    page = values.get("zosmf.code_page", "")
-    if page and _ZOSMF_CODE_PAGE.fullmatch(page) is None:
-        raise ValueError("zosmf.code_page must be written as IBM-1047 is: IBM- and 3 to 5 digits")
-    return {"host": host, "port": key_forms.READERS["port"]("zosmf.port", values.get("zosmf.port", "") or "443"), "hostIp": host_ip,
-            # Written only when set: unset, z/OSMF's own default holds.
-            **({"codePage": page} if page else {})}
-
-
-def _zos_read_one(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The `zosRead` values of one z/OS user. Shapes are checked whenever a
-    key is set; required keys, the refusals and the CA file only when enabled. Off writes nothing,
-    so an existing deployment renders what it did."""
-    enabled = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
-    dry_run = parse_strict_bool("ZOS_READ_DRY_RUN", values.get("ZOS_READ_DRY_RUN", ""), False)
-    dataset_attributes = parse_strict_bool(
-        "ZOS_READ_DATASET_ATTRIBUTES", values.get("ZOS_READ_DATASET_ATTRIBUTES", ""), False)
-    plain_accepted = parse_strict_bool("ZOS_FTP_PLAIN_ACCEPTED", values.get("ZOS_FTP_PLAIN_ACCEPTED", ""), False)
-    secret = Keys(values)["ZOS_READ_SECRET"]
-    audit_secret = Keys(values)["ZOS_READ_AUDIT_SECRET"]
-    token_secret = Keys(values)["ZOS_BRIDGE_TOKEN_SECRET"]
-    pipe_secret = Keys(values)["ZOS_READ_PIPE_SECRET"]
-    audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
-    if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
-        raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
-    open_kinds = zos_security_product_decides(values)
-    allowlist = [] if "datasets" in open_kinds else zos_dataset_allowlist(
-        "ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
-    libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
-    tools = zos_bridge_tools(values)
-    if not tools or any(tool not in tool_names.ZOS_TOOLS for tool in tools):
-        raise ValueError(f"ZOS_READ_ENABLED_TOOLS must be a subset of {ZOS_ADMITTED}; uss_read and any other tool "
-                         "stay unapproved")
-    job_prefixes = [] if "jobs" in open_kinds else zos_jes_prefixes(
-        "ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
-    owner_prefixes = zos_jes_prefixes("ZOS_READ_JES_OWNER_PREFIXES", values.get("ZOS_READ_JES_OWNER_PREFIXES", ""))
-    host = values.get("ZOS_FTP_HOST", "")
-    if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
-        raise ValueError("ZOS_FTP_HOST must be a host name or an IPv4 address (no scheme, port or path)")
-    port = Keys(values)["ZOS_FTP_PORT"]
-    host_ip = values.get("ZOS_FTP_HOST_IP", "")
-    if host_ip and not _ipv4(host_ip):
-        raise ValueError("ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)")
-    if not host_ip and _ipv4(host):
-        host_ip = host
-    passive: dict[str, int] = {}
-    raw_passive = values.get("ZOS_FTP_PASSIVE_PORTS", "")
-    if raw_passive:
-        match = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", raw_passive)
-        if match is None or not 1 <= int(match.group(1)) <= int(match.group(2)) <= 65535:
-            raise ValueError("ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST, two TCP ports with FIRST not above LAST "
-                             "(the server's FTP.DATA PASSIVEDATAPORTS)")
-        passive = {"first": int(match.group(1)), "last": int(match.group(2))}
-    mode_message = ("ZOS_FTP_TRANSPORT_MODE must be ftps or plain: the operator pins the transport, with no "
-                    "fallback (ADR-0012 D5)")
-    mode = values.get("ZOS_FTP_TRANSPORT_MODE", "")
-    if mode and mode not in ZOS_TRANSPORT_MODES:
-        raise ValueError(mode_message)
-    encoding = values.get("ZOS_FTP_ENCODING", "") or ZOS_DEFAULT_ENCODING
-    encoding_message = "ZOS_FTP_ENCODING must be a Python text codec name such as latin-1 or utf-8"
-    if _ZOS_ENCODING.fullmatch(encoding) is None:
-        raise ValueError(encoding_message)
-    try:
-        "".encode(encoding)
-    except LookupError:
-        raise ValueError(encoding_message) from None
-    dataset_form = zos_name_form("ZOS_FTP_DATASET_FORM", values.get("ZOS_FTP_DATASET_FORM", ""), member=False)
-    member_form = zos_name_form("ZOS_FTP_MEMBER_FORM", values.get("ZOS_FTP_MEMBER_FORM", ""), member=True)
-    max_sessions = zos_max_sessions(values.get("ZOS_FTP_MAX_SESSIONS", ""))
-    # Only an entry of a systems file has these. The connection it does not name may stand in the file,
-    # for the day it changes: its shape is checked and it renders nothing.
-    over_zosmf = values.get("connection") == "zosmf"
-    zosmf = _zosmf_connection(values)
-    resources = _chart_resources(values, "ZOS_BRIDGE")
-    nodes = zos_bridge_nodes(values.get("ZOS_BRIDGE_NODES", ""))
-    if not enabled:
-        return None
-    # ADR-0012 D3 guard (c): no reader outside signed-in team members. No Route reaches
-    # the agent (ADR-0018: the chart renders none and deploy refuses any other).
-    if not Keys(values)["AGENT_NETWORK_POLICY"]:
-        raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {_ZOS_GUARD_C}")
-    if Keys(values)["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]:
-        raise ValueError("ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: "
-                         f"{_ZOS_GUARD_C}")
-    # ADR-0012 D3 guard (b) as proposed 2026-12-22: the groups that may read are named.
-    if parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
-        if not audit_secret:
-            raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every "
-                             "agent call with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its "
-                             "key. Create the Secret and set it, or keep ZOS_READ_ENABLED=false")
-        if audit_secret == secret:
-            raise ValueError("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not "
-                             "reference the Secret that holds the z/OS ID")
-        require(values, rule(lambda keys: _groups_are_named(keys, "ZOS_READ_ENABLED", "ZOS_TOOL_GROUPS")))
-    elif not dry_run:
-        raise ValueError("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with "
-                         "ZOS_READ_DRY_RUN=true: live reads need the docs Pipe's sign-in role list and audit tag "
-                         "(ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn Open WebUI on")
-    if not token_secret:
-        raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only "
-                         "callers with its bearer (ADR-0012 D4). Create the Secret (key bridge-token) and set it, "
-                         "or keep ZOS_READ_ENABLED=false")
-    if token_secret in (secret, audit_secret):
-        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the "
-                         "bearer has its own Secret, rotation and readers")
-    # Required in a dry run too: the agent and Open WebUI both reference it.
-    if not pipe_secret:
-        raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
-                         "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
-                         "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
-    if pipe_secret in (secret, token_secret, audit_secret):
-        raise ValueError("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
-                         "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")
-    if not mode and not over_zosmf:
-        raise ValueError(mode_message)
-    ca_file = values.get("ZOS_FTP_CA_FILE", "")
-    # Either list admits reads; with both empty the existing message names the member list.
-    required: dict[str, object] = {
-        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist or libraries or "datasets" in open_kinds,
-        "ZOS_FTP_HOST": host,
-        "ZOS_FTP_HOST_IP": host_ip, "ZOS_FTP_PASSIVE_PORTS": passive,
-    }
-    if mode == "ftps":
-        required["ZOS_FTP_CA_FILE"] = ca_file
-    if over_zosmf:
-        required = {**{key: held for key, held in required.items() if not key.startswith("ZOS_FTP_")},
-                    "zosmf.host_ip": zosmf["hostIp"], "zosmf.ca_file": values.get("zosmf.ca_file", "")}
-    missing = [key for key, value in required.items() if not value]
-    if missing:
-        raise ValueError(f"ZOS_READ_ENABLED=true but required inputs are missing: {', '.join(missing)}. "
-                         "Set them, or keep ZOS_READ_ENABLED=false")
-    if _ipv4(host) and host != host_ip:
-        raise ValueError("ZOS_FTP_HOST is an IPv4 address that differs from ZOS_FTP_HOST_IP: the bridge "
-                         "reaches one z/OS host")
-    if mode == "plain" and not plain_accepted and not over_zosmf:
-        raise ValueError("ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true: the site security "
-                         "owner's written acceptance of plain FTP (ADR-0012 D5)")
-    ca_bundle = ""
-    if over_zosmf:
-        zosmf["caBundle"] = key_forms.READERS["certificates"]("zosmf.ca_file", values["zosmf.ca_file"])
-    elif mode == "ftps":
-        ca_bundle = Keys(values)["ZOS_FTP_CA_FILE"]
-    if set(tools) & set(tool_names.JOB_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
-        raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
-                         "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
-    if "member_list" in tools and not libraries and "datasets" not in open_kinds:
-        raise ValueError("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
-                         "the bridge would deny every listing")
-    return {
-        "enabled": True,
-        "dryRun": dry_run,
-        "secretName": secret,
-        "auditKey": {"secretName": audit_secret, "key": audit_key},
-        "bridgeToken": {"secretName": token_secret},
-        "pipeSecret": {"secretName": pipe_secret},
-        "datasetAllowlist": allowlist,
-        "libraryAllowlist": libraries,
-        "enabledTools": tools,
-        # Written only when the operator wrote the word in place of a list.
-        **({"securityProductDecides": open_kinds} if open_kinds else {}),
-        # The chart renders MCP_DATASET_ATTRIBUTES only when true: false renders the bridge as before.
-        "datasetAttributes": dataset_attributes,
-        "jesJobnamePrefixes": job_prefixes,
-        "jesOwnerPrefixes": owner_prefixes,
-        **({"connection": "zosmf", "zosmf": zosmf} if over_zosmf else {"ftp": {
-            "host": host,
-            "port": port,
-            "hostIp": host_ip,
-            "passivePorts": passive,
-            "transportMode": mode,
-            "plainAccepted": mode == "plain",
-            "caBundle": ca_bundle,
-            "encoding": encoding,
-            # Written only when set: unset, the bridge sends its corrected default forms.
-            **({"datasetForm": dataset_form} if dataset_form else {}),
-            **({"memberForm": member_form} if member_form else {}),
-            # Written only when set: unset or 0, the bridge keeps no session limit.
-            **({"maxSessions": max_sessions} if max_sessions else {}),
-        }}),
-        "resources": resources,
-        # Written only when set, so an unpinned deployment's values stay as they were.
-        **({"nodeNames": nodes} if nodes else {}),
-    }
 
 
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
@@ -1022,29 +844,20 @@ def _positive_float_or_default(values: Mapping[str, str], key: str, default: flo
     return float(raw)
 
 
-def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
-    """ADR-0012 D6 cross-process bounds when z/OS reads are on: ZOWE_MCP_TIMEOUT_S (operator
-    tunable) stays strictly above rag-mcp-ftp's fixed MCP_FTP_SPOOL_STREAM_MAX_S runtime bound
-    (8.0 s), and unwired bridge/agent cap overrides (ZOWE_MCP_MAX_BYTES, MCP_FTP_MAX_BYTES,
-    MCP_FTP_SPOOL_STREAM_MAX_S) are refused rather than silently dropped. Diagnostics name keys
-    only, never values."""
-    if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+@rule
+def require_zos_bridge_agent_bounds(keys: Keys) -> Iterator[str]:
+    """ADR-0012 D6 while z/OS reads are on: ZOWE_MCP_TIMEOUT_S stays strictly above rag-mcp-ftp's fixed
+    MCP_FTP_SPOOL_STREAM_MAX_S, and the caps that no rendered pod reads are refused rather than silently dropped."""
+    if not keys["ZOS_READ_ENABLED"]:
         return
     for unwired in _ZOS_UNWIRED_BOUND_KEYS:
         # limits.yaml sets the two byte caps together (zos.max_read_bytes).
-        if values.get(unwired, "") != "" and unwired not in limits_file.from_file(values):
-            raise ValueError(
-                f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
-                f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
-                f"{ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:g} s bounds; ADR-0012 D6)"
-            )
-    agent_timeout_s = _positive_float_or_default(values, "ZOWE_MCP_TIMEOUT_S", ZOS_AGENT_TIMEOUT_DEFAULT_S)
-    if ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT >= agent_timeout_s:
-        raise ValueError(
-            "ZOS_READ_ENABLED=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below "
-            "ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call "
-            "(ADR-0012 D6)"
-        )
+        if keys.given(unwired) and unwired not in limits_file.from_file(keys.raw):
+            yield (f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods (rag-mcp-ftp and rag-agent "
+                   f"keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / {ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:g} s bounds; ADR-0012 D6)")
+    if _positive_float_or_default(keys.raw, "ZOWE_MCP_TIMEOUT_S", ZOS_AGENT_TIMEOUT_DEFAULT_S) <= ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:
+        yield ("ZOS_READ_ENABLED=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S so the "
+               "bridge stops streaming before the agent times out the call (ADR-0012 D6)")
 
 
 # Tool-directed research (ADR-0017 D10): the agent's own table of tools and their sources, which
@@ -1257,7 +1070,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
 def _plans_splunk(values: Mapping[str, str]) -> bool:
     """Whether this model's planning prompt lists the Splunk templates."""
     return (parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
-            and "splunk_search" in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))
+            and "splunk_search" in key_forms.items(values.get("TOOL_RESEARCH_TOOLS", ""))
             and "splunk_search" in (values.get("LLM_TOOLS") or "splunk_search").split(","))
 
 
@@ -1325,7 +1138,7 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     marked templates as usual."""
     def plans(own: Mapping[str, str]) -> bool:
         return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
-                and "splunk_explore" in _zos_items(own.get("TOOL_RESEARCH_TOOLS", ""))
+                and "splunk_explore" in key_forms.items(own.get("TOOL_RESEARCH_TOOLS", ""))
                 and "splunk_explore" in (own.get("LLM_TOOLS") or "splunk_explore").split(","))
 
     planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
@@ -1521,9 +1334,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     enabled = parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
     pipe_secret = Keys(values)["TOOL_RESEARCH_PIPE_SECRET"]
     audit_secret = Keys(values)["TOOL_RESEARCH_AUDIT_SECRET"]
-    audit_key = values.get("TOOL_RESEARCH_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
-    if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
-        raise ValueError("TOOL_RESEARCH_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
+    audit_key = Keys(values)["TOOL_RESEARCH_AUDIT_SECRET_KEY"]
     # splunk_search's inputs are checked and written whenever set; the chart renders them only
     # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
     splunk_secret = Keys(values)["TOOL_RESEARCH_SPLUNK_SECRET"]
@@ -1534,7 +1345,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         site_names = _smf_site_names(source, values.get(smf_key, ""))
         if site_names is not None:
             smf[source] = site_names
-    tools = list(dict.fromkeys(_zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))))
+    tools = list(dict.fromkeys(key_forms.items(values.get("TOOL_RESEARCH_TOOLS", ""))))
     if any(tool not in TOOL_RESEARCH_TOOL_SOURCES for tool in tools):
         raise ValueError(f"TOOL_RESEARCH_TOOLS must be a subset of {', '.join(TOOL_RESEARCH_TOOLS)} "
                          "(ADR-0017 D3); tool names are not shown")
@@ -1553,7 +1364,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
     # every turn. The bridge's list is the effective one, its default set when the key is unset.
-    registered = zos_bridge_tools(values)
+    registered = Keys(values)["ZOS_READ_ENABLED_TOOLS"]
     unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
     if unregistered:
         raise ValueError(f"TOOL_RESEARCH_TOOLS names {tool_names.listed(tool_names.ZOS_TOOLS, 'or')} that "
@@ -1584,7 +1395,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "entry's secret has its own Secret, rotation and readers")
         if zos_on:
             # One audit tag for a user on every audit line: the read's key, named again or not.
-            zos_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+            zos_key = Keys(values)["ZOS_READ_AUDIT_SECRET_KEY"]
             if audit_secret and (audit_secret, audit_key) != (values.get("ZOS_READ_AUDIT_SECRET", ""), zos_key):
                 raise ValueError("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the "
                                  "same data key, while ZOS_READ_ENABLED=true: a user has one audit tag on every "
