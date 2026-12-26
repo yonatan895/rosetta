@@ -5,8 +5,7 @@ What a reference to stored evidence promises, how such evidence is read back and
 <a id="evidence-contract"></a>
 ## Scope and status
 
-- **Built:** `ep1.` references in search hits, `GET /v1/evidence/{reference}` and `GET /v1/sources` (`agent/evidence.py`), and a
-  read-only MCP adapter for both (`mcp/knowledge.py`).
+- **Built:** `ep1.` references in search hits, `GET /v1/evidence/{reference}` and `GET /v1/sources` (`agent/evidence.py`).
 - **Not built (proposed):** `e1.` references that name the page of every byte, a separate answer for a removed build, access rights
   per source, a register of open readers, and automatic removal of old builds.
 
@@ -126,18 +125,6 @@ GET /v1/evidence/<reference>[?max_bytes=..&product=..&version=..]
           "build_id":..., "chunk_id":..., "source_revision":..., "doc_id":..., ...}
   -> 404 {"code":"evidence_unavailable","message":"the requested evidence is not available"}
 ```
-
-### MCP adapter
-
-`python -m rosetta.mcp.knowledge` (`--transport stdio`, or `http` on 127.0.0.1:8082) offers `knowledge_search`, `evidence_read` and
-`sources_list` over the agent's HTTP routes. It needs `KNOWLEDGE_API_BASE_URL`; one call may take `KNOWLEDGE_API_TIMEOUT_S` (15). It
-speaks with its own identity and forwards no caller's credentials. The chart does not host it: who may reach it is a decision of the
-rollout.
-
-- `initialize` over HTTP returns `Mcp-Session-Id`; send it with later calls, and `DELETE /mcp` to end the session. Calls without a session
-  work, but cannot be cancelled.
-- `notifications/cancelled` stops a running tool call of the same session or stdio connection; it and the cancelled call answer an
-  empty 202. A lost HTTP connection alone stops nothing.
 
 <a id="sources-profile"></a>
 ## Sources profile (implemented)

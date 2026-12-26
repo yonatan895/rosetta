@@ -3616,7 +3616,6 @@ SERVING_ENTRY_MODULES = (
     "rosetta.gateways.gitlab",
     "rosetta.gateways.gitlab_probe",
     "rosetta.mcp.__main__",
-    "rosetta.mcp.knowledge",
     "rosetta.mcp.site_probe",
     "rosetta.eval.read_whole_probe",
     "rosetta.ops.__main__",

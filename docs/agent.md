@@ -43,10 +43,6 @@ inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Rout
 
 `page_start` and `page_end` count the pages of the PDF from 0, `physical_page_…` and `physical_pages` from 1.
 
-`python -m rosetta.mcp.knowledge` offers search, evidence and sources as [MCP tools](evidence-contract.md) (`knowledge_search`,
-`evidence_read`, `sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions and ends an idle one after
-`KNOWLEDGE_MCP_SESSION_TTL_S` (1800). It passes on `traceparent` and `tracestate`, never a caller's credentials.
-
 **The index check.** Before any embedding or model call, every route that searches checks that the served index was built for the agent's
 settings. The turn then stays with that index. A check is reused for 5 seconds, so a switch of the index shows after that. An index
 that does not fit, or an empty one, gives `representation_unavailable` ([serving contract](#serving-contract)).
@@ -874,9 +870,8 @@ This section says what the logs may hold and which lines other programs read. Sp
 [metric contract](metric-contract.md).
 
 A log line is one JSON object (`logs.py`), and one about a request has `request_id` and `action`; the warning of an optional stage that
-failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The MCP servers over
-HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) do so for warnings and errors; their own lines, such as
-`mcp tools/call name=…`, are plain text.
+failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The z/OS bridge over
+HTTP (`python -m rosetta.mcp`) does so for warnings and errors; its own lines, such as `mcp tools/call name=…`, are plain text.
 
 **Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
 names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the

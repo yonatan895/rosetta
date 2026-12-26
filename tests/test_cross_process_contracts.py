@@ -1,4 +1,4 @@
-"""Hermetic cross-process contract-link checks across the four service boundaries.
+"""Hermetic cross-process contract-link checks across the three service boundaries.
 
 Each boundary pins producer-to-consumer invariants that single-process validation cannot
 observe on its own:
@@ -8,14 +8,10 @@ observe on its own:
    caps, concurrency sizing, and rendered chart wiring).
 3. Open WebUI Docs Pipe <-> Agent (image/body caps, audit/secret header round-trips,
    timeout ordering, and rendered chart wiring).
-4. Knowledge MCP adapter <-> Exact-evidence service (max_bytes/limit ceilings, full-cap
-   JSON envelope headroom, and timeout ordering).
 """
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 import json
 import os
 import shlex
@@ -23,7 +19,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, get_args
@@ -40,7 +35,6 @@ from rosetta.agent import app as agent_app
 from rosetta.agent import (
     caller_key,
     earlier_reads,
-    evidence,
     gitlab_tool,
     investigation,
     investigation_log,
@@ -63,7 +57,7 @@ from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import backend, bridge, dataset_lines, knowledge
+from rosetta.mcp import backend, bridge, dataset_lines
 from tests.helpers_agent_local import write_certificate
 from tests.helpers_airgap import run_main
 from tests.helpers_helm import (
@@ -96,14 +90,6 @@ def _field_bound(model_cls: type[Any], field_name: str, attr: str) -> Any:
         if hasattr(item, attr):
             return getattr(item, attr)
     raise AssertionError(f"{model_cls.__name__}.{field_name} has no {attr} metadata")
-
-
-def _query_bound(fn: Any, param_name: str, attr: str) -> Any:
-    default = inspect.signature(fn).parameters[param_name].default
-    for item in getattr(default, "metadata", ()):
-        if hasattr(item, attr):
-            return getattr(item, attr)
-    raise AssertionError(f"{fn.__name__}({param_name}) has no {attr} metadata")
 
 
 def _owui_values() -> dict[str, Any]:
@@ -1037,94 +1023,3 @@ def test_the_plain_listener_marks_no_request_as_tls(served: Any) -> None:
     port = server.servers[0].sockets[0].getsockname()[1]
     httpx.post(f"http://127.0.0.1:{port}/v1/chat", headers={"x-forwarded-proto": "https"}, trust_env=False)
     assert reached == [("/v1/chat", False, None)]
-
-
-# ---------------------------------------------------------------------------
-# 4. Knowledge MCP adapter <-> Exact-evidence service
-# ---------------------------------------------------------------------------
-
-
-def test_knowledge_mcp_caps_envelope_headroom_and_timeout_link_to_evidence_service() -> None:
-    """Knowledge MCP ceilings match agent/evidence and MAX_RESPONSE_BYTES fits a 1 MiB JSON envelope."""
-    schema_max_bytes = knowledge.TOOL_SCHEMAS["evidence_read"]["inputSchema"]["properties"]["max_bytes"]["maximum"]
-    settings_max_bytes = _field_bound(Settings, "evidence_max_bytes", "le")
-    route_max_bytes = _query_bound(agent_app.v1_evidence, "max_bytes", "le")
-    assert schema_max_bytes == settings_max_bytes == route_max_bytes == 1048576
-
-    schema_sources_max = knowledge.TOOL_SCHEMAS["sources_list"]["inputSchema"]["properties"]["limit"]["maximum"]
-    route_sources_max = _query_bound(agent_app.v1_sources, "limit", "le")
-    assert schema_sources_max == route_sources_max == evidence.SOURCES_LIMIT_MAX
-
-    # Runtime argument check matches the schema ceiling (1048576 accepted; 1048577 refused).
-    class _StubBackend:
-        async def search(self, query: str, product: str | None, version: str | None, limit: int) -> tuple[int, dict]:
-            return 200, {}
-
-        async def read(
-            self, reference: str, max_bytes: int | None, product: str | None, version: str | None
-        ) -> tuple[int, dict]:
-            return 200, {"max_bytes": max_bytes}
-
-        async def list_sources(
-            self, limit: int, cursor: str | None, product: str | None, version: str | None
-        ) -> tuple[int, dict]:
-            return 200, {}
-
-    ok = asyncio.run(
-        knowledge.run_tool("evidence_read", {"reference": "ep1.stub", "max_bytes": schema_max_bytes}, _StubBackend())
-    )
-    assert not ok.get("isError")
-    with pytest.raises(ValueError, match="max_bytes"):
-        asyncio.run(
-            knowledge.run_tool(
-                "evidence_read", {"reference": "ep1.stub", "max_bytes": schema_max_bytes + 1}, _StubBackend()
-            )
-        )
-
-    # Full 1 MiB chunk text + real EvidenceResponse metadata fits inside knowledge.MAX_RESPONSE_BYTES.
-    build_id = str(uuid.uuid4())
-    chunk_id = str(uuid.uuid4())
-    digest_bytes = b"\xab" * 32
-    full_text = "A" * settings_max_bytes
-    response_model = agent_app.EvidenceResponse(
-        request_id="req-0123456789ab",
-        reference=evidence.encode_reference(build_id, chunk_id, digest_bytes),
-        digest=digest_bytes.hex(),
-        completeness="complete",
-        build_id=build_id,
-        chunk_id=chunk_id,
-        generation_fingerprint="f" * 64,
-        source_revision="z/OS 3.1::SA22-7638-00::rev-1",
-        source_sha256="0" * 64,
-        doc_id="SA22-7638-00",
-        title="MVS System Messages Volume 6 (GOS-IEA)",
-        product="z/OS",
-        version="3.1",
-        heading="Chapter 10 > IEA Messages > IEA500I",
-        chunk_type="message_entry",
-        text=full_text,
-        text_bytes=len(full_text.encode("utf-8")),
-        atomic_spans=[agent_app.AtomicSpan(start=0, end=128)],
-        location=agent_app.EvidenceLocation(
-            physical_page_start=12, physical_page_end=13, printed_label="10-12"
-        ),
-    )
-    wire_bytes = response_model.model_dump_json().encode("utf-8")
-    assert settings_max_bytes < len(wire_bytes) <= knowledge.MAX_RESPONSE_BYTES
-    assert evidence.SOURCES_PAGE_BYTES < knowledge.MAX_RESPONSE_BYTES
-
-    class _FakeResp:
-        status_code = 200
-        content = wire_bytes
-
-        def json(self) -> dict[str, Any]:
-            return json.loads(wire_bytes)
-
-    backend = knowledge.HttpKnowledgeBackend("http://rag-agent:8080", client=object())
-    status, decoded = asyncio.run(backend._json(_FakeResp()))
-    assert status == 200
-    assert decoded["text_bytes"] == settings_max_bytes
-
-    # Adapter HTTP timeout stays strictly above the service's evidence read deadline.
-    adapter_timeout = inspect.signature(knowledge.HttpKnowledgeBackend.__init__).parameters["timeout_s"].default
-    assert adapter_timeout > Settings.model_fields["evidence_timeout_s"].default
