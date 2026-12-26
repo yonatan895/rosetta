@@ -72,6 +72,8 @@ def test_rendered_traceback_in_a_plain_message_keeps_type_and_frames_only():
     assert payload["error_type"] == "RuntimeError"
     assert "test_logs.py:test_rendered_traceback" in payload["trace"]
     assert payload["message"] == "rendered traceback withheld"
+    # The last line of a message over several lines is text, not a type.
+    assert "CANARY" not in JsonFormatter().format(_record(rendered + "SECRET-CANARY-989 again\n"))
     assert json.loads(JsonFormatter().format(_record("plain text")))["message"] == "plain text"
 
 

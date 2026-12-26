@@ -301,9 +301,10 @@ class GapTool:
     def verify(self, bundle: Path, **more: str) -> dict[str, object]:
         return release.cmd_verify(bundle=bundle, base_bundle=self.fx.base_tar, **self.anchors, **more)
 
-    def resign(self, bundle: Path, sha: str, key: str = "gap_priv", padding: str = "pkcs1") -> None:
+    def resign(self, bundle: Path, sha: str, key: str = "gap_priv", padding: str = "pkcs1",
+               optional: tuple[str, ...] = ()) -> None:
         """The bundle directory's checksum list for what it holds now, signed."""
-        sums = release._format_sha256sums(bundle, release._expected_members(sha, ()))
+        sums = release._format_sha256sums(bundle, release._expected_members(sha, optional))
         (bundle / "SHA256SUMS").write_bytes(sums)
         _sign(bundle / "SHA256SUMS", self.keys[key], bundle / "SHA256SUMS.sig", padding)
 
@@ -523,6 +524,12 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: Simpl
     shutil.copy(world.chart.out / "repo.bundle", base)
     tool.resign(base, world.base_sha, key="up_priv")
     with pytest.raises(release.ReleaseStop, match="base bundle repo.bundle HEAD does not match its MANIFEST sha"):
+        release.cmd_verify(bundle=world.chart.out, base_bundle=base, **tool.anchors)
+    # A base bundle that also carries the chat page's image, which the candidate left out.
+    shutil.copy(world.base_dir / "repo.bundle", base)
+    (base / "openwebui-image.tar").write_bytes(b"image")
+    tool.resign(base, world.base_sha, key="up_priv", optional=("openwebui-image.tar",))
+    with pytest.raises(release.ReleaseStop, match="candidate optional image set differs from base bundle"):
         release.cmd_verify(bundle=world.chart.out, base_bundle=base, **tool.anchors)
 
 

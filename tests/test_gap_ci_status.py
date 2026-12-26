@@ -282,11 +282,11 @@ def test_failure_wins_over_unverified_lanes(stub: Stub, token: Path) -> None:
 
 
 def test_selected_lane_missing_from_child_fails(stub: Stub, token: Path) -> None:
-    jobs = [j for j in child_unit_jobs() if j['name'] != 'test 3/4']
+    jobs = [j for j in child_unit_jobs() if j['name'] not in ('test 3/4', 'test 4/4')]
     branch_pipeline(stub, jobs)
     result = run(stub, token)
     assert result.returncode == 1
-    assert 'job test shard(s) 3 of 4 did not run' in result.stdout
+    assert 'job test shard(s) 3, 4 of 4 did not run' in result.stdout
 
 
 # The same LANE_JOBS lookup for every lane: one lane whose job has its own name, one folded into a

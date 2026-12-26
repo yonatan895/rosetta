@@ -344,7 +344,8 @@ def test_pack_success_builds_verified_tarball(packed):
     assert "pymupdf==" not in notices.split("COMPONENTS")[0]
     record = (dist / "PACKING_RECORD.txt").read_text()
     for text in ("Task host tool:", "Third-party notices: THIRD-PARTY-NOTICES.txt",
-                 "Reference docs:      reference-docs.tar.gz (2 upstream doc sets"):
+                 "Reference docs:      reference-docs.tar.gz (2 upstream doc sets",
+                 sha256_bytes((dist / "sneakernet-signing.pub").read_bytes())):  # of the public key, never of the other
         assert text in record
     assert "Open WebUI Image" not in record
 
@@ -654,7 +655,7 @@ def test_reference_docs_builder_downloads_several_sets_at_once(tmp_path, monkeyp
     def download(url, target):
         together.wait()
         name = url.rpartition("/")[2]
-        target.write_bytes(b"other bytes" if name == broken else archives[name])
+        target.write_bytes(archives["set-0" if name == broken else name])  # a good archive, not the pinned one
 
     monkeypatch.setattr(reference_docs, "download", download)
     out = tmp_path / "reference-docs.tar.gz"

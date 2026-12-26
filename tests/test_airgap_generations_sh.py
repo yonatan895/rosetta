@@ -266,6 +266,7 @@ case "$call" in
         ! field "$(cat "$5")" uid || [ "$v" = "$have" ] || refuse Conflict
         case "$how" in
             accepted | gone-late) put deleting-generations 2026-12-03T00:00:00Z ;;  # its pod is still there
+            answer-lost) put deleting-generations 2026-12-03T00:00:00Z; refuse InternalError ;;
             *) rm -f cluster/*-generations ;;
         esac ;;
     '-n test-ns delete job generations'*) rm -f cluster/*-generations ;;  # by name: whoever's it is
@@ -1214,7 +1215,7 @@ def test_a_stopped_launcher_deletes_only_the_job_it_created(site, shell):
     assert _agent(tree) == _held(agent)
 
 
-@pytest.mark.parametrize("delete", ["accepted"])
+@pytest.mark.parametrize("delete", ["accepted", "answer-lost"])
 def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete):
     """Marked for deletion with its pod outliving the bounded wait: the agent comes back with a warning."""
     tree, _ = site

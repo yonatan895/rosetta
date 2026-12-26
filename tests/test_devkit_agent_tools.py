@@ -673,6 +673,7 @@ def test_only_run_honours_mfr_opencode_bin(tmp_path):
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
+                                  ("run", "--auto=1"), ("run", "--yolo=1"), ("run", "--dangerously-skip-permissions=1"),
                                   ("serve",), ("service", "start"), ("upgrade",), ("run", "--agent", "controller", "x"),
                                   ("run", "--mfr-worker", "w-1", "--agent=controller", "x")])
 def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args):

@@ -144,6 +144,8 @@ if args[:2] == ["auth", "can-i"]:
         print(table, end=""); sys.exit(0)
     target = args[3] + (f"/{opt('--subresource')}" if opt("--subresource") else "")
     asked = f"{sa}|{ns}|{args[2]}|{target}" if sa else f"operator|{ns}"
+    if asked in scen.get("unanswered", []):
+        fail()
     print("yes" if asked in scen["allow"] else "no"); sys.exit(0 if asked in scen["allow"] else 1)
 if args[0] == "create":
     obj = json.loads(sys.stdin.read())
@@ -529,6 +531,11 @@ def test_static_run_is_not_reported_as_the_full_proof(cluster: Cluster) -> None:
     assert (code, record["verdict"], record["findings"]) == (2, "static-only", [])
     assert record["checks"]["probes"] == {"status": "not-run"}
     assert not [c for c in cluster.calls() if c[0] == "logs"]
+    # Nor does the Kind lane's own check take it for one.
+    expect = LANE.read_text().split("\nexpect() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    lane = subprocess.run([sys.executable, "-I", "-c", expect, str(cluster.output), "2", "2", "static-only"],
+                          capture_output=True, text=True, check=False)
+    assert (lane.returncode, lane.stderr) == (1, "FAIL: the live probes did not run\n")
 
 
 def test_manager_rules_and_extra_secrets_are_listed_not_judged(cluster: Cluster) -> None:
@@ -588,6 +595,12 @@ def test_refused_operator_control_makes_the_matrix_inconclusive(cluster: Cluster
     assert reasons(record, "negative-matrix", "inconclusive") == [
         f"operator in {PROD}: positive-control-refused",
         f"operator in {CI}: positive-control-refused"]
+
+
+def test_a_question_about_a_right_that_got_no_answer_ends_the_proof(cluster: Cluster) -> None:
+    cluster.scenario["unanswered"] = [f"mfr-dev|{PROD}|create|pods/exec"]
+    code, record = cluster.run()
+    assert (code, record["error"]["code"]) == (2, "kube-call-failed")
 
 
 # --------------------------------------------------------------------------- step 3
@@ -652,6 +665,8 @@ def test_dev_pod_with_a_third_secret_is_a_violation(cluster: Cluster) -> None:
      f"secret-not-allowed: {PULL} via volume"),
     (lambda p: p["spec"]["containers"][0]["envFrom"].append({"secretRef": {"name": TOKEN}}),
      f"secret-not-allowed: {TOKEN} via env"),
+    (lambda p: p["spec"].update(initContainers=[{"name": "i", "envFrom": [{"secretRef": {"name": "rag-qdrant-keys"}}]}]),
+     "secret-not-allowed: rag-qdrant-keys via env"),
     (lambda p: p["spec"]["volumes"].append({"name": "x", "projected": {"sources": [
         {"secret": {"name": "mfr-dev-litellm"}}]}}),
      "secret-not-allowed: mfr-dev-litellm via volume"),
@@ -1500,6 +1515,8 @@ def _dev_allow(cluster: Cluster) -> dict[str, Any]:
     ([{"ipBlock": {"cidr": "::/0"}}], "rule 0: ipblock-any ::/0"),
     ([{"ipBlock": {"cidr": "10.130.0.0/16"}}], "rule 0: ipblock-cluster-network 10.130.0.0/16"),
     ([{"ipBlock": {"cidr": "172.30.5.5/32"}}], "rule 0: ipblock-cluster-network 172.30.5.5/32"),
+    # What the rule leaves out is only a part of the pod network.
+    ([{"ipBlock": {"cidr": "10.0.0.0/8", "except": ["10.128.0.0/24"]}}], "rule 0: ipblock-cluster-network 10.0.0.0/8"),
     ([{"namespaceSelector": {}}], "rule 0: every-namespace"),
 ])
 def test_open_egress_rule_on_a_workspace_pod_is_a_violation(cluster: Cluster, to, reason) -> None:
@@ -1686,6 +1703,7 @@ def test_unknown_runner_keys_fail_closed(cluster: Cluster, where, line, refused)
 
 @pytest.mark.parametrize("change, failed", [
     (("image = ", 'image = "docker.io/library/python:3"'), "images_pinned_in_site_registry"),
+    (("image = ", f'image = "registry.site.example/mfr-other/python@sha256:{DIGEST}"'), "images_pinned_in_site_registry"),
     (('cap_drop = ["ALL"]', 'cap_drop = []'), "cap_drop_all"),
     (("poll_timeout = 900", "poll_timeout = 36000"), "poll_timeout"),
     (("run_as_non_root = true", "run_as_non_root = false"), "pod_security_context"),

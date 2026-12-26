@@ -2,6 +2,7 @@
 OAuth/Route, OpenObserve, collector, ServiceMonitor and explicit ingest profiles.
 Operator-to-render round trips live in test_map_values and the airgap suites.
 """
+import functools
 import hashlib
 import itertools
 import json
@@ -2985,6 +2986,7 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_CALL_TIMEOUT_S": "15",
         # On the /tmp volume, which outlives the container and not the pod.
         "MCP_FTP_LOGON_STATE_FILE": "/tmp/ftp-logon-count",
+        "MCP_FTP_SECRET_NAME": "zos-read",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
@@ -4953,6 +4955,17 @@ SHIPPED_EMPTY = {
 }
 
 
+# What a site that says nothing gets: a protection that is on, a part that is off until it is set up, the ports of a sign-in
+# service, a model or a source, where another number stops every call at the network policy.
+SHIPPED = {
+    "networkPolicy.enabled": True, "tracing.enabled": True, "metrics.enabled": False, "models.rerank.enabled": False,
+    "ingest.contextualEnabled": False, "openobserve.credentialsSecretName": "openobserve-credentials",
+    "teamTools.splunk.splunkEgress.port": 8089, **dict.fromkeys((
+        "openwebui.idpEgress.port", "teamTools.model.egress.port", "teamTools.splunk.idpEgress.port",
+        "teamTools.gitlab.gitlabEgress.port", "teamTools.gitlab.idpEgress.port"), 443),
+}
+
+
 def test_the_chart_ships_empty_what_only_a_site_can_know():
     def empty(node, *path):
         if isinstance(node, dict) and node:
@@ -4961,6 +4974,7 @@ def test_the_chart_ships_empty_what_only_a_site_can_know():
 
     shipped = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
     assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()}
+    assert {path: functools.reduce(dict.get, path.split("."), shipped) for path in SHIPPED} == SHIPPED
 
 
 @pytest.mark.parametrize(("build", "gone", "start"), TAKEN_AWAY, ids=[gone[0] for _, gone, _ in TAKEN_AWAY])
