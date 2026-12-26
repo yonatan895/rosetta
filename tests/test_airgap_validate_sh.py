@@ -3229,7 +3229,7 @@ _SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jso
     case "${TS_SECRET:-ok}" in
       notfound) echo 'Error from server (NotFound): secrets "tools-splunk" not found' >&2; exit 1 ;;
     esac ;;
-  *'get secret splunk-gw '*'jsonpath='*)""")
+  *'get secret splunk-gw '*'jsonpath='*bearer-secret*)""")
 
 
 @pytest.mark.parametrize(("env", "message"), [

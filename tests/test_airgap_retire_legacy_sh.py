@@ -181,6 +181,8 @@ def _two_generations(qdrant):
                  id="non-loopback-url"),
     pytest.param((*_BACK, GEN_A, "--qdrant-url", "http://127.0.0.1.example.invalid:6333"),
                  "E_RETIRE_ARGS: --qdrant-url must be a loopback", id="begins-like-loopback"),
+    pytest.param((*_BACK, GEN_A, "--qdrant-url", "http://localhost:1@example.invalid:6333"),
+                 "E_RETIRE_ARGS: --qdrant-url must be a loopback", id="loopback-before-an-at-sign"),
     pytest.param(("--rollback", *_BACK, GEN_A), "E_RETIRE_ARGS: give --rollback once", id="rollback-twice"),
     pytest.param((*_BACK, GEN_A, "--force"), "unknown argument", id="unknown-argument"),
     pytest.param((*_BACK, "bad name"), "E_RETIRE_ARGS: --to names a physical collection", id="no-collection-name"),
