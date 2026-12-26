@@ -101,6 +101,9 @@ class Dump:
     abend: bool
     at: str  # the address in the PSW of the error, and its address space
     asid: str
+    stopped: tuple[str, str] | None = None  # the command that ended abnormally within the step, and its code or ""
+    no_ipcs: bool = False  # TSO knows no such command
+    cut: bool = False  # the listing goes on behind the most that is read
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +131,7 @@ class JobReport:
     more: bool = False  # `part` has more of `text`
     looked_at: datetime | None = None
     dump: Dump | None = None
+    look_again: bool = True  # this system reads dumps now, so another look can be ordered
 
 
 class Stage(StrEnum):
@@ -174,7 +178,7 @@ class PartReport:
 @dataclass(frozen=True, slots=True)
 class JobRow:
     job_id: str
-    kind: Kind | None  # None: the self-test's
+    kind: Kind | Literal["self-test"] | None  # None: one that this release does not know
     sent: datetime
     job: str | None  # the number JES gave, where it is kept
     state: Literal["ended", "waiting", "no_end"]

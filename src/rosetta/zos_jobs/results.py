@@ -144,8 +144,16 @@ def whole(read: Callable[[Callable[[str], bool]], End], on_line: Callable[[str],
         raise Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
 
 
-def page(output: Output, part: Part, number: int, shown: Callable[[str], bool] = lambda line: True) -> tuple[tuple[str, ...], bool]:
-    """One page, whole, and whether another follows. Lines that are not `shown` count for no page."""
+def page(output: Output, part: Part, number: int) -> tuple[tuple[str, ...], bool]:
+    """One page, whole, and whether another follows."""
+    lines, more, end = _page(output, part, number, lambda line: True)
+    if end is End.CUT and not more:
+        raise Refused(Reason.TOO_LONG)
+    return lines, more
+
+
+def _page(output: Output, part: Part, number: int, shown: Callable[[str], bool]) -> tuple[tuple[str, ...], bool, End]:
+    """The same, and how the read ended. Lines that are not `shown` count for no page."""
     first = (number - 1) * PART_LINES
     lines: list[str] = []
     at = 0
@@ -165,19 +173,26 @@ def page(output: Output, part: Part, number: int, shown: Callable[[str], bool] =
         return True
 
     end = output.each(part, on_line)
-    if end is not End.WHOLE and not more:
-        raise Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
-    return tuple(lines), more
+    if end is End.NOT_READ and not more:
+        raise Refused(Reason.NOT_READ)
+    return tuple(lines), more, end
 
 
-_LEFT_OUT = "Lines that hold storage of the program are left out."  # proposed 2026-12-26
+# Proposed 2026-12-26.
+_LEFT_OUT = "Lines that hold storage of the program are left out."
+LONGER = f"The listing is longer than the {RESULT_MAX_MB} MB that this service reads, so "
 
 
 def dump_page(output: Output, part: Part, number: int, job_id: str) -> tuple[tuple[str, ...], bool, None, tuple[str, ...]]:
-    """The same of a job that read a dump (ADR-0032): without the storage that nobody asked for, and without passwords."""
+    """The same of a job that read a dump (ADR-0032), or whose kind is not known: without the storage that nobody asked for, and
+    without passwords. What stands before the most that is read is shown: every line of it says something by itself."""
     scan = DumpScan(job_id)
-    lines, more = page(output, part, number, scan.add) if part == "LIST" else page(output, part, number)
-    return _screened(lines, cut=more), more, None, (_LEFT_OUT,) if scan.left_out else ()
+    lines, more, end = _page(output, part, number, scan.add)
+    over = end is End.CUT and not more
+    if over and (part != "LIST" or not lines):
+        raise Refused(Reason.TOO_LONG)
+    notes = (*([_LEFT_OUT] if scan.left_out else []), *([f"{LONGER}what follows is not shown."] if over else []))
+    return _screened(lines, cut=more or over), more, None, notes
 
 
 def _screened(lines: Sequence[str], *, cut: bool = False) -> tuple[str, ...]:
@@ -192,13 +207,22 @@ def _dump_outcome(output: Output, report: JobReport) -> JobReport:
         if scan.add(line):
             first.add(line)
 
+    messages: list[str] = []
+    cut = False
+    if "MSGS" not in report.missing:  # first: a listing that is cut costs the session
+        whole(lambda on_line: output.each("MSGS", on_line), messages.append)
     if "LIST" not in report.missing:
-        whole(lambda on_line: output.each("LIST", on_line), of_listing)
-    if "MSGS" not in report.missing:
-        whole(lambda on_line: output.each("MSGS", on_line), scan.message)
+        try:
+            whole(lambda on_line: output.each("LIST", on_line), of_listing)
+        except Refused as refusal:
+            if refusal.reason is not Reason.TOO_LONG:
+                raise
+            cut = True
+    for line in messages:
+        scan.message(line)
     if "LIST" in report.missing:
-        return replace(report, reason=Reason.MISSING, text=_screened(scan.said))
-    dump = scan.dump()
+        return replace(report, reason=Reason.MISSING, dump=scan.dump(), text=_screened(scan.said))
+    dump = replace(scan.dump(), cut=cut)
     if dump.nothing:
         return replace(report, reason=Reason.NO_REPORT, dump=dump, text=_screened(scan.said))
     if dump.section is None:
@@ -218,10 +242,12 @@ def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     missing = tuple(part for part in MADE[kind] if not output.has(part))
     report = replace(report, state=State.READ, reason=None, kind=kind, missing=missing, log_read=log is not None,
                      steps=log.steps if log else ())
-    if log and (log.cancelled or any(step.abend in CANCELLED for step in log.steps)):
-        return _with_text(output, "LOG", report, Reason.CANCELLED)
-    if log and log.jcl_error and not any(step.abend for step in log.steps):
-        return _with_text(output, "LOG", report, Reason.JCL_ERROR)
+    stopped = None if log is None else (
+        Reason.CANCELLED if log.cancelled or any(step.abend in CANCELLED for step in log.steps) else
+        Reason.JCL_ERROR if log.jcl_error and not any(step.abend for step in log.steps) else None)
+    if stopped:
+        report = _with_text(output, "LOG", report, stopped)
+        return replace(report, text=_screened(report.text, cut=report.more)) if kind == "dump" else report
     if kind == "dump":
         return _dump_outcome(output, report)
     if kind == "disassemble":

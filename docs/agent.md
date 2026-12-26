@@ -2129,7 +2129,7 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 
 - **Sections:** the same order with `, section NAME` behind it, one job each: `trace`, `blocks`, `conditions`, `stack`, `cobol`, `pli`, `c`, `errors`, `console`, and at an address `where 1B2042DC asid 0044`, `code` and `storage`, these two also with `length 64`, up to 256. Longer ones have pages: `listing of ID page 2`.
 - **Storage** of the program shows only in a section that was asked for, screened for passwords.
-- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing. No value is guessed.
+- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing, an abnormal end by its code. No value is guessed.
 
 <a id="programs"></a>
 ### Programs for a z/OS test system
