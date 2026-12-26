@@ -209,9 +209,9 @@ def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed
     assert f"no sign yet that it ended. Ask: result of {name}." in text and docs_pipe._offered(final) == [f"result of {name} on SYSA"]
     ends(system, name, work)
     volume, printed = system.data[f"{work}.{name}.LIST"]
-    system.data[f"{work}.{name}.LIST"] = volume, [line.replace("SAVEARX", "result of J1AA0001") for line in printed]
+    system.data[f"{work}.{name}.LIST"] = volume, [line.replace("SAVEARX", "result of J1AA0001.") for line in printed]
     text, final = _shown(_post_as(tools, ["builders"], _chat_payload(f"result of {name} on SYSA"))[0], True)
-    assert "symbol - result of J1AA0001" in text and docs_pipe._offered(final) == []
+    assert "symbol - result of J1AA0001." in text and docs_pipe._offered(final) == []
 
 
 @pytest.mark.parametrize("sentences, orders", [
