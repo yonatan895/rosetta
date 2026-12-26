@@ -980,12 +980,16 @@ def test_the_question_before_the_peers_copy_changes_nothing_on_the_pinned_server
 
     name = f"sim-question-{uuid.uuid4().hex[:8]}"
     client = QdrantClient(url=qdrant_url, timeout=60)
-    own = os.environ.get("QDRANT_SIM_URL") or "http://localhost:6333"  # its address in its container
+    # Its address as the server itself sees it: a running one may stand behind a mapped port.
+    own = [url for url in (os.environ.get("QDRANT_SIM_URL"), "http://localhost:6333") if url]
+
+    def reached(source):
+        return _recover([Peer(source, client, client)], name, name, {(source, 0)}, None, NO_CHECKSUM) == {(source, 0)}
+
     try:
         _seed_page_worker_pair(client, name, 40, 2)
         before = client.scroll(name, limit=100, with_payload=True, with_vectors=True)
-        for source, shown in ((own, {(own, 0)}), ("http://localhost:9", set())):
-            assert _recover([Peer(source, client, client)], name, name, {(source, 0)}, None, NO_CHECKSUM) == shown
+        assert any(reached(source) for source in own) and not reached("http://localhost:9")
         assert client.scroll(name, limit=100, with_payload=True, with_vectors=True) == before and len(before[0]) == 40
     finally:
         for collection in (name, f"{name}__completions"):
