@@ -35,7 +35,7 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 5. **What is held back has one door.** No text of such a test, of its run or of the second writer is given to the model. Reads are the way around that, so data sets and jobs of
    runs are refused, and a line is left out that names a held-back run or holds one of its records of four characters or more. *What the door cannot see:* what a program copied
    elsewhere in another form, a shorter record, and what the user writes about it. Before a run starts, the data of the one before are deleted.
-6. **Work is counted, not time:** calls, runs, hand-ins and tokens, as agreed. Runs for the last check are kept from the start. The clock only ends what hangs. At a limit
+6. **Work is counted, not time:** calls, runs, hand-ins and tokens, as agreed. Runs for the last check are kept from the start. The clock ends only the wait for a run. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends and are told as such.
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
    acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its

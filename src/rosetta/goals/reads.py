@@ -44,7 +44,6 @@ from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 PASSAGES, HEADINGS = 8, 40  # of one search of the manuals: shown whole, and by their headings
 WORDS, BESIDE = 2, 5  # beside a finding: the messages and codes looked up, and the passages of each search for a refused statement
 SEARCH_S = 60.0
-SEARCH_WAITS_S = (2.0, 10.0, 30.0)
 FIRST_QUERY_CHARS = 500  # of the goal, in the search before the first turn
 HELD_RECORD_MIN = 4  # characters: a shorter record of a held-back test says nothing
 # How a tool's line writes an argument: its name, then a text, a list, a number or an object.
@@ -54,22 +53,15 @@ _KINDS = {'"': "string", "[": "array", "<": "integer", "{": "object"}
 Search = Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]]
 
 
-def manuals(client: httpx2.AsyncClient, url: str, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> Search:
+def manuals(client: httpx2.AsyncClient, url: str) -> Search:
     """The search of the agent at `url`, which asks no model."""
     async def search(query: str) -> Sequence[Mapping[str, Any]]:
-        for wait in (*SEARCH_WAITS_S, None):
-            try:
-                reply = await client.post(f"{url.rstrip('/')}/v1/search", json={"query": query, "limit": PASSAGES + HEADINGS}, timeout=SEARCH_S)
-                if reply.status_code < 300:
-                    hits: Sequence[Mapping[str, Any]] = reply.json()["hits"]
-                    return hits
-                if reply.status_code < 500 and reply.status_code != 429:
-                    break
-            except (httpx2.HTTPError, ValueError, KeyError):
-                pass
-            if wait is not None:
-                await sleep(wait)
-        raise Refused(texts.NO_MANUALS)
+        try:
+            reply = await client.post(f"{url.rstrip('/')}/v1/search", json={"query": query, "limit": PASSAGES + HEADINGS}, timeout=SEARCH_S)
+            hits: Sequence[Mapping[str, Any]] = reply.raise_for_status().json()["hits"]
+        except (httpx2.HTTPError, ValueError, KeyError):
+            raise Refused(texts.NO_MANUALS) from None
+        return hits
     return search
 
 
@@ -120,6 +112,14 @@ class Sources:
         return line.removeprefix(f"- {tool}: ")
 
 
+    async def hits(self, query: str) -> Sequence[Mapping[str, Any]] | None:
+        """What the manuals have for a query, None where it may not be asked."""
+        if self.search is None or screen_followup_query(query, set(), self.settings) is not None:
+            return None
+        async with self.place("manuals"):
+            return await self.search(query)
+
+
 async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, list[str]]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
     the books that this is from."""
@@ -136,12 +136,8 @@ async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tu
 
 async def searched(sources: Sources, query: str) -> tuple[str, list[str]]:
     """The best passages of the manuals for a query and the headings of others, for the model; and the books of the passages."""
-    if sources.search is None or screen_followup_query(query, set(), sources.settings) is not None:
-        raise Refused(texts.NOT_SEARCHED)
-    async with sources.place("manuals"):
-        hits = await sources.search(query)
-    if not hits:
-        raise Refused(texts.NOTHING_FOUND)
+    if not (hits := await sources.hits(query)):
+        raise Refused(texts.NOT_SEARCHED if hits is None else texts.NOTHING_FOUND)
     shown, more = hits[:PASSAGES], hits[PASSAGES:]
     headings: dict[str, list[str]] = {}
     for hit in more:
@@ -186,41 +182,28 @@ class Reads:
     async def explained(self, said: Sequence[str], code: str, statements: Sequence[Statement]) -> str:
         """What the manuals say of a finding: of its messages and its abend code, and of each statement that was refused, asked as it stands
         and by its name. What the conversation holds already is not looked up again."""
-        if "manuals_search" not in self.tools() or self.sources.search is None:
+        if "manuals_search" not in self.tools():
             return ""
-        before = {body["what"] for body in of(since(self.log.rows(self.task, "start", "read"), "start"), "read")}
+        asked = {body["what"] for body in of(since(self.log.rows(self.task, "start", "read"), "start"), "read")}
         words = [*(name for line in said for name in MSG_RE.findall(line)), *([f"system completion code {code[1:]}"] if code.startswith("S") else [])]
+        about = [((word,), word.rpartition(" ")[2], 1) for word in [word for word in dict.fromkeys(words) if word not in asked][:WORDS]]
         found: list[str] = []
+        room = self.limits.one_result * 3 // 4
         with contextlib.suppress(Refused):  # the manuals cannot be searched now
-            for word in [word for word in dict.fromkeys(words) if word not in before][:WORDS]:
-                hit = next((hit for hit in await self._hits(word) if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
-                if hit is not None:
-                    self._found(word, [_book(hit)])
-                    found.append(f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}")
-            for one in statements:
-                queries = [query for query in dict.fromkeys((one.text, one.name)) if query and query not in before]
-                if not queries:
-                    continue
-                ranked = [_best(await self._hits(query), one.name) for query in queries]
-                room = self.limits.one_result * 3 // 4 - sum(map(len, found))
+            for queries, name, most in [*about, *(((one.text, one.name), one.name, BESIDE) for one in statements)]:
+                fresh = [query for query in dict.fromkeys(queries) if query and query not in asked]
+                asked.update(fresh)
+                ranked = [_best(await self.sources.hits(query) or (), name, most) for query in fresh]
                 shown: dict[str, str] = {}
                 for passage, book in filter(None, chain.from_iterable(zip_longest(*ranked))):  # the best of both searches first
-                    if len(passage) <= room - sum(map(len, shown)):
+                    if passage not in shown and len(passage) <= room:
                         shown[passage] = book
-                if not shown:
-                    break
-                before.update(queries)
-                for query in queries:
-                    self._found(query, list(dict.fromkeys(shown.values())))
-                found.append(f"{texts.EXPLAINED.format(what=one.text)}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
+                        room -= len(passage)
+                if shown:
+                    for query in fresh:
+                        self._found(query, list(dict.fromkeys(shown.values())))
+                    found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
-
-    async def _hits(self, query: str) -> Sequence[Mapping[str, Any]]:
-        """What the manuals have for a query that code makes."""
-        if self.sources.search is None or screen_followup_query(query, set(), self.sources.settings) is not None:
-            return ()
-        async with self.sources.place("manuals"):
-            return await self.sources.search(query)
 
     def _down(self, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
         """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing."""
@@ -265,7 +248,7 @@ class Reads:
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
         self._down(name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
         if seen.code == "logon_failed":
-            raise Stop("logon", texts.READ_LOGON.format(system=system or "z/OS"))
+            raise Stop("logon", texts.LOGON.format(system=system or "z/OS", what="Rosetta's reads"))
         if not seen.has_content:
             raise Refused(f"Nothing was read: {seen.failure}.")
         return self._without_held(seen.prompt_block(self.limits.one_result // 3)[0], rows, {name for name, shown in runs.items() if not shown})
@@ -297,10 +280,11 @@ def _arguments(about: str, more: Sequence[str]) -> dict[str, Any]:
     return {"type": "object", "properties": found | {name: {"type": "string"} for name in more}}
 
 
-def _best(hits: Sequence[Mapping[str, Any]], name: str) -> list[tuple[str, str]]:
-    """The first passages of a search, each with its book; those that hold the name of the statement come before all others."""
-    holds = re.compile(rf"(?<![\w@#$-]){re.escape(name)}(?![\w@#$-])", re.IGNORECASE)
-    return sorted(((_passage(hit), _book(hit)) for hit in hits), key=lambda one: holds.search(one[0]) is None)[:BESIDE]
+def _best(hits: Sequence[Mapping[str, Any]], name: str, most: int) -> list[tuple[str, str]]:
+    """The first passages of a search, each with its book, those that hold the name before all others. Where one is enough it must hold it."""
+    holds = re.compile(rf"(?<![\w@#$-])S?{re.escape(name)}(?![\w@#$-])", re.IGNORECASE)  # an abend code is written with an S or without
+    ranked = sorted(((_passage(hit), _book(hit)) for hit in hits), key=lambda one: holds.search(one[0]) is None)[:most]
+    return ranked if most > 1 else [one for one in ranked if holds.search(one[0])]
 
 
 def _book(hit: Mapping[str, Any]) -> str:

@@ -13,7 +13,6 @@ from itertools import combinations
 from typing import Any
 
 from rosetta.coding_loop.agreement import (
-    HELD_BACK,
     REQUEST_CHARS_MAX,
     AgreedTest,
     NotCompared,
@@ -32,7 +31,6 @@ OWN_TESTS_MAX = 10  # of the model
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
 WORDS_MAX = 2000
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
-_HELD_RE = re.compile(HELD_BACK, re.IGNORECASE)
 _NOT_IN_A_NAME_RE = re.compile(r" *[^A-Za-z0-9 _-]+ *")
 
 
@@ -150,8 +148,6 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
         return value
 
     goal = text(args, "goal", REQUEST_CHARS_MAX)
-    if _HELD_RE.search(goal):
-        raise NotUsable('"goal" must say nothing of tests that are held back')
     files = tuple(File(str(one.get("name", "")).strip().upper(), str(one.get("language", "")).strip().lower(), text(one, "does"))
                   for one in items("files"))
     if len(files) > FILES_MAX:

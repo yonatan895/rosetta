@@ -7,12 +7,11 @@ call and must be right when the same call is made again after a restart.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from rosetta.goals import texts
 from rosetta.goals.limits import Limits
@@ -39,13 +38,13 @@ class Stop(Exception):
 @dataclass(frozen=True, slots=True)
 class Tool:
     """All that the loop knows of a tool. `run` gets the arguments and the id of the call, and gives the text for the model or raises
-    `Refused`. Calls of one step to a `source` are made side by side; the task's own tools (no source) one after another, in order."""
+    `Refused`."""
 
     name: str
     about: str
     parameters: Mapping[str, Any]  # a JSON schema of the arguments
     run: Callable[[dict[str, Any], str], Awaitable[str]]
-    source: str = ""
+    source: str = ""  # of a read
 
     @property
     def spec(self) -> Message:
@@ -65,38 +64,33 @@ class Reply:
         return "used", {"in": self.prompt_tokens, "cached": self.cached_tokens, "out": self.answer_tokens}
 
 
-class Model(Protocol):
-    async def __call__(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply: ...
-
-
-Gate = Callable[[str, bool], Awaitable[str | None]]
+Model = Callable[[Sequence[Message], Sequence[Message], bool], Awaitable[Reply]]  # the messages, the tools, and whether it may call one
+Gate = Callable[[bool], Awaitable[str | None]]  # what is missing, or None
 
 
 def messages(rows: Sequence[Row]) -> list[Message]:
-    """What the model is sent: everything since the newest start, each result behind its call, in the order of the calls."""
-    rows = since(list(rows), "start")
-    out: list[Message] = list(rows[0].body) if rows and rows[0].kind == "start" else []
-    for message in of(rows[1:] if out else rows, "question", "message"):
-        at = len(out)
-        if message["role"] == "tool":
-            number = int(message["tool_call_id"][1:])
-            at = max(at, 1 + max((k for k, one in enumerate(out) if number in _numbers(one)), default=-1))
-            while at and out[at - 1]["role"] == "tool" and int(out[at - 1]["tool_call_id"][1:]) > number:
-                at -= 1
-        out.insert(at, message)
-    return out
-
-
-def _numbers(message: Message) -> set[int]:
-    return {int(call["id"][1:]) for call in message.get("tool_calls") or ()}
+    """What the model is sent: everything since the newest start."""
+    begun = since(list(rows), "start")
+    return [*(of(begun, "start") or [[]])[0], *of(begun, "question", "message")]
 
 
 def calls_of(sent: Sequence[Message]) -> list[Message]:
     return [call for message in sent for call in message.get("tool_calls") or ()]
 
 
-def answered(sent: Sequence[Message]) -> set[str]:
-    return {message["tool_call_id"] for message in sent if message["role"] == "tool"}
+def unanswered(sent: Sequence[Message]) -> list[Message]:
+    done = {message["tool_call_id"] for message in sent if message["role"] == "tool"}
+    return [call for call in calls_of(sent) if call["id"] not in done]
+
+
+def _result(call: Message, text: str) -> tuple[str, Message]:
+    return "message", {"role": "tool", "tool_call_id": call["id"], "content": text}
+
+
+def question(rows: Sequence[Row], text: str) -> list[tuple[str, Message]]:
+    """The rows of what the user says next. A call that the end of the task left open gets its answer before it, so that the conversation
+    stays whole."""
+    return [*(_result(call, texts.NOT_MADE) for call in unanswered(messages(rows))), ("question", {"role": "user", "content": text})]
 
 
 def tokens_of(rows: Sequence[Row]) -> int:
@@ -128,90 +122,58 @@ def fit(text: str, most: int) -> str:
 
 
 async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limits: Limits, gate: Gate, state: Callable[[], str]) -> None:
-    """Work until the model writes to the user and `gate(its words, may it still call)` finds nothing missing; then the turn ends with
+    """Work until the model writes to the user and `gate(may it still call)` finds nothing missing; then the turn ends with
     the row `end`. `state()` is what a new conversation begins with. `Stop` ends the task."""
     specs = [tool.spec for tool in tools.values()]
 
-    def source(call: Message) -> str:
-        tool = tools.get(call["function"]["name"])
-        return tool.source if tool else ""
-
-    async def make(call: Message, earlier: Sequence[Message], most: int) -> None:
-        """One call: made, or answered with what was wrong. Every call gets a result, so the conversation stays whole. `earlier` are all calls
-        of the goal before this one, those of the same reply among them, which may still be on their way."""
+    async def made(call: Message, before: int) -> str:
+        """What a call brought. `before` it the goal made so many."""
         name, given = call["function"]["name"], call["function"]["arguments"]
-        stop: Stop | None = None
+        if before >= limits.calls:
+            raise Refused("Not made: the calls of this goal are used up.")
+        if name not in tools:
+            raise Refused(f'There is no tool "{name}". The tools are: {", ".join(tools)}.')
         try:
-            if len(earlier) >= limits.calls:
-                raise Refused("Not made: the calls of this goal are used up.")
-            if name not in tools:
-                raise Refused(f'There is no tool "{name}". The tools are: {", ".join(tools)}.')
-            tool = tools[name]
-            try:
-                args = json.loads(given or "{}")
-            except ValueError:
-                args = None
-            if not isinstance(args, dict):
-                raise Refused(f"The arguments were not one JSON object. {name} takes {json.dumps(tool.parameters.get('properties', {}))}")
-            if tool.source and sum(source(one) == tool.source for one in earlier) >= limits.source_calls:
-                raise Refused(f"Not made: one goal may ask {tool.source} {limits.source_calls} times. The other tools still work.")
-            text = fit(await tool.run(args, call["id"]), most)
-        except Refused as no:
-            text = str(no)
-        except Stop as no:
-            stop, text = no, "The task ends here." if no.final else "The task waits here for its user."
-        except Exception as fault:
-            log_.error(json_log("goals", "call_failed", task=task, tool=name), exc_info=fault)
-            text = (f"The call failed inside the program ({type(fault).__name__}), not through your arguments. Try it once more or take "
-                    "another way.")
-        same = sum(one["function"] == call["function"] for one in earlier)
-        if same >= 2 and source(call):
-            text += f"\n(You have now made this same call {same + 1} times.)"
-        log.add(task, ("message", {"role": "tool", "tool_call_id": call["id"], "content": text}))
-        if stop:
-            raise stop
-
-    async def make_all(todo: Sequence[Message], every: Sequence[Message]) -> None:
-        most = min(limits.one_result, 2 * limits.one_result // len(todo))
-        stops: list[Stop] = []
-
-        async def in_turn(calls: Sequence[Message]) -> None:
-            for call in calls:
-                try:
-                    await make(call, every[: every.index(call)], most)
-                except Stop as stop:
-                    stops.append(stop)
-                    return
-
-        await asyncio.gather(in_turn([call for call in todo if not source(call)]),
-                             *(in_turn([call]) for call in todo if source(call)))
-        if stops:
-            raise stops[0]
+            args = json.loads(given or "{}")
+        except ValueError:
+            args = None
+        if not isinstance(args, dict):
+            raise Refused(f"The arguments were not one JSON object. {name} takes {json.dumps(tools[name].parameters.get('properties', {}))}")
+        return await tools[name].run(args, call["id"])
 
     while True:
         rows = log.rows(task)
         sent, every = messages(rows), calls_of(of(rows, "message"))
-        said = of(since(rows, "question"), "message")
-        if todo := [call for call in calls_of(sent) if call["id"] not in answered(sent)]:
-            await make_all(todo, every)
+        if todo := unanswered(sent):  # one after another, each written down before the next
+            call, stop = todo[0], None
+            try:
+                step = next(len(one["tool_calls"]) for one in sent if call in (one.get("tool_calls") or ()))
+                text = fit(await made(call, every.index(call)), min(limits.one_result, 2 * limits.one_result // step))
+            except Refused as no:
+                text = str(no)
+            except Stop as no:
+                stop, text = no, texts.ENDS_HERE if no.final else texts.WAITS_HERE
+            except Exception as fault:
+                log_.error(json_log("goals", "call_failed", task=task, tool=call["function"]["name"]), exc_info=fault)
+                text = texts.OUR_FAULT
+            log.add(task, _result(call, text))
+            if stop:
+                raise stop
             continue
-        asked_at = next((row.at for row in reversed(rows) if row.kind == "question"), log.clock())
         why = ("its calls are used up" if len(every) >= limits.calls
                else "its tokens are used up" if tokens_of(rows) >= limits.tokens
-               else f"it has worked for {limits.hours:g} hours since the user's last order" if log.clock() - asked_at > limits.hours * 3600
                else "")
-        last = sent[-1] if sent else {"role": "none"}
+        last, told = sent[-1] if sent else {"role": "none"}, [one.get("content") for one in of(since(rows, "question"), "message")]
         if last["role"] == "assistant":
             if last.get("content"):
-                missing = await gate(last["content"], not why)
+                missing = await gate(not why)
             else:
-                missing = texts.EMPTY if sum(one.get("content") == texts.EMPTY for one in said) < 2 else None
+                missing = texts.EMPTY if told.count(texts.EMPTY) < 2 else None
+            log.add(task, ("message", {"role": "user", "content": missing}) if missing is not None else ("end", None))
             if missing is None:
-                log.add(task, ("end", None))
                 return
-            log.add(task, ("message", {"role": "user", "content": missing}))
             continue
-        if why and not any(one.get("content") == texts.LAST.format(why=why) for one in said):
+        if why and texts.LAST.format(why=why) not in told:
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
         if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):
@@ -221,10 +183,9 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             continue
         reply = await model(sent, specs, not why)
         message = {"role": "assistant", **reply.message}
-        if why:
+        if why or reply.cut:
             message.pop("tool_calls", None)
         if reply.cut and not why:
-            message.pop("tool_calls", None)
             message["content"] = message.get("content") or "(cut)"
             log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}))
             continue

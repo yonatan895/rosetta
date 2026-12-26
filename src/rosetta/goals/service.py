@@ -12,13 +12,12 @@ import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import replace
-from typing import Any, Literal
+from typing import Any
 
 import httpx2
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
 from rosetta.agent import live_reads
 from rosetta.agent.gitlab_gateway import GitLabGateway
@@ -35,18 +34,6 @@ from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.tool_names import SOURCES as SOURCE_TOOLS
 
 log = logging.getLogger("goals")
-TEXT_CHARS_MAX = 100_000  # a goal with its tests
-
-
-class OrderIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action: Literal["new", "agree", "answer", "result", "stop", "delete", "mine", "list"]
-    owner: str = Field(pattern=r"^[0-9a-f]{64}$")
-    groups: tuple[str, ...] = Field(default=(), max_length=1000)
-    system: str = Field(default="", max_length=8)
-    code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")
-    text: str = Field(default="", max_length=TEXT_CHARS_MAX)
 
 
 def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token: str) -> FastAPI:
@@ -86,11 +73,11 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
         return {"status": "ok"}
 
     @app.post("/orders", response_model=None)
-    async def orders(request: Request, order: OrderIn) -> dict[str, Any] | JSONResponse:
+    async def orders(request: Request, order: Order) -> dict[str, Any] | JSONResponse:
         if not hmac.compare_digest(request.headers.get("authorization", "").encode(), expected):
             return error(401, "unauthorized", "a valid token is required")
         worker: Worker = request.app.state.worker
-        return worker.order(Order(**order.model_dump()))
+        return worker.order(order)
 
     return app
 

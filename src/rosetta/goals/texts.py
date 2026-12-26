@@ -39,7 +39,7 @@ STEPS: Final = (
 GOAL: Final = "The user's goal for {system}:\n{goal}"
 USERS_TESTS: Final = ("The user brings these tests. They are a part of every proposal and start the file that the user will start, so propose one "
                       "of your own only for what they leave out:\n{tests}")
-USERS_HELD: Final = "The user also holds {n} back. You do not see {them}; they run in the last check."
+USERS_HELD: Final = "Tests that the user holds back from you: {n}. They run in the last check."
 SAID_LATER: Final = "What the user answered to questions since:"
 USER_SHOWS: Final = "The user's own tests, which the writer of the programs sees as well:\n{tests}"
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
@@ -62,12 +62,10 @@ TESTS: Final = ("at least one ordinary case and one edge case that start the fil
 TOUCH: Final = "every data set, member, job and command that the programs change, or: nothing besides their output"
 CANNOT_SHOW: Final = "what these tests cannot show: the size of real data, rights, other programs, special cases"
 
-ADDED_SHOWN: Final = ("The proposal is shown to the user. A second writer, who saw only the goal, added these tests, which are now a part of "
-                      "it:\n{tests}\n")
-ADDED_HELD: Final = " {n} of the second writer {are} held back: you do not see {them}, and the user does."
-TELL: Final = (" Tell the user in two or three sentences what you propose and what you assumed, without a call. They answer in the next "
-               "message.")
-WITH_USERS: Final = "The proposal is shown to the user, with the tests that the user brought."
+PROPOSED: Final = "The proposal is shown to the user, with all tests."
+ADDED_SHOWN: Final = "A second writer, who heard only the user's words, added these tests, which are now a part of it:\n{tests}"
+ADDED_HELD: Final = "Tests of the second writer that are held back from you, and that the user sees: {n}."
+TELL: Final = "Tell the user in two or three sentences what you propose and what you assumed, without a call. They answer in the next message."
 NO_SECOND: Final = ("Not proposed: a second writer, who hears only what the user wrote, could write no test from it that can be held back. Ask the "
                     "user exactly what the input and the output are, and for an example of both; expect different results in your own tests of "
                     "{start}; then propose again.")
@@ -85,9 +83,8 @@ WAIT: Final = "Tell the user in one sentence that you wait for the answer, witho
 ENDS: Final = "Tell the user in a few sentences what you found and what is missing, without a call."
 NOT_FINISHED: Final = "Not finished: {fault}."
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
-HELD_FAILED: Final = ("{what} failed{how}. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
+HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")
-ABNORMAL: Final = ", with an abnormal end"
 AGREEMENT: Final = "The proposal {code}; {yes}:"
 NO_END: Final = "no end of its job was found"
 ELSEWHERE: Final = "its job ran on another system than {system}, so nothing was tested"
@@ -111,6 +108,10 @@ EXPLAINED: Final = "What the manuals say of {what}:"
 
 # Of the loop
 
+NOT_MADE: Final = "Not made: the task stopped before it. Make the call again if you still need it."
+OUR_FAULT: Final = "The call failed through a fault inside Rosetta, not through your arguments. Try it once more or take another way."
+ENDS_HERE: Final = "The task ends here."
+WAITS_HERE: Final = "The task waits here for its user."
 LAST: Final = ("No more calls are possible for this goal: {why}. Write now for the user: what is shown, and by which read or run, and what is "
         "still open. Not finishing is allowed.")
 CUT: Final = "Your last reply was cut at the length limit, so nothing of it was taken. Write it again, shorter, with one file in a reply."
@@ -124,31 +125,23 @@ GO_ON: Final = "Go on with this work.\n\n{state}\n\nWhat you wrote before the ne
 
 NOT_ON: Final = "No goal is taken from you for {system}. You may give goals for: {systems}. Nothing was done."
 NOT_TAKEN: Final = "Nothing was started: {fault}."
-TOO_MANY: Final = "Nothing was started: {n} tasks of yours have not ended. Finish or stop one first: {orders}."
-NO_PROPOSAL: Final = "No proposal {code} waits for you. Nothing was done."
-CHANGED: Final = "Nothing was agreed: the proposal {code} was changed since. This is the task as it is now:"
-NOT_NOW: Final = "Nothing was done: this task does not wait for a yes now."
+NO_PROPOSAL: Final = "Nothing was agreed: no task waits for a yes to {code} now. A proposal that was changed has a new code; look at the task."
 NOT_HELD: Final = 'Nothing was agreed: "{name}" is no held-back test of this proposal. Those are: {names}.'
 ONE_STAYS: Final = "Nothing was agreed: at least one held-back test must stay. Say what is wrong with them, and new ones are written."
 NOT_ALL: Final = "Nothing was agreed: no program can pass all of these tests, as the page says."
-NOT_A_YES: Final = "Nothing was agreed. To agree, write the line with the code below, because the code says to what."
-NO_TASK: Final = "There is no task {code} that you may see. Nothing was done."
-NOT_YOURS: Final = "Task {code} is not yours. You may look at its result. Nothing was done."
+NOT_AN_ANSWER: Final = "Nothing was done: that is no answer. To agree, write the line with the code below, because the code says to what."
+NO_TASK: Final = "Nothing was done: there is no task {code} of yours."
 AT_WORK: Final = "Nothing was done: the task is at work. Wait until it asks or ends, or stop it."
 HAS_ENDED: Final = "Nothing was done: this task has ended for good. Give the goal again."
-NO_WORDS: Final = "Nothing was done: the answer holds no words."
-STOP_FIRST: Final = "Nothing was deleted: the task is at work. Stop it first."
 STOPPED: Final = "You stopped it. What a test run left on z/OS is deleted."
 DELETED: Final = "Task {code} is deleted, with all that was kept of it."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
-NO_CONNECTOR: Final = ("The connector of {system} gives no answer, so the task waits. When its operators corrected that, answer the task: go on.")
-LACKS: Final = ("{system} can run no program in this language now, so the task waits. {said} When somebody corrected that, answer the task: go on.")
-NO_LANGUAGE: Final = ("The connector of {system} names no language in which programs can run there now, so the task waits. When its operators corrected "
-                      "that, answer the task: go on.")
-RIGHTS_OLD: Final = ("Your last word to this task is more than {hours} hours old. Rosetta acts with your rights only as long as you come back to it, so "
-                     "the task waits.")
+# Why a task waits: the page adds how it goes on.
+NO_CONNECTOR: Final = "The connector of {system} gives no answer that Rosetta can read. Its operators must correct that."
+LACKS: Final = "{system} can run no program in this language now. {said} Somebody must correct that."
+RIGHTS_OLD: Final = "Your last word to this task is more than {hours} hours old, and Rosetta acts with your rights only as long as you come back to it."
 SILENT: Final = "The model server gives no answer since {at}. It is asked again until it does, and the task goes on then."
-RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}, so the task waits."
+RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}."
 
 # For the user, about a task
 
@@ -195,8 +188,6 @@ TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs
 HELD_ARE: Final = "The model never sees these: {names}."
 AGAINST: Final = ("**No program can pass all of these tests:** {pairs} get the same and expect different results. Say what is right, or leave the "
                   "held-back one out when that is the wrong one.")
-WRITERS: Final = "Who wrote the tests: {names}."
-WROTE: Final = {"model": "the model that writes the programs", "user": "you", "second": "another call of a model that heard only your words"}
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
 NOT_SHOWN: Final = "**What these tests cannot show**, in the model's words:"
 LIMITS: Final = "It may make {calls} calls and {jobs} test runs, hand in {hand_ins} times, and use {tokens} tokens."
@@ -223,12 +214,10 @@ USED: Final = "Used, of what was agreed: {calls} calls, {jobs} test runs, {hand_
 USED_UP: Final = "What was agreed for this goal is used up. To go on, give the goal again, with what you know now."
 
 LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run starts until they are gone, because a held-back test could be read "
-               "there. Delete them, or ask somebody who may, and then answer the task: go on.")
-READ_LOGON: Final = ("{system} refused the logon with which Rosetta reads, so the task ended. Nothing tries that logon again until somebody "
-                     "corrects it. Then give the goal again.")
-LOGON: Final = ("{system} refused the logon of the test runs, so the task ended. Nothing tries that logon again until somebody corrects it. "
-                "Then give the goal again.")
-MODEL_REFUSED: Final = ("The model server refused the request of this task (code {code}), so the task waits. When its operators corrected that, "
-                       "answer the task: go on.")
+               "there. Delete them, or ask somebody who may.")
+MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
 NO_TOOLS: Final = "The model server gives no tool calls, so no goal is taken."
-CONNECTOR: Final = "The connector of {system} says: {text}. The task ended. When that is corrected, give the goal again."
+
+# Why a task ended.
+LOGON: Final = "{system} refused the logon of {what}. Nothing tries that logon again. Give the goal again when somebody corrected it."
+CONNECTOR: Final = "The connector of {system} says: {text}. Give the goal again when somebody corrected that."

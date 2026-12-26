@@ -42,9 +42,7 @@ class Log:
         self._db.executescript(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;"
             "CREATE TABLE IF NOT EXISTS row (task TEXT, n INTEGER, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, "
-            "PRIMARY KEY (task, n)) WITHOUT ROWID;"
-            "CREATE TRIGGER IF NOT EXISTS never_changed BEFORE UPDATE ON row "
-            "BEGIN SELECT RAISE(ABORT, 'a row is never changed'); END;")
+            "PRIMARY KEY (task, n)) WITHOUT ROWID;")
         found = self._db.execute("PRAGMA user_version").fetchone()[0]
         if found not in (0, SCHEMA):
             self.close()

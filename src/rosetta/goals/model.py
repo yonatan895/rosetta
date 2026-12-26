@@ -24,7 +24,6 @@ from rosetta.model_args import chat_request_body
 
 log = logging.getLogger("goals")
 ANSWER_TOKENS = 32_000  # about 3,000 lines of a program, besides what the model needs to think
-CALL_S = 1800.0
 WAITS_S = (5.0, 15.0, 60.0, 180.0, 600.0)  # the last one again and again
 _LATER = {402, 408, 425, 429}
 CHECK = {"type": "function", "function": {
@@ -85,12 +84,9 @@ class GoalModel:
         settings = self._settings
         body = chat_request_body(self._name, [dict(one) for one in messages], settings.llm_reasoning_effort_complex, settings.llm_temperature,
                                  stream=True, max_tokens=self._answer, args=self._args) | _call_form(tools, may_call)
-        until = time.monotonic() + CALL_S
 
         async def chunks(reply: httpx2.Response) -> AsyncIterator[Mapping[str, Any]]:
             async for line in reply.aiter_lines():
-                if time.monotonic() > until:
-                    raise TimeoutError
                 data = line.removeprefix("data:").strip()
                 if data == "[DONE]":
                     return
@@ -116,7 +112,7 @@ class GoalModel:
                 if code < 500 and code not in _LATER:
                     raise Stop("model", texts.MODEL_REFUSED.format(code=code), final=False) from None
                 why = f"status {code}"
-            except (httpx2.HTTPError, EOFError, TimeoutError, ValueError) as fault:
+            except (httpx2.HTTPError, EOFError, ValueError) as fault:
                 why = error_type(fault)
             self.silent_since = self.silent_since or time.time()
             wait = WAITS_S[min(tries, len(WAITS_S) - 1)]

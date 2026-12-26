@@ -16,8 +16,7 @@ from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 
 START_S, LOOK_S, DELETE_S, ABOUT_S = 180.0, 90.0, 90.0, 30.0
 WAIT_S = 20  # that a look stays for the end of a run, so that a long one takes few logons
-NOT_KNOWN: Mapping[str, Any] = {"ran": "not_known", "return_code": None, "output": [], "whole": True, "said": [], "code": None, "file": None,
-             "unknown": "no_end", "system": None, "steps": []}
+NOT_KNOWN: Mapping[str, Any] = {"ran": "not_known", "unknown": "no_end"}
 
 
 class CannotRun(Exception):
@@ -111,6 +110,7 @@ class Place:
 
 
 def evidence_of(said: Mapping[str, Any]) -> Evidence:
-    """The connector's evidence, as the comparison takes it."""
-    return Evidence(Ran(said["ran"]), said.get("return_code"), tuple(said.get("output") or ()), tuple(said.get("said") or ()),
-                    said.get("code"), Unknown(said["unknown"]) if said.get("unknown") else None, said.get("system"))
+    """The connector's evidence, as the comparison takes it. An output that came only in part gets a line more, so it is never the agreed one."""
+    more = () if said.get("whole", True) else ("[... and more lines]",)
+    return Evidence(Ran(said["ran"]), said.get("return_code"), (*(said.get("output") or ()), *more), tuple(said.get("said") or ()),
+                    said.get("code"), Unknown(said["unknown"]) if said.get("unknown") else None, said.get("system"), said.get("file"))

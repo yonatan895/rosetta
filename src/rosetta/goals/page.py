@@ -7,7 +7,7 @@ stands first.
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,10 +15,8 @@ from rosetta.coding_loop.evidence import Evidence, Ran
 from rosetta.goals import texts
 from rosetta.goals.agreement import Case, Proposal
 from rosetta.goals.goal import (
-    Found,
     agreed,
     files,
-    judged,
     passed,
     proposal_of,
     runs_of,
@@ -28,6 +26,7 @@ from rosetta.goals.goal import (
 )
 from rosetta.goals.log import Row, newest, of, since
 from rosetta.goals.loop import calls_of, tokens_of
+from rosetta.goals.place import evidence_of
 
 ABOUT_CHARS = 60
 STEPS_SHOWN = 10
@@ -104,10 +103,10 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, waits: bool = F
         return out
     now = since(list(rows), "question")
     proposal, told = agreed(rows) or proposal_of(rows), _told(now)
+    stored = files(rows, proposal) if proposal else {}
     out.task |= {"told": told, "proposal": proposal.code if proposal else "", "question": (newest(now, "asked") or {}).get("question", ""),
-                 "start": proposal.start if proposal else "", "files": [
-                     {"name": one.name, "language": one.language, "text": files(rows, proposal)[one.name]}
-                     for one in proposal.files if one.name in files(rows, proposal)] if proposal else []}
+                 "start": proposal.start if proposal else "",
+                 "files": [{"name": name, "language": proposal.language_of(name), "text": text} for name, text in stored.items()] if proposal else []}
     if state == "works":
         out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(runs_of(rows))))
         out.block("data", "\n".join(_steps(rows)[-STEPS_SHOWN:]))
@@ -187,10 +186,11 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
 
 def _doubt(out: Page, rows: Sequence[Row], proposal: Proposal, names: Sequence[str]) -> None:
     out.say(texts.WHO_IS_WRONG)
+    why = {one["test"]: one["why"] for one in (verdict(rows, proposal) or {"results": ()})["results"]}
     for case in proposal.held:
         if case.test.name in names:
             out.block("form", tests_text([case.test], case.start))
-            out.block("data", _why(rows, case, proposal))
+            out.block("data", why.get(case.test.name, ""))
 
 
 def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> None:
@@ -202,8 +202,7 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first), texts.MODEL_SAYS_NOT_TESTED)
     out.block("model", proposal.not_tested)
     ended = next(row.at for row in reversed(rows) if row.kind == "verdict")
-    out.say(texts.TESTED.format(n=len(proposal.cases), system=proposal.system, at=when(ended), sum=tree(proposal, files(rows, proposal))[:12]),
-            _writers(rows, proposal))
+    out.say(texts.TESTED.format(n=len(proposal.cases), system=proposal.system, at=when(ended), sum=tree(proposal, files(rows, proposal))[:12]))
     out.block("form", "\n".join(_outcomes(rows, proposal)))
     out.say(texts.CHANGES)
     out.block("model", proposal.may_touch)
@@ -238,34 +237,15 @@ def _files(out: Page, rows: Sequence[Row], proposal: Proposal) -> None:
 
 
 def _outcomes(rows: Sequence[Row], proposal: Proposal) -> list[str]:
-    """Each agreed test, and what the last check of exactly these files says of it."""
-    last = {one["test"]: one["passed"] for one in (verdict(rows, proposal) or {"results": ()})["results"]}
-    words = {True: "passed", False: "failed", None: "not tested"}
+    """Each agreed test, and what the last check of exactly these files says of it. The user sees also why a held-back one failed."""
+    last = {one["test"]: one for one in (verdict(rows, proposal) or {"results": ()})["results"]}
     lines = []
     for case in proposal.cases:
-        name = case.test.name + ("" if case.test.shown else ", held back from the model")
-        lines.append(f"{name}: {words[last.get(case.test.name)]}")
-        if last.get(case.test.name) is False:
-            lines += [f"  {one}" for one in _why(rows, case, proposal).split("\n")]
+        found = last.get(case.test.name, {"passed": None, "why": ""})
+        held = "" if case.test.shown else ", held back from the model"
+        lines.append(f"{case.test.name}{held}: {({True: 'passed', False: 'failed', None: 'not tested'})[found['passed']]}")
+        lines += [f"  {one}" for one in found["why"].split("\n")] if found["passed"] is False else []
     return lines
-
-
-def _writers(rows: Sequence[Row], proposal: Proposal) -> str:
-    """How many of the tests each of the three wrote."""
-    body, still = newest(rows, "proposal") or {}, {case.test.name for case in proposal.cases}
-    names = [case.test.name for case in Proposal.from_text(body["text"]).cases]
-    mine, users = body["own"], body["own"] + body["users"]
-    counts = {"model": names[:mine], "user": names[mine:users], "second": names[users:]}
-    return texts.WRITERS.format(names=", ".join(
-        f"{texts.WROTE[who]} ({n})" for who, wrote in counts.items() if (n := len(still.intersection(wrote)))))
-
-
-def _why(rows: Sequence[Row], case: Case, proposal: Proposal) -> str:
-    """What the newest check of an agreed test showed. The user sees of a held-back test what the model sees of a shown one."""
-    ended, work = {body["id"]: body for body in of(rows, "ran")}, f":{case.start}:{case.test.name}"
-    run = next((ended[job["id"]] for job in reversed(of(rows, "job")) if job["work"].endswith(work) and job["id"] in ended), None)
-    seen = replace(case, test=replace(case.test, shown=True))
-    return judged(seen, Found.from_row(run), "It wrote", proposal.system)[1] if run else ""
 
 
 def _reads(rows: Sequence[Row]) -> list[str]:
@@ -296,16 +276,14 @@ def _steps(rows: Sequence[Row]) -> list[str]:
         elif kind == "file":
             lines.append(f"{when(at)} wrote {body['name']}, {body['text'].count(chr(10)) + 1} lines")
         elif kind == "ran":
-            lines.append(f"{when(at)} ran {tests[body['id']]}: {_ended(Found.from_row(body).evidence)}")
+            lines.append(f"{when(at)} ran {tests[body['id']]}: {_ended(evidence_of(body["evidence"]))}")
         elif kind == "verdict":
             good = sum(one["passed"] is True for one in body["results"])
             lines.append(f"{when(at)} checked: {good} of {len(body['results'])} tests passed")
     return lines
 
 
-def _ended(evidence: Evidence | None) -> str:
-    if evidence is None:
-        return "not run"
+def _ended(evidence: Evidence) -> str:
     return f"return code {evidence.return_code}" if evidence.ran is Ran.ENDED else str(evidence.ran.value).replace("_", " ")
 
 

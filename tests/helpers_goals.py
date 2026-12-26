@@ -157,7 +157,7 @@ class Rig:
             await self.worker.end([running])
 
     def order(self, action: str, code: str = "", text: str = "", owner: str = OWNER, groups: Sequence[str] = ("ops",), system: str = "") -> dict[str, Any]:
-        found = self.worker.order(Order(action, owner, tuple(groups), system, code or (self.task if action != "new" else ""), text))
+        found = self.worker.order(Order(action=action, owner=owner, groups=tuple(groups), system=system, code=code or (self.task if action != "new" else ""), text=text))
         if action == "new":
             self.task = found["task"].get("code", "")
         return found

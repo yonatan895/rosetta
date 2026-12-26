@@ -12,20 +12,22 @@ import json
 import logging
 import re
 import secrets
-from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
-from typing import Any, Protocol
+from dataclasses import asdict, replace
+from functools import partial
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, check_test
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import Proposal
-from rosetta.goals.goal import Goal, TimeOver, agreed, answered, proposal_of
+from rosetta.goals.goal import Goal, agreed, asked, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, newest, of
-from rosetta.goals.loop import Message, Reply, Stop, go
-from rosetta.goals.model import NoTools
+from rosetta.goals.loop import Message, Reply, Stop, go, question
+from rosetta.goals.model import GoalModel, NoTools
 from rosetta.goals.page import ENDED, SMALL, Page, line, page, sources, state_of, when
 from rosetta.goals.place import NotReady, Place
 from rosetta.goals.reads import Reads, Sources
@@ -33,31 +35,24 @@ from rosetta.goals.second import second_tests
 from rosetta.logs import error_type, json_log
 
 log = logging.getLogger("goals")
+TEXT_CHARS_MAX = 100_000  # a goal with its tests
 AGAIN_S, DAY_S = 600.0, 86_400.0
 CHECK_AGAIN_S = 60.0
 _YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please|כן|מאשרת?|מסכים|מסכימה|בסדר|אוקיי?|קדימה|בבקשה)\b\W*)+",
                   re.IGNORECASE)
 
 
-class Model(Protocol):
-    @property
-    def silent_since(self) -> float | None: ...
+class Order(BaseModel):
+    """What a user wrote, with the user's tag and proven groups."""
 
-    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply: ...
+    model_config = ConfigDict(extra="forbid")
 
-    async def check(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class Order:
-    """What a user wrote, with the user's tag and proven groups. `code` names a proposal to agree to, else a task."""
-
-    action: str
-    owner: str
-    groups: tuple[str, ...] = ()
-    system: str = ""
-    code: str = ""
-    text: str = ""  # the goal, an answer, or the names of held-back tests to leave out
+    action: Literal["new", "agree", "answer", "result", "stop", "delete", "mine", "list"]
+    owner: str = Field(pattern=r"^[0-9a-f]{64}$")
+    groups: tuple[str, ...] = Field(default=(), max_length=1000)
+    system: str = Field(default="", max_length=8)
+    code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")  # of a proposal to agree to, else of a task
+    text: str = Field(default="", max_length=TEXT_CHARS_MAX)  # the goal, an answer, or the names of held-back tests to leave out
 
     @property
     def row(self) -> tuple[str, Mapping[str, Any]]:
@@ -65,7 +60,7 @@ class Order:
 
 
 class Worker:
-    def __init__(self, log_: Log, sources_: Sources, limits: Limits, model: Model, place_of: Callable[[str], Place],
+    def __init__(self, log_: Log, sources_: Sources, limits: Limits, model: GoalModel, place_of: Callable[[str], Place],
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.log, self.sources, self.limits, self.model, self._place_of, self._sleep = log_, sources_, limits, model, place_of, sleep
         self._at_work: dict[str, asyncio.Task[None]] = {}
@@ -131,13 +126,10 @@ class Worker:
         except NotUsable as fault:
             return _said(texts.NOT_TAKEN.format(fault=fault))
         header = {"owner": order.owner, "system": order.system, "goal": goal, "tests": [asdict(test) for test in brought or ()]}
-        open_ = {task: rows for task in self._own(order.owner) if state_of(rows := self.log.rows(task, *SMALL)) not in ENDED}
-        for task, rows in open_.items():
-            if rows[0].body == json.loads(json.dumps(header)):
+        for task in self._own(order.owner):
+            rows = self.log.rows(task, *SMALL)
+            if state_of(rows) not in ENDED and rows[0].body == json.loads(json.dumps(header)):
                 return self._page(task, order)
-        if len(open_) >= self.limits.open_of_a_user:
-            orders = [f"result of task {task}" for task in open_]
-            return _said(texts.TOO_MANY.format(n=len(open_), orders=", ".join(f"`{one}`" for one in orders)), orders)
         used = {task for task, _ in self.log.all("task")}
         task = next(code for code in iter(lambda: secrets.token_hex(4), None) if code not in used)
         self.log.add(task, ("task", header), order.row)
@@ -145,24 +137,20 @@ class Worker:
 
     def _agree(self, order: Order) -> Page:
         for task in self._own(order.owner):
-            header, *proposals = self.log.rows(task, "task", "proposal")
-            if header.body["system"] in self._systems(order.groups) and any(
-                    Proposal.from_text(one.body["text"]).code == order.code for one in proposals):
-                return self._page(task, order, self._agreed(task, self.log.rows(task), order))
+            proposal = proposal_of(rows := self.log.rows(task, *SMALL))
+            if proposal and proposal.code == order.code and rows[0].body["system"] in self._systems(order.groups):
+                return self._page(task, order, self._agreed(task, self.log.rows(task), proposal, order))
         return _said(texts.NO_PROPOSAL.format(code=order.code))
 
-    def _agreed(self, task: str, rows: Sequence[Row], order: Order) -> str:
+    def _agreed(self, task: str, rows: Sequence[Row], proposal: Proposal, order: Order) -> str:
         """The yes to a proposal, or to the rest of it once a held-back test failed twice and is left out as wrong; else why it was not
         taken."""
-        proposal, state = proposal_of(rows), state_of(rows)
-        if proposal is None or proposal.code != order.code:
-            return texts.CHANGED.format(code=order.code)
-        held = [case.test.name for case in proposal.held]
+        state, held = state_of(rows), [case.test.name for case in proposal.held]
         out, unknown = _named(order.text, held)
         if unknown:
-            return texts.NOT_HELD.format(name=order.text, names=", ".join(held))
+            return texts.NOT_HELD.format(name=unknown, names=", ".join(held))
         if state != "proposes" and not (state == "doubts" and out):
-            return "" if agreed(rows) else texts.NOT_NOW
+            return "" if agreed(rows) else texts.NO_PROPOSAL.format(code=order.code)
         if state == "proposes" and out and len(out) == len(held):
             return texts.ONE_STAYS
         if proposal.without(out).against():
@@ -171,38 +159,37 @@ class Worker:
             said, out = texts.YES_TO_THE_REST, list(dict.fromkeys([*(newest(rows, "yes") or {"without": ()})["without"], *out]))
         else:
             said = texts.YES.format(code=order.code, without=texts.WITHOUT.format(n=len(out)) if out else "")
-        self.log.add(task, order.row, ("yes", {"code": order.code, "without": out}), ("question", {"role": "user", "content": said}))
+        self.log.add(task, order.row, ("yes", {"code": order.code, "without": out}), *question(rows, said))
         return ""
 
     def _about(self, order: Order) -> Page:
         """An answer, a stop or a deletion by the owner, whatever groups they have now, or a look at the result by whoever may order on the
         system."""
-        rows = self.log.rows(order.code)
+        task, rows = order.code, self.log.rows(order.code)
         owns = bool(rows) and rows[0].body["owner"] == order.owner
-        if not rows or not owns and rows[0].body["system"] not in self._systems(order.groups):
-            return _said(texts.NO_TASK.format(code=order.code))
-        if not owns:
-            return self._page(order.code, order) if order.action == "result" else _said(texts.NOT_YOURS.format(code=order.code))
-        state, said = state_of(rows), ""
+        if not owns and not (rows and order.action == "result" and rows[0].body["system"] in self._systems(order.groups)):
+            return _said(texts.NO_TASK.format(code=task))
+        state, words = state_of(rows), order.text.strip()
+        if order.action in ("answer", "delete") and state == "works":
+            return self._page(task, order, texts.AT_WORK)
+        if order.action == "answer" and state == "stopped":
+            return self._page(task, order, texts.HAS_ENDED)
+        if order.action == "answer" and (not words or state == "proposes" and _YES.fullmatch(words)):
+            return self._page(task, order, texts.NOT_AN_ANSWER)
+        if order.action == "delete":
+            self.log.drop([task])
+            self._left.set()
+            return _said(texts.DELETED.format(code=task))
         if order.action == "answer":
-            said = (texts.AT_WORK if state == "works" else texts.HAS_ENDED if state == "stopped" else texts.NO_WORDS if not order.text.strip()
-                    else texts.NOT_A_YES if state == "proposes" and _YES.fullmatch(order.text) else "")
-            if not said:
-                self.log.add(order.code, order.row, ("question", {"role": "user", "content": order.text.strip()}))
+            self.log.add(task, order.row, *question(rows, words))
         elif order.action == "stop" and state not in ENDED:
-            self.log.add(order.code, order.row, ("stopped", {"reason": "user", "text": texts.STOPPED, "final": True}))
-            if working := self._at_work.get(order.code):
+            self.log.add(task, order.row, ("stopped", {"reason": "user", "text": texts.STOPPED, "final": True}))
+            if working := self._at_work.get(task):
                 working.cancel()
             self._left.set()
-        elif order.action == "delete":
-            if state != "works":
-                self.log.drop([order.code])
-                self._left.set()
-                return _said(texts.DELETED.format(code=order.code))
-            said = texts.STOP_FIRST
-        elif state != "stopped":
-            self.log.add(order.code, order.row)  # the user's groups as they are now
-        return self._page(order.code, order, said)
+        elif owns and state != "stopped":
+            self.log.add(task, order.row)  # the user's groups as they are now
+        return self._page(task, order)
 
     # The work
 
@@ -229,9 +216,11 @@ class Worker:
         found: dict[str, list[Row]] = {}
         for task, row in self.log.all("task", "question", "end", "stopped"):
             found.setdefault(task, []).append(row)
+        busy = {found[task][0].body["owner"] for task in self._at_work if task in found}
         for _, task in sorted((rows[-1].at, task) for task, rows in found.items() if rows[0].kind == "task" and self._waits(task, rows)):
-            at_work = Counter(found[one][0].body["owner"] for one in self._at_work if one in found)
-            if len(self._at_work) < self.limits.tasks_at_once and at_work[found[task][0].body["owner"]] < self.limits.tasks_of_a_user:
+            owner = found[task][0].body["owner"]
+            if len(self._at_work) < self.limits.tasks_at_once and owner not in busy:
+                busy.add(owner)
                 self._at_work[task] = group.create_task(self._work(task))
 
     async def _work(self, task: str) -> None:
@@ -266,13 +255,12 @@ class Worker:
             return reply
 
         place, reads = self._place_of(system), Reads(self.sources, self.log, task, system, limits)
-        try:
-            spoken = await answered(place, place.spoken, self.log.clock() + limits.run_minutes * 60, self.log.clock, limits.look_s, self._sleep)
-        except TimeOver:
-            raise Stop("connector", texts.NO_CONNECTOR.format(system=system), final=False) from None
+        spoken = await asked(place, place.spoken, lambda _: True, self.log.clock() + limits.run_minutes * 60, self.log.clock, limits.look_s, self._sleep)
+        if spoken is None:
+            raise Stop("connector", texts.NO_CONNECTOR.format(system=system), final=False)
         if not spoken.languages:
-            raise Stop("connector", texts.NO_LANGUAGE.format(system=system), final=False)
-        goal = Goal(self.log, task, place, spoken, lambda *said: second_tests(ask_second, *said), limits, reads.explained, sleep=self._sleep)
+            raise Stop("connector", texts.LACKS.format(system=system, said="Its connector names none."), final=False)
+        goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))
         await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.state)
@@ -323,13 +311,10 @@ class Worker:
 
 
 def _named(text: str, names: Sequence[str]) -> tuple[list[str], str]:
-    """Which of these names a text holds, and what else it holds besides commas, quotes and the words "and" and "test"."""
-    rest, found = " ".join(text.lower().split()), []
-    for name in sorted(names, key=len, reverse=True):
-        if name.lower() in rest:
-            rest = rest.replace(name.lower(), " ", 1)
-            found.append(name)
-    return found, re.sub(r"[\s,;.`'\"*]|\b(?:and|tests?)\b", "", rest)
+    """Which of these names a text holds, with commas between them, and the first word of it that is none."""
+    wanted = [part.strip(" \t\r\n.;`'\"*").lower() for part in text.split(",")]
+    known = {name.lower(): name for name in names}
+    return [known[one] for one in wanted if one in known], next((one for one in wanted if one and one not in known), "")
 
 
 def _said(text: str, orders: Sequence[str] = ()) -> Page:
