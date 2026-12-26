@@ -4594,10 +4594,11 @@ Nothing is removed from the extension surface.
 
 - `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each. Some checks still come
   alone: first what it needs before that, such as `NAMESPACE`; last `SITE_EVAL_ARMS` and what only the chart refuses.
-- You do nothing: no key, default or message has changed. Four small things differ:
+- You do nothing: no key, default or message has changed. Five small things differ:
 - A key that is wrong itself gets its own line only. What depends on it is checked when it is right.
 - Some numbers may have more zeros in front: `ZOS_FTP_MAX_SESSIONS=008` was refused and means 8 now.
 - `airgap:config -- check` refuses `EMBED_TIMEOUT_S=0600`, as the deploy always did, and no longer breaks off at an endless number.
+- A wrong value under the old name `TOOL_RESEARCH_SPLUNK_PACED_CHECK` beside the new one stops a deploy and an ingest too, as `airgap:validate` always did.
 - `dist/rosetta-release-values.yaml` holds the same values in another order.
 
 Nothing is removed from the extension surface.
