@@ -120,12 +120,13 @@ class Sources:
         return line.removeprefix(f"- {tool}: ")
 
 
-async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, str]:
+async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, list[str]]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them. The
     second text names the books that this is from."""
-    tools, passages, books = sources.offered(groups), "", ""
+    tools, passages = sources.offered(groups), ""
+    books: list[str] = []
     if not tools:
-        return "", ""
+        return "", books
     guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups))
     if "manuals_search" in tools:
         with contextlib.suppress(Refused):
@@ -133,7 +134,7 @@ async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tu
     return "\n\n".join(filter(None, [guide.map_section(()), guide.names_section(()), passages])), books
 
 
-async def searched(sources: Sources, query: str) -> tuple[str, str]:
+async def searched(sources: Sources, query: str) -> tuple[str, list[str]]:
     """The best passages of the manuals for a query and the headings of others, for the model; and the books of the passages."""
     if sources.search is None or screen_followup_query(query, set(), sources.settings) is not None:
         raise Refused(texts.NOT_SEARCHED)
@@ -147,7 +148,7 @@ async def searched(sources: Sources, query: str) -> tuple[str, str]:
         headings.setdefault(_book(hit), []).append(str(hit["heading"]))
     others = "\n".join(f"- {book}: {'; '.join(dict.fromkeys(names))}" for book, names in headings.items())
     text = "\n\n".join(map(_passage, shown)) + (f"\n\n{texts.ALSO_FOUND.format(n=len(more))}\n{others}" if more else "")
-    return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}", ", ".join(dict.fromkeys(map(_book, shown)))
+    return f"{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}", list(dict.fromkeys(map(_book, shown)))
 
 
 class Reads:
@@ -194,7 +195,7 @@ class Reads:
             for word in [word for word in dict.fromkeys(words) if word not in before][:WORDS]:
                 hit = next((hit for hit in await self._hits(word) if word.rpartition(" ")[2] in f"{hit['heading']} {hit['text']}"), None)
                 if hit is not None:
-                    self._found(word, _book(hit))
+                    self._found(word, [_book(hit)])
                     found.append(f"{texts.EXPLAINED.format(what=word)}\n{_framed(_passage(hit))}")
             for one in statements:
                 queries = [query for query in dict.fromkeys((one.text, one.name)) if query and query not in before]
@@ -210,7 +211,7 @@ class Reads:
                     break
                 before.update(queries)
                 for query in queries:
-                    self._found(query, ", ".join(dict.fromkeys(shown.values())))
+                    self._found(query, list(dict.fromkeys(shown.values())))
                 found.append(f"{texts.EXPLAINED.format(what=one.text)}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
 
@@ -221,13 +222,14 @@ class Reads:
         async with self.sources.place("manuals"):
             return await self.sources.search(query)
 
-    def _down(self, tool: str, source: str, what: str, how: str, at: str | None) -> None:
-        self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "how": how, "at": at or utc_now()}))
+    def _down(self, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
+        """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing."""
+        self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now()}))
 
-    def _found(self, query: str, books: str, call: str = "c0") -> None:
+    def _found(self, query: str, books: Sequence[str], call: str = "c0") -> None:
         """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself)."""
         audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=None)
-        self._down("manuals_search", "manuals", query, books, None)
+        self._down("manuals_search", "manuals", query, books)
 
     async def _search(self, args: dict[str, Any], call: str) -> str:
         query = args.get("query")
@@ -261,7 +263,7 @@ class Reads:
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
-        self._down(name, where, asked.shown, seen.outcome if seen.has_content else seen.code or seen.outcome, seen.acquired_at)
+        self._down(name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
         if seen.code == "logon_failed":
             raise Stop("logon", texts.READ_LOGON.format(system=system or "z/OS"))
         if not seen.has_content:

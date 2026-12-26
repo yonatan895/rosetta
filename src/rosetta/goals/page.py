@@ -203,7 +203,7 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     out.block("form", "\n".join(_outcomes(rows, proposal)))
     out.say(texts.CHANGES)
     out.block("model", proposal.may_touch)
-    out.say(texts.TO_USE.format(start=proposal.start))
+    out.say(texts.TO_USE.format(start=proposal.start, others=texts.OTHERS if len(proposal.files) > 1 else ""))
     _files(out, rows, proposal)
     out.say(texts.RESTS_ON)
     out.block("model", proposal.goal)
@@ -252,7 +252,8 @@ def _writers(rows: Sequence[Row], proposal: Proposal) -> str:
     names = [case.test.name for case in Proposal.from_text(body["text"]).cases]
     mine, users = body["own"], body["own"] + body["users"]
     counts = {"model": names[:mine], "user": names[mine:users], "second": names[users:]}
-    return " ".join(texts.WROTE[who].format(n=n) for who, wrote in counts.items() if (n := len(still.intersection(wrote))))
+    return texts.WRITERS.format(names=", ".join(
+        f"{texts.WROTE[who]} ({n})" for who, wrote in counts.items() if (n := len(still.intersection(wrote)))))
 
 
 def _why(rows: Sequence[Row], case: Case, proposal: Proposal) -> str:
@@ -264,8 +265,21 @@ def _why(rows: Sequence[Row], case: Case, proposal: Proposal) -> str:
 
 
 def _reads(rows: Sequence[Row]) -> list[str]:
-    lines = [f"{body['at']} {texts.source_name(body['source'])}: {body['what']} ({body['how']})" for body in of(rows, "read")]
-    return list(dict.fromkeys(lines))
+    """What was read, source by source: the books of the manuals, or the names in a live source and what could not be read there."""
+    lines: list[str] = []
+    for source in dict.fromkeys(body["source"] for body in of(rows, "read")):
+        reads, name = [body for body in of(rows, "read") if body["source"] == source], texts.source_name(source)
+        got, missed, system = [one for one in reads if one["got"]], [one for one in reads if not one["got"]], f"{source.partition(' ')[2]}:"
+        parts = [(texts.BOOKS.format(n=len(got)), [book for one in got for book in one["came"]])] if source == "manuals" else [
+            (texts.READ.format(source=name, first=_minute(reads[0]["at"]), last=_minute(reads[-1]["at"])),
+             [one["what"].removeprefix(system) for one in got]),
+            (texts.NOT_READ.format(source=name), [f"{one['what'].removeprefix(system)}: {one['came'][0]}" for one in missed])]
+        lines += [line for head, items in parts if items for line in (head, *(f"  {item}" for item in dict.fromkeys(items)))]
+    return lines
+
+
+def _minute(at: str) -> str:
+    return f"{at[:10]} {at[11:16]} UTC"
 
 
 def _steps(rows: Sequence[Row]) -> list[str]:
@@ -274,7 +288,7 @@ def _steps(rows: Sequence[Row]) -> list[str]:
     lines = []
     for kind, body, at in rows:
         if kind == "read":
-            lines.append(f"{when(at)} read {body['what']} in {texts.source_name(body['source'])}: {body['how']}")
+            lines.append(f"{when(at)} read in {texts.source_name(body['source'])}: {body['what']}" + ("" if body["got"] else f", but {body['came'][0]}"))
         elif kind == "file":
             lines.append(f"{when(at)} wrote {body['name']}, {body['text'].count(chr(10)) + 1} lines")
         elif kind == "ran":

@@ -40,7 +40,7 @@ USERS_TESTS: Final = ("The user brings these tests. They are a part of every pro
                       "of your own only for what they leave out:\n{tests}")
 USERS_HELD: Final = "The user also holds {n} back. You do not see {them}; they run in the last check."
 SAID_LATER: Final = "What the user answered to questions since:"
-USER_SHOWS: Final = "The user's own tests, which who writes the programs sees too:\n{tests}"
+USER_SHOWS: Final = "The user's own tests, which the writer of the programs sees as well:\n{tests}"
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
 YES: Final = "The user agreed to the proposal {code}{without}. Runs may start now. Write the files, try them, and hand in."
 WITHOUT: Final = ", without {n} that the user takes for wrong and that you never saw"
@@ -192,10 +192,8 @@ YOU_START: Final = "You will start {start}."
 TESTS_ARE: Final = ("**The tests.** Check each output line by line: the programs are corrected until they give exactly that, right or wrong. Nothing "
                     "runs on {system} before your yes.")
 HELD_ARE: Final = "The model never sees these: {names}."
-WROTE: Final = {
-    "model": "{n} were written by the model that writes the programs.",
-    "user": "{n} by you.",
-    "second": "{n} by another call of a model that heard only your words."}
+WRITERS: Final = "Who wrote the tests: {names}."
+WROTE: Final = {"model": "the model that writes the programs", "user": "you", "second": "another call of a model that heard only your words"}
 MAY_CHANGE: Final = "**What the programs may change**, in the model's words. Nothing checks this but you:"
 NOT_SHOWN: Final = "**What these tests cannot show**, in the model's words:"
 LIMITS: Final = "It may make {calls} calls and {jobs} test runs, hand in {hand_ins} times, and use {tokens} tokens."
@@ -208,9 +206,12 @@ MODEL_SAYS_NOT_TESTED: Final = "In the model's words:"
 TESTED: Final = ("**Tested.** On {system} at {at}, each run in an empty place, exactly the files below (checksum {sum}) gave the agreed output in "
                  "{n} of {n} tests.")
 CHANGES: Final = "**What the programs change**, as it was agreed. No run checked it, so compare it with the files:"
-TO_USE: Final = ("**To take them into use.** Rosetta put nothing into any library. You start {start}; the other files must lie where it looks for "
-                 "them.")
-RESTS_ON: Final = "**What it rests on:** the goal as you agreed to it, and these reads."
+TO_USE: Final = "**To take them into use.** Rosetta put nothing into any library. You start {start}{others}."
+OTHERS: Final = "; the other files must lie where it looks for them"
+RESTS_ON: Final = "**What it rests on:** the goal as you agreed to it, and what was read."
+BOOKS: Final = "The manuals, {n} searches, from these books:"
+READ: Final = "{source}, from {first} to {last}:"
+NOT_READ: Final = "{source}, not read:"
 LAST_WORDS: Final = "**The model's last words**, checked by nobody:"
 TESTS_NOW: Final = "**The agreed tests** on the files as they are now:"
 FILES_NOW: Final = "**The files as they are now.**"

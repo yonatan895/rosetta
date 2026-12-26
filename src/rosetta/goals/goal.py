@@ -475,7 +475,7 @@ class Goal:
                 parts.append(f"{one.name} ({one.language}): {one.does}.{text}")
             if faults := (verdict(rows, proposal) or {"faults": []})["faults"]:
                 parts += ["The last check found:", *faults]
-        reads = [f"- {row.body['at']} {row.body['tool']} {row.body['what']}: {row.body['how']}" for row in rows if row.kind == "read"]
+        reads = [f"- {body['at']} {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 

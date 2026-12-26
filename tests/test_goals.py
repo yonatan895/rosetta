@@ -235,6 +235,8 @@ def zos(text: Callable[[], str]) -> dict[str, Any]:
 
 def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> None:
     def everything() -> str:
+        if len(rig.sources.clients.zowe.asked) > 1:  # type: ignore[union-attr]
+            raise ZoweMCPError("not_found", "")
         runs = [f"{run} ran as DEMO{run[-4:]}" for run in rig.stand.started()]
         return "\n".join(["REPORT KEYS", f"left by somebody: {SECRET} 1", *runs, "the end"])
 
@@ -243,14 +245,17 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
 
     read = call("dataset_read", {"dataset": "SITE.NAMES"})
     rig = Rig(tmp_path, Script(*PROPOSES, line(RIGHT, RUN), line(text="Done."), line(read, call("run_test", {"test": "blank lines"})),
-                               lambda: line(call("dataset_read", {"dataset": f"U.{run_id(False)}.IN"})), line(WHOLE), line(text="Done.")),
-              **zos(everything))
+                               lambda: line(call("dataset_read", {"dataset": f"U.{run_id(False)}.IN"})),
+                               line(call("dataset_read", {"dataset": "SITE.NONE"})), line(WHOLE), line(text="Done.")), **zos(everything))
     assert rig.play(new, agree) == ["proposes", "passed"]
-    by_name, listed, refused = tool_texts(rig)[-4:-1]
+    by_name, listed, refused = tool_texts(rig)[-5:-2]
     assert by_name == texts.NO_TEST.format(name="blank lines", names="two keys, all together")
     assert "the end" in listed and "2 lines are left out" in listed and listed.count(" ran as DEMO") == 2
-    assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 1  # type: ignore[union-attr]
+    assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
+    page = said(rig.order("result"), "data")
+    assert "The manuals, 2 searches, from these books:\n  Book 1 1\n" in page and " UTC:\n  SITE.NAMES\n" in page
+    assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
 
 
 def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> None:
@@ -439,7 +444,7 @@ def test_the_first_look_brings_the_names_and_the_passages_that_fit_the_goal(tmp_
     first = json.loads(rig.model.sent[0])[1]["content"]
     assert first.startswith(f"The user's goal for SYSA:\n{goal}") and "SITE.PROCLIB" in first and "Passage 1 on reports." in first
     assert [body["what"] for body in of(rig.rows(), "read")] == [goal]
-    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", ""), "a user without a group reads nothing"
+    assert asyncio.run(first_look(rig.sources, (), goal)) == ("", []), "a user without a group reads nothing"
 
 
 def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_and_its_statement(tmp_path: Path) -> None:
