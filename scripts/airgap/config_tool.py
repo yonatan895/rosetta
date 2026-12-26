@@ -13,16 +13,27 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 try:
     from scripts.airgap import env_file as settings_file
-    from scripts.airgap import limits_file, model_config, operator_keys, presets, site_eval_arms, systems_file, tunables
+    from scripts.airgap import (
+        key_forms,
+        limits_file,
+        model_config,
+        operator_keys,
+        presets,
+        site_eval_arms,
+        systems_file,
+        tunables,
+    )
+    from scripts.airgap.key_values import Keys, refusals, rule
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
     import env_file as settings_file  # type: ignore[no-redef]
+    import key_forms  # type: ignore[no-redef]
     import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
@@ -30,6 +41,7 @@ except ModuleNotFoundError:
     import site_eval_arms  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
+    from key_values import Keys, refusals, rule  # type: ignore[no-redef]
 
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
@@ -412,7 +424,7 @@ def check_config(
     for url_key in _BASE_URL_KEYS:
         if val := values.get(url_key, ""):
             try:
-                model_config.require_plain_address(url_key, val)
+                key_forms.address(url_key, val)
             except ValueError as exc:
                 _add_unique(errors, str(exc))
     otel = values.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
@@ -463,96 +475,26 @@ def _safe_bool(values: Mapping[str, str], key: str, default: bool) -> bool | Non
         return None
 
 
+@rule
+def _a_full_agent_waits(keys: Keys) -> Iterator[str]:
+    if keys["REQUEST_MAX_CONCURRENT"] > 0 and keys["REQUEST_QUEUE_WAIT_S"] == 0:
+        yield "REQUEST_QUEUE_WAIT_S must be greater than 0 while REQUEST_MAX_CONCURRENT is greater than 0"
+
+
 def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> None:
-    try:
-        model_config.reasoning_overrides(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    # request_overrides refuses the deadline and body-bound rules; queue wait > 0
-    # while concurrency > 0 is checked here, empty sides at the chart defaults.
-    try:
-        req = model_config.request_overrides(effective)
-        conc = req.get("requestMaxConcurrent", 4)
-        wait = req.get("requestQueueWaitSeconds", 30)
-        if conc > 0 and wait == 0:
-            _add_unique(
-                errors,
-                "REQUEST_QUEUE_WAIT_S must be greater than 0 while REQUEST_MAX_CONCURRENT is greater than 0",
-            )
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.network_policy(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.feedback_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.openwebui_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.team_tools_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.zos_read_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.group_statement(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.require_zos_bridge_agent_bounds(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    for rule in (model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
-                 model_config.require_model_tools_allowed, model_config.require_model_modes_on,
-                 limits_file.require_limits_fit, model_config.require_every_model_starts):
-        try:
-            rule(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    for rule in (model_config.require_chat_compact_fits, model_config.require_answer_window,
-                 model_config.require_splunk_templates_fit):
-        try:
-            rule(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    try:
-        model_config.require_callers_keys_encrypted(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.site_eval_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-    if effective.get("SITE_EVAL_ARMS", "") != "":
-        try:
-            site_eval_arms.site_eval_arms(effective, effective["SITE_EVAL_ARMS"])
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    for fn in (model_config.qdrant_sizing, model_config.ingest_resources, model_config.agent_resources):
-        try:
-            fn(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
+    arms = effective.get("SITE_EVAL_ARMS", "")
+    for said in refusals(
+            effective, tunables.overrides, *model_config.REASONING_CHECKS, *model_config.REQUEST_CHECKS, _a_full_agent_waits,
+            model_config.network_policy, model_config.feedback_config, model_config.openwebui_config,
+            model_config.team_tools_config, model_config.zos_read_config, model_config.group_statement,
+            model_config.require_zos_bridge_agent_bounds, model_config.require_one_text_around_hits,
+            model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
+            model_config.require_model_modes_on, limits_file.require_limits_fit, model_config.require_every_model_starts,
+            model_config.require_chat_compact_fits, model_config.require_answer_window,
+            model_config.require_splunk_templates_fit, model_config.require_callers_keys_encrypted,
+            model_config.site_eval_config, *((lambda values: site_eval_arms.site_eval_arms(values, arms),) if arms else ()),
+            model_config.qdrant_sizing, model_config.sized("INGEST"), model_config.sized("AGENT")):
+        _add_unique(errors, said)
 
     if _safe_bool(effective, "INGEST_AUTHORIZE_FROM_CATALOG", False) is True:
         retire = [c.strip(" \t") for c in re.split(r"[,\n]", effective.get("INGEST_RETIRE_DOCS", "")) if c.strip(" \t")]

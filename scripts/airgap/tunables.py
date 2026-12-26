@@ -49,7 +49,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Union
@@ -65,6 +65,23 @@ sys.path.remove(str(_NAMES.parent))
 # Evaluated at import, where the operator host's python3 may be 3.9: no `int | float` here
 # (annotations are never evaluated in this module, so they keep the short form).
 Value = Union[int, float, bool, str]  # noqa: UP007
+
+
+class Refusals(ValueError):
+    """Every refusal of a check at once, none twice: `texts`, each a fixed message."""
+
+    def __init__(self, texts: Iterable[str]) -> None:
+        self.texts = tuple(dict.fromkeys(texts))
+        super().__init__("\n".join(self.texts))
+
+
+def texts_of(exc: ValueError) -> tuple[str, ...]:
+    return getattr(exc, "texts", None) or (str(exc),)
+
+
+def print_refusals(exc: ValueError) -> None:
+    for text in texts_of(exc):
+        print(f"FAIL: {text}", file=sys.stderr)
 
 
 def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
@@ -1347,16 +1364,26 @@ BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 
 def _set(values: Mapping[str, str]) -> dict[str, Value]:
     """The tunables the operator set, by key, as accepted values (empty is unset). Raises
-    ValueError with the fixed message of the first refused key."""
-    chosen = {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
-              if values.get(entry.name, "") != ""}
+    Refusals with the fixed message of every refused key."""
+    chosen: dict[str, Value] = {}
+    said = {}
     for entry in TUNABLES:
-        if entry.models_only and entry.name in chosen and not values.get(MODELS_ENV):
-            raise ValueError(f"{entry.name} is set in the models file only, as {entry.model_field} of a model "
-                             "(LLM_MODELS_FILE, docs/deploy.md#models-file)")
+        if values.get(entry.name, "") == "":
+            continue
+        try:
+            chosen[entry.name] = entry.parse(values[entry.name], values)
+        except ValueError as exc:
+            said[entry.name] = str(exc)
+            continue
+        if entry.models_only and not values.get(MODELS_ENV):
+            said[entry.name] = (f"{entry.name} is set in the models file only, as {entry.model_field} of a model "
+                                "(LLM_MODELS_FILE, docs/deploy.md#models-file)")
     for entry in TUNABLES:
-        if entry.needs and chosen.get(entry.name) is True and chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True:
-            raise ValueError(entry.needs_message())
+        if entry.needs and chosen.get(entry.name) is True and entry.needs not in said and (
+                chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True):
+            said[entry.name] = entry.needs_message()
+    if said:
+        raise Refusals(said.values())
     return chosen
 
 
@@ -1469,7 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
             print("usage: tunables.py --describe PREFIX", file=sys.stderr)
             return 2
     except ValueError as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        print_refusals(exc)
         return 1
     return 0
 

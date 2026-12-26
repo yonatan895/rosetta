@@ -1,8 +1,8 @@
-"""Pure validation of resolved nonsecret model configuration for air-gap launchers.
+"""The checks of the operator's keys, for the air-gap launchers.
 
-network_policy and the *_config validators are the one owner of their rules,
-shared by validate.sh (this module's main), airgap:config check
-(config_tool.py) and map_values.py.
+Each rule is a small function that yields the text of what it refuses (key_values.rule); each *_config gives
+an area's chart values once its rules hold. validate.sh (this module's main), airgap:config check
+(config_tool.py) and map_values.py share them. How one key is read is its row's (key_table.py, key_forms.py).
 """
 
 from __future__ import annotations
@@ -13,155 +13,77 @@ import os
 import re
 import ssl
 import sys
-from collections.abc import Mapping
-from fractions import Fraction
+from collections.abc import Iterator, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import limits_file, presets, systems_file, tunables
+    from scripts.airgap import key_forms, key_values, limits_file, presets, systems_file, tunables
+    from scripts.airgap.key_table import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
+    from scripts.airgap.key_values import Check, Keys, block, names_at, own, refusals, require, rule
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import key_forms  # type: ignore[no-redef]
+    import key_values  # type: ignore[no-redef]
     import limits_file  # type: ignore[no-redef]
     import presets  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
+    from key_table import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME  # type: ignore[no-redef]
+    from key_values import (  # type: ignore[no-redef]
+        Check,
+        Keys,
+        block,
+        names_at,
+        own,
+        refusals,
+        require,
+        rule,
+    )
 
 tool_names = tunables.tool_names
-REASONING_INTEGER_FIELDS = {
-    "LLM_MAX_MODEL_LEN": ("maxModelLen", 512, 1048576),
-    "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 65536),
-    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 65536),
-    "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 65536),
-    # Chat history caps: prior turns kept, characters kept per prior turn.
-    "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 200),
-    "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 200000),
-    # Retrieval depth: hits per answer, chunks kept per manual.
-    "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 100),
-    "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 100),
-    # Tokens priced per pasted image, then pasted-image limits (only the agent
-    # hop reads them): config.Settings bounds.
-    "LLM_IMAGE_TOKEN_RESERVE": ("imageTokenReserve", 256, 65536),
-    "CHAT_IMAGE_MAX_BYTES": ("chatImageMaxBytes", 1024, 20971520),
-    "CHAT_IMAGE_MAX_COUNT": ("chatImageMaxCount", 1, 8),
-    "CHAT_IMAGE_MAX_PIXELS": ("chatImageMaxPixels", 4096, 33554432),
-}
-# Dense embed request bounds for the ingest Job: config.Settings bounds.
-INGEST_INTEGER_FIELDS = {
-    "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
-    "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
-    # Operator bounds inside the unbounded Settings field; default 120.
-    "QDRANT_INGEST_TIMEOUT_S": ("qdrantIngestTimeoutSeconds", 30, 600),
-}
-# Decimal seconds for the ingest Job: operator bounds inside the
-# unbounded Settings float (default 60); the agent's embed timeout is not keyed.
-INGEST_SECONDS_FIELDS = {
-    "EMBED_TIMEOUT_S": ("embedTimeoutSeconds", 10, 600),
-}
-# Embedding-model input bound: operator bounds inside the Settings
-# 0..1000000 (unset keeps 0 = unbounded). It decides refusal, so one value
-# renders into every pod that reads it (agent + ingest).
-EMBEDDING_INTEGER_FIELDS = {
-    "EMBED_MAX_INPUT_CHARS": ("maxInputChars", 1000, 1000000),
-}
-REASONING_EFFORT_FIELDS = {
-    "LLM_REASONING_EFFORT_SIMPLE": "reasoningEffortSimple",
-    "LLM_REASONING_EFFORT_COMPLEX": "reasoningEffortComplex",
-}
-REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
-# Mirrors config.Settings defaults; tests pin both sides.
-REASONING_EFFORT_DEFAULTS = {"LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
-                             "LLM_REASONING_EFFORTS": "low,medium,xhigh"}
-# Model request arguments. Mirrors rosetta.model_args, which the
-# bastion preflight cannot import; tests pin the constants and the refusals of
-# both sides in step. Empty keeps the application default.
-EXTRA_BODY_KEY = "LLM_EXTRA_BODY"
-EXTRA_BODY_MAX_CHARS = 4096
-EXTRA_BODY_PROTECTED_KEYS = ("model", "messages", "stream", "stream_options")
-EXTRA_BODY_OWNED_KEYS = {
-    "max_tokens": "LLM_RESERVED_OUTPUT_TOKENS and the thinking reserves",
-    "max_completion_tokens": "LLM_RESERVED_OUTPUT_TOKENS and the thinking reserves",
-    "temperature": "LLM_TEMPERATURE",
-    "reasoning_effort": "LLM_EFFORT_TRANSPORT and the effort settings",
-}
-EFFORT_TRANSPORT_KEY = "LLM_EFFORT_TRANSPORT"
-# A site tunable (tunables.py) whose effort must also be served and sent (require_plan_effort_sent).
-PLAN_EFFORT_KEY = "TOOL_RESEARCH_PLAN_EFFORT"
-EFFORT_TRANSPORTS = ("top_level", "chat_template", "none")
-MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
-# Prompt-count source. Mirrors config.TOKEN_COUNT_SOURCES; a test pins both
-# sides. Empty keeps the application default (auto).
-TOKEN_COUNT_SOURCE_KEY = "LLM_TOKEN_COUNT_SOURCE"
-TOKEN_COUNT_SOURCES = ("tokenize", "completion_usage", "auto", "estimate")
-# Antecedent-anchored follow-up retrieval: optional boolean (default on).
-FOLLOWUP_ANCHOR_KEY = "CHAT_FOLLOWUP_ANCHOR_ENABLED"
-# Optional booleans; empty keeps the Settings default (coding mode, candidate
-# selection and neighbour expansion on; SPL mode, pasted images and research mode off).
-CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
-SPL_MODE_KEY = "ANSWER_SPL_MODE_ENABLED"
-CHAT_IMAGES_KEY = "CHAT_IMAGES_ENABLED"
-RESEARCH_MODE_KEY = "RESEARCH_MODE_ENABLED"
-SELECT_KEY = "ANSWER_SELECT_ENABLED"
-EXPAND_KEY = "ANSWER_EXPAND_ENABLED"
-REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_REASONING_EFFORTS", "LLM_STREAM",
-                      *MODEL_ARGUMENT_ENV_KEYS, TOKEN_COUNT_SOURCE_KEY, FOLLOWUP_ANCHOR_KEY, CODING_MODE_KEY,
-                      SPL_MODE_KEY, CHAT_IMAGES_KEY, RESEARCH_MODE_KEY, SELECT_KEY, EXPAND_KEY)
 
-# Request admission and total deadline. Empty keeps the chart default
-# (deadline 270; admission 4/4/30; body cap/budget 24/128 MiB); zero is an
-# explicit selection. Limits match config.Settings and the chart schema. The
-# route timeout (the Open WebUI Route's HAProxy timeout, chart route.timeoutSeconds) is
-# ROUTE_TIMEOUT_S, 300 s while unset; a nonzero request deadline stays at least 1 s below it.
-# Its range is the chart schema's: no agent deadline can use a route timeout above 3600 s
-# (the request deadline's own ceiling), which would only hold a silent connection open.
-ROUTE_TIMEOUT_SECONDS = 300
-ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
-ROUTE_TIMEOUT_RANGE = (1, 3600)
+
+def _ranges(kind: str, *places: str) -> dict[str, tuple[str, Any, Any]]:
+    """The numbers at these places of the chart: each key's field and its lowest and highest value."""
+    return {row.name: ((row.helm_path or "").rpartition(".")[2], row.min_value, row.max_value)
+            for row in key_values.rows_at(*places) if row.key_type == kind}
+
+
+def _default(key: str) -> Any:
+    return OPERATOR_KEYS_BY_NAME[key].default
+
+
+# What the rows say, by the names under which the tests hold it against the agent and the chart.
+REASONING_INTEGER_FIELDS = _ranges("int", "models.reasoning.")
+INGEST_INTEGER_FIELDS = _ranges("int", "ingest.embed", "ingest.qdrantIngest")
+INGEST_SECONDS_FIELDS = _ranges("float", "ingest.embed")
+EMBEDDING_INTEGER_FIELDS = _ranges("int", "models.embedding.max")
+REQUEST_INTEGER_FIELDS = _ranges("int", "request")
+SITE_EVAL_INTEGER_FIELDS, SITE_EVAL_SECONDS_FIELDS = _ranges("int", "siteEval."), _ranges("float", "siteEval.")
+REASONING_EFFORTS = key_forms.REASONING_EFFORTS
+REASONING_EFFORT_DEFAULTS = {key: _default(key) for key in (
+    "LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX", "LLM_REASONING_EFFORTS")}
+EXTRA_BODY_MAX_CHARS, EXTRA_BODY_PROTECTED_KEYS = key_forms.EXTRA_BODY_MAX_CHARS, key_forms.EXTRA_BODY_PROTECTED_KEYS
+EXTRA_BODY_OWNED_KEYS = key_forms.EXTRA_BODY_OWNED_KEYS
+EFFORT_TRANSPORTS = OPERATOR_KEYS_BY_NAME["LLM_EFFORT_TRANSPORT"].allowed_values
+TOKEN_COUNT_SOURCES = OPERATOR_KEYS_BY_NAME["LLM_TOKEN_COUNT_SOURCE"].allowed_values
+ROUTE_TIMEOUT_SECONDS, REQUEST_DEADLINE_DEFAULT_S = _default("ROUTE_TIMEOUT_S"), _default("REQUEST_DEADLINE_S")
+REQUEST_BODY_DEFAULTS = {"requestMaxBodyBytes": _default("REQUEST_MAX_BODY_BYTES"),
+                         "requestBodyBudgetBytes": _default("REQUEST_BODY_BUDGET_BYTES")}
 # ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
 # set, else the request deadline) stays below 300 s until the paced slow-model check over the
 # whole path; a raised route timeout alone does not lift it. LONG_ANSWER_CHECK_PASSED=true
 # (the operator's record of the check, tunables.long_answers_allowed) lifts it, and the route timeout's bound is then the
 # deadline's (decided 2026-12-10).
 OPERATION_DEADLINE_INTERIM_S = 300
-REQUEST_INTEGER_FIELDS = {
-    "REQUEST_DEADLINE_S": ("requestDeadlineSeconds", 0, 3600),
-    "REQUEST_MAX_CONCURRENT": ("requestMaxConcurrent", 0, 1000),
-    "REQUEST_QUEUE_MAX": ("requestQueueMax", 0, 1000),
-    # Request-body bounds, bytes per agent replica; budget >= cap.
-    "REQUEST_MAX_BODY_BYTES": ("requestMaxBodyBytes", 1048576, 268435456),
-    "REQUEST_BODY_BUDGET_BYTES": ("requestBodyBudgetBytes", 1048576, 4294967296),
-}
-# Chart defaults (charts/rosetta/values.yaml, a test pins them) that the
-# budget >= cap rule compares an empty side against.
-REQUEST_BODY_DEFAULTS = {"requestMaxBodyBytes": 25165824, "requestBodyBudgetBytes": 134217728}
-# The chart's requestQueueWaitSeconds, which the agent gets while REQUEST_QUEUE_WAIT_S is unset.
-REQUEST_QUEUE_WAIT_DEFAULT_S = 30
-REQUEST_WAIT_KEY = "REQUEST_QUEUE_WAIT_S"  # chart requestQueueWaitSeconds, 0..300, decimal
-REQUEST_ENV_KEYS = (*REQUEST_INTEGER_FIELDS, REQUEST_WAIT_KEY, ROUTE_TIMEOUT_KEY)
 
-MODEL_CONFIG_KEYS = (
-    "GATEWAY_BASE_URL", "EMBED_BASE_URL", "EMBED_MODEL",
-    "LLM_BASE_URL", "LLM_MODEL_REASONING", "RERANK_BASE_URL",
-    "CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL", "CONTEXTUAL_EMBED_ENABLED",
-    *REASONING_ENV_KEYS,
-    *REQUEST_ENV_KEYS,
-    *INGEST_INTEGER_FIELDS,
-    *INGEST_SECONDS_FIELDS,
-    *EMBEDDING_INTEGER_FIELDS,
-)
-
-# Operator booleans that fail closed on any non-boolean spelling. One parser
-# for preflight and the values mapper (map_values.strict_bool wraps it).
-OPERATOR_BOOL_KEYS = (
-    "CONTEXTUAL_EMBED_ENABLED",
-    "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "LLM_STREAM", "AGENT_NETWORK_POLICY",
-    "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
-    "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
-    "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
-    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED", tunables.LONG_ANSWER_KEY, tunables.LONG_ANSWER_FIRST_NAME, "ZOS_READ_DATASET_ATTRIBUTES",
-)
+# The keys of one served model and of what every request to it needs.
+MODEL_CONFIG_KEYS = ("GATEWAY_BASE_URL", "EMBED_BASE_URL", "EMBED_MODEL", "RERANK_BASE_URL", "ROUTE_TIMEOUT_S", *names_at(
+    "models.reasoning.", "models.embedding.max", "request", "ingest.embed", "ingest.qdrantIngest", "ingest.context"))
+# The switches of the chart that take only a boolean's spelling.
+OPERATOR_BOOL_KEYS = tuple(row.name for row in OPERATOR_KEYS if row.key_type == "bool" and row.helm_path and not row.form)
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
 # extra namespaces that may reach the agent HTTP port.
@@ -319,7 +241,6 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
         )
 
 
-
 def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
     """(enabled, allowed namespaces) for the agent ingress NetworkPolicy. The list is comma-separated
     DNS-1123 labels (no spaces, empties or repeats); anything else, or a list with the policy
@@ -388,55 +309,22 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return {"enabled": True, "secretName": secret, "storageSize": size, "retentionDays": days}
 
 
-# Scheduled site evaluation, default off: the chart's siteEval values (one CronJob and one
-# claim, both rag-site-eval). Unset keeps the chart default; the load defaults are the
-# maintainer's (2026-12-08), the bounds as built and awaiting his decision. Bounds match
-# values.schema.json (operator_keys.py --check compares them).
-SITE_EVAL_INTEGER_FIELDS = {
-    "SITE_EVAL_WINDOW_MINUTES": ("windowMinutes", 30, 720),
-    "SITE_EVAL_MAX_CALLS": ("maxCalls", 102, 20000),
-    "SITE_EVAL_ROWS": ("rows", 48, 400),
-    "SITE_EVAL_CONCURRENCY": ("concurrency", 1, 4),
-    "SITE_EVAL_STOP_AFTER_FAILURES": ("stopAfterFailures", 1, 10),
-}
-SITE_EVAL_SECONDS_FIELDS = {
-    "SITE_EVAL_PAUSE_S": ("pauseSeconds", 0, 60),
-}
-_HH_MM = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+@rule
+def _site_eval_admitted(keys: Keys) -> Iterator[str]:
+    """The night's own agent process admits REQUEST_MAX_CONCURRENT requests (0: any number); wider batches would
+    be refused, each refusal a failed call. Known here only when both keys are set; the night refuses the same
+    plan with a record."""
+    if keys.given("REQUEST_MAX_CONCURRENT") and keys.given("SITE_EVAL_CONCURRENCY") and (
+            0 < keys["REQUEST_MAX_CONCURRENT"] < keys["SITE_EVAL_CONCURRENCY"]):
+        yield "SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set"
 
 
 def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's siteEval values: only the keys the operator set, or None while none is
-    set, so an unset key renders nothing. Every set key is checked whatever the switch says, but
-    SITE_EVAL_ARMS: the arms check runs in preflight, before any render, and the value passes
-    through as typed. Diagnostics name the key and its range, never the value."""
-    result: dict[str, object] = {}
-    if values.get("SITE_EVAL_ENABLED", "") != "":
-        result["enabled"] = parse_strict_bool("SITE_EVAL_ENABLED", values["SITE_EVAL_ENABLED"], False)
-    start = values.get("SITE_EVAL_START", "")
-    if start != "":
-        if _HH_MM.fullmatch(start) is None:
-            raise ValueError("SITE_EVAL_START must be a time HH:MM from 00:00 to 23:59")
-        result["start"] = start
-    result.update(_bounded_integers(values, SITE_EVAL_INTEGER_FIELDS))
-    for name, (field, minimum, maximum) in SITE_EVAL_SECONDS_FIELDS.items():
-        raw = values.get(name, "")
-        if raw == "":
-            continue
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) or not minimum <= float(raw) <= maximum:
-            raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
-        result[field] = float(raw) if "." in raw else int(raw)
-    # The night's own agent process admits REQUEST_MAX_CONCURRENT requests (0: any number);
-    # wider batches would be refused, each refusal a failed call. Known here only when both
-    # keys are set; the night refuses the same plan with a record.
-    admitted = values.get("REQUEST_MAX_CONCURRENT", "")
-    width = result.get("concurrency")
-    if isinstance(width, int) and re.fullmatch(r"[0-9]{1,6}", admitted) and 0 < int(admitted) < width:
-        raise ValueError("SITE_EVAL_CONCURRENCY must not exceed REQUEST_MAX_CONCURRENT when that is set")
-    if values.get("SITE_EVAL_ARMS", "") != "":
-        # Verbatim: the arms check runs in preflight, before any render; the night parses it.
-        result["arms"] = values["SITE_EVAL_ARMS"]
-    return result or None
+    """The scheduled site evaluation, default off: the keys the operator set, or None while none is, so an unset
+    key renders nothing. A set key is checked whatever the switch says; SITE_EVAL_ARMS passes through as typed,
+    because the arms check runs in preflight, before any render."""
+    require(values, own(*names_at("siteEval.")), _site_eval_admitted)
+    return block(values, "siteEval.").get("siteEval")
 
 
 # Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the
@@ -639,7 +527,7 @@ def _splunk_gateway_config(text: str, mode: str) -> None:
     """The deploy-relevant rules of the site's gateway configuration."""
     key = "SPLUNK_GATEWAY_CONFIG_FILE"
     try:
-        doc = json.loads(text, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+        doc = json.loads(text, object_pairs_hook=key_forms.unique_json_object, parse_constant=key_forms.reject_json_constant)
     except (ValueError, RecursionError):
         raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
     if not isinstance(doc, dict):
@@ -728,7 +616,7 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
     """The deploy-relevant rules of the site's GitLab gateway configuration."""
     key = "GITLAB_GATEWAY_CONFIG_FILE"
     try:
-        doc = json.loads(text, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+        doc = json.loads(text, object_pairs_hook=key_forms.unique_json_object, parse_constant=key_forms.reject_json_constant)
     except (ValueError, RecursionError):
         raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
     if not isinstance(doc, dict):
@@ -1142,7 +1030,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
                     raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
             programs = _programs(values, systems_file.programs_of(entry), others, held)
         except ValueError as exc:
-            raise ValueError(f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(str(exc))}") from None
+            raise tunables.Refusals([f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(text)}"
+                                     for text in tunables.texts_of(exc)]) from None
         if one is None:
             continue
         connectors.append({"id": entry["id"], "systems": entry["systems"],
@@ -1616,7 +1505,8 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     tokens, the gateway's row limit); zeros without the gateway. The tokens are three: shown the shortest
     way before one is left out at the most characters a token, then as usual at the most and at the
     least. Refused is what the gateway refuses to start with."""
-    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False) or (
+            not values.get("SPLUNK_GATEWAY_CONFIG_FILE")):
         return 0, 0, (0, 0, 0), 0
     backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
                                                  values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
@@ -1648,7 +1538,7 @@ def _plans_splunk(values: Mapping[str, str]) -> bool:
 def _model_window(values: Mapping[str, str]) -> int:
     """The model's window; the default for a malformed one, which its owner refuses."""
     raw = values.get("LLM_MAX_MODEL_LEN", "")
-    return int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else int(CHAT_COMPACT_WINDOW_DEFAULTS["LLM_MAX_MODEL_LEN"])
+    return int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else int(_default("LLM_MAX_MODEL_LEN"))
 
 
 def _splunk_room(values: Mapping[str, str]) -> int:
@@ -1865,14 +1755,6 @@ def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
 # drive this rule and the agent's Settings with one table.
 TOOL_RESEARCH_RULE_SETTINGS = (
     "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s")
-# The chart's requestDeadlineSeconds, which the agent gets while REQUEST_DEADLINE_S is unset.
-REQUEST_DEADLINE_DEFAULT_S = 270
-
-
-def lenient_bool(raw: str) -> bool:
-    """Operator flags without shell validation: only truthy spellings enable
-    (the agent treats any non-"true" rendering as off)."""
-    return raw.lower() in ("true", "1", "yes")
 
 
 def _tool_research_numbers(settings: Mapping[str, float]) -> dict[str, float]:
@@ -2087,10 +1969,6 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # name, and tests check each against the agent's Settings and drive this rule and the agent's
 # Settings, built from the rendered pod, with one table.
 RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {"embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0}
-# The agent's default hit limit, for the second half of the rule: the first search counts toward the
-# packed cap and is never dropped, so a hit limit at or above the cap would end the mode before its
-# first planning call.
-ANSWER_HIT_LIMIT_DEFAULT = 16
 _RERANK_TIMEOUT_DEFAULT_S = float(tunables.BY_NAME["RERANK_TIMEOUT_S"].default)
 _RERANK_CANDIDATES_DEFAULT = int(tunables.BY_NAME["RERANK_CANDIDATES"].default)
 _RERANK_BATCH_SIZE_DEFAULT = int(tunables.BY_NAME["RERANK_BATCH_SIZE"].default)
@@ -2119,312 +1997,196 @@ def research_mode_starts(request_deadline_s: float, stage_budget_s: float, reran
     return request_deadline_s > 0 and stage_budget_s + overrun < request_deadline_s
 
 
-def require_research_mode_starts(values: Mapping[str, str]) -> None:
-    """Refuse, before any change, a research-mode selection the agent would refuse to start
-    with. Off (the default) checks nothing. Call it after the owners of the keys it reads
-    (`request_overrides`, the tunables, the operator booleans), which keep their own refusals
-    of a malformed key."""
-    if not parse_strict_bool(RESEARCH_MODE_KEY, values.get(RESEARCH_MODE_KEY, ""), False):
+@rule
+def require_research_mode_starts(keys: Keys) -> Iterator[str]:
+    """A research-mode selection the agent would refuse to start with (config.Settings). Off, the default,
+    checks nothing. Each number is the one the agent pod will get."""
+    if not keys["RESEARCH_MODE_ENABLED"]:
         return
-    # Each number as the agent pod will get it: the operator's key, else the chart default
-    # (the deadline) or the agent's default (the stage budget); rerank as the mapper renders it.
-    deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    held = tunables.effective(values)
-    stage = float(held["research_stage_budget_s"])
-    rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
-    rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
+    deadline, stage, route = keys["REQUEST_DEADLINE_S"], float(keys["RESEARCH_STAGE_BUDGET_S"]), keys["ROUTE_TIMEOUT_S"]
+    rerank = (keys["RERANK_ENABLED"], keys["RERANK_TIMEOUT_S"], keys["RERANK_CANDIDATES"], keys["RERANK_BATCH_SIZE"])
     # What search.qdrant_timeout_s of limits.yaml adds to the release's.
-    longer = float(limits_file.value("search.qdrant_timeout_s", values)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
-    if not research_mode_starts(deadline, stage + longer, rerank, *rerank_numbers):
-        overrun = research_search_overrun_s(rerank, *rerank_numbers) + longer
-        # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
-        # clear names the route instead; unset keeps the text below byte for byte.
+    longer = float(limits_file.value("search.qdrant_timeout_s", keys.raw)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
+    if not research_mode_starts(deadline, stage + longer, *rerank):
+        overrun = research_search_overrun_s(*rerank) + longer
+        # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can clear names the route.
         lowest = math.floor(stage + overrun) + 1
-        route = route_timeout(values)
-        if values.get(ROUTE_TIMEOUT_KEY, "") and lowest >= route:
-            raise ValueError(
-                f"{RESEARCH_MODE_KEY}=true needs ROUTE_TIMEOUT_S of at least {lowest + 1}: the agent refuses to "
-                f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search "
-                f"({overrun:g} s) is strictly below the request deadline (ADR-0013 D4), and the request deadline "
-                "stays below the route timeout. Raise ROUTE_TIMEOUT_S and REQUEST_DEADLINE_S, lower "
-                f"RESEARCH_STAGE_BUDGET_S, or set {RESEARCH_MODE_KEY}=false")
-        raise ValueError(
-            f"{RESEARCH_MODE_KEY}=true needs REQUEST_DEADLINE_S above {stage + overrun:g}: the agent refuses to "
-            f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "
-            "is strictly below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below "
-            f"{route_timeout(values)}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
-    hit_limit = _bounded_integers(
-        values, {"ANSWER_HIT_LIMIT": REASONING_INTEGER_FIELDS["ANSWER_HIT_LIMIT"]}
-    ).get("answerHitLimit", ANSWER_HIT_LIMIT_DEFAULT)
-    cap = held["research_max_packed_excerpts"]
-    if int(str(hit_limit)) >= int(cap):
-        raise ValueError(
-            f"{RESEARCH_MODE_KEY}=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT: the agent refuses "
-            f"to start with a packed cap ({cap}) at or below the hit limit ({hit_limit}), because a full first "
-            "search would leave no follow-up search a place (ADR-0013 D4). Raise RESEARCH_MAX_PACKED_EXCERPTS, "
-            f"lower ANSWER_HIT_LIMIT, or set {RESEARCH_MODE_KEY}=false")
+        if keys.given("ROUTE_TIMEOUT_S") and lowest >= route:
+            yield (f"RESEARCH_MODE_ENABLED=true needs ROUTE_TIMEOUT_S of at least {lowest + 1}: the agent refuses to "
+                   f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search "
+                   f"({overrun:g} s) is strictly below the request deadline (ADR-0013 D4), and the request deadline "
+                   "stays below the route timeout. Raise ROUTE_TIMEOUT_S and REQUEST_DEADLINE_S, lower "
+                   "RESEARCH_STAGE_BUDGET_S, or set RESEARCH_MODE_ENABLED=false")
+        else:
+            yield (f"RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above {stage + overrun:g}: the agent refuses to "
+                   f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "
+                   "is strictly below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below "
+                   f"{route}. Set REQUEST_DEADLINE_S, or set RESEARCH_MODE_ENABLED=false")
+    hit_limit, cap = keys["ANSWER_HIT_LIMIT"], keys["RESEARCH_MAX_PACKED_EXCERPTS"]
+    if hit_limit >= cap:
+        yield ("RESEARCH_MODE_ENABLED=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT: the agent refuses "
+               f"to start with a packed cap ({cap}) at or below the hit limit ({hit_limit}), because a full first "
+               "search would leave no follow-up search a place (ADR-0013 D4). Raise RESEARCH_MAX_PACKED_EXCERPTS, "
+               "lower ANSWER_HIT_LIMIT, or set RESEARCH_MODE_ENABLED=false")
 
 
-def require_one_text_around_hits(values: Mapping[str, str]) -> None:
+@rule
+def require_one_text_around_hits(keys: Keys) -> Iterator[str]:
     """The agent's start-up rule (config.Settings): the near passages and the reading window are two
     ways to add the text around the hits, and one answer takes one of them."""
-    held = tunables.effective(values)
-    if held["answer_near_tokens"] and held["answer_window_enabled"]:
-        raise ValueError(
-            "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
-            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false"
-            + presets.origin("ANSWER_NEAR_TOKENS", values))
+    if keys["ANSWER_NEAR_TOKENS"] and keys["ANSWER_WINDOW_ENABLED"]:
+        yield ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
+               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false"
+               + presets.origin("ANSWER_NEAR_TOKENS", keys.raw))
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
-    require_no_retired_keys(values)
-    for name in OPERATOR_BOOL_KEYS:
-        parse_strict_bool(name, values.get(name, ""), False)
+    require(values, require_no_retired_keys, own(*OPERATOR_BOOL_KEYS))
 
 
-def _yaml_escapes(encoded: str) -> str:
-    """ASCII JSON with each surrogate pair in YAML's 8-digit form: the chart's YAML reader refuses JSON's."""
-
-    def pair(match: re.Match[str]) -> str:
-        if match.group(1) is None:
-            return match.group(0)  # an escaped backslash, kept as is
-        high, low = int(match.group(1), 16), int(match.group(2), 16)
-        return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
-
-    return re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, encoded)
-
-
-def yaml_json_string(text: str) -> str:
-    """`text` as a JSON string YAML reads back byte-exact (`_yaml_escapes`), DEL escaped too."""
-    return _yaml_escapes(json.dumps(text, ensure_ascii=True)).replace("\x7f", "\\u007f")
+@rule
+def _efforts_served(keys: Keys) -> Iterator[str]:
+    """The served template's effort domain: no effort that a question may ask for lies outside it, a default
+    neither."""
+    served = keys["LLM_REASONING_EFFORTS"].split(",")
+    for name in keys.readable("LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX",
+                              "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH"):
+        if keys[name] not in ("lowest", "highest", *served):
+            yield f"{name} must be one of LLM_REASONING_EFFORTS"
 
 
-class JsonObject(dict):
-    """An operator-supplied JSON object carried into the release values: arbitrary text, so the
-    values serializer writes it as one JSON flow mapping (YAML reads JSON), not block keys."""
-
-    def flow(self) -> str:
-        """ASCII JSON with each surrogate-pair escape in YAML's 8-digit form."""
-        return _yaml_escapes(json.dumps(self, ensure_ascii=True))
+@rule
+def _effort_sent_once(keys: Keys) -> Iterator[str]:
+    body = keys["LLM_EXTRA_BODY"] or {}
+    if "reasoning_effort" in body.get("chat_template_kwargs", {}) and keys["LLM_EFFORT_TRANSPORT"] != "none":
+        yield "LLM_EXTRA_BODY chat_template_kwargs.reasoning_effort requires LLM_EFFORT_TRANSPORT=none"
 
 
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result or not key:
-            raise ValueError("duplicate or empty key")
-        result[key] = value
-    return result
-
-
-def _reject_json_constant(_name: str) -> object:
-    raise ValueError("non-finite number")
-
-
-def _finite_json(value: object) -> bool:
-    """Finite, and integers exact through the chart: Helm reads every number
-    as a 64-bit float, which would silently change a larger integer."""
-    if isinstance(value, float):
-        return math.isfinite(value)
-    if isinstance(value, int) and not isinstance(value, bool):
-        return abs(value) <= 2**53
-    if isinstance(value, dict):
-        return all(_finite_json(item) for item in value.values())
-    if isinstance(value, list):
-        return all(_finite_json(item) for item in value)
-    return True
-
-
-def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Model request arguments as chart values (empty omitted), by rosetta.model_args' rules
-    so a refusal stops at preflight, not pod startup. Diagnostics never echo the supplied text."""
-    result: dict[str, object] = {}
-    transport = values.get(EFFORT_TRANSPORT_KEY, "")
-    if transport != "":
-        if transport not in EFFORT_TRANSPORTS:
-            raise ValueError(f"{EFFORT_TRANSPORT_KEY} must be top_level, chat_template or none")
-        result["effortTransport"] = transport
-    raw = values.get(EXTRA_BODY_KEY, "").strip()
-    if raw != "":
-        shape = (f"{EXTRA_BODY_KEY} must be one JSON object with unique, nonempty keys and finite numbers"
-                 " (integers within 2^53)")
-        if len(raw) > EXTRA_BODY_MAX_CHARS:
-            raise ValueError(f"{EXTRA_BODY_KEY} must be at most {EXTRA_BODY_MAX_CHARS} characters")
-        try:
-            body = json.loads(raw, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
-        except (ValueError, RecursionError):
-            raise ValueError(shape) from None
-        if not isinstance(body, dict) or not _finite_json(body):
-            raise ValueError(shape)
-        try:
-            # An unpaired surrogate escape cannot be sent as a request body.
-            json.dumps(body, ensure_ascii=False).encode("utf-8")
-        except UnicodeEncodeError:
-            raise ValueError(shape) from None
-        for key in EXTRA_BODY_PROTECTED_KEYS:
-            if key in body:
-                raise ValueError(f"{EXTRA_BODY_KEY} must not set the protected field {key}")
-        for key, owner in EXTRA_BODY_OWNED_KEYS.items():
-            if key in body:
-                raise ValueError(f"{EXTRA_BODY_KEY} must not set {key}; use {owner}")
-        kwargs = body.get("chat_template_kwargs", {})
-        if not isinstance(kwargs, dict):
-            raise ValueError(f"{EXTRA_BODY_KEY} chat_template_kwargs must be a JSON object")
-        if "reasoning_effort" in kwargs and transport != "none":
-            raise ValueError(
-                f"{EXTRA_BODY_KEY} chat_template_kwargs.reasoning_effort requires {EFFORT_TRANSPORT_KEY}=none")
-        if body:
-            result["extraBody"] = JsonObject(body)
-    return result
-
-
-def _bounded_integers(
-    values: Mapping[str, str], fields: Mapping[str, tuple[str, int, int]]
-) -> dict[str, object]:
-    """Explicit integer selections as chart fields; empty/unset stays omitted.
-    Field-only errors never echo supplied text."""
-    result: dict[str, object] = {}
-    for name, (field, minimum, maximum) in fields.items():
-        raw = values.get(name, "")
-        if raw == "":
-            continue
-        message = f"{name} must be an integer from {minimum} to {maximum}"
-        if not re.fullmatch(r"[0-9]+", raw):
-            raise ValueError(message)
-        try:
-            number = int(raw)
-        except ValueError:
-            raise ValueError(message) from None
-        if not minimum <= number <= maximum:
-            raise ValueError(message)
-        result[field] = number
-    return result
-
-
-def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Explicit ingest Job selections; unset keeps the Settings
-    defaults. Seconds take up to three decimals; diagnostics never echo input."""
-    result = _bounded_integers(values, INGEST_INTEGER_FIELDS)
-    for name, (field, minimum, maximum) in INGEST_SECONDS_FIELDS.items():
-        raw = values.get(name, "")
-        if raw == "":
-            continue
-        if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?", raw) or not minimum <= float(raw) <= maximum:
-            raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
-        result[field] = float(raw) if "." in raw else int(raw)
-    return result
-
-
-def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Explicit models.embedding selections, read by the agent and the
-    ingest Job alike; unset keeps the Settings default (0 = unbounded)."""
-    return _bounded_integers(values, EMBEDDING_INTEGER_FIELDS)
-
-
-def served_efforts(values: Mapping[str, str]) -> list[str]:
-    """LLM_REASONING_EFFORTS as listed (its default while unset); refuses unknown or repeated entries."""
-    raw = values.get("LLM_REASONING_EFFORTS", "")
-    parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
-    if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
-        raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
-    return parts
-
-
-def require_plan_effort_sent(values: Mapping[str, str]) -> None:
+@rule
+def require_plan_effort_sent(keys: Keys) -> Iterator[str]:
     """The agent's start-up rule for TOOL_RESEARCH_PLAN_EFFORT (config.Settings), restated word for
-    word: an effort other than lowest is one LLM_REASONING_EFFORTS lists, and one the transport
-    sends. A word outside the vocabulary is the tunable's own refusal (tunables.py), made first."""
-    plan = values.get(PLAN_EFFORT_KEY, "")
-    if plan not in REASONING_EFFORTS:
-        return
-    if plan not in served_efforts(values):
-        raise ValueError(f"{PLAN_EFFORT_KEY} must be one of LLM_REASONING_EFFORTS or lowest")
-    if values.get(EFFORT_TRANSPORT_KEY, "") == "none":
-        raise ValueError(f"{PLAN_EFFORT_KEY} other than lowest needs {EFFORT_TRANSPORT_KEY} top_level or "
-                         "chat_template: with none no effort is sent")
+    word: an effort other than lowest is one LLM_REASONING_EFFORTS lists, and one the transport sends."""
+    plan = keys["TOOL_RESEARCH_PLAN_EFFORT"]
+    if plan != "lowest" and plan not in keys["LLM_REASONING_EFFORTS"].split(","):
+        yield "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest"
+    if plan != "lowest" and keys["LLM_EFFORT_TRANSPORT"] == "none":
+        yield ("TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or "
+               "chat_template: with none no effort is sent")
 
 
-# config.Settings' defaults of the keys CHAT_COMPACT_AT_TOKENS is held against, and its token
-# safety margin, which no operator key sets; tests compare the two rules at the boundary.
-CHAT_COMPACT_KEY = "CHAT_COMPACT_AT_TOKENS"
-CHAT_COMPACT_WINDOW_DEFAULTS = {
-    "LLM_MAX_MODEL_LEN": 262144, "LLM_RESERVED_OUTPUT_TOKENS": 2560,
-    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": 8192, "LLM_THINKING_RESERVE_TOKENS_COMPLEX": 8192,
-}
+# --- a request's deadline, its body and the route ---
+
+
+@rule
+def _research_ends_before_the_route(keys: Keys) -> Iterator[str]:
+    if keys["TOOL_RESEARCH_DEADLINE_S"] >= keys["ROUTE_TIMEOUT_S"]:
+        yield ("TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own "
+               "deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, "
+               "or raise ROUTE_TIMEOUT_S")
+
+
+@rule
+def _requests_end_before_the_route(keys: Keys) -> Iterator[str]:
+    """The agent's 504 fires before the route cut, also with the chart's own deadline."""
+    route, deadline = keys["ROUTE_TIMEOUT_S"], keys["REQUEST_DEADLINE_S"]
+    if deadline >= route and keys.given("REQUEST_DEADLINE_S"):
+        yield f"REQUEST_DEADLINE_S must be 0 or below the {route} s route timeout"
+    elif deadline >= route:
+        yield (f"ROUTE_TIMEOUT_S must be above {deadline} while REQUEST_DEADLINE_S is "
+               f"unset: the agent gets the chart's {deadline} s request deadline, which "
+               "must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S below it")
+
+
+@rule
+def _bodies_fit_their_budget(keys: Keys) -> Iterator[str]:
+    if keys["REQUEST_BODY_BUDGET_BYTES"] < keys["REQUEST_MAX_BODY_BYTES"]:
+        yield "REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES"
+
+
+@rule
+def _bodies_wait_less_than_the_route(keys: Keys) -> Iterator[str]:
+    """A body waiting for budget bytes outside /v1/chat* waits the full queue wait, not capped by the
+    deadline, before its fixed 503."""
+    if keys["REQUEST_QUEUE_WAIT_S"] > keys["ROUTE_TIMEOUT_S"]:
+        yield ("REQUEST_QUEUE_WAIT_S must not be above ROUTE_TIMEOUT_S: a request waiting for body "
+               "bytes waits that long before its 503, which must come before the route cut. Lower "
+               "REQUEST_QUEUE_WAIT_S, or raise ROUTE_TIMEOUT_S")
+
+
+def route_timeout(values: Mapping[str, str]) -> int:
+    """The timeout of the Open WebUI Route, which no turn's own deadline may reach."""
+    require(values, own("ROUTE_TIMEOUT_S"), _research_ends_before_the_route)
+    return int(Keys(values)["ROUTE_TIMEOUT_S"])
+
+
+REQUEST_CHECKS = (own("ROUTE_TIMEOUT_S", *names_at("request")), _research_ends_before_the_route, _requests_end_before_the_route,
+                  _bodies_fit_their_budget, _bodies_wait_less_than_the_route)
+
+
+def request_overrides(values: Mapping[str, str]) -> dict[str, Any]:
+    """The request bounds that the operator set, as chart values."""
+    require(values, *REQUEST_CHECKS)
+    return block(values, "request")
+
+
+def ingest_overrides(values: Mapping[str, str]) -> dict[str, Any]:
+    """The bounds of the ingest Job's requests that the operator set."""
+    require(values, own(*names_at("ingest.embed", "ingest.qdrantIngest")))
+    return dict(block(values, "ingest.embed", "ingest.qdrantIngest").get("ingest", {}))
+
+
+def embedding_overrides(values: Mapping[str, str]) -> dict[str, Any]:
+    require(values, own(*EMBEDDING_INTEGER_FIELDS))
+    return dict(block(values, "models.embedding.max").get("models", {}).get("embedding", {}))
+
+
+# --- the model's window ---
+
+# The agent's token safety margin, which no operator key sets; tests compare the two rules at the boundary.
 TOKEN_SAFETY_MARGIN = 128
-
-
-def require_chat_compact_fits(values: Mapping[str, str]) -> None:
-    """The agent's start-up rule for CHAT_COMPACT_AT_TOKENS (config.Settings), with the highest
-    value this window can hold. Unset checks nothing. Call it after the owners of the keys it
-    reads, which keep their own refusals of a malformed key."""
-    threshold = int(tunables.effective(values)["chat_compact_at_tokens"])
-    if not threshold:
-        return
-    held = {name: int(values.get(name, "") or default) for name, default in CHAT_COMPACT_WINDOW_DEFAULTS.items()}
-    most = held["LLM_MAX_MODEL_LEN"] - held["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN - max(
-        held["LLM_THINKING_RESERVE_TOKENS_SIMPLE"], held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
-    if threshold > most:
-        raise ValueError(
-            f"{CHAT_COMPACT_KEY} must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
-            f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
-
-
 # Below this room for its prompt a model still answers, from few passages or none on a long question.
 ANSWER_ROOM_LOW = 7000
 # Below this room no question fits: the instructions alone take more (served_models.ANSWER_ROOM_LEAST).
 ANSWER_ROOM_LEAST = 400
 
 
-def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
-    """The window keys as they count, and the tokens they leave the prompt of a simple and of a
-    complex question."""
-    held = {name: int(values.get(name, "") or default) for name, default in CHAT_COMPACT_WINDOW_DEFAULTS.items()}
-    left = held["LLM_MAX_MODEL_LEN"] - held["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN
-    return (held, left - held["LLM_THINKING_RESERVE_TOKENS_SIMPLE"],
-            left - held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
+def _answer_room(keys: Keys) -> tuple[int, int]:
+    """The tokens that the window leaves the prompt of a simple and of a complex question."""
+    left = keys["LLM_MAX_MODEL_LEN"] - keys["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN
+    return left - keys["LLM_THINKING_RESERVE_TOKENS_SIMPLE"], left - keys["LLM_THINKING_RESERVE_TOKENS_COMPLEX"]
 
 
-def _disabled_models(values: Mapping[str, str]) -> set[str]:
-    return {model["id"] for model in json.loads(values.get(tunables.MODELS_ENV) or "{}").get("disabled", ())}
+@rule
+def require_chat_compact_fits(keys: Keys) -> Iterator[str]:
+    """The agent's start-up rule for CHAT_COMPACT_AT_TOKENS (config.Settings), with the highest
+    value this window can hold. Unset checks nothing."""
+    threshold = keys["CHAT_COMPACT_AT_TOKENS"]
+    if threshold and threshold > (most := min(_answer_room(keys))):
+        yield (f"CHAT_COMPACT_AT_TOKENS must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
+               f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
 
 
-def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
-    """One line for each disabled model that require_answer_window would refuse: nobody can choose it, so
-    it does not stop the release of the others."""
-    disabled = _disabled_models(values)
-    lines = []
-    for name, own in other_model_values(values) if disabled else ():
-        if name in disabled:
-            try:
-                require_answer_window(own)
-            except ValueError as exc:
-                lines.append(f"models.{name} is disabled and would be refused if it were enabled: {exc}")
-    return lines
-
-
-def require_answer_window(values: Mapping[str, str]) -> None:
+@rule
+def require_answer_window(keys: Keys) -> Iterator[str]:
     """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
-    room left for any prompt every question is refused. Call it after the owners of the keys."""
-    held, simple, complex_ = _answer_room(values)
-    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) < ANSWER_ROOM_LEAST:
-        raise ValueError(
-            f"LLM_MAX_MODEL_LEN is {held['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
-            f"question, whose instructions take at least {ANSWER_ROOM_LEAST} tokens: "
-            f"LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
-            f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {held['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
-            f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {held['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
-            f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
-            "the reserves")
+    room left for any prompt every question is refused."""
+    if keys["LLM_MODEL_REASONING"] and max(_answer_room(keys)) < ANSWER_ROOM_LEAST:
+        yield (f"LLM_MAX_MODEL_LEN is {keys['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
+               f"question, whose instructions take at least {ANSWER_ROOM_LEAST} tokens: "
+               f"LLM_RESERVED_OUTPUT_TOKENS {keys['LLM_RESERVED_OUTPUT_TOKENS']}, "
+               f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {keys['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
+               f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {keys['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
+               f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
+               "the reserves")
 
 
 def answer_window_notices(values: Mapping[str, str]) -> list[str]:
     """One line for each model whose window answers, but badly; a refused one has none."""
     lines = []
-    for name, own in (("", values), *other_model_values(values)):
-        _, simple, complex_ = _answer_room(own)
+    for name, own_values in (("", values), *other_model_values(values)):
+        simple, complex_ = _answer_room(Keys(own_values))
         where = f"models.{name}: " if name else ""
-        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) < ANSWER_ROOM_LEAST:
+        if not own_values.get("LLM_MODEL_REASONING") or max(simple, complex_) < ANSWER_ROOM_LEAST:
             continue
         if min(simple, complex_) < ANSWER_ROOM_LEAST:
             kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple < ANSWER_ROOM_LEAST
@@ -2437,281 +2199,130 @@ def answer_window_notices(values: Mapping[str, str]) -> list[str]:
     return lines
 
 
-def require_callers_keys_encrypted(values: Mapping[str, str]) -> None:
+@rule
+def require_callers_keys_encrypted(keys: Keys) -> Iterator[str]:
     """The agent's start-up rule for CALLER_MODEL_KEYS_ENABLED (config.Settings), restated word for
     word: a caller's key reaches the model gateway over TLS only. One address serves every model of
     the models file. common.sh filled an empty LLM_BASE_URL from GATEWAY_BASE_URL."""
-    if (values.get("CALLER_MODEL_KEYS_ENABLED") == "true" and values.get("LLM_MODEL_REASONING")
-            and not values.get("LLM_BASE_URL", "").startswith("https://")):
-        raise ValueError(
-            "CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model "
-            "keys of users and departments would cross the network unencrypted. Set the gateway's https:// "
-            "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
+    if (keys["CALLER_MODEL_KEYS_ENABLED"] and keys["LLM_MODEL_REASONING"]
+            and not keys["LLM_BASE_URL"].startswith("https://")):
+        yield ("CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model "
+               "keys of users and departments would cross the network unencrypted. Set the gateway's https:// "
+               "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
 
 
-def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Bound explicit app settings (limits match config.Settings) without inventing deployment
-    defaults. Empty stays omitted; zero and false are explicit. Errors never echo supplied text."""
-    result: dict[str, object] = model_argument_overrides(values)
-    result.update(_bounded_integers(values, REASONING_INTEGER_FIELDS))
-    for name, field in REASONING_EFFORT_FIELDS.items():
-        raw = values.get(name, "")
-        if raw == "":
-            continue
-        if raw not in REASONING_EFFORTS:
-            raise ValueError(f"{name} must be low/medium/high/xhigh")
-        result[field] = raw
-    # The served template's effort domain; both efforts, explicit or default,
-    # must be members so neither the default nor the complex path sends another.
-    raw = values.get("LLM_REASONING_EFFORTS", "")
-    parts = served_efforts(values)
-    if raw != "":
-        # Canonical ascending form: whatever preflight accepts, the chart schema accepts.
-        result["reasoningEfforts"] = ",".join(effort for effort in REASONING_EFFORTS if effort in parts)
-    for name in REASONING_EFFORT_FIELDS:
-        if (values.get(name, "") or REASONING_EFFORT_DEFAULTS[name]) not in parts:
-            raise ValueError(f"{name} must be one of LLM_REASONING_EFFORTS")
-    for name in ("LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH"):
-        if values.get(name, "") not in ("", "lowest", "highest", *parts):
-            raise ValueError(f"{name} must be one of LLM_REASONING_EFFORTS")
-    if values.get("LLM_STREAM", "") != "":
-        result["stream"] = parse_strict_bool("LLM_STREAM", values["LLM_STREAM"], False)
-    if values.get(FOLLOWUP_ANCHOR_KEY, "") != "":
-        result["followupAnchorEnabled"] = parse_strict_bool(FOLLOWUP_ANCHOR_KEY, values[FOLLOWUP_ANCHOR_KEY], False)
-    if values.get(CODING_MODE_KEY, "") != "":
-        result["codingModeEnabled"] = parse_strict_bool(CODING_MODE_KEY, values[CODING_MODE_KEY], True)
-    if values.get(SPL_MODE_KEY, "") != "":
-        result["splModeEnabled"] = parse_strict_bool(SPL_MODE_KEY, values[SPL_MODE_KEY], False)
-    if values.get(CHAT_IMAGES_KEY, "") != "":
-        result["chatImagesEnabled"] = parse_strict_bool(CHAT_IMAGES_KEY, values[CHAT_IMAGES_KEY], False)
-    if values.get(RESEARCH_MODE_KEY, "") != "":
-        result["researchModeEnabled"] = parse_strict_bool(RESEARCH_MODE_KEY, values[RESEARCH_MODE_KEY], False)
-    if values.get(SELECT_KEY, "") != "":
-        result["answerSelectEnabled"] = parse_strict_bool(SELECT_KEY, values[SELECT_KEY], True)
-    if values.get(EXPAND_KEY, "") != "":
-        result["answerExpandEnabled"] = parse_strict_bool(EXPAND_KEY, values[EXPAND_KEY], True)
-    source = values.get(TOKEN_COUNT_SOURCE_KEY, "")
-    if source != "":
-        if source not in TOKEN_COUNT_SOURCES:
-            raise ValueError(f"{TOKEN_COUNT_SOURCE_KEY} must be tokenize, completion_usage, auto or estimate")
-        result["tokenCountSource"] = source
-    return result
+# --- sizes: quota-bound sites fit the release with these keys (free-form overlays stay CI-only) ---
 
-
-def route_timeout(values: Mapping[str, str]) -> int:
-    """The route timeout the chart will render: ROUTE_TIMEOUT_S, else 300. A set key is
-    refused outside its range, and while the tool-research deadline is set at or above it
-    (without the paced check every accepted value of that key is below 300, so unset needs no
-    check then). Errors name the keys, never the supplied text."""
-    raw = values.get(ROUTE_TIMEOUT_KEY, "")
-    # With the paced check recorded (ADR-0017 D6) the key's range passes 299, so unset is checked too.
-    if raw == "" and not tunables.long_answers_allowed(values):
-        return ROUTE_TIMEOUT_SECONDS
-    minimum, maximum = ROUTE_TIMEOUT_RANGE
-    if raw and (not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum):
-        raise ValueError(f"{ROUTE_TIMEOUT_KEY} must be an integer from {minimum} to {maximum}")
-    route = int(raw) if raw else ROUTE_TIMEOUT_SECONDS
-    if float(tunables.effective(values)["tool_research_deadline_s"]) >= route:
-        raise ValueError("TOOL_RESEARCH_DEADLINE_S must be below ROUTE_TIMEOUT_S: a tool-research turn's own "
-                         "deadline must end before the route cut (ADR-0017 D6). Lower TOOL_RESEARCH_DEADLINE_S, "
-                         "or raise ROUTE_TIMEOUT_S")
-    return route
-
-
-def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
-    """Explicit request-bound selections as chart values; empty is omitted. A nonzero deadline stays
-    below the route timeout so the agent's 504 fires before the route cut; with the deadline key
-    unset, the chart's deadline must. Errors name the field."""
-    result: dict[str, int | float] = {}
-    for name, (field, minimum, maximum) in REQUEST_INTEGER_FIELDS.items():
-        raw = values.get(name, "")
-        if raw == "":
-            continue
-        if not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum:
-            raise ValueError(f"{name} must be an integer from {minimum} to {maximum}")
-        result[field] = int(raw)
-    route = route_timeout(values)
-    deadline = result.get("requestDeadlineSeconds")
-    if deadline is not None and deadline >= route:
-        raise ValueError(f"REQUEST_DEADLINE_S must be 0 or below the {route} s route timeout")
-    if deadline is None and route <= REQUEST_DEADLINE_DEFAULT_S:
-        raise ValueError(f"ROUTE_TIMEOUT_S must be above {REQUEST_DEADLINE_DEFAULT_S} while REQUEST_DEADLINE_S is "
-                         f"unset: the agent gets the chart's {REQUEST_DEADLINE_DEFAULT_S} s request deadline, which "
-                         "must end before the route cut. Raise ROUTE_TIMEOUT_S, or set REQUEST_DEADLINE_S below it")
-    body = {**REQUEST_BODY_DEFAULTS, **{k: v for k, v in result.items() if k in REQUEST_BODY_DEFAULTS}}
-    if body["requestBodyBudgetBytes"] < body["requestMaxBodyBytes"]:
-        raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
-    raw = values.get(REQUEST_WAIT_KEY, "")
-    if raw != "":
-        if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?", raw) or float(raw) > 300:
-            raise ValueError(f"{REQUEST_WAIT_KEY} must be a number from 0 to 300")
-        result["requestQueueWaitSeconds"] = float(raw) if "." in raw else int(raw)
-    # A body waiting for budget bytes outside /v1/chat* waits the full queue wait, not
-    # capped by the deadline, before its fixed 503: the route must not cut it first.
-    if result.get("requestQueueWaitSeconds", REQUEST_QUEUE_WAIT_DEFAULT_S) > route:
-        raise ValueError(f"{REQUEST_WAIT_KEY} must not be above ROUTE_TIMEOUT_S: a request waiting for body "
-                         "bytes waits that long before its 503, which must come before the route cut. Lower "
-                         f"{REQUEST_WAIT_KEY}, or raise ROUTE_TIMEOUT_S")
-    return result
-
-
-# Site sizing: quota-bound sites fit the release with these keys (free-form overlays stay CI-only);
-# unset keeps the chart default. SIZING_DEFAULTS mirrors charts/qdrant-openshift.values.yaml and
-# charts/rosetta/values.yaml (a test pins both) so a lone limit or request is compared
-# against the value that will render.
-SIZING_DEFAULTS = {
-    "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},
-    "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},
-    "AGENT": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
-    # Splunk and GitLab gateway (teamTools.splunk/gitlab.resources) and z/OS FTP bridge
-    # (zosRead.resources) containers: same rules, checked by team_tools_config and
-    # zos_read_config even while the feature is off; rendered only while it is enabled.
-    "SPLUNK_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
-    "GITLAB_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
-    "ZOS_BRIDGE": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+# The Qdrant chart's own values, which `--qdrant-sizing` prints in this order.
+QDRANT_PATHS = {
+    "QDRANT_DATA_SIZE": "persistence.size", "QDRANT_SNAPSHOT_SIZE": "snapshotPersistence.size",
+    "QDRANT_CPU_REQUEST": "resources.requests.cpu", "QDRANT_MEMORY_REQUEST": "resources.requests.memory",
+    "QDRANT_CPU_LIMIT": "resources.limits.cpu", "QDRANT_MEMORY_LIMIT": "resources.limits.memory",
 }
-SIZING_PREFIXES = ("QDRANT", "INGEST", "AGENT")
-QDRANT_VOLUME_KEYS = {"QDRANT_DATA_SIZE": "persistence.size", "QDRANT_SNAPSHOT_SIZE": "snapshotPersistence.size"}
-SIZING_ENV_KEYS = (
-    *QDRANT_VOLUME_KEYS,
-    *(f"{prefix}_{res}_{kind}" for prefix in SIZING_PREFIXES for kind in ("REQUEST", "LIMIT") for res in ("CPU", "MEMORY")),
-)
-_CPU_QUANTITY = re.compile(r"(?:[0-9]+(?:\.[0-9]{1,3})?|[0-9]+m)")
-_BYTE_QUANTITY = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:Ki|Mi|Gi|Ti)")
-_BINARY_UNITS = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
 
 
-def _quantity(name: str, raw: str, cpu: bool) -> Fraction:
-    """A positive CPU or byte quantity as an exact number; the message never echoes the value."""
-    if cpu:
-        if _CPU_QUANTITY.fullmatch(raw):
-            number = Fraction(raw[:-1]) / 1000 if raw.endswith("m") else Fraction(raw)
-            if number > 0:
-                return number
-        raise ValueError(f"{name} must be a positive CPU quantity (whole or decimal cores, or millicores with an m suffix)")
-    if _BYTE_QUANTITY.fullmatch(raw):
-        number = Fraction(raw[:-2]) * _BINARY_UNITS[raw[-2:]]
-        if number > 0:
-            return number
-    raise ValueError(f"{name} must be a positive quantity with a unit (Ki, Mi, Gi or Ti)")
+def sized(prefix: str) -> Check:
+    """The check of one workload's sizes: each is a quantity, and no limit is below its request, given or default."""
+    pairs = [(f"{prefix}_{resource}_LIMIT", f"{prefix}_{resource}_REQUEST") for resource in ("CPU", "MEMORY")]
+
+    @rule
+    def check(keys: Keys) -> Iterator[str]:
+        yield from refusals(keys.raw, own(*(name for pair in pairs for name in pair)))
+        for limit, request in pairs:
+            if len([*keys.readable(limit, request)]) == 2 and (
+                    key_forms.quantity(keys[limit]) < key_forms.quantity(keys[request])):
+                yield f"{limit} must not be below {request}"
+
+    return check
 
 
-def sizing_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[str, str]]:
-    """The explicitly selected requests/limits of one workload (`QDRANT`,
-    `INGEST` or `AGENT`), validated against each other and the chart default of any side
-    left unset. Unset keys are omitted."""
-    chosen: dict[str, dict[str, str]] = {"requests": {}, "limits": {}}
-    quantities: dict[tuple[str, str], Fraction] = {}
-    for section, kind in (("requests", "REQUEST"), ("limits", "LIMIT")):
-        for field, res in (("cpu", "CPU"), ("memory", "MEMORY")):
-            name = f"{prefix}_{res}_{kind}"
-            raw = values.get(name, "")
-            if raw != "":
-                chosen[section][field] = raw
-            quantities[(section, field)] = _quantity(
-                name, raw or SIZING_DEFAULTS[prefix][section][field], field == "cpu")
-    for field, res in (("cpu", "CPU"), ("memory", "MEMORY")):
-        if quantities[("limits", field)] < quantities[("requests", field)]:
-            raise ValueError(f"{prefix}_{res}_LIMIT must not be below {prefix}_{res}_REQUEST")
-    return {section: fields for section, fields in chosen.items() if fields}
+def _chart_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[str, str]]:
+    require(values, sized(prefix))
+    keys = Keys(values)
+    return {section: {field: keys[f"{prefix}_{field.upper()}_{kind}"] for field in ("cpu", "memory")}
+            for section, kind in (("requests", "REQUEST"), ("limits", "LIMIT"))}
+
+
+SIZING_DEFAULTS = {prefix: _chart_resources({}, prefix) for prefix in (
+    "QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY", "ZOS_BRIDGE")}
 
 
 def qdrant_sizing(values: Mapping[str, str]) -> list[str]:
     """`helm key=value` assignments for the Qdrant release, in a fixed order."""
-    result = []
-    for name, helm_key in QDRANT_VOLUME_KEYS.items():
-        raw = values.get(name, "")
-        if raw != "":
-            _quantity(name, raw, False)
-            result.append(f"{helm_key}={raw}")
-    for section, fields in sizing_resources(values, "QDRANT").items():
-        result.extend(f"resources.{section}.{field}={raw}" for field, raw in fields.items())
-    return result
+    require(values, own("QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE"), sized("QDRANT"))
+    return [f"{path}={values[name]}" for name, path in QDRANT_PATHS.items() if values.get(name)]
 
 
-def _chart_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[str, str]]:
-    merged = {section: dict(fields) for section, fields in SIZING_DEFAULTS[prefix].items()}
-    for section, fields in sizing_resources(values, prefix).items():
-        merged[section].update(fields)
-    return merged
+# --- the served models ---
 
 
-def ingest_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The chart's `ingest.resources` with the selected sizes applied over the defaults."""
-    return _chart_resources(values, "INGEST")
-
-
-def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The chart's `resources.agent` (the agent container) with the selected sizes
-    applied over the defaults."""
-    return _chart_resources(values, "AGENT")
-
-
-def require_model_tools_allowed(values: Mapping[str, str]) -> None:
+@rule
+def require_model_tools_allowed(keys: Keys) -> Iterator[str]:
     """A model's tools only narrow the site's: naming one the site does not allow is refused here,
     where the agent would leave it out without a word."""
-    site = set()
-    if parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False):
-        site = {name.strip() for name in values.get("TOOL_RESEARCH_TOOLS", "").split(",")}
-    if parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+    site = {"none"}
+    if keys["TOOL_RESEARCH_ENABLED"]:
+        site |= {name.strip() for name in keys.raw.get("TOOL_RESEARCH_TOOLS", "").split(",")}
+    if keys["ZOS_READ_ENABLED"]:
         site.add("dataset_read")
-    unknown = [name for name in (values.get("LLM_TOOLS") or "none").split(",") if name not in {*site, "none"}]
+    unknown = [name for name in (keys["LLM_TOOLS"] or "none").split(",") if name not in site]
     if unknown:
-        raise ValueError(f"tools (LLM_TOOLS) names {', '.join(unknown)}, which this site does not allow: "
-                         "TOOL_RESEARCH_TOOLS with TOOL_RESEARCH_ENABLED=true allows a tool, and ZOS_READ_ENABLED "
-                         "allows dataset_read. Add it there, or take it out of the model's list")
+        yield (f"tools (LLM_TOOLS) names {', '.join(unknown)}, which this site does not allow: "
+               "TOOL_RESEARCH_TOOLS with TOOL_RESEARCH_ENABLED=true allows a tool, and ZOS_READ_ENABLED "
+               "allows dataset_read. Add it there, or take it out of the model's list")
 
 
-def require_model_modes_on(values: Mapping[str, str]) -> None:
+@rule
+def require_model_modes_on(keys: Keys) -> Iterator[str]:
     """A model's modes only narrow the site's, as its tools do."""
-    for mode, key, default in (("research", RESEARCH_MODE_KEY, False), ("coding", CODING_MODE_KEY, True)):
-        if mode in values.get("LLM_MODES", "").split(",") and not parse_strict_bool(key, values.get(key, ""), default):
-            raise ValueError(f"modes (LLM_MODES) names {mode}, which this site has off ({key}): switch it on "
-                             "there, or take it out of the model's list")
+    for mode, key in (("research", "RESEARCH_MODE_ENABLED"), ("coding", "ANSWER_CODING_MODE_ENABLED")):
+        if mode in keys["LLM_MODES"].split(",") and not keys[key]:
+            yield (f"modes (LLM_MODES) names {mode}, which this site has off ({key}): switch it on "
+                   "there, or take it out of the model's list")
 
 
-def require_plain_address(name: str, value: str) -> None:
-    """A model's address stands in plain text in the rendered manifests, so it may not carry a sign-in."""
-    if not value.startswith(("http://", "https://")):
-        raise ValueError(f"{name} must begin with http:// or https://")
-    if "@" in re.split(r"[/?#]", value.split("//", 1)[1], maxsplit=1)[0]:
-        raise ValueError(f"{name} must not hold a user name or a password; store gateway keys in the cluster "
-                         "Secret named by GATEWAY_API_KEY_SECRET")
+@rule
+def _models_are_named(keys: Keys) -> Iterator[str]:
+    for name in ("EMBED_MODEL", "EMBED_BASE_URL"):
+        if not keys.given(name):
+            yield f"{name} is required for deploy/ingest (see airgap.env.example)"
+    if keys.given("LLM_MODEL_REASONING") and not keys.given("LLM_BASE_URL"):
+        yield "LLM_BASE_URL is required when LLM_MODEL_REASONING is set"
+    for name in ("CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL"):
+        if not keys.given(name) and keys["CONTEXTUAL_EMBED_ENABLED"]:
+            yield f"{name} is required when CONTEXTUAL_EMBED_ENABLED is set"
+
+
+REASONING_CHECKS = (own(*names_at("models.reasoning.")), _efforts_served, _effort_sent_once)
+# Of every render. What a model may do is held against the site's switches, which an ingest render has off.
+MODEL_CHECKS = (own(*MODEL_CONFIG_KEYS), *REASONING_CHECKS, *REQUEST_CHECKS, _models_are_named)
 
 
 def validate_model_config(values: Mapping[str, str]) -> None:
-    require_model_tools_allowed(values)
-    require_model_modes_on(values)
-    reasoning_overrides(values)
-    request_overrides(values)
-    ingest_overrides(values)
-    embedding_overrides(values)
-    for name in MODEL_CONFIG_KEYS:
-        if name.endswith("BASE_URL") and values.get(name):
-            require_plain_address(name, values[name])
-    for name in ("EMBED_MODEL", "EMBED_BASE_URL"):
-        if not values.get(name):
-            raise ValueError(f"{name} is required for deploy/ingest (see airgap.env.example)")
-    if values.get("LLM_MODEL_REASONING") and not values.get("LLM_BASE_URL"):
-        raise ValueError("LLM_BASE_URL is required when LLM_MODEL_REASONING is set")
-    if parse_strict_bool("CONTEXTUAL_EMBED_ENABLED", values.get("CONTEXTUAL_EMBED_ENABLED", ""), False):
-        for name in ("CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL"):
-            if not values.get(name):
-                raise ValueError(f"{name} is required when CONTEXTUAL_EMBED_ENABLED is set")
+    require(values, *MODEL_CHECKS, require_model_tools_allowed, require_model_modes_on)
+
+
+def models_of(values: Mapping[str, str]) -> dict[str, Any]:
+    """The models file as common.sh resolved it."""
+    return {"keys": [], "models": [], **json.loads(values.get(tunables.MODELS_ENV) or "{}")}
+
+
+def _of_the_site(values: Mapping[str, str]) -> dict[str, str]:
+    of_a_model = models_of(values)["keys"]
+    return {key: value for key, value in values.items() if key not in of_a_model}
 
 
 def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, str]]]:
-    """Each model after the first served one, a disabled one too (common.sh resolved the models file), with the operator's
+    """Each model after the first served one, a disabled one too, with the operator's
     keys as they stand for it: the site's, and of the model keys only the ones this model sets."""
-    document = json.loads(values.get(tunables.MODELS_ENV) or '{"keys": [], "models": []}')
-    shared = {key: value for key, value in values.items() if key not in document["keys"]}
+    document, shared = models_of(values), _of_the_site(values)
     return [(model["id"], {**shared, **model["settings"]})
             for model in (*document["models"][1:], *document.get("disabled", ()))]
 
 
 def unreached_models(values: Mapping[str, str]) -> str | None:
     """The served models of the models file that no answer level uses, None without one."""
-    names = json.loads(values.get(tunables.MODELS_ENV) or "{}").get("unreached")
+    names = models_of(values).get("unreached")
     if not names:
         return None
     return (f"no answer level uses {', '.join(names)}, so nobody can reach it from the model picker. Name it under "
@@ -2720,87 +2331,66 @@ def unreached_models(values: Mapping[str, str]) -> str | None:
             "levels in the models file, or give them enabled: false")
 
 
+def _disabled_models(values: Mapping[str, str]) -> set[str]:
+    return {model["id"] for model in models_of(values).get("disabled", ())}
+
+
+def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
+    """One line for each disabled model that require_answer_window would refuse: nobody can choose it, so
+    it does not stop the release of the others."""
+    disabled = _disabled_models(values)
+    return [f"models.{name} is disabled and would be refused if it were enabled: {said}"
+            for name, own_values in other_model_values(values) if name in disabled
+            for said in refusals(own_values, require_answer_window)]
+
+
 def require_every_model_starts(values: Mapping[str, str]) -> None:
     """The rules between keys, for every model after the first served one, whose checks are the
     ordinary ones; a disabled model's too, so that it can be enabled as it stands, but for a window without
-    room (disabled_window_warnings). The agent would refuse to start on any of them.
+    room (disabled_window_warnings). The agent would refuse to start on any of them. What the site's own keys
+    are refused for names no model.
     `values` must hold the site's own switches: call it at validate and for the deploy render only."""
-    disabled = _disabled_models(values)
-    for name, own in other_model_values(values):
-        try:
-            tunables.overrides(own)
-            validate_model_config(own)
-            require_research_mode_starts(own)
-            require_one_text_around_hits(own)
-            require_plan_effort_sent(own)
-            require_chat_compact_fits(own)
-            if name not in disabled:
-                require_answer_window(own)
-            require_splunk_templates_fit(own)
-            limits_file.require_limits_fit(own)
-        except ValueError as exc:
-            raise ValueError(f"models.{name}: {exc}") from None
+    checks = (tunables.overrides, validate_model_config, require_research_mode_starts, require_one_text_around_hits,
+              require_plan_effort_sent, require_chat_compact_fits, require_splunk_templates_fit, limits_file.require_limits_fit)
+    others, disabled = other_model_values(values), _disabled_models(values)
+    of_the_site = refusals(_of_the_site(values), *checks) if others else []
+    said = [text if text in of_the_site else f"models.{name}: {text}" for name, own_values in others
+            for text in refusals(own_values, *checks, *(() if name in disabled else (require_answer_window,)))]
+    if said:
+        raise tunables.Refusals(said)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    values = os.environ
     try:
         if args == ["--retired-keys"]:
-            require_no_retired_keys(os.environ)
             # Every stage makes this call first, so a site tunable named on the task
             # command line is refused here too, before the stage does anything.
-            tunables.refuse_task_variables(os.environ.get(tunables.TASK_VARIABLES_ENV, ""))
+            require(values, require_no_retired_keys,
+                    lambda _: tunables.refuse_task_variables(values.get(tunables.TASK_VARIABLES_ENV, "")))
             return 0
         if args == ["--qdrant-sizing"]:
-            require_no_retired_keys(os.environ)
-            print("\n".join(qdrant_sizing(os.environ)))
+            require(values, require_no_retired_keys, qdrant_sizing)
+            print("\n".join(qdrant_sizing(values)))
             return 0
-        validate_operator_booleans(os.environ)
-        network_policy(os.environ)
-        feedback_config(os.environ)
-        openwebui_config(os.environ)
-        team_tools_config(os.environ)
-        zos_read_config(os.environ)
-        group_statement(os.environ)
-        tool_research_config(os.environ)
-        site_eval_config(os.environ)
-        # Site tunables (tunables.py): each set key against its own range.
-        tunables.overrides(os.environ)
-        # Cross-process bridge/agent byte-cap and timeout pairing (ADR-0012 D6),
-        # after tunables so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
-        require_zos_bridge_agent_bounds(os.environ)
-        validate_model_config(os.environ)
-        # After the owners of the keys it reads, so each keeps its own refusal.
-        require_research_mode_starts(os.environ)
-        require_one_text_around_hits(os.environ)
-        require_plan_effort_sent(os.environ)
-        require_callers_keys_encrypted(os.environ)
-        require_chat_compact_fits(os.environ)
-        require_answer_window(os.environ)
-        require_splunk_templates_fit(os.environ)
-        # The rules of limits.yaml between its limits and the keys above.
-        limits_file.require_limits_fit(os.environ)
-        require_every_model_starts(os.environ)
-        qdrant_sizing(os.environ)
-        ingest_resources(os.environ)
-        agent_resources(os.environ)
-        if (said := smf_not_offered(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        if (said := unreached_models(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        for said in answer_window_notices(os.environ):
-            print(f"    Notice: {said}")
-        for said in disabled_window_warnings(os.environ):
-            print(f"    WARNING: {said}")
-        if (said := splunk_templates_size(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        if (said := splunk_explore_size(os.environ)) is not None:
-            print(f"    Notice: {said}")
-        for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
-                                  for said in limits_file.notices(own)):
-            print(f"    Notice: {said}")
+        require(values, validate_operator_booleans, network_policy, feedback_config, openwebui_config, team_tools_config,
+                zos_read_config, group_statement, tool_research_config, site_eval_config, tunables.overrides,
+                require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
+                require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,
+                require_chat_compact_fits, require_answer_window, require_splunk_templates_fit,
+                limits_file.require_limits_fit, require_every_model_starts, qdrant_sizing, sized("INGEST"), sized("AGENT"))
+        lines = [f"Notice: {said}" for said in (
+            smf_not_offered(values), unreached_models(values), *answer_window_notices(values)) if said]
+        lines += [f"WARNING: {said}" for said in disabled_window_warnings(values)]
+        of_limits = [said for own_values in (values, *(own_values for _, own_values in other_model_values(values)))
+                     for said in limits_file.notices(own_values)]
+        lines += [f"Notice: {said}" for said in (
+            splunk_templates_size(values), splunk_explore_size(values), *dict.fromkeys(of_limits)) if said]
+        for line in lines:
+            print(f"    {line}")
     except ValueError as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        tunables.print_refusals(exc)
         return 1
     return 0
 

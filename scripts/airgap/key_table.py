@@ -80,6 +80,8 @@ class OperatorKey:
     # The field's form where it is not one value: a list of `model_items`, or a free mapping.
     model_form: Literal["", "list", "mapping"] = ""
     model_items: tuple[str, ...] = ()
+    # How the text is read where the type does not say it: a name of key_forms.READERS.
+    form: str = ""
     # The birth rule (LIFECYCLES above); empty fails --check, which names what is missing.
     lifecycle: str = ""
     exit_evidence: str = ""
@@ -92,7 +94,6 @@ class OperatorKey:
     #   KEY!a/b    none of these words
     #   KEY>N      above a number, or above a sum of keys (KEY>KEY+KEY)
     acts_with: str | None = None
-
 
 _BASE = frozenset({"shell_snapshot", "task_bridge"})
 _EX = _BASE | frozenset({"example"})
@@ -243,85 +244,85 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
         _EX_QDRANT,
-        lifecycle="site-fact",
+        form="bytes", lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_SNAPSHOT_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant snapshot PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
         _EX_QDRANT,
-        lifecycle="site-fact",
+        form="bytes", lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_CPU_REQUEST", _SEC_CLUSTER, "str", "4",
         "Site sizing override for Qdrant container CPU request.",
         _EX_QDRANT,
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_MEMORY_REQUEST", _SEC_CLUSTER, "str", "16Gi",
         "Site sizing override for Qdrant container memory request.",
         _EX_QDRANT,
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_CPU_LIMIT", _SEC_CLUSTER, "str", "8",
         "Site sizing override for Qdrant container CPU limit (must be >= request).",
         _EX_QDRANT,
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_MEMORY_LIMIT", _SEC_CLUSTER, "str", "32Gi",
         "Site sizing override for Qdrant container memory limit (must be >= request).",
         _EX_QDRANT,
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_CPU_REQUEST", _SEC_CLUSTER, "str", "4",
         "Site sizing override for ingest Job CPU request.",
         _EX_MAP, helm_path="ingest.resources.requests.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_MEMORY_REQUEST", _SEC_CLUSTER, "str", "8Gi",
         "Site sizing override for ingest Job memory request.",
         _EX_MAP, helm_path="ingest.resources.requests.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_CPU_LIMIT", _SEC_CLUSTER, "str", "16",
         "Site sizing override for ingest Job CPU limit (must be >= request).",
         _EX_MAP, helm_path="ingest.resources.limits.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_MEMORY_LIMIT", _SEC_CLUSTER, "str", "32Gi",
         "Site sizing override for ingest Job memory limit (must be >= request).",
         _EX_MAP, helm_path="ingest.resources.limits.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_CPU_REQUEST", _SEC_CLUSTER, "str", "250m",
         "Site sizing override for the agent container CPU request.",
         _EX_MAP, helm_path="resources.agent.requests.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_MEMORY_REQUEST", _SEC_CLUSTER, "str", "512Mi",
         "Site sizing override for the agent container memory request.",
         _EX_MAP, helm_path="resources.agent.requests.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_CPU_LIMIT", _SEC_CLUSTER, "str", "2",
         "Site sizing override for the agent container CPU limit (must be >= request).",
         _EX_MAP, helm_path="resources.agent.limits.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_MEMORY_LIMIT", _SEC_CLUSTER, "str", "2Gi",
         "Site sizing override for the agent container memory limit (must be >= request).",
         _EX_MAP, helm_path="resources.agent.limits.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
 
     # --- Images ---
@@ -343,13 +344,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_BASE_URL", _SEC_INFERENCE, "str", "",
         "Shared LiteLLM/vLLM OpenAI-compatible API base URL ending in /v1.",
         _EX_PRE,
-        site_sets=True, lifecycle="site-fact",
+        site_sets=True, form="address", lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_BASE_URL", _SEC_INFERENCE, "str", "",
         "Embedding endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.embedding.baseUrl", chart_env=("EMBED_BASE_URL",),
-        site_sets=True, lifecycle="site-fact",
+        site_sets=True, form="address", lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MODEL", _SEC_INFERENCE, "str", None,
@@ -381,7 +382,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
         "Reasoning LLM endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.reasoning.baseUrl", chart_env=("LLM_BASE_URL",),
-        site_sets=True, lifecycle="site-fact",
+        site_sets=True, form="address", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_MODEL_REASONING", _SEC_INFERENCE, "str", "",
@@ -446,21 +447,21 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Reasoning effort for simple prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortSimple",
         chart_env=("LLM_REASONING_EFFORT_SIMPLE",), allowed_values=("low", "medium", "high", "xhigh"),
-        model_field="reasoning.standard.simple", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", lifecycle="capacity",
+        model_field="reasoning.standard.simple", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", form="effort", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_COMPLEX", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for complex prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortComplex",
         chart_env=("LLM_REASONING_EFFORT_COMPLEX",), allowed_values=("low", "medium", "high", "xhigh"),
-        model_field="reasoning.standard.complex", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", lifecycle="capacity",
+        model_field="reasoning.standard.complex", acts_with="LLM_EFFORT_TRANSPORT=top_level/chat_template", form="effort", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORTS", _SEC_INFERENCE, "str", "low,medium,xhigh",
         "Comma-separated ascending subset of low/medium/high/xhigh accepted by the served template.",
         _EX_CHART, helm_path="models.reasoning.reasoningEfforts",
         chart_env=("LLM_REASONING_EFFORTS",),
-        model_field="reasoning.efforts", model_form="list", model_items=("low", "medium", "high", "xhigh"), lifecycle="site-fact",
+        model_field="reasoning.efforts", model_form="list", model_items=("low", "medium", "high", "xhigh"), form="efforts", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_STREAM", _SEC_INFERENCE, "bool", False,
@@ -472,7 +473,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "LLM_EXTRA_BODY", _SEC_INFERENCE, "str", "",
         "Optional JSON object merged into every chat completion request (max 4096 chars).",
         _EX_CHART, helm_path="models.reasoning.extraBody", chart_env=("LLM_EXTRA_BODY",),
-        model_field="request.extra_body", model_form="mapping", lifecycle="site-fact",
+        model_field="request.extra_body", model_form="mapping", form="request body", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_EFFORT_TRANSPORT", _SEC_INFERENCE, "enum", "top_level",
@@ -514,7 +515,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Max seconds a queued request may wait before 503 (0..300; > 0 while concurrency > 0).",
         _EX_CHART, helm_path="requestQueueWaitSeconds", chart_env=("REQUEST_QUEUE_WAIT_S",),
         min_value=0.0, max_value=300.0,
-        lifecycle="capacity",
+        form="seconds", lifecycle="capacity",
     ),
     OperatorKey(
         "ROUTE_TIMEOUT_S", _SEC_INFERENCE, "int", 300,
@@ -543,13 +544,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "RERANK_ENABLED", _SEC_RERANK, "bool", False,
         "Enable cross-encoder reranking over retrieved candidates.",
         _EX_CHART, helm_path="models.rerank.enabled", chart_env=("RERANK_ENABLED",),
-        lifecycle="switch",
+        form="lenient switch", lifecycle="switch",
     ),
     OperatorKey(
         "RERANK_BASE_URL", _SEC_RERANK, "str", "",
         "Reranker endpoint base URL (defaults to GATEWAY_BASE_URL, then EMBED_BASE_URL fallback).",
         _EX_CHART, helm_path="models.rerank.baseUrl", chart_env=("RERANK_BASE_URL",),
-        acts_with="", lifecycle="site-fact",
+        acts_with="", form="address", lifecycle="site-fact",
     ),
     OperatorKey(
         "RERANK_MODEL", _SEC_RERANK, "str", "BAAI/bge-reranker-v2-m3",
@@ -562,7 +563,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Endpoint probe order for reranking (score_first or rerank_first).",
         _EX_CHART, helm_path="models.rerank.endpointOrder", chart_env=("RERANK_ENDPOINT_ORDER",),
         allowed_values=("score_first", "rerank_first"),
-        lifecycle="site-fact",
+        form="any", lifecycle="site-fact",
     ),
 
     # --- Gateway API key ---
@@ -592,7 +593,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "CONTEXT_LLM_BASE_URL", _SEC_CONTEXT, "str", "",
         "Base URL for contextual prefix LLM (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="ingest.contextLlmBaseUrl", chart_env=("CONTEXT_LLM_BASE_URL",),
-        acts_with="", lifecycle="site-fact",
+        acts_with="", form="address", lifecycle="site-fact",
     ),
     OperatorKey(
         "CONTEXT_LLM_MODEL", _SEC_CONTEXT, "str", "",
@@ -606,13 +607,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OTEL_EXPORTER_OTLP_ENDPOINT", _SEC_TRACING, "str", "",
         "OTLP trace collector URL, empty for bundled OpenObserve, or off/none/false/0 to disable.",
         _EX_CHART, helm_path="tracing.endpoint", chart_env=("OTEL_EXPORTER_OTLP_ENDPOINT",),
-        lifecycle="site-fact",
+        form="collector", lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENOBSERVE_RUN_AS_ID", _SEC_TRACING, "int", None,
         "Non-root UID/GID/fsGroup for bundled OpenObserve on plain Kubernetes (Kind only; 1..65535).",
         _EX_MAP, helm_path="openobserve.runAsId", min_value=1, max_value=65535,
-        lifecycle="interlock",
+        form="user id", lifecycle="interlock",
     ),
     OperatorKey(
         "OPENOBSERVE_RETENTION_DAYS", _SEC_TRACING, "int", 14,
@@ -757,13 +758,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "METRICS_ENABLED", _SEC_METRICS, "bool", False,
         "Serve Prometheus /metrics on agent and enable UWM ServiceMonitor by default.",
         _EX_CHART, helm_path="metrics.enabled", chart_env=("METRICS_ENABLED",),
-        lifecycle="switch",
+        form="only true", lifecycle="switch",
     ),
     OperatorKey(
         "SERVICEMONITOR_ENABLED", _SEC_METRICS, "bool", None,
         "Decouple ServiceMonitor rendering from METRICS_ENABLED (unset follows METRICS_ENABLED).",
         _EX_MAP, helm_path="metrics.serviceMonitor.enabled",
-        lifecycle="derived",
+        form="optional switch", lifecycle="derived",
     ),
 
     # --- Agent and Qdrant ingress NetworkPolicies ---
@@ -990,25 +991,25 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SPLUNK_GATEWAY_CPU_REQUEST", _SEC_TEAM, "str", "50m",
         "Site sizing override for the gateway container CPU request.",
         _EX_MAP, helm_path="teamTools.splunk.resources.requests.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_MEMORY_REQUEST", _SEC_TEAM, "str", "128Mi",
         "Site sizing override for the gateway container memory request.",
         _EX_MAP, helm_path="teamTools.splunk.resources.requests.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CPU_LIMIT", _SEC_TEAM, "str", "500m",
         "Site sizing override for the gateway container CPU limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.splunk.resources.limits.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_MEMORY_LIMIT", _SEC_TEAM, "str", "512Mi",
         "Site sizing override for the gateway container memory limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.splunk.resources.limits.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
 
     # --- Team tools: GitLab gateway (default OFF; shares the Team model keys above) ---
@@ -1070,25 +1071,25 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GITLAB_GATEWAY_CPU_REQUEST", _SEC_TEAM_GITLAB, "str", "50m",
         "Site sizing override for the gateway container CPU request.",
         _EX_MAP, helm_path="teamTools.gitlab.resources.requests.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_MEMORY_REQUEST", _SEC_TEAM_GITLAB, "str", "128Mi",
         "Site sizing override for the gateway container memory request.",
         _EX_MAP, helm_path="teamTools.gitlab.resources.requests.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CPU_LIMIT", _SEC_TEAM_GITLAB, "str", "500m",
         "Site sizing override for the gateway container CPU limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.gitlab.resources.limits.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_MEMORY_LIMIT", _SEC_TEAM_GITLAB, "str", "512Mi",
         "Site sizing override for the gateway container memory limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.gitlab.resources.limits.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
 
     # --- Read-only z/OS dataset reads (pilot, default OFF) ---
@@ -1259,25 +1260,25 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
         "Site sizing override for the bridge container CPU request.",
         _EX_MAP, helm_path="zosRead.resources.requests.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_MEMORY_REQUEST", _SEC_ZOS, "str", "128Mi",
         "Site sizing override for the bridge container memory request.",
         _EX_MAP, helm_path="zosRead.resources.requests.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_CPU_LIMIT", _SEC_ZOS, "str", "500m",
         "Site sizing override for the bridge container CPU limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.cpu",
-        lifecycle="capacity",
+        form="cpu", lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_MEMORY_LIMIT", _SEC_ZOS, "str", "512Mi",
         "Site sizing override for the bridge container memory limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.memory",
-        lifecycle="capacity",
+        form="bytes", lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_NODES", _SEC_ZOS, "str", "",
@@ -1398,7 +1399,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SITE_EVAL_START", _SEC_SITE_EVAL, "str", "01:30",
         "Daily start HH:MM (00:00..23:59) on the cluster's CronJob clock.",
         _EX_MAP, helm_path="siteEval.start",
-        lifecycle="site-fact",
+        form="time", lifecycle="site-fact",
     ),
     OperatorKey(
         "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
@@ -1494,7 +1495,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Read timeout in seconds of each dense embed request during ingest (10..600; the agent's is not keyed).",
         _EX_CHART, helm_path="ingest.embedTimeoutSeconds",
         chart_env=("EMBED_TIMEOUT_S",), min_value=10.0, max_value=600.0,
-        lifecycle="capacity",
+        form="seconds", lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_INGEST_TIMEOUT_S", _SEC_INGEST, "int", 120,
@@ -1525,7 +1526,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "INGEST_RETIRE_DOCS", _SEC_INGEST, "str", "",
         "Comma- or newline-separated DOCID[@SOURCEREV] entries approved for removal.",
         _EX_MAP, helm_path="ingest.retireDocs",
-        lifecycle="interlock",
+        form="lines", lifecycle="interlock",
     ),
     OperatorKey(
         "INGEST_AUTHORIZE_FROM_CATALOG", _SEC_INGEST, "bool", False,
