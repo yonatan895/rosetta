@@ -23,10 +23,10 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 
 ## Decisions
 
-1. **One log is the only state.** An order, a call, a file, a run and its evidence are rows that are only added. What the model is sent is computed from them, so
-   a worker that was killed goes on by reading them, and an order that comes twice does nothing twice. A piece of work has a name of its own and one run. After a
-   lost answer the same run is asked for again under the same id. A new id is given once, and the program can run twice: when z/OS shows that a run had begun and no end of it can be
-   found, and when the connector gets other settings or another release during a run, because it cannot read the end of a job that it would now write differently.
+1. **One log is the only state.** Orders, calls, files, runs and their evidence are rows that are only added. What the model is sent is computed from them, so
+   a worker that was killed goes on by reading them, and an order that comes twice does nothing twice. A piece of work has one run, asked for again under the same id
+   after a lost answer. It gets a new id once, and its program can run twice, when a run had begun on z/OS and no end of it can be found: also because the connector got other
+   settings or another release meanwhile, and cannot read the end of a job that it would now write otherwise.
 2. **Nothing runs before the yes,** and the yes names the checksum of all that was shown: what the user must decide, with an answer proposed for each point, what the model
    assumed, what is built, the files, every test, what the programs may change, the limits. Each field is short, because a person must read all of it. Another proposal needs another yes, also when an earlier one comes back, and so does a wish once all has passed. The same yes sent again changes nothing. A bare "yes" is none. Where two tests get the same and expect different results, no yes is taken.
 3. **The model does not judge itself.** Its own tests are shown to it. A second call writes others, at least one of them held back from the first; or the user
@@ -36,12 +36,14 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 4. **Only the last check says "passed".** When the model hands in, code runs every agreed test anew on exactly these files, each in new data sets of its own, the held-back ones
    once all others passed. It hands in only complete files, and none that were checked since its user's last words. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.
-5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model, whoever writes it: a read, a run of a program that kept what it was
-   given, the summary and the note that a new conversation begins with. Every request is made of rows that passed this door, so a text that is added later passes it too. It takes out
-   each line that names a held-back run, speaks of such a test by its name, or holds words of it that the model did not know before: an input or argument of four characters, an
-   output of eight, or a shorter one that is the whole line. Data sets and jobs of runs are refused, and before a run the data of the last one are deleted. *What the door cannot see:*
-   a copy in another form, a shorter record, and what the user writes about it. *What the count of these lines tells:* that such words stood there, so a program that prints many
-   made-up words can find some of them. *The price:* a line of a manual that holds them by chance is missing too.
+5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model, whoever brings it: a read, a program that kept what it was
+   given, or the summary and the note that begin a new conversation. Every request is made of rows that passed this door, so a text that is added later passes it too. Data sets
+   and jobs of runs are refused, and before a run the data of the last one are deleted.
+
+   *What the door takes out:* each line that names a held-back run, speaks of such a test by its name, or holds words of it that the model did not know before: an input or
+   argument of four characters, an output of eight, or a shorter one that is the whole line. *What it cannot see:* a copy in another form, a shorter record, and what the user
+   writes about it. *What the count of these lines tells:* that such words stood there, so a program that prints many made-up words can find some of them. *The price:* a line of
+   a manual that holds them by chance is missing too.
 6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept back. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends. Before that only a person's
    stop ends a task. What lets it wait, and when a model that gets nowhere ends its turn, stands in [the contract](../agent.md#goals).
