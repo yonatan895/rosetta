@@ -22,10 +22,9 @@
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
    there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.
    - A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
-   - A value from the module stands alone only where nothing can change it: no instruction found writes on it, and no address in the same run of data (from one instruction
-   to the next) is loaded, handed on or stored, except by a register that is only a base; in a COBOL program only the compiler's constants last.
-   - Everywhere else the place stands with its name and "at first" before the value, in a part, around a place and in a DISPLAY, also where the program most likely never changes it: how far a routine or a
-   service writes behind an address cannot be seen. Addresses are followed as the constants hold them at first.
+   - What a place in an assembler program holds stands behind its name with "at first", in a part, around a place and in a DISPLAY, also where it is most likely a
+     constant: which stores a register, a routine or a service can lead there is not provable from the instructions. Only a COBOL compiler's constants stand alone.
+     Addresses are followed as the constants hold them at first.
    - "The caller's registers" and "return" are said only where
    registers 13 and 14 still hold, on every way that is known, what the caller gave.
    - Lengths of stores and condition codes that LLVM leaves out or gives differently are laid
