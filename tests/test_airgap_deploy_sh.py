@@ -4247,11 +4247,11 @@ def _gitlab_env(tree, *, auth=None, splunk=False, **env):
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins", **env,
     })
-    return tuple(selected.items())
+    return tuple((key, value) for key, value in selected.items() if value is not None)
 
 
-def _gitlab_deploy(tree, *extra, auth=None, splunk=False, **env):
-    return _owui_deploy(tree, *_gitlab_env(tree, auth=auth, splunk=splunk, **env), *extra)
+def _gitlab_deploy(tree, *extra, auth=None, splunk=False, run=None, **env):
+    return _owui_deploy(tree, *_gitlab_env(tree, auth=auth, splunk=splunk, **env), *extra, run=run)
 
 
 def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
@@ -5095,16 +5095,20 @@ def test_the_gitlab_tools_deploy_checks_the_agents_secret_and_pass_it_by_referen
         assert value not in rendered + r.stdout + r.stderr + _helm_log(tree), value
 
 
+# A tool of each gateway is listed: the agent has a Secret of its own at each.
+_TOOLS_OF_BOTH = {
+    "TOOL_RESEARCH_TOOLS": "splunk_search,read_file", "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
+    "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                   "program=F2,completion=F2,abend=F2,subtype=F2"),
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "TOOL_RESEARCH_DEADLINE_S": "500", "ROUTE_TIMEOUT_S": "600"}
+
+
 def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
     """TEAM_MODEL_EGRESS_CIDRS empty, with a tool of each gateway listed, turns the Team models off:
     the deploy says so, does not ask for Open WebUI's own LiteLLM key, and gives that pod no tool
     server."""
     r = _gitlab_tools_deploy(
-        tree, splunk=True, TEAM_MODEL_EGRESS_CIDRS="", MISSING_KEY="openwebui-llm-api-key",
-        TOOL_RESEARCH_TOOLS="splunk_search,read_file", TOOL_RESEARCH_SPLUNK_SECRET="tools-splunk",
-        TOOL_RESEARCH_SPLUNK_SMF30=("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
-                                    "program=F2,completion=F2,abend=F2,subtype=F2"),
-        TOOL_RESEARCH_SPLUNK_PACED_CHECK="true", TOOL_RESEARCH_DEADLINE_S="500", ROUTE_TIMEOUT_S="600")
+        tree, splunk=True, TEAM_MODEL_EGRESS_CIDRS="", MISSING_KEY="openwebui-llm-api-key", **_TOOLS_OF_BOTH)
     assert r.returncode == 0, r.stderr
     for source in ("SPLUNK", "GITLAB"):
         assert (f"permitted to the groups in {source}_TOOL_GROUPS; Team model off (TEAM_MODEL_EGRESS_CIDRS empty): "
@@ -5112,6 +5116,16 @@ def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
     assert "each tool set has its own Team model" not in r.stdout
     assert "openwebui-llm-api-key" not in _helm_log(tree)
     assert "TOOL_SERVER_CONNECTIONS" not in _deployment_env(tree, "rag-openwebui", "openwebui")
+
+
+def test_gateways_with_no_auth_mode_set_ask_for_no_bearer_secret(tree):
+    """A site that sets neither mode has oidc at both gateways, and its Secrets need no bearer-secret: the
+    preflight asks for none, at the gateways or beside the agent's own secret at each, and goes through."""
+    r = _gitlab_tools_deploy(tree, splunk=True, run=_inputs, MISSING_KEY="bearer-secret",
+                             SPLUNK_GATEWAY_AUTH_MODE=None, GITLAB_GATEWAY_AUTH_MODE=None, **_TOOLS_OF_BOTH)
+    assert r.returncode == 0, r.stderr
+    log = _helm_log(tree)
+    assert "splunk-mcp-token" in log and "gitlab-token" in log and "bearer-secret" not in log
 
 
 @pytest.mark.parametrize(("env", "message"), [

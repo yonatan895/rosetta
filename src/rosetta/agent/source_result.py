@@ -62,7 +62,7 @@ _CUTS: Final[Mapping[str | None, Shortfall]] = {
 }
 # The codes that say more than their outcome does.
 _CODES: Final[Mapping[str, Shortfall]] = {
-    "timeout": "timed_out", "busy": "busy", "rate_limited": "busy", "not_readable": "refused",
+    "timeout": "timed_out", "busy": "busy", "rate_limited": "busy", "not_readable": "refused", "not_cataloged": "refused",
     "unauthorized": "refused", "upstream_refused": "refused", "logon_failed": "refused",
 }
 _NO_ANSWER: Final[Mapping[Outcome, Shortfall]] = {

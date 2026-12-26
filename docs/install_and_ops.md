@@ -1412,8 +1412,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
 - **The build** ends with `HELD before the switch`. A answers meanwhile, for as long as you like. Running it again embeds nothing.
 - **Until the switch** change nothing under the corpus and run no ingest from A's workspace. A message of A's ingest suggests
   removing the publish state file: do not, it throws the build away.
-- **The short step** embeds nothing. It reads the corpus and the new index once, moves the alias and deploys B. From the switch
-  until B's first agent pod is Ready, users read "The documentation index is not available right now. Retry later."
+- **The short step** embeds nothing. It reads the corpus and the new index once, takes a snapshot of A's index unless
+  [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) is on, moves the alias and deploys B. Until B's first agent pod is Ready, users read "The documentation index is not available right now. Retry later."
 - **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. When its deploy fails,
   nobody gets an answer until someone acts: use it only for a short build with you at the console.
 - **Fewer embeddings:** `INGEST_DENSE_REUSE=reuse` (off by default) keeps the stored vector of every chunk whose text did not
@@ -1663,7 +1663,7 @@ A refusal fails the ingest Job with one last log line; search keeps the index it
 | `has no approved history` | The id is wrong or already retired, or the key was left in. Look with Check S and remove the key |
 | `still present in the walked corpus` | The file is still in the folder, perhaps under another name. Move it out |
 | `exists from an unrecorded unfinished build` | [Remove the build](#remove-an-unpublished-build) and run again |
-| `stored build content does not match its seal` | Something changed in the stored index after it was finished. A build that is not published yet: [remove it](#remove-an-unpublished-build) and ingest again. The serving index: search goes on, and the next ingest with a changed document repairs it |
+| `stored build content does not match its seal` | The stored index changed after it was finished. Not published yet: [remove it](#remove-an-unpublished-build) and ingest again. The serving index: search goes on, and the next ingest with a changed document repairs it, but embeds every document, like a full build |
 
 After a run that was killed, run the same ingest again: it goes on where it stopped.
 

@@ -368,9 +368,11 @@ def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says
 
 def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operator(tmp_path):
     paths = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/" + "x" * 57}
-    text = PROGRAMS.replace("languages: [rexx] ", "languages: [rexx, java] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
+    names = ["rexx", "clist", "cobol", "hlasm", "java"]
+    text = PROGRAMS.replace("languages: [rexx] ", f"languages: [{', '.join(names)}] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
     held = json.loads(_env(_objects(_values(tmp_path, text, **_GATEWAY))["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
-    assert held["languages"] == ["rexx", "java"] and held.items() >= paths.items()
+    assert held["languages"] == names and held.items() >= paths.items()
+    assert held["described"]["cobol"] == systems_file.ours("cobol")  # with the signs of its comments, such as *, as keys
     told = f"zos-programs-key; java_sdk /usr/lpp/java/J8.0_64; java_directory {paths['java_directory']}"
     assert told in "\n".join(systems_file.describe(_selected(tmp_path, text)))
 
