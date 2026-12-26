@@ -40,10 +40,10 @@ class Log:
             os.close(self._lock)
             raise LogHeld("another worker has the log of the goals") from None
         self._db = sqlite3.connect(path, isolation_level=None)
-        self._db.executescript(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;"
-            "CREATE TABLE IF NOT EXISTS row (task TEXT, n INTEGER, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, "
-            "PRIMARY KEY (task, n)) WITHOUT ROWID;")
+        for line in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA secure_delete=ON",
+                     ("CREATE TABLE IF NOT EXISTS row (task TEXT, n INTEGER, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, "
+                      "PRIMARY KEY (task, n)) WITHOUT ROWID")):
+            self._db.execute(line)
         found = self._db.execute("PRAGMA user_version").fetchone()[0]
         if found not in (0, SCHEMA):
             self.close()
