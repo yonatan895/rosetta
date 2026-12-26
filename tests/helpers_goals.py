@@ -94,6 +94,7 @@ class Script:
             self.heard.append(messages[-1]["content"])
             return Reply({"content": self.second.pop(0) if len(self.second) > 1 else self.second[0]}, answer_tokens=10)
         self.sent.append(json.dumps(messages))
+        assert len(self.sent) < 300, "it is asked for ever"
         self.may.append(may_call)
         self.offered.append([tool["function"]["name"] for tool in tools])
         if messages[-1]["content"] == texts.HANDOVER:

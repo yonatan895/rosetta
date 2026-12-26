@@ -102,9 +102,9 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
 
 def test_when_only_a_held_back_test_fails_twice_the_user_says_who_is_wrong(tmp_path: Path) -> None:
     expects_too_much = SECOND.replace(f"|{SECRET} 2\n```", f"|{SECRET} 3\n```")
-    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(text="I find nothing wrong."), line(text="Handed in again."),
-                               second=[expects_too_much]))
-    assert rig.play(new, agree) == ["proposes", "not_finished"]
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(count("print o[i], n[o[i]]", only="NF > 0 ")), line(text="Handed in again."),
+                               line(WHOLE), line(text="And again."), second=[expects_too_much]))
+    assert rig.play(new, agree) == ["proposes", "not_finished"] and len(of(rig.rows(), "hand_in")) == 2
     found = rig.order("result")
     assert f"|{SECRET} 3" in said(found, "form") and f"`agree {rig.proposed()} without blank lines`" in said(found)
     assert said(found).count(f'line 2 of OUT is "{SECRET} 2", and "{SECRET} 3" was agreed') == 1 and "is held back the program" not in said(found)
@@ -151,7 +151,8 @@ def test_a_yes_leaves_out_the_tests_that_the_user_takes_for_wrong(tmp_path: Path
 def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp_path: Path) -> None:
     other = {**PROPOSAL, "goal": f"{PROPOSAL['goal']} The keys are sorted."}
     rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), line(WRONG, call("run_test", {"test": "two keys"})), line(text="It would write =."),
-                               line(call("propose", other), WHOLE), line(text="Proposed."), line(WRONG), line(text="Done.")), Limits(hand_ins=1, **SMALL))
+                               line(call("propose", other), WHOLE), line(text="Proposed."), line(WRONG), line(text="Done."), line(RIGHT), line(call("stop_here", {"why": "I stop."})),
+                               line(text="It is over.")), Limits(hand_ins=1, **SMALL))
     assert rig.play(new, agree, answer("Write = between key and count.")) == ["proposes", "passed", "passed"], "a wish has no yes yet"
     assert tool_texts(rig)[-2:] == [texts.NOT_STORED, texts.BEFORE_YES] and len(rig.stand.started()) == 3
     assert '"Write = between key and count.". No file was changed for it.' in (page := said(rig.order("result"))) and "NF {" in page
@@ -161,6 +162,7 @@ def test_passed_is_said_of_exactly_the_files_that_ran_and_of_what_was_agreed(tmp
     assert rig.play(answer("go on")) == ["not_finished"] and texts.WHY_ENDED["hand_ins"] in (page := said(rig.order("result")))
     assert "They did not pass" in page and "two keys: failed" in page and "**Tested.**" not in page
     assert page.index('print o[i] "="') < page.index("**The files that passed at ") < page.index("NF {"), "and the user can still copy these"
+    assert rig.play(answer("Take a blank.")) == ["not_finished"] and "two keys: not tested" in said(rig.order("result")), "that check was of other files"
     two_keys = proposal_from(of(rig.rows(), "proposal")[0]["text"]).cases[0]
     came = {"ran": "ended", "return_code": 0, "output": two_keys.test.output}
     assert [judged(two_keys, evidence_of({**came, "whole": whole}), "", "SYSA")[0] for whole in (True, False)] == [True, False], "there was more"
@@ -219,6 +221,7 @@ def test_a_killed_worker_goes_on_and_does_no_work_twice(tmp_path: Path, kind: st
     works = [body["work"] for body in of(second.rows(), "job")]
     assert state_of(second.rows()) == "passed" and len(works) == len(set(works)) == len(second.stand.started()) == 8
     assert not list(second.stand.folder.iterdir()) and len(of(second.rows(), "proposal")) == 1
+    assert "Tests of the second writer that are held back from you" in tool_texts(second)[1], "and not only that the proposal is there"
 
 
 @pytest.mark.parametrize(("limits", "at_once", "made", "says"), [
@@ -465,22 +468,27 @@ def test_a_connector_that_gives_no_answer_is_asked_again_and_one_that_can_run_no
         rig.client = there
         return httpx2.Response(502)
     rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(later))
-    assert rig.play(answer("go on")) == ["paused"], "the place keeps its client"
+    assert rig.play(answer("go on")) == ["paused"] and silent in said(rig.order("result")), "the place keeps its client, and another form is no answer"
 
 
-@pytest.mark.parametrize("hears", ["nothing", "a word of a newer connector", "at work"])
+@pytest.mark.parametrize("hears", ["nothing", "nothing for 45 minutes", "a word of a newer connector", "at work"])
 def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_again(tmp_path: Path, hears: str) -> None:
     waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
     rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
 
+    silent_until, ends_at = {"nothing": (3, 3), "nothing for 45 minutes": (1.75, 2.5)}.get(hears, (0, 9))
+
     def passes(hour: float) -> float:
-        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if hears == "nothing" and rig.stand.started() and hour < 3 else None
+        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if rig.stand.started() and hour < silent_until else None
         rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
-        if hears.startswith("a word") or hears == "nothing" and hour >= 3:
+        if hears.startswith("a word") or hour >= ends_at:
             (tmp_path / "go-on").touch()
         ended = any((one / "code").exists() for one in rig.stand.folder.iterdir())  # only then the connector has a word for how
-        return 0.25 if rig.stand.started() and hour < 3.5 and (ended or not hears.startswith("a word")) else 0.0
+        return 0.25 if rig.stand.started() and hour < min(3.5, ends_at) and (ended or not hears.startswith("a word")) else 0.0
     with_time(rig, passes)
+    if hears == "nothing for 45 minutes":
+        assert rig.play(new, agree) == ["proposes", "passed"], "the hour of a run begins when the system answers"
+        return
     assert rig.play(new, agree) == ["proposes", "paused"]
     run, = rig.stand.started()
     if hears == "at work":
@@ -512,6 +520,7 @@ def test_what_the_system_lacks_for_every_program_is_told_to_the_user_and_not_tri
     rig.stand.lacks = "No compiler is there."
     assert rig.play(new, agree) == ["proposes", "paused"] and len(rig.stand.started()) == 1
     assert "No compiler is there. Somebody must correct that." in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
+    assert rig.play(answer("go on")) == ["paused"] and len(rig.stand.started()) == 2, "each word of its user tries it"
     rig.stand.lacks = ""
     assert rig.play(answer("Now it is there.")) == ["passed"], "the first call is made again, and it answers the second"
     assert tool_texts(rig)[-2:] == ["Test two keys passed.", f"{texts.SAME_RUN}\nTest two keys passed."]
@@ -598,6 +607,7 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
         return said(rig.order("result", owner=owner, groups=groups))
     assert "\n  SITE.DOC(REPORTS, ENDCODES)\n  SITE.NAMES\n" in seen(OWNER, "ops") and "Only you see this proposal." in seen(OWNER, "ops")
     assert seen(OTHER, "ops").endswith(f"\n{texts.NOT_YET}\n- {texts.TO_STOP.format(code=rig.task)}") and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["about"] == ""
+    assert rig.order("result", owner=OTHER)["task"]["sources"] == rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["sources"] == []
     assert "read all that it read: the manuals, z/OS SYSA." in seen(OWNER, "audit") and "SITE.DOC" not in seen(OWNER, "audit")
     assert "there is no task" in seen(OTHER, "others") and rig.order("list", owner=OTHER, groups=("others",), system="SYSA")["tasks"] == []
     before = len(rig.rows())
@@ -615,7 +625,9 @@ def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
     assert [texts.AT_WORK in said(rig.order("agree", code, names)) for names in ("All together", "two keys", "")] == [False, True, True]
     assert "read all that it read: the manuals, z/OS SYSA." in seen(OTHER, "audit") and "Agreed" not in seen(OTHER, "audit")
     assert rig.order("list", owner=OTHER, groups=("audit",), system="SYSA")["tasks"][0]["about"] == ""
+    orders = len(of(rig.rows(), "order"))
     assert "Somebody else who may have programs written for SYSA stopped it." in said(rig.order("stop", owner=OTHER))
+    assert len(of(rig.rows(), "order")) == orders, "the task reads with the rights of the newest order, and that stays its owner's"
     assert rig.order("answer", text="go on")["task"]["state"] == "works", "its owner may take it up again"
     assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert not any(SECRET in one.read_bytes().decode(errors="ignore") for one in tmp_path.glob("goals.db*"))
@@ -796,6 +808,7 @@ def test_a_run_that_broke_off_brings_once_what_the_manuals_say_of_its_message_an
     assert "ended abnormally" in first and "IEC141I means that a record is missing." in first and "What the manuals say of kill -ABRT $$:" in first
     assert [first.count(f"Passage {n} on") for n in (9, 1, 4, 5)] == [3, 1, 1, 0], "of the code, the statement and its name; then the first ones"
     assert "ended abnormally" in again and "manuals" not in again and "IEC999I" in unknown and "IEC998I" not in unknown
+    assert "kill -ABRT $$:" not in unknown, "the conversation holds that already"
     assert with_source(list(read_texts(rig.rows(), "")), Rests("a test", "a record is missing")).source == "MSGS, p. 1"
 
 
