@@ -41,18 +41,16 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    the user writes about it. Before a run the data of the last one are deleted.
 6. **Work is counted, not time:** calls and runs, to which the user agrees, and hand-ins and tokens. Runs for the last check are kept back. At a limit
    the model writes once more what is shown and what is open. "It cannot be done, because" and "I need this from you" are good ends. Before that only a person's
-   stop ends a task. A refused logon, or an hour in which a run has not ended or a system gave no answer, lets it wait; "go on" makes the same call again and takes up the same run.
-   A repeated call is answered from what is there, and a model that only repeats itself ends its turn.
+   stop ends a task. What lets it wait, and when a model that gets nowhere ends its turn, stands in [the contract](../agent.md#goals).
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
    acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its
    messages, its code and each refused statement; and the form that a language needs.
-8. **Who sees a task:** before the first yes its owner, because a goal may hold what is not for everybody. After it also who may order programs on its system and may use every source
-   that it read; others see its state and the names of those sources. What its user typed is quoted to nobody else as a source. Whoever may order on the system may stop it; only its owner agrees, answers and deletes.
+8. **Few see a task,** because a goal may hold what is not for everybody, and what its user typed is quoted to nobody else as a source. After the first yes others of the same
+   rights see it, because its programs run on a system that they share, and may stop it. Who exactly, and what the rest see, stands in [the contract](../agent.md#goals).
 9. **A pod of its own.** The connector holds the z/OS password, and a model that chooses its reads does not belong beside it; the agent restarts with every release and has replicas.
    The worker has one replica, one claim, its own key of the model, and takes orders from the agent alone. It has the bearers of the live sources and no z/OS user.
-10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own. An expected output may name what it rests on by a
-    piece of text; code looks for it in what the sources wrote and in the user's words, never in our own, and shows the line with its system or its book. So a source cannot be made up, but it can be misread: nobody checks that the line
-    means this case, and the page says so.
+10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own. What an expected output rests on is a piece of text
+    that code finds in the sources or in the user's words. So a source cannot be made up, but it can be misread, and the page says so.
 
 ## What is promised, and what is not
 
