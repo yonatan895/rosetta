@@ -2294,7 +2294,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 |---|---|---|
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
-| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
+| `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
 | `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library` | a library was named without a member |

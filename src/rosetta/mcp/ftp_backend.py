@@ -40,6 +40,7 @@ from rosetta.mcp.backend import (
     JobRecord,
     LogonFailed,
     MemberListing,
+    NotCataloged,
     SourceNotFound,
     SpoolFileInfo,
     SpoolReadResult,
@@ -122,6 +123,8 @@ _SPOOL_WORDS_RE = re.compile(rf"\s*(?P<id>[0-9]+)(?: +(?P<step>\S+)(?: +(?P<with
 # after the entry showed the library on disk, and only in this exact form; any other 550
 # stays "not found" (absent and not permitted look alike).
 _NO_MEMBERS_REPLY = re.compile(r"550 no members found\.?", re.IGNORECASE)
+# The same for a list of data sets, by one whole name or by a pattern: the search of the catalog showed none.
+_NO_DATA_SETS_REPLY = re.compile(r"550 no data sets found\.?", re.IGNORECASE)
 
 _ABSENT = object()
 
@@ -339,8 +342,13 @@ class FtpDirectory:
                 return ends <= self._max_lines and len(text) <= self._max_lines * LIST_LINE_BYTES
 
             with NameCommand(self._ftp, command):
-                outcome = _receive_ascii(self._ftp, command, accept, deadline=deadline,
-                                         timeout_s=self._max_s, clock=self._clock)
+                try:
+                    outcome = _receive_ascii(self._ftp, command, accept, deadline=deadline,
+                                             timeout_s=self._max_s, clock=self._clock)
+                except ftplib.error_perm as exc:
+                    if _NO_DATA_SETS_REPLY.fullmatch(str(exc).strip()):
+                        raise NotCataloged("no data set fits the pattern") from None
+                    raise
             *lines, last = text.decode("latin-1").split("\n")
             if outcome == "complete":
                 self._ftp.voidresp()
@@ -391,6 +399,8 @@ class FtpDirectory:
             reply = str(exc).strip()
             if members and _NO_MEMBERS_REPLY.fullmatch(reply):
                 raise _NoMembers from None
+            if not members and _NO_DATA_SETS_REPLY.fullmatch(reply):
+                raise NotCataloged("no such data set") from None
             if reply.startswith("550"):
                 raise SourceNotFound("no such data set or member") from None
             raise

@@ -52,6 +52,7 @@ from rosetta.mcp.backend import (
     LogonFailed,
     MemberListing,
     MemberRow,
+    NotCataloged,
     SourceNotFound,
     StopWord,
     Timeout,
@@ -132,7 +133,7 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
-    "not_in_code_page", "is_library", "not_on_spool",
+    "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
 ]
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -153,6 +154,11 @@ IS_LIBRARY: Final = "is_library"
 IS_LIBRARY_MESSAGE = "the data set is a library; name one member of it"
 NOT_ON_SPOOL: Final = "not_on_spool"
 NOT_ON_SPOOL_MESSAGE = "JES lists no such job for the z/OS user"
+# Of a name or a pattern, and only where `dataset_list` may be used: elsewhere it would tell what exists
+# (proposed 2026-12-26).
+NOT_CATALOGED: Final = "not_cataloged"
+NOT_CATALOGED_MESSAGE = (
+    "the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it")
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_IN_CODE_PAGE_MESSAGE = (
@@ -1311,13 +1317,15 @@ def _tool_result(
 class ToolError(dict[str, Any]):
     """An error result. Its attributes stay in the bridge, for `send_unlisted`: the code, whether the
     source refused the name (`ZosBackendError.name_refused`), which it counts, and whether JES listed no
-    such job."""
+    such job or the catalog showed no such data set."""
 
-    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False, no_job: bool = False) -> None:
+    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False, no_job: bool = False,
+                 not_cataloged: bool = False) -> None:
         super().__init__(content=[{"type": "text", "text": f"{code}: {message}"}], isError=True)
         self.code = code
         self.name_refused = name_refused
         self.no_job = no_job
+        self.not_cataloged = not_cataloged
 
 
 def in_words_of(config: FTPConfig, result: dict[str, Any]) -> dict[str, Any]:
@@ -1335,7 +1343,7 @@ def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
 def _failure(exc: Exception) -> dict[str, Any]:
     """The error result of a call that failed at the source."""
     return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused,
-                     no_job=isinstance(exc, JobNotListed))
+                     no_job=isinstance(exc, JobNotListed), not_cataloged=isinstance(exc, NotCataloged))
 
 
 def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
@@ -1572,23 +1580,29 @@ def send_unlisted(
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
     remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
     list is counted like a refusal and reads as `not_on_spool`; a log that a listed job does not have
-    stays `not_found` and is not counted."""
+    stays `not_found` and is not counted. A name that the catalog does not show is counted like a refusal
+    and reads as `not_cataloged`, where lists of names may be asked for."""
     verdict, charge = config.refused_names.ask(name, caller)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
+    if verdict == "not_cataloged":
+        return _tool_error(NOT_CATALOGED, NOT_CATALOGED_MESSAGE)
     if verdict == "held":
         print("mcp bridge: a new name was not sent: too many refused names", file=sys.stderr, flush=True)
         return _tool_error(NAMES_HELD, NAMES_HELD_MESSAGE)
-    refused = read = False
+    refused = read = not_cataloged = False
     try:
         result = call()
         read = not result["isError"]
         refused = isinstance(result, ToolError) and result.name_refused
+        not_cataloged = isinstance(result, ToolError) and result.not_cataloged and "dataset_list" in config.enabled_tools
     finally:
-        config.refused_names.settle(name, charge, refused=refused, read=read)
+        config.refused_names.settle(name, charge, refused=refused, read=read, not_cataloged=not_cataloged)
     if isinstance(result, ToolError) and result.code == NOT_FOUND and result.name_refused:
         if result.no_job:
             return _tool_error(NOT_ON_SPOOL, NOT_ON_SPOOL_MESSAGE)
+        if not_cataloged:
+            return _tool_error(NOT_CATALOGED, NOT_CATALOGED_MESSAGE)
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
     return result
 

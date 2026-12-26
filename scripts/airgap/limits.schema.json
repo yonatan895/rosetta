@@ -310,17 +310,17 @@
         },
         "max_refused_names": {
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "maximum": 12,
           "default": 12,
-          "description": "Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read."
+          "description": "Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. 0 is no limit; docs/deploy.md#zos-no-lists says when to set it."
         },
         "max_refused_names_per_person": {
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "maximum": 4,
           "default": 4,
-          "description": "The same for one user."
+          "description": "The same for one user. 0 is no limit."
         }
       }
     }

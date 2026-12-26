@@ -77,11 +77,16 @@ rule](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted
 |---|---|
 | A model, or a text in a manual, proposes a name | It must stand in the question or in a text read in this turn. For a data set the list of earlier reads that the planner was shown counts too, but only on the system that the earlier read names |
 | Repeated refusals suspend the shared user | A refused name is not sent again for 10 minutes. After 4 refused names of one person, or 12 of all, in 15 minutes no new name is sent. Names read lately keep working |
-| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable` |
+| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable`. Where `dataset_list` may be used, `not_cataloged` says that the catalog shows the user no such data set; a hidden name gets it too (proposed 2026-12-26) |
 | A load library or an archived data set is read | The bridge always looks at the data set's entry first, whatever `ZOS_READ_DATASET_ATTRIBUTES` says |
 
 A restart clears the counts, and the numbers were chosen without knowing a site's own limit. Where that is lower, the
 site lowers them in the [limits file](../deploy.md#limits-file) or keeps the lists.
+
+Both may be 0, which is no limit (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or
+job. Where each FTP logon is such a session, a count over many reads protects from nothing that they do; the vendor does
+not say that it is, so the site's security team confirms it first. z/OSMF can serve many reads in one session, so there
+the limits are kept. A refused name is not sent again for 10 minutes in any case.
 
 *Refused:* an empty list that means "no list" (a lost line would widen); one limit for the whole bridge (one person's
 typing errors would stop everybody); a separate switch (one more key that can contradict the list).
