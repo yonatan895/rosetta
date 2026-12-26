@@ -35,7 +35,8 @@ from rosetta.logs import error_type, json_log
 log = logging.getLogger("goals")
 AGAIN_S, DAY_S = 600.0, 86_400.0
 CHECK_AGAIN_S = 60.0
-_YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please)\b\W*)+", re.IGNORECASE)
+_YES = re.compile(r"\W*(?:(?:yes|i agree|agreed?|ok|okay|go ahead|start(?: it)?|do it|please|כן|מאשרת?|מסכים|מסכימה|בסדר|אוקיי?|קדימה|בבקשה)\b\W*)+",
+                  re.IGNORECASE)
 
 
 class Model(Protocol):

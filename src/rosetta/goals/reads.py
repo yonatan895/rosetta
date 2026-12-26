@@ -121,8 +121,8 @@ class Sources:
 
 
 async def first_look(sources: Sources, groups: Collection[str], goal: str) -> tuple[str, list[str]]:
-    """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them. The
-    second text names the books that this is from."""
+    """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
+    the books that this is from."""
     tools, passages = sources.offered(groups), ""
     books: list[str] = []
     if not tools:

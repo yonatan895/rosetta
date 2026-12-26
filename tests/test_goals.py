@@ -112,7 +112,7 @@ def test_a_run_needs_a_yes_to_the_newest_proposal(tmp_path: Path) -> None:
     assert rig.play(agree) == ["proposes"] and rig.proposed() != first
     assert not rig.stand.started() and tool_texts(rig).count(texts.BEFORE_YES) == 4
     assert "was changed since" in said(rig.order("agree", first)) and "was changed" not in said(rig.order("result"))
-    assert "To agree, write the line" in said(rig.order("answer", text="Yes, go ahead."))
+    assert all("To agree, write the line" in said(rig.order("answer", text=words)) for words in ("Yes, go ahead.", "כן, אוקיי, קדימה!"))
     assert not of(rig.rows(), "question")[2:], "neither was a yes"
     assert rig.play(agree) == ["passed"] and len(rig.stand.started()) == 4
 
