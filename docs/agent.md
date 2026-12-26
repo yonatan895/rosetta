@@ -679,8 +679,8 @@ so every other text stays as it is. The [coding loop](adr/0028-coding-loop.md) u
 
 *What it changes* is only what can be read in one way. It moves an operand, a remark, a mark in column 72, a label or a comment,
 divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone and that a branch goes to. Numbers in
-columns 73 to 80 stay there; an exec with one in its first line is not changed. What the text says stays the same, and everything
-else stays a finding.
+columns 73 to 80 stay there; an exec with one in its first line, or one that reads its own lines, is not changed. What the text says
+stays the same, and everything else stays a finding.
 
 ## 6. Lifespan, pools, timeouts
 
