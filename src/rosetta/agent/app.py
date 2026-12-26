@@ -4707,6 +4707,8 @@ async def _chat_response(
 # An order for a job (docs/agent.md#zos-jobs): how long the connector may work on it, and what a turn must have left for one.
 JOB_WITHIN_S = 45.0
 JOB_WITHIN_MIN_S = 10.0
+# Of each system in the list of a user's tasks, which waits for the slowest one.
+LIST_WITHIN_S = 12.0
 
 
 # What an order for a z/OS test system leads to: one call of a connector, several at once, a model that writes tests first, or a text.
@@ -4804,7 +4806,7 @@ async def _draft_tests(
 
 
 async def _my_tasks(owner: _RequestSpan, calls: tuple[job_orders.Call, ...]) -> tuple[str, list[str]]:
-    replies = await asyncio.gather(*(_ask_connector(owner, call) for call in calls))
+    replies = await asyncio.gather(*(_ask_connector(owner, call, LIST_WITHIN_S) for call in calls))
     return my_tasks.answer(list(zip(calls, replies, strict=True)), (), utc_now())
 
 
@@ -4818,11 +4820,11 @@ async def _order_job(owner: _RequestSpan, call: job_orders.Call) -> tuple[str, l
     return job_orders.answer(call, reply, utc_now()), job_orders.offered(reply["text"], call.system)
 
 
-async def _ask_connector(owner: _RequestSpan, call: job_orders.Call) -> Mapping[str, Any] | str:
+async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: float = JOB_WITHIN_S) -> Mapping[str, Any] | str:
     """The connector's reply to an order, or what to say where there is none."""
     settings, client = _settings_of(None), zowe_mcp
     left = owner.remaining()
-    within_s = JOB_WITHIN_S if left is None else min(JOB_WITHIN_S, left - JOB_REPLY_S - 2.0)
+    within_s = most_s if left is None else min(most_s, left - JOB_REPLY_S - 2.0)
     action = call.request["action"]
     sends = action in ("assemble", "disassemble")
     outcome, reply, text = "not_sent", {}, ""

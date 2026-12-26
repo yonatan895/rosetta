@@ -2160,8 +2160,8 @@ one. A saved chat keeps them with the answer.
 <a id="my-tasks"></a>
 **`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
 programs of each system, each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
-day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named, and so is
-one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer in 20 seconds
+is named, and so is one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
 
 **Another kind of task** names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 

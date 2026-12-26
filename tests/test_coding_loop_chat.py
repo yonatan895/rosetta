@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, my_tasks, program_orders
+from rosetta.agent.zowe_mcp import JOB_REPLY_S, SystemsZoweMCP, ZoweMCPError
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
 from rosetta.coding_loop.languages import KNOWN, language
@@ -445,17 +446,23 @@ def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_kno
     assert my_tasks.NONE in chat.says("my tasks on SYSA")
 
 
-def test_the_list_asks_all_systems_at_once(monkeypatch):
+@pytest.mark.usefixtures("chat")
+def test_the_list_asks_all_systems_at_once_and_waits_20_seconds_for_a_silent_one(monkeypatch):
     """One after the other, each silent system would add its whole wait."""
     calls = tuple(job_orders.Call(f"SYS{n}", {"action": "jobs"}) for n in "ABC")
-    all_in = asyncio.Barrier(len(calls))
+    all_in, waits = threading.Barrier(len(calls), timeout=20), []
 
-    async def silent(_owner, _call):
-        await asyncio.wait_for(all_in.wait(), 20)
-        return ""
-    monkeypatch.setattr(app_mod, "_ask_connector", silent)
-    text, orders = asyncio.run(app_mod._my_tasks(None, calls))
+    def silent(_system, _request, within_s):
+        waits.append(within_s + JOB_REPLY_S)
+        all_in.wait()
+        raise ZoweMCPError("unknown", "no answer")
+    connectors = object.__new__(SystemsZoweMCP)
+    connectors.order_job = silent
+    monkeypatch.setattr(app_mod, "zowe_mcp", connectors)
+    owner = SimpleNamespace(remaining=lambda: None, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
+    text, orders = asyncio.run(app_mod._my_tasks(owner, calls))
     assert text.split("\n\n") == [job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls] and orders == []
+    assert waits == [20.0] * 3
 
 
 @pytest.mark.parametrize("code", [CODE, "0123456789ab"], ids=["its own proposal", "no proposal"])
