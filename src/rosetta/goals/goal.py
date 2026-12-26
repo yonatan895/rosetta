@@ -203,7 +203,7 @@ class Goal:
 
         def words(name: str) -> Mapping[str, Any]:
             most, what = texts.FIELDS[name]
-            return {**_TEXT, "description": f"{what}, at most {most} words"}
+            return {**_TEXT, "description": f"at most {most} words: {what}"}
 
         def entries(name: str, one: Mapping[str, Any]) -> Mapping[str, Any]:
             most, what = texts.LISTS[name]

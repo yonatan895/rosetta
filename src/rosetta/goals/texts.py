@@ -67,7 +67,7 @@ STOP_HERE: Final = ("Ends the work and says why the goal cannot be reached, for 
 FIELDS: Final = {
     "goal": (80, "what the programs read, what they do with it and what they write; what is open or assumed has a field of its own"),
     "point": (20, "what is open, for example what is to come out for a date that does not exist"),
-    "proposed": (20, "what the programs do about it unless the user says otherwise, never that the user must say it"),
+    "proposed": (20, "what the programs do about it unless the user says otherwise: an answer, not a question"),
     "assumed": (20, "one thing"), "not_tested": (20, "one thing"), "does": (20, "what it does"),
     "may_touch": (40, "every data set, member, job and command that the programs change, or: nothing besides their output")}
 # The entries that a list may have, and what they are.
