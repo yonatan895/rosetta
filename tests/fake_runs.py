@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,8 @@ class Stand:
         self.gone.touch()
         self.refuse: dict[str, Any] | None = None  # what every call answers instead
         self.refused = 0
+        self.keeps: Callable[[str], str | None] = {}.get  # why the data of this run cannot be deleted
+        self.whole = True  # the list of the runs of which something is there
         self.lose = 0  # of how many more runs no end is found
         self.lacks = ""  # why no program starts now
         self.word = ""  # for how a run ended, in place of the one that is known
@@ -110,7 +113,7 @@ class Stand:
             "ran": self.word or kind, "return_code": code if kind == "ended" and code in (0, 4, 8, 12, 16, 20) else -1 if kind == "ended" else None,
             "output": [] if kind == "refused" else (home / "out").read_text().splitlines(), "whole": True, "said": said,
             "code": f"S{code - 128:03X}" if kind == "abnormal" else None, "file": run["start"] if kind == "refused" else None,
-            "unknown": None, "system": None, "steps": []}}
+            "unknown": None, "system": None}}
 
     async def delete(self, run: str) -> Any:
         """Also names what a run left outside its own folder, as the connector names data sets of a run under other names."""
@@ -121,13 +124,15 @@ class Stand:
             gone.write(f"{run}\n")
         home = self.folder / run
         if (home / "begun").exists() and not (home / "code").exists():
-            return {"gone": False, "left": [run]}
+            return {"gone": False, "left": [run], "why": "in_use"}
+        if why := self.keeps(run):
+            return {"gone": False, "left": [f"{run}.IN"], "why": why}
         shutil.rmtree(home, ignore_errors=True)
         left = sorted(one.name for one in self.folder.iterdir() if not (one / "run.json").exists())
-        return {"gone": not left, "left": left}
+        return {"gone": False, "left": left, "why": "not_deleted"} if left else {"gone": True, "left": []}
 
     async def left(self) -> Any:
-        return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": True}
+        return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": self.whole}
 
     async def about(self) -> Any:
-        return {"languages": [*LANGUAGES, NOT_HERE], "together": TOGETHER, "limits": {}}
+        return {"languages": [*LANGUAGES, NOT_HERE], "together": TOGETHER}

@@ -137,8 +137,9 @@ HUNG: Final = ("the last test run of exactly these files did not end by itself. 
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
 HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")
-ASK_FOR_ACCESS: Final = ("{system} refused your programs an access in {n} runs of this goal: {names}. Try no other name. Ask your user with ask_user what "
-                         "the programs may use, because refusals that add up can suspend the user of all test runs.")
+# The names stand on lines of their own, because whole lines are left out for the words of a held-back test.
+ASK_FOR_ACCESS: Final = ("{system} refused your programs an access in {n} runs of this goal. Try no other name. Ask your user with ask_user what "
+                         "the programs may use, because refusals that add up can suspend the user of all test runs. The names:\n{names}")
 AGREEMENT: Final = "The proposal {code}; {stands}:"
 STANDS: Final = {"agreed": "the user agreed to it", "waits": "it waits for the user's yes",
                  "passed": "all of it passed, and what the user has asked for since needs a new proposal"}
@@ -201,7 +202,7 @@ GIVEN_BEFORE: Final = "You gave this goal at {at}, and this is what came of it. 
 STOPPED: Final = "You stopped it. No further test run starts."
 STOPPED_BY_OTHER: Final = "Somebody else who may have programs written for {system} stopped it. No further test run starts."
 NOT_GONE: Final = (" One that is on {system} already goes on to its own end, and what it changes stays changed. Not deleted there yet: the data of {names}. "
-                   "That is tried again every few minutes, and this page says when it is done.")
+                   "That is tried again every few minutes, or once a day where {system} refuses it, and this page says when it is done.")
 ALL_GONE: Final = " The data of its test runs on {system} are deleted. What else the programs changed there stays changed."
 DELETED: Final = "Task {code} is deleted, with all that the service kept of it. What a chat has shown stays in the chat."
 FAULT: Final = "The task broke off through a fault inside Rosetta, not through your goal. What it did so far is kept."
@@ -209,14 +210,29 @@ FAULT: Final = "The task broke off through a fault inside Rosetta, not through y
 RUN_LONG: Final = ("The test run {job} has not ended on {system} after {minutes} minutes: it waits there, or it is at work. No other run starts before "
                    "it has ended, and what you write here is read only then. Look at it there, and have it ended if it hangs.")
 LOGON: Final = "{system} refused the logon of Rosetta's reads. Somebody must correct that first."
-CONNECTOR: Final = "The connector of {system} says: {text}. Somebody must correct that first."
+CONNECTOR: Final = "The task cannot go on, because {why}. Somebody must correct that first."
 LACKS: Final = "{system} can run no program in this language now. {said} Somebody must correct that."
 RIGHTS_OLD: Final = "Your last word to this task is more than {hours} hours old, and Rosetta acts with your rights only as long as you come back to it."
 MODEL_SILENT: Final = "The model server gives no answer that Rosetta can read since {at}. It is asked again until it does, and the task goes on then."
-CONNECTOR_SILENT: Final = ("The connector of {system} gives no answer that Rosetta can read since {at}. It is asked again for {minutes} minutes, and "
-                           "after that the task waits for you.")
-GONE_SILENT: Final = ("The connector of {system} gave no answer that Rosetta can read for {minutes} minutes. A test run that is there goes on, and it is "
-                      "looked at again when you go on.")
+CONNECTOR_SILENT: Final = ("Nothing was learned from {system} since {at}, because {why}. It is asked again for {minutes} minutes, and after that the task "
+                           "waits for you.")
+GONE_SILENT: Final = ("Nothing was learned from {system} for {minutes} minutes, because {why}. A test run that is there goes on, and it is looked at again "
+                      "when you go on.")
+RUN_REFUSED: Final = "The next test run did not start, because {why}. It was tried {times}, and is not tried again before you go on."
+# Stands behind "because", by the word of the connector.
+WHY_NOT: Final = {
+    "no_answer": "its connector gives no answer that Rosetta can read",
+    "no_connection": "its connector has no working connection to it",
+    "busy": "its connector is still at work on an earlier call",
+    "fault": "its connector has a fault, which its log names",
+    "logon": "{system} takes no logon of the user of the test runs until an operator acts",
+    "not_taken": "the connector of {system} takes no test runs from this worker",
+    "not_authorized": "{system} says that the user of the test runs is not authorized",
+    "no_space": "{system} has no space for the programs and their input",
+    "not_written": "{system} did not store the programs and their input",
+    "not_sent": "{system} did not take the job",
+    "not_deleted": "{system} refused it",
+    "in_use": "a job of that run may still be at work"}
 RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}."
 # proposed 2026-12-26, as WHICH_ACCOUNT
 ACCOUNT_GONE: Final = ("This task goes on with the z/OS account with which it began on {system}, or not at all: your groups may not use that one any more, "
@@ -335,12 +351,13 @@ USED_UP: Final = "Used up: {names}. To go on, give the goal again, with what you
 LIMIT_NAMES: Final = {"calls": "steps", "jobs": "test runs", "tokens": "what a model may read and write for one goal"}
 WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
+    "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
     "circles": "It ended because the model went in circles: it asked for the very same again and again, and nothing had changed.",
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
-LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run starts until they are gone, because a held-back test could be read "
-               "there. Delete them, or ask somebody who may.")
+LEFT: Final = ("Data of a test run could not be deleted, because {why}: {names}. No other run starts until they are gone, because a held-back test could be "
+               "read there. Delete them, or ask somebody who may.")
 NOT_THIS_ONE: Final = "The model server answers, but {n} times it gave no answer to what this task sent. Its operators must look into that."
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
 NOT_READY: Final = ("Since {at} the model server {does}, so no task can go on. Its operators or those of Rosetta must correct that. It is asked again "

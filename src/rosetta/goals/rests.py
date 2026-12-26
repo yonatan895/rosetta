@@ -12,6 +12,7 @@ from rosetta.agent.read_parts import split_lines
 from rosetta.agent.source_result import SourceResult
 from rosetta.goals import texts
 from rosetta.goals.agreement import Rests
+from rosetta.goals.door import heard, is_notice
 from rosetta.goals.log import Row, of
 from rosetta.goals.loop import CUT_LINE
 
@@ -51,7 +52,9 @@ def not_its_own(seen: SourceResult, text: str) -> list[str]:
 
 
 def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
-    """The words of the user, then what was read of the site and then of the manuals, the newest first. Nothing that Rosetta wrote is in it."""
+    """The words of the user, then what was read of the site and then of the manuals as the model got it, the newest first. Nothing that Rosetta
+    wrote is in it."""
+    rows = heard(rows)
     came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
     came[FIRST] = of(rows[next((at for at, row in enumerate(rows) if row.kind == "start"), 0):], "question")[0]["content"]
     came[""] = "\n".join(body["content"] for body in of(rows, "message") if body["role"] != "assistant")  # looked up for a run, whose words it stands under
@@ -61,7 +64,7 @@ def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
         if body["source"] != "manuals":
             ours = set(body["ours"])
             yield _source(f"{body['what']} ({texts.source_name(body['source'])})",
-                          (line for line in lines if line not in ours and not line.startswith(CUT_LINE)))
+                          (line for line in lines if line not in ours and not line.startswith(CUT_LINE) and not is_notice(line)))
     for body, lines in reads:
         if body["source"] == "manuals":
             passages, at = dict[str, list[str]](), ""

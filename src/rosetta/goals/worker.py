@@ -16,7 +16,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -151,7 +151,7 @@ class Worker:
         if not said and found.task["state"] == "works":
             place, at = self._places.get(task), self.model.silent_since
             said = self._not_ready or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
-                system=place.system, at=when(place.silent_since), minutes=f"{self.limits.run_minutes:g}") if place and place.silent_since else "")
+                system=place.system, at=when(place.silent_since), minutes=f"{self.limits.run_minutes:g}", why=place.silent_why) if place and place.silent_since else "")
         if said:
             found.parts.insert(0, ("say", [said]))
         return found
@@ -300,7 +300,7 @@ class Worker:
         """All of them, but for the ids of runs that may have left something: z/OS does not list a run whose job is still on its way."""
         for task in tasks:
             rows = self.log.rows(task)
-            for run, number in left_of(rows).items():
+            for run, (number, _) in left_of(rows).items():
                 self.log.add(run, ("left", {"system": rows[0].body["system"], "number": number}))
         self.log.drop(tasks)
 
@@ -415,42 +415,74 @@ class Worker:
             last = {task: row.at for task, row in self.log.all(*LAST)}  # the newest of each
             old = [task for task, at in last.items() if self.log.clock() - at > self.limits.keep_days * DAY_S and task not in self._at_work]
             self._drop(old)
-            left = await self._delete_left()
+            left, wait = await self._delete_left()
             log.info(json_log("goals", "tidy", dropped=len(old), left=left))
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._left.wait(), AGAIN_S if left else DAY_S)
+                await asyncio.wait_for(self._left.wait(), wait)
 
-    async def _delete_left(self) -> int:
-        """Delete what runs left for which no task waits, and write down what is gone. How many runs, or systems that gave no answer, are still
-        to be looked at."""
-        config, left = self.sources.settings.several_systems(), 0
+    async def _delete_left(self) -> tuple[int, float]:
+        """Delete what runs left for which no task waits. How many of them are not known to be gone, a system that did not name them all as one more,
+        and after how long to look again."""
+        config, left, wait = self.sources.settings.several_systems(), 0, DAY_S
         for system in config.programs if config else ():
-            place = self._place_of(system)
+            place, known = self._place_of(system), self._ended(system)
             try:
-                for run in dict.fromkeys([*(ended := self._ended(system)), *await place.left()]):
-                    if run in self._awaited():
-                        continue
-                    task, number = ended.get(run, ("", None))
-                    if await place.delete(run, number):
-                        left += 1
-                    elif self.log.rows(task, "task"):
-                        self.log.add(task, ("cleared", {"id": run}))
-                    elif run in ended:  # its task was dropped, and now nothing of it is left to be deleted
-                        self.log.drop([run])
+                there, whole = await place.left()
+                for run in dict.fromkeys([*known, *there]):
+                    if run not in self._awaited() and (again := await self._cleared(system, place, run, known.get(run))):
+                        left, wait = left + 1, min(wait, again)
             except NotReady:
-                left += 1
-        return left
+                whole = False
+            if not whole:
+                left, wait = left + 1, min(wait, AGAIN_S)
+        return left, wait
+
+    async def _cleared(self, system: str, place: Place, run: str, known: _Ended | None) -> float:
+        """Delete what a run left, and write down when it is gone. Else after how long it is tried again: what z/OS refused to delete, or still held
+        after a day, only once a day, because refusals add up."""
+        now = self.log.clock()
+        one = known or _Ended("", None, False, now)
+        tried = [row.at for row in self.log.rows(one.task or run, "kept") if row.body["id"] == run]
+        if tried and now < tried[-1] + DAY_S:
+            return tried[-1] + DAY_S - now
+        kept = await place.delete(run, one.number)
+        has_task = bool(self.log.rows(one.task, "task"))  # else it was dropped, perhaps just now, and the rows of the run stand under its own id
+        if kept:
+            if known is None:
+                self.log.add(run, ("left", {"system": system, "number": None}))
+            if now < one.at + DAY_S and not kept.refused(one.over):
+                return AGAIN_S
+            self.log.add(one.task if has_task else run, ("kept", {"id": run, "why": kept.why, "left": list(kept.names)}))
+            return DAY_S
+        if has_task:
+            self.log.add(one.task, ("cleared", {"id": run}))
+        elif known:
+            self.log.drop([run])
+        return 0.0
 
     def _awaited(self) -> set[str]:
-        """The runs that a task still waits for."""
-        return {body["id"] for _, (_, body, _) in self.log.all("job")} - {body["id"] for _, (_, body, _) in self.log.all("ran")}
+        """The runs that a task still waits for, or deletes itself because it is at work."""
+        ran = {body["id"] for _, (_, body, _) in self.log.all("ran")}
+        return {body["id"] for task, (_, body, _) in self.log.all("job") if body["id"] not in ran or task in self._at_work}
 
-    def _ended(self, system: str) -> dict[str, tuple[str, str | None]]:
-        """The runs on this system whose data may be there still although nobody waits for them, each with its task and the number of its job."""
-        here = {task for task, _ in self.log.all("task") if self._where(self.log.rows(task, "task", "order")) == (system,)} - set(self._at_work)
-        gone = {body["id"] for _, (_, body, _) in self.log.all("cleared")}
-        ended = {body["id"]: (task, body["job"].get("number")) for task, (_, body, _) in self.log.all("ran") if task in here and body["id"] not in gone}
-        return ended | {run: ("", row.body["number"]) for run, row in self.log.all("left") if self._where([row]) == (system,)}
+    def _ended(self, system: str) -> dict[str, _Ended]:
+        """The runs on this system whose data may be there still although nobody waits for them."""
+        found = {run: _Ended("", row.body["number"], False, row.at) for run, row in self.log.all("left") if self._where([row]) == (system,)}
+        for task, _ in self.log.all("task"):
+            if task not in self._at_work and self._where(self.log.rows(task, "task", "order")) == (system,):
+                rows = self.log.rows(task, "job", "ran", "cleared")
+                at = {body["id"]: at for kind, body, at in rows if kind == "ran"}
+                found |= {run: _Ended(task, *one, at[run]) for run, one in left_of(rows).items() if run in at}
+        return found
+
+
+class _Ended(NamedTuple):
+    """A run for which nobody waits."""
+
+    task: str  # none when it was dropped, or never known here
+    number: str | None  # of its job
+    over: bool  # its end is known
+    at: float  # since when nobody waits
 
 
 def _groups(rows: Sequence[Row]) -> set[str]:

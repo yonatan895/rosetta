@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rosetta.goals import texts
+from rosetta.goals.door import Door
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of, since
 from rosetta.logs import json_log
@@ -25,7 +26,7 @@ CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than pro
 # Until a turn is ended: replies in a row that brought nothing, answers that the very same was asked for again, and proposals.
 IDLE_MOST, AGAIN_MOST, PROPOSALS_MOST = 3, 3, 3
 CUT_LINE = "[... lines "  # begins the line that stands for those which a result leaves out
-_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN))
+_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN, texts.CUT))
 Message = dict[str, Any]
 
 
@@ -75,9 +76,10 @@ Model = Callable[[Sequence[Message], Sequence[Message], bool], Awaitable[Reply]]
 Gate = Callable[[bool], Awaitable[str | None]]  # what is missing, or None
 
 
-def messages(rows: Sequence[Row]) -> list[Message]:
-    """What the model is sent: everything since the newest start, each result behind its call, whatever its user wrote before it came."""
-    begun = since(list(rows), "start")
+def messages(rows: Sequence[Row], door: Door | None = None) -> list[Message]:
+    """What the model is sent, as it passed the `door`: everything since the newest start, each result behind its call, whatever its user wrote
+    before it came."""
+    begun = since((door or Door()).heard(rows), "start")
     said = of(begun, "question", "message")
     results = {one["tool_call_id"]: one for one in said if one["role"] == "tool"}
     sent = [*(of(begun, "start") or [[]])[0]]
@@ -159,7 +161,7 @@ def fit(text: str, most: int) -> str:
 
 
 def _idle(turn: Sequence[Message]) -> int:
-    """How many replies in a row, since the last call, held neither a call nor finished files."""
+    """How many replies in a row, since the last call, held neither a call nor finished files, or were cut."""
     calls = [at for at, one in enumerate(turn) if one["role"] == "tool"]
     return sum(str(one.get("content")).startswith(_IDLE) for one in turn[calls[-1] + 1 if calls else 0:])
 
@@ -175,10 +177,11 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
     """Work until the model writes to the user and `gate(may it still call)` finds nothing missing, or it does nothing more; then the turn ends
     with the row `end`. `state()` is what a new conversation begins with. A call that `Stop` breaks off stays open, and is made again when the
     task goes on."""
-    specs = [tool.spec for tool in tools.values()]
+    specs, door = [tool.spec for tool in tools.values()], Door()
 
-    async def asked(sent: Sequence[Message], may_call: bool) -> Reply:
-        return await model([_readable(one) for one in sent], specs, may_call)
+    async def asked(rows: Sequence[Row], may_call: bool) -> Reply:
+        """The only way to the model. It takes rows, so that no text goes around the door."""
+        return await model([_readable(one) for one in messages(rows, door)], specs, may_call)
 
     async def made(call: Message, before: int) -> str:
         """What a call brought. `before` it the goal made so many."""
@@ -193,7 +196,7 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
 
     while True:
         rows = log.rows(task)
-        sent, every = messages(rows), calls_of(of(rows, "message"))
+        sent, every = messages(rows, door), calls_of(of(rows, "message"))
         if todo := unanswered(sent):  # one after another, each written down before the next
             call = todo[0]
             try:
@@ -224,17 +227,20 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             log.add(task, ("message", {"role": "user", "content": texts.LAST.format(why=why)}))
             continue
         if not why and size(rows) > limits.conversation and any(one["role"] == "assistant" for one in sent):
-            note = await asked([*sent, {"role": "user", "content": texts.HANDOVER}], False)
+            note = await asked([*rows, Row("message", {"role": "user", "content": texts.HANDOVER}, 0.0)], False)
             log.add(task, note.used, ("start", [*(one for one in sent if one["role"] == "system"), {
                 "role": "user", "content": texts.GO_ON.format(state=state(), note=note.message.get("content") or "(nothing)")}]))
             continue
-        reply = await asked(sent, not why)
+        reply = await asked(rows, not why)
         message = {"role": "assistant", **reply.message}
         if why or reply.cut:
             message.pop("tool_calls", None)
         if reply.cut and not why:
             message["content"] = message.get("content") or "(cut)"
-            log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}))
+            ends = [("end", {"why": "cut"})] if _idle(turn) + 1 >= IDLE_MOST else []
+            log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}), *ends)
+            if ends:
+                return
             continue
         if message.get("tool_calls"):
             message["tool_calls"] = [{**call, "id": f"c{len(every) + k}"} for k, call in enumerate(message["tool_calls"])]

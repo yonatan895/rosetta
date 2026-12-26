@@ -27,7 +27,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from rosetta.coding_loop.agreement import (
-    ARGUMENT_CHARS_MAX,
     argument_fault,
     lines_fault,
 )
@@ -51,7 +50,9 @@ from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
     RECORD_CHARS,
     SOURCE_LINES_MAX,
+    NoSpace,
     NotSent,
+    SpoolJob,
     log,
 )
 from rosetta.zos_jobs.reports import Reason, Refused
@@ -263,18 +264,18 @@ class RunService:
         with self._at(run_id, came + DELETE_S, "not_read") as (at, known):
             known.deleted = True
             run = Run(run_id, 1, 0, "", 0.0, number or known.number, None, quiet=True)
-            if left := self._cleared(at, run):  # over z/OSMF an output goes a little later, and a job may just be ending
+            left, why = self._cleared(at, run)
+            if why in ("in_use", "not_known"):  # over z/OSMF an output goes a little later, and a job may just be ending
                 time.sleep(POLL_S)
-                left = self._cleared(at, run)
-        log(f"system={self.system} run={run_id} deleted, left={len(left)}")
-        return {"gone": not left, "left": left}
+                left, why = self._cleared(at, run)
+        log(f"system={self.system} run={run_id} deleted, left={len(left)} {why}".rstrip())
+        return {"gone": not left, "left": left} | ({"why": why} if left else {})
 
     def about(self, came: float) -> dict[str, Any]:
         """What can be run here now, in words for the model that writes the programs."""
         spoken = [one for name, one in self._runs.languages.items() if self._offers(name)]
         return {"languages": [{"name": one.name, "title": one.title, "about": one.about, "wrote": one.wrote, "only_started": library_of(one) is None,
-                               "use": one.use + one.use_beside} for one in spoken], "together": _together(spoken),
-                "limits": {"files": FILES_MAX, "lines": SOURCE_LINES_MAX, "line": RECORD_CHARS, "argument": ARGUMENT_CHARS_MAX, "output": OUTPUT_LINES_MAX}}
+                               "use": one.use + one.use_beside} for one in spoken], "together": _together(spoken)}
 
     def left(self, came: float) -> dict[str, Any]:
         """The ids of which something stands on the system."""
@@ -289,7 +290,12 @@ class RunService:
     def _session(self, until: float, code: str) -> Iterator[RunSession]:
         try:
             with self._runs.session(until - time.monotonic()) as at:
-                yield at
+                try:
+                    yield at
+                except (NotReady, NotSent) as exc:
+                    if at.unauthorized or isinstance(exc.__cause__, NoSpace):
+                        raise _not_done(code, "not_authorized" if at.unauthorized else "no_space") from exc
+                    raise
         except OtherRun:
             raise _not_this("other_run") from None
         except NotReady as exc:
@@ -383,15 +389,14 @@ class RunService:
             return number, "not_known", _NO_END
         return number, "running" if began else "waiting", None
 
-    def _cleared(self, at: RunSession, run: Run) -> list[str]:
-        """Delete all of a run, the programs and the input before the rest, and name what is still there. A job that has not ended holds one of its
-        data sets until its program is over, and without the programs one that waits starts nothing."""
-        name = at.job_name(run)
+    def _cleared(self, at: RunSession, run: Run) -> tuple[list[str], str]:
+        """Delete all of a run, the programs and the input before the rest, and name what is still there, and why. A job that has not ended holds one
+        of its data sets until its program is over, and without the programs one that waits starts nothing."""
+        name, refused = at.job_name(run), list[SpoolJob]()
         if self._on_spool:
             jobs = self._jobs(at, run)
-            for job in (*jobs.ended, *jobs.cut):
-                at.delete_output(job)
-        at.clear(run)
+            refused = [job for job in (*jobs.ended, *jobs.cut) if not at.delete_output(job)]
+        kept, _ = at.clear(run)
         names, whole = at.under(run.id)
         jobs = self._jobs(at, run)
         left = [*names, *(f"{name} {job.number}" for job in (*jobs.going, *(jobs.ended + jobs.cut if self._on_spool else ())))]
@@ -399,7 +404,13 @@ class RunService:
             left.append(at.path(run.id))
         if self._on_spool and not jobs.whole and run.number is None:
             left.append(name)
-        return left
+        if not left:
+            return left, ""
+        if at.unauthorized:
+            return left, "not_authorized"
+        if jobs.going or not whole or not (kept or refused):  # none was refused, as far as can be seen
+            return left, "in_use"
+        return left, "not_deleted" if jobs.whole else "not_known"  # a job that is not listed can hold it
 
 
 def _called_first(files: Iterable[File]) -> tuple[File, ...]:
@@ -453,8 +464,7 @@ def _told(evidence: Evidence) -> dict[str, Any]:
     return {
         "ran": evidence.ran, "return_code": evidence.return_code, "output": evidence.output[:OUTPUT_LINES_MAX],
         "whole": len(evidence.output) <= OUTPUT_LINES_MAX, "said": evidence.said, "code": evidence.code, "file": evidence.file,
-        "unknown": evidence.unknown, "system": evidence.system,
-        "steps": [{"step": step.label, "code": step.code, "abend": step.abend} for step in evidence.steps]}
+        "unknown": evidence.unknown, "system": evidence.system}
 
 
 def mount(app: FastAPI, service: RunService) -> None:

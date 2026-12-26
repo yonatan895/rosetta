@@ -731,7 +731,7 @@ def test_a_deploy_stops_where_the_programs_have_no_key_for_the_model(tmp_path):
 
 
 def test_a_deploy_knows_from_the_operator_file_whether_a_worker_for_goals_runs(tmp_path):
-    for more, secret in (("", "rosetta-goals"), ("ZOS_READ_DRY_RUN=true\n", "")):
+    for more, secret in (("", "rosetta-goals"), *((f"ZOS_READ_DRY_RUN={on}\n", "") for on in ("true", "1", "yes"))):
         done = _preflight(tmp_path, "", check='export ZOS_READ_ENABLED\necho "Secret: $(goals_secret)."', text=GOALS, env=_FILE + more)
         assert f"Secret: {secret}." in done.stdout, done.stderr
 

@@ -144,6 +144,7 @@ module = [
     "rosetta.gateways.gitlab",
     "rosetta.goals",
     "rosetta.goals.agreement",
+    "rosetta.goals.door",
     "rosetta.goals.goal",
     "rosetta.goals.limits",
     "rosetta.goals.log",

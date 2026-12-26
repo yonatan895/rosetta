@@ -127,6 +127,8 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         left = f"without these tests: {', '.join(yes.body['without'])}" if yes.body["without"] else "with all tests of the proposal"
         more = texts.ANOTHER_YES.format(code=yes.body["code"]) if owns and state == "works" else ""
         out.say(texts.AGREED.format(at=when(yes.at), left=left) + more)
+    if (state == "not_finished" or state in ("proposes", "passed") and not told) and (why := _why_ended(now, limits)):
+        out.say(why)
     if state == "works":
         steps = _steps(rows)[-STEPS_SHOWN:]
         out.say(texts.SO_FAR.format(calls=len(calls_of(of(rows, "message"))), runs=len(runs_of(rows))) + (texts.LAST_STEPS if steps else ""))
@@ -139,8 +141,6 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         _proposal(out, rows, proposal, told, owns)
     elif state == "passed" and proposal:
         _result(out, rows, proposal, told)
-    if state == "not_finished" and (why := _why_ended(now, limits)):
-        out.say(why)
     if state in ("not_finished", "paused", "stopped"):
         _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told)
     used = _used(rows)
@@ -164,7 +164,10 @@ def _runs_left(rows: Sequence[Row], system: str) -> str:
 
 
 def _told(now: Sequence[Row]) -> str:
-    return next((str(body["content"]) for body in reversed(of(now, "message")) if body["role"] == "assistant" and body.get("content")), "")
+    """The newest words of the model, but not of a reply that was cut, of which nothing is taken."""
+    said = [*reversed(of(now, "message"))]
+    return next((str(one["content"]) for one, then in zip(said, [{}, *said], strict=False) if one["role"] == "assistant" and one.get("content")
+                 and then.get("content") != texts.CUT), "")
 
 
 def _used(rows: Sequence[Row]) -> dict[str, int]:

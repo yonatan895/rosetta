@@ -2159,14 +2159,14 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 |---|---|
 | `POST /runs` | runs an order: `system`, `id`, `mark`, `files` (each `name`, `language`, `text`), `start`, `argument`, `input`. 202 with the job's name, and its number once the system confirmed it |
 | `POST /runs/look` | the same order: `state` is `waiting`, `running`, `done` or `not_known`, the last two with `evidence`. With `wait_s`, 40 at most, it stays for the end |
-| `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program |
-| `GET /runs?system=…` | the languages of now and how files start each other, in words for a model, and the limits |
+| `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program; else `left` names it, and `why` is `in_use` while a job may hold it, or `not_deleted`, `not_authorized` or `not_known`: refused, the last where JES does not list every job |
+| `GET /runs?system=…` | the languages of now and how files start each other, in words for a model |
 | `GET /runs/left?system=…` | the ids of which data sets are still there |
 
 - **One id is one run.** After a lost answer or a restart send the same order again: its program runs once. While the number is null only `POST /runs` sends a job that is not there. From the first `DELETE` on the id is over.
 - **`id` and `mark`** come from `new_run()` in `run_ids.py`. No model may see the mark, because the proof of a job's end is made of it.
 - **400 `cannot_run`:** these files cannot be run as they stand, in words for whoever wrote them. **409:** nothing will be known under this id, take a new one; `wrong_system` is a matter of the address.
-- **503:** nothing was learned, ask again; with `final` a person must act first. **`not_known`** is final too and never a finding on the program; `unknown` has the reason.
+- **503:** nothing was learned, ask again; with `final` a person must act first. `why` is `no_connection`, `busy`, `fault` or `logon`, or what z/OS refused: `not_authorized` and `no_space` (known over FTP only), `not_written`, `not_sent`. **`not_known`** is final too and never a finding on the program; `unknown` has the reason.
 
 <a id="task-buttons"></a>
 ### Buttons and one list for every kind of task
@@ -2196,7 +2196,7 @@ of the goals has `goal` beside `job`, and the docs Pipe then names the service f
 worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
 
 **New also without that block,** in the loop for single programs: `yes, go ahead`, `sure`, `כן` and the like under a proposal get the line to write; `stop program CODE` is taken with any words behind it, but not
-with a second code; a question proposes, agrees to, stops and deletes no program, so `delete program CODE?` gets the line to write too; the name of a test may have letters of every alphabet; and a record of `OUT` with
+with a second code; a question orders nothing, by the rule for tasks below, so `delete program CODE?` and `stop program?` get the line to write too; tests under an order that takes none are named; the name of a test may have letters of every alphabet; and a record of `OUT` with
 more than 133 characters fails its test, where its end was cut off before and nobody was told.
 
 | A user writes | What happens |
@@ -2210,8 +2210,10 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
   never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
 - **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
-  works or waits for its turn. With a code a stop is taken with any words behind it. A question mark in an order to agree, stop or delete makes it a question: nothing is done, and the answer is the line to write.
-  A goal and an answer may hold questions.
+  works or waits for its turn. With a code a stop is taken with any words behind it.
+- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write.
+  Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal, a request and an answer may ask. Where an order takes no tests, the answer says that they were not taken and how to send them.
+  Orders for [jobs](#zos-jobs) do not follow this rule: `could you …?` is one there.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
   field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
 - **Tests of the user in an answer** stand in the form of the page under a line `tests:`. The proposal comes back with them under a new code, without a model; the old code agrees to nothing, and nothing runs before the new yes.
@@ -2224,15 +2226,17 @@ more than 133 characters fails its test, where its end was cut off before and no
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. A task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one; on another system it reads with the account that the user named, or asks. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
-- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
+- **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
   are wrong. A second call of a model
-  adds tests from the user's words and from what was read of the site, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
+  adds tests from the user's words and from what was read, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
 - **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a model server that refuses the key or does not know the model, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
   same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when; after an hour a silent system lets its tasks wait too.
-- **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
+- **What z/OS refuses,** to start a run or to delete one, is sent three times at most, however often the worker starts, and only once where it says "not authorized", as with [reads](deploy.md#zos-no-lists): refusals add up and can suspend the user of the test runs. Then the
+  task waits with the reason on its page, and `go on` allows as many again. What was not deleted is tried again once a day, and every ten minutes of the first day while a job may hold it. Over z/OSMF "not authorized" is not known and counts as another refusal.
+- **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing or are cut at the length limit, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
   answered from what is there, without another run. It hands in with a reply without a call, once every file is written and one has changed since the last check.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
 - **What a page of the end says:** what was not tested, what was asked for after the yes, which tests the yes left out and whether they had failed, the files, and until when they are kept. If later work does not

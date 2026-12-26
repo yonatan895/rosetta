@@ -137,6 +137,11 @@ def test_an_order_of_who_has_a_system_with_two_accounts_says_which_or_does_nothi
     assert goal("new task on SYST as billing: count") == ("SYST as billing", "count") and goal("tasks on SYST as pay") == ("SYST as pay", "")
     assert goal("new task on SYST: count") == goal("tasks on SYST") == which
     assert [call.system for call in my_tasks.order("my tasks on SYST", mine, (), "a" * 64)] == ["SYST as pay", "SYST as billing"]
+    # A question orders nothing. The line in its answer holds the account that it named, or none.
+    for question, line in (("stop program on SYST as pay-2?", "stop program on SYST as pay-2"), ("stop program on SYST as pay-3?", "stop program on SYST"),
+                           (f"agree {code} on SYST as pay, or not?", f"agree {code} on SYST as pay")):
+        said = program_orders.order(question, [], dict.fromkeys(("SYST as pay", "SYST as pay-2"), ("rexx",)), "a" * 64)
+        assert said == program_orders.NOT_ALONE.format(example=line), question
     # Who has it with one account writes and reads the system alone, and what stands behind it is no account.
     assert asked("jobs on SYST as pay") is None and asked("jobs on SYST") == ("SYST", {"action": "jobs"})
     assert "looks like an order" in asked(f"assemble this on SYST as pay{code_block}")

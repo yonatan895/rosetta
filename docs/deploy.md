@@ -2822,7 +2822,7 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
   deletes what is left of its runs on z/OS.
 - **Log lines** have `"request_id":"goals"`, and those of its reads the audit tag, as the agent's: codes, counts and states, no goal, program or text of a manual.
 - **To turn it off,** let somebody who may have programs written on each system stop its tasks: `tasks on SYST`, then `stop task CODE`. The list has the newest 20; older ones their owners find with `my tasks`.
-  Leave the pod until the newest `"action":"tidy"` line of its log, written after the last stop, has `"left":0`; the next line can take 10 minutes. Only this worker deletes what the runs left on z/OS. Then set
+  Leave the pod until the newest `"action":"tidy"` line of its log, written after the last stop, has `"left":0`; the next line can take 10 minutes, and a day where z/OS refused a deletion. Only this worker deletes what the runs left on z/OS. Then set
   `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more.
 - **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it.
 
