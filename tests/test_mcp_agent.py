@@ -427,13 +427,14 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     step0, ordinary = stream.split("await _attach_zos_observation(")[1:]
     assert re.search(r"\bstep=0\b", step0.split(")")[0])
     assert not re.search(r"\bstep=", ordinary.split(")")[0])
-    # The tool-research stage, the only caller of a model-chosen read, is entered from the
-    # chat stream alone, and the live call it makes is the one audited read.
+    # The tool-research stage, the agent's only caller of a model-chosen read, is entered from the
+    # chat stream alone. The worker of the goals is the other caller, and the live call of both is
+    # the one audited read.
     assert app_source.count("_attach_tool_research(") == 2  # its definition and the chat stream
     assert stream.count("await _attach_tool_research(") == 1
-    assert referencing("read_named") == ["agent/app.py", "agent/live_state.py", "agent/site_map_check.py"]
-    assert app_source.count("read_named") == 2  # its import and the stage's read
-    assert "read_named" in inspect.getsource(app_mod._attach_tool_research)
+    assert referencing("read_named") == ["agent/live_reads.py", "agent/live_state.py", "agent/site_map_check.py"]
+    assert referencing("read_live(") == ["agent/app.py", "agent/live_reads.py", "goals/reads.py"]
+    assert app_source.count("read_live(") == 1 == inspect.getsource(app_mod._attach_tool_research).count("read_live(")
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
     # The chat preparation (the local checks and all the remote work before the answer)
