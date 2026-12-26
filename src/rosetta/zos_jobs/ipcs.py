@@ -143,6 +143,7 @@ _TAKEN_RE = re.compile(r"([0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2})
 _SPACE_RE = re.compile(r"\bASID\.+ +([0-9A-F]{4})\b")
 _JOB_RE = re.compile(r"\bJOBNAME +([A-Z#$@*][A-Z0-9#$@*]{0,7})\b")
 _BLOCK_PSW_RE = re.compile(rf"\bOPSW\.+ +({_WORD}) +({_WORD})")
+_COMPLETION_RE = re.compile(r"\bCMP\.+ +([0-9A-F]{2})([0-9A-F]{3})([0-9A-F]{3})\b")
 _ENTRY_RE = re.compile(rf"\bEP\.+ +(\S+).*?\bENTPT\.+ +({_WORD})")
 _LEVEL_RE = re.compile(r"Dump of z/OS +([0-9][0-9.]*(?:-[0-9]+)?)\s*-\s*level (differs|same)", re.IGNORECASE)
 _IPCS_RE = re.compile(r"BLS21001I IPCS for z/OS +([0-9][0-9.]*(?:-[0-9]+)?)")
@@ -175,6 +176,7 @@ class DumpScan:
     _strange: int | None = None  # lines of another form since the last row of the traceback; None outside one
     _entries: list[tuple[str, int]] = field(default_factory=list)
     _block_psw: list[tuple[str, str]] = field(default_factory=list)
+    _completions: list[str] = field(default_factory=list)  # of the tasks: system or user, and the code
     _heads: list[str] = field(default_factory=list)  # the lines that can speak of the levels
 
     def add(self, line: str) -> bool:
@@ -236,6 +238,9 @@ class DumpScan:
             self._facts.setdefault("Job", found[1])
         if not self._asid and (found := _SPACE_RE.search(line)):
             self._asid = found[1]
+        if (found := _COMPLETION_RE.search(line)) and (found[2] + found[3]).strip("0"):
+            code = f"system {found[2]}" if found[2] != "000" else f"user {int(found[3], 16)}"
+            self._completions += [code] if code not in self._completions else []
         if found := _BLOCK_PSW_RE.search(line):
             self._block_psw.append((found[1], found[2]))
         if found := _ENTRY_RE.search(line):
@@ -260,6 +265,10 @@ class DumpScan:
 
     # --- what is told
 
+    @property
+    def _abend(self) -> bool:
+        return any(says.startswith("Abend code") for says in self._facts)
+
     def _levels(self) -> tuple[str | None, str, str]:
         text = " ".join(self._heads)
         level, own = _LEVEL_RE.search(text), _IPCS_RE.search(text)
@@ -268,6 +277,8 @@ class DumpScan:
     def lines(self) -> tuple[str, ...]:
         """What the reports of a first look say, one fact on a line."""
         lines = [f"{says}: {self._facts[says]}" for says in _TOLD if says in self._facts]
+        if not self._abend and self._completions:
+            lines.insert(0, f"Completion code in the control block of the task: {', '.join(self._completions[:4])}")
         if self._psw:
             psw, length, code = self._psw
             lines.append(f"PSW: {psw}" + (f", instruction length {length}" if length else "") + (f", interrupt code {code}" if code else ""))
@@ -307,4 +318,4 @@ class DumpScan:
             name=self.name, section=asked, level=level, its_level=its_level, ipcs_level=ipcs_level, codes=tuple(self.codes),
             missing=tuple(report.says for name, report in wanted.items() if name not in self.made),
             nothing=not self.made.intersection(wanted), whole="END" in self.marks, storage=bool(asked and SECTIONS[asked].storage),
-            abend=any(says.startswith("Abend code") for says in self._facts), at=at, asid=self._asid if at else "")
+            abend=self._abend or bool(self._completions), at=at, asid=self._asid if at else "")

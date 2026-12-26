@@ -112,6 +112,10 @@ def test_a_first_look_tells_the_abend_its_place_the_registers_and_the_traceback(
     # Another request finds the same by the id alone, and the list says what the job was for.
     assert system.result(report.job_id, within_s=5).text == report.text
     assert f"{report.job_id}: dump, sent " in told_jobs(system.jobs(within_s=5))[1]
+    # Without the report on the error the task's own control block has the code.
+    zos.run = Ipcs(FIRST | {"FAILDATA": [], "KEYFIELD": [*KEYFIELD, "    CMP...... 80000FC7  PKF...... 80"]})
+    other = system.dump(DUMP, within_s=5)
+    assert other.text[0] == "Completion code in the control block of the task: system 0C7, user 4039" and "no abend code" not in told(other)
 
 
 def test_storage_is_shown_only_in_a_section_that_was_asked_for_and_passwords_never(zos, user):  # noqa: F811
@@ -148,7 +152,7 @@ LATER = ["BLS21001I IPCS for z/OS 02.04.00-0", "BLS18224I Dump of z/OS 02.05.00-
     (Ipcs(FIRST, head=[]), None, None, "IPCS does not say whether its level fits the dump."),
     (Ipcs(FIRST | {"CEEDUMP": ["BLS18104I Symbol CEECAA not found"]}), None, None,
      "IPCS made no report of the traceback of Language Environment. Only a program under Language Environment has a traceback."),
-    (Ipcs(FIRST | {"FAILDATA": []}), None, None,
+    (Ipcs(FIRST | {"FAILDATA": [], "KEYFIELD": [line.replace("940C7000", "00000000") for line in KEYFIELD]}), None, None,
      "It names no abend code: a dump that an operator or a trap asked for has none. IPCS made no report of the data of the error."),
     (Ipcs(FIRST, ends=False), None, None, "The output stops before the end of the IPCS session, so something can be missing."),
     (Ipcs({}, head=[], tso=["IKJ56228I DATA SET PAY.DUMP.D361 NOT IN CATALOG OR CATALOG CAN NOT BE ACCESSED"]), None, Reason.NO_REPORT,

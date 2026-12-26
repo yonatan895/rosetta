@@ -40,7 +40,7 @@
 ## What a real system must show
 
 1. The job ends, and IPCS runs in batch for a user without a TSO session.
-2. A `SYSMDUMP` has the data of the error in `STATUS FAILDATA`. If not, module and PSW come from the task's control blocks alone.
+2. A `SYSMDUMP` has the data of the error in `STATUS FAILDATA`. If not, the completion code and the PSW come from the task's control blocks alone.
 3. The headings and columns are as the books show them, above all those of the traceback and of the messages about levels.
 4. 5 minutes of processor time, 128 MB and 10 cylinders with extensions are enough for a large dump.
 
