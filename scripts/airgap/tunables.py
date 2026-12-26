@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Site tunables: where a Setting an operator may set is declared.
 
-scripts/airgap/operator_keys.py stays the one registry of operator keys; this module is
+scripts/airgap/key_table.py stays the one registry of operator keys; this module is
 where a new tunable is declared, and each declaration becomes an entry of that one registry.
 
 Strictly stdlib-only (`python3 -I`-safe on the bastion). One entry in TUNABLES is the whole

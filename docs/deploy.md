@@ -2949,7 +2949,7 @@ stays, unused.
 <a id="key-birth-rule"></a>
 ### For people who add a key
 
-`scripts/airgap/operator_keys.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
+`scripts/airgap/key_table.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
 key, derived value or fixed rule does the job.
 
 1. Add one entry with its `lifecycle`. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`)
