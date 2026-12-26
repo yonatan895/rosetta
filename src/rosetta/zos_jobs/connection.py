@@ -157,7 +157,8 @@ class JobConnection(Protocol):
         """Every data set under the prefix, or an error: never a part of them."""
 
     def under(self, path: str) -> tuple[Sequence[str], bool]:
-        """The data sets under a path, and whether these are all. After a part of them the session is over."""
+        """The data sets under a path, and whether these are all. After a part of them the session is over. FTP: a refused list looks like an empty
+        one, and only `said` tells them apart."""
 
     def delete(self, name: str) -> bool: ...
 
@@ -184,8 +185,8 @@ class JobConnection(Protocol):
         """FTP: z/OS refused a command on a job here, so this session asks for no other job, and each reads as one that is not there."""
 
     def said(self, exc: BaseException | None = None) -> Said | None:
-        """What the system answered to the last request, after an operation that raised this or came back with None or False. None where no
-        answer came, or a good one."""
+        """What the system answered to the last request, after an operation that raised this or came back with None, False or an empty list. None
+        where no answer came, or a good one."""
 
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""
