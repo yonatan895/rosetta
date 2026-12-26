@@ -1709,7 +1709,7 @@ class Lift:
     def x_EX(self, k: Any, st: Any) -> None:
         p = self.ea(st, k.b2, k.d2, k.x)
         n = st.r[k.r1]
-        i = disasm.one(self.t, p[2]) if p and p[0] == "p" and p[1] == "M" else None
+        i = disasm.one(self.p.m, p[2]) if p and p[0] == "p" and p[1] == "M" else None
         prov = st.rp[k.r1] | {k.at}
         if i is None or n is None or i.fmt != "SS1" or n[0] in ("p", "cell"):
             self.unknown(k, "executed instruction not followed")

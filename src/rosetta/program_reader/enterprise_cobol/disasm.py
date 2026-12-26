@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from rosetta.program_reader import instructions
+from rosetta.program_reader.enterprise_cobol.module import Module
 
 MASK_FIRST = ("BC", "BCR", "BRC", "BRCL")
 
@@ -24,16 +25,16 @@ class Ins:
     l2: Any
     at: int
     size: int
-    t: Any
+    m: Module
     facts: str
     fmt: str
     op: str
-    __slots__ = ("at", "b1", "b2", "d1", "d2", "facts", "fmt", "i", "l1", "l2", "op", "r1", "r2", "size", "t", "target", "x")
+    __slots__ = ("at", "b1", "b2", "d1", "d2", "facts", "fmt", "i", "l1", "l2", "m", "op", "r1", "r2", "size", "target", "x")
 
     @property
     def raw(self) -> Any:
         """what the table says of it; made again when it is asked for, because it is long"""
-        return instructions.decode(self.t, self.at)
+        return self.m.instruction(self.at)
 
     def text(self) -> str:
         """as an assembler programmer writes it, with registers by number and the target of a branch as an offset"""
@@ -48,13 +49,13 @@ class Ins:
         return f"{self.raw.name:7} {','.join(out)}".rstrip()
 
 
-def one(t: Any, o: int) -> Any:
+def one(m: Module, o: int) -> Any:
     """The instruction at offset o, or None. Lengths are real lengths; a mask stands where the machine has it, in r1 or r2."""
-    k = instructions.decode(t, o)
+    k = m.instruction(o)
     if k is None:
         return None
     q = Ins()
-    q.t, q.at, q.size, q.op, q.facts = t, o, k.size, k.name, k.facts
+    q.m, q.at, q.size, q.op, q.facts = m, o, k.size, k.name, k.facts
     q.r1 = q.r2 = q.x = q.b1 = q.d1 = q.l1 = q.b2 = q.d2 = q.l2 = q.i = q.target = None
     regs = [v for a, v in k.operands if a in "rpfvac"]
     nums = [v for a, v in k.operands if a in "us"]

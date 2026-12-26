@@ -324,7 +324,7 @@ def storage(p: Program) -> None:
 
     while steps < 200000:
         steps += 1
-        k = disasm.one(t, pc)
+        k = disasm.one(p.m, pc)
         if k is None:
             p.gaps.append(f"routine that fills in the addresses: stopped at {pc:X}")
             break

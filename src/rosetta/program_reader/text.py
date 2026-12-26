@@ -29,6 +29,8 @@ HALF = {"LH", "AH", "SH", "CH", "MH", "LHY", "STH"}
 LINE_MAX = 160
 LINES_MAX = 200  # of one part
 NOT_SET = "set by nothing seen here"
+ELSEWHERE = "Asterisks from another section can stand for hidden bytes too."
+ASTERISKS = re.compile(r"\*\*|5C5C|'\*'|'5C'")
 GOES_ON_ROOM = 120  # characters kept for the line that says where a part goes on
 COBOL_ROOM = 6000  # characters of the overview of one COBOL program
 COBOLS_ROOM = 30_000  # of all of them together
@@ -71,12 +73,20 @@ class Text:
         self.returns = functools.cache(self._returns)
         self.cobol = functools.cache(self._cobol)
         self.as_cobol = functools.cache(self._as_cobol)
+        self.behind_words: dict[int, set[int]] = {}  # section told as COBOL: the places behind a key word where its instructions stand
 
     def _as_cobol(self, number: int) -> tuple[list[str], int]:
         """The overview of a section that is told as COBOL, and the bytes of its instructions; nothing for all others."""
         mine = [s.number for s in self.m.sections.values() if enterprise_cobol.is_yours(self.m, s)]
-        told = enterprise_cobol.told(self.m, self.m.sections[number], None, self.until) if number in mine else None
+        told = self.told(self.m.sections[number])
         return (told.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), told.followed) if told else ([], 0)
+
+    def told(self, s: Section, at: int | None = None) -> enterprise_cobol.views.Compiled | None:
+        """The programs of a section as COBOL; None for all others."""
+        told = enterprise_cobol.told(self.m, s, at, self.until) if enterprise_cobol.is_yours(self.m, s) else None
+        if told:
+            self.behind_words[s.number] = told.instructed(self.m.hidden)
+        return told
 
     def _flow(self, number: int) -> flow.Flow:
         return flow.follow(self.m, self.m.sections[number])
@@ -112,6 +122,8 @@ class Text:
         b = m.text[at:at + (length or 4)]
         if not b:
             return ""
+        if m.hides(at, len(b)):
+            name = ""  # no number is made of asterisks
         if name in PACKED and re.fullmatch("[0-9]+[a-f]", b.hex()):
             return "P'{}{}'".format("-" if b.hex()[-1] in "bd" else "", b.hex()[:-1].lstrip("0") or "0")
         if name in FULL and len(b) == 4:
@@ -133,6 +145,27 @@ class Text:
         """An address constant that leads into the module."""
         r = self.cells.get(at) or self.cells.get(at + 1)
         return int.from_bytes(self.m.text[r.at:r.at + r.length], "big") if r and r.to not in self.m.externals and r.at + r.length == at + 4 else None
+
+    def hidden(self, sections: Sequence[Section], followed: Sequence[Section], base: int = 0) -> list[str]:
+        """A line that says which bytes of these sections are hidden; an instruction that the program is followed to is none of them."""
+        runs: list[tuple[int, int]] = []
+        for s in sections if self.m.hidden else ():
+            code = self.instructed(s) if s in followed else ()
+            for at in sorted(a for a in self.m.hidden if s.holds(a) and a not in code):
+                start = runs.pop()[0] if runs and runs[-1][1] == at - 1 else at
+                runs.append((start, at))
+        places = first([f"{a - base:04X} to {b - base:04X}" for a, b in runs], 8)
+        return [f"Hidden as possible secrets, for the word in front of them: bytes {places}. An asterisk, X'5C', stands for each; a number made of them is not the real one."] if runs else []
+
+    def elsewhere(self, s: Section, text: str) -> str:
+        """The text about a section, with a line at its end where it may show hidden bytes of another one."""
+        return text + ("\n" + ELSEWHERE if ASTERISKS.search(text) and any(not s.holds(at) for at in self.m.hidden) else "")
+
+    def instructed(self, s: Section) -> set[int]:
+        """The bytes of the instructions found in a section."""
+        if s.number in self.behind_words:
+            return self.behind_words[s.number]
+        return {b for at, i in self.flow(s.number).code.items() for b in range(at, i.end)}
 
     # --- what a call or a service is given
     def dcb(self, d: int) -> str:
@@ -418,6 +451,7 @@ class Text:
                 out += cobol.described(m.text, at)
             if section in looked and enterprise_cobol.is_yours(m, section):
                 out.append(NOT_UNDERSTOOD)
+        out += self.hidden(sections, looked)
         looked = [s for s in looked if s not in told]
         cobols = [s for s in looked if self.flow(s.number).frames]
         # Of the sections of the run-time library that the binder adds to a COBOL program nothing more is said.
@@ -558,21 +592,26 @@ class Text:
             return meant, True
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
+        told = self.told(s)
+        head = "\n".join([head, *self.hidden([s], [s], s.at)])
+        if told:
+            text, whole = told.part(start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            return self.elsewhere(s, text), whole
         if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s, None, self.until):
-                return told.part(start, head, LINES_MAX, room)
             head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
         if f.code and not f.frames:
-            return statements.part(self, s, start, head, LINES_MAX, room)
+            text, whole = statements.part(self, s, start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            return self.elsewhere(s, text), whole
         out: list[str] = []
-        room -= len(head) + GOES_ON_ROOM
+        room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)
         for at, line in self.lines(s, start, brief=True):
             room -= len(line) + 1
             if len(out) == LINES_MAX or room < 0:
-                return "\n".join([head, f"Lines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones.", *out]), False
+                head += f"\nLines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones."
+                return self.elsewhere(s, "\n".join([head, *out])), False
             out.append(line)
-        return "\n".join([head, *out]), True
+        return self.elsewhere(s, "\n".join([head, *out])), True
 
     def place(self, name: str, offset: int, there: bytes, before: int = 14, after: int = 5) -> str:
         """Around an offset that a message or a dump gives. `there`: the bytes that the dump shows at the PSW."""
@@ -580,14 +619,19 @@ class Text:
         if isinstance(meant, str):
             return meant
         s, at = meant[0], meant[0].at + meant[1]
+        told = self.told(s, at - s.at)
         out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
-        if there and self.m.text[at:at + len(there)] == there:
+        out += self.hidden([s], [s], s.at)
+        same = self.m.stands(at, there, self.instructed(s))
+        if there and same:
             out.append("The bytes given stand at this place.")
+        elif there and same is None:
+            out.append("The bytes given were not compared: some of those that stand at this place are hidden.")
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
+        if told:
+            return self.elsewhere(s, "\n".join([*out, *told.place(at - s.at)]))
         if enterprise_cobol.is_yours(self.m, s):
-            if told := enterprise_cobol.told(self.m, s, at - s.at, self.until):
-                return "\n".join([*out, *told.place(at - s.at)])
             out.append(NOT_UNDERSTOOD)
         f = self.flow(s.number)
         failed = next((i for back in (2, 4, 6) if (i := f.code.get(at - back)) and i.end == at), None)
@@ -603,7 +647,7 @@ class Text:
             out.append("The instruction before is an EXECUTE: the one that failed may be its target.")
         if (i := failed or f.code.get(at)) and set("ls") & set(i.facts):
             out += self.operands(f, i)
-        return "\n".join(out)
+        return self.elsewhere(s, "\n".join(out))
 
     def operands(self, f: flow.Flow, i: instructions.Instruction) -> Iterator[str]:
         """What is known of the storage an instruction works on."""
