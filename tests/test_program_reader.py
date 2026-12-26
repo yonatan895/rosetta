@@ -271,9 +271,10 @@ def test_a_field_whose_address_is_handed_on_has_only_a_first_value() -> None:
     "D502C0603000 4770C012 1BFF 07FE",  # CLC 60(3),0(3), BNE
     "41100D01 D70710001000 D502C0603000 4770C01C 1BFF 07FE",  # before it XC 0(8,1),0(1) for storage that is not the program's
 ], ids=["only-compared", "beside-a-store-elsewhere"])
-def test_a_literal_that_nothing_can_reach_stands_alone(code: str) -> None:
+def test_a_literal_too_is_told_as_what_stands_there_at_first(code: str) -> None:
+    """No way to a store can be ruled out: an address reckoned from an instruction in front of the place, or left in a register by a service, reaches it too."""
     program = _laid(0x68, {0: _code(code), 0x60: ebcdic("ABC")})
-    assert "if C'ABC' = bytes(R3, 3):" in program.part("QTSTMAIN", 0, 9000)[0] and "D0060(3),0(R3)  ; C'ABC'" in program.place("QTSTMAIN", 0xC, b"")
+    assert "if bytes(D0060, 3) (at first C'ABC') = bytes(R3, 3):" in program.part("QTSTMAIN", 0, 9000)[0] and "D0060(3),0(R3)  ; at first C'ABC'" in program.place("QTSTMAIN", 0xC, b"")
 
 
 STORES = {"MVHI": "E54CC0600007", "ASI": "EB01C060006A", "LAA": "EB34C06000F8", "CSY": "EB34C0600014", "STAM": "9B34C05C", "STMH": "EB34C05C0026", "STMY": "EB34C05C0090", "MVGHI": "E548C05C0007",
