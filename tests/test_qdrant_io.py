@@ -1,5 +1,6 @@
 """Collection schema tests with a recording fake client (no Qdrant needed)."""
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -1008,6 +1009,21 @@ def test_uncompressed_reads_ask_every_request_of_the_ingest_clients_for_identity
         client = page_workers.worker_client()
     request = client.http.client._client.build_request("POST", "http://127.0.0.1:9/collections/c/points/scroll")
     assert request.headers["accept-encoding"] == "identity"
+
+
+def test_a_page_worker_writes_no_line_for_each_request_to_the_store(monkeypatch, caplog):
+    """The store's client, httpx, writes one at INFO; the helper processes leave it out as the run itself does."""
+    from rosetta.ingest import page_workers
+
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda: None)  # it would take caplog's handler away
+    monkeypatch.setattr(page_workers, "_settings", None)
+    monkeypatch.setattr(page_workers, "_exit_with_parent", lambda parent: None)
+    with caplog.at_level("INFO"):
+        logging.getLogger("httpx").setLevel(logging.NOTSET)
+        page_workers._init_worker(_settings(), logging.INFO)
+        for name in ("httpx", "ingest"):
+            logging.getLogger(name).info("HTTP Request: POST")
+    assert [record.name for record in caplog.records] == ["ingest"]
 
 
 def _copy(server, monkeypatch, branch, **overrides):

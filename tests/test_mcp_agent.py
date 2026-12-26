@@ -707,6 +707,7 @@ def test_what_a_bridge_without_lists_says_of_a_name_reaches_the_answer_as_its_fi
     client = _client(lambda _request: _text(f"{code}: 550 READER secret-detail", error=True), zowe_mcp_security_product_decides="datasets")
     obs = _docs("Read USER.TEST.DATA", client, "ab" * 32, zowe_mcp_security_product_decides="datasets")
     assert (obs.outcome, obs.code, obs.body, obs.target) == (outcome, code, "", "USER.TEST.DATA")
+    assert (obs.shortfall() == "refused") is (code not in ("is_library", "not_on_spool"))
     assert obs.notice() == _not_used(obs, message)
 
 

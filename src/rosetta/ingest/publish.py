@@ -1007,7 +1007,7 @@ class RebuildCopy:
                  *, on_skip: Callable[[], None]) -> None:
         self._client, self._settings, self._live, self._rules_v = client, staging_settings, live, rules_v
         # Called once when the copy is found unneeded, before the staging is created: the caller
-        # records it where an earlier release reads it (PUBLISH_STATE_GUARD_FIELDS).
+        # records it where an earlier release reads it (PUBLISH_STATE_GUARDS).
         self._on_skip = on_skip
         self._record: Any = None
         self._read = False

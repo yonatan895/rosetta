@@ -5,6 +5,7 @@ it was written from, or an earlier one, whatever anybody writes into it."""
 from __future__ import annotations
 
 import json
+import sys
 import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
@@ -747,7 +748,10 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 
 
 def _kinds(base=SourceResult):
-    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
+    """Each kind once: `slots=True` makes the class anew, and until the garbage collector has run the first one is
+    a subclass too. Only the new one is what its module holds."""
+    found = [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
+    return [one for one in found if getattr(sys.modules[one.__module__], one.__name__) is one]
 
 
 def _source(first, last):

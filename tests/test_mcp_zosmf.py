@@ -516,6 +516,15 @@ def test_a_part_that_lacks_a_name_does_not_say_that_the_name_is_missing(wired, a
         assert found.startswith(words) and (words or "No matching jobs." in found)
 
 
+@pytest.mark.parametrize(("row", "says", "line"), [
+    ({"dsname": "A.LIB.Y"}, {"moreRows": True}, "names may be missing"), ({"other": 1}, {}, "could not be read as a matching data set name: 1."),
+], ids=["cut", "a-row-without-a-name"])
+def test_a_list_without_a_fitting_name_is_no_absence_when_a_part_is_missing(wired, row: Answer, says: Answer, line: str) -> None:
+    rows = _right("entry", [{"dsname": "A.LIB.X"}, row], **says)
+    words = _words(wired({"pattern": "A.L*"}, {"entry": _wire(200, _KINDS[0], rows)}))
+    assert "No matching data set name is shown." in words and line in words
+
+
 def test_a_data_set_that_only_begins_other_names_is_not_there(up) -> None:
     """The first look is cut after two names; the second one is whole, and only that one proves it."""
     for style in ("book", "seen"):

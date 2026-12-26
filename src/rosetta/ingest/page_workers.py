@@ -34,8 +34,10 @@ log = logging.getLogger("ingest")
 # A worker whose parent is gone (killed, OOM) exits within this many seconds instead of
 # finishing its page as an orphan.
 _PARENT_POLL_S = 1.0
-# One INFO line per HTTP request would flood the worker's stderr, as in the parse workers.
-_QUIET_LOGGERS = ("httpx2",)
+# One INFO line per HTTP request: contextual ingest sends one per chunk, and the store's client
+# (httpx) several per document, so these stay out of the output of an ingest; the embed
+# diagnostics report requests by count and failure.
+_CLIENT_LOGGERS = ("httpx", "httpx2")
 
 _settings: Settings | None = None
 _client: QdrantPoints | None = None
@@ -81,14 +83,19 @@ def _exit_with_parent(parent: int) -> None:
     os._exit(1)
 
 
+def quiet_request_lines(level: int) -> None:
+    """Called in every process of an ingest: the run itself, its parse workers and its page workers."""
+    for name in _CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
+
+
 def _init_worker(settings: Settings, level: int) -> None:
     global _settings
     from rosetta.logs import configure_logging
 
     configure_logging()
     logging.getLogger().setLevel(level)
-    for name in _QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(max(level, logging.WARNING))
+    quiet_request_lines(level)
     _settings = settings
     threading.Thread(target=_exit_with_parent, args=(os.getppid(),), daemon=True).start()
 

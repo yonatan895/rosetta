@@ -1227,8 +1227,8 @@ on nothing writes to the build, not even `--reingest`; a rerun only checks it. T
 change, the loss of a whole document with its marker included. It does not stop an administrator who
 rewrites both.
 
-**Source catalog** (`catalog.py`). One entry per document revision lets `GET /v1/sources` and
-`sources_list` answer without reading every passage: ids, title, product, version, number of
+**Source catalog** (`catalog.py`). One entry per document revision lets `GET /v1/sources` answer
+without reading every passage: ids, title, product, version, number of
 passages, first and last page with their printed labels, pages that hold text. The fields lie under
 `entry`, because readers of the control collection take a `doc_id` at the top level for a completion
 marker. Writer and reader share `decode_catalog_point`. A document whose page numbers or labels it cannot

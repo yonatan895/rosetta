@@ -1874,7 +1874,8 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 | Row of the probe | What to do |
 |---|---|
 | `zos.jes_interface_level2` `fail`, `jes_refused` | The z/OS user has no JES interface over FTP. Leave the tools off until the z/OS team enables it |
-| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26). In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| The same, and `settings` names `JESOWNER` | By job id, too, only the user's own jobs whose name begins with its id are found. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26) |
 | `zos.jes_spool_mapping` not `pass` | The job log does not stand where it should. Leave `jes_spool_read` off |
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most

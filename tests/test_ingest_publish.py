@@ -5852,6 +5852,19 @@ def test_a_carried_passage_that_live_did_not_seal_is_never_published(
     assert embedded == ({DOC_A, DOC_B} if where == "live" else {DOC_A})
 
 
+def test_a_build_whose_live_loses_its_control_record_is_never_published_without_the_proof(tmp_path, monkeypatch):
+    """What the build carried can then be compared with nothing: the run ends and nothing is switched."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    _then(monkeypatch, run_ingest, "_run_impl", lambda: fake.collections.update({gen1 + "__completions": []}))
+    with pytest.raises(RuntimeError, match="live build controls"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1
+
+
 def test_a_refused_proof_embeds_again_exactly_the_documents_that_differ(tmp_path, monkeypatch, capsys):
     """After the copy one passage is lost, one is there twice, one has another text and one another
     vector, each in a document of its own. The same run embeds these again, with a record that an earlier
