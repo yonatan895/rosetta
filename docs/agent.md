@@ -2221,9 +2221,9 @@ more than 133 characters fails its test, where its end was cut off before and no
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
-- **What it says of tests:** Rosetta never tells the model that writes the programs of a test that is held back; words that its user writes, it reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
+- **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
   are wrong. A second call of a model
-  adds tests from the user's words and from what was read of the site, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
+  adds tests from the user's words and from what was read, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
