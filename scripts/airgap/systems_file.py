@@ -5,6 +5,7 @@
   systems_file.py ENV_FILE NAME CLI_KEYS   print the shell assignments common.sh evaluates
   systems_file.py --connectors             print "DEPLOYMENT USER_SECRET TOKEN_SECRET" for each connector
   systems_file.py --program-keys           print the Secret with the model's key, for each connector with programs
+  systems_file.py --goals-secret           print the Secret of the worker that reaches goals, or an empty line
   systems_file.py --describe PREFIX        print what validate and deploy show
 
 ZOS_SYSTEMS_FILE names the file; common.sh runs this right after the operator file. Each entry is held
@@ -343,8 +344,8 @@ def load(text: str) -> dict[str, Any]:
     """The file as `default` and `connectors`, checked for what only the whole file shows."""
     root = models_file.tree(text)
     blocks = {key.text: value for key, value in models_file.fields(root, "the file")} if root.kind == "mapping" else {}
-    if "connectors" not in blocks or not set(blocks) <= {"connectors", "default_system", "languages"}:
-        raise models_file.Refused(root.line, "the file must hold connectors and may hold default_system and languages, and nothing else")
+    if "connectors" not in blocks or not set(blocks) <= {"connectors", "default_system", "goals", "languages"}:
+        raise models_file.Refused(root.line, "the file must hold connectors and may hold default_system, goals and languages, and nothing else")
     own = _languages(blocks["languages"]) if "languages" in blocks else {}
     body = blocks["connectors"]
     if body.kind != "mapping" or not 0 < len(body.pairs) <= CONNECTORS_MAX:
@@ -369,10 +370,13 @@ def load(text: str) -> dict[str, Any]:
                                                     "its own, so that no two processes hold one password")
             secret_of[secret] = f"connectors.{key.text}.{field}"
         connectors.append(entry)
+    key_of: dict[str, str] = {}  # the connectors may share one: it is a key for this work, whatever system does it
     for entry in connectors:
-        if (programs := entry.get("jobs", {}).get("programs")) and programs["key_secret"] in secret_of:
-            raise models_file.Refused(body.line, f"connectors.{entry['id']}.jobs.programs.key_secret is the Secret of "
-                                                 f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
+        if programs := entry.get("jobs", {}).get("programs"):
+            if programs["key_secret"] in secret_of:
+                raise models_file.Refused(body.line, f"connectors.{entry['id']}.jobs.programs.key_secret is the Secret of "
+                                                     f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
+            key_of[programs["key_secret"]] = f"connectors.{entry['id']}.jobs.programs.key_secret"
     default = _system(blocks["default_system"], "default_system") if "default_system" in blocks else ""
     if default and default not in system_of:
         raise models_file.Refused(blocks["default_system"].line, "default_system names a system that no connector speaks for")
@@ -382,7 +386,27 @@ def load(text: str) -> dict[str, Any]:
     # Once for all connectors, because one string of the environment holds all that the stages of a run get.
     named = dict.fromkeys(name for entry in connectors if (programs := programs_of(entry)) for name in programs["languages"])
     return {"default": default, "connectors": connectors, "own": [name for name in named if name in own],
-            "described": {name: held for name in named if (held := own.get(name) or ours(name))}}
+            "described": {name: held for name in named if (held := own.get(name) or ours(name))},
+            **({"goals": _goals(blocks["goals"], connectors, secret_of | key_of)} if "goals" in blocks else {})}
+
+
+def _goals(node: models_file.Node, entries: Sequence[Mapping[str, Any]], secret_of: Mapping[str, str]) -> dict[str, Any]:
+    """The worker that reaches goals (ADR-0029): it has its programs tested by the connectors with a programs block."""
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, "goals must be a mapping of fields")
+    given = {}
+    for key, value in models_file.fields(node, "goals"):
+        if key.text not in ("enabled", "secret"):
+            raise models_file.Refused(key.line, "a field that goals does not take (docs/deploy.md#goals)")
+        given[key.text] = models_file.leaf(value, _TEXT if key.text == "secret" else {"type": "boolean"}, f"goals.{key.text}")
+    held = {"enabled": given.get("enabled") == "true", "secret": given.get("secret", "")}
+    if not held["secret"]:
+        raise models_file.Refused(node.line, "goals must set secret, the Secret with goals-token and llm-api-key")
+    if held["secret"] in secret_of:
+        raise models_file.Refused(node.line, f"goals.secret is the Secret of {secret_of[held['secret']]}: it must have its own")
+    if held["enabled"] and not any(entry["enabled"] and programs_of(entry) for entry in entries):
+        raise models_file.Refused(node.line, "goals needs a connector whose jobs.programs is on: the programs of a goal are tested there")
+    return held
 
 
 def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: Sequence[str]) -> str:
@@ -425,6 +449,14 @@ def in_fields(message: str) -> str:
     """A refusal of the single-system rules, with the file's fields for the operator keys."""
     names = {**{key: field for field, (key, _) in FIELDS.items()}, GROUPS_KEY: "groups"}
     return re.sub("|".join(sorted(map(re.escape, names), key=len, reverse=True)), lambda m: names[m.group()], message)
+
+
+def goals_secret(values: Mapping[str, str]) -> str:
+    """The Secret of the worker that reaches goals, "" where none runs: a dry run would test nothing."""
+    def on(key: str) -> bool:
+        return values.get(key, "").lower() in ("true", "1", "yes")  # as bool_flag in common.sh
+    held = resolved(values).get("goals") or {}
+    return str(held["secret"]) if held.get("enabled") and on("ZOS_READ_ENABLED") and not on("ZOS_READ_DRY_RUN") else ""
 
 
 def require_known_systems(values: Mapping[str, str], site_map: str) -> None:
@@ -493,6 +525,11 @@ def describe(values: Mapping[str, str]) -> list[str]:
     lines += [f"  NOTE: jobs of {', '.join(names)} are all written under {prefix}. If two of these systems share disks or a catalog, each "
               "lists, counts and deletes the jobs of the other: give each a prefix of its own"
               for prefix, names in under.items() if len(names) > 1]
+    if goals := held.get("goals"):
+        lines.append("  goals: " + (
+            f"ON: the worker rag-goals reads with the rights of the user who gave a goal, writes programs and tests them on every system above with programs, for "
+            f"the same groups; token and model key from Secret {goals['secret']}" if goals_secret(values) else
+            "off (enabled: false)" if not goals["enabled"] else "off while z/OS reads are off or a dry run"))
     return lines
 
 
@@ -511,6 +548,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--connectors"]:
         for entry in connectors(os.environ):
             print(f"rag-mcp-ftp-{entry['id']}", entry["settings"]["ZOS_READ_SECRET"], entry["settings"]["ZOS_BRIDGE_TOKEN_SECRET"])
+        return 0
+    if argv[:1] == ["--goals-secret"]:
+        print(goals_secret(os.environ))
         return 0
     if argv[:1] == ["--program-keys"]:
         for entry in connectors(os.environ):

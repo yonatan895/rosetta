@@ -41,19 +41,21 @@ _FORMS: Final[Mapping[Action, str]] = {
     "program-mine": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?MY PROGRAMS{_ON}",
     "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
-    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}",
+    # Words behind the code change nothing: who stops something is in a hurry.
+    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W.*)?)",
     # The code is written out, as the id of a job is.
     "program-delete": rf"(?:DELETE|REMOVE) {_MY}PROGRAM {_CODE}{_ON}",
 }
 _ORDERS: Final = tuple((action, re.compile(form)) for action, form in _FORMS.items())
+_LOOKS: Final = ("program-mine", "program-list", "program-result")  # these change nothing, so a question may ask for them
+_CODES: Final = re.compile(rf"(?<!\w)(?:[0-9A-F]{{8}}|[0-9A-F]{{{CODE_CHARS}}})(?!\w)")  # of a task or of a program
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
     "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
     "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
-_YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
-_OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
+_OFFERED: Final = re.compile(rf"(?:write|says to what): `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
 
 # proposed 2026-12-24, as every text below
 WHICH: Final = "On which system? Nothing was done. Write it again and name one, for example: `{example}`. You may use: {systems}."
@@ -88,7 +90,7 @@ DRAFTED: Final = (
 )
 NOT_REACHED: Final = "The connector of {system} could not be reached or did not take this, so nothing was done. Send it again."
 NO_ANSWER: Final = "The connector of {system} was lost after it had this. It may have been done. Send it again: nothing is done twice."
-_FORM: Final = job_orders.fenced(("tests:", *proposal.EXAMPLE))
+FORM: Final = job_orders.fenced(("tests:", *proposal.EXAMPLE))
 
 
 @dataclass(frozen=True)
@@ -139,17 +141,20 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
     if found := _NEW.fullmatch("".join(job_orders.said([lines[first]]))):
         named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
         alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
+        # A question orders nothing. What stands behind a colon or below is its user's own text, whatever signs it holds.
+        asks = found["rest"].rstrip().endswith("?") and not found["rest"].startswith(":") and not job_orders.said(lines[first + 1:])
         # A word that is no language can belong to one too, as in "new batch program".
-        if alone and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
+        if alone and not asks and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
             return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
     blocks = job_orders.code_blocks(message)
     if blocks is None or blocks[0]:
         return None
     said = [job_orders.plain(line) for line in job_orders.said(blocks[1])]
     orders = [one for line in said if (one := _read_line(line)) is not None]
-    if len(said) == 1 and orders:
+    # A question changes nothing, and of two orders none is left out unsaid.
+    if len(said) == 1 and orders and (orders[0].action in _LOOKS or "?" not in message and len(_CODES.findall(said[0])) < 2):
         return orders[0]
-    if len(said) == 1 and _YES.fullmatch(said[0]):
+    if len(said) == 1 and proposal.YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
         return SAY_THE_CODE.format(line=offered[1]) if offered else None
@@ -185,7 +190,7 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
     try:
         request, tests = proposal.read(found.text)
         if not request:
-            return "\n\n".join([NO_REQUEST.format(line=found.written(system)), _FORM])
+            return "\n\n".join([NO_REQUEST.format(line=found.written(system)), FORM])
         check_request(request)
     except NotUsable as fault:
         return NOT_PROPOSED.format(fault=fault)
@@ -196,7 +201,7 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
 
 def no_tests(fault: Exception | None) -> str:
     """The answer where the model wrote none that can be used. The text of `NoProgram` speaks to the model."""
-    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), _FORM])
+    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), FORM])
 
 
 def sentences(reply: Mapping[str, Any]) -> str:
@@ -214,7 +219,10 @@ def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
         parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="programs", at=at))
     if call.ordered and any(kind == "form" for kind, _ in given):
         parts.append(call.ordered)
-    for kind, lines in given:
-        shown = [neutralize_observation_lines(line) for line in lines]
-        parts.append("\n\n".join(shown) if kind == "say" else job_orders.fenced(shown, "text" if kind in ("form", "data") else kind))
+    parts += [block(kind, [neutralize_observation_lines(line) for line in lines]) for kind, lines in given]
     return "\n\n".join(parts)
+
+
+def block(kind: str, lines: Sequence[str]) -> str:
+    """Our sentences ("say") as they are; everything else in a code block: a form, data, or a text in the language that `kind` names."""
+    return "\n\n".join(lines) if kind == "say" else job_orders.fenced(lines, "text" if kind in ("form", "data") else kind)

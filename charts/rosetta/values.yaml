@@ -153,6 +153,14 @@ feedback:
   storageSize: 10Gi
   retentionDays: 180
 
+# A worker that reaches a user's goal by itself (ADR-0029, docs/deploy.md#goals), on while secretName
+# is set: it needs a connector with programs (zosRead.connectors). secretName: operator Secret with the
+# data keys goals-token (the agent holds it too) and llm-api-key (the worker's own key of the model).
+# Turning it off KEEPS the claim rag-goals-data until the operator deletes it.
+goals:
+  secretName: ""
+  storageSize: 5Gi
+
 # Scheduled site evaluation, off by default: on, the chart adds the CronJob and
 # the 1Gi claim rag-site-eval (docs/deploy.md). Each night the job runs the agent
 # image under the agent's own environment and measures it at the site; it never
@@ -538,6 +546,14 @@ resources:
     limits:
       cpu: 250m
       memory: 256Mi
+  # The worker of the goals: 172 MiB with one goal at work; sizing pending a trial at a site.
+  goals:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
   # Open WebUI; sizing pending a trial measurement.
   openwebui:
     requests:

@@ -253,7 +253,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     ingest = keys.given("CORPUS_PVC") and not deploy_only and not generations_args
     # What an area writes beside its rows. Each of these refuses first what its own rules refuse.
     areas: dict[str, typing.Callable[[Mapping[str, str]], dict | None]] = {
-        "zosRead": model_config.zos_read_config, "toolResearch": model_config.tool_research_config,
+        "zosRead": model_config.zos_read_config, "goals": model_config.goals_config, "toolResearch": model_config.tool_research_config,
         "groupStatement": model_config.group_statement, "siteEval": model_config.site_eval_config, "tunables": tunables.overrides}
     checks: list[Check] = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,

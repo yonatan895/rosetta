@@ -16,12 +16,14 @@ from typing import Any, Final
 from rosetta.agent import job_orders, program_orders
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.coding_loop.texts import LISTED
+from rosetta.goals.texts import LISTED as GOALS_LISTED
 from rosetta.retrieve.hebrew import has_hebrew
 from rosetta.zos_names import ZOS_SYSTEM
 
 JOBS_MOST: Final = 5  # of each system
 OFFERED_MOST: Final = 5
 _FORM: Final = re.compile(rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL (?:OF )?)?MY TASKS(?: ON (?P<system>{ZOS_SYSTEM}))?")
+_HEBREW: Final = re.compile("(?:(?:הצג|הראה|הראי|רשימת|מה) )?(?:כל )?(?:את )?ה?משימות שלי")
 
 # proposed 2026-12-26, as every text below
 YOURS: Final = f"**Your tasks**, the newest first, at most {LISTED} programs of each system:"
@@ -29,6 +31,7 @@ JOBS: Final = f"**The newest jobs of the last day**, of everybody who may order 
 _HEADS: Final = ("When (UTC)", "What", "What you asked for", "State", "To see it, write")
 NONE: Final = "You have no task that is still kept."
 NO_GOALS: Final = "Your goals could not be read. Ask again."
+MORE_GOALS: Final = f"Of your goals at most the newest {GOALS_LISTED} are listed."
 REST: Final = "`jobs on {system}` lists the rest."
 
 
@@ -44,11 +47,12 @@ class Mine:
     about: str = ""  # how the user's own words begin
 
 
-def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str) -> tuple[job_orders.Call, ...] | str | None:
+def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str, hebrew: bool = False) -> tuple[job_orders.Call, ...] | str | None:
     """What to ask the connectors when the newest message is this order, for the user with the tag `owner`, who may order on `systems`; on
     `programs` of them programs are written. Nothing for a user who may order nowhere, and None for every other message."""
     lines = job_orders.said(message.splitlines())
-    found = _FORM.fullmatch(job_orders.plain(lines[0])) if len(lines) == 1 else None
+    words = job_orders.plain(lines[0]) if len(lines) == 1 else ""
+    found = _FORM.fullmatch("MY TASKS" if hebrew and _HEBREW.fullmatch(words) else words)
     if found is None:
         return None
     if systems and found["system"] and found["system"] not in systems:
@@ -62,7 +66,7 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
     when they could not be read. What is not in the list is said, but of a system with a task in it not that no job is kept there."""
     mine, jobs, marks = list(goals or ()), [], []
     unread = [NO_GOALS] if goals is None else []
-    notes, no_job = [], dict[str, str]()
+    notes, no_job = [MORE_GOALS] if len(mine) >= GOALS_LISTED else [], dict[str, str]()
     for call, reply in replies:
         if isinstance(reply, str):
             unread.append(reply if reply in (job_orders.DRY_RUN, job_orders.NO_TIME) else job_orders.NO_ANSWER_READ.format(system=call.system))
@@ -88,17 +92,17 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
     jobs.sort(key=lambda one: one.at, reverse=True)
     parts = ["\n".join(marks)] if marks else []
     if mine:
-        parts += [YOURS, _table(mine)]
+        parts += [YOURS, table(mine)]
     elif not unread:
         parts.append(NONE)
     if jobs:
-        parts += [JOBS, _table(jobs)]
+        parts += [JOBS, table(jobs)]
     return "\n\n".join([*parts, *notes, *dict.fromkeys(unread)]), [one.order for one in mine[:OFFERED_MOST]]
 
 
-def _table(rows: Sequence[Mine]) -> str:
+def table(rows: Sequence[Mine], heads: Sequence[str] = _HEADS) -> str:
     """The rows as a table, without the column for a user's words where there are none."""
-    lines = [_HEADS, ("---",) * len(_HEADS), *(
+    lines = [tuple(heads), ("---",) * len(heads), *(
         (f"{datetime.fromtimestamp(one.at, UTC):%Y-%m-%d %H:%M}", f"{one.what} on {one.system}", _as_it_stands(one.about), one.state, f"`{one.order}`")
         for one in rows)]
     asked = any(one.about for one in rows)

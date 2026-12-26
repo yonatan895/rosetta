@@ -61,6 +61,12 @@ connectors:
     # connection: zosmf               # reads and jobs over z/OSMF instead of FTP (docs/deploy.md#zosmf); the ftp block may stay
     # zosmf: {host: syst.example.invalid, host_ip: 192.0.2.35, ca_file: /work/settings/zos-ca.pem}
 
+# A worker that reaches a user's goal by itself (docs/deploy.md#goals): it reads, writes programs and has them tested on
+# the systems above whose programs block is on. Without this block there is none.
+# goals:
+#   enabled: true
+#   secret: rosetta-goals             # Secret with the keys goals-token and llm-api-key: the model's key for this work alone
+
 # A language for programs that only you have (docs/deploy.md#site-languages). This one is invented: an interpreter that reads a program from SYSIN.
 # src/rosetta/coding_loop/languages/cobol.yaml explains each field and has a compiler and a binder. Of a language of ours, such as cobol, write
 # only the fields that are to differ. Then name it in `programs.languages`.

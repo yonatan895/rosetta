@@ -657,7 +657,7 @@ def code_search_refused(read: SourceRead, settings: Settings) -> bool:
 
 # Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
 # fail-closed condition of `start_catalogue_with_reason`, in the order it checks them. Only the
-# start-up line carries it (app._start_tool_catalogue); a fixed word, never a tool or value.
+# start-up line carries it (live_reads.start_tool_catalogue); a fixed word, never a tool or value.
 CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
     "unknown_tool",  # a listed name outside the source table
     "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read

@@ -178,9 +178,9 @@
       Whether two versions had the same fault is decided from the whole fault, which is never told.
 13. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
     like any other. The prompt gives hints.
-14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
-    blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
-    12, 16 and 20.
+14. **Compared are the return code and every record of OUT,** without blanks at its end. One of more than 133 characters is cut there and
+    ends with `…`, so it never passes. Columns that the user named as not compared are blanked on both sides, and the test shows them. What
+    is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8, 12, 16 and 20.
 15. **A proposal is its owner's, and from the yes on the task is the group's,** as a job is (ADR-0027, decision 11): who may order programs
     on a system sees every task there with its result, and may stop or delete it. The proposal says so.
     - Only the owner agrees, and the limit of a day is each owner's: a task that was deleted still counts.
@@ -283,3 +283,16 @@ For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the she
   A program in JCL stands in the text of its job. Which characters beyond ASCII the request for a job takes, only a real z/OSMF can show, so there a program with one is a finding before any job.
 - **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it and the step of its procedure, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
   that a logon renewed during a run goes unnoticed; and what a look every 2 seconds for up to 30 minutes costs that server. Where one is otherwise, a run ends as "not known" and never as passed.
+
+## Amendment (proposed 2026-12-26): runs that another service orders
+
+- **Status:** proposed. Built, and there wherever programs are on; nothing happens until a service with the connector's token asks. Tested with the stand-ins of both connections, never with a real z/OS.
+- **Context.** A service in a pod of its own writes programs that belong together. It must not hold the z/OS password (decision 16).
+- **Decision.** The connector runs files for it ([contract](../agent.md#runs)) and says what came, in the record of decision 6. It judges nothing and keeps nothing: the order, the tests and the log of the work are that service's.
+  Languages, proofs and the job around a program are those of the loop, and one file gives the same job as there.
+- **Several files.** One job makes each ready by the steps of its language, puts it under its name into a library of the run and starts one, which can start the others. A program in JCL or Java stands in no library, so only the run that starts it has it.
+- **What this changes: "never sent again" (decision 5).** The same order may come until it has an answer, and its job is sent again when nobody can say whether the first one came. Its first steps make a data set that must be new, so z/OS ends a second job before any
+  program. The number with which a job proves its end is made of the whole order and of the finished job. So another order under this id, or a job from before the settings changed, is seen and never read as this one.
+- **What stays open.** A program can run twice under one id if it deletes all that its own job made, and a second job is there already, or JES shows nothing of the first and the connector was restarted.
+- **Afterwards** the service deletes the run, before it starts the next one: a held-back input stands there. The data sets of a run have its id in their names (`run_ids.py`), and the service knows its jobs, so it can refuse both to a model.
+- **How files start each other** was tried on an older MVS, not on z/OS: a JCL step and an exec a load module, a CLIST and an exec another exec, a module another one. From IBM's books alone: the return code that a CLIST has of an exec, an exec that starts a CLIST, `CALL` in COBOL.

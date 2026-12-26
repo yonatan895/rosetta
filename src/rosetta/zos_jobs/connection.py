@@ -140,6 +140,9 @@ class JobConnection(Protocol):
         """z/OSMF: the number of the user's own job of this name whose own JCL names the id. A new job may not be listed at once, so it is
         looked for again for that long. None is "not known", never "not sent"."""
 
+    def named(self, name: str) -> tuple[Sequence[str], bool]:
+        """The numbers of the user's own jobs with this name, whether they wait, run or ended, and whether the system says that these are all."""
+
     def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The user's own job under a number, or None where it is not visible. `NotOurs` when it has another name."""
 
@@ -151,6 +154,10 @@ class JobConnection(Protocol):
     @property
     def jobs_refused(self) -> bool:
         """FTP: z/OS refused a command on a job here, so this session asks for no other job, and each reads as one that is not there."""
+
+    @property
+    def unauthorized(self) -> bool:
+        """FTP: z/OS answered a store or a deletion of this session with "not authorized", and the session sends no other one of its kind."""
 
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""

@@ -33,6 +33,7 @@ _RUN_TIME_RE = re.compile(r".?\s*((?:CEE|IGZ|IBM|EDC|FOR)[0-9]{4}[WESC]\s+\S.*)"
 # location differ from one version of a program to the next, though the same is wrong.
 _PLACE_RE = re.compile(r" From (?:compile unit|entry point) (\S+)(?:.* at statement ([0-9]+))?.*", re.IGNORECASE)
 _LOCATION_RE = re.compile(r" at relative location X'[0-9A-F]+'", re.IGNORECASE)
+_ALONE_RE = re.compile(rf"^{form.ALONE}\n(- .*\n(?: .*\n)*)", re.MULTILINE)
 # How a source names the programs in it: PROGRAM-ID, whose name can stand in the next line behind a sequence number, or a label before PROC.
 _NAMED_RE = re.compile(r"\bPROGRAM-ID\s*\.\s*(?:[0-9]{6}\s*)?['\"]?([\w-]+)|([\w@#$]+)\s*:\s*PROC(?:EDURE)?\b", re.IGNORECASE)
 _WORD_RE = re.compile(r"[\w@#$-]+")
@@ -42,14 +43,15 @@ _SILENT = "Language Environment wrote no message. That is usual for S322 (its ti
 def described(name: str, held: Held) -> Language:
     """`language_form.Mistake` for a description that cannot be used."""
     form.check(name, held)
-    word, copies = held["writes_with"], form.lines(held["copies"])
+    word, copies, tell = held["writes_with"], form.lines(held["copies"]), "\n".join((*form.lines(held["tell"]), ""))
     ours = {"ONCE": ONCE, "DATA": IN_OUT, "TIME": TIME, "PATH": PATH, "COPIES": indent("\n".join(copies), "    "),
             "SAID": f"- What it writes with {word} is not compared. You see its first lines when a shown test fails."}
     return Language(
         name=name, title=held.get("title", name.upper()), tag=name, steps=form.steps(held), makes=form.makes(held),
         start=functools.partial(_start, held), call=_call, fault=functools.partial(_fault, held),
         refused=functools.partial(_refused, held), refused_part=functools.partial(_refused_part, held), ended=functools.partial(_ended, held),
-        how=re.sub("^@([A-Z]+)@$", lambda found: ours[found[1]], "\n".join(form.lines(held["tell"])), flags=re.MULTILINE),
+        how=re.sub("^@([A-Z]+)@$", lambda found: ours[found[1]], tell.replace(f"{form.ALONE}\n", "").rstrip("\n"), flags=re.MULTILINE),
+        alone=tuple(_ALONE_RE.findall(tell)), beside="\n".join(form.lines(held.get("beside", ""))),
         wrote=f"What is known of its end, and what it wrote with {word}" if "run_time" in held else f"It wrote with {word}, or the system wrote for it",
         copies=copies, errs=form.lines(held["faulty"]) if "faulty" in held else (),
         repair=lambda program: repaired(held.get("form", ""), program).lines)

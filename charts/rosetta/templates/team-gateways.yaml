@@ -214,9 +214,7 @@ spec:
     {{- end }}
     {{- if or $agent $gitlabAgent }}
     - from:
-        - podSelector:
-            matchLabels:
-              app: rag-agent
+        {{- include "rosetta.readerPeers" $ | nindent 8 }}
       ports:
         - protocol: TCP
           port: 8080

@@ -381,6 +381,16 @@ def test_a_list_that_is_refused_or_cut_is_not_told_as_no_jobs(start, answer):
     assert system.assemble(SOURCE, within_s=5).state is State.REFUSED and z.submitted == []
 
 
+def test_the_jobs_of_a_name_are_all_of_them_only_when_every_row_could_be_read(start):
+    z, zosmf = start()
+    z.jobs = [Job("DEMO9A1B", "JOB00007", USER, "OUTPUT", "CC 0000"), Job("DEMO9A1B", "JOB00008", "OTHER", "OUTPUT", "CC 0000"),
+              Job("DEMO9A1B", "JOB00009", USER, "INPUT", None), Job("DEMO9A1C", "JOB00010", USER, "ACTIVE", None)]
+    session = ZosmfJobSession(service(zosmf)._system, zosmf)
+    assert (session.named("DEMO9A1B"), session.named("DEMO9A1D")) == ((["JOB00007", "JOB00009"], True), ([], True))
+    z.jobs[0].number = "?"
+    assert session.named("DEMO9A1B") == (["JOB00009"], False)
+
+
 @pytest.mark.parametrize("request_, left, line", [
     ("POST restfiles", 0, "a new data set status=500 category=8 rc=900 reason=7"),
     ("PUT restfiles", 1, "the lines of a data set status=500 category=8 rc=900 reason=7")], ids=["not created", "not filled"])

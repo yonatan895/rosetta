@@ -253,8 +253,7 @@ def choose(config: ZosSystems, site: SiteMap | None, groups: Collection[str], sa
     none either when `_last_named` does not know."""
     whole = _whole(config, site)
     permitted = config.permitted(groups)
-    own = replace(whole, systems=tuple(one for one in whole.systems if one.name in permitted),
-                  default_system=whole.default_system if whole.default_system in permitted else "")
+    own = _own(whole, permitted)
 
     def turn(systems: Sequence[System], why: Why) -> TurnSystems:
         names = tuple(one.name for one in systems)
@@ -275,6 +274,17 @@ def choose(config: ZosSystems, site: SiteMap | None, groups: Collection[str], sa
     if default is not None and default.name in permitted:
         return turn((default,), "default")
     return turn(own.systems if len(own.systems) == 1 else (), "only")
+
+
+def every(config: ZosSystems, site: SiteMap | None, groups: Collection[str]) -> TurnSystems:
+    """All systems that are open to the user, for a task that names one of them in each read (ADR-0029)."""
+    permitted = config.permitted(groups)
+    return TurnSystems(config, _own(_whole(config, site), permitted), permitted, "only")
+
+
+def _own(whole: SiteMap, permitted: Collection[str]) -> SiteMap:
+    return replace(whole, systems=tuple(one for one in whole.systems if one.name in permitted),
+                   default_system=whole.default_system if whole.default_system in permitted else "")
 
 
 def named_last(config: ZosSystems, site: SiteMap | None, groups: Collection[str], said: Sequence[str | None]) -> str:
