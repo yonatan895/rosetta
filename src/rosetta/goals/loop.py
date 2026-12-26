@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -16,7 +17,9 @@ from typing import Any, Protocol
 from rosetta.goals import texts
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of, since
+from rosetta.logs import json_log
 
+log_ = logging.getLogger("goals")
 CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than prose
 Message = dict[str, Any]
 
@@ -157,7 +160,8 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             text = str(no)
         except Stop as no:
             stop, text = no, "The task ends here." if no.final else "The task waits here for its user."
-        except Exception as fault:  # noqa: BLE001 - the model is told that it was not its arguments
+        except Exception as fault:
+            log_.error(json_log("goals", "call_failed", task=task, tool=name), exc_info=fault)
             text = (f"The call failed inside the program ({type(fault).__name__}), not through your arguments. Try it once more or take "
                     "another way.")
         same = sum(one["function"] == call["function"] for one in earlier)

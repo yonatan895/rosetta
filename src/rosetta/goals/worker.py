@@ -241,8 +241,8 @@ class Worker:
             await self._turn(task)
         except Stop as stop:
             self.log.add(task, ("stopped", {"reason": stop.reason, "text": stop.text, "final": stop.final}))
-        except Exception as fault:  # noqa: BLE001 - its user can let it go on
-            log.error(json_log("goals", "task_failed", task=task, error=error_type(fault)))
+        except Exception as fault:
+            log.error(json_log("goals", "task_failed", task=task), exc_info=fault)
             self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT, "final": False}))
         finally:
             self._at_work.pop(task, None)

@@ -119,8 +119,9 @@ def test_of(row: Mapping[str, Any]) -> AgreedTest:
 
 
 def plain(name: str) -> str:
-    """The name of a test in the signs that every page and order takes: another sign becomes a hyphen."""
-    return _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_")[:40].rstrip(" -_")
+    """The name of a test in the signs that every page and order takes: another sign becomes a hyphen. Tests are shown as "test NAME", so that
+    word before a name is no part of it."""
+    return _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_").removeprefix("test ")[:40].strip(" -_")
 
 
 def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:

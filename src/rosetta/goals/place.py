@@ -6,7 +6,7 @@ one id is one run. Once a run began to be deleted its id is never sent again.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,46 +68,46 @@ class Place:
         self._client, self._url, self.system = client, url.rstrip("/"), system
         self._headers = {"Authorization": f"Bearer {token}"}
 
-    async def _ask(self, method: str, path: str, within_s: float, **sent: Any) -> Any:
+    async def _ask[T](self, read: Callable[[Any], T], method: str, path: str, within_s: float, **sent: Any) -> T:
+        """What `read` takes from the answer. One in another form, of a connector of another release, is no answer either."""
         try:
             reply = await self._client.request(method, f"{self._url}/runs{path}", headers=self._headers, timeout=within_s, **sent)
             said = reply.json() if reply.content else {}
-        except (httpx2.HTTPError, ValueError):
-            raise NotReady("the connector gave no answer") from None
-        if reply.status_code < 300 and isinstance(said, dict):
-            return said
-        words = str(said.get("message", "")) if isinstance(said, dict) else ""
-        code = said.get("code") if isinstance(said, dict) else None
+            if reply.status_code < 300:
+                return read(said)
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError):
+            raise NotReady("the connector gave no answer that Rosetta can read") from None
+        fault: Mapping[str, Any] = said if isinstance(said, dict) else {}
+        words, code = str(fault.get("message", "")), fault.get("code")
         if code == "cannot_run":
-            raise CannotRun(str(said.get("file") or ""), words)
+            raise CannotRun(str(fault.get("file") or ""), words)
         if code in ("other_run", "deleted"):
             raise OtherRun(words)
         if reply.status_code in (401, 403) or code == "wrong_system":
             raise NotReady("the connector does not take runs from this worker for this system", final=True)
-        raise NotReady(words or "the connector gave no answer", final=isinstance(said, dict) and bool(said.get("final")))
+        raise NotReady(words or "the connector gave no answer", final=bool(fault.get("final")))
 
     async def spoken(self) -> Spoken:
-        said = await self._ask("GET", f"?system={self.system}", ABOUT_S)
-        return Spoken({one["name"]: Language(one["title"], one["about"], one["wrote"], one["only_started"]) for one in said["languages"]},
-                      said["together"])
+        def read(said: Any) -> Spoken:
+            return Spoken({one["name"]: Language(one["title"], one["about"], one["wrote"], one["only_started"]) for one in said["languages"]},
+                          said["together"])
+        return await self._ask(read, "GET", f"?system={self.system}", ABOUT_S)
 
     async def start(self, run: Mapping[str, Any]) -> Mapping[str, Any]:
         """The job, or the reason why these files cannot be run. Sending it again does nothing twice."""
-        job: Mapping[str, Any] = (await self._ask("POST", "", START_S, json=run))["job"]
-        return job
+        return await self._ask(lambda said: dict(said["job"]), "POST", "", START_S, json=run)
 
     async def look(self, run: Mapping[str, Any]) -> Seen:
-        said = await self._ask("POST", "/look", LOOK_S, json={**run, "wait_s": WAIT_S})
-        return Seen(said["state"], said.get("evidence"), said["job"])
+        return await self._ask(lambda said: Seen(said["state"], said.get("evidence"), said["job"]), "POST", "/look", LOOK_S,
+                               json={**run, "wait_s": WAIT_S})
 
     async def delete(self, run_id: str, number: str | None) -> list[str]:
         """The names of what is still there; none once all of it is gone and nothing of the run can start any more."""
-        query = f"?system={self.system}" + (f"&number={number}" if number else "")
-        said = await self._ask("DELETE", f"/{run_id}{query}", DELETE_S)
-        return [] if said["gone"] else [str(name) for name in said["left"]] or ["something of the run"]
+        return await self._ask(lambda said: [] if said["gone"] else [str(name) for name in said["left"]] or ["something of the run"],
+                               "DELETE", f"/{run_id}?system={self.system}" + (f"&number={number}" if number else ""), DELETE_S)
 
     async def left(self) -> list[str]:
-        return [str(one) for one in (await self._ask("GET", f"/left?system={self.system}", DELETE_S))["ids"]]
+        return await self._ask(lambda said: [str(one) for one in said["ids"]], "GET", f"/left?system={self.system}", DELETE_S)
 
 
 def evidence_of(said: Mapping[str, Any]) -> Evidence:

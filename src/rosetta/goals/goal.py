@@ -44,6 +44,7 @@ from rosetta.goals.place import (
     evidence_of,
 )
 from rosetta.goals.refused import Statement, refused
+from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 4000  # of OUT, in the finding of a run
 _TEXT: Mapping[str, Any] = {"type": "string"}
@@ -203,10 +204,10 @@ class Goal:
     # The tools
 
     def tools(self) -> dict[str, Tool]:
+        a_try = {"start": {**_TEXT, "description": "the file that is started; without it the file that the user will start"}, "argument": _TEXT,
+                 "input": {**_TEXT, "description": f"the records of DD IN, line by line, at most {SOURCE_LINES_MAX}"}}
         test = {"type": "object", "properties": {
-            "name": {**_TEXT, "description": "1 to 40 letters, digits, blanks and hyphens"},
-            "start": {**_TEXT, "description": "the file that is started; without it the file that the user will start"},
-            "argument": _TEXT, "input": {**_TEXT, "description": "the records of DD IN, line by line"},
+            "name": {**_TEXT, "description": "1 to 40 letters, digits, blanks and hyphens"}, **a_try,
             "output": {**_TEXT, "description": "the whole of DD OUT, line by line"}, "return_code": {"type": "integer"},
             "not_compared": {"type": "array", "description": "columns that differ from run to run, such as a date", "items": {
                 "type": "object", "properties": {name: {"type": "integer"} for name in ("first", "last", "line")},
@@ -223,7 +224,7 @@ class Goal:
                 "may_touch": {**_TEXT, "description": texts.TOUCH}, "not_tested": {**_TEXT, "description": texts.CANNOT_SHOW}},
              ["goal", "files", "start", "tests", "may_touch", "not_tested"], self._propose),
             ("write_file", texts.WRITE_FILE, {"name": _TEXT, "text": {**_TEXT, "description": "all of its lines"}}, ["name", "text"], self._write),
-            ("run_test", texts.RUN_TEST, {"test": _TEXT, "start": _TEXT, "input": _TEXT, "argument": _TEXT}, [], self._run_test),
+            ("run_test", texts.RUN_TEST, {"test": {**_TEXT, "description": "the name of a shown test"}, **a_try}, [], self._run_test),
             ("ask_user", texts.ASK_USER, {"question": _TEXT}, ["question"], self._ask),
             ("stop_here", texts.STOP_HERE, {"why": _TEXT}, ["why"], self._stop_here))
         return {name: Tool(name, about, {"type": "object", "properties": takes, "required": need, "additionalProperties": False}, run)
@@ -300,8 +301,8 @@ class Goal:
             if case is None:
                 raise Refused(texts.NO_TEST.format(name=name, names=", ".join(one.test.name for one in proposal.shown)))
         else:
-            start = str(args.get("start") or "").strip().upper()
-            if start not in stored:
+            start = str(args.get("start") or proposal.start).strip().upper()
+            if not args or start not in stored:
                 raise Refused(texts.TRY)
             try:
                 case = Case(start, AgreedTest("a try", lines_of(args.get("input") or ""), (), argument=str(args.get("argument") or "")))

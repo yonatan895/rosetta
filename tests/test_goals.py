@@ -289,8 +289,10 @@ def test_a_connector_that_is_silent_or_can_run_nothing_lets_the_task_wait_for_it
     rig = Rig(tmp_path, Script(line(text="No.")), Limits(run_minutes=0.001, **SMALL))
     there, rig.client = rig.client, httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(502)))
     assert rig.play(new) == ["paused"] and texts.NO_CONNECTOR.format(system="SYSA") in said(rig.order("result"))
-    rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: httpx2.Response(200, json={"languages": [], "together": ""})))
-    assert rig.play(answer("go on")) == ["paused"] and texts.NO_LANGUAGE.format(system="SYSA") in said(rig.order("result"))
+    older = {"languages": [{"name": "sh", "title": "SHELL", "about": ""}], "together": ""}
+    for says, told in ((older, texts.NO_CONNECTOR), ({"languages": [], "together": ""}, texts.NO_LANGUAGE)):
+        rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request, says=says: httpx2.Response(200, json=says)))
+        assert rig.play(answer("go on")) == ["paused"] and told.format(system="SYSA") in said(rig.order("result"))
     rig.client = there
     assert rig.play(answer("go on")) == ["not_finished"]
 
@@ -504,7 +506,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     mine, said_, *others = (f"test {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (
         ("mine, held back", "C"), ("said, held back", "D"), ("one more", "F"), ("another", "G")))
     goal = f"{GOAL} So D 1 gives REPORT KEYS and D 1.\n```\ntests:\n{mine}{said_}```"
-    name = "the same case: again, by a name that is too long"
+    name = "test the same case: again, by a name that is too long"
     files_ = [*PROPOSAL["files"], {"name": "PREP", "language": "sh", "does": "starts RUN for a test"}]
 
     def proposes(output: str) -> Rig:
@@ -514,7 +516,8 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
         rig = Rig(tmp_path / output[-1], Script(
             line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "files": files_}),
                  call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
-            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"test": name})), line(text="Done."),
+            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"input": "Z 1"}), call("run_test", {"test": name})),
+            line(text="Done."),
             second=["".join([SECOND[:4], *others, SECOND[4:]])]))
         assert rig.play(lambda rig: rig.order("new", text=goal, system="SYSA")) == ["proposes"]
         return rig
@@ -524,6 +527,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
     assert "One test of the second writer is held back" in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 3
     assert "expect different results" not in said(rig.order("result"))
     assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that i passed."
+    assert tool_texts(rig)[-2].endswith("REPORT KEYS\nZ 1"), "a try starts the file that the user will start"
     rig = proposes("C 2")
     assert tool_texts(rig)[-1] == taken, "the model is not told that the user holds the same case back"
     page = rig.order("result")
