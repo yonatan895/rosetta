@@ -981,6 +981,21 @@ def test_a_late_start_ends_with_the_scheduled_window(tmp_path: Path) -> None:
     assert world.clock.t <= end + 12 + PLAN.pause_s
 
 
+def test_a_window_that_ends_as_the_last_agent_starts_is_no_passed_rehearsal(tmp_path: Path) -> None:
+    world, starts = World(start_calls=1), []
+    world.clock.at_job(job(0))
+    tonight = night(tmp_path, world, job(0), dataclasses.replace(PLAN, start_calls=1))
+
+    def stop_at(end: float, _now: Any) -> None:     # called after the night looked at the clock
+        starts.append(end)
+        if len(starts) == len(sn.RUNS):
+            world.clock.t = end
+
+    tonight.agents.stop_at = stop_at  # type: ignore[attr-defined]
+    tonight.run()
+    assert (last(tmp_path)["state"], last(tmp_path)["reason"]) == ("ran", "window_closed")
+
+
 @pytest.mark.parametrize("minute_of_day", [90, 1410])   # 01:30, and 23:30 (crosses midnight)
 def test_a_replaced_pod_gets_the_rest_of_the_scheduled_window(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minute_of_day: int) -> None:

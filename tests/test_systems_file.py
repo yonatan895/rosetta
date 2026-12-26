@@ -49,6 +49,7 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
     ("token_secret: zos-token-test", "token_secret: zos-user-prod", "is the Secret of connectors.prod.user_secret"),
     ("systems: [SYST]", "systems: [SYSB]", "names a system that is named already: one connector speaks for a system"),
     ("    groups: [zos-test, docs-admins]\n", "", "connectors.test must set groups"),
+    ("groups: [zos-test, docs-admins]", "groups: ['zos-test, docs-admins']", "must be one group name, without a comma"),
     ("default_system: SYSA", "default_system: SYSX", "default_system names a system that no connector speaks for"),
     ("    user_secret: zos-user-test", "    allowed_names: [A.B]\n    user_secret: zos-user-test",
      "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
@@ -56,7 +57,7 @@ def test_the_example_is_a_file_that_is_taken(tmp_path):
     ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
     ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: /work/settings/zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
      "a field that connectors.test.ftp does not take"),
-], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "a-list", "hint-form",
+], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "one-group", "default", "a-list", "hint-form",
         "hint-length", "a-password"])
 def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_its_values(tmp_path, old, new, says):
     assert old in EXAMPLE
@@ -67,7 +68,8 @@ def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_
 
 
 def test_the_file_and_the_single_system_keys_are_refused_together(tmp_path):
-    for key in systems_file.REPLACED:
+    lists = {"ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_OWNER_PREFIXES"}
+    for key in lists | set(systems_file.REPLACED):
         with pytest.raises(ValueError, match="either in that file or with the single-system keys, not both") as refused:
             _selected(tmp_path, **{key: "some-value"})
         assert str(refused.value).startswith(f"{key} is set while ZOS_SYSTEMS_FILE selects systems.yaml")

@@ -754,6 +754,11 @@ def test_agent_qdrant_write_key_fails_closed(tree):
     r = _run(tree)
     assert r.returncode != 0
     assert "read-only-api-key" in r.stderr
+    # The variable twice, first with the right key: the pod would take the second.
+    (tree[0] / "twice.yaml").write_text("".join(
+        f"- name: QDRANT_API_KEY\n  valueFrom:\n    secretKeyRef:\n      key: {key}\n" for key in ("read-only-api-key", "api-key")))
+    twice = _part(tree, "check_agent_qdrant_key twice.yaml agent")
+    assert twice.returncode == 1 and "wires QDRANT_API_KEY to the full-access key" in twice.stderr
 
 
 ROLE_REFS = {
@@ -916,6 +921,7 @@ def test_missing_production_values_fails_before_mutation(tree):
                  id='tracing_bad_endpoint_fails_closed'),
     pytest.param({'GATEWAY_API_KEY_SECRET': 'Bad_Name!'}, None, ('GATEWAY_API_KEY_SECRET must be a DNS-subdomain name',),
                  id='gateway_secret_bad_name_fails_closed'),
+    pytest.param({'STORAGE_CLASS': 'nfs-client'}, None, ('looks like NFS',), id='nfs_storage_fails_closed'),
 ])
 def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages):
     result = _run(tree, *extra_env.items())
@@ -1454,6 +1460,8 @@ def test_disabled_legacy_resources_are_checked_then_cleaned_after_rollout(tree):
     assert cleanup["items"] == [legacy]
     log = _helm_log(tree)
     assert log.index("delete") > log.index("rollout") > log.index("upgrade")
+    # The old way to the agent, without a sign-in, is among what the cluster was asked for.
+    assert "\nroute.route.openshift.io/rag-agent\n--ignore-not-found\n" in log
 
 
 @pytest.mark.parametrize("failure", ["DISCOVERY_FAIL", "DISABLED_READ_FAIL", "ACTIVE_READ_FAIL"])
@@ -4667,6 +4675,8 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
 
 
 def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
+    with (tree[0] / "scripts/airgap/image_identity.sh").open("a") as script:
+        script.write('verify_running_images() { echo "compared: $*"; }\n')
     r = _zos_deploy(tree)
     assert r.returncode == 0, r.stderr
     assert ("==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
@@ -4711,6 +4721,7 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     assert GROUP_STATEMENT not in r.stdout + r.stderr + log + rendered
     # The bridge is waited for after the release, at most 180 s.
     assert log.index("deploy/rag-mcp-ftp\n--timeout=180s") > log.index("upgrade")
+    assert re.findall("(?m)^compared: (.*)$", r.stdout)[1:] == ["zos_bridge"]  # its image, after those of the release
     _assert_token_never_shown(tree, r)
 
 

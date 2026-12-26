@@ -381,12 +381,16 @@ def test_fetch_brings_new_remote_commits_incrementally(env):
     (other / "new").write_text("n\n")
     git("add", "new", cwd=other)
     git("commit", "--quiet", "-m", "new", cwd=other)
-    git("push", "--quiet", "origin", "main", cwd=other)
+    git("push", "--quiet", "origin", "main", "main:private", cwd=other)
     done = _client(env, "fetch", "--ref", "main")
     assert done.returncode == 0, done.stderr
     assert git("rev-parse", "refs/remotes/origin/main", cwd=env["work"]) == _remote_sha(env, "main")
     again = _client(env, "fetch")
     assert again.returncode == 0 and json.loads(again.stdout)["sha"] == _remote_sha(env, "main")
+    assert _raw(env, _req("fetch", ref="private"))["code"] == "GL001"  # what people keep under another name
+    (env["work"] / "README").write_text("unsaved\n")
+    over = _client(env, "clone", str(env["work"]), cwd=env["tmp"])
+    assert over.returncode != 0 and (env["work"] / "README").read_text() == "unsaved\n"
     assert os.listdir(env["short"] / "spool") == []
 
 
@@ -951,9 +955,12 @@ def test_failures_reads_failing_test_ids_from_the_junit_report(env):
         archive.writestr("reports/junit.xml", '<testsuite><testcase classname="tests.test_a" name="test_ok"/>'
                          '<testcase classname="tests.test_a.TestB" name="test_bad"><failure>boom detail</failure>'
                          '</testcase></testsuite>')
-    env["stub"].route("/projects/group%2Fproject/jobs/80/artifacts", report.getvalue())
+    # The archive lies in object storage: another host, which gets no token.
+    env["stub"].route("/projects/group%2Fproject/jobs/80/artifacts", b"", 302, {"Location": "/storage"})
+    env["stub"].route("/storage", report.getvalue())
     done = _client(env, "failures", "7")
     assert done.returncode == 0, done.stderr
+    assert ("/storage", None) in env["stub"].seen
     assert json.loads(done.stdout) == {"pipeline": 7, "untrusted": True, "more_jobs": 0, "jobs": [
         {"job": 80, "name": "unit 1/4", "report": "read", "tests": ["tests/test_a.py::TestB::test_bad"], "more": 0}]}
     assert "boom" not in done.stdout

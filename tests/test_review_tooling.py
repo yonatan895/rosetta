@@ -1462,6 +1462,12 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
                 args["archive"], args["artifact"]["digest"] = self.packed(receipt, xml)
                 with self.assertRaises(ValueError):
                     normalize_native(**args)
+        # A receipt that does not say who ran it matches nobody.
+        args, receipt, xml = self.fixture()
+        del receipt["actor_id"]
+        args["archive"], args["artifact"]["digest"] = self.packed(receipt, xml)
+        with self.assertRaises(ValueError):
+            normalize_native(**args)
         for field, value in (("run_attempt", 1), ("conclusion", "cancelled"), ("conclusion", "skipped"),
                              ("conclusion", "failure"), ("status", "in_progress"), ("run_id", 124)):
             with self.subTest(native_field=field, value=value):

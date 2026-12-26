@@ -1128,7 +1128,7 @@ def test_jes_tools_fail_closed_without_the_interface_level_2_header() -> None:
 
 def test_d6_screening_redaction_delimiting_and_code_page() -> None:
     raw = (
-        "LINE1\x00\x07\u202e\u2066\u200bOK\tTAB\r\n"
+        "LINE1\x00\x07\u202e\u2066\u200bOK\tTAB\r\nA\u2028B\u2029C\n"
         "//JOB1 JOB USER=OPS,PASSWORD=SuperSecret1\n"
         "PASSWD=(OLD123,NEW456)\n"
         "SECRET: topsecret-val\n"
@@ -1141,7 +1141,7 @@ def test_d6_screening_redaction_delimiting_and_code_page() -> None:
     text = _read(raw, encoding="utf-8")  # only there do bidi and format characters exist
     assert "\x00" not in text and "\x07" not in text
     assert "\u202e" not in text and "\u2066" not in text and "\u200b" not in text
-    assert "LINE1OK\tTAB\n" in text
+    assert "LINE1OK\tTAB\nA\nB\nC\n" in text
     for secret in ("SuperSecret1", "OLD123", "NEW456", "topsecret-val", "hunter2", "abcdefgh12345678", "MIIEowIBAAKCAQEA"):
         assert secret not in text, secret
     for kept in ("PASSWORD=[REDACTED]", "PASSWD=[REDACTED]", "SECRET: [REDACTED]", "password [REDACTED]", "Bearer [REDACTED]",
@@ -1186,6 +1186,7 @@ def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
     ("ALU IBMUSER NOPASSWORD NOPHRASE", [], ["ALU IBMUSER NOPASSWORD NOPHRASE"]),
     # The end of a record, or the byte cap, cut the closing quote or parenthesis off.
     ("//J JOB PASSWORD='correct horse", ["horse"], []), ("PASSWD=(OLD123,NEW4", ["NEW4"], []), ('password "two words', ["words"], []),
+    ("password 'cut here\nCREDENTIAL=CREDVAL1", ["here", "CREDVAL1"], []),
 ])
 def test_d6_redacts_zos_password_operand_forms(line: str, secrets: list[str], kept: list[str]) -> None:
     # Quoted or not, any case, without eating the neighbouring operands.
@@ -1261,7 +1262,8 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
     assert bridge.TRUNCATION_SUFFIX in shown and "QXJ" not in shown and text.split("\n")[0].split(" PHRASE")[0][:11] in shown
 
 
-@pytest.mark.parametrize(("text", "expected"), props.VALUES_OVER_CARDS)
+@pytest.mark.parametrize(("text", "expected"), [
+    *props.VALUES_OVER_CARDS, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD [REDACTED]\n ([REDACTED])")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
     assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
@@ -1419,6 +1421,11 @@ def test_spool_secret_straddling_cut_never_leaks() -> None:
     filler = _lines("TAIL", after // 40) + b"X" * (after % 40 - 1) + b"\n"
     text, _ = _window(_lines("HEAD", 200) + b"PASSWORD=\nSECRETVAL1\n" + filler)
     assert "SECRETVAL1" not in text and _GAP in text and "[REDACTED]" in text
+
+    logon = b"//SYSIN DD *\nUSR\nSECRETVAL2\n"  # the command that would show it as a logon lies in the gap
+    log = _pad(_window_budget(_SMALL_CAP)[1] - len(logon)) + logon + _lines("TAIL", 300)
+    text, _ = _window(_chunked(_spool_fake(log), 997))
+    assert "SECRETVAL2" not in text and "//SYSIN DD *" in text and _GAP in text
 
 
 # --- A value whose key sits before the tail's first kept line.

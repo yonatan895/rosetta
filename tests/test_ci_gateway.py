@@ -154,8 +154,8 @@ def test_gateway_check_names_each_wrong_value_by_its_consumer(gateway_check):
     wrong_url = "https://user:private-password@wrong-host/private-path?key=private-token#private-fragment"
     elsewhere = reference(name="private-secret", key="alias")
     failures, kept = gateway_check(
-        [consumer("agent", EMBED_API_KEY=reference(key="wrong"), LLM_BASE_URL={"value": wrong_url},
-                  LLM_API_KEY=reference(name="wrong"), RERANK_BASE_URL={"value": URL, **elsewhere},
+        [consumer("agent", EMBED_API_KEY=reference(key="embed-api-key"), LLM_BASE_URL={"value": wrong_url},
+                  LLM_API_KEY=reference(name="private-key+in/place=of-a-name"), RERANK_BASE_URL={"value": URL, **elsewhere},
                   RERANK_API_KEY={"value": "private-key", **reference()}, EMBED_MODEL={"value": "mock-embed", **elsewhere},
                   LLM_MODEL_REASONING={"value": "private-model"})],
         [consumer("ingest", EMBED_API_KEY=reference(optional=True), CONTEXT_LLM_BASE_URL={"value": wrong_url},
@@ -186,6 +186,11 @@ def test_gateway_check_requires_exact_consumer_identity(gateway_check):
 def test_gateway_check_rejects_placeholders_with_attribution(gateway_check):
     assert gateway_check([consumer("agent")], [consumer("ingest")], after_ingest="# __UNRESOLVED_GATEWAY__\n")[0] == [
         "ingest render: unresolved placeholder"]
+
+
+def test_gateway_check_refuses_a_missing_input(tmp_path, capsys):
+    assert _load_script("check_gateway_rendering").main(check_arguments(tmp_path)) == 1
+    assert "FAIL: rendering inputs: unavailable" in capsys.readouterr().err
 
 
 def test_gateway_check_names_a_stalled_decoder_apart_from_malformed_input(gateway_check, monkeypatch):
@@ -289,6 +294,14 @@ def test_fault_lane_requires_contract_failure_and_recovery(tmp_path, bad_probe, 
         assert lines[-1] == '-n test exec -i deploy/rag-agent -- python3 -'
         if fault_case == 'all':
             assert sum('exec deploy/rag-agent' in line for line in lines) >= 17
+
+
+def test_fault_lane_refuses_a_case_it_does_not_know(tmp_path):
+    write_stub(tmp_path / 'kubectl', FAULT_KUBECTL)
+    (tmp_path / 'fault').touch()
+    result = subprocess.run(['sh', str(ROOT / 'scripts/ci/gateway_faults.sh'), 'test', 'chat-truncate'],
+        env={'PATH': system_path(tmp_path), 'FAKE_STATE': str(tmp_path)}, capture_output=True, text=True, check=False)
+    assert result.returncode == 2, result.stdout
 
 
 def test_parallel_build_join_preserves_failure_and_sha_bound_inputs(tmp_path):
@@ -556,6 +569,9 @@ class _RerankStack:
         self.down = False
         self.accept_wrong_key = False
         self.leak = False
+        self.absent = False
+        self.unreachable = False
+        self.echo = ""
         self.requests = []
         self._client = httpx2.Client
         self.transport = httpx2.MockTransport(self.handle)
@@ -566,14 +582,17 @@ class _RerankStack:
         path = request.url.path
         auth = request.headers.get("authorization", "")
         if request.url.host == "test-gateway":
+            if self.unreachable:
+                raise httpx2.ConnectError("no connection for " + auth)
             if auth == "Bearer " + self.KEY or (self.accept_wrong_key and auth == "Bearer sk-wrong"):
                 key = {"/v1/score": "data", "/v1/rerank": "results"}[path]
                 return httpx2.Response(200, json={key: [{"index": 0}, {"index": 1}]})
             body = {"error": "denied " + (self.KEY if self.leak else "")}
-            return httpx2.Response(403 if auth == "Bearer " + self.LLM else 401, json=body)
+            return httpx2.Response(404 if self.absent else 403 if auth == "Bearer " + self.LLM else 401, json=body)
+        echo = {"detail": "mock injected failure"} if path == self.echo else {}
         if path == "/healthz":
             if self.down:
-                return httpx2.Response(200, json={"status": "ok", "rerank": False})
+                return httpx2.Response(200, json={"status": "ok", "rerank": False, **echo})
             return httpx2.Response(200, json={"status": "ok", "rerank": True})
         if path == "/v1/search":
             payload = json.loads(request.content)
@@ -581,7 +600,7 @@ class _RerankStack:
             hits = [{"chunk_id": f"c{i}", "score": 1 - i / 10, "rerank_score": (i + 1) / 3 if scored else None,
                      "doc_id": "d", "page_label": str(i), "product": "z/OS", "version": "V9R9"} for i in range(3)]
             mark = {"rerank_failed": True} if self.down and payload["query"].islower() else {}
-            return httpx2.Response(200, json={"query_kind": "nl", "hits": hits, **mark})
+            return httpx2.Response(200, json={"query_kind": "nl", "hits": hits, **mark, **echo})
         return httpx2.Response(404)
 
     def install(self, monkeypatch, module):
@@ -607,6 +626,8 @@ def test_rerank_contracts_gateway_auth_passes_and_prints_no_key(monkeypatch, cap
 
 @pytest.mark.parametrize("fault,label", [
     ("accept_wrong_key", "wrong key refused"), ("leak", "echoes a key"),
+    ("absent", "wrong key refused"),  # no such route is no refusal of a key
+    ("unreachable", "ConnectError"),  # by its name: its text has the key
 ])
 def test_rerank_contracts_gateway_auth_fails_on_each_gateway_fault(monkeypatch, capsys, fault, label):
     module = _load_script("rerank_contracts")
@@ -641,6 +662,16 @@ def test_rerank_contracts_degraded_asserts_the_mark_bypass_and_ready(monkeypatch
     # A stack that does not say so is not the degraded contract.
     stack.down = False
     assert module.main(["degraded", "--scope-json", "{}"]) == 1
+
+
+@pytest.mark.parametrize("path", ["/v1/search", "/healthz"])
+def test_rerank_contracts_degraded_refuses_an_answer_with_the_upstreams_text(monkeypatch, capsys, path):
+    module = _load_script("rerank_contracts")
+    stack = _RerankStack()
+    stack.install(monkeypatch, module)
+    stack.down, stack.echo = True, path
+    assert module.main(["degraded", "--scope-json", "{}"]) == 1
+    assert "echoes upstream text" in capsys.readouterr().out
 
 
 def test_rerank_contracts_search_observation_carries_scores_not_text(monkeypatch, capsys):
@@ -781,14 +812,14 @@ def test_test_gateway_serves_the_rerank_stand_in_on_both_wire_legs():
     assert "scoped_passthrough.guard" in config["litellm_settings"]["callbacks"]
 
 
-def test_minted_rerank_key_is_a_real_key_scoped_to_the_rerank_model_alone(capsys, monkeypatch):
-
+def _minting(monkeypatch, codes):
+    """mint_gateway_keys beside a gateway that answers these keys with these errors; gives the scopes of the keys it made."""
     mint = _load_script("mint_gateway_keys")
     generated = []
 
     def call(path, key, payload=None, *, timeout=30):
-        if key in ("", "sk-wrong"):
-            raise urllib.error.HTTPError(path, 401, "denied", None, None)
+        if key in codes:
+            raise urllib.error.HTTPError(path, codes[key], "denied", None, None)
         if path == "/key/generate":
             generated.append(payload["models"])
             return {"key": f"sk-minted-{len(generated)}"}
@@ -797,6 +828,20 @@ def test_minted_rerank_key_is_a_real_key_scoped_to_the_rerank_model_alone(capsys
     monkeypatch.setenv("GATEWAY_MASTER_KEY", "sk-master")
     monkeypatch.setattr(mint, "call", call)
     monkeypatch.setattr(mint, "wait_for_service", lambda _master: None)
+    return mint, generated
+
+
+@pytest.mark.parametrize("codes", [{"sk-wrong": 401}, {"": 401}, {"": 401, "sk-wrong": 500}],
+                         ids=["no-key-let-in", "wrong-key-let-in", "wrong-key-breaks-it"])
+def test_no_keys_are_minted_at_a_gateway_that_does_not_refuse_a_key(capsys, monkeypatch, codes):
+    mint, _ = _minting(monkeypatch, codes)
+    with pytest.raises((RuntimeError, urllib.error.HTTPError)):
+        mint.main()
+    assert capsys.readouterr().out == ""
+
+
+def test_minted_rerank_key_is_a_real_key_scoped_to_the_rerank_model_alone(capsys, monkeypatch):
+    mint, generated = _minting(monkeypatch, {"": 401, "sk-wrong": 401})
     mint.main()
     keys = json.loads(capsys.readouterr().out)
     assert generated.count(["mock-rerank"]) == 1
@@ -821,7 +866,7 @@ case "$all" in
 *deploy/rag-agent*" - "*)
     [ "$mode" != "$FAIL_MODE" ] || { echo "RERANK CONTRACT FAILED: $mode"; exit 1; }
     case "$mode" in
-    gateway-auth) score=$((score + 1)) reranks=$((reranks + 1)) ;;
+    gateway-auth) score=$((score + 1 + ${REFUSED_CALLS:-0})) reranks=$((reranks + 1)) ;;
     discover-scope) echo '{"product": "z/OS", "version": "V9R9"}' ;;
     search)
         [ "$rerank$OFF_CALLS" = off ] || score=$((score + 1))
@@ -833,13 +878,14 @@ echo "fault=$fault rerank=$rerank score=$score reranks=$reranks" > state
 '''
 
 
-def run_rerank_rehearsal(tmp_path, *, fail_mode="", off_calls=""):
+def run_rerank_rehearsal(tmp_path, *, fail_mode="", off_calls="", refused_calls=""):
     write_stub(tmp_path / "kubectl", FAKE_RERANK_KUBECTL)
     for name, observed in zip(("on", "off"), _off_on(), strict=True):
         (tmp_path / f"{name}.json").write_text(json.dumps(observed))
     result = subprocess.run(["sh", str(ROOT / "scripts/ci/rerank_rehearsal.sh"), "ns"],
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_STATE": str(tmp_path),
-             "FAIL_MODE": fail_mode, "OFF_CALLS": off_calls}, capture_output=True, text=True, check=False)
+             "FAIL_MODE": fail_mode, "OFF_CALLS": off_calls, "REFUSED_CALLS": refused_calls},
+        capture_output=True, text=True, check=False)
     calls = (tmp_path / "calls").read_text().splitlines()
     return result, calls
 
@@ -870,3 +916,9 @@ def test_rerank_rehearsal_fails_when_rerank_off_would_still_call_the_stand_in(tm
     result, _ = run_rerank_rehearsal(tmp_path, off_calls="yes")
     assert result.returncode != 0
     assert "RERANK CHECK FAILED: delta: score.search: expected 0 request(s), stand-in saw 1" in result.stdout
+
+
+def test_rerank_rehearsal_fails_when_a_refused_request_reached_the_stand_in(tmp_path):
+    result, _ = run_rerank_rehearsal(tmp_path, refused_calls="1")
+    assert result.returncode != 0
+    assert "RERANK CHECK FAILED: delta: score.search: expected 1 request(s), stand-in saw 2" in result.stdout
