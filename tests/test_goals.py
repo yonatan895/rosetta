@@ -501,8 +501,9 @@ def test_a_test_that_the_user_shows_is_enough_and_the_second_writer_hears_it(tmp
 
 
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
-    held = "\n".join(f"test {name}, held back\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1" for name, key in (("mine", "C"), ("said", "D")))
-    mine = f"{GOAL} So D 1 gives REPORT KEYS and D 1.\n```\ntests:\n{held}\n```"
+    mine, said_, *others = (f"test {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (
+        ("mine, held back", "C"), ("said, held back", "D"), ("one more", "F"), ("another", "G")))
+    goal = f"{GOAL} So D 1 gives REPORT KEYS and D 1.\n```\ntests:\n{mine}{said_}```"
     name = "the same case: again, by a name that is too long"
     files_ = [*PROPOSAL["files"], {"name": "PREP", "language": "sh", "does": "starts RUN for a test"}]
 
@@ -513,8 +514,9 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
         rig = Rig(tmp_path / output[-1], Script(
             line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "files": files_}),
                  call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
-            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"test": name})), line(text="Done.")))
-        assert rig.play(lambda rig: rig.order("new", text=mine, system="SYSA")) == ["proposes"]
+            line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"test": name})), line(text="Done."),
+            second=["".join([SECOND[:4], *others, SECOND[4:]])]))
+        assert rig.play(lambda rig: rig.order("new", text=goal, system="SYSA")) == ["proposes"]
         return rig
     rig = proposes("C 1")
     none, alone, taken = tool_texts(rig)
