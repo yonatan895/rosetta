@@ -42,11 +42,13 @@ _FORMS: Final[Mapping[Action, str]] = {
     "program-list": rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?PROGRAMS ON (?P<system>{ZOS_SYSTEM})",
     "program-result": rf"(?:RESULTS?|STATUS) (?:OF|FOR) {_MY}PROGRAM(?: {_CODE})?{_ON}",
     # Words behind the code change nothing: who stops something is in a hurry.
-    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W[^?]*)?)",
+    "program-stop": rf"(?:STOP|CANCEL) {_MY}PROGRAM(?: {_CODE})?{_ON}(?(code)(?:\W.*)?)",
     # The code is written out, as the id of a job is.
     "program-delete": rf"(?:DELETE|REMOVE) {_MY}PROGRAM {_CODE}{_ON}",
 }
 _ORDERS: Final = tuple((action, re.compile(form)) for action, form in _FORMS.items())
+_LOOKS: Final = ("program-mine", "program-list", "program-result")  # these change nothing, so a question may ask for them
+_CODES: Final = re.compile(rf"(?<!\w)(?:[0-9A-F]{{8}}|[0-9A-F]{{{CODE_CHARS}}})(?!\w)")  # of a task or of a program
 # How each is written out in an answer.
 _WORDS: Final[Mapping[Action, str]] = {
     "program-agree": "agree", "program-mine": "status of my programs", "program-list": "programs",
@@ -139,15 +141,18 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
     if found := _NEW.fullmatch("".join(job_orders.said([lines[first]]))):
         named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
         alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
+        # A question orders nothing. What stands behind a colon or below is its user's own text, whatever signs it holds.
+        asks = found["rest"].rstrip().endswith("?") and not found["rest"].startswith(":") and not job_orders.said(lines[first + 1:])
         # A word that is no language can belong to one too, as in "new batch program".
-        if alone and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
+        if alone and not asks and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
             return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
     blocks = job_orders.code_blocks(message)
     if blocks is None or blocks[0]:
         return None
     said = [job_orders.plain(line) for line in job_orders.said(blocks[1])]
     orders = [one for line in said if (one := _read_line(line)) is not None]
-    if len(said) == 1 and orders:
+    # A question changes nothing, and of two orders none is left out unsaid.
+    if len(said) == 1 and orders and (orders[0].action in _LOOKS or "?" not in message and len(_CODES.findall(said[0])) < 2):
         return orders[0]
     if len(said) == 1 and proposal.YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
