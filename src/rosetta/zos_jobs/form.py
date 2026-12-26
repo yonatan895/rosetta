@@ -64,6 +64,13 @@ def module_name(text: str) -> str | None:
     return name if re.fullmatch(MVS_MEMBER, name) else None
 
 
+def check_dumps(*, miglib: Sequence[str], parmlib: Sequence[str]) -> None:
+    """The same for the libraries that IPCS takes from the system that wrote the dumps (ADR-0032)."""
+    for field, names in (("miglib", miglib), ("parmlib", parmlib)):
+        if any(library_name(name) != name for name in names):
+            raise FormError(field, "must hold data set names in upper case")
+
+
 def check_programs(*, prefix: str, sysname: str, languages: Sequence[str], results: str, tasks_a_day: int, keep_days: int,
                    described: Iterable[str] = (), paths: Mapping[str, str] | None = None) -> None:
     """The same for the programs that a model writes and this system runs (ADR-0028). `results` is that of its jobs, `described` are the
