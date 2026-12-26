@@ -165,9 +165,8 @@ two runs ask the same rows.
   authority.
 - HTTP errors, broken responses, answers searched by words alone (`word_search_only`) and answers whose
   reranker failed (`rerank_failed`) are **error rows**: they do not measure the configuration under test.
-- Every dev row expects `accepted` (answer) or `insufficient_evidence` (abstain); exceptions stand with a
-  note in `EXPECTED_STATE_OVERRIDES` of `scripts/build_golden_corpus.py`. The set states the requirement, not
-  what the agent happens to do.
+- Every dev row expects `accepted` (answer) or `insufficient_evidence` (abstain). The set states the
+  requirement, not what the agent happens to do.
 
 **Metrics to read together.** Pass rates count judged rows only, so read them beside `total`, `errors`,
 `unjudged`, `error_rate` and `judged_rate`.
@@ -948,9 +947,8 @@ What the question sets are, who may read them, and how they change.
   ([audit](records/2026-10-21-holdout-contamination-audit.md)). There is no independent proof: criteria for one were accepted
   on [2026-10-23](records/2026-10-23-acceptance-registration.md), and its question set was never written.
 - **Both sets have a `.sha256` file**: the gate refuses a changed dev set, every reader a changed holdout.
-  `scripts/build_golden_corpus.py` makes them from `evals/expert_golden_seed.jsonl` and a live collection. It also
-  rewrites the holdout: run it in a scratch checkout and compare only the holdout's digest.
-- **To change them:** rebuild, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
+  Both came from the experts' questions in `evals/expert_golden_seed.jsonl` and from questions about the corpus.
+- **To change them:** edit the rows, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
   baselines together, in a pull request of their own.
 - `eval:verify-golden` checks every expectation against the running collection: documents, headings, pages, message
   ids, traps and duplicate questions. Weak traps only warn; `scripts/verify_golden.py --strict` also fails on missing

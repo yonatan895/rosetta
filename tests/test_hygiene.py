@@ -249,8 +249,6 @@ CITATION_LINES = (
      "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
     ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
      "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
-    ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
-     "adjudication note written into the golden corpus; the builder rewrites the holdout pin"),
     ("tests/test_license_inventory.py", r"issuecomment-\d+",
      "asserts the approval references the licence inventory records"),
     ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
