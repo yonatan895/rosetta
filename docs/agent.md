@@ -2196,7 +2196,7 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 |---|---|
 | `new task on SYST` and under it what they want to have in the end | Rosetta reads manuals and systems, asks what only the user can know, and proposes the programs, their tests and what they may change |
 | `answer task CODE: …` | the answer to a question, a wish to change something, or `go on` |
-| `agree CODE`, or `agree CODE without TEST` | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
+| `agree CODE`, or `agree CODE without TEST, TEST` where tests are wrong | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
 | `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
 | `stop task CODE`, `delete task CODE` | no further run, and what the runs left is deleted; all that is kept of a task that has ended goes |
 
@@ -2205,7 +2205,8 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
   runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
-- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong. Where two
+- **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong. A second call of a model
+  adds tests from the user's words and from what was read of the site; the page names them, and says when no test was new to the first. Where two
   tests get the same and expect different results, the page of the proposal names both, and no yes is taken until the user said which is right.
 - **Who sees a task:** who may have programs written on its system and may use every source that it read. Others see its state and the names of the sources. Only its owner agrees, answers, stops and deletes.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
