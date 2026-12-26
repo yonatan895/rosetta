@@ -85,7 +85,7 @@ def test_a_goal_ends_in_programs_that_passed_every_agreed_test(tmp_path: Path, c
     for text in (SECRET, "Passage 1", "REPORT KEYS", "Count the lines"):
         assert text not in caplog.text
     page = said(rig.order("stop"))
-    assert all(one in page for one in ("**Tested.**", "8 of 120 test runs.", "Kept until ")), "a late stop takes nothing back"
+    assert all(one in page for one in ("**Tested.**", "8 of 200 test runs.", "Kept until ")), "a late stop takes nothing back"
     assert "was asked for" not in said(rig.order("result")) and rig.play(answer("Sort the keys.")) == ["passed"]
     assert 'no test of it was agreed: "Sort the keys.". No file was changed for it.' in said(rig.order("result"))
     rig.order("answer", text="Sort them.")
@@ -550,7 +550,7 @@ def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_i
     wrong, told, ran = tool_texts(rig)[-3:]
     assert "cannot run like this, so correct it before a run. Line 2: " in wrong and "Passage 9 on WTO TEXT='A'." in wrong
     assert "Its form was put right before it was stored, so you need not store it again: " in told and "cannot run" not in told and ran.endswith("The file at fault: LONG.")
-    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 120 test runs" in said(rig.order("result"))
+    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72 and "0 of 200 test runs" in said(rig.order("result"))
     assert [one["passed"] for one in of(rig.rows(), "verdict")[0]["results"]] == [False, None, None], "the other tests would be refused as well"
 
 

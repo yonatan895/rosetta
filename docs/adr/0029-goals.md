@@ -15,6 +15,7 @@
 |---|---|
 | ADR-0017, D1: "The reply is one strict JSON object", and "Refused: native tool calling", because it depends on switches of the engine | Native calls: a hundred steps need several calls in one reply, each result bound to its call, and the model's thinking between them. That the engine gives them is not taken on trust: the worker first makes one call there and back, and no task begins until that works. The chat keeps its JSON |
 | ADR-0017, D8: a model is qualified before a tool is switched on | The operator's list of tools and the checks of each read hold here too. A qualification for this loop does not exist: until one does, or the maintainer accepts a measurement, it is a trial |
+| ADR-0028, decision 5: a job is never sent again | After a lost answer the same run is asked for again. One that had begun and whose end cannot be found is made once more under a new id. So a test program can run twice (decision 1, and the amendment of that record) |
 | ADR-0028, decision 15: nobody is shown a held-back test after the yes, and a task is the group's | Its owner is shown one that failed twice (decision 4). A task is shown to fewer people (decision 8) |
 | ADR-0028, decision 16: the loop runs in the connector | It runs in a pod of its own (decision 9). The connector only runs files and says what came |
 
