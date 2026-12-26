@@ -562,6 +562,23 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
 
 
+def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_through() -> None:
+    names = refused_names.RefusedNames()
+
+    def read(name: str) -> str:
+        asked, refused = refused_names.AskedName(name, name), name.startswith("GUESS")
+        verdict, charge = names.ask(asked, "a")
+        time.sleep(0.02)  # the way to z/OS
+        if verdict == "sent":
+            names.settle(asked, charge, refused=refused, read=not refused)
+        return verdict
+
+    with ThreadPoolExecutor(4) as at_once:
+        assert list(map(read, ("GUESS.A", "GUESS.B", "GUESS.C"))) == ["sent"] * 3
+        assert list(at_once.map(read, ("GOOD.A", "GOOD.B", "GOOD.C", "GOOD.D"))) == ["sent"] * 4
+        assert sorted(at_once.map(read, ("GUESS.D", "GUESS.E", "GUESS.F"))) == ["held", "held", "sent"]
+
+
 def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:
     """zos.max_refused_names and zos.max_refused_names_per_person of limits.yaml."""
     monkeypatch.setattr(refused_names, "CALLER_MAX", 1)
