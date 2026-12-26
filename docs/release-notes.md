@@ -4571,6 +4571,8 @@ Nothing is removed from the extension surface.
 - `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).
   Without it nothing changes. It opens when its self-test has passed.
 - REXX, CLIST and COBOL are such files of ours now (`src/rosetta/coding_loop/languages/`), so a correction of one is a change of text.
+- For CLIST and COBOL too, a message against the program now counts behind line 2,001 of a data set, and no test passes where that data set is
+  missing or longer than 2 MB.
 
 Nothing is removed from the extension surface.
 

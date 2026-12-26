@@ -36,6 +36,7 @@ from rosetta.mcp.bridge import LogonBreaker
 from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
+from tests.fake_zosmf import from_ebcdic
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -556,7 +557,10 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH")),
+    pytest.param("COPIES", from_ebcdic(b"IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH"), "ok, on SYSA", (
+        "failed: its job J00T0000, JOB00003, ended, and the data set SAID, in which the system says what it refuses, has lines in another code page"),
+        id="in another code page")])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")

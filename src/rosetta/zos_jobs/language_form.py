@@ -106,11 +106,6 @@ def starts(held: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [{"pgm": "PROGRAM", "parm": "" if ARGUMENT in held["steps"] else ARGUMENT, **one} for one in _many(held.get("start", {}))]
 
 
-def before(held: Mapping[str, Any], kind: str) -> bool:
-    """Whether a step that makes a program ready writes this data set of the run, and not the program's own step."""
-    return _kinds(held["steps"])[kind]
-
-
 def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
     """The lines of a program, with blanks where a comment stands."""
     marks = []
@@ -403,6 +398,11 @@ def _check_refused(held: Mapping[str, Any]) -> None:
             raise Mistake((*place, "in"), "must be the last part of a data set @WORK@.@ID@.NAME that the steps write")
         if one.get("line", LINE).count(LINE) != 1:
             raise Mistake((*place, "line"), f"must hold {LINE} once, where the number of the program's line stands")
+        _, *others = [(at, operands) for at, _, _, operands in _statements(held["steps"]) if one["in"] in _OF_THE_RUN_RE.findall(operands)]
+        for at, operands in others:
+            if re.search(r"\bDISP=\(?MOD\b", operands) is None:
+                raise Mistake(("steps",), f"what is written here would take the place of the messages that refused looks for in {one['in']}: write "
+                                          "DISP=MOD, or give it another name", at)
     for field, making, where in (("binder", True, "before"), ("run_time", False, "behind")):
         if field in held and kinds.get(held[field]) is not making:
             raise Mistake((field,), f"must be the last part of a data set @WORK@.@ID@.NAME that is written {where} {GO}")

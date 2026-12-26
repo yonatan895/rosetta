@@ -8,21 +8,25 @@ import types
 import pytest
 
 from rosetta.coding_loop.described import described
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import End
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.zos_jobs.endpoint import job_system
+from tests.fake_zosmf import from_ebcdic
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
     DESCRIBED,
+    NOT_SEEN,
     OTHERS,
     PREFIX,
     PROGRAMS,
+    REMARKS,
     STATEMENT,
     World,
     once,
     program,
+    right,
     zos,
 )
 from tests.test_zos_jobs import BLOCK
@@ -48,7 +52,7 @@ def left(program=SOURCE, **sets):
         if isinstance(found := sets.get(kind, ()), Exception):
             raise found
         return found
-    return types.SimpleNamespace(program=program, data_set=data_set)
+    return types.SimpleNamespace(program=program, data_set=data_set, whole=data_set)
 
 
 def test_what_the_compiler_said_is_told_under_the_programs_own_lines():
@@ -78,7 +82,7 @@ def test_a_language_that_a_file_describes_costs_time_only_in_step_with_the_lengt
     ran = [f" CEE3207S Exception {n}. From compile unit TOTALS at entry point TOTALS at statement {n} at address 0001." for n in range(1, 2001)]
     began = time.process_time()
     assert spoken.fault(["1 REXX", *["A B C" + " " * 65 + "+"] * 1700, *[" " * 70 + "+"] * 1698, "E"]) == "The program was not run. Line 1: this is REXX."
-    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:2] == ["Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
+    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:3] == ["IGYPS2121-S X.", "Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
     assert spoken.ended(left(program, CEEMSG=ran), None)[:2] == ["Line 2: CALL 'X0'.", "  CEE3207S Exception 1."]
     assert time.process_time() - began < 2  # it takes 0.05
 
@@ -161,3 +165,32 @@ def test_a_program_that_was_refused_and_one_that_ended_abnormally_are_told_why_u
         ["Test A: the system refused the program, so it did not run to its end.", "The system said:", "  Line 2: REFUSED", '    IGYPS0017-E "REFUSED" begins in the wrong area.'],
         [f"Test A: the program ended abnormally{code}.", "What is known of its end, and what it wrote with DISPLAY:", "  Line 2: PROGRAM-ID. TOOFAR.",
          "    IGZ0006S The reference to table T addressed an area outside of it.", "  BEFORE THE ERROR"], [""]]
+
+
+@program("       PROGRAM-ID. TIDIES.")
+def _(step):
+    del step.data[f"{step.path}.LISTING"]
+    return right(step)
+
+
+WARNING, WARNED = "      1  IGYDS1089-W   A warning.", "IGYDS1089-W A warning."
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+@pytest.mark.parametrize("name, listing, finding", [
+    ("SUM", [WARNING], WARNED),
+    ("SUM", [*["PP 5655-EC6"] * 2001, WARNING], WARNED),
+    ("SUM", [f"i{WARNING}"], WARNED),
+    ("SUM", [f"(COPY TAX,{'':300}) IGYDS1089-W A warning."], "\n  (COPY TAX,\n"),
+    ("SUM", [*["X" * 132] * 16_000, WARNING], NOT_SEEN.format("LISTING", "is longer than the 2 MB that are read of it", "The program must write less, or be shorter.")),
+    ("SUM", [from_ebcdic(WARNING.encode("ascii"))], NOT_SEEN.format("LISTING", "has lines in another code page", "The program must write no control characters.")),
+    ("TIDIES", [WARNING], NOT_SEEN.format("LISTING", "is missing", "The program must delete no data set of the run.")),
+], ids=["of a step that ended well", "behind the lines of an output", "behind a control character", "behind the columns of an output", "behind what is read",
+        "in another code page", "in a data set that is gone"])
+def test_no_test_passes_with_a_message_that_the_site_counts_or_where_one_may_be_lost(tmp_path, zos, monkeypatch, route, name, listing, finding):  # noqa: F811
+    """A step that makes a program ready ends well with a warning, and the site has the W among what a program must not have."""
+    counts = [{"in": "LISTING", "messages": ["IGY??????-[WESU]", "*) IGY??????-W"], "line": "@LINE@ IGY"}]
+    monkeypatch.setitem(KNOWN, "cobol", described("cobol", DESCRIBED["cobol"] | {"refused": counts}))
+    monkeypatch.setitem(REMARKS, f"       PROGRAM-ID. {name}.", listing)
+    done, _ = World(tmp_path / "w", zos, route, language="cobol").play(f"```cobol\n       IDENTIFICATION DIVISION.\n       PROGRAM-ID. {name}.\n```")
+    assert done.end is End.STOPPED and done.runs[0].evidence.return_code == 0 and finding in done.versions[0].finding

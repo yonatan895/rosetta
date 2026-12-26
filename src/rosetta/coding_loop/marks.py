@@ -12,7 +12,7 @@ import functools
 import math
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from rosetta.coding_loop.agreement import RETURN_CODES
@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 _NEEDED = ("//             PARM='ROSETTA @SYSNAME@ @ID@ @NONCE@'", "ROSETTA BEGUN @ID@ @NONCE@")
 _CODES = {**{str(code): code for code in RETURN_CODES}, "OTHER": ANOTHER_CODE, "ABEND": None}
+# Text in ASCII that was read as EBCDIC: its blanks, digits and signs became control characters, and nothing of it a letter or a digit. In the
+# first column a control character can be for a printer.
+_FOREIGN_RE = re.compile(r" *[^ A-Za-z0-9]*[\x00-\x08\x10-\x1f\x80-\x84\x86-\x9f]")
 _RECORDS = Evidence(Ran.NOT_KNOWN, unknown=Unknown.RECORDS)
 _NO_OUTPUT = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT)
 
@@ -46,7 +49,8 @@ class Proof(Protocol):
     `OUTPUT_LINES_KEPT` lines, never to fewer. Only after an abnormal end it may be missing: no output passes then. For a program that did not
     run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that did
     not start it asks what the system lacks (`Language.lacks`). For one that ended with a return code it asks whether the system refused a part
-    of it (`Language.refused_part`): then it is that too, with the code. And it asks what the job left on the end (`Language.ended`). One test
+    of it (`Language.refused_part`): then it is that too, with the code, and so it is when nobody can tell, because what the language reads for
+    that (`Left.whole`) is missing, was not read to its end or is no text. And it asks what the job left on the end (`Language.ended`). One test
     puts every proof to them, with every language."""
 
     @property
@@ -66,13 +70,14 @@ class Proof(Protocol):
 
 @dataclass(frozen=True)
 class _Left:
-    """`Left` of one run."""
+    """`Left` of one run. `unread` has the data sets in which `whole` could not see all that the system said, and why."""
 
     at: RunSession
     run: Run
     trial: Trial
     log: Callable[[str], Sequence[str]] = lambda ddname: ()
     steps: Sequence[Step] = ()
+    unread: list[tuple[str, Unknown]] = field(default_factory=list)
 
     @property
     def path(self) -> str:
@@ -95,10 +100,22 @@ class _Left:
     def data_set(self, kind: str) -> Sequence[str]:
         return self.at.data_set(self.run, kind, OUTPUT_LINES_KEPT) if kind in self.at.kinds(self.run) else ()
 
+    def whole(self, kind: str) -> Sequence[str]:
+        if kind not in self.at.kinds(self.run):  # no step wrote it, or the program deleted it, or it is not in a list that was cut
+            self.unread.append((kind, Unknown.NO_OUTPUT))
+            return ()
+        lines, all_there = self.at.all_of(self.run, kind)
+        if not all_there or any(_FOREIGN_RE.match(line, 1) for line in lines):
+            self.unread.append((kind, Unknown.RECORDS if all_there else Unknown.TOO_LONG))
+        return lines
+
     def refused(self, code: int | None = None) -> Evidence | None:
-        """What the system said against the program, or against a part of one that ended with this code."""
+        """What the system said against the program, or against a part of one that ended with this code. That one was also refused as long as
+        nobody can tell."""
         said = tuple((self.trial.language.refused if code is None else self.trial.language.refused_part)(self))
-        return Evidence(Ran.REFUSED, code, said=said[:SAID_LINES_KEPT]) if said else None
+        if said or code is None:
+            return Evidence(Ran.REFUSED, code, said=said[:SAID_LINES_KEPT]) if said else None
+        return next((Evidence(Ran.REFUSED, code, said=(kind,), unknown=why) for kind, why in self.unread), None)
 
 
 class DataSetMarks:

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from rosetta.coding_loop.agreement import Agreement
-from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare, unread
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
@@ -250,6 +250,8 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
     if seen.ran is Ran.NOT_STARTED and seen.said:
         return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
+    if seen.unknown:
+        return f"its job {_named(run)} ended, and {unread(seen)}"
     wrote = f". It wrote: {' '.join(line.strip() for line in seen.said)[:300]}" if seen.said else ""
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
@@ -293,7 +295,8 @@ def evidence(task: Task, version: Version) -> list[str]:
         elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
         elif seen.ran is Ran.REFUSED:
-            told = "refused by the system" if seen.return_code is None else "ended, and a message says that a part of it was refused"
+            told = ("refused by the system" if seen.return_code is None else "ended, and a message says that a part of it was refused"
+                    if seen.unknown is None else "ended, and nobody can tell whether a part of it was refused")
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
         else:

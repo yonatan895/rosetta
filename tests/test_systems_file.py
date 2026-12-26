@@ -166,6 +166,7 @@ _GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\
     ('"ST4???[ES]"', '"{ST4*S,ST4*E}"', "{in: SAID", "is no form of text: each [ needs its ], each { its } with no * between them"),
     ("    wrong:", '    comment: {"*": lines}\n    wrong:', "comment", "must be the column in which such a comment begins, or any, and for /* also lines"),
     ("in: SAID", "in: LISTING", "{in: LISTING", "languages.site4.refused.1.in: must be the last part of a data set @WORK@.@ID@.NAME that the steps write"),
+    (_GO, _GO + "      //LOG DD DISP=SHR,DSN=@WORK@.@ID@.SAID\n", "//SYSPRINT", "would take the place of the messages that refused looks for in SAID: write DISP=MOD"),
     ("    refused:", "    run_time: LOG\n    refused:", "run_time", "must be the last part of a data set @WORK@.@ID@.NAME that is written behind @GO@"),
     (LANGUAGE[LANGUAGE.index("    faulty:"):], "", "title", "languages.site4 faulty and refused belong together"),
     ("      COPIES\n", f"      COPIES{'X' * 70}\n", "COPIESX", "copies: a rule of your own in wrong refuses this line: what stands behind column 72 is not read."),

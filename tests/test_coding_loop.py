@@ -116,7 +116,7 @@ MADE = Language(
     refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
     wrote="It wrote to SYSPRINT", copies=("*", "COPIES"),
     ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [],
-    refused_part=lambda left: [line for line in left.data_set("SAID") if line.startswith("IKJ")])
+    refused_part=lambda left: [line for line in left.whole("SAID") if line.startswith("IKJ")])
 
 
 class JclError(Exception):
@@ -280,10 +280,14 @@ def assembled(source, name):
     return [f"** ASMA057E Undefined operation code - {source[1]}", f"** ASMA435I Record 2 in {name} on volume: WORK01"] if bad else [], 8 if bad else 4
 
 
+REMARKS = {}  # what the COBOL compiler prints of a program of this name that it takes, if not an empty line behind the printer's X'09'
+
+
 def compiled(source, name):
     """The same of the COBOL compiler."""
     bad = source[1].startswith("REFUSED")
-    return ["0LineID  Message code  Message text", "      2  IGYPS0017-E   \"REFUSED\" begins in the wrong area."] if bad else [], 8 if bad else 4
+    said = ["0LineID  Message code  Message text", "      2  IGYPS0017-E   \"REFUSED\" begins in the wrong area."]
+    return said if bad else REMARKS.get(source[1], [from_ebcdic(b"\x09")]), 8 if bad else 4
 
 
 def compiled_java(source, name):
@@ -1395,10 +1399,10 @@ def test_what_tso_does_not_take_of_a_clist_is_told_once_with_its_statement():
     unknown = "IKJ56479I COMMAND NOSUCHCM NOT FOUND OR REXX IDENTIFIER IS MISSING+"
     said = ["1READY", " %PROGRAM  /* */", " IKJ56526I STMT 4 - INVALID   KEYWORD - &N", "           ITS OWN LINE", unknown, f" {unknown}", " SET N = ABC + 1",
             " IKJ56545I THIS STATEMENT HAS AN EXPRESSION WITH A CHARACTER DATA ITEM USED NUMERICALLY", " IKJ56621I INVALID COMMAND NAME SYNTAX"]
-    fine = ["IKJ58503I DATA SET 'DEMO.NONE' NOT IN CATALOG", "IT SAID IKJ56526I STMT 4 - INVALID KEYWORD - &N", "READY", "END"]
+    fine = ["IKJ58503I DATA SET 'DEMO.NONE' NOT IN CATALOG", "IT SAID IKJ56526I STMT 4 - INVALID KEYWORD - &N", ">IKJ56526I", "READY", "END"]
 
     def refused_part(lines):
-        return list(language("clist").refused_part(types.SimpleNamespace(program=program, data_set=lambda kind: lines if kind == "SAID" else ())))
+        return list(language("clist").refused_part(types.SimpleNamespace(program=program, whole=lambda kind: lines if kind == "SAID" else ())))
 
     assert refused_part(fine) == []
     assert refused_part([*said, *fine]) == [
@@ -1440,6 +1444,39 @@ def _(step):
 @program("SPEAKS OF A MESSAGE")
 def _(step):
     return step.said("IT SAID IKJ56500I COMMAND ABC NOT FOUND") or right(step)
+
+
+@program("GOES ON, LATE")
+def _(step):
+    return step.said(*["X"] * OUTPUT_LINES_KEPT, MESSAGE) or right(step)
+
+
+@program("GOES ON, TOO LATE")
+def _(step):
+    return step.said(*["X" * 132] * 16_000, MESSAGE) or right(step)
+
+
+@program("GOES ON IN ASCII")
+def _(step):
+    return step.said("READY", from_ebcdic(MESSAGE.encode("ascii"))) or right(step)
+
+
+MESSAGE = "IKJ56526I STMT 2 - INVALID KEYWORD - ON"
+NOT_SEEN = ("Test A: the data set {}, in which the system says what it refuses, {}. So nobody can tell whether the system refused a part of the program, "
+            "and the test does not pass, whatever the result. {}")
+
+
+@pytest.mark.parametrize("name, finding, told", [
+    ("GOES ON, LATE", f"  Line 2: GOES ON, LATE\n    {MESSAGE}\n", "ended, and a message says that a part of it was refused"),
+    ("GOES ON, TOO LATE", NOT_SEEN.format("SAID", "is longer than the 2 MB that are read of it", "The program must write less, or be shorter."),
+     "ended, and nobody can tell whether a part of it was refused"),
+    ("GOES ON IN ASCII", NOT_SEEN.format("SAID", "has lines in another code page", "The program must write no control characters."),
+     "ended, and nobody can tell whether a part of it was refused"),
+], ids=["behind the lines of an output", "behind what is read of a data set", "in another code page"])
+def test_no_program_passes_when_the_systems_word_against_it_is_hard_to_find(world, tmp_path, zos, name, finding, told):
+    done, _ = World(tmp_path / "c", zos, world.route, language="clist").play(*(f"```clist\nPROC 0\n{one}\n```" for one in (name, "SUM")))
+    assert (done.end, done.best) == (End.PASSES, 2) and finding in done.versions[0].finding
+    assert evidence(done, done.versions[0])[0].startswith(f"A: {told} (")
 
 
 def test_a_line_of_a_clist_that_looks_like_a_message_is_not_told_as_the_systems_word_and_the_next_version_can_pass(tmp_path, zos):
@@ -1540,7 +1577,8 @@ class Stated:
             return None
         if at._at().system != at.sysname:
             return Evidence(Ran.ELSEWHERE, system=at._at().system)
-        left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9) if kind in at.kinds(run) else (), program=trial.program, steps=())
+        left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9) if kind in at.kinds(run) else (), program=trial.program, steps=(),
+                                     whole=lambda kind: at.all_of(run, kind)[0] if kind in at.kinds(run) else ())
         if job.completion == "None":
             said = tuple(trial.language.refused(left))
             return Evidence(Ran.REFUSED if said else Ran.NOT_STARTED, said=said)
