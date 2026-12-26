@@ -996,6 +996,24 @@ def spool_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead("jes_spool_read", name, {"job_id": args["job_id"], "ddname": args["ddname"]}, name)
 
 
+def output_request(dds: Collection[str], args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The same where a site lists the DD names `dds` too: the files of the job, `JOBnnnnn`, or one of them,
+    `JOBnnnnn(CEEDUMP)`, by its number where several have that name, `JOBnnnnn.7(CEEDUMP)`; of a file also the
+    lines that hold a text or stand from a line on, asked for and shown as in `lines_request`."""
+    job, dd, number = args.get("job_id"), args.get("ddname"), args.get("spool_id")
+    looked = {key: args[key] for key in ("find", "from_line") if key in args}
+    wanted = lines_wanted(**looked)
+    if (not _exact(_EXACT_JOB_ID_RE, job) or not set(args) <= {"job_id", "ddname", "spool_id", *looked}
+            or (dd not in (*JOB_LOG_DDS, *dds) if "ddname" in args else len(args) > 1)
+            or ("spool_id" in args and (type(number) is not int or not 1 <= number <= 99_999))
+            or (looked and wanted is None)):
+        return None
+    given = wanted.arguments() if wanted else {}
+    name = f"{job}{f'.{number}' if number else ''}{f'({dd})' if dd else ''}"
+    return SourceRead("jes_spool_read", f"{name} {json.dumps(given, separators=(',', ':'))}" if given else name, {
+        "job_id": job, **({"ddname": dd} if dd else {}), **({"spool_id": str(number)} if number else {}), **given}, name)
+
+
 @dataclass(frozen=True, slots=True)
 class ZosJobStatus(ZosObservation):
     """One job_status call of tool research: the bridge's job lines (name, id, status and
@@ -1013,6 +1031,23 @@ class ZosJobLog(ZosJobStatus):
     tool: ClassVar[str] = "jes_spool_read"
     _READ_WORDS: ClassVar[str] = "job log read from z/OS"
 
+    @classmethod
+    def of(
+        cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
+    ) -> Any:
+        """A log, or, where a site lists further DD names, the job's files or lines of one: the bridge says which."""
+        if "files" in result.facts:
+            return ZosJobFiles.of(read, result)
+        return ZosJobLines.of(read, result) if "matched" in result.facts else super(ZosJobLog, cls).of(read, result)
+
+
+@dataclass(frozen=True, slots=True)
+class ZosJobFiles(ZosJobStatus):
+    """What jes_spool_read answers without one file to read: the job's files that may be read."""
+
+    tool: ClassVar[str] = ZosJobLog.tool
+    _READ_WORDS: ClassVar[str] = "job files listed from z/OS"
+
 
 # A line of a data set as the bridge writes it (mcp/dataset_lines.py): its number, ":" for a line that
 # holds a looked-for text or "-" for one that stands near it, and the text. "--" stands for lines left out.
@@ -1027,6 +1062,7 @@ class ZosLines(ZosObservation):
 
     tool: ClassVar[str] = LINES_TOOL
     _ASKED_WORDS: ClassVar[str] = "lines of "
+    _PART_OF: ClassVar[str] = "data set"
 
     # The bridge's fixed lines on what was looked through; `body` holds the lines of the data set, or
     # without any the fixed lines that say so.
@@ -1077,19 +1113,43 @@ class ZosLines(ZosObservation):
         what was looked through is its finding."""
         return self.has_content and (self.shown_rows(omitted_chars) > 0 or not self.cuttable)
 
+    def _where(self, omitted_chars: int) -> str:
+        return f"{self.first} to {self.last}" if self.last >= self.first else "none"
+
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this call with its counts, never what was looked for."""
         if not self.has_content:
             return ZosObservation.ledger_line(self, omitted_chars)
         whole = self.final_outcome(omitted_chars) == "complete"
-        where = f"{self.first} to {self.last}" if self.last >= self.first else "none"
+        where = self._where(omitted_chars)
         head = f"{ZOS_OBSERVATION_MARKER} {self.target}: lines {'searched in' if self.searched else 'read from'} z/OS{self._when}"
         if not self.searched:
             return (f"{head}, outcome: {'complete' if whole else 'truncated'} (lines: {where})."
-                    f"{'' if whole else ' Only part of the data set was read.'}")
+                    f"{'' if whole else f' Only part of the {self._PART_OF} was read.'}")
         if whole:
             return f"{head}, outcome: complete (lines looked through: {where}, lines found: {self.found})."
         why = ("Other lines may hold it and not be found." if self.code == "not_judged" and not omitted_chars
                else "Only part was looked through or shown.")
         return (f"{head}, outcome: truncated (lines looked through: {where}, lines found: {self.found}, shown: "
                 f"{self.shown_rows(omitted_chars)}). {why}")
+
+
+@dataclass(frozen=True, slots=True)
+class ZosJobLines(ZosLines):
+    """The lines of one file of a job (`output_request`). Of a long file a read brings the first and the last
+    ones, so its ledger line names the parts that reached the prompt."""
+
+    tool: ClassVar[str] = ZosJobLog.tool
+    _ASKED_WORDS: ClassVar[str] = ""
+    _PART_OF: ClassVar[str] = "file"
+
+    def _where(self, omitted_chars: int) -> str:
+        if self.searched:
+            return ZosLines._where(self, omitted_chars)
+        parts: list[list[int]] = []
+        for row in map(_LINE_ROW_RE.fullmatch, self.body[: len(self.body) - max(0, omitted_chars)].split("\n")):
+            if row and parts and int(row[1]) == parts[-1][1] + 1:
+                parts[-1][1] += 1
+            elif row:
+                parts.append([int(row[1])] * 2)
+        return " and ".join(f"{first} to {last}" for first, last in parts) or "none"

@@ -4705,3 +4705,10 @@ Nothing is removed from the extension surface.
 - Where z/OS reads work today you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Dumps and output of a job's programs can be read (proposed 2026-12-26)
+
+- New key `ZOS_READ_SPOOL_DDS`, or `spool_dds` in the systems file, off by default. Read first [who can then read them](deploy.md#job-output).
+- You do nothing.
+
+Nothing is removed from the extension surface.

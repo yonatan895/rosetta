@@ -4736,9 +4736,12 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     ({"ZOS_READ_JES_JOBNAME_PREFIXES": "security-product"},
      (". Data sets: only the names in ZOS_READ_DATASET_ALLOWLIST and ZOS_READ_LIBRARY_ALLOWLIST. JOBS: no list, the "
       "z/OS security product alone decides which job output the z/OS user reads\n")),
-], ids=["datasets", "jobs"])
+    ({"ZOS_READ_JES_JOBNAME_PREFIXES": "security-product", "ZOS_READ_ENABLED_TOOLS": "jes_spool_read", "ZOS_READ_SPOOL_DDS": "CEEDUMP, SYSOUT"},
+     (" reads. OUTPUT OF PROGRAMS, which can hold customer data: everybody in the groups zos-readers,docs-admins can read CEEDUMP, SYSOUT "
+      "of these jobs\n")),
+], ids=["datasets", "jobs", "output"])
 def test_a_zos_deploy_says_for_data_sets_and_for_jobs_whether_a_list_is_in_force(tree, env, shown):
-    r = _zos_deploy(tree, ZOS_READ_ENABLED_TOOLS="dataset_read,job_status", **env)
+    r = _zos_deploy(tree, **{"ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", **env})
     assert r.returncode == 0, r.stderr
     assert shown in r.stdout
 

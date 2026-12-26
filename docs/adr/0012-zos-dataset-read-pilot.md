@@ -1,6 +1,6 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
-- **Status:** accepted 2026-12-09, last amended 2026-12-25. Reads are off until a site turns them on by the steps of D8.
+- **Status:** accepted 2026-12-09, last amended 2026-12-26. Reads are off until a site turns them on by the steps of D8.
   On 2026-12-19 the maintainer confirmed how the build reads D3 (d) and (e), D6 and G2.
   A part marked (proposed) is built and waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** what the agent does with a read: [agent.md](../agent.md#source-observations). Settings and the site's
@@ -26,12 +26,12 @@ read-only z/OS user, for signed-in people who may read the same with their own u
 
 ### D1. A closed set of read-only operations, and who names the target
 
-What can be read, and where the name comes from (last changed 2026-12-24).
+What can be read, and where the name comes from (last changed 2026-12-26).
 
 | Operation | What it returns | |
 |---|---|---|
 | `dataset_read` | one data set or member | the default, and the only one until a site adds others |
-| `job_status`, `jes_spool_read` | the state of a job; one of its two system logs | opt-in, after the site's steps in D4 |
+| `job_status`, `jes_spool_read` | the state of a job; one of its two system logs, or a file that the site opens (D3) | opt-in, after the site's steps in D4 |
 | `member_list` | the members of one library | opt-in (proposed) |
 | `dataset_list` | the data set names that fit a pattern | opt-in |
 | `dataset_lines` | the lines of a long data set that hold a text, or those from a line on | opt-in |
@@ -45,7 +45,7 @@ What can be read, and where the name comes from (last changed 2026-12-24).
 
 ### D2. Exact names that the site permits
 
-Which names reach z/OS (last changed 2026-12-25).
+Which names reach z/OS (last changed 2026-12-26).
 
 1. **Lists.** The operator lists exact data sets and members (`ZOS_READ_DATASET_ALLOWLIST`) and exact libraries
    (`ZOS_READ_LIBRARY_ALLOWLIST`, 2026-12-09). A library entry admits any one member by its exact name. No entry is a
@@ -114,9 +114,9 @@ typing errors would stop everybody); a separate switch (one more key that can co
 #### Jobs and their logs
 
 - `job_status` takes one exact job id, or a job name with its owner. No pattern such as `PAY*`.
-- `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job. `JESJCL`, `SYSPRINT` and `SYSOUT` are excluded: they may
-  hold more than the premise of D3 covers, and they are long. A caller may give the file's name instead of the number
-  that JES gave it (proposed).
+- `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job, by its name or the number that JES gave it (proposed).
+- Another file only under a DD name that the site lists (2026-12-26, D3). Of several with one name none is read before
+  it is chosen from their list with the steps: the first can be the dump of a step that did not fail.
 - A job is checked against the site's prefixes of job names and owners, by what JES itself lists, before its log is
   read; or the security product decides, as above.
 - What a list left out is counted and said, and the result is then a part (2026-12-23). A completion that the bridge
@@ -124,7 +124,7 @@ typing errors would stop everybody); a separate switch (one more key that can co
 - z/OS answers a job filter that its security product refuses as if it were set, and keeps the old one. So no job is
   called absent unless the filters were confirmed (2026-12-25).
 
-*Refused:* leaving jobs out and relying on Splunk alone.
+*Refused:* leaving jobs out and relying on Splunk alone; `*` for every DD name (nobody would see what it opens).
 
 #### The members of a library, and a look at the entry (proposed)
 
@@ -204,22 +204,25 @@ showed the job with all of its files, and nothing more was sent. A missing and a
 
 ### D3. One read-only z/OS user, for people who may read the same themselves
 
-Who is behind a read (last changed 2026-12-25). The bridge logs on with one dedicated z/OS user, kept in a Secret.
+Who is behind a read (last changed 2026-12-26). The bridge logs on with one dedicated z/OS user, kept in a Secret.
 
 **E3, the named exception to ADR-0011, for this pilot only.** Everybody who can cause a read here may already read, with
 their own user ID, all that this z/OS user can. So nobody gets what they could not read directly, which is ADR-0011 D1's
 rule. The repository cannot check this. Before a wider group reads, or something is permitted that one of them may not
 read, a new decision is needed.
 
+**Dumps and output of production jobs** (2026-12-26) can hold customers' data. The maintainer accepted reading
+`CEEDUMP`, `SYSUDUMP` and `SYSOUT`, off by default; other DD names are the site's choice. E3 binds here too: what
+somebody in the groups may not read needs a connector of its own, with its own z/OS user and a small group (D4).
+
 - **(a) Review.** The site checks the premise again, and records it, whenever the groups, the people in them, the lists,
   the job prefixes or the z/OS user's permissions change. A person who leaves the team is also demoted or deleted in Open WebUI.
 - **(b) Groups.** Only members of `ZOS_TOOL_GROUPS` cause a read, and every admin role must be in that key (proposed,
-  ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user. It
-  replaces the rule that every role that may sign in must be approved for z/OS.
+  ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user.
 - **(c) No other way to the agent.** Reads are refused while the agent's network rule is off or admits other namespaces.
   No Route reaches the agent ([ADR-0018](0018-retire-operator-console.md)). While reads are on, the platform's
   monitoring does not reach the agent, because the port with the metrics also serves the chat (2026-11-28); inside the
-  namespace they stay available. A port of their own could let it back; there is none yet.
+  namespace they stay available.
 - Open WebUI admins are bound by the premise and by the site's rule not to share chats that hold a read.
 - **(d) Audit tag.** All people share one z/OS user and one address, so z/OS's own records cannot tell them apart. The
   docs Pipe therefore sends a keyed hash of the Open WebUI user ID. The agent logs it with the request, tool, name,
@@ -231,7 +234,7 @@ read, a new decision is needed.
   (ADR-0017 D4).
 
 *Refused:* the user's verified token in place of the tag (it would change [ADR-0010](0010-team-tools-on-open-webui.md));
-the request's ID alone; admitting the console or other namespaces during the pilot.
+the request's ID alone; admitting other namespaces during the pilot.
 
 ### D4. z/OS itself enforces read-only, and the bridge is one small workload with one address
 

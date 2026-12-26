@@ -126,7 +126,9 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
     jobs = [
         Job("PAYROLL", "JOB00123", USER, "OUTPUT", "CC 0000", "RC=0000", [
             SpoolFile(2, "JESMSGLG", message_log), SpoolFile(3, "JESJCL", log("JCL", 3)), SpoolFile(4, "JESYSMSG", log("SYS", 900))]),
-        Job("PAYFAIL", "JOB00124", USER, "OUTPUT", "ABEND S0C4", "ABEND=0C4"),
+        Job("PAYFAIL", "JOB00124", USER, "OUTPUT", "ABEND S0C4", "ABEND=0C4", [
+            SpoolFile(3, "JESYSMSG", log("SYS", 3)), SpoolFile(5, "CEEDUMP", variable(["1", " CEE3DMP", " Traceback:"]) + log("DMP", 300), "RUN GO"),
+            SpoolFile(6, "SYSPRINT", log("PRT", 3), "RUN GO"), SpoolFile(7, "CEEDUMP", log("DMP", 3), "LAST")]),
         Job("PAYUSER", "JOB00125", USER, "OUTPUT", "ABENDU0099", "ABEND=U0099"),
         Job("PAYJCL", "JOB00126", USER, "OUTPUT", "JCL ERROR", "(JCL error)"),
         Job("PAYSTOP", "JOB00127", USER, "OUTPUT", "CANCELED", "CANCELED"),

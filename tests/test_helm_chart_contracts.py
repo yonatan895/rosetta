@@ -3109,7 +3109,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     assert "SECURITY_PRODUCT" not in yaml.safe_dump(list(_zos(zos_chart).values()))
     tools = ["dataset_read", "member_list", "job_status", "jes_spool_read"]
     docs = _zos(zos_chart, {"datasetAllowlist": [], "securityProductDecides": ["datasets", "jobs"],
-                            "enabledTools": tools})
+                            "enabledTools": tools, "spoolDds": ["CEEDUMP"]})
     for name, entry in env_map(docs["Deployment", "rag-mcp-ftp"], "bridge").items():
         if "value" in entry:
             monkeypatch.setenv(name, entry["value"])
@@ -3117,7 +3117,7 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
     config = bridge_main._config_from_env()
     assert config.security_product_decides == ("datasets", "jobs")
-    assert (config.dataset_allowlist, config.enabled_tools) == ((), tuple(tools))
+    assert (config.dataset_allowlist, config.enabled_tools, config.spool_dds) == ((), tuple(tools), ("CEEDUMP",))
     told = env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_SECURITY_PRODUCT_DECIDES"]["value"]
     settings = Settings(_env_file=None, zowe_mcp_security_product_decides=told)
     assert settings.zos_names_unlisted("datasets") and settings.zos_names_unlisted("jobs")
@@ -3220,8 +3220,9 @@ def test_zos_ftps_mode_mounts_the_site_ca_and_never_marks_plain_accepted(zos_cha
 
 def test_zos_opt_in_jes_tools_carry_their_prefixes(zos_chart):
     docs = _zos(zos_chart, {"enabledTools": ["dataset_read", "job_status", "jes_spool_read"],
-                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"]})
+                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"], "spoolDds": ["CEEDUMP", "$OUT"]})
     env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_SPOOL_DDS"]["value"] == env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_SPOOL_DDS"]["value"] == "CEEDUMP,$$OUT"
     assert env["MCP_ENABLED_TOOLS"]["value"] == "dataset_read,job_status,jes_spool_read"
     assert env["MCP_JES_JOBNAME_PREFIXES"]["value"] == "TEAM,$$OPS"
     assert env["MCP_JES_OWNER_PREFIXES"]["value"] == "OPSUSR"
@@ -4477,14 +4478,14 @@ WRONG_VALUES = {
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
         "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
-        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
+        "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "spoolDds": [["*"]], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
         "enabled": ["false"], "ftp.plainAccepted": ["false"], "ftp.encoding": ["a b"], "defaultSystem": ["sysa"],
         "ftp.passivePorts.first": [-1, "x"], "ftp.passivePorts.last": [65536],
         "ftp.port": [0, "x"], "ftp.host": ["ftp://192.0.2.44"], "ftp.maxSessions": [33, "x"], "ftp.memberForm": ["'{dsn}{member}'"], "ftp.datasetForm": ["AUTO"], "secretName": ["Bad_Name"], "securityProductDecides": [["libraries"], ["all"]],
         "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
         "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
     "zosRead.connectors.0": {
-        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], [], [""]], "connection": ["https"], "zosmf.codePage": ["037"],
+        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], [], [""]], "connection": ["https"], "spoolDds": [["*"]], "zosmf.codePage": ["037"],
         "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], [], [""]],
         "jobs.prefix": ["ONE"], "jobs.volume": ["VOLUME1"], "jobs.job_prefix": ["LONGER"], "jobs.job_card": ["", "a" * 4097],
         "jobs.code_page": ["IBM-1140"], "jobs.results": ["tape"], "jobs.macro_libraries": [["A" * 45]], "jobs.step_libraries": [["A" * 45]]},
@@ -4528,7 +4529,7 @@ NEEDED_KEYS = """
     ingest.collectionPolicy.writeConsistencyFactor ingest.enabled ingest.workers images.ingest.repository replicaCount metrics.enabled
     tracing.enabled route.timeoutSeconds pullSecret.name resources.agent models.embedding.baseUrl models.embedding.model
     models.embedding.dimension models.rerank.enabled models.rerank.model models.rerank.endpointOrder models.reasoning.baseUrl
-    networkPolicy requestDeadlineSeconds requestMaxConcurrent openobserve.retentionDays feedback.retentionDays resources.feedback
+    networkPolicy requestDeadlineSeconds requestMaxConcurrent openobserve.retentionDays feedback.retentionDays resources.feedback resources.goals
     resources.openwebui teamTools.splunk.resources teamTools.gitlab.resources zosRead.resources ingest.resources
 """, "networkPolicy.enabled resources.agent.limits zosRead.resources.limits.memory"  # below them
 
@@ -4951,7 +4952,7 @@ SHIPPED_EMPTY = {
     "teamTools": "model.egress.cidrs splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs splunk.idpEgress.cidrs "
                  "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs gitlab.idpEgress.cidrs",
     "zosRead": "secretName bridgeToken.secretName pipeSecret.secretName auditKey.secretName securityProductDecides datasetAllowlist libraryAllowlist "
-               "jesJobnamePrefixes jesOwnerPrefixes ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
+               "jesJobnamePrefixes jesOwnerPrefixes spoolDds ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
                "defaultSystem nodeNames",
     "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
     "groupStatement": "secretName",

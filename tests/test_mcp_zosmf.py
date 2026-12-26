@@ -138,7 +138,8 @@ class _Ftp(FakeFTP):
                 *(f"{j.name:<8} {j.number} {j.owner:<8} {j.status:<6} A        {j.listed}".rstrip() for j in jobs)]
         if wanted and jobs[0].files:
             rows += ["--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
-                     *(f"         {f.id:03d} JES2              A {f.ddname:<8} {sum(map(len, f.records))}" for f in jobs[0].files),
+                     *(f"         {f.id:03d} {step:<8} {within:<8} A {f.ddname:<8} {sum(map(len, f.records))}"
+                       for f in jobs[0].files for step, _, within in [f.step.partition(" ")]),
                      f"{len(jobs[0].files)} spool files"]
         return rows
 
@@ -221,6 +222,12 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "log by a number not there": ({"job_id": "JOB00123", "spool_id": "99"}, ("not_found: ",)),
     "log of a job not there": ({"job_id": "JOB09999", "ddname": "JESMSGLG"}, ()),
     "log not permitted": ({"job_id": "JOB00300", "ddname": "JESMSGLG"}, (GONE,)),
+    "output, several files of one name": ({"job_id": "JOB00124", "ddname": "CEEDUMP"}, ("2 files CEEDUMP, so none was read", "Other files of this job: 1.",
+        "spool_id 5: CEEDUMP, step RUN, procedure step GO, size 7820\nspool_id 7: CEEDUMP, step LAST, size 78\n")),
+    "output, one file": ({"job_id": "JOB00124", "ddname": "CEEDUMP", "spool_id": "5"}, (
+        "spool_id 5: CEEDUMP, step RUN, procedure step GO, size 7820, one of 2 files CEEDUMP of this job.",
+        "CEE3DMP 2; Traceback 3.", "2:  CEE3DMP", "303:  DMP LINE 00300", "the end of the file")),
+    "output of a job that runs": ({"job_id": "JOB00129", "ddname": "CEEDUMP"}, ("still running", "z/OS lists no file CEEDUMP")),
 }
 # Every case that reads differently, with words that only its FTP and only its z/OSMF answer has. Written by
 # hand: a new difference fails, and so does one that went.
@@ -250,10 +257,11 @@ def _tool_for(arguments: dict[str, Any]) -> str:
 @pytest.mark.parametrize("case", CASES)
 def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case: str) -> None:
     arguments, words = CASES[case]
-    ftp = _call(_config(transport_mode="plain", plain_ftp_accepted=True), lambda _config: _Ftp(), _tool_for(arguments), **arguments)
+    listed = {"spool_dds": ("CEEDUMP",)} if case.startswith("output") else {}
+    ftp = _call(_config(transport_mode="plain", plain_ftp_accepted=True, **listed), lambda _config: _Ftp(), _tool_for(arguments), **arguments)
     answers = []
     for style in ("book", "seen"):
-        z, service = up(style)
+        z, service = up(style, config=listed)
         answers.append(_ask(service, _tool_for(arguments), **arguments))
         assert z.recalled == []
     for answer in (ftp, *answers):
@@ -570,14 +578,15 @@ def test_nothing_is_recalled_where_no_entry_is_looked_at_first(up) -> None:
     ("trickle", "timeout: z/OS operation timed out", "time was over", "the end was not read"),
 ])
 def test_a_text_whose_end_is_not_proven_is_never_shown_as_whole(up, fault: str, read: str, lines: str, spool: str) -> None:
-    _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6})
+    _, service = up(faults={fault}, config={"timeout_s": 0.6, "spool_stream_max_s": 0.6, "spool_dds": ("CEEDUMP",)})
     started = time.monotonic()
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(4) as pool:
         said = [pool.submit(_ask, service, name, **arguments) for name, arguments in (
             ("dataset_read", {"dataset": "PROD.TEXT.FIXED"}),
             ("dataset_lines", {"dataset": "PROD.TEXT.FIXED", "find": ["NOWHERE"]}),
+            ("jes_spool_read", {"job_id": "JOB00124", "ddname": "CEEDUMP", "spool_id": "5"}),
             ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}))]
-    assert [due in _words(one.result()) for due, one in zip((read, lines, spool), said, strict=True)] == [True] * 3
+    assert [due in _words(one.result()) for due, one in zip((read, lines, lines, spool), said, strict=True)] == [True] * 4
     assert time.monotonic() - started < 4  # a text that comes byte by byte takes five seconds
 
 

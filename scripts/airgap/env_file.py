@@ -27,7 +27,7 @@ GATEWAY_KEYS: tuple[str, ...] = ("LLM_API_KEY", "EMBED_API_KEY", "RERANK_API_KEY
 # Lists of z/OS names, which reach the bridge as written: a second line would silently replace the first.
 ONE_LINE_KEYS: tuple[str, ...] = (
     "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_JOBNAME_PREFIXES",
-    "ZOS_READ_JES_OWNER_PREFIXES")
+    "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_READ_SPOOL_DDS")
 # Keys that name a program, the options of one, the public key a release is trusted by, or the file or
 # bundle read next. From a file that others can change they would decide what the operator's login runs.
 SHELL_ONLY_KEYS: tuple[str, ...] = (

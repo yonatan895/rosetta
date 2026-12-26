@@ -11,6 +11,7 @@ extraction rules (ingest/rules_version.py): nothing stored is derived from it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 # A member, procedure or program name: one to eight characters, not starting with a digit.
@@ -137,3 +138,17 @@ def listed_job_id(job_id: str) -> str:
 
 def other_job_id(job_id: str) -> bool:
     return _OTHER_JOB_ID_RE.fullmatch(job_id) is not None
+
+
+# How many DD names of job output a site may list for one z/OS user.
+SPOOL_DDS_MAX = 16
+
+
+def spool_dds(listed: str | Iterable[str]) -> tuple[str, ...]:
+    """The DD names that a site lists beside a job's two logs (ADR-0012 D2 as amended 2026-12-26), upper
+    case: judged by their syntax alone, and none with a wildcard. `ValueError` for any other list."""
+    names = [name.strip().upper() for name in (listed.split(",") if isinstance(listed, str) else listed)]
+    found = tuple(dict.fromkeys(name for name in names if name))
+    if len(found) > SPOOL_DDS_MAX or not all(re.fullmatch(MVS_MEMBER, name) for name in found):
+        raise ValueError(f"the DD names of job output are at most {SPOOL_DDS_MAX}, each 1 to 8 of A-Z 0-9 # $ @, the first no digit")
+    return found

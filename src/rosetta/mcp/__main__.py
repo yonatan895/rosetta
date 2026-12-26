@@ -23,6 +23,7 @@ the bridge stops when the agent has stopped waiting, answering `timeout`. Unset 
 hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
 `MCP_SYSTEMS` names the z/OS systems this bridge speaks for, at a site with several: a call for another
 one, or for none, is refused before a session. Unset: one unnamed system, and a call names none.
+`MCP_SPOOL_DDS` names the DD names of job output that jes_spool_read reads beside the two job logs. Unset: the logs only.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
 `MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
@@ -75,7 +76,7 @@ from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targ
 from rosetta.mcp.zosmf_backend import ZosmfService
 from rosetta.mcp.zosmf_probe import parse_migrated, run_zosmf_probe
 from rosetta.probe_receipt import write_receipt
-from rosetta.zos_names import ZOS_SYSTEM
+from rosetta.zos_names import ZOS_SYSTEM, spool_dds
 
 # z/OSMF serves the data set requests of a user in TSO address spaces, of which z/OS admits few.
 ZOSMF_SESSIONS = 4
@@ -160,6 +161,7 @@ def _config_from_env() -> FTPConfig:
         enabled_tools=enabled_tools,
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
+        spool_dds=spool_dds(os.environ.get("MCP_SPOOL_DDS", "")),
         security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         systems=_systems(os.environ.get("MCP_SYSTEMS", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),

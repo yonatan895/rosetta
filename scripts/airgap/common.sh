@@ -379,6 +379,7 @@ ZOS_READ_JES_OWNER_PREFIXES
 ZOS_READ_LIBRARY_ALLOWLIST
 ZOS_READ_PIPE_SECRET
 ZOS_READ_SECRET
+ZOS_READ_SPOOL_DDS
 ZOS_SYSTEMS_FILE
 ZOS_TOOL_GROUPS
 ZOWE_MCP_TIMEOUT_S
@@ -1828,6 +1829,10 @@ describe_zos_read() {
                 else
                     printf '%s' ". Jobs: only the prefixes in ZOS_READ_JES_JOBNAME_PREFIXES and ZOS_READ_JES_OWNER_PREFIXES"
                 fi ;;
+        esac
+        case "${ZOS_READ_SPOOL_DDS:+,$(printf '%s' "${ZOS_READ_ENABLED_TOOLS:-}" | tr '\n' ',' | tr -d ' \t\r'),}" in
+            *,jes_spool_read,*)
+                printf '%s' ". OUTPUT OF PROGRAMS, which can hold customer data: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read $ZOS_READ_SPOOL_DDS of these jobs" ;;
         esac
         # While z/OS reads are on, the platform scrape of the agent is off (ADR-0012 D3(c)).
         [ "${METRICS_ENABLED:-false}" != "true" ] ||

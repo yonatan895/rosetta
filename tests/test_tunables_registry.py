@@ -943,7 +943,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
-        "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
+        "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
         "llm_levels", "goals_url", "goals_store_path", "goals_search_url",

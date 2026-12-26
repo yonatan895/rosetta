@@ -1186,6 +1186,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         acts_with=f"ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS={'/'.join(_tunables.tool_names.JOB_TOOLS)}", form="job owners", lifecycle="site-fact",
     ),
     OperatorKey(
+        "ZOS_READ_SPOOL_DDS", _SEC_ZOS, "str", "",
+        "Comma-separated DD names of job output that jes_spool_read may read beside the two job logs, such as CEEDUMP,SYSUDUMP,SYSOUT; it can hold customer data. Empty: the logs only.",
+        _EX_MAP - {"task_bridge"}, helm_path="zosRead.spoolDds",
+        acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=jes_spool_read", form="DD names", lifecycle="interlock",
+    ),
+    OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",

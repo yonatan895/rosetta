@@ -587,6 +587,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "zowe_mcp_max_bytes": 262144,
     "zowe_mcp_dry_run": False,
     "zowe_mcp_security_product_decides": "",
+    "zowe_mcp_spool_dds": "",
     "zos_systems": "",
     "goals_url": "",
     "goals_token": None,

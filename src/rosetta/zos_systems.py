@@ -27,6 +27,7 @@ from rosetta.zos_names import (
     seam_parts,
     split_system,
 )
+from rosetta.zos_names import spool_dds as spool_dds_of
 
 CONNECTORS_MAX: Final = 16
 # Hints one planning prompt shows and one answer repeats.
@@ -102,6 +103,8 @@ class Connector:
     groups: frozenset[str]
     hints: tuple[Hint, ...] = ()
     jobs: Jobs | None = None
+    # The DD names of job output that may be read there beside the two logs (ADR-0012 D2).
+    spool_dds: tuple[str, ...] = ()
 
     @property
     def token_variable(self) -> str:
@@ -139,7 +142,7 @@ def load(text: str) -> ZosSystems:
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
                       tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
                       Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())))
-                      if "jobs" in one else None)
+                      if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())))
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -171,6 +174,12 @@ class TurnSystems:
     def only(self) -> str:
         """The one system of the turn; empty when it has several or none."""
         return self.systems[0] if len(self.systems) == 1 else ""
+
+    @property
+    def spool_dds(self) -> tuple[str, ...]:
+        """The DD names listed for any system of the turn: each connector still refuses those that are not its own."""
+        return tuple(dict.fromkeys(
+            dd for one in self.config.connectors if set(one.systems) & set(self.systems) for dd in one.spool_dds))
 
     def question(self) -> str:
         """The one question the answer opens with when a read was wanted and no system is known."""

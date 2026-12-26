@@ -243,6 +243,10 @@ spec:
             - name: MCP_JES_OWNER_PREFIXES
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
+            {{- with $z.spoolDds }}
+            - name: MCP_SPOOL_DDS
+              value: {{ join "," . | replace "$" "$$" | quote }}
+            {{- end }}
             # Each logon is counted here before it is sent, and a container restart keeps the count: without
             # a good logon in between, this pod sends the password twice at most (ADR-0012 D9).
             - name: MCP_FTP_LOGON_STATE_FILE

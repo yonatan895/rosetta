@@ -147,10 +147,10 @@ class MockZosBackend:
         raw = self._to_bytes(self._spools[key])
         for pos in range(0, len(raw), self._chunk_size):
             if deadline is not None and clock() >= deadline:
-                return SpoolReadResult(complete=False)
+                return SpoolReadResult(complete=False, ended="deadline")
             if not on_chunk(raw[pos : pos + self._chunk_size]):
-                return SpoolReadResult(complete=False)
-        return SpoolReadResult(complete=True)
+                return SpoolReadResult(complete=False, ended="stopped")
+        return SpoolReadResult(complete=True, ended="complete")
 
     def stream_dataset(
         self,

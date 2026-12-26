@@ -9,13 +9,14 @@ place of a chain of conditions."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
 from rosetta.agent.live_state import (
+    JOB_LOG_DDS,
     ZosDatasetList,
     ZosJobLog,
     ZosJobStatus,
@@ -26,13 +27,17 @@ from rosetta.agent.live_state import (
     job_request,
     library_request,
     lines_request,
+    output_request,
     pattern_request,
     spool_request,
 )
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
+from rosetta.config import Settings
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
+from rosetta.zos_names import spool_dds
+from rosetta.zos_systems import TurnSystems
 
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
@@ -224,3 +229,30 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
 })
 # The tools that take the name of a data set, a library or a pattern of names.
 DATASET_TOOLS: Final = tuple(name for name, tool in TOOLS.items() if tool.names)
+
+
+def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, ToolRecord]:
+    """The tools of one turn: `TOOLS`, and where the site lists DD names of job output, of any of the turn's
+    systems at a site with several, a jes_spool_read that takes and names them (PROPOSED BYTES, PENDING THE MAINTAINER)."""
+    if systems is not None:
+        dds = systems.spool_dds
+    else:
+        dds = spool_dds(settings.zowe_mcp_spool_dds) if settings.zowe_mcp_enabled else ()
+    if not dds:
+        return TOOLS
+    logs = TOOLS["jes_spool_read"]
+    return MappingProxyType({**TOOLS, "jes_spool_read": replace(logs, check=partial(output_request, dds), unsent=logs.unsent | {
+        NOT_IN_CODE_PAGE}, line=(
+        "- jes_spool_read: reads one spool file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, "
+        "end, completion and abend messages), JESYSMSG (the system messages: allocations and step completion codes) or "
+        f"output of its programs under the DD name {' or '.join(dds)}. "
+        'Arguments: {"job_id": "<exact upper-case job id>"} alone lists the files with their step and size; with "ddname": '
+        '"<one of these names>" one file is read: a long one comes as its first and last lines, with the line numbers of the '
+        'headings of a dump. Optionally "spool_id": <number> from the list, when several files have that name, and '
+        '"from_line": <number> or "find": ["<plain text>"], 1 to 3 texts of 2 to 64 characters, for other lines of the file. '
+        "Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names."
+    ), usage=(
+        'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits), alone or with "ddname", which is '
+        f"{', '.join((*JOB_LOG_DDS, *dds[:-1]))} or {dds[-1]}. Beside \"ddname\" it also takes \"spool_id\", a whole number "
+        'without quotes, "find", a list of 1 to 3 plain texts of 2 to 64 characters each, and "from_line", a whole number from 1.'
+    ))})

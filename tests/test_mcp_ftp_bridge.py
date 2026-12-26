@@ -669,7 +669,9 @@ def test_enabled_tools_default_dataset_read_only_and_refuses_uss_read() -> None:
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     for cfg, tools in ((default, ("dataset_read",)), (_jes_config(), ("dataset_read", "job_status", "jes_spool_read"))):
         reply = server.handle_request(listed, cfg, lambda _c: FakeFTP())
-        assert tuple(tool["name"] for tool in reply["result"]["tools"]) == cfg.enabled_tools == tools
+        assert reply["result"]["tools"] == [{"name": name, **server.TOOL_SCHEMAS[name]} for name in tools] and cfg.enabled_tools == tools
+    more = server.handle_request(listed, _jes_config(spool_dds=("CEEDUMP",)), lambda _c: FakeFTP())["result"]["tools"][-1]
+    assert "JESYSMSG, CEEDUMP" in more["description"] and more["inputSchema"]["required"] == ["job_id"]
     for disabled in ("job_status", "jes_spool_read", "uss_read", "job_submit"):
         assert _refusal(default, disabled, {}) == "invalid_params:"
     for forbidden in (("uss_read",), ("dataset_read", "uss_read"), ("job_submit",), ()):

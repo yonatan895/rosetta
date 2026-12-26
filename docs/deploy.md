@@ -1872,8 +1872,8 @@ change the Secret, then restart the agent and that gateway.
 
 <a id="tool-research-job-tools"></a>
 **The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
-`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never read `JESJCL`, `SYSPRINT`,
-`SYSOUT` or other spool files, never list jobs by a pattern and never change a job.
+`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never list jobs by a pattern and never
+change a job.
 
 To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read
 (`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` or both), run the [site probe](#zos-read-deploy)
@@ -1889,6 +1889,13 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most
 `JESENTRYLIMIT` entries, 200 unless the z/OS team changed it ([what a list leaves out](agent.md#zos-job-list)).
+
+<a id="job-output"></a>
+**Dumps and output of programs** (proposed). `ZOS_READ_SPOOL_DDS=CEEDUMP,SYSUDUMP,SYSOUT`, or `spool_dds` in the
+[systems file](#systems-file), opens these files of a job. **They can hold customers' data, which goes to the model
+and into chats.** Everybody in a connector's groups can read what its one z/OS user may read. For fewer people, write
+a second entry for the system under a name they ask for, with its own z/OS user, a small group and the DD names.
+`airgap:validate` shows who can read what.
 
 <a id="dataset-list"></a>
 **Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as
@@ -2498,8 +2505,9 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_FTP_TRANSPORT_MODE` | required | `ftps` (certificate checked, all encrypted) or `plain`, which sends password and text in the clear and needs `ZOS_FTP_PLAIN_ACCEPTED=true`, the security owner's written acceptance. No fallback between them |
 | `ZOS_FTP_CA_FILE` | with `ftps` | PEM file of the authority that signed the server's certificate |
 | `ZOS_FTP_ENCODING` | `latin-1` | The code page in which the server sends text; take it from the site probe |
-| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and `job_status`, `jes_spool_read` once the site has recorded the guards for job output that ADR-0012 D4 asks for |
+| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and [`job_status`, `jes_spool_read`](#tool-research-job-tools) after the steps of ADR-0012 D4 |
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
+| `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2688,6 +2696,7 @@ or stopped stops no other.
 | `ftp` | `host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form` and `max_sessions`, as the `ZOS_FTP_*` keys. `ca_file` is a full path: a relative one starts at the workspace |
 | `connection`, `zosmf` | `ftp`, the default, or [`zosmf`](#zosmf) |
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
+| `spool_dds` | [Dumps and output of programs](#job-output) to read |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
 | `jobs` | [Jobs on a test system](#zos-jobs), and with `programs` in it [programs written](#zos-programs) there |
 

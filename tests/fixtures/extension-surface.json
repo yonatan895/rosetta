@@ -351,6 +351,7 @@
       "ZOS_READ_LIBRARY_ALLOWLIST",
       "ZOS_READ_PIPE_SECRET",
       "ZOS_READ_SECRET",
+      "ZOS_READ_SPOOL_DDS",
       "ZOS_SYSTEMS_FILE",
       "ZOS_TOOL_GROUPS",
       "ZOWE_MCP_TIMEOUT_S"
@@ -718,6 +719,7 @@
       "mainframe-rag:zosRead.resources.requests.cpu",
       "mainframe-rag:zosRead.resources.requests.memory",
       "mainframe-rag:zosRead.secretName",
+      "mainframe-rag:zosRead.spoolDds",
       "qdrant:image.repository",
       "qdrant:image.tag",
       "qdrant:imagePullSecrets",

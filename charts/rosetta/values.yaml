@@ -368,6 +368,9 @@ zosRead:
   datasetAttributes: false
   jesJobnamePrefixes: []
   jesOwnerPrefixes: []
+  # DD names of job output that jes_spool_read may read beside the two job logs, such as
+  # CEEDUMP; it can hold customer data. Off renders nothing.
+  spoolDds: []
   ftp:
     # host: name or IPv4 the bridge connects to; hostIp: the one IPv4 behind it, for
     # the egress rule (a policy cannot match a name).

@@ -36,7 +36,7 @@ from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
 from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed, of
-from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
+from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, spool_dds
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
 
@@ -1234,6 +1234,12 @@ class Settings(BaseSettings):
         """The site's z/OS systems and their connectors, None with one bridge."""
         return _systems_of(self.zos_systems) if self.zos_systems else None
 
+    @field_validator("zowe_mcp_spool_dds")
+    @classmethod
+    def _spool_dds(cls, value: str) -> str:
+        spool_dds(value)
+        return value
+
     @field_validator("zos_systems")
     @classmethod
     def _zos_systems(cls, value: str) -> str:
@@ -1318,6 +1324,8 @@ class Settings(BaseSettings):
     # The kinds of name the bridge has no list for, as the chart gives them to both (datasets, jobs):
     # the site's security product alone decides, so the bridge counts refused names per audit tag.
     zowe_mcp_security_product_decides: str = ""
+    # The DD names of job output that may be read beside the two logs (ADR-0012 D2), as the chart gives them to both.
+    zowe_mcp_spool_dds: str = ""
     # Several z/OS systems (rosetta/zos_systems.py), as the chart renders the site's systems file: one
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.

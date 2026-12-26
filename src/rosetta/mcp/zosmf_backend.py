@@ -564,7 +564,9 @@ class ZosmfSession:
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
         files, cut = self._files_of(_job_path(job.name, job.job_id))
-        found = tuple(SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None) for row in files)
+        found = tuple(SpoolFileInfo(
+            row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None,
+            *(step if _JOB_WORD.fullmatch(step := _text(row, name)) else "" for name in ("stepname", "procstep"))) for row in files)
         return JobDetail(job, found, server_limit=cut)
 
     def _files_of(self, job_path: str) -> tuple[list[dict[str, Any]], bool]:
@@ -586,7 +588,7 @@ class ZosmfSession:
         query = f"?{urllib.parse.urlencode({'mode': 'text', 'fileEncoding': self._config.code_page})}" if self._config.code_page else ""
         ended = self._text_of("job log", f"{_job_path(*self._names[job_id])}/files/{int(spool_id)}/records{query}", on_chunk,
                               timeout_s if deadline is None else deadline - clock(), {})
-        return SpoolReadResult(complete=ended == "complete")
+        return SpoolReadResult(complete=ended == "complete", ended=ended)
 
     # ---- the rest
 

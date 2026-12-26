@@ -51,7 +51,7 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
     "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
-    "ZOS_FTP_MAX_SESSIONS",
+    "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2984,12 +2984,13 @@ def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env
              ZOS_FTP_CA_FILE=str(ca_file), ZOS_FTP_HOST="zos.example.invalid", ZOS_FTP_HOST_IP="192.0.2.44",
              ZOS_FTP_PORT="2121", ZOS_FTP_ENCODING="utf-8", ZOS_READ_DRY_RUN="true",
              ZOS_READ_ENABLED_TOOLS="dataset_read, job_status,jes_spool_read",
-             ZOS_READ_JES_JOBNAME_PREFIXES="team,$ops", ZOS_READ_JES_OWNER_PREFIXES="opsusr",
+             ZOS_READ_JES_JOBNAME_PREFIXES="team,$ops", ZOS_READ_JES_OWNER_PREFIXES="opsusr", ZOS_READ_SPOOL_DDS="ceedump, $out",
              ZOS_BRIDGE_CPU_LIMIT="1", ZOS_BRIDGE_MEMORY_REQUEST="256Mi")
     zos = mapped(mapper_env)["zosRead"]
     assert zos["dryRun"] is True
     assert zos["enabledTools"] == ["dataset_read", "job_status", "jes_spool_read"]
     assert zos["jesJobnamePrefixes"] == ["TEAM", "$OPS"] and zos["jesOwnerPrefixes"] == ["OPSUSR"]
+    assert zos["spoolDds"] == ["CEEDUMP", "$OUT"]
     assert zos["ftp"] == {"host": "zos.example.invalid", "port": 2121, "hostIp": "192.0.2.44",
                           "passivePorts": {"first": 50000, "last": 50100},
                           "transportMode": "ftps", "plainAccepted": False, "caBundle": ca_text, "encoding": "utf-8"}
@@ -3080,6 +3081,7 @@ _ZOS_REFUSALS = [
      ("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and ZOS_READ_JES_OWNER_PREFIXES "
      "are both empty: the bridge would deny every job")),
     ({"ZOS_READ_JES_JOBNAME_PREFIXES": "ZQPAY*"}, "ZOS_READ_JES_JOBNAME_PREFIXES must hold exact prefixes"),
+    ({"ZOS_READ_SPOOL_DDS": "ZQ*"}, "ZOS_READ_SPOOL_DDS must hold DD names"),
     ({"ZOS_READ_DRY_RUN": "maybe"}, "ZOS_READ_DRY_RUN"),
     ({"ZOS_BRIDGE_CPU_REQUEST": "2", "ZOS_BRIDGE_CPU_LIMIT": "1"}, "ZOS_BRIDGE_CPU_LIMIT"),
     ({"ZOS_READ_AUDIT_SECRET": None},
