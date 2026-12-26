@@ -223,7 +223,8 @@ class Worker:
             self.log.add(task, *([order.row()] if owns else []), *given_up(rows), *broken_off(rows), ("stopped", {"reason": "user", "text": text}))
             if working := self._at_work.get(task):
                 working.cancel()
-            self._left.set()
+            else:
+                self._left.set()
         elif owns and state != "stopped":
             self.log.add(task, order.row())  # the user's groups as they are now
         return self._page(task, order)
@@ -270,11 +271,13 @@ class Worker:
                 self._at_work[task] = group.create_task(self._work(task))
                 self._at_work[task].add_done_callback(partial(self._rests, task))
 
-    def _rests(self, task: str, _: asyncio.Task[None]) -> None:
+    def _rests(self, task: str, work: asyncio.Task[None]) -> None:
         """It is at work no more. Not at the end of `_work`, which never begins when a stop comes before its first step."""
         del self._at_work[task]
         self._places.pop(task, None)
         self._changed.set()
+        if work.cancelled():  # only now nobody waits for its runs
+            self._left.set()
 
     async def _work(self, task: str) -> None:
         """Until its turn ends. What lets it wait for its user is a row too, but for a stop, which has one already, and an end of the worker,

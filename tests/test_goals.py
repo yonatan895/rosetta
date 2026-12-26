@@ -572,6 +572,33 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
     assert ("/runs/{run}", "J1AT0003") in rig.stand.asked and not rig.log.all("left"), "its job was on its way, so z/OS did not list it"
 
 
+def test_what_the_run_of_a_stopped_task_left_is_deleted_at_once_and_not_a_day_later(tmp_path: Path) -> None:
+    waits = call("write_file", {"name": "RUN", "text": "until [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"}))))
+    rig.play(new)
+
+    async def stopped() -> None:
+        ended = asyncio.Event()
+
+        async def sleep(_seconds: float) -> None:
+            (tmp_path / "go-on").touch()
+            while not any((run / "code").exists() for run in rig.stand.folder.iterdir()):
+                await asyncio.sleep(0.005)
+            ended.set()  # and nobody has looked at its end yet
+            await asyncio.Event().wait()
+        rig.worker._sleep = sleep
+        async with rig.working(), asyncio.timeout(5):
+            tidy = asyncio.create_task(rig.worker.tidy())
+            agree(rig)
+            await ended.wait()
+            rig.order("stop")
+            while not of(rig.rows(), "cleared"):
+                await asyncio.sleep(0.005)
+            tidy.cancel()
+    asyncio.run(stopped())
+    assert "The data of its test runs on SYSA are deleted." in said(rig.order("result")) and not list(rig.stand.folder.iterdir())
+
+
 def test_after_a_stop_no_run_starts_before_the_one_that_was_at_work_is_gone(tmp_path: Path) -> None:
     waits = call("write_file", {"name": "RUN", "text": "touch ../../at-work\nuntil [ -e ../../go-on ]; do sleep 0.01; done\necho REPORT KEYS\nawk -f COUNT\n"})
     rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, waits), line(call("run_test", {"test": "all together"})), line(text="Done.")))
