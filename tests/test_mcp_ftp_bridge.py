@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Self
@@ -562,8 +563,15 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
 
 
-def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_through() -> None:
+def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_through(monkeypatch) -> None:
     names = refused_names.RefusedNames()
+    waits: list[float] = []
+    wait_for = names._answered.wait_for
+
+    def waiting(answered: Callable[[], bool], longest: float) -> bool:
+        waits.append(longest)
+        return wait_for(answered, longest)
+    monkeypatch.setattr(names._answered, "wait_for", waiting)
 
     def read(name: str) -> str:
         asked, refused = refused_names.AskedName(name, name), name.startswith("GUESS")
@@ -577,6 +585,7 @@ def test_a_name_that_is_not_answered_yet_holds_no_good_one_up_and_lets_no_guess_
         assert list(map(read, ("GUESS.A", "GUESS.B", "GUESS.C"))) == ["sent"] * 3
         assert list(at_once.map(read, ("GOOD.A", "GOOD.B", "GOOD.C", "GOOD.D"))) == ["sent"] * 4
         assert sorted(at_once.map(read, ("GUESS.D", "GUESS.E", "GUESS.F"))) == ["held", "held", "sent"]
+    assert set(waits) == {10.0}  # the longest that a reader waits
 
 
 def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:

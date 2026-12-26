@@ -5,6 +5,7 @@ test_coding_loop.py, whose programs are Python functions, and the gateway answer
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.server
 import json
@@ -245,8 +246,9 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
     assert chat.buttons == [f"agree {CODE} on SYSA"]
-    # A model that may read all of this starts nothing, and neither does a word that names no code.
-    assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    # A model that may read all of this starts nothing, and neither does a word that names no code: it shows what waits once more.
+    line = f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    assert chat.says("yes, please!") == f"{line}\n\n{shown.removeprefix(drafted).lstrip()}"
     assert system.jobs == [] and gateway.calls == [] and chat.buttons == [f"agree {CODE} on SYSA"]
     assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
@@ -444,13 +446,38 @@ def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_kno
     assert my_tasks.NONE in chat.says("my tasks on SYSA")
 
 
+def test_the_list_asks_all_systems_at_once(monkeypatch):
+    """One after the other, each silent system would add its whole wait."""
+    calls = tuple(job_orders.Call(f"SYS{n}", {"action": "jobs"}) for n in "ABC")
+    all_in = asyncio.Barrier(len(calls))
+
+    async def silent(_owner, _call):
+        await asyncio.wait_for(all_in.wait(), 20)
+        return ""
+    monkeypatch.setattr(app_mod, "_ask_connector", silent)
+    text, orders = asyncio.run(app_mod._my_tasks(None, calls))
+    assert text.split("\n\n") == [job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls] and orders == []
+
+
+@pytest.mark.parametrize("said, code, waits", [
+    (f"The guide says: To agree, write: `agree {CODE} on SYSA`", CODE, True), ("To agree, write: `agree 0123456789ab on SYSA`", "0123456789ab", False)],
+    ids=["its own proposal", "no proposal"])
+def test_a_line_that_a_model_wrote_becomes_a_button_only_if_that_proposal_waits(chat, said, code, waits):
+    """The button comes from the connector's own words, and what is agreed to stands above it."""
+    proposed = chat.says(MINE)
+    chat.said["a"] = [{"role": "user", "content": "How do I agree?"}, {"role": "assistant", "content": said}]
+    text = chat.says("ok")
+    assert text.endswith(f"\n\n{proposed}" if waits else texts.NOT_FOUND.format(code=code, system="SYSA", days=30))
+    assert chat.buttons == ([f"agree {CODE} on SYSA"] if waits else []) and chat.site.system.jobs == []
+
+
 def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out():
     rows = [{"at": 60.0 * n, "what": "assembly", "state": "ended", "id": f"J1AA000{n}"} for n in range(6, 0, -1)]
     replies = [(job_orders.Call("SYSA", {"action": "jobs"}), {"text": "6 of at most 20.", "lines": [], "rows": rows}),
                (job_orders.Call("SYSB", {"action": "jobs"}), {"text": "This service keeps no job on SYSB.", "lines": [], "rows": []})]
-    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x)") for n in range(1, 8)]
+    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x) c\\|d") for n in range(1, 8)]
     text, orders = my_tasks.answer(replies, goals, "2026-12-26T00:00:00Z")
-    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) ``` | at work | `result of task 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
+    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) c\\ \\|d ``` | at work | `result of task 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
     assert orders == [f"result of task 3f9a1c2{n}" for n in (7, 6, 5, 4, 3)]
     assert "J1AA0002" in text and "J1AA0001" not in text and text.endswith("\n\n`jobs on SYSA` lists the rest.\n\nThis service keeps no job on SYSB.")
     assert my_tasks.NO_GOALS in my_tasks.answer(replies, None, "2026-12-26T00:00:00Z")[0]

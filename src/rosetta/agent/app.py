@@ -4766,8 +4766,9 @@ async def _job_stream(
             return
         yield format_openai_progress(chat_id, llm_model, step, "planning", "done")
         step += 1
+    orders: list[str] = []  # only the connectors' own sentences offer any
     if isinstance(order, str):
-        text, orders = order, job_orders.offered(order)
+        text = order
         log.info(json_log(request_id, "job_order", outcome="answered"))
     else:
         kind = "read" if isinstance(order, tuple) else "planning" if order.about_program else "job"

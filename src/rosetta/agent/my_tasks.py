@@ -100,6 +100,7 @@ def _table(rows: Sequence[Mine]) -> str:
 
 
 def _as_it_stands(text: str) -> str:
-    """A user's words in a cell, none of which can be a sign of the page: a link, a picture, another column."""
+    """A user's words in a cell, none of which can be a sign of the page: a link, a picture, another column. A table reads a bar behind two
+    backslashes as another column, so a blank stands between a backslash of the user's and a bar."""
     fence = "`" * (1 + max(map(len, re.findall("`+", text)), default=0))
-    return f"{fence} {text} {fence}".replace("|", "\\|") if text else ""
+    return f"{fence} {text} {fence}".replace("\\|", "\\ |").replace("|", "\\|") if text else ""

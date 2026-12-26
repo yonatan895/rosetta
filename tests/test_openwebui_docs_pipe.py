@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any, get_args
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -1677,8 +1678,12 @@ def test_an_answer_without_an_order_has_no_button(stored, orders):
     assert stored == [] and {event["type"] for event in events} == {"status", "source"}
 
 
-def test_an_answer_ends_as_ever_where_its_buttons_cannot_be_stored():
-    """No Open WebUI is installed here, as where its interface has changed: the buttons are gone after a reload, and nothing else."""
+@pytest.mark.parametrize("refused", [False, True], ids=["another interface", "the database refuses"])
+def test_an_answer_ends_as_ever_where_its_buttons_cannot_be_stored(monkeypatch, request, refused):
+    """The buttons are gone after a reload, and nothing else."""
+    if refused:  # else no Open WebUI is installed here, as where its interface has changed
+        request.getfixturevalue("stored")
+        monkeypatch.setattr(sys.modules["open_webui.models.chats"], "Chats", Mock(upsert_message_to_chat_by_id_and_message_id=Mock(side_effect=OSError("locked"))))
     _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["agree 3f9a1c2b"]))), metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
     assert "chat:message:follow_ups" in {event["type"] for event in events} and _final_status(events) == docs_pipe.JOB_ANSWERED
 
