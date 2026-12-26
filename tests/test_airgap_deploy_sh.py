@@ -4962,6 +4962,12 @@ _PARITY_CASES = {
                         "required Secret key is missing or empty: .dockerconfigjson"),
     "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
                         "required Secret key is missing or empty: embed-api-key"),
+    # No agent pod starts without either of these two.
+    "gateway-ca": (lambda t: (("GATEWAY_CA_CONFIGMAP", "gateway-ca"),), "gateway CA ConfigMap must contain nonempty ca-bundle.crt"),
+    "department-key": (lambda t: _owui(t, ("DEPARTMENT_KEY_GROUPS", "storage-team=storage"), ("CALLER_MODEL_KEYS_ENABLED", "true"),
+                                       ("LLM_MODEL_REASONING", "m"), ("LLM_BASE_URL", "https://llm.example.test/v1"),
+                                       ("FAKE_STATEMENT_B64", b64(GROUP_STATEMENT)), ("MISSING_KEY", '"storage"')),
+                       "required Secret key is missing or empty: storage"),
     "openwebui-secret-key": (lambda t: _owui(t, ("MISSING_KEY", "oidc-client-secret")),
                              "required Secret key is missing or empty: oidc-client-secret"),
     "openwebui-service-ca": (lambda t: _owui(t, ("SERVICE_CA", "not a certificate")),

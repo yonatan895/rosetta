@@ -1,10 +1,13 @@
 """scripts/airgap/validate.sh pre-flight validation tests, against hermetic stubs."""
 
+import base64
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +18,7 @@ from tests.helpers_airgap import (
     RETIRED_ENV_VALUES,
     STUB_TOOL,
     UI_ENABLED_RETIRED_LINE,
+    FakeQdrant,
     connected_checkout,
     copy_chart,
     install_rendering_helm,
@@ -30,58 +34,94 @@ from tests.helpers_airgap import (
 
 IMAGE_SHA = "b" * 40
 
-
-# validate runs airgap:deploy's read-only preflight (Secret keys, OpenObserve credentials,
-# service CA, Routes). The fixture answers like a healthy OpenShift namespace; a test's
-# own stub handles what it changes and hands every other call here (HEALTHY_FALLBACK).
-HEALTHY_SERVICE_CA = "-----BEGIN CERTIFICATE-----\nSEVBTFRIWS1DQQ==\n-----END CERTIFICATE-----"
-HEALTHY_KUBECTL = f"""#!/bin/sh
-case "$*" in
+SPLUNK_GOOD_BEARER = "Ab0_-" * 7  # 35 characters of the allowed set
+GITLAB_GOOD_TOKEN = "glpat-Gt4_" * 4
+GROUP_STATEMENT = "Gs5_-" * 7
+ZOS_GOOD_TOKEN = "Zq7_-" * 7
+ZOS_GOOD_PIPE = "Pq4-_" * 8
+TOOLS_GOOD_ENTRY = "Te9_-" * 8  # the tool-research entry's own secret
+TOOLS_GOOD_AGENT = "Sa7_-" * 8  # the agent's own bearer at a gateway
+# The values the namespace's Secrets hold, "<Secret>/<data key>". Every other key of a Secret is present, with nothing to read.
+_HELD = {
+    "openobserve-credentials/root-user-email": "ops@example.test", "openobserve-credentials/root-user-password": "Test-pass1",
+    "rag-group-statement/statement-key": GROUP_STATEMENT, "splunk-gw/bearer-secret": SPLUNK_GOOD_BEARER,
+    "gitlab-gw/bearer-secret": SPLUNK_GOOD_BEARER, "gitlab-gw/gitlab-token": GITLAB_GOOD_TOKEN,
+    "zos-bridge/bridge-token": ZOS_GOOD_TOKEN, "zos-pipe/pipe-secret": ZOS_GOOD_PIPE,
+    "tools-pipe/pipe-secret": TOOLS_GOOD_ENTRY, "tools-splunk/agent-secret": TOOLS_GOOD_AGENT,
+    "tools-gitlab/agent-secret": TOOLS_GOOD_AGENT,
+}
+SERVICE_CA = "-----BEGIN CERTIFICATE-----\nU0VSVklDRS1DQQ==\n-----END CERTIFICATE-----"
+# A healthy OpenShift namespace. TOOL_LOG gets every call; a call that holds a line of FAILS_ON fails with FAILS_WITH;
+# no Secret has the data key MISSING_KEY.
+KUBECTL = f"""#!/bin/sh
+call="$*"
+printf '%s\\n' "$call" >> "${{TOOL_LOG:-/dev/null}}"
+while IFS= read -r on; do
+  [ -n "$on" ] || continue
+  case "$call" in *"$on"*) printf '%s\\n' "$FAILS_WITH" >&2; exit 1 ;; esac
+done <<EOT
+${{FAILS_ON:-}}
+EOT
+secret=${{call#*"get secret "}}
+secret=${{secret%% *}}
+case "$call" in
   'api-resources -o name') echo routes.route.openshift.io ;;
   *'get routes.route.openshift.io '*) echo '{{"kind":"List","items":[]}}' ;;
-  *'get configmap openshift-service-ca.crt'*) printf '%s\\n' '{HEALTHY_SERVICE_CA}' ;;
-  *'get secret openobserve-credentials '*'jsonpath='*) printf '%s' "${{OO_PASSWORD_B64:-VGVzdC1wYXNzMQ==}}" ;;
-  *'get secret '*'go-template='*)
-    case "$*" in *"\\"${{MISSING_KEY:-@none@}}\\""*) exit 0 ;; esac
-    echo present ;;
+  *'get configmap openshift-service-ca.crt'*) printf '%s\\n' '{SERVICE_CA}' ;;
+  *'get secret rag-agent-oauth-cookie '*) [ "${{COOKIE_PRESENT:-}}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
+  *'get deployment.apps/rag-agent '*) printf '%s' "${{LIVE_AGENT_SECRETS:-}}" ;;
+  *'get pods '*'secret.secretName'*) printf '%s' "${{LIVE_POD_SECRETS:-}}" ;;
+  *'get secret '*'range .data'*) for value in "$HELD/$secret"/*; do [ ! -f "$value" ] || {{ cat "$value"; echo; }}; done ;;
+  *'get secret '*'go-template='*) case "$call" in *"\\"${{MISSING_KEY:-@none@}}\\""*) ;; *) echo present ;; esac ;;
+  *'get secret '*'jsonpath='*) key=${{call#*".data['"}}; cat "$HELD/$secret/${{key%%"'"*}}" 2>/dev/null ;;
+  *'get statefulset/qdrant '*) [ -z "${{FAKE_QDRANT_URL:-}}" ] || echo statefulset.apps/qdrant ;;
+  *'exec -i deploy/rag-agent -- python3 -c '*)
+    while [ "$1" != "--" ]; do shift; done; shift
+    exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
 esac
 exit 0
 """
-HEALTHY_FALLBACK = 'exec "$(dirname "$0")/kubectl-healthy" "$@"\n'
+
+
+def _hold(tree, values):
+    """Put values into Secrets: "<Secret>/<data key>" -> text or bytes."""
+    for name, value in values.items():
+        path = tree / "held" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(base64.b64encode(value if isinstance(value, bytes) else value.encode()))
+
+
+def _validate_tree(root):
+    make_bin_tree(root, ["common.sh", "validate.sh"])
+    copy_chart(root)
+    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", root / "charts")
+    shutil.copy(REPO / "images.txt", root / "images.txt")
+    for name in ("skopeo", "helm", "oc"):
+        write_stub(root / "bin" / name, STUB_TOOL)
+    write_stub(root / "bin" / "kubectl", KUBECTL)
+    # validate renders the application release with the pinned Helm.
+    install_rendering_helm(root)
+    _hold(root, _HELD)
+    return root
 
 
 @pytest.fixture
 def tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
-    copy_chart(tmp_path)
-    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
-    shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tmp_path / "bin" / name, STUB_TOOL)
-    for name in ("kubectl", "kubectl-healthy"):
-        write_stub(tmp_path / "bin" / name, HEALTHY_KUBECTL)
-    # validate renders the application release with the pinned Helm.
-    install_rendering_helm(tmp_path)
-    return tmp_path
+    return _validate_tree(tmp_path)
 
 
 NOT_FOUND = 'Error from server (NotFound): objects "x" not found'
 FORBIDDEN = "Error from server (Forbidden): the object is forbidden: User cannot get resource"
 
 
-def _kubectl_stub(resource, stderr_text, rc=1):
-    """kubectl stub: any invocation naming `resource` fails with the given
-    client error text; everything else succeeds."""
-    return (
-        "#!/bin/sh\nfor arg in \"$@\"; do\n"
-        f"  if [ \"$arg\" = \"{resource}\" ]; then cat >&2 <<'EOT'\n{stderr_text}\nEOT\n    exit {rc}; fi\n"
-        "done\n" + HEALTHY_FALLBACK
-    )
+def _fails(*calls, text=NOT_FOUND):
+    return {"FAILS_ON": "\n".join(calls), "FAILS_WITH": text}
 
 
-def _run(tree, extra_env=None):
+def _run(tree, extra_env=None, script="validate.sh"):
     env = {
         "PATH": system_path(tree / 'bin'),
+        "HELD": str(tree / "held"),
         "AIRGAP_DRYRUN": "1",
         # An empty regular file (not /dev/null, not case.env) ignores repo ./airgap.env.
         "AIRGAP_ENV": _write_empty_env_file(tree),
@@ -106,50 +146,132 @@ def _run(tree, extra_env=None):
             else:
                 env[k] = v
     connected_checkout(env, set(extra_env or {}))
-    return run_sh(tree / "scripts" / "airgap" / "validate.sh", env, tree)
+    return run_sh(tree / "scripts" / "airgap" / script, env, tree)
 
 
-def test_validate_clean_exits_zero(tree):
-    r = _run(tree)
-    assert r.returncode == 0, r.stderr
-    assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in r.stdout
-    assert "Collection policy: S=1 RF=1 W=1" in r.stdout
-    assert "Tracing:           ON (bundled OpenObserve)" in r.stdout
-    assert "Trace backend:     OpenObserve (bundled)" in r.stdout
-    assert "jaeger" not in r.stdout.lower()
-    assert "EMBED_MODEL_REVISION: rev-1" in r.stdout
+# validate.sh is flat: its stages follow each other under their headings. What one stage decides is tested on
+# the script's own lines of that stage, after its lines that resolve the settings and without the Python starts
+# of the other stages. The runs of the whole script show that it gets there.
+_STAGES = {
+    "summary": ('echo "    INTERNAL_REGISTRY: ', 'echo "==> 2. '),
+    "manifest": ('echo "==> 3. ', "# Image pin checks"),
+    "image pins": ("# Image pin checks", "require_qdrant_values_file\n"),
+    "key roles": ("AGENT_TEMPLATE=", "# airgap:deploy's read-only preflight"),
+    "cluster": ("# Sets PROBE to", 'echo "==> 4b. '),
+    "cookie": ('echo "==> 4b. ', 'echo "==> 4c. '),
+    "cluster type": ('echo "==> 5. ', 'echo ""\necho "SUCCESS: Pre-flight validation passed cleanly'),
+}
+
+
+def _stage(tree, env, *stages, first=""):
+    """The named stages; FIRST holds shell lines to run before them (alone, they are the whole test)."""
+    text = (tree / "scripts" / "airgap" / "validate.sh").read_text()
+    sourced = text[:text.index("enforce_product_rules\n")]
+    settings = re.findall(r"(?m)^resolve_(?!observability\n).*\n", text[:text.index('echo "==> 2. ')])
+    lines = [text[text.index(start):text.index(end)] for start, end in (_STAGES[name] for name in stages)]
+    (tree / "scripts" / "airgap" / "part.sh").write_text("".join([sourced, *settings, "KC=kubectl\n", first, *lines]))
+    return _run(tree, env, script="part.sh")
+
+
+def _summary(tree, env, first=""):
+    return _stage(tree, env, "summary", first=first + "resolve_observability\n")
+
+
+def _live_stage(tree, env, *stages, first=""):
+    return _stage(tree, {"AIRGAP_DRYRUN": "0", **env}, *stages, first=first)
+
+
+def _dry_then_live(tree, env, live_env):
+    """One dry and one live run of the whole script, and what each asked the cluster and Helm."""
+    for name in ("skopeo", "oc"):
+        write_stub(tree / "bin" / name, RECORDING_TOOL)
+    scratch, calls, helm = tree / "tmp", tree / "tool.log", tree / "helm.log"
+    scratch.mkdir()
+    runs = {}
+    for name, extra in (("dry", {}), ("live", {"AIRGAP_DRYRUN": "0", **live_env})):
+        for log in (calls, helm):
+            log.write_text("")
+        done = _run(tree, {**env, "TOOL_LOG": str(calls), "HELM_LOG": str(helm), "TMPDIR": str(scratch), **extra})
+        assert done.returncode == 0, (name, done.stderr)
+        runs[name] = SimpleNamespace(out=done.stdout, err=done.stderr, calls=calls.read_text().splitlines(),
+                                     helm=helm.read_text().splitlines(), left=[*scratch.iterdir(), *tree.glob("dist")])
+    return SimpleNamespace(tree=tree, **runs)
+
+
+# Every optional part's Secrets, named while the part is off.
+_NAMED_WHILE_OFF = {
+    "FEEDBACK_SECRET": "fb-secret", "SPLUNK_GATEWAY_SECRET": "splunk-gw", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+    "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+    "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key",
+}
+
+
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory):
+    """The default configuration; live, the Secrets of the parts that are off are named. Its tests only read."""
+    return _dry_then_live(_validate_tree(tmp_path_factory.mktemp("plain")), {}, _NAMED_WHILE_OFF)
+
+
+@pytest.fixture(scope="module")
+def everything(tmp_path_factory):
+    """Every optional part on; live, by a namespace admin, who may read nothing cluster-wide. Its tests only read."""
+    tree = _validate_tree(tmp_path_factory.mktemp("everything"))
+    return _dry_then_live(tree, {
+        **_splunk_on(tree, indexes=("idx_a",)), **_gitlab_on(tree), **_ZOS_ON, **_TOOLS_ON,
+        "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,program=F2,"
+                                       "completion=F2,abend=F2,subtype=F2"),
+        "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "fb-secret",
+        "GATEWAY_API_KEY_SECRET_KEY": "shared-key", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search,read_file,read_job_log",
+        "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+        "METRICS_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true", "RERANK_ENDPOINT_ORDER": "rerank_first",
+        # Two more spellings of the one boolean parser (model_config.parse_strict_bool).
+        "CONTEXTUAL_EMBED_ENABLED": "YES", "LLM_STREAM": "no",
+        "CONTEXT_LLM_BASE_URL": "http://llm:8000/v1", "CONTEXT_LLM_MODEL": "m",
+    }, _fails("cluster-info", "get storageclass", "get scc", "get namespace", text=FORBIDDEN))
+
+
+def test_validate_clean_exits_zero(plain):
+    """Dry, nothing reaches the cluster or the registry: deploy's release is rendered and linted here, in a
+    directory that is gone afterwards; dist/ is never created, live neither."""
+    out = plain.dry.out
+    assert "SUCCESS: Pre-flight validation passed (dry-run mode)." in out
+    assert "Collection policy: S=1 RF=1 W=1" in out
+    assert "Tracing:           ON (bundled OpenObserve)" in out
+    assert "Trace backend:     OpenObserve (bundled)" in out
+    assert "jaeger" not in out.lower()
+    assert "EMBED_MODEL_REVISION: rev-1" in out
+    assert "Qdrant key separation verified (agent read-only, ingest write)" in out
+    assert "airgap:deploy preflight: render and static checks" in out
+    assert plain.dry.calls == []
+    verbs = {line for line in plain.dry.helm if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
+    assert verbs == {"version", "lint", "template"}
+    assert plain.dry.left == plain.live.left == []
+    assert "SUCCESS: Pre-flight validation passed cleanly." in plain.live.out
+    assert "OpenShift cluster detected" in plain.live.out
+    assert "fresh install" in plain.live.out
+
+
+def test_validate_says_of_each_optional_part_that_it_is_off_and_reads_no_secret_of_it(plain):
+    for run in (plain.dry, plain.live):
+        for line in ("Feedback service:  off (FEEDBACK_ENABLED=false)", "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)",
+                     "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)", "z/OS reads:        off (ZOS_READ_ENABLED=false)"):
+            assert line in run.out
+        assert "Tool research:" not in run.out and "Open WebUI pin" not in run.out
+    read = {call.split("get secret ")[1].split()[0] for call in plain.live.calls if "get secret " in call}
+    assert read == {"openobserve-credentials", "rag-agent-oauth-cookie", "-l"}, "by name, and Helm's own by label"
 
 
 RECORDING_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$TOOL_LOG\"\nexit 0\n"
 
 
-@pytest.mark.parametrize("value", ["true", "TRUE", "yes", "Yes"])
-def test_dryrun_spellings_are_a_dry_run_and_never_touch_the_cluster(tree, value):
-    for name in ("skopeo", "kubectl", "oc"):
-        write_stub(tree / "bin" / name, RECORDING_TOOL)
-    log = tree / "tool.log"
-    helm_log = tree / "helm.log"
-    r = _run(tree, {"AIRGAP_DRYRUN": value, "TOOL_LOG": str(log), "HELM_LOG": str(helm_log)})
-    assert r.returncode == 0, r.stderr
-    assert "(dry-run mode)" in r.stdout
-    assert not log.exists(), log.read_text()
-    # The dry-run renders deploy's release locally (version, lint, template) and
-    # never calls a Helm verb that reaches the cluster.
-    verbs = {line for line in helm_log.read_text().splitlines()
-             if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
-    assert verbs == {"version", "lint", "template"}
-
-
-@pytest.mark.parametrize("value", [
-    "false",  # the false word; every live test here runs with 0
-    "no",     # the no word
+@pytest.mark.parametrize(("value", "dry"), [
+    ("true", 1), ("TRUE", 1), ("yes", 1), ("Yes", 1),
+    ("false", 0),  # the false word; every live test here runs with 0
+    ("no", 0),     # the no word
 ])
-def test_dryrun_off_spellings_run_live(tree, value):
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tree / "bin" / name, RECORDING_TOOL)
-    log = tree / "tool.log"
-    _run(tree, {"AIRGAP_DRYRUN": value, "TOOL_LOG": str(log)})
-    assert log.exists(), "an explicit live run must reach the cluster tools"
+def test_each_dryrun_spelling_means_a_dry_run_or_a_live_one(tree, value, dry):
+    r = _stage(tree, {"AIRGAP_DRYRUN": value}, first='echo "$AIRGAP_DRYRUN"\n')
+    assert (r.returncode, r.stdout) == (0, f"{dry}\n"), r.stderr
 
 
 @pytest.mark.parametrize("value", [
@@ -254,21 +376,19 @@ def test_validate_qdrant_key_role_fails_closed(tree, template, downgrade, needle
             "                secretKeyRef:\n"
             "                  key: read-only-api-key\n"
             "                  name: __QDRANT_RELEASE__-apikey\n")))
-    r = _run(tree)
+    r = _stage(tree, {}, "key roles")
     assert r.returncode != 0
     assert needle in r.stderr
 
 
-def test_validate_tracing_off_deploys_no_trace_backend_and_explicit_collector_passes_through(tree):
-    # OpenObserve is the only bundled backend: off removes it, an
-    # explicit http(s) collector is reported as given; the retired
-    # JAEGER_ENABLED switch is refused, never silently ignored.
-    off = _run(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": "off"})
-    assert off.returncode == 0, off.stderr
-    assert "Trace backend:     not deployed" in off.stdout
-    ok = _run(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.platform:4318"})
-    assert ok.returncode == 0, ok.stderr
-    assert "Tracing:           ON (http://collector.platform:4318)" in ok.stdout
+@pytest.mark.parametrize(("endpoint", "line"), [
+    ("off", "Trace backend:     not deployed"),
+    ("http://collector.platform:4318", "Tracing:           ON (http://collector.platform:4318)"),
+], ids=["off", "collector"])
+def test_validate_tracing_off_deploys_no_trace_backend_and_explicit_collector_passes_through(tree, endpoint, line):
+    r = _summary(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint})
+    assert r.returncode == 0, r.stderr
+    assert line in r.stdout
 
 
 def test_validate_optional_model_url_bad_scheme_refused(tree):
@@ -345,20 +465,10 @@ def test_env_file_feeds_unset_and_empty_vars_from_path_with_spaces(tree):
     spaced = tree / "my env" / "poc file.env"
     spaced.parent.mkdir(parents=True, exist_ok=True)
     spaced.write_text(VALID_ENV_FILE)
-    r = _run(
-        tree,
-        {
-            "AIRGAP_ENV": str(spaced),
-            "INTERNAL_REGISTRY": "",
-            "NAMESPACE": None,
-            "STORAGE_CLASS": None,
-            "EMBED_MODEL": None,
-            "EMBED_MODEL_REVISION": None,
-            "DENSE_DIM": None,
-            "EMBED_BASE_URL": None,
-        },
-    )
-    assert r.returncode == 0, r.stderr
+    keys = [line.split("=")[0] for line in VALID_ENV_FILE.splitlines()]
+    r = _stage(tree, {**dict.fromkeys(keys), "AIRGAP_ENV": str(spaced), "INTERNAL_REGISTRY": ""},
+               first="".join(f'echo "{key}=${key}"\n' for key in keys))
+    assert (r.returncode, r.stdout) == (0, VALID_ENV_FILE), r.stderr
 
 
 RECORD_STUB = "#!/bin/sh\necho \"$0\" >> \"$STUB_SENTINEL\"\nexit 0\n"
@@ -441,10 +551,7 @@ def test_validate_refuses_plaintext_gateway_key_under_any_shell_syntax(tree, lin
 
 
 def test_validate_allows_empty_and_commented_gateway_keys(tree):
-    r = _run(
-        tree,
-        {"AIRGAP_ENV": _write_env_file(tree, "LLM_API_KEY=\n#EMBED_API_KEY=sk-commented\n")},
-    )
+    r = _stage(tree, {"AIRGAP_ENV": _write_env_file(tree, "LLM_API_KEY=\n#EMBED_API_KEY=sk-commented\n")}, first="refuse_unknown_keys\n")
     assert r.returncode == 0, r.stderr
 
 
@@ -456,19 +563,16 @@ def test_validate_pull_secret_bad_name_fails_closed(tree):
     assert "PULL_SECRET must be a DNS-subdomain name" in r.stderr
 
 
-@pytest.mark.parametrize(("stub", "rc", "needle"), [
-    (None, 0, "Gateway key Secret 'gateway-api-keys' verified"),
-    ("secret", 1, "Secret 'gateway-api-keys' not found"),
+@pytest.mark.parametrize(("fails", "needle"), [
+    ("get secret", "Secret 'gateway-api-keys' not found"),
     # deploy reads the Secret's keys before it creates anything, so a
     # missing namespace is refused here too.
-    ("namespace", 1, "does not exist: airgap:deploy reads Secret 'gateway-api-keys' there"),
-], ids=["secret-present", "secret-missing", "namespace-missing"])
-def test_validate_live_verifies_the_gateway_secret(tree, stub, rc, needle):
-    if stub:
-        write_stub(tree / "bin" / "kubectl", _kubectl_stub(stub, NOT_FOUND))
-    r = _live(tree, GATEWAY_API_KEY_SECRET="gateway-api-keys")
-    assert r.returncode == rc, r.stderr
-    assert needle in (r.stdout if rc == 0 else r.stderr)
+    ("get namespace", "does not exist: airgap:deploy reads Secret 'gateway-api-keys' there"),
+], ids=["secret-missing", "namespace-missing"])
+def test_validate_live_refuses_a_gateway_secret_that_is_not_there(tree, fails, needle):
+    r = _live_stage(tree, {"GATEWAY_API_KEY_SECRET": "gateway-api-keys", **_fails(fails)}, "cluster")
+    assert r.returncode == 1
+    assert needle in r.stderr
 
 
 def _git_checkout(tree, manifest_sha):
@@ -493,7 +597,7 @@ def test_validate_live_refuses_image_sha_only_bypass(tree):
     """HEAD=A, dist/MANIFEST from B, IMAGE_SHA=B: fail before any mutation; the operator
     setting alone never establishes which code executes."""
     _git_checkout(tree, IMAGE_SHA)
-    r = _run(tree, {"AIRGAP_DRYRUN": "0"})
+    r = _live_stage(tree, {}, "manifest")
     assert r.returncode != 0
     assert "executing checkout HEAD" in r.stderr
     assert "overriding IMAGE_SHA alone" in r.stderr
@@ -532,7 +636,7 @@ def test_validate_preview_reads_the_packed_sha_through_the_release_reader(tree, 
     """The dry-run compares IMAGE_SHA with the packed sha: a MANIFEST the reader refuses names none."""
     (tree / "dist").mkdir(exist_ok=True)
     (tree / "dist" / "MANIFEST.txt").write_text(manifest)
-    r = _run(tree)
+    r = _stage(tree, {}, "manifest")
     if shown is None:
         assert r.returncode == 0, r.stderr
         assert f"    Verified matching MANIFEST at dist/MANIFEST.txt ({IMAGE_SHA})\n" in r.stdout
@@ -622,12 +726,17 @@ def _guard_tree(tree, *, commit=False):
     return tree
 
 
-def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree):
-    """Preview applies nothing, so dry-run stays notice-only with a mismatched checkout."""
+def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree, third_key):
+    """Preview applies nothing, so dry-run stays notice-only where nothing of a release holds: another commit, an
+    edited and a hidden file, a foreign signature, no readable anchor, an opt-out that the real run refuses."""
     _guard_tree(tree, commit=True)
-    r = _guard_run(tree, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1"})
+    (tree / "marker.txt").write_text("edited\n")
+    _git(tree, "update-index", "--assume-unchanged", "scripts/airgap/common.sh")
+    write_signed_manifest(tree / "dist", f"sha: {IMAGE_SHA}\n", key=third_key)
+    r = _guard_run(tree, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1", "AIRGAP_UNVERIFIED_CHECKOUT": "1",
+                                               "SNEAKERNET_TRUSTED_PUB": str(tree / "none.pub")})
     assert r.returncode == 0, r.stderr
-    assert "not release-verified" in r.stderr
+    assert r.stderr == "Notice: dry-run — checkout not release-verified\n"
     # Connected development (no reachable MANIFEST, no bundle evidence) needs
     # the explicit opt-out; the plain run is refused.
     shutil.rmtree(tree / "dist")
@@ -693,9 +802,17 @@ def _make_approved(root):
     return root
 
 
+@pytest.fixture(scope="module")
+def _release_checkout(tmp_path_factory):
+    return _make_approved(tmp_path_factory.mktemp("release"))
+
+
 @pytest.fixture
-def approved(tmp_path):
-    return _make_approved(tmp_path)
+def approved(tmp_path, _release_checkout):
+    checkout = tmp_path / "release"  # what a test puts beside it stays its own
+    shutil.copytree(_release_checkout, checkout, symlinks=True)
+    _git(checkout, "update-index", "-q", "--refresh")  # as in a checkout: the index knows the files on disk
+    return checkout
 
 
 def _approved_run(tree):
@@ -837,14 +954,11 @@ def _sign_approved(approved, manifest, listed="{digest}  MANIFEST.txt\n"):
         "value-carriage-return-then-text", "value-line-separator-then-sha-line"])
 def test_checkout_guard_refuses_a_signed_manifest_the_release_reader_refuses(approved, manifest, line):
     """The chain holds and HEAD is the named commit, but the release reader refuses the file:
-    the guard prints the line it already has for that fact, and the intact MANIFEST passes next."""
+    the guard prints the line it already has for that fact."""
     head = _git(approved, "rev-parse", "HEAD")
     _sign_approved(approved, manifest.format(head=head))
     r = _approved_run(approved)
     assert (r.returncode, r.stdout, r.stderr) == (1, "", line)
-    _sign_approved(approved, f"sha: {head}\norigin: upstream\n")
-    ok = _approved_run(approved)
-    assert (ok.returncode, ok.stdout, ok.stderr) == (0, "", "")
 
 
 @pytest.mark.parametrize(("listed", "accepted"), [
@@ -1149,7 +1263,7 @@ def _commit_on_top(approved):
 def test_checkout_guard_refuses_what_is_not_a_verified_signed_release(approved, case, needle):
     """Each way a checkout falls short of a verified signed release
     is refused outside dry-run with its own fixed message (the whole stderr:
-    no path, sha or content), and the same checkout still previews."""
+    no path, sha or content)."""
     extra = {}
     if case == "no-manifest":
         shutil.rmtree(approved / "dist")
@@ -1169,9 +1283,6 @@ def test_checkout_guard_refuses_what_is_not_a_verified_signed_release(approved, 
     assert r.returncode == 1
     assert r.stderr == needle
     assert r.stdout == ""
-    dry = _guard_run(approved, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1", **extra})
-    assert dry.returncode == 0, dry.stderr
-    assert dry.stderr == "Notice: dry-run — checkout not release-verified\n"
 
 
 def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
@@ -1184,14 +1295,11 @@ def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
 
 @pytest.mark.parametrize("ci_rehearsal", [None, "", "0", "true"])
 def test_checkout_guard_opt_out_requires_ci_rehearsal(approved, ci_rehearsal):
-    """Refused with a fixed message even on a verifying checkout; dry-run unchanged."""
+    """Refused with a fixed message even on a verifying checkout."""
     extra = {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": ci_rehearsal}
     r = _guard_run(approved, "dist/MANIFEST.txt", extra)
     assert r.returncode == 1
     assert r.stderr == _OPT_OUT_REFUSED
-    dry = _guard_run(approved, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1", **extra})
-    assert dry.returncode == 0
-    assert "not release-verified" in dry.stderr
 
 
 def test_checkout_guard_opt_out_keeps_the_pre_f1_rules(approved):
@@ -1343,23 +1451,28 @@ def _expected_stderr(origin_case, signer, anchor_set):
     return ""
 
 
-@pytest.mark.parametrize("signer", ["upstream", "gap", "third"])
-@pytest.mark.parametrize("origin_case", sorted(_ORIGIN_LINES))
-def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved, third_key, origin_case, signer):
-    """Origin x signer x anchors through the real guard: passes only when the signer is the
-    anchor configured for the signed origin; every other cell is refused with its fixed
-    message (whole stderr), and the next ordinary run passes once inputs are right."""
+# (origin line, who signed, anchors configured). Each origin: its own key under every set of anchors, and a wrong key
+# wherever an anchor could wrongly vouch for it. A line that names no origin is refused, signed by the key of the
+# origin it looks like.
+_ORIGIN_CELLS = [
+    *((origin, origin, anchors) for origin in ("upstream", "gap") for anchors in _ANCHOR_SETS),
+    *((origin, signer, anchors) for origin, signer, own in (("upstream", "gap", "upstream-only"), ("gap", "upstream", "gap-only"))
+      for anchors in (own, "both", "gap-only" if own == "upstream-only" else "upstream-only")),
+    ("upstream", "third", "both"), ("gap", "third", "both"),
+    *((line, "gap" if line in ("capitalised", "trailing-space") else "upstream", "both")
+      for line in _ORIGIN_LINES if line not in ("upstream", "gap")),
+    ("missing", "upstream", "both-same-key"),  # the line is judged before the anchors
+]
+
+
+@pytest.mark.parametrize(("origin_case", "signer", "anchor_set"), _ORIGIN_CELLS, ids=["-".join(cell) for cell in _ORIGIN_CELLS])
+def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved, third_key, origin_case, signer, anchor_set):
+    """Origin, signer and anchors through the real guard: passes only when the signer is the anchor configured for
+    the signed origin; every other cell is refused with its fixed message (whole stderr)."""
     _sign_origin(approved, origin_case, _signer_key(signer, third_key))
-    for anchor_set in _ANCHOR_SETS:
-        r = _guard_run(approved, "dist/MANIFEST.txt", _anchor_env(anchor_set, approved.parent))
-        want = _expected_stderr(origin_case, signer, anchor_set)
-        assert r.stderr == want, (anchor_set, r.stderr)
-        assert r.returncode == (0 if want == "" else 1), anchor_set
-        assert r.stdout == ""
-    _sign_origin(approved, "upstream", _signer_key("upstream", third_key))
-    again = _guard_run(approved, "dist/MANIFEST.txt", _anchor_env("both", approved.parent))
-    assert again.returncode == 0, again.stderr
-    assert again.stderr == ""
+    r = _guard_run(approved, "dist/MANIFEST.txt", _anchor_env(anchor_set, approved.parent))
+    want = _expected_stderr(origin_case, signer, anchor_set)
+    assert (r.returncode, r.stdout, r.stderr) == (0 if want == "" else 1, "", want)
 
 
 @pytest.mark.parametrize(("case", "fix"), [
@@ -1416,7 +1529,7 @@ def test_checkout_guard_next_run_passes_after_each_origin_refusal(approved, case
 @pytest.mark.parametrize("where", ["tracked-file", "untracked-file", "bundle-directory", "link"])
 def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved, where):
     """An anchor inside the checkout (tracked or untracked), inside the bundle, or via a link is
-    refused for either variable; the same bytes outside both pass on the next run."""
+    refused for either variable."""
     from tests.helpers_airgap import gap_release_anchor, gap_release_key, release_anchor
 
     _sign_origin(approved, "gap", gap_release_key())
@@ -1445,12 +1558,6 @@ def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved,
                                 "itself, outside the checkout and the bundle (/work/anchors on the bastion)\n")
         else:
             assert r.stderr == _inside(var)
-        work = approved.parent / "work" / "anchors"
-        work.mkdir(parents=True, exist_ok=True)
-        shutil.copy(planted, work / f"{var}.pub")
-        ok = _guard_run(approved, "dist/MANIFEST.txt", {**env, var: str(work / f"{var}.pub")})
-        assert ok.returncode == 0, (var, ok.stderr)
-        assert ok.stderr == ""
 
 
 def test_checkout_guard_an_edited_origin_is_refused_as_an_edit_not_an_origin(approved):
@@ -1514,10 +1621,6 @@ def test_checkout_guard_enforces_gap_manifest_field_consistency(approved, origin
     r = _guard_run(approved, "dist/MANIFEST.txt", env)
     assert r.returncode == 1
     assert needle in r.stderr
-    # Next valid run passes cleanly.
-    write_signed_manifest(approved / "dist", f"sha: {head}\n", origin=origin, key=key)
-    ok = _guard_run(approved, "dist/MANIFEST.txt", env)
-    assert ok.returncode == 0, ok.stderr
 
 
 def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, third_key):
@@ -1549,14 +1652,12 @@ def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, thi
     assert refused.stderr == _OPT_OUT_REFUSED
 
 
-def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree):
-    plain = _run(tree, {"AIRGAP_DRYRUN": "0", "AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None})
-    assert plain.returncode == 1
-    assert _NO_MANIFEST in plain.stderr
-    assert "SUCCESS" not in plain.stdout
-    opted = _run(tree, {"AIRGAP_DRYRUN": "0", **_OPT_OUT})
-    assert opted.returncode == 0, opted.stderr
-    assert "not release-verified" in opted.stderr
+def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree, plain):
+    refused = _run(tree, {"AIRGAP_DRYRUN": "0", "AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None})
+    assert refused.returncode == 1
+    assert _NO_MANIFEST in refused.stderr
+    assert "SUCCESS" not in refused.stdout
+    assert "not release-verified" in plain.live.err
 
 
 def test_checkout_guard_wired_into_all_launch_paths():
@@ -1574,8 +1675,8 @@ def test_checkout_guard_wired_into_all_launch_paths():
 def test_model_validation_preserves_caller_over_file_precedence(tree):
     path = tree / "selected.env"
     path.write_text("LLM_BASE_URL=invalid-file-url\nLLM_MODEL_REASONING=code\nGATEWAY_BASE_URL=https://file-gateway/v1\n")
-    result = _run(tree, {"AIRGAP_ENV": str(path), "LLM_BASE_URL": "https://caller-reasoning/v1",
-                         "GATEWAY_BASE_URL": "https://caller-gateway/v1", "EMBED_BASE_URL": None})
+    result = _summary(tree, {"AIRGAP_ENV": str(path), "LLM_BASE_URL": "https://caller-reasoning/v1",
+                             "GATEWAY_BASE_URL": "https://caller-gateway/v1", "EMBED_BASE_URL": None}, "validate_model_config\n")
     assert result.returncode == 0, result.stderr
     assert "EMBED_BASE_URL:    https://caller-gateway/v1" in result.stdout
     result = _run(tree, {"AIRGAP_ENV": str(path), "LLM_BASE_URL": "private-invalid-url"})
@@ -1625,20 +1726,6 @@ def test_validate_file_model_budgets_fail_before_later_stages(tree, key, bad):
     assert "unsupported-private-value" not in result.stderr + result.stdout
 
 
-# One parser (model_config.parse_strict_bool) serves every key, so each appears once with
-# another accepted spelling.
-_ACCEPTED_BOOLEANS = [('CONTEXTUAL_EMBED_ENABLED', 'YES'), ('LLM_STREAM', 'no')]
-
-
-@pytest.mark.parametrize(("key", "value"), _ACCEPTED_BOOLEANS)
-def test_validate_valid_operator_boolean_accepted(tree, key, value):
-    env = {key: value}
-    if key == "CONTEXTUAL_EMBED_ENABLED":
-        env |= {"CONTEXT_LLM_BASE_URL": "http://llm:8000/v1", "CONTEXT_LLM_MODEL": "m"}
-    r = _run(tree, env)
-    assert r.returncode == 0, r.stderr
-
-
 def test_validate_refuses_retired_ingest_and_condense_switches(tree):
     """Any non-empty value for INGEST_ALIAS_PUBLISH or CHAT_CONDENSE_ENABLED fails
     closed at preflight with the retired-key refusal."""
@@ -1654,7 +1741,7 @@ def test_validate_invalid_boolean_from_env_file_then_corrected(tree):
     bad = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "CONTEXTUAL_EMBED_ENABLED=on\n")})
     assert bad.returncode != 0
     assert "CONTEXTUAL_EMBED_ENABLED must be true/false" in bad.stderr
-    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "CONTEXTUAL_EMBED_ENABLED=false\n")})
+    good = _stage(tree, {"AIRGAP_ENV": _write_env_file(tree, "CONTEXTUAL_EMBED_ENABLED=false\n")}, first="validate_model_config\n")
     assert good.returncode == 0, good.stderr
 
 
@@ -1665,220 +1752,106 @@ def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
     r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "managed-nfs"})
     assert r.returncode != 0
     assert "SNAPSHOT_STORAGE_CLASS='managed-nfs' looks like NFS" in r.stderr
-    ok = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "gp3-block"})
+    ok = _stage(tree, {"SNAPSHOT_STORAGE_CLASS": "gp3-block"}, first="refuse_nfs_storage\n")
     assert ok.returncode == 0, ok.stderr
 
 
 # ------------------------------------- Forbidden vs NotFound vs SCC
 
 
-def _live(tree, **extra):
-    return _run(tree, {"AIRGAP_DRYRUN": "0", **extra})
+def _live(tree, *stages, **env):
+    return _live_stage(tree, env, *(stages or ("cluster",)))
 
 
+def _storageclass_reads(tree):
+    return [call.split()[2] for call in (tree / "tool.log").read_text().splitlines() if call.startswith("get storageclass ")]
 
 
-def test_validate_live_shared_snapshot_storageclass_is_read_once(tree):
-    write_stub(
-        tree / "bin" / "kubectl",
-        "#!/bin/sh\n"
-        'if [ "$1" = get ] && [ "$2" = storageclass ]; then\n'
-        '  printf \'%s\\n\' "$3" >> storageclass-reads\n'
-        "fi\n" + HEALTHY_FALLBACK,
-    )
-    r = _live(tree, SNAPSHOT_STORAGE_CLASS="standard")
-    assert r.returncode == 0, r.stderr
-    assert (tree / "storageclass-reads").read_text().splitlines() == ["standard"]
-
-
-@pytest.mark.parametrize("client_error,exit_code,message", [
-    (None, 0, "StorageClass 'snapshot-tier' verified in cluster"),
-    ("dial tcp: connection refused", 1, "cannot read StorageClass 'snapshot-tier' (unexpected client error)"),
-])
-def test_validate_live_distinct_snapshot_storageclass_probe(tree, client_error, exit_code, message):
-    failure = f"  cat >&2 <<'EOT'\n{client_error}\nEOT\n  exit 1\n" if client_error else '  exit 0\n'
-    write_stub(
-        tree / "bin" / "kubectl",
-        "#!/bin/sh\n"
-        'if [ "$1" = get ] && [ "$2" = storageclass ]; then\n'
-        '  printf \'%s\\n\' "$3" >> storageclass-reads\n'
-        '  if [ "$3" = snapshot-tier ]; then\n'
-        f"{failure}  fi\nfi\n" + HEALTHY_FALLBACK,
-    )
-    r = _live(tree, SNAPSHOT_STORAGE_CLASS="snapshot-tier")
-    assert r.returncode == exit_code, r.stderr
+@pytest.mark.parametrize(("snapshots", "fails", "returncode", "message", "reads"), [
+    ("standard", {}, 0, "StorageClass 'standard' verified in cluster", ["standard"]),  # one class is read once
+    ("snapshot-tier", {}, 0, "StorageClass 'snapshot-tier' verified in cluster", ["standard", "snapshot-tier"]),
+    ("snapshot-tier", _fails("get storageclass snapshot-tier", text="dial tcp: connection refused"), 1,
+     "cannot read StorageClass 'snapshot-tier' (unexpected client error)", ["standard", "snapshot-tier"]),
+], ids=["shared", "distinct", "distinct-unreadable"])
+def test_validate_live_probes_the_storage_class_of_the_snapshots_too(tree, snapshots, fails, returncode, message, reads):
+    r = _live(tree, SNAPSHOT_STORAGE_CLASS=snapshots, TOOL_LOG=str(tree / "tool.log"), **fails)
+    assert r.returncode == returncode, r.stderr
     assert message in r.stdout + r.stderr
-    assert (tree / "storageclass-reads").read_text().splitlines() == ["standard", "snapshot-tier"]
-    if client_error:
-        assert client_error not in r.stdout + r.stderr
+    assert _storageclass_reads(tree) == reads
+    assert "connection refused" not in r.stdout + r.stderr
 
 
-
-
-@pytest.mark.parametrize("text", [
-    NOT_FOUND,
+@pytest.mark.parametrize(("text", "says"), [
+    (NOT_FOUND, "must exist before deployment"),
     # The reason token decides, not free text: a missing StorageClass whose name
     # contains 'forbidden' must not be classified as a Forbidden read.
-    'Error from server (NotFound): storageclasses.storage.k8s.io "ceph-forbidden-tier" not found',
-], ids=["notfound", "notfound-name-contains-forbidden"])
-def test_validate_live_storageclass_notfound_fails(tree, text):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("storageclass", text))
-    r = _live(tree)
-    assert r.returncode != 0
-    assert "must exist before deployment" in r.stderr
-
-
-@pytest.mark.parametrize(("text", "refused"), [
-    (FORBIDDEN, False),
-    ("dial tcp: connection refused", True),
-], ids=["forbidden-is-a-notice", "other-error-fails"])
-def test_validate_live_storageclass_client_error_classified(tree, text, refused):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("storageclass", text))
-    r = _live(tree)
+    ('Error from server (NotFound): storageclasses.storage.k8s.io "ceph-forbidden-tier" not found', "must exist before deployment"),
+    ("dial tcp: connection refused", "cannot read StorageClass 'standard' (unexpected client error)"),
+], ids=["notfound", "notfound-name-contains-forbidden", "other-error"])
+def test_validate_live_refuses_a_storageclass_that_is_not_shown_to_exist(tree, text, says):
+    r = _live(tree, **_fails("get storageclass", text=text))
+    assert r.returncode == 1
+    assert says in r.stderr
     assert text not in r.stdout + r.stderr
-    if refused:
-        assert r.returncode != 0
-        assert "unexpected client error" in r.stderr
-        return
-    assert r.returncode == 0, r.stderr
-    assert "not found" not in r.stdout
-    assert "Forbidden" in r.stdout and "NOT verified" in r.stdout
 
 
-def _namespace_admin_kubectl(api_error=None):
-    """kubectl stub shaped like a namespace admin, as measured on a cluster:
-    kube-system and cluster-scoped reads are Forbidden; API discovery
-    succeeds unless `api_error` models an anonymous/invalid/unreachable one."""
-    discovery = (
-        f"  if [ \"$arg\" = /api ]; then cat >&2 <<'EOT'\n{api_error}\nEOT\n    exit 1; fi\n"
-        if api_error else ""
-    )
-    return (
-        "#!/bin/sh\nfor arg in \"$@\"; do\n"
-        "  case \"$arg\" in cluster-info|storageclass|scc)\n"
-        f"    echo '{FORBIDDEN}' >&2; exit 1;;\n  esac\n"
-        f"{discovery}done\n" + HEALTHY_FALLBACK
-    )
-
-
-def test_validate_live_namespace_admin_passes_cluster_probe(tree):
-    write_stub(tree / "bin" / "kubectl", _namespace_admin_kubectl())
-    r = _live(tree)
-    assert r.returncode == 0, r.stderr
-    assert "cannot connect" not in r.stderr
-    assert "existence is NOT verified" in r.stdout
-    assert "cluster type is NOT determined" in r.stdout
+def test_validate_live_namespace_admin_passes_cluster_probe(everything):
+    """A namespace admin as measured on a cluster: kube-system and cluster-scoped reads are Forbidden, API
+    discovery succeeds. What such a user cannot see is said, not refused, and not called absent."""
+    for read in ("get storageclass", "get namespace"):
+        assert any(read in call for call in everything.live.calls)
+    assert "cannot connect" not in everything.live.err
+    assert "may not read StorageClass 'standard' (Forbidden); existence is NOT verified" in everything.live.out
+    assert "cluster type is NOT determined" in everything.live.out
+    assert "not found" not in everything.live.out and FORBIDDEN not in everything.live.out + everything.live.err
 
 
 def test_validate_live_unauthenticated_or_unreachable_api_fails(tree):
     # anonymous: /version would pass, discovery does not
-    write_stub(tree / "bin" / "kubectl", _namespace_admin_kubectl(FORBIDDEN))
-    r = _live(tree)
-    assert r.returncode != 0
+    r = _live(tree, **_fails("get --raw /api", text=FORBIDDEN))
+    assert r.returncode == 1
     assert "cannot connect to Kubernetes/OpenShift API server" in r.stderr
 
 
 def test_validate_live_forbidden_namespace_still_checks_secret(tree):
     """A namespace-scoped deployer cannot get the Namespace object; the
     Secret check must still run (found -> verified), not be skipped."""
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("namespace", FORBIDDEN))
-    r = _live(tree, GATEWAY_API_KEY_SECRET="gateway-api-keys")
+    r = _live(tree, GATEWAY_API_KEY_SECRET="gateway-api-keys", **_fails("get namespace", text=FORBIDDEN))
     assert r.returncode == 0, r.stderr
     assert "does not exist yet" not in r.stdout
     assert "Gateway key Secret 'gateway-api-keys' verified" in r.stdout
 
 
 def test_validate_live_forbidden_secret_fails_not_absent(tree):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("secret", FORBIDDEN))
-    r = _live(tree, GATEWAY_API_KEY_SECRET="gateway-api-keys")
-    assert r.returncode != 0
+    r = _live(tree, GATEWAY_API_KEY_SECRET="gateway-api-keys", **_fails("get secret", text=FORBIDDEN))
+    assert r.returncode == 1
     assert "Forbidden" in r.stderr
     assert "not found" not in r.stderr
 
 
 @pytest.mark.parametrize(("text", "needle"), [
-    (None, "OpenShift cluster detected"),
     ('error: the server doesn\'t have a resource type "scc"', "Standard Kubernetes cluster detected"),
     ("dial tcp: i/o timeout", "cluster type is NOT determined"),
-], ids=["scc-readable", "scc-missing-type", "scc-unreadable"])
+], ids=["scc-missing-type", "scc-unreadable"])
 def test_validate_live_detects_the_cluster_type(tree, text, needle):
-    if text:
-        write_stub(tree / "bin" / "kubectl", _kubectl_stub("scc", text))
-    r = _live(tree)
+    r = _live(tree, "cluster", "cluster type", **_fails("get scc", text=text))
     assert r.returncode == 0, r.stderr
     assert needle in r.stdout
-    if text == "dial tcp: i/o timeout":
-        assert "Standard Kubernetes" not in r.stdout
-
-
+    assert "OpenShift cluster detected" not in r.stdout
+    assert ("Standard Kubernetes" in r.stdout) is ("Standard Kubernetes" in needle)
 
 
 # ------------------------------------------------ feedback service
 
-FEEDBACK_KUBECTL = """#!/bin/sh
-case "$*" in
-  *'get secret fb-secret'*'go-template='*)
-    [ "${MISSING_KEY:-}" = 1 ] || echo present ;;
-  *'get secret fb-secret'*)
-    case "${FB_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "fb-secret" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
-
-
-def _feedback_live(tree, **env):
-    write_stub(tree / "bin" / "kubectl", FEEDBACK_KUBECTL)
-    return _live(tree, FEEDBACK_ENABLED="true", FEEDBACK_SECRET="fb-secret", **env)
-
-
-def test_validate_live_verifies_the_feedback_secret_key(tree):
-    r = _feedback_live(tree)
-    assert r.returncode == 0, r.stderr
-    assert "Feedback Secret 'fb-secret' has a nonempty service-token key" in r.stdout
-
-
 @pytest.mark.parametrize(("env", "message"), [
-    ({"FB_SECRET": "notfound"}, "Secret 'fb-secret' not found"),
-    ({"FB_SECRET": "forbidden"}, "may not read Secret 'fb-secret'"),
-    ({"MISSING_KEY": "1"}, "required Secret key is missing or empty: service-token"),
-])
+    (_fails("get secret fb-secret"), "Secret 'fb-secret' not found"),
+    (_fails("get secret fb-secret", text=FORBIDDEN), "may not read Secret 'fb-secret'"),
+    ({"MISSING_KEY": "service-token"}, "required Secret key is missing or empty: service-token"),
+], ids=["notfound", "forbidden", "missing-key"])
 def test_validate_live_feedback_secret_problems_fail(tree, env, message):
-    r = _feedback_live(tree, **env)
+    r = _live(tree, FEEDBACK_ENABLED="true", FEEDBACK_SECRET="fb-secret", **env)
     assert r.returncode != 0
     assert message in r.stderr
-
-
-def test_validate_live_feedback_off_reads_no_feedback_secret(tree):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("fb-secret", NOT_FOUND))
-    r = _live(tree)
-    assert r.returncode == 0, r.stderr
-    assert "Feedback Secret" not in r.stdout
-
-
-# ----------------------------------------------------- console Route
-
-SERVICE_CA = "-----BEGIN CERTIFICATE-----\nU0VSVklDRS1DQQ==\n-----END CERTIFICATE-----"
-
-ROUTE_KUBECTL = """#!/bin/sh
-case "$*" in
-  'api-resources -o name') [ "${NO_ROUTE_API:-}" = 1 ] || echo routes.route.openshift.io ;;
-  *'get routes.route.openshift.io '*)
-    [ "${ROUTES_READ_FAIL:-}" != 1 ] || { echo 'Error from server (Forbidden): routes forbidden' >&2; exit 1; }
-    if [ -n "${ROUTES_FILE:-}" ]; then cat "$ROUTES_FILE"; else echo '{"kind":"List","items":[]}'; fi ;;
-  *'get configmap openshift-service-ca.crt'*) printf '%s\\n' "${SERVICE_CA:-}" ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
-
-
-def _route_tree(tree):
-    write_stub(tree / "bin" / "kubectl", ROUTE_KUBECTL)
-    return tree
 
 
 def _manifest(tree, *lines):
@@ -1887,48 +1860,25 @@ def _manifest(tree, *lines):
     (dist / "MANIFEST.txt").write_text("\n".join([f"sha: {IMAGE_SHA}", *lines]) + "\n")
 
 
-def _route_run(tree, live=True, **env):
-    values = {"SERVICE_CA": SERVICE_CA}
-    if live:
-        values["AIRGAP_DRYRUN"] = "0"
-    values.update(env)
-    return _run(tree, values)
+_FEEDBACK_ON = {"FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "fb", "FEEDBACK_RETENTION_DAYS": "90"}
 
 
-def _routes_file(tree, *backends):
-    import json
-
-    items = [{"apiVersion": "route.openshift.io/v1", "kind": "Route",
-              "metadata": {"name": name, "namespace": "mainframe-rag"},
-              "spec": {"to": {"kind": "Service", "name": to}}} for name, to in backends]
-    path = tree / "routes.json"
-    path.write_text(json.dumps({"kind": "List", "items": items}))
-    return str(path)
-
-
-def test_validate_reports_the_networkpolicy_selection(tree):
-    on = _run(tree, {'AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES': 'mcp'})
-    assert on.returncode == 0, on.stderr
-    assert "NetworkPolicy:     rag-agent-ingress: agent HTTP 8080 only from this namespace" in on.stdout
-    assert "(mcp)" in on.stdout
-    off = _run(tree, {'AGENT_NETWORK_POLICY': 'false'})
-    assert off.returncode == 0, off.stderr
-    assert "NetworkPolicy:     off (AGENT_NETWORK_POLICY=false)" in off.stdout
-
-
-def test_validate_reports_the_feedback_selection(tree):
-    off = _run(tree, {})
-    assert off.returncode == 0, off.stderr
-    assert "Feedback service:  off (FEEDBACK_ENABLED=false)" in off.stdout
-    on = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'FEEDBACK_RETENTION_DAYS': '90'})
-    assert on.returncode == 0, on.stderr
-    assert "Feedback service:  on: StatefulSet rag-feedback (1 replica)" in on.stdout
-    assert "retention 90 days, token from Secret fb (key service-token), reached by agent pods only (" in on.stdout
-    scraped = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'METRICS_ENABLED': 'true'})
-    assert "reached by agent pods, the metrics collector and platform monitoring only (rag-feedback-ingress)" in scraped.stdout
-    no_collector = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'METRICS_ENABLED': 'true',
-                               'OTEL_EXPORTER_OTLP_ENDPOINT': 'off'})
-    assert "reached by agent pods and platform monitoring only (rag-feedback-ingress)" in no_collector.stdout
+@pytest.mark.parametrize(("env", "lines"), [
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "mcp"},
+     ["NetworkPolicy:     rag-agent-ingress: agent HTTP 8080 only from this namespace", "(mcp)"]),
+    ({"AGENT_NETWORK_POLICY": "false"}, ["NetworkPolicy:     off (AGENT_NETWORK_POLICY=false)"]),
+    (_FEEDBACK_ON, ["Feedback service:  on: StatefulSet rag-feedback (1 replica)",
+                    "retention 90 days, token from Secret fb (key service-token), reached by agent pods only ("]),
+    ({**_FEEDBACK_ON, "METRICS_ENABLED": "true"},
+     ["reached by agent pods, the metrics collector and platform monitoring only (rag-feedback-ingress)"]),
+    ({**_FEEDBACK_ON, "METRICS_ENABLED": "true", "OTEL_EXPORTER_OTLP_ENDPOINT": "off"},
+     ["reached by agent pods and platform monitoring only (rag-feedback-ingress)"]),
+], ids=["policy-with-a-namespace", "policy-off", "feedback", "feedback-scraped", "feedback-without-the-collector"])
+def test_validate_reports_the_networkpolicy_and_the_feedback_selection(tree, env, lines):
+    r = _summary(tree, env)
+    assert r.returncode == 0, r.stderr
+    for line in lines:
+        assert line in r.stdout
 
 
 # ----------------------------------------- optional Open WebUI image
@@ -1939,8 +1889,6 @@ OWUI_REF = f"{OWUI_SOURCE}@{OWUI_PIN}"
 # ADR-0007 E1: the allow-list proxy sidecar pin recorded in images.txt.
 PROXY_REF = ("docker.io/nginxinc/nginx-unprivileged@sha256:"
              "f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03")
-# Independent expectation of the chart's images.openwebui (repository, tag).
-OWUI_CHART_BLOCK = "  openwebui:\n    repository: rosetta-openwebui\n    tag: v0.13.4-slim\n"
 
 
 def _openwebui_tree(tree, pin=OWUI_PIN):
@@ -1948,10 +1896,6 @@ def _openwebui_tree(tree, pin=OWUI_PIN):
     images.write_text(re.sub(rf"^({re.escape(OWUI_SOURCE)}:\S+)[ \t]+\S+$",
                              lambda m: f"{m[1]} {pin}", (REPO / "images.txt").read_text(),
                              flags=re.MULTILINE))
-    values = tree / "charts/rosetta/values.yaml"
-    text = values.read_text()
-    if not re.search(r"^[ \t]+openwebui:\n[ \t]+repository: rosetta-openwebui\n", text, re.MULTILINE):
-        values.write_text(text.replace("\nimages:\n", "\nimages:\n" + OWUI_CHART_BLOCK, 1))
     return tree
 
 
@@ -1967,19 +1911,19 @@ OWUI_OPERATOR_ENV = {
 }
 
 
-def _openwebui_run(tree, **env):
-    return _run(tree, {**OWUI_OPERATOR_ENV, **env})
+def _pins(tree, **env):
+    return _stage(tree, {**OWUI_OPERATOR_ENV, **env}, "manifest", "image pins")
 
 
 def test_validate_openwebui_accepts_a_recorded_pin_matching_chart_and_bundle(tree):
     _openwebui_tree(tree)
-    r = _openwebui_run(tree)
+    r = _pins(tree)
     assert r.returncode == 0, r.stderr
-    assert "Open WebUI pin recorded; matches the chart" in r.stdout
+    assert "Open WebUI pin recorded; matches the chart\n" in r.stdout
     _manifest(tree, f"openwebui: {OWUI_REF}", f"openwebui_proxy: {PROXY_REF}")
-    r = _openwebui_run(tree)
+    r = _pins(tree)
     assert r.returncode == 0, r.stderr
-    assert "Open WebUI pin recorded; matches the chart and the packed bundle" in r.stdout
+    assert "Open WebUI pin recorded; matches the chart and the packed bundle\n" in r.stdout
 
 
 @pytest.mark.parametrize("key,needle", [
@@ -1988,10 +1932,18 @@ def test_validate_openwebui_accepts_a_recorded_pin_matching_chart_and_bundle(tre
     ("OPENWEBUI_SECRET", "OPENWEBUI_SECRET"),  # the Secret-name refusal
 ])
 def test_validate_openwebui_refuses_an_incomplete_selection(tree, key, needle):
-    _openwebui_tree(tree)
-    r = _openwebui_run(tree, **{key: ""})
+    r = _run(_openwebui_tree(tree), {**OWUI_OPERATOR_ENV, key: ""})
     assert r.returncode != 0
     assert needle in r.stderr
+
+
+def test_validate_takes_domain_qualified_names_in_single_quotes_as_they_are_written(tree):
+    names = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users", "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins",
+             "GITLAB_TOOL_GROUPS": "CORP\\docs-admins"}
+    text = "".join(f"{key}='{value}'\n" for key, value in names.items())
+    r = _stage(tree, {**OWUI_OPERATOR_ENV, **dict.fromkeys(names), "AIRGAP_ENV": _write_env_file(tree, text)},
+               first="".join(f"printf '%s\\n' \"{key}='${key}'\"\n" for key in names))
+    assert (r.returncode, r.stdout) == (0, text), r.stderr
 
 
 @pytest.mark.parametrize("unquoted", [
@@ -1999,22 +1951,12 @@ def test_validate_openwebui_refuses_an_incomplete_selection(tree, key, needle):
     # The groups that may use a live source are the same kind of names.
     "GITLAB_TOOL_GROUPS=CORP\\docs-admins",
 ], ids=["role-list", "tool-groups"])
-def test_validate_openwebui_domain_qualified_roles_single_quoted_pass_unquoted_refused(tree, unquoted):
+def test_validate_refuses_a_domain_qualified_name_without_single_quotes(tree, unquoted):
     r"""A shell would drop a backslash outside single quotes (DOMAIN\group -> DOMAINgroup), so
-    validate refuses that form before any tool with a fixed message, and accepts the
-    documented single-quoted value."""
-    _openwebui_tree(tree)
+    validate refuses that form before any tool with a fixed message."""
     base = {k: v for k, v in OWUI_OPERATOR_ENV.items() if not k.endswith("_ROLES")}
-    good = tree / "roles-good.env"
-    good.write_text("OPENWEBUI_OIDC_ALLOWED_ROLES='CORP\\docs-users'\n"
-                    "OPENWEBUI_OIDC_ADMIN_ROLES='CORP\\docs-admins'\n"
-                    "GITLAB_TOOL_GROUPS='CORP\\docs-admins'\n")
-    r = _run(tree, {**base, "AIRGAP_ENV": str(good)})
-    assert r.returncode == 0, r.stderr
-    bad = tree / "roles-bad.env"
-    bad.write_text("OPENWEBUI_OIDC_ALLOWED_ROLES='CORP\\docs-users'\n"
-                   f"{unquoted}\n")
-    r, calls = _run_with_recording_stubs(tree, {**base, "AIRGAP_ENV": str(bad)})
+    text = f"OPENWEBUI_OIDC_ALLOWED_ROLES='CORP\\docs-users'\n{unquoted}\n"
+    r, calls = _run_with_recording_stubs(tree, {**base, "AIRGAP_ENV": _write_env_file(tree, text)})
     assert r.returncode != 0
     assert "has a backslash outside single quotes" in r.stderr
     assert "put the whole value in single quotes" in r.stderr and "CORP" not in r.stderr
@@ -2023,10 +1965,11 @@ def test_validate_openwebui_domain_qualified_roles_single_quoted_pass_unquoted_r
 
 def test_validate_openwebui_pending_pin_refused_only_when_enabled(tree):
     _openwebui_tree(tree, pin="sha256:PENDING")
-    r = _openwebui_run(tree)
+    r = _pins(tree)
     assert r.returncode != 0
     assert "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt" in r.stderr
-    off = _run(tree, {"OPENWEBUI_ENABLED": "false"})
+    assert "or opt out with OPENWEBUI_ENABLED=false" in r.stderr
+    off = _pins(tree, OPENWEBUI_ENABLED="false")
     assert off.returncode == 0, off.stderr
     assert "Open WebUI pin" not in off.stdout
 
@@ -2054,93 +1997,36 @@ def test_validate_openwebui_pending_pin_refused_only_when_enabled(tree):
 def test_validate_openwebui_refuses_chart_or_bundle_mismatch(tree, edit, needle):
     _openwebui_tree(tree)
     edit(tree)
-    r = _openwebui_run(tree)
+    r = _pins(tree)
     assert r.returncode != 0
     assert needle in r.stderr
 
 
-@pytest.mark.parametrize("backend", ["rag-agent", "qdrant-headless"])
-def test_validate_live_refuses_foreign_route_to_protected_service(tree, backend):
-    _route_tree(tree)
-    r = _route_run(tree, ROUTES_FILE=_routes_file(tree, ("public-console", backend)))
-    assert r.returncode != 0
-    assert "Route public-console exposes a protected Service" in r.stderr
-
-
-def test_validate_live_unlistable_routes_fail_closed(tree):
-    _route_tree(tree)
-    r = _route_run(tree, ROUTES_READ_FAIL="1")
-    assert r.returncode != 0
-    assert "cannot list Routes" in r.stderr
-
-
-def test_validate_live_unrelated_route_and_owned_route_pass(tree):
-    _route_tree(tree)
-    r = _route_run(tree, ROUTES_FILE=_routes_file(tree, ("docs", "docs-site"), ("rag-agent", "rag-agent")))
-    assert r.returncode == 0, r.stderr
-
-
-def test_validate_openwebui_passes_with_the_seven_inputs_and_no_service_ca_env(tree):
-    """The service CA is fetched by deploy on the live path, so it is not an
-    operator input validate may demand."""
-    _openwebui_tree(tree)
-    env = {**OWUI_OPERATOR_ENV}
-    assert "ROUTE_DESTINATION_CA_FILE" not in env
-    r = _run(tree, env)
-    assert r.returncode == 0, r.stderr
-    assert "ROUTE_DESTINATION_CA_FILE" not in r.stderr
-    assert "Open WebUI pin recorded; matches the chart" in r.stdout
-
-
-def test_validate_openwebui_pending_pin_refusal_names_the_opt_out(tree):
-    _openwebui_tree(tree, pin="sha256:PENDING")
-    r = _openwebui_run(tree)
-    assert r.returncode != 0
-    assert "or opt out with OPENWEBUI_ENABLED=false" in r.stderr
+def test_validate_shows_the_stand_in_ca_of_the_route_render_only_in_a_dry_run(everything):
+    """Deploy fetches the service CA on the live path, so it is no input that validate may demand."""
+    assert "uses the stand-in CA charts/rosetta/ci/openwebui-route-ca.pem" in everything.dry.out
+    assert "Open WebUI pin recorded; matches the chart\n" in everything.dry.out
+    assert "stand-in CA" not in everything.live.out and "Namespace service CA readable (PEM bundle)" in everything.live.out
+    assert "ROUTE_DESTINATION_CA_FILE" not in everything.dry.err + everything.live.err
 
 
 # --- The stored-layout preflight, with cluster access ------------------------
 
-LAYOUT_KUBECTL = r"""#!/bin/sh
-printf '%s\n' "$*" >> "$TOOL_LOG"
-case "$*" in
-  *'get statefulset/qdrant '*) [ -z "${FAKE_QDRANT_URL:-}" ] || echo statefulset.apps/qdrant ;;
-  *'exec -i deploy/rag-agent -- python3 -c '*)
-    while [ "$1" != "--" ]; do shift; done; shift
-    exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
 
-
-@pytest.mark.parametrize("layout", ["legacy", "empty", "fresh"])
-def test_validate_live_reports_the_stored_layout(tree, layout):
-    from tests.helpers_airgap import FakeQdrant
-
+def test_validate_live_refuses_a_stored_legacy_collection(tree):
     qdrant = FakeQdrant()
     try:
-        if layout == "legacy":
-            qdrant.add_collection("mainframe_manuals", [{"id": 1, "vector": {"dense": [0.0] * 4}}])
-        for name in ("kubectl", "oc"):
-            write_stub(tree / "bin" / name, LAYOUT_KUBECTL)
-        extra = {"AIRGAP_DRYRUN": "0", "TOOL_LOG": str(tree / "tool.log"),
-                 "FAKE_READ_KEY": FakeQdrant.READ_KEY}
-        if layout != "fresh":
-            extra["FAKE_QDRANT_URL"] = qdrant.url
-        r = _run(tree, extra)
+        qdrant.add_collection("mainframe_manuals", [{"id": 1, "vector": {"dense": [0.0] * 4}}])
+        r = _run(tree, {"AIRGAP_DRYRUN": "0", "TOOL_LOG": str(tree / "tool.log"),
+                        "FAKE_READ_KEY": FakeQdrant.READ_KEY, "FAKE_QDRANT_URL": qdrant.url})
     finally:
         qdrant.close()
-    if layout == "legacy":
-        assert r.returncode != 0
-        assert "E_LEGACY_COLLECTION" in r.stderr
-        assert ("Nothing was changed. This release cannot migrate it: the last release with the "
-                "flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is "
-                "5bdf0ece") in r.stderr
-        assert "SUCCESS" not in r.stdout
-    else:
-        assert r.returncode == 0, r.stderr
-        assert ("fresh install" if layout == "fresh" else "no corpus collection yet") in r.stdout
+    assert r.returncode != 0
+    assert "E_LEGACY_COLLECTION" in r.stderr
+    assert ("Nothing was changed. This release cannot migrate it: the last release with the "
+            "flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is "
+            "5bdf0ece") in r.stderr
+    assert "SUCCESS" not in r.stdout
     assert FakeQdrant.READ_KEY not in r.stdout + r.stderr + (tree / "tool.log").read_text()
 
 
@@ -2185,24 +2071,19 @@ def test_validate_refuses_a_d53595e_shaped_env_listing_exactly_the_retired_keys(
     _assert_retired_refusal(r, calls, RETIRED_ENV_KEYS)
 
 
-# The environment source per key; the file source is the d53595e-shaped file test above and
-# the one-key-filled-in file test below.
-@pytest.mark.parametrize("key", RETIRED_ENV_KEYS)
-def test_validate_refuses_each_retired_key_alone(tree, key):
-    r, calls = _run_with_recording_stubs(tree, {key: RETIRED_ENV_VALUES[key]})
-    _assert_retired_refusal(r, calls, [key])
+def test_validate_refuses_every_retired_key_of_the_environment(tree):
+    """The environment source; the file source is the d53595e-shaped file test above."""
+    r, calls = _run_with_recording_stubs(tree, {**RETIRED_ENV_VALUES, "AGENT_ROUTE": "true"})
+    _assert_retired_refusal(r, calls, [*RETIRED_ENV_KEYS, "AGENT_ROUTE"])
 
 
-def test_validate_accepts_empty_and_commented_retired_keys_then_refuses_the_filled_one(tree):
-    empty = "".join(f"{key}=\n" for key in RETIRED_ENV_KEYS) + "".join(
-        f"#{key}=x\n" for key in RETIRED_ENV_KEYS
-    )
-    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, empty)})
-    assert good.returncode == 0, good.stderr
-    # Next ordinary run: the operator fills one key back in and is refused again.
-    bad = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, empty + "REGISTRY_INTERNAL=x\n")})
-    assert bad.returncode != 0
-    assert retired_keys_listed(bad.stderr) == ["REGISTRY_INTERNAL"]
+def test_validate_accepts_empty_and_commented_retired_keys(tree):
+    """Emptied, a retired key is unset: the z/OS role list is no misspelt z/OS key either."""
+    keys = {*RETIRED_ENV_KEYS, *_REPLACED_BY_TOOL_GROUPS, "UI_ENABLED", "AGENT_ROUTE"}
+    text = "".join(f"{key}=\n#{key}=x\n" for key in sorted(keys))
+    r = _stage(tree, {"AIRGAP_ENV": _write_env_file(tree, text)},
+               first="enforce_product_rules\nrefuse_unknown_zos_keys\nrefuse_unknown_keys\n")
+    assert (r.returncode, r.stdout) == (0, ""), r.stderr
 
 
 # The role lists and the group id that the *_TOOL_GROUPS keys replaced.
@@ -2210,129 +2091,74 @@ _REPLACED_BY_TOOL_GROUPS = ("ZOS_READ_APPROVED_ROLES", "SPLUNK_GATEWAY_APPROVED_
                             "TEAM_TOOLS_GROUP_ID")
 
 
-def test_validate_refuses_the_replaced_role_lists_in_the_env_file_and_passes_them_emptied(tree):
+@pytest.mark.parametrize("live", [False, True], ids=["dry", "live"])
+def test_validate_names_every_retired_key_of_the_env_file_and_shows_no_value(tree, live):
     """An old list left in airgap.env must not silently mean nothing: every one is named, before any
-    tool and without its value. Emptied, the keys are unset, the z/OS one included (it is no misspelt
-    z/OS key)."""
-    emptied = "".join(f"{key}=\n" for key in _REPLACED_BY_TOOL_GROUPS)
-    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, emptied)})
-    assert good.returncode == 0, good.stderr
-    filled = emptied.replace("=\n", "=sentinel-group\n")
-    r, calls = _run_with_recording_stubs(tree, {"AIRGAP_ENV": _write_env_file(tree, filled)})
-    _assert_retired_refusal(r, calls, _REPLACED_BY_TOOL_GROUPS)
-
-
-@pytest.mark.parametrize("value", [
-    "false",  # the edge: any non-empty value, false included, is refused with one fixed line
-])
-def test_validate_refuses_the_retired_console_switch_in_the_env_file(tree, value):
-    """ADR-0018 D4: any non-empty UI_ENABLED in airgap.env, false included, is refused with
-    the fixed migration line before any tool call; an emptied key is unset and passes."""
-    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "UI_ENABLED=\n")})
-    assert good.returncode == 0, good.stderr
-    r, calls = _run_with_recording_stubs(tree, {"AIRGAP_ENV": _write_env_file(tree, f"UI_ENABLED={value}\n")})
-    _assert_retired_refusal(r, calls, ["UI_ENABLED"])
+    tool and without its value. So are the Route and the switch of the retired console (ADR-0018 D4),
+    false included."""
+    text = "".join(f"{key}=sentinel-group\n" for key in _REPLACED_BY_TOOL_GROUPS) + "UI_ENABLED=false\nAGENT_ROUTE=false\n"
+    r, calls = _run_with_recording_stubs(tree, {"AIRGAP_ENV": _write_env_file(tree, text), "AIRGAP_DRYRUN": str(int(not live))})
+    _assert_retired_refusal(r, calls, [*_REPLACED_BY_TOOL_GROUPS, "UI_ENABLED", "AGENT_ROUTE"])
     assert UI_ENABLED_RETIRED_LINE in r.stderr.splitlines()
-    assert not re.search(rf"(?<![A-Z_])UI_ENABLED={value}", r.stdout + r.stderr)
+    assert "AGENT_ROUTE (retired in " in r.stderr
+    assert not re.search(r"(?<![A-Z_])(UI_ENABLED|AGENT_ROUTE)=false", r.stdout + r.stderr)
 
 
 # --- The retired console Route (ADR-0018) ---------------------------------
 
 
-@pytest.mark.parametrize("source", ["file", "environment"])
-@pytest.mark.parametrize("value", ["true", "false"])
-def test_validate_refuses_any_agent_route_value_before_any_tool(tree, value, source):
-    """Both spellings a site file can carry are refused before any cluster or
-    registry call, with the fixed migration text and never the value."""
-    env = {"AIRGAP_ENV": _write_env_file(tree, f"AGENT_ROUTE={value}\n")} if source == "file" else {
-        "AGENT_ROUTE": value}
-    tools = {name: (tree / "bin" / name).read_bytes() for name in ("skopeo", "helm", "kubectl", "oc")
-             if (tree / "bin" / name).exists()}
-    r, calls = _run_with_recording_stubs(tree, {**env, "AIRGAP_DRYRUN": "0"})
-    assert r.returncode != 0, r.stdout
-    assert retired_keys_listed(r.stderr) == ["AGENT_ROUTE"], r.stderr
-    assert "AGENT_ROUTE (retired in " in r.stderr and ": remove it" in r.stderr
-    assert "1. Validating" not in r.stdout
-    assert calls == []
-    # Next ordinary run: the key emptied, validate proceeds.
-    for name, content in tools.items():
-        (tree / "bin" / name).write_bytes(content)
-    good = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, "AGENT_ROUTE=\n")})
-    assert good.returncode == 0, good.stderr
-
-
-COOKIE_KUBECTL = """#!/bin/sh
-case "$*" in
-  *'get secret rag-agent-oauth-cookie '*)
-    [ "${COOKIE_READ_FAIL:-}" != 1 ] || { echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1; }
-    [ "${COOKIE_PRESENT:-}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
-  *'get deployment.apps/rag-agent '*) printf '%s' "${LIVE_AGENT_SECRETS:-}" ;;
-  *'get pods '*'secret.secretName'*) printf '%s' "${LIVE_POD_SECRETS:-}" ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
-
-
-def _cookie_run(tree, **env):
-    write_stub(tree / "bin" / "kubectl", COOKIE_KUBECTL)
-    return _run(tree, {"AIRGAP_DRYRUN": "0", "KC": "kubectl", **env})
-
-
-def test_validate_passes_while_the_running_release_still_mounts_the_cookie_secret(tree):
-    """The first upgrade from a Route-on release: the old pods still use the Secret."""
-    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="rag-agent-tls rag-agent-oauth-cookie")
+@pytest.mark.parametrize("mounted", [
+    # The first upgrade from a Route-on release: the old pods still use the Secret.
+    {"LIVE_AGENT_SECRETS": "rag-agent-tls rag-agent-oauth-cookie"},
+    # A failed upgrade replaced the Deployment spec; the old pods still use the Secret.
+    {"LIVE_AGENT_SECRETS": "rag-agent-tls", "LIVE_POD_SECRETS": "rag-agent-tls rag-agent-oauth-cookie"},
+], ids=["by-the-deployment", "by-pods-of-the-previous-release"])
+def test_validate_passes_while_the_previous_release_still_mounts_the_cookie_secret(tree, mounted):
+    r = _live(tree, "cookie", COOKIE_PRESENT="1", **mounted)
     assert r.returncode == 0, r.stderr
+    assert "is still mounted by the running release" in r.stdout
 
 
-def test_validate_passes_while_pods_of_the_previous_release_still_mount_the_cookie_secret(tree):
-    """A failed upgrade replaced the Deployment spec; the old pods still use the Secret."""
-    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="rag-agent-tls",
-                    LIVE_POD_SECRETS="rag-agent-tls rag-agent-oauth-cookie")
-    assert r.returncode == 0, r.stderr
-
-
-def test_validate_refuses_a_leftover_cookie_secret_then_passes_once_it_is_deleted(tree):
-    r = _cookie_run(tree, COOKIE_PRESENT="1", LIVE_AGENT_SECRETS="")
+def test_validate_refuses_a_leftover_cookie_secret(tree, plain):
+    r = _live(tree, "cookie", COOKIE_PRESENT="1")
     assert r.returncode != 0
     assert "Secret rag-agent-oauth-cookie" in r.stderr
     assert "kubectl -n mainframe-rag delete secret rag-agent-oauth-cookie" in r.stderr
-    # Next ordinary run after the operator deleted it.
-    assert _cookie_run(tree).returncode == 0
+    assert "No unused cookie Secret 'rag-agent-oauth-cookie'" in plain.live.out
 
 
 def test_validate_refuses_when_the_cookie_secret_cannot_be_read(tree):
-    r = _cookie_run(tree, COOKIE_READ_FAIL="1")
+    r = _live(tree, "cookie", **_fails("get secret rag-agent-oauth-cookie", text=FORBIDDEN))
     assert r.returncode != 0
     assert "rag-agent-oauth-cookie" in r.stderr
-    assert "secrets is forbidden" not in r.stderr  # fixed text, never the client's
+    assert FORBIDDEN not in r.stderr  # fixed text, never the client's
 
 
 _JAEGER_LINE = "OTEL_EXPORTER_OTLP_ENDPOINT (retired in d7765dc): points at the retired in-cluster Jaeger"
 
 
-@pytest.mark.parametrize(("endpoint", "refused"), [
+@pytest.mark.parametrize("endpoint", [
     # d53595e's example pointed the exporter at http://jaeger:4318; today any set
     # endpoint means an external collector, so it would silently drop traces.
-    ("http://jaeger:4318", True), ("https://jaeger:4318/v1/traces", True),
-    ("http://Jaeger.mainframe-rag.svc:4318", True),
-    ("http://jaeger.mainframe-rag.svc.cluster.local:4318", True),
-    # Near misses that must pass; unset, off and another collector pass in the tracing tests.
-    ("", False), ("http://jaeger-collector.platform:4318", False), ("http://jaeger.example.com:4318", False),
-], ids=lambda v: v or "empty")
-def test_validate_trace_endpoint_classification(tree, endpoint, refused):
-    extra = {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint}
-    if not refused:
-        r = _run(tree, extra)
-        assert r.returncode == 0, r.stderr
-        return
-    r, calls = _run_with_recording_stubs(tree, extra)
+    "http://jaeger:4318", "https://jaeger:4318/v1/traces", "http://Jaeger.mainframe-rag.svc:4318",
+    "http://jaeger.mainframe-rag.svc.cluster.local:4318",
+])
+def test_validate_refuses_a_trace_endpoint_at_the_retired_in_cluster_jaeger(tree, endpoint):
+    r, calls = _run_with_recording_stubs(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint})
     assert r.returncode != 0
     assert _JAEGER_LINE in r.stderr
     assert "unset it to use the bundled OpenObserve collector, or set your external collector" in r.stderr
     assert retired_keys_listed(r.stderr) == ["OTEL_EXPORTER_OTLP_ENDPOINT"]
     assert endpoint not in r.stdout + r.stderr
     assert calls == []
+
+
+@pytest.mark.parametrize("endpoint", ["", "http://jaeger-collector.platform:4318", "http://jaeger.example.com:4318"],
+                         ids=["empty", "a-longer-name", "another-domain"])
+def test_validate_takes_a_trace_endpoint_that_only_looks_like_the_retired_one(tree, endpoint):
+    r = _stage(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint},
+               first='enforce_product_rules\nresolve_observability\necho "$OTEL_ENDPOINT_RESOLVED"\n')
+    assert (r.returncode, r.stdout) == (0, endpoint + "\n"), r.stderr
 
 
 # --- Site sizing keys: airgap.env values validate like env values ----------
@@ -2362,74 +2188,63 @@ def test_validate_refuses_invalid_sizing_from_env_and_airgap_env(tree, name, val
 
 
 
-# ------------------------------------------- Splunk gateway (ADR-0015)
-
-SPLUNK_GOOD_BEARER = "Ab0_-" * 7  # 35 characters of the allowed set
-GROUP_STATEMENT = "Gs5_-" * 7  # the group statement's key (Secret rag-group-statement): 35 allowed characters
-# The group statement's Secret and the values the reuse check reads of each named Secret.
-STATEMENT_CASES = """  *'get secret rag-group-statement '*)
-    [ "${STATEMENT_ABSENT:-}" != 1 ] || { echo 'Error from server (NotFound): secrets not found' >&2; exit 1; }
-    case "$*" in
-      *'range .data'*) printf '%s\\n' "${STATEMENT_B64:-}" ;;
-      *'go-template='*) echo present ;;
-      *) printf '%s' "${STATEMENT_B64:-}" ;;
-    esac ;;
-"""
-SPLUNK_KUBECTL = """#!/bin/sh
-case "$*" in
-""" + STATEMENT_CASES + """  'api-resources -o name') echo routes.route.openshift.io ;;
-  *'get routes.route.openshift.io '*) echo '{"kind":"List","items":[]}' ;;
-  *'get secret '*'go-template='*)
-    case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
-    echo present ;;
-  *'get secret splunk-gw '*'jsonpath='*) printf '%s' "${BEARER_B64:-}" ;;
-  *'get secret splunk-gw'*)
-    case "${SG_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "splunk-gw" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
+# ------------------------------------------- the Splunk (ADR-0015) and GitLab (ADR-0014) gateways
 
 
-def _splunk_validate(tree, kubectl=SPLUNK_KUBECTL, indexes=(), **env):
-    import base64
-    import json
-
+def _gateway(tree, name, config, **env):
+    """The settings that both gateways share, with the config file and CA of one."""
     _openwebui_tree(tree)
-    config = tree / "site-splunk-gateway.json"
-    backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
-               "allowed_indexes": list(indexes or ("main",))}
-    backend["templates"] = [{"name": "errors", "description": "Errors.", "indexes": backend["allowed_indexes"], "search": "error"}]
-    config.write_text(json.dumps({"gateway": "splunk", "backend": backend}))
-    ca = tree / "site-splunk-ca.pem"
-    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
-    write_stub(tree / "bin" / "kubectl", kubectl)
-    selected = {
-        **OWUI_OPERATOR_ENV, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
-        "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(config),
-        "SPLUNK_GATEWAY_CA_FILE": str(ca), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
+    path, ca = tree / f"site-{name}-gateway.json", tree / f"site-{name}-ca.pem"
+    config = {"gateway": name, **config}
+    config["backend"] = {"ca_file": f"/etc/mainframe-rag/{name}-gateway/ca-bundle.crt",
+                         "base_url": f"https://{name}.example.test", **config["backend"]}
+    path.write_text(json.dumps(config))
+    shutil.copy(REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem", ca)
+    key = f"{name.upper()}_GATEWAY_"
+    return {
+        **OWUI_OPERATOR_ENV, f"{key}ENABLED": "true", f"{key}AUTH_MODE": "bearer", f"{key}SECRET": f"{name}-gw",
+        f"{key}CONFIG_FILE": str(path), f"{key}CA_FILE": str(ca),
         "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
         # The groups that may use the source: the admin role, and a team narrower than the sign-in role.
-        "SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins", "STATEMENT_B64": _b64(GROUP_STATEMENT.encode()),
-        "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
+        f"{name.upper()}_TOOL_GROUPS": f"{name}-users,docs-admins", **env,
     }
-    return _run(tree, selected)
 
 
-def test_validate_reports_the_splunk_gateway_selection(tree):
-    off = _run(tree, {})
-    assert off.returncode == 0, off.stderr
-    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in off.stdout
-    on = _splunk_validate(tree)
-    assert on.returncode == 0, on.stderr
+def _splunk_on(tree, indexes=("main",), auth=None, **env):
+    config = {"backend": {"allowed_indexes": [*indexes], "templates": [
+        {"name": "errors", "description": "Errors.", "indexes": [*indexes], "search": "error"}]}}
+    return _gateway(tree, "splunk", {**config, **(auth or {})}, **{"SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", **env})
+
+
+def _gitlab_on(tree, auth=None, **env):
+    return _gateway(tree, "gitlab", {"backend": {"allowed_groups": ["team-example"]}, **(auth or {})},
+                    **{"GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", **env})
+
+
+def test_validate_reports_the_gateways_and_reads_their_secrets_live(everything):
+    out = everything.dry.out
     assert ("Splunk gateway:    on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode, "
             "Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
-            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in on.stdout
-    assert "IDP_EGRESS" not in on.stdout  # bearer mode has no IdP egress
+            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in out
+    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
+            "Secret gitlab-gw; permitted to the groups in GITLAB_TOOL_GROUPS; Team model on ") in out
+    assert "IDP_EGRESS" not in out  # bearer mode has no IdP egress
+    # The shared key that everything names does not stand in the way of Open WebUI's own.
+    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in everything.live.out
+    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in everything.live.out
+    assert ("Group statement Secret 'rag-group-statement' is present, well formed and no other Secret's value"
+            in everything.live.out)
+    assert "Feedback Secret 'fb-secret' has a nonempty service-token key" in everything.live.out
+
+
+def test_validate_shows_no_secret_value_and_reads_none_in_a_dry_run(everything):
+    assert everything.dry.calls == []
+    for run in (everything.dry, everything.live):
+        for name, value in _HELD.items():
+            for shown in (value, base64.b64encode(value.encode()).decode()):
+                assert shown not in run.out + run.err, name
+        assert "idx_a" not in run.out + run.err, "an index of the site"
 
 
 # validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
@@ -2446,71 +2261,28 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
 def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.team_tools_config):
     the same refusals, fixed text, before any tool or cluster read."""
-    r = _splunk_validate(tree, **env)
+    r = _run(tree, _splunk_on(tree, **env))
     assert r.returncode != 0
     assert message in r.stderr
     for value in env.values():
-        if value not in ("", "oidc", "false"):
-            assert value not in r.stderr
-
-
-def test_validate_live_verifies_the_splunk_gateway_secret(tree):
-    r = _splunk_validate(tree, AIRGAP_DRYRUN="0")
-    assert r.returncode == 0, r.stderr
-    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in r.stdout
-    assert ("Group statement Secret 'rag-group-statement' is present, well formed and no other Secret's value"
-            in r.stdout)
-    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr and GROUP_STATEMENT not in r.stdout + r.stderr
-
-
-def _b64(raw: bytes) -> str:
-    import base64
-
-    return base64.b64encode(raw).decode()
+        assert value not in r.stderr
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"SG_SECRET": "notfound"}, "Secret 'splunk-gw' not found"),
-    ({"SG_SECRET": "forbidden"}, "may not read Secret 'splunk-gw'"),
-    ({"MISSING_KEY": "splunk-mcp-token"}, "required Secret key is missing or empty: splunk-mcp-token"),
-    ({"MISSING_KEY": "bearer-secret"}, "required Secret key is missing or empty: bearer-secret"),
-    ({"MISSING_KEY": "openwebui-llm-api-key"}, "E_TEAM_MODEL_KEY"),
-    ({"BEARER_B64": _b64(b"short-secret-7731")}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
-    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b"\n")}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
-    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b'"}')}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    # The selection's refusals are test_map_values.py's GitLab table; the link row is the groups
+    # row further down. The auth mode is also the shell's own check.
+    pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
+                 id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # An unreadable CA file has no other test.
+    pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
+                 id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
 ])
-def test_validate_live_splunk_gateway_secret_problems_fail(tree, env, message):
-    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", **env)
+def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
+    r = _run(tree, _gitlab_on(tree, **env))
     assert r.returncode != 0
     assert message in r.stderr
-    out = r.stdout + r.stderr
-    assert SPLUNK_GOOD_BEARER not in out and "short-secret-7731" not in out
-
-
-TEAM_MODEL_KEY_REFUSAL = (
-    "E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-    "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never "
-    "used for the Team model. Add it, or keep SPLUNK_GATEWAY_ENABLED=false")
-
-
-def test_validate_live_needs_open_webuis_own_key_even_with_a_shared_key(tree):
-    """ADR-0010 TD3: a shared GATEWAY_API_KEY_SECRET_KEY
-    present in the Secret does not stand in for openwebui-llm-api-key."""
-    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", GATEWAY_API_KEY_SECRET_KEY="shared-key",
-                         MISSING_KEY="openwebui-llm-api-key")
-    assert r.returncode != 0
-    assert TEAM_MODEL_KEY_REFUSAL in r.stderr
-    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", MISSING_KEY="openwebui-llm-api-key")
-    assert r.returncode != 0 and TEAM_MODEL_KEY_REFUSAL in r.stderr
-    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", GATEWAY_API_KEY_SECRET_KEY="shared-key")
-    assert r.returncode == 0, r.stderr
-
-
-def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("splunk-gw", NOT_FOUND))
-    r = _live(tree, SPLUNK_GATEWAY_SECRET="splunk-gw")
-    assert r.returncode == 0, r.stderr
-    assert "Splunk gateway Secret" not in r.stdout
+    for value in env.values():
+        assert value not in r.stderr
 
 
 # Who may use a live source is its *_TOOL_GROUPS key (docs/deploy.md#tool-groups); sign-in may be wider.
@@ -2529,7 +2301,7 @@ def test_validate_refuses_a_splunk_gateway_with_an_admin_role_outside_its_groups
     """An Open WebUI admin reaches the tool without a grant: the refusal comes in the first step,
     before any tool or cluster check, and shows no role or group. One row links the script to the
     mapper's table (test_map_values.py)."""
-    r = _splunk_validate(tree, SPLUNK_TOOL_GROUPS="splunk-users")
+    r = _run(tree, _splunk_on(tree, SPLUNK_TOOL_GROUPS="splunk-users"))
     assert r.returncode != 0
     assert _admin_outside("SPLUNK_GATEWAY_ENABLED", "SPLUNK_TOOL_GROUPS") in r.stderr
     assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
@@ -2537,89 +2309,10 @@ def test_validate_refuses_a_splunk_gateway_with_an_admin_role_outside_its_groups
         assert shown not in r.stderr
 
 
-def test_validate_splunk_gateway_off_needs_no_groups_and_oidc_mode_passes_with_them(tree):
-    import json
-
-    off = _splunk_validate(tree, SPLUNK_GATEWAY_ENABLED="false", SPLUNK_TOOL_GROUPS="")
-    assert off.returncode == 0, off.stderr
-    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in off.stdout
-    config = tree / "site-splunk-gateway-oidc.json"
-    config.write_text(json.dumps({
-        "gateway": "splunk", "auth": {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
-                                      "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]},
-        "backend": {
-            "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
-            "allowed_indexes": ["main"], "templates": [
-                {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
-    oidc = _splunk_validate(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
-                            SPLUNK_GATEWAY_CONFIG_FILE=str(config))
-    assert oidc.returncode == 0, oidc.stderr
-    assert "oidc mode" in oidc.stdout
-
-
-# ------------------------------------------- GitLab gateway (ADR-0014)
-
-GITLAB_KUBECTL = SPLUNK_KUBECTL.replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
-
-
-def _gitlab_validate(tree, kubectl=GITLAB_KUBECTL, **env):
-    import base64
-    import json
-
-    _openwebui_tree(tree)
-    config = tree / "site-gitlab-gateway.json"
-    config.write_text(json.dumps({"gateway": "gitlab", "backend": {
-        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
-        "allowed_groups": ["team-example"]}}))
-    ca = tree / "site-gitlab-ca.pem"
-    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
-    write_stub(tree / "bin" / "kubectl", kubectl)
-    selected = {
-        **OWUI_OPERATOR_ENV, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
-        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config),
-        "GITLAB_GATEWAY_CA_FILE": str(ca), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
-        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
-        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
-        "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins", "STATEMENT_B64": _b64(GROUP_STATEMENT.encode()),
-        "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
-    }
-    return _run(tree, selected)
-
-
-def test_validate_reports_the_gitlab_gateway_selection(tree):
-    off = _run(tree, {})
-    assert off.returncode == 0, off.stderr
-    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
-    on = _gitlab_validate(tree)
-    assert on.returncode == 0, on.stderr
-    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
-            "Secret gitlab-gw; permitted to the groups in GITLAB_TOOL_GROUPS; Team model on ") in on.stdout
-    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in on.stdout
-    assert "IDP_EGRESS" not in on.stdout
-
-
-@pytest.mark.parametrize(("env", "message"), [
-    # The selection's refusals are test_map_values.py's GitLab table; the link row is the groups
-    # row further down. The auth mode is also the shell's own check.
-    pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
-                 id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    # An unreadable CA file has no other test.
-    pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
-                 id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
-])
-def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
-    r = _gitlab_validate(tree, **env)
-    assert r.returncode != 0
-    assert message in r.stderr
-    for value in env.values():
-        if value not in ("", "oidc", "false"):
-            assert value not in r.stderr
-
-
 def test_validate_refuses_a_gitlab_gateway_without_its_groups_key(tree):
     """No key means nobody was named: refused in the first step, before any tool or cluster check,
     showing no role. One row links the script to the mapper's table (test_map_values.py)."""
-    r = _gitlab_validate(tree, GITLAB_TOOL_GROUPS="")
+    r = _run(tree, _gitlab_on(tree, GITLAB_TOOL_GROUPS=""))
     assert r.returncode != 0
     assert _groups_unset("GITLAB_GATEWAY_ENABLED", "GITLAB_TOOL_GROUPS") in r.stderr
     assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
@@ -2627,123 +2320,104 @@ def test_validate_refuses_a_gitlab_gateway_without_its_groups_key(tree):
         assert shown not in r.stderr
 
 
-def test_validate_gitlab_gateway_off_needs_no_groups_and_oidc_mode_passes_with_them(tree):
-    import json
-
-    off = _gitlab_validate(tree, GITLAB_GATEWAY_ENABLED="false", GITLAB_TOOL_GROUPS="")
-    assert off.returncode == 0, off.stderr
-    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in off.stdout
-    config = tree / "site-gitlab-gateway-oidc.json"
-    config.write_text(json.dumps({"gateway": "gitlab", "auth": {"allowed_groups": ["gitlab-users"]}, "backend": {
-        "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
-        "allowed_groups": ["team-example"]}}))
-    oidc = _gitlab_validate(tree, GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
-                            GITLAB_GATEWAY_CONFIG_FILE=str(config))
-    assert oidc.returncode == 0, oidc.stderr
-    assert "oidc mode" in oidc.stdout
-
-
-def test_validate_live_verifies_the_gitlab_gateway_secret(tree):
-    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0")
+def test_validate_takes_gateways_that_are_off_without_groups(tree):
+    r = _summary(tree, {**_splunk_on(tree), **_gitlab_on(tree), "SPLUNK_GATEWAY_ENABLED": "false", "SPLUNK_TOOL_GROUPS": "",
+                        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_TOOL_GROUPS": ""}, "validate_model_config\n")
     assert r.returncode == 0, r.stderr
-    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in r.stdout
-    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr
+    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
+    assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in r.stdout
 
 
-@pytest.mark.parametrize(("env", "message"), [
-    ({"GG_SECRET": "notfound"}, "Secret 'gitlab-gw' not found in namespace"),
-    ({"GG_SECRET": "forbidden"}, "may not read Secret 'gitlab-gw'"),
-    ({"MISSING_KEY": "gitlab-token"}, "required Secret key is missing or empty: gitlab-token"),
-    ({"MISSING_KEY": "bearer-secret"}, "required Secret key is missing or empty: bearer-secret"),
-    ({"MISSING_KEY": "openwebui-llm-api-key"}, "E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs"),
-    ({"BEARER_B64": _b64(b"short-secret-7731")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
-    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b"\n")}, "E_GITLAB_GATEWAY_BEARER_SECRET"),
+def test_validate_takes_both_gateways_in_oidc_mode(tree):
+    splunk = _splunk_on(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", auth={
+        "auth": {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
+                 "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]}})
+    gitlab = _gitlab_on(tree, GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
+                        auth={"auth": {"allowed_groups": ["gitlab-users"]}})
+    r = _summary(tree, {**splunk, **gitlab}, "validate_model_config\n")
+    assert r.returncode == 0, r.stderr
+    for line in ("Splunk gateway:    on: ", "GitLab gateway:    on: "):
+        (shown,) = [row for row in r.stdout.splitlines() if line in row]
+        assert "oidc mode" in shown
+
+
+def _team_model_key_refusal(name):
+    return (f"E_TEAM_MODEL_KEY: {name}_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
+            "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never "
+            f"used for the Team model. Add it, or keep {name}_GATEWAY_ENABLED=false")
+
+
+@pytest.mark.parametrize(("name", "env", "bearer", "message"), [
+    ("splunk", _fails("get secret splunk-gw"), None, "Secret 'splunk-gw' not found"),
+    ("splunk", _fails("get secret splunk-gw", text=FORBIDDEN), None, "may not read Secret 'splunk-gw'"),
+    ("splunk", {"MISSING_KEY": "splunk-mcp-token"}, None, "required Secret key is missing or empty: splunk-mcp-token"),
+    ("splunk", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
+    ("splunk", {"MISSING_KEY": "openwebui-llm-api-key"}, None, _team_model_key_refusal("SPLUNK")),
+    # ADR-0010 TD3: a shared key that is present does not stand in for it.
+    ("splunk", {"MISSING_KEY": "openwebui-llm-api-key", "GATEWAY_API_KEY_SECRET_KEY": "shared-key"}, None,
+     _team_model_key_refusal("SPLUNK")),
+    ("splunk", {}, "short-secret-7731", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    ("splunk", {}, SPLUNK_GOOD_BEARER + "\n", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    ("splunk", {}, SPLUNK_GOOD_BEARER + '"}', "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    ("gitlab", _fails("get secret gitlab-gw"), None, "Secret 'gitlab-gw' not found in namespace"),
+    ("gitlab", _fails("get secret gitlab-gw", text=FORBIDDEN), None, "may not read Secret 'gitlab-gw'"),
+    ("gitlab", {"MISSING_KEY": "gitlab-token"}, None, "required Secret key is missing or empty: gitlab-token"),
+    ("gitlab", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
+    ("gitlab", {"MISSING_KEY": "openwebui-llm-api-key"}, None, _team_model_key_refusal("GITLAB")),
+    ("gitlab", {}, "short-secret-7731", "E_GITLAB_GATEWAY_BEARER_SECRET"),
+    ("gitlab", {}, SPLUNK_GOOD_BEARER + "\n", "E_GITLAB_GATEWAY_BEARER_SECRET"),
 ])
-def test_validate_live_gitlab_gateway_secret_problems_fail(tree, env, message):
-    r = _gitlab_validate(tree, AIRGAP_DRYRUN="0", **env)
+def test_validate_live_gateway_secret_problems_fail(tree, name, env, bearer, message):
+    if bearer is not None:
+        _hold(tree, {f"{name}-gw/bearer-secret": bearer})
+    r = _live(tree, **{"splunk": _splunk_on, "gitlab": _gitlab_on}[name](tree), **env)
     assert r.returncode != 0
     assert message in r.stderr
-    out = r.stdout + r.stderr
-    assert SPLUNK_GOOD_BEARER not in out and "short-secret-7731" not in out
-
-
-def test_validate_live_gitlab_gateway_off_reads_no_gateway_secret(tree):
-    write_stub(tree / "bin" / "kubectl", _kubectl_stub("gitlab-gw", NOT_FOUND))
-    r = _live(tree, GITLAB_GATEWAY_SECRET="gitlab-gw")
-    assert r.returncode == 0, r.stderr
-    assert "GitLab gateway Secret" not in r.stdout
-
+    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr and "short-secret-7731" not in r.stdout + r.stderr
 
 
 # ------------------------------------------- read-only z/OS bridge (ADR-0012)
 
-ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
-ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set
-TOOLS_GOOD_ENTRY = "Te9_-" * 8  # the tool-research entry's own secret: another 40 characters
-ZOS_KUBECTL = """#!/bin/sh
-case "$*" in
-""" + STATEMENT_CASES + """  *'get secret zos-pipe '*'range .data'*) printf '%s\\n' "${PIPE_B64:-}" ;;
-  'api-resources -o name') echo routes.route.openshift.io ;;
-  *'get routes.route.openshift.io '*) echo '{"kind":"List","items":[]}' ;;
-  *'get secret '*'go-template='*)
-    case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
-    echo present ;;
-  *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
-  *'get secret zos-pipe '*'jsonpath='*) printf '%s' "${PIPE_B64:-}" ;;
-  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
-  *'get secret tools-pipe'*)
-    case "${TP_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "tools-pipe" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
-  *'get secret zos-read'*)
-    case "${ZR_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
-  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
-esac
-exit 0
-"""
+_ZOS_ON = {
+    **OWUI_OPERATOR_ENV, "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
+    "ZOS_TOOL_GROUPS": "zos-readers,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
+    "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+    "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
+    "ZOS_FTP_PLAIN_ACCEPTED": "true", "ZOS_READ_PIPE_SECRET": "zos-pipe",
+}
 
 
 def _zos_validate(tree, **env):
-    _openwebui_tree(tree)
-    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
-    selected = {
-        **OWUI_OPERATOR_ENV, "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
-        "ZOS_TOOL_GROUPS": "zos-readers,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-        "STATEMENT_B64": _b64(GROUP_STATEMENT.encode()),
-        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
-        "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
-        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()),
-        "ZOS_READ_PIPE_SECRET": "zos-pipe", "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()),
-        "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), **env,
-    }
-    return _run(tree, selected)
+    return _run(_openwebui_tree(tree), {**_ZOS_ON, **env})
 
 
-def test_validate_reports_the_zos_read_selection(tree):
-    off = _run(tree, {})
-    assert off.returncode == 0, off.stderr
-    assert "z/OS reads:        off (ZOS_READ_ENABLED=false)" in off.stdout
-    on = _zos_validate(tree)
-    assert on.returncode == 0, on.stderr
-    assert ("z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
-            "dataset_read, Secret zos-read; permitted to the groups in ZOS_TOOL_GROUPS; reached only from agent pods") in on.stdout
-    dry = _zos_validate(tree, ZOS_READ_DRY_RUN="true")
-    assert dry.returncode == 0, dry.stderr
-    assert "DRY RUN (the agent plans reads, never calls)" in dry.stdout
+_ZOS_ON_LINE = ("z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
+                "dataset_read, Secret zos-read; permitted to the groups in ZOS_TOOL_GROUPS; reached only from agent pods")
+
+
+def test_validate_reports_zos_reads_and_reads_their_secrets_live(everything):
+    assert _ZOS_ON_LINE in everything.dry.out
+    assert "ServiceMonitor:    not rendered" in everything.dry.out
+    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in everything.dry.out
+    assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in everything.live.out
+
+
+@pytest.mark.parametrize(("env", "line"), [
+    ({"ZOS_READ_DRY_RUN": "true"}, "DRY RUN (the agent plans reads, never calls)"),
+    # Without Open WebUI only a dry run is accepted, and it needs no audit key.
+    ({"ZOS_READ_DRY_RUN": "true", "OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": ""},
+     "DRY RUN (the agent plans reads, never calls)"),
     # The node pin is a known z/OS key (no E_ZOS_UNKNOWN_KEY) and leaves the status line as it was.
-    pinned = _zos_validate(tree, ZOS_BRIDGE_NODES="worker-a,worker-b.example")
-    assert pinned.returncode == 0, pinned.stderr
-    assert [line for line in pinned.stdout.splitlines() if "z/OS reads:" in line] == [
-        line for line in on.stdout.splitlines() if "z/OS reads:" in line]
+    ({"ZOS_BRIDGE_NODES": "worker-a,worker-b.example"}, _ZOS_ON_LINE),
     # The attributes key and the member listing (with a library list) are known and accepted.
-    listing = _zos_validate(tree, ZOS_READ_DATASET_ATTRIBUTES="true", ZOS_READ_LIBRARY_ALLOWLIST="TEAM.JCL",
-                            ZOS_READ_ENABLED_TOOLS="dataset_read,member_list")
-    assert listing.returncode == 0, listing.stderr
-    assert "tools dataset_read,member_list" in listing.stdout
+    ({"ZOS_READ_DATASET_ATTRIBUTES": "true", "ZOS_READ_LIBRARY_ALLOWLIST": "TEAM.JCL",
+      "ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"}, "tools dataset_read,member_list"),
+], ids=["dry-run", "dry-run-without-open-webui", "node-pin", "member-listing"])
+def test_validate_reports_the_zos_read_selection(tree, env, line):
+    r = _summary(tree, {**_ZOS_ON, **env}, "validate_model_config\nrefuse_unknown_zos_keys\n")
+    assert r.returncode == 0, r.stderr
+    (shown,) = [row for row in r.stdout.splitlines() if "z/OS reads:" in row]
+    assert line in shown
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -2782,19 +2456,17 @@ def test_validate_takes_the_library_list_from_the_env_file(tree, line, message):
     assert "ZQ1" not in r.stderr + r.stdout
 
 
-def test_validate_takes_a_name_form_as_the_site_probe_prints_it(tree):
+@pytest.mark.parametrize(("text", "taken"), [
+    ("ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\"\n", True),
+    ("ZOS_FTP_DATASET_FORM=auto\nZOS_FTP_MEMBER_FORM=auto\n", True),
+    ("ZOS_FTP_MEMBER_FORM=\"'{dsn}{member}'\"\n", False),
+], ids=["as-the-probe-prints-it", "auto", "malformed"])
+def test_validate_takes_a_name_form_as_the_site_probe_prints_it(tree, text, taken):
     """The probe's double-quoted line survives sh: a quote lost or kept would leave a form the
     grammar refuses. A malformed form from the file refuses naming the key."""
-    env_file = tree / "zosform.env"
-    env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\"\n", encoding="utf-8")
-    ok = _zos_validate(tree, AIRGAP_ENV=str(env_file))
-    assert ok.returncode == 0, ok.stderr
-    env_file.write_text("ZOS_FTP_DATASET_FORM=auto\nZOS_FTP_MEMBER_FORM=auto\n", encoding="utf-8")
-    auto = _zos_validate(tree, AIRGAP_ENV=str(env_file))
-    assert auto.returncode == 0, auto.stderr
-    env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}{member}'\"\n", encoding="utf-8")
-    refused = _zos_validate(tree, AIRGAP_ENV=str(env_file))
-    assert refused.returncode != 0 and "ZOS_FTP_MEMBER_FORM must be a quoted name form" in refused.stderr
+    r = _stage(tree, {**_ZOS_ON, "AIRGAP_ENV": _write_env_file(tree, text)}, first="validate_model_config\n")
+    assert (r.returncode == 0) is taken, r.stderr
+    assert ("ZOS_FTP_MEMBER_FORM must be a quoted name form" in r.stderr) is not taken
 
 
 @pytest.mark.parametrize(("text", "why"), [
@@ -2814,10 +2486,11 @@ def test_validate_refuses_a_zos_name_list_that_may_not_be_what_was_meant(tree, t
     assert "TEAM" not in r.stderr + r.stdout and not helm_log.exists()
 
 
-def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(tree, monkeypatch):
-    """Names written as one literal (single-quoted with $ # @, $ and $#) pass
-    validate, which reads the file, maps it and renders the chart; after kubelet's $$ collapse the bridge's own env loader holds exactly what the
-    operator wrote, and its policy admits a member of each library."""
+def test_what_the_operator_wrote_reaches_the_rendered_release_byte_for_byte(tree, monkeypatch):
+    """z/OS names written as one literal (single-quoted with $ # @, $ and $#) pass
+    validate, which reads the file, maps it and renders the chart; after kubelet's $$ collapse the
+    bridge's own env loader holds exactly what the operator wrote, and its policy admits a member of
+    each library. The Route holds the CA that the caller gives, not the stand-in of a dry run."""
     import yaml
 
     from rosetta.mcp import bridge
@@ -2843,10 +2516,15 @@ if [ "$1" = template ]; then
 fi
 case "$1" in lint|version) exec "{real_helm}" "$@" ;; upgrade) exit 0 ;; *) exit 2 ;; esac
 """)
-    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None)
+    given = tree / "site-ca.pem"
+    given.write_text(SERVICE_CA + "\n")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_DATASET_ALLOWLIST=None, ROUTE_DESTINATION_CA_FILE=str(given))
     assert r.returncode == 0, r.stderr
-    deps = [d for d in yaml.safe_load_all(rendered.read_text()) if isinstance(d, dict)
-            and d.get("kind") == "Deployment" and d["metadata"]["name"] == "rag-mcp-ftp"]
+    assert "stand-in CA" not in r.stdout
+    objects = [d for d in yaml.safe_load_all(rendered.read_text()) if isinstance(d, dict)]
+    routes = [d for d in objects if d.get("kind") == "Route"]
+    assert routes and all(d["spec"]["tls"]["destinationCACertificate"].strip() == SERVICE_CA for d in routes)
+    deps = [d for d in objects if d.get("kind") == "Deployment" and d["metadata"]["name"] == "rag-mcp-ftp"]
     assert deps and all(d == deps[0] for d in deps)
     bridge_dep = deps[0]
     env = {e["name"]: e["value"] for e in bridge_dep["spec"]["template"]["spec"]["containers"][0]["env"]
@@ -2863,13 +2541,6 @@ case "$1" in lint|version) exec "{real_helm}" "$@" ;; upgrade) exit 0 ;; *) exit
         assert bridge._check_dataset_policy(cfg, f"{library}(M1)") == (library, "M1")
 
 
-def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
-    r = _zos_validate(tree, METRICS_ENABLED="true")
-    assert r.returncode == 0, r.stderr
-    assert "ServiceMonitor:    not rendered" in r.stdout
-    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in r.stdout
-
-
 def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
     """The env-file form: the check of every key refuses it before the z/OS one."""
     env_file = tree / "airgap.env"
@@ -2879,44 +2550,31 @@ def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
     assert "E_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN" in r.stderr
 
 
-def test_validate_accepts_zos_reads_without_open_webui_only_as_a_dry_run(tree):
-    r = _zos_validate(tree, OPENWEBUI_ENABLED="false", ZOS_READ_DRY_RUN="true", ZOS_READ_AUDIT_SECRET="")
-    assert r.returncode == 0, r.stderr
-    assert "DRY RUN (the agent plans reads, never calls)" in r.stdout
-
-
-def test_validate_live_verifies_the_zos_read_secret(tree):
-    r = _zos_validate(tree, AIRGAP_DRYRUN="0")
-    assert r.returncode == 0, r.stderr
-    assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in r.stdout
-    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr and ZOS_GOOD_PIPE not in r.stdout + r.stderr
-
-
-@pytest.mark.parametrize(("env", "message"), [
-    ({"ZR_SECRET": "notfound"}, "Secret 'zos-read' not found"),
-    ({"ZR_SECRET": "forbidden"}, "may not read Secret 'zos-read'"),
-    ({"MISSING_KEY": "ftp-user"}, "required Secret key is missing or empty: ftp-user"),
-    ({"MISSING_KEY": "ftp-password"}, "required Secret key is missing or empty: ftp-password"),
-    ({"MISSING_KEY": "bridge-token"}, "required Secret key is missing or empty: bridge-token"),
-    ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
-    ({"TOKEN_B64": _b64(b"short-token-7731")}, "E_ZOS_BRIDGE_TOKEN"),
-    ({"TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode() + b"\n")}, "E_ZOS_BRIDGE_TOKEN"),
+@pytest.mark.parametrize(("env", "held", "message"), [
+    (_fails("get secret zos-read"), {}, "Secret 'zos-read' not found"),
+    (_fails("get secret zos-read", text=FORBIDDEN), {}, "may not read Secret 'zos-read'"),
+    ({"MISSING_KEY": "ftp-user"}, {}, "required Secret key is missing or empty: ftp-user"),
+    ({"MISSING_KEY": "ftp-password"}, {}, "required Secret key is missing or empty: ftp-password"),
+    ({"MISSING_KEY": "bridge-token"}, {}, "required Secret key is missing or empty: bridge-token"),
+    ({"MISSING_KEY": "audit-key"}, {}, "required Secret key is missing or empty: audit-key"),
+    ({}, {"zos-bridge/bridge-token": "short-token-7731"}, "E_ZOS_BRIDGE_TOKEN"),
+    ({}, {"zos-bridge/bridge-token": ZOS_GOOD_TOKEN + "\n"}, "E_ZOS_BRIDGE_TOKEN"),
     # The docs Pipe's secret, present and shaped like the bearer.
-    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
-    ({"PIPE_B64": _b64(b"short-pipe-7731")},
+    ({"MISSING_KEY": "pipe-secret"}, {}, "required Secret key is missing or empty: pipe-secret"),
+    ({}, {"zos-pipe/pipe-secret": "short-pipe-7731"},
      ("E_ZOS_PIPE_SECRET: Secret zos-pipe key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, "
       "'_' or '-' (no newline); the value is not shown")),
-    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b"\n")}, "E_ZOS_PIPE_SECRET"),
-    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b" x")}, "E_ZOS_PIPE_SECRET"),
-    ({"PIPE_B64": ""}, "E_ZOS_PIPE_SECRET"),
+    ({}, {"zos-pipe/pipe-secret": ZOS_GOOD_PIPE + "\n"}, "E_ZOS_PIPE_SECRET"),
+    ({}, {"zos-pipe/pipe-secret": ZOS_GOOD_PIPE + " x"}, "E_ZOS_PIPE_SECRET"),
+    ({}, {"zos-pipe/pipe-secret": ""}, "E_ZOS_PIPE_SECRET"),
 ])
-def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
-    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **env)
+def test_validate_live_zos_read_secret_problems_fail(tree, env, held, message):
+    _hold(tree, held)
+    r = _live(tree, **_ZOS_ON, **env)
     assert r.returncode != 0
     assert message in r.stderr
-    out = r.stdout + r.stderr
-    assert ZOS_GOOD_TOKEN not in out and "short-token-7731" not in out
-    assert ZOS_GOOD_PIPE not in out and "short-pipe-7731" not in out
+    for value in (ZOS_GOOD_TOKEN, ZOS_GOOD_PIPE, "short-token-7731", "short-pipe-7731"):
+        assert value not in r.stdout + r.stderr
 
 
 # ------------------------------- validate runs deploy's read-only preflight
@@ -3008,67 +2666,27 @@ def test_validate_reaches_every_check_of_the_deploy_preflight():
     assert not re.search(r"\bdist/|mkdir -p dist", _shell_code(validate).replace("(see dist/MANIFEST.txt)", ""))
 
 
-def test_validate_runs_the_shared_preflight_in_dry_run_and_leaves_no_files(tree, monkeypatch):
-    """Dry-run renders deploy's release values and lints them like deploy's dry-run,
-    in a temporary directory that is gone afterwards; dist/ is never created."""
-    scratch = tree / "tmp"
-    scratch.mkdir()
-    helm_log = tree / "helm.log"
-    r = _run(tree, {"TMPDIR": str(scratch), "HELM_LOG": str(helm_log)})
-    assert r.returncode == 0, r.stderr
-    assert "airgap:deploy preflight: render and static checks" in r.stdout
-    assert {"lint", "template"} <= set(helm_log.read_text().splitlines())
-    assert list(scratch.iterdir()) == []
-    assert not (tree / "dist").exists()
-
-
-@pytest.mark.parametrize(("env", "needle"), [
-    ({"IMAGE_SHA": "abc1234"}, "IMAGE_SHA must be a full git SHA"),
-    ({"OPENWEBUI_IDP_CA_FILE": "private-key.pem"}, "OPENWEBUI_IDP_CA_FILE must hold only PEM certificates"),
-], ids=["image-sha-not-full", "idp-ca-not-pem"])
-def test_validate_dry_run_refuses_what_the_release_values_owner_refuses(tree, env, needle):
-    """map_values.py owns these refusals; validate reaches them through deploy's
-    render, so they refuse at validate, not first at deploy."""
-    (tree / "private-key.pem").write_text("-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----\n")
-    scratch = tree / "tmp"
-    scratch.mkdir()
-    r = _openwebui_run(_openwebui_tree(tree), TMPDIR=str(scratch), **env)
-    assert r.returncode != 0
-    assert needle in r.stderr
-    assert "U1lOVEhFVElD" not in r.stdout + r.stderr
-    assert list(scratch.iterdir()) == []
-
-
-def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(tree):
-    _openwebui_tree(tree)
-    r = _openwebui_run(tree)
-    assert r.returncode == 0, r.stderr
-    assert "uses the stand-in CA charts/rosetta/ci/openwebui-route-ca.pem" in r.stdout
-    given = tree / "site-ca.pem"
-    given.write_text(SERVICE_CA + "\n")
-    r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
-    assert r.returncode == 0, r.stderr
-    assert "stand-in CA" not in r.stdout
-
-
 # --- Department model keys (docs/agent.md#caller-model-keys) ---
 
 
-def test_validate_reads_every_department_key_and_refuses_a_group_name_sh_would_change(tree):
-    """The agent pod cannot start without the Secret, a user's department is known only from the signed
-    statement of their groups, and a wrong name matches no group. No refusal shows a group."""
-    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
-    groups = tree / "groups.env"
-    groups.write_text("DEPARTMENT_KEY_GROUPS='CORP\\Storage Team=storage,CORP\\Network=network'\n")
-    env = {**OWUI_OPERATOR_ENV, "AIRGAP_ENV": str(groups), "AIRGAP_DRYRUN": "0"}
-    r = _run(tree, {**env, "STATEMENT_ABSENT": "1"})
-    assert r.returncode != 0 and "E_GROUP_STATEMENT_SECRET: DEPARTMENT_KEY_GROUPS is set" in r.stderr
-    env["STATEMENT_B64"] = _b64(GROUP_STATEMENT.encode())
-    r = _run(tree, {**env, "MISSING_KEY": "network"})
+_DEPARTMENTS = "DEPARTMENT_KEY_GROUPS='CORP\\Storage Team=storage,CORP\\Network=network'\n"
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    (_fails("get secret rag-group-statement"), "E_GROUP_STATEMENT_SECRET: DEPARTMENT_KEY_GROUPS is set"),
+    ({"MISSING_KEY": "network"}, "required Secret key is missing or empty: network"),
+], ids=["no-group-statement", "one-department-without-its-key"])
+def test_validate_live_reads_every_department_key(tree, env, message):
+    """The agent pod cannot start without the Secret, and a user's department is known only from the
+    signed statement of their groups. No refusal shows a group."""
+    r = _live(tree, **OWUI_OPERATOR_ENV, AIRGAP_ENV=_write_env_file(tree, _DEPARTMENTS), **env)
     assert r.returncode != 0
-    assert "required Secret key is missing or empty: network" in r.stderr and "CORP" not in r.stderr
-    groups.write_text("DEPARTMENT_KEY_GROUPS=CORP\\Storage=storage\n")
-    r = _run(tree, env)
+    assert message in r.stderr and "CORP" not in r.stderr
+
+
+def test_validate_refuses_a_department_group_name_that_sh_would_change(tree):
+    """A wrong name matches no group."""
+    r = _run(tree, {**OWUI_OPERATOR_ENV, "AIRGAP_ENV": _write_env_file(tree, _DEPARTMENTS.replace("'", "").replace(" Team", ""))})
     assert r.returncode != 0
     assert "line 1, DEPARTMENT_KEY_GROUPS: has a backslash outside single quotes" in r.stderr
     assert "CORP" not in r.stderr
@@ -3079,49 +2697,38 @@ def test_validate_reads_every_department_key_and_refuses_a_group_name_sh_would_c
 # The mode with one tool listed, as an operator selects it: the entry has its own Secret.
 _TOOLS_ON = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
              "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
-_TOOLS_KEPT_OFF = {"TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
-                   "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key"}
+# Open WebUI on, z/OS reads off and no z/OS key set, the manuals search listed.
+_TOOLS_ALONE = {**OWUI_OPERATOR_ENV, **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"}
 
 
-def _shown(text: str) -> str:
-    """Validate's output without the name of the scratch directory it made for this run."""
-    return re.sub(r"/tmp/tmp\.[A-Za-z0-9]+", "<scratch>", text)
+def _reports(tree, **env):
+    """The summary and the live cluster checks of one selection."""
+    r = _live_stage(tree, env, "summary", "cluster", first="validate_model_config\nresolve_observability\n")
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == ""
+    return r.stdout
 
 
-def _tools_alone_validate(tree, **env):
-    """Open WebUI on, z/OS reads off and no z/OS key set, the manuals search listed."""
-    _openwebui_tree(tree)
-    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
-    return _run(tree, {**OWUI_OPERATOR_ENV, **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search",
-                       "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
-                       "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), **env})
+@pytest.mark.parametrize("env", [{}, _ZOS_ON, {**_ZOS_ON, "TOOL_RESEARCH_ENABLED": "false"}], ids=["nothing-on", "zos-reads", "said-off"])
+def test_validate_names_the_tool_research_settings_kept_while_the_mode_is_off_and_nothing_else_changes(tree, env):
+    before = _reports(tree, **env)
+    assert "ool research" not in before
+    kept = {key: value for key, value in _NAMED_WHILE_OFF.items() if key.startswith("TOOL_RESEARCH_")}
+    idle = "".join(f"    Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in kept)
+    after = _reports(tree, **env, **kept)
+    assert after.count(idle) == 1 and after.replace(idle, "") == before
 
 
-def test_validate_reports_tool_research_only_while_on(tree):
-    """Off, the summary has no new line; on, it names the switch and the listed tools. Each of the
-    entry's Secret references kept in airgap.env while the mode is off is named as without effect, and
-    changes nothing else."""
-    idle = "".join(f"    Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in _TOOLS_KEPT_OFF)
-    plain, plain_kept = _run(tree, {}), _run(tree, _TOOLS_KEPT_OFF)
-    offs = [plain, _zos_validate(tree), _zos_validate(tree, TOOL_RESEARCH_ENABLED="false")]
-    for off in offs:
-        assert off.returncode == 0, off.stderr
-        assert "ool research" not in off.stdout + off.stderr
-    for kept, same in ((plain_kept, plain), (_zos_validate(tree, **_TOOLS_KEPT_OFF), offs[1]),
-                       (_zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_KEPT_OFF), _zos_validate(tree, AIRGAP_DRYRUN="0"))):
-        assert kept.returncode == same.returncode == 0, kept.stderr
-        assert kept.stdout.count(idle) == 1
-        assert (_shown(kept.stdout.replace(idle, "")), kept.stderr) == (_shown(same.stdout), same.stderr)
-    on = _zos_validate(tree, **_TOOLS_ON)
-    assert on.returncode == 0, on.stderr
-    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in on.stdout
-    # With the read listed and the entry's Secret in place, validate says what it said before
-    # the entry had a Secret: the mode's summary line and nothing more.
-    (summary,) = [line for line in on.stdout.splitlines() if "Tool research:" in line]
-    assert _shown(on.stdout.replace(summary + "\n", "")) == _shown(offs[1].stdout)
-    alone = _run(tree, {"TOOL_RESEARCH_ENABLED": "true"})
-    assert alone.returncode == 0, alone.stderr
-    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in alone.stdout
+def test_validate_reports_tool_research_in_one_line_while_on(tree, everything):
+    """With the read listed and the entry's Secret in place, validate says what it said before: the
+    mode's summary line and nothing more."""
+    on = _reports(tree, **_ZOS_ON, **_TOOLS_ON)
+    (line,) = [row for row in on.splitlines() if "Tool research:" in row]
+    assert line.startswith("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; ")
+    assert on.replace(line + "\n", "") == _reports(tree, **_ZOS_ON)
+    assert ("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search,read_file,read_job_log; "
+            in everything.dry.out)
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in _summary(tree, {"TOOL_RESEARCH_ENABLED": "true"}).stdout
 
 
 def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states_both_tools(tree, tmp_path_factory):
@@ -3129,25 +2736,15 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     file: validate accepts it and its summary has the line the lane then looks for in the
     validate log (the workflow's own pattern), with both tools."""
     _openwebui_tree(tree)
-    names = {"zos-bridge": "rag-zos-bridge", "zos-pipe": "rag-zos-pipe", "zos-read": "rag-mcp-ftp",
-             "tools-pipe": "rag-tools-pipe"}
-    stub = ZOS_KUBECTL
-    for fixture, lane in names.items():
-        stub = stub.replace(f"get secret {fixture}", f"get secret {lane}")
-    write_stub(tree / "bin" / "kubectl", stub)
     text, _site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
         "INTERNAL_REGISTRY": "reg.internal:5000", "NAMESPACE": "mainframe-rag", "STORAGE_CLASS": "standard",
         "IMAGE_SHA": IMAGE_SHA, "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci",
         "DENSE_DIM": "1024", "CORPUS_PVC": "corpus"})
-    for line in (f"ZOS_READ_SECRET={names['zos-read']}", f"ZOS_BRIDGE_TOKEN_SECRET={names['zos-bridge']}",
-                 f"ZOS_READ_PIPE_SECRET={names['zos-pipe']}", f"TOOL_RESEARCH_PIPE_SECRET={names['tools-pipe']}"):
+    for line in ("ZOS_READ_SECRET=rag-mcp-ftp", "ZOS_BRIDGE_TOKEN_SECRET=rag-zos-bridge",
+                 "ZOS_READ_PIPE_SECRET=rag-zos-pipe", "TOOL_RESEARCH_PIPE_SECRET=rag-tools-pipe"):
         assert f"\n{line}\n" in text, line
-    env_file = tree / "lane-airgap.env"
-    env_file.write_text(text)
-    r = _run(tree, {"AIRGAP_ENV": str(env_file), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None, "DENSE_DIM": None,
-                    "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None,
-                    "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()),
-                    "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode())})
+    r = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, text), "OPENWEBUI_ENABLED": None, "EMBED_MODEL": None,
+                    "DENSE_DIM": None, "EMBED_MODEL_REVISION": None, "EMBED_BASE_URL": None})
     assert r.returncode == 0, r.stderr
     assert "z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
     workflow = (REPO / ".github/workflows/e2e.yml").read_text()
@@ -3180,197 +2777,117 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     assert "Tool research:" not in r.stdout
 
 
-def test_validate_accepts_the_manuals_search_alone_with_zos_reads_off(tree):
-    """ADR-0017 D4: the manuals search needs nothing of the z/OS read. No z/OS key is set and
-    reads stay off; validate accepts the selection, dry and live, and shows no secret."""
-    for mode in ("1", "0"):
-        # With every live source off the group statement's Secret is not asked for.
-        r = _tools_alone_validate(tree, AIRGAP_DRYRUN=mode, STATEMENT_ABSENT="1")
-        assert r.returncode == 0, r.stderr
-        assert "Group statement" not in r.stdout
-        assert "    z/OS reads:        off (ZOS_READ_ENABLED=false)" in r.stdout
-        assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools manuals_search; " in r.stdout
-        shown = (r.stdout + r.stderr).replace(str(tree), "")  # the folder's name is the caller's
-    assert TOOLS_GOOD_ENTRY not in shown and "zos-" not in shown
-    # The audit-tag key under the data key the operator names.
-    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", TOOL_RESEARCH_AUDIT_SECRET_KEY="tag-key", MISSING_KEY="audit-key")
+def test_validate_live_accepts_the_manuals_search_alone_with_zos_reads_off(tree):
+    """ADR-0017 D4: the manuals search needs nothing of the z/OS read. No z/OS key is set and reads
+    stay off; the group statement's Secret, which only a live source needs, is not asked for, and the
+    audit-tag key is read under the data key the operator names. No secret is shown."""
+    r = _run(_openwebui_tree(tree), {**_TOOLS_ALONE, "AIRGAP_DRYRUN": "0", "TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key",
+                                     "MISSING_KEY": "audit-key", **_fails("get secret rag-group-statement")})
     assert r.returncode == 0, r.stderr
+    assert "Group statement" not in r.stdout
+    assert "    z/OS reads:        off (ZOS_READ_ENABLED=false)" in r.stdout
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools manuals_search; " in r.stdout
+    shown = (r.stdout + r.stderr).replace(str(tree), "")  # the folder's name is the caller's
+    assert TOOLS_GOOD_ENTRY not in shown and "zos-" not in shown
 
 
-@pytest.mark.parametrize(("env", "message"), [
-    ({"TP_SECRET": "notfound"}, ("Secret 'tools-pipe' not found in namespace 'mainframe-rag' — create it (key "
-                                 "pipe-secret) before TOOL_RESEARCH_TOOLS lists a tool")),
-    ({"TP_SECRET": "forbidden"}, "may not read Secret 'tools-pipe'"),
-    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
-    ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
-    ({"TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key", "MISSING_KEY": "tag-key"},
+_NOT_SHOWN = "must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+
+
+@pytest.mark.parametrize(("env", "entry", "message"), [
+    (_fails("get secret tools-pipe"), None,
+     "Secret 'tools-pipe' not found in namespace 'mainframe-rag' — create it (key pipe-secret) before TOOL_RESEARCH_TOOLS lists a tool"),
+    (_fails("get secret tools-pipe", text=FORBIDDEN), None, "may not read Secret 'tools-pipe'"),
+    ({"MISSING_KEY": "pipe-secret"}, None, "required Secret key is missing or empty: pipe-secret"),
+    ({"MISSING_KEY": "audit-key"}, None, "required Secret key is missing or empty: audit-key"),
+    ({"TOOL_RESEARCH_AUDIT_SECRET_KEY": "tag-key", "MISSING_KEY": "tag-key"}, None,
      "required Secret key is missing or empty: tag-key"),
-    ({"ENTRY_B64": _b64(b"short-entry-7731")},
-     ("E_TOOL_RESEARCH_PIPE_SECRET: Secret tools-pipe key pipe-secret must be at least 32 characters, each A-Z, "
-      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
-    ({"ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode() + b"\n")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
-    ({"ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode() + b" x")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
-    ({"ENTRY_B64": ""}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({}, "short-entry-7731", f"E_TOOL_RESEARCH_PIPE_SECRET: Secret tools-pipe key pipe-secret {_NOT_SHOWN}"),
+    ({}, TOOLS_GOOD_ENTRY + "\n", "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({}, TOOLS_GOOD_ENTRY + " x", "E_TOOL_RESEARCH_PIPE_SECRET: "),
+    ({}, "", "E_TOOL_RESEARCH_PIPE_SECRET: "),
 ])
-def test_validate_live_tool_research_secret_problems_fail(tree, env, message):
+def test_validate_live_tool_research_secret_problems_fail(tree, env, entry, message):
     """The entry's own Secret, checked like the read's Pipe secret, with z/OS reads off."""
-    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", **env)
+    if entry is not None:
+        _hold(tree, {"tools-pipe/pipe-secret": entry})
+    r = _live(tree, **{**_TOOLS_ALONE, **env})
     assert r.returncode != 0
     assert message in r.stderr
-    out = r.stdout + r.stderr
-    assert TOOLS_GOOD_ENTRY not in out and "short-entry-7731" not in out
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr and "short-entry-7731" not in r.stdout + r.stderr
 
 
-# splunk_search (ADR-0017 D4): the agent's own bearer at the Splunk gateway, in its own Secret.
-TOOLS_GOOD_AGENT = "Sa7_-" * 8
-_SPLUNK_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jsonpath='*)""", """  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
-  *'get secret tools-splunk '*'jsonpath='*) printf '%s' "${AGENT_B64:-}" ;;
-  *'get secret tools-splunk'*)
-    case "${TS_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "tools-splunk" not found' >&2; exit 1 ;;
-    esac ;;
-  *'get secret splunk-gw '*'jsonpath='*bearer-secret*)""")
+# The agent's own bearer at each gateway (ADR-0017 D4), in its own Secret, checked whenever it is named: a site
+# prepares the Secret before it lists a tool.
+def _agent_secret(tree, name, **env):
+    on = {"splunk": _splunk_on, "gitlab": _gitlab_on}[name](tree)
+    return _live(tree, **{**on, **_TOOLS_ALONE, f"TOOL_RESEARCH_{name.upper()}_SECRET": f"tools-{name}", **env})
 
 
-@pytest.mark.parametrize(("env", "message"), [
-    ({}, None),
-    # Not named: nothing of it is read.
-    ({"TOOL_RESEARCH_SPLUNK_SECRET": "", "TS_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
-    ({"TS_SECRET": "notfound"}, ("Secret 'tools-splunk' not found in namespace 'mainframe-rag' — create it (key "
-                                 "agent-secret), or unset TOOL_RESEARCH_SPLUNK_SECRET")),
-    ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
-    # Listed, with the paced check recorded: refused, since no deadline key can exceed the route
-    # timeout yet (ADR-0017 D6, D10 step 5).
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search,splunk_search", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"},
-     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds"),
-    ({"AGENT_B64": _b64(b"short-agent-7731")},
-     ("E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret must be at least 32 characters, each A-Z, "
-      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
-    ({"AGENT_B64": _b64(SPLUNK_GOOD_BEARER.encode())},
-     ("E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED: Secret tools-splunk key agent-secret holds the value of Secret splunk-gw "
-      "key bearer-secret: the agent's bearer at the Splunk gateway is its own, never Open WebUI's (ADR-0017 D4); "
-      "neither value is shown")),
-])
-def test_validate_live_checks_the_agents_splunk_secret_whenever_it_is_named(tree, env, message):
-    """With the agent's gateway Secret named validate reads it before any change: it exists, has
-    its key, has the accepted shape and is not Open WebUI's bearer. No value is shown. The tool is
-    not listed: the mapper refuses the listing until ADR-0017 D6's deadline can be set, and a
-    site prepares the Secret first."""
-    r = _splunk_validate(tree, _SPLUNK_TOOL_KUBECTL, ("idx_a",), AIRGAP_DRYRUN="0", **{
-        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
-        "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
-        "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
-        "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
-                                       "program=F2,completion=F2,abend=F2,subtype=F2"),
-        "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), "AGENT_B64": _b64(TOOLS_GOOD_AGENT.encode()), **env})
-    out = r.stdout + r.stderr
-    if message is None:
-        assert r.returncode == 0, r.stderr
-    else:
-        assert r.returncode != 0 and message in r.stderr
-    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, "short-agent-7731", "idx_a"):
-        assert value not in out, value
+def _agent_secret_reused(name, key, holder):
+    return (f"E_TOOL_RESEARCH_{name.upper()}_SECRET_REUSED: Secret tools-{name} key agent-secret holds the value of Secret "
+            f"{name}-gw key {key}: the agent's bearer at the {holder}; neither value is shown")
 
 
-# read_file and read_job_log (ADR-0017 D4): the agent's own bearer at the GitLab gateway, in its
-# own Secret. The gateway's Secret answers each key apart: Open WebUI's bearer and the GitLab token.
-GITLAB_GOOD_TOKEN = "glpat-Gt4_" * 4
-_GITLAB_TOOL_KUBECTL = SPLUNK_KUBECTL.replace("""  *'get secret splunk-gw '*'jsonpath='*)""", """  *'get secret tools-pipe '*'jsonpath='*) printf '%s' "${ENTRY_B64:-}" ;;
-  *'get secret tools-gitlab '*'jsonpath='*) printf '%s' "${AGENT_B64:-}" ;;
-  *'get secret tools-gitlab'*)
-    case "${TG_SECRET:-ok}" in
-      notfound) echo 'Error from server (NotFound): secrets "tools-gitlab" not found' >&2; exit 1 ;;
-      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
-    esac ;;
-  *'get secret gitlab-gw '*gitlab-token*) printf '%s' "${TOKEN_B64:-}" ;;
-  *'get secret splunk-gw '*'jsonpath='*)""").replace("splunk-gw", "gitlab-gw").replace("SG_SECRET", "GG_SECRET")
-_GITLAB_TOOL_ON = {
-    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
-    "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
-    "ENTRY_B64": _b64(TOOLS_GOOD_ENTRY.encode()), "AGENT_B64": _b64(TOOLS_GOOD_AGENT.encode()),
-    "TOKEN_B64": _b64(GITLAB_GOOD_TOKEN.encode()),
-}
-
-
-@pytest.mark.parametrize(("env", "message"), [
-    ({}, None),
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log"}, None),
-    # Not named: nothing of it is read.
-    ({"TOOL_RESEARCH_GITLAB_SECRET": "", "TG_SECRET": "notfound", "MISSING_KEY": "agent-secret"}, None),
-    ({"TG_SECRET": "notfound"}, ("Secret 'tools-gitlab' not found in namespace 'mainframe-rag' — create it (key "
-                                 "agent-secret), or unset TOOL_RESEARCH_GITLAB_SECRET")),
-    ({"TG_SECRET": "forbidden"}, "this identity may not read Secret 'tools-gitlab'"),
-    ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
-    ({"AGENT_B64": _b64(b"short-agent-7731")},
-     ("E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret must be at least 32 characters, each A-Z, "
-      "a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
-    ({"AGENT_B64": _b64(SPLUNK_GOOD_BEARER.encode())},
-     ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key agent-secret holds the value of Secret gitlab-gw "
-      "key bearer-secret: the agent's bearer at the GitLab gateway is its own, never Open WebUI's (ADR-0017 D4); "
-      "neither value is shown")),
+@pytest.mark.parametrize(("name", "env", "agent", "message"), [
+    ("splunk", _fails("get secret tools-splunk"), None,
+     ("Secret 'tools-splunk' not found in namespace 'mainframe-rag' — create it (key agent-secret), or unset "
+      "TOOL_RESEARCH_SPLUNK_SECRET")),
+    ("splunk", {"MISSING_KEY": "agent-secret"}, None, "required Secret key is missing or empty: agent-secret"),
+    ("splunk", {}, "short-agent-7731", f"E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret {_NOT_SHOWN}"),
+    ("splunk", {}, SPLUNK_GOOD_BEARER,
+     _agent_secret_reused("splunk", "bearer-secret", "Splunk gateway is its own, never Open WebUI's (ADR-0017 D4)")),
+    ("gitlab", _fails("get secret tools-gitlab"), None,
+     ("Secret 'tools-gitlab' not found in namespace 'mainframe-rag' — create it (key agent-secret), or unset "
+      "TOOL_RESEARCH_GITLAB_SECRET")),
+    ("gitlab", _fails("get secret tools-gitlab", text=FORBIDDEN), None, "this identity may not read Secret 'tools-gitlab'"),
+    ("gitlab", {"MISSING_KEY": "agent-secret"}, None, "required Secret key is missing or empty: agent-secret"),
+    ("gitlab", {}, "short-agent-7731", f"E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret {_NOT_SHOWN}"),
+    ("gitlab", {}, SPLUNK_GOOD_BEARER,
+     _agent_secret_reused("gitlab", "bearer-secret", "GitLab gateway is its own, never Open WebUI's (ADR-0017 D4)")),
     # The agent never holds the GitLab token, in either mode: only the gateway does.
-    ({"AGENT_B64": _b64(GITLAB_GOOD_TOKEN.encode())},
-     ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key agent-secret holds the value of Secret gitlab-gw "
-      "key gitlab-token: the agent's bearer at the GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; "
-      "ADR-0014 D3); neither value is shown")),
+    ("gitlab", {}, GITLAB_GOOD_TOKEN,
+     _agent_secret_reused("gitlab", "gitlab-token",
+                          "GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; ADR-0014 D3)")),
 ])
-def test_validate_live_checks_the_agents_gitlab_secret_whenever_it_is_named(tree, env, message):
-    """With the agent's GitLab gateway Secret named validate reads it before any change: it
-    exists, has its key, has the accepted shape, and is neither Open WebUI's bearer nor the
-    gateway's GitLab token. No value is shown. The tools may be listed or not: a site prepares
-    the Secret first."""
-    r = _gitlab_validate(tree, _GITLAB_TOOL_KUBECTL, AIRGAP_DRYRUN="0", **{**_GITLAB_TOOL_ON, **env})
-    out = r.stdout + r.stderr
-    if message is None:
-        assert r.returncode == 0, r.stderr
-    else:
-        assert r.returncode != 0 and message in r.stderr
-    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, GITLAB_GOOD_TOKEN, "short-agent-7731"):
-        assert value not in out, value
-
-
-def test_validate_live_refuses_one_value_in_both_pipe_secrets(tree):
-    """The entry's secret is never the z/OS read's: one value in both Secrets is refused before
-    any change, and neither is shown. Two values are accepted."""
-    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON, ENTRY_B64=_b64(ZOS_GOOD_PIPE.encode()))
+def test_validate_live_refuses_a_bad_agent_secret_at_a_gateway(tree, name, env, agent, message):
+    if agent is not None:
+        _hold(tree, {f"tools-{name}/agent-secret": agent})
+    r = _agent_secret(tree, name, **env)
     assert r.returncode != 0
+    assert message in r.stderr
+    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, GITLAB_GOOD_TOKEN, "short-agent-7731"):
+        assert value not in r.stdout + r.stderr, value
+
+
+@pytest.mark.parametrize("name", ["splunk", "gitlab"])
+def test_validate_live_reads_nothing_of_an_agent_secret_that_is_not_named(tree, name):
+    r = _agent_secret(tree, name, **{f"TOOL_RESEARCH_{name.upper()}_SECRET": "", "MISSING_KEY": "agent-secret",
+                                     **_fails(f"get secret tools-{name}")})
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(("reads", "named", "held", "refused"), [
+    (True, True, TOOLS_GOOD_ENTRY, True),
+    # Reads off, the read's Secret named and holding the entry's value: refused now.
+    (False, True, TOOLS_GOOD_ENTRY, True),
+    # Two values, or a named Secret that holds nothing yet: accepted with reads off.
+    (False, True, ZOS_GOOD_PIPE, False),
+    (False, True, "", False),
+    # Not named while reads are off, there is no value to compare: the run that switches reads on refuses.
+    (False, False, TOOLS_GOOD_ENTRY, False),
+], ids=["reads-on", "reads-off", "two-values", "nothing-yet", "not-named"])
+def test_validate_live_refuses_one_value_in_both_pipe_secrets(tree, reads, named, held, refused):
+    """Both secrets travel in one header, so one value in both would let each request pass as the
+    other: the two are compared whenever both Secrets are named, and neither is shown."""
+    _hold(tree, {"zos-pipe/pipe-secret": held})
+    env = {**_ZOS_ON, **_TOOLS_ON} if reads else {**_TOOLS_ALONE, **({"ZOS_READ_PIPE_SECRET": "zos-pipe"} if named else {})}
+    r = _live(tree, **env)
+    assert (r.returncode != 0) is refused, r.stderr
     assert ("E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret "
             "zos-pipe key pipe-secret: the tool-research entry has a secret of its own, rotated apart from the "
-            "z/OS read's (ADR-0017 D4); neither value is shown") in r.stderr
-    assert ZOS_GOOD_PIPE not in r.stdout + r.stderr
-    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON)
-    assert r.returncode == 0, r.stderr
-    assert ZOS_GOOD_PIPE not in r.stdout + r.stderr and TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
-
-
-def test_validate_live_compares_both_pipe_secrets_with_zos_reads_off_too(tree):
-    """Both secrets travel in one header, so one value in both would let each request pass as
-    the other. The two are compared whenever both Secrets are named, so two named Secrets
-    holding one value are refused with z/OS reads off too. With the read's Secret not named
-    there is no value to compare, and the run that names it is the one that refuses."""
-    reused = "E_TOOL_RESEARCH_PIPE_SECRET_REUSED: Secret tools-pipe key pipe-secret holds the value of Secret zos-pipe"
-    same, other = _b64(TOOLS_GOOD_ENTRY.encode()), _b64(ZOS_GOOD_PIPE.encode())
-    # z/OS reads off, the read's Secret named and holding the entry's value: refused now.
-    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
-    assert r.returncode != 0
-    assert reused in r.stderr
-    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
-    # A dry run reads no value, as for every other Secret check.
-    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="1", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=same)
-    assert r.returncode == 0, r.stderr
-    # Two values, or a named Secret that holds nothing yet: accepted with reads off.
-    for held in (other, ""):
-        r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", ZOS_READ_PIPE_SECRET="zos-pipe", PIPE_B64=held)
-        assert r.returncode == 0, r.stderr
-        assert "E_TOOL_RESEARCH_PIPE_SECRET" not in r.stderr
-    # Off then on: with the read's Secret not named while reads are off there is no value to
-    # compare, and the run that switches reads on with the same value is the one refused.
-    r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", PIPE_B64=same)
-    assert r.returncode == 0, r.stderr
-    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **_TOOLS_ON, PIPE_B64=same)
-    assert r.returncode != 0
-    assert reused in r.stderr
-    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr
+            "z/OS read's (ADR-0017 D4); neither value is shown" in r.stderr) is refused
+    assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr and ZOS_GOOD_PIPE not in r.stdout + r.stderr
 
 
 _TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 252: the agent refuses to start unless "
@@ -3379,17 +2896,12 @@ _TOOLS_START_UP = ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 25
                    "TOOL_RESEARCH_ENABLED=false")
 
 
-@pytest.mark.parametrize("env", [
-    # The 252 boundary and a zero deadline through validate.sh; the refusal table per tool
-    # list, rerank and timeouts is test_map_values.py's.
-    pytest.param({"REQUEST_DEADLINE_S": "252"}, id="env1"),
-    pytest.param({"REQUEST_DEADLINE_S": "0"}, id="env3"),
-])
-def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree, env):
+def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree):
     """ADR-0017 D2, D6: with the mode on the agent refuses to start unless its stage budget
     and its answer reserve fit strictly below the request deadline, whatever tools are listed.
-    validate says so, naming the keys, instead of a rollout that never completes."""
-    r = _zos_validate(tree, **{**_TOOLS_ON, **env})
+    validate says so, naming the keys, instead of a rollout that never completes. The 252
+    boundary; the table per tool list, deadline and timeout is test_map_values.py's."""
+    r = _zos_validate(tree, **_TOOLS_ON, REQUEST_DEADLINE_S="252")
     assert r.returncode != 0
     assert _TOOLS_START_UP in r.stderr
     assert "Tool research:" not in r.stdout
@@ -3397,48 +2909,26 @@ def test_validate_refuses_a_request_deadline_the_agent_would_not_start_with(tree
         assert secret not in r.stdout + r.stderr
 
 
-@pytest.mark.parametrize(("env", "tools"), [
-    # The chart's default deadline.
-    pytest.param({}, "dataset_read", id="env0-dataset_read"),
-    # The 253 boundary; other deadlines and tool lists are test_map_values.py's start-up table.
-    pytest.param({"REQUEST_DEADLINE_S": "253"}, "dataset_read", id="env4-dataset_read"),
-    # Both tools listed: validate's summary line names them.
-    pytest.param({"TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}, "dataset_read,manuals_search",
-                 id="env9-dataset_read,manuals_search"),
-])
-def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree, env, tools):
-    r = _zos_validate(tree, **{**_TOOLS_ON, **env})
+def test_validate_accepts_a_request_deadline_the_agent_starts_with(tree):
+    """The 253 boundary; the run with everything on has the chart's default deadline."""
+    r = _summary(tree, {**_ZOS_ON, **_TOOLS_ON, "REQUEST_DEADLINE_S": "253"}, "validate_model_config\n")
     assert r.returncode == 0, r.stderr
-    assert f"    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools {tools}; " in r.stdout
+    assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; " in r.stdout
 
 
-@pytest.mark.parametrize(("env", "needed", "stage", "overrun"), [
-    # The default sums, and the rerank sums; other deadlines are test_map_values.py's table.
-    pytest.param({"REQUEST_DEADLINE_S": "120"}, 120, 30, 90, id="env0-120-30-90"),
-    pytest.param({"RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215", "RERANK_ENABLED": "true"},
-                 215, 120, 95, id="env4-215-120-95"),
-])
-def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with(tree, env, needed, stage, overrun):
+def test_validate_refuses_a_research_stage_budget_the_agent_would_not_start_with(tree):
     """ADR-0013 D4: with research mode on the agent refuses to start unless its stage budget
     plus the timeouts of one search is strictly below the request deadline. validate says so
-    with the seconds in effect, instead of a rollout whose pods exit at start-up."""
-    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
+    with the seconds in effect, instead of a rollout whose pods exit at start-up. The sums with
+    rerank; every other budget and deadline is test_map_values.py's."""
+    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", "RESEARCH_STAGE_BUDGET_S": "120", "REQUEST_DEADLINE_S": "215",
+                    "RERANK_ENABLED": "true"})
     assert r.returncode != 0
-    assert (f"FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above {needed}: the agent refuses to start "
-            f"unless its research stage budget ({stage} s) plus the timeouts of one search ({overrun} s) is strictly "
+    assert ("FAIL: RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above 215: the agent refuses to start "
+            "unless its research stage budget (120 s) plus the timeouts of one search (95 s) is strictly "
             "below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set "
             "REQUEST_DEADLINE_S, or set RESEARCH_MODE_ENABLED=false\n") in r.stderr
     assert "ite tunables" not in r.stdout
-
-
-@pytest.mark.parametrize("env", [
-    # The default budget at the default deadline, through validate.sh; the other sums and
-    # mode off are test_map_values.py's research start-up table.
-    {},
-])
-def test_validate_accepts_a_research_stage_budget_the_agent_starts_with(tree, env):
-    r = _run(tree, {"RESEARCH_MODE_ENABLED": "true", **env})
-    assert r.returncode == 0, r.stderr
 
 
 def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_none_is(tree):
@@ -3452,11 +2942,11 @@ def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_non
         chosen[entry.name] = str(entry.minimum if entry.default != entry.minimum else entry.maximum)
     block = tunables.describe(chosen)
     assert len(block) == 2
-    plain = _run(tree)
+    plain = _summary(tree, {}, "validate_model_config\n")
     assert plain.returncode == 0, plain.stderr
     assert "tunables" not in (plain.stdout + plain.stderr).lower()
     # The keys that are set and change nothing follow, once, as airgap:config check names them.
-    r = _run(tree, {**chosen, "RERANK_MODEL": "m"})
+    r = _summary(tree, {**chosen, "RERANK_MODEL": "m"}, "validate_model_config\n")
     assert r.returncode == 0, r.stderr
     idle = operator_keys.keys_without_effect({**chosen, "RERANK_MODEL": "m"})
     assert "RERANK_MODEL has no effect on the service: RERANK_ENABLED is off" in idle
@@ -3504,7 +2994,8 @@ def test_validate_refuses_a_distributed_policy_without_peer_endpoints_as_the_ing
         policy, strict=True,
     ))
     env["QDRANT_PEER_URLS"] = peers
-    r = _run(tree, env)
+    # A refusal comes before anything that costs a process, so the whole script shows it.
+    r = _run(tree, env) if refused else _stage(tree, env, first="validate_collection_policy required\nrefuse_policy_without_peers\n")
     if refused:
         assert r.returncode == 1
         assert r.stderr.strip().splitlines()[-1] == PEERS_REQUIRED
