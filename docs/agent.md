@@ -678,8 +678,9 @@ what was changed, and what the check still finds. It starts only at a finding of
 so every other text stays as it is. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
 
 *What it changes* is only what can be read in one way. It moves an operand, a remark, a mark in column 72, a label or a comment,
-divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone. Numbers in columns 73 to 80 stay
-there; an exec with one in its first line is not changed. What the text says stays the same, and everything else stays a finding.
+divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone and that a branch goes to. Numbers in
+columns 73 to 80 stay there; an exec with one in its first line is not changed. What the text says stays the same, and everything
+else stays a finding.
 
 ## 6. Lifespan, pools, timeouts
 

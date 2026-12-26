@@ -29,6 +29,7 @@ from rosetta.agent.script_check import (
     _PLAIN,
     _REGISTER_RE,
     _RUNS_PAST,
+    _SYMBOL_RE,
     _UNDEFINED,
     _WITH_SYMBOLS,
     Check,
@@ -234,12 +235,15 @@ def _hlasm_columns(lines: list[str]) -> list[str]:
 
 
 def _hlasm_labels(lines: list[str]) -> list[str]:
-    """The labels that the check calls wrong, in their form. Alone in its line one gets DS 0H, if a machine instruction
-    follows: before data that would give it another length, and before a macro perhaps another address."""
+    """The labels that the check calls wrong, in their form. Alone in its line one gets DS 0H, if a branch goes to it and a
+    machine instruction follows: before data that would give it another length, before a macro perhaps another address,
+    and a field that has lost its DS is no place in the code."""
     told = _texts("hlasm", lines)
     reader = _HlasmReader(Check("HLASM"))
     reader.read(lines)
     names, new = Counter(_meant_label(read) or read.name for read in reader.out), list(lines)
+    targets = {name for read in reader.out if read.operation in _MACHINE and read.operation[0] in "BJ"
+               for name in _SYMBOL_RE.findall(read.operand.upper())}
     for read, behind in zip_longest(reader.out, reader.out[1:]):
         label, line = _meant_label(read), lines[read.number - 1]
         if _LABEL.format(label) not in told or names[label] > 1:
@@ -249,7 +253,7 @@ def _hlasm_labels(lines: list[str]) -> list[str]:
             line = line[indent:indent + len(label)] + " " * indent + line[indent + len(label):]
         elif read.operation:
             line = line.replace(":", " ", 1)
-        elif behind and behind.operation in _MACHINE and _card(line).upper() == read.name:
+        elif label in targets and behind and behind.operation in _MACHINE and _card(line).upper() == read.name:
             head = f"{line[:len(label)]:<8} DS    0H"
             line = head + line[len(head):] if len(head) <= _LAST else line
         new[read.number - 1] = line
@@ -291,7 +295,7 @@ def _rexx_comments(lines: list[str]) -> list[str]:
         text = code[start:end]
         marks = text.count("/*")
         if end < 0 or not marks or "\n" in text and len(_PLAIN_MARK_RE.findall(text)) < marks:
-            return lines
+            break
         new = text.replace("/*", "/ *")
         if "\n" not in text and new.endswith(" " * (marks + 1)):
             new = new[:-marks]

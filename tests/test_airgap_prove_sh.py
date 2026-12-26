@@ -235,7 +235,7 @@ case "$*" in
       *) exec python3 -I - list "$root" ;;
     esac ;;
   *'exec pod/'*' -c agent -- python3 /app/scripts/probe_gateway.py --max-tokens '*)
-    [ -z "${PROBE_HOLD:-}" ] || { : > "$PROBE_HOLD"; sleep 30; }
+    [ -z "${PROBE_HOLD:-}" ] || { : > "$PROBE_HOLD"; while [ -e "$PROBE_HOLD" ]; do sleep 0.05; done; }
     [ "${PROBE_FAIL:-}" != 1 ] || { echo 'GATEWAY PROBE FAILED'; exit 1; }
     echo 'GATEWAY PROBE PASSED' ;;
   *'get secret openobserve-credentials '*)
@@ -816,6 +816,11 @@ def test_an_agent_rollout_that_is_not_complete_is_not_proved(ask, state, lines) 
     assert ask({"items": state()}, "pods", "ns") == (1, [], lines)
 
 
+def test_a_question_that_the_program_does_not_know_is_no_answer(ask) -> None:
+    code, answer, said = ask({"items": rollout()}, "pod", "ns")
+    assert (code, answer) == (2, []) and said[0].startswith("usage: ")
+
+
 def test_no_agent_pod_is_asked_while_the_rollout_is_not_complete(site: Site) -> None:
     site.listing(_previous_revision_ready_while_the_current_is_not())
     result = site.run()
@@ -981,6 +986,7 @@ def test_the_checks_left_to_a_person_are_one_list_in_the_owner_document_and_in_t
 
 @pytest.mark.parametrize(("sent", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)], ids=["TERM", "INT"])
 def test_an_interrupted_run_ends_with_the_verdict_and_leaves_no_temporary_file(site: Site, sent, code) -> None:
+    """The signal reaches the script alone, and the probe passes after it: only the script itself can stop."""
     held = site.state / "probe-held"
     process = subprocess.Popen(["sh", str(site.root / "scripts/airgap/prove.sh")], cwd=site.root,
                                env=site.env(PROBE_HOLD=str(held)), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -991,7 +997,8 @@ def test_an_interrupted_run_ends_with_the_verdict_and_leaves_no_temporary_file(s
             time.sleep(0.05)
         assert held.exists(), process.communicate(timeout=5)
         assert list(site.tmp.iterdir()) != []
-        os.killpg(process.pid, sent)
+        process.send_signal(sent)
+        held.unlink()
         _, stderr = process.communicate(timeout=30)
     finally:
         if process.poll() is None:

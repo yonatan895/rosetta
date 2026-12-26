@@ -19,15 +19,16 @@ FOUND = re.compile(f"FAIL: ({'|'.join(_FOUND)})")
 
 def ends_where_it_refuses(run):
     """`subprocess.run` for the tests. A refusal that is only printed looks right to a test that reads the message,
-    because a later check may stop the run after all. So a run that prints FAIL: does not end with 0, and no other
-    refusal of a script stands behind it."""
+    because a later check may stop the run after all. So a run that prints FAIL: or ::error:: does not end with 0, and
+    behind a FAIL: of a script stands no other one."""
 
     def checked(*args, **kwargs):
         done = run(*args, **kwargs)
         if done.stderr and sys._getframe(1).f_code.co_filename.startswith(HERE):
             text = done.stderr if isinstance(done.stderr, str) else done.stderr.decode("utf-8", "replace")
-            lines = list(dict.fromkeys(line for line in text.splitlines() if line.startswith("FAIL: ")))
-            assert not lines or done.returncode != 0, f"it refused, and ended with 0: {lines}"
+            said = list(dict.fromkeys(line for line in text.splitlines() if line.startswith(("FAIL: ", "::error::"))))
+            assert not said or done.returncode != 0, f"it refused, and ended with 0: {said}"
+            lines = [line for line in said if line.startswith("FAIL: ")]
             command = args[0] if args else kwargs["args"]
             in_python = not isinstance(command, str) and Path(str(command[0])).name.startswith("python")  # one line for each thing it finds
             own = [line for line in lines if not FOUND.match(line)]

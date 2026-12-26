@@ -4574,6 +4574,12 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-26 Reads of several z/OS names at once no longer hold each other up (proposed 2026-12-26)
+
+- Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 An ingest reads the new index once instead of twice (proposed 2026-12-26)
 
 - What an ingest takes unchanged from the serving index is now proven by the same read that seals the new one. The full read before the first

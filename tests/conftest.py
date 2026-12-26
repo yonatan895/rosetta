@@ -129,6 +129,23 @@ def _let_a_server_answer_and_stop_at_once() -> None:
 _let_a_server_answer_and_stop_at_once()
 
 
+def _let_no_client_that_hangs_up_write_into_another_test() -> None:
+    """The thread of a stand-in server can outlive its test. When its client is gone it printed that to stderr,
+    where a later test found it in the output of its own program. Any other fault is still shown."""
+    import socketserver
+
+    real = socketserver.BaseServer.handle_error
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ConnectionError):
+            real(self, request, client_address)
+
+    socketserver.BaseServer.handle_error = handle_error
+
+
+_let_no_client_that_hangs_up_write_into_another_test()
+
+
 class _HermeticAsyncQdrant:
     """Empty-store lifespan double (issue #362): the agent lifespan reads
     the representation manifest at startup, so unit tests must never
