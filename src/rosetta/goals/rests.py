@@ -8,13 +8,13 @@ from collections.abc import Sequence
 from rosetta.goals import texts
 from rosetta.goals.log import Row, of
 
-PIECE_MIN, LINE_CHARS = 4, 300  # signs of a piece, and of a line as the page shows it
+PIECE_MIN, PIECE_MOST, LINE_CHARS = 4, 200, 300  # signs of a piece, those of them that are looked for, and of a line as the page shows it
 
 
 def line_with(rows: Sequence[Row], users: str, piece: str) -> str:
     """The whole line that holds a piece, with its source: the words of the user first, then the site, then the manuals. Blanks, line ends and
     capitals do not count, so a piece that was copied badly is found too. "" when it stands nowhere, so no source can be made up."""
-    signs = "".join(piece.split())
+    signs = "".join(piece.split())[:PIECE_MOST]
     if len(signs) < PIECE_MIN:
         return ""
     looked_for = re.compile(r"\s*".join(map(re.escape, signs)), re.IGNORECASE)

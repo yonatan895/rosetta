@@ -182,7 +182,7 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
 
     def pieces(one: Mapping[str, Any]) -> tuple[str, ...]:
         value = one.get("rests_on") or []
-        return tuple(str(piece) for piece in ([value] if isinstance(value, str) else value)[:PIECES_MAX])
+        return tuple(str(piece) for piece in (value if isinstance(value, list) else [value])[:PIECES_MAX])
 
     goal, touch = short("goal", args.get("goal")), short("may_touch", args.get("may_touch"))
     to_decide = tuple(f"{short('point', one.get('point')).rstrip('.')} - proposed: {short('proposed', one.get('proposed'))}"

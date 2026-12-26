@@ -69,12 +69,13 @@ def users_words(rows: Sequence[Row]) -> str:
 def sites_words(rows: Sequence[Row], most: int) -> str:
     """What the live tools brought, as it came, for the second writer: the newest reads, up to so many characters."""
     came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
-    kept: list[str] = []
-    for text in dict.fromkeys(came.get(body["call"], "") for body in reversed(of(rows, "read")) if body["got"] and body["source"] != "manuals"):
-        if text and len(text) <= most:
-            kept.append(text)
+    kept: dict[str, str] = {}
+    for text in (came.get(body["call"], "") for body in reversed(of(rows, "read")) if body["got"] and body["source"] != "manuals"):
+        read = text.partition("\n")[2]  # the first line tells the time, so without it the same thing read twice is one
+        if read and read not in kept and len(text) <= most:
+            kept[read] = text
             most -= len(text)
-    return "\n\n".join(reversed(kept))
+    return "\n\n".join(reversed(kept.values()))
 
 
 def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:

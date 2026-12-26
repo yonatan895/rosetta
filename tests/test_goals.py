@@ -685,7 +685,9 @@ def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_enoug
     assert texts.NOT_NEW in said(rig.order("result")) and rig.play(agree) == ["passed"]
 
 
-def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path) -> None:
+def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seconds = iter(range(10, 60))
+    monkeypatch.setattr("rosetta.agent.live_state._utc_now", lambda: f"2026-12-26T06:00:{next(seconds)}Z")
     mine = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n```"
     again = [{"name": "the same again", "input": "A 1", "output": "REPORT KEYS\nA 1"}] * 11
     rig = Rig(tmp_path, Script(line(*[call("dataset_read", {"dataset": "SITE.NAMES"})] * 2, text="I look."), line(call("propose", {**PROPOSAL, "tests": again})),
