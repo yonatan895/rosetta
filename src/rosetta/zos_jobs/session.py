@@ -359,24 +359,30 @@ class JobSession:
     def named(self, name: str) -> tuple[list[str], bool]:
         self._switch("JES")
         lines: list[str] = []
-        with contextlib.suppress(ftplib.Error):
-            site_reply(self._ftp, f"JESJOBNAME={name}")
+        user = self._system.user.name
+        if not name.startswith(user):  # as in `_switch`
+            with contextlib.suppress(ftplib.Error):
+                site_reply(self._ftp, f"JESJOBNAME={name}")
+        filtered = self._ftp.said
         try:
             said = _list(self._ftp, "LIST", lines.append)
         except ftplib.error_perm:
             if self.said() is not Said.NOTHING:
                 raise
             said = self._ftp.said
-        said = " ".join(said.split())
-        with contextlib.suppress(ftplib.Error):
-            site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
+        said = " ".join(said.split()).upper()
+        held = _FILTERS_RE.search(said)
+        if held and not fnmatch.fnmatchcase(name, held[1]):  # these are other jobs, and what was said of the filter is the refusal
+            self._ftp.said = filtered
+            raise UpstreamError("the filter for the jobs of a name was refused")
+        if not name.startswith(user):
+            with contextlib.suppress(ftplib.Error):
+                site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
         rows = [_parse_job_line(line) for line in lines if _names_a_job(line)]
         if rows and not any(map(_is_level2_header, lines)):
             raise UpstreamError("the list of jobs has no heading, so its columns are not known")
-        user, held = self._system.user.name, _FILTERS_RE.search(said.upper())
-        whole = held is not None and fnmatch.fnmatchcase(name, held[1]) and held[2] == "ALL" and held[3] in (user, "*")
         return ([row["job_id"] for row in rows if row and row["batch"] and (row["name"], row["owner"]) == (name, user)],
-                whole and None not in rows and "JESENTRYLIMIT" not in said.upper())
+                held is not None and held[2] == "ALL" and held[3] in (user, "*") and None not in rows and "JESENTRYLIMIT" not in said)
 
     @_own_errors()
     def spool_job(self, number: str, name: str) -> SpoolJob | None:

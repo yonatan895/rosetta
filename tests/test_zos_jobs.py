@@ -25,11 +25,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import DEFAULT_ENABLED_TOOLS, CallDeadline, FTPConfig, LogonBreaker
 from rosetta.mcp.ftp_backend import FTPSession, connect_backend
 from rosetta.mcp.server import create_app
 from rosetta.zos_jobs import operate, results
 from rosetta.zos_jobs import service as jobs
+from rosetta.zos_jobs.connection import Said
 from rosetta.zos_jobs.endpoint import _clean_by_age
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.messages import scan
@@ -424,16 +426,28 @@ NOT_HIS = "200 User DEMOJOB is not authorized to filter on JESJOBNAME, JESJOBNAM
 
 @pytest.mark.parametrize("name, replies, found", [
     ("DEMO9A1B", {}, (["JOB00007", "JOB00009"], True)), ("DEMO9A1C", {}, ([], True)), ("DEMO9A1B", {"LIST": CUT}, (["JOB00007", "JOB00009"], False)),
-    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": NOT_HIS, "SITE JESJOBNAME=DEMO9A1B": NOT_HIS}, ([], False)), ("DEMO9A1D", {}, (["JOB00011"], False)),
-], ids=["all", "none", "the list was cut", "a name that the user may not ask for", "a row that cannot be read"])
+    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": NOT_HIS, "SITE JESJOBNAME=DEMO9A1B": NOT_HIS}, Said.NOT_AUTHORIZED),
+    ("DEMO9A1B", {"SITE JESJOBNAME=DEMO*": "500 not now", "SITE JESJOBNAME=DEMO9A1B": "500 not now"}, Said.REFUSED), ("DEMO9A1D", {}, (["JOB00011"], False)),
+], ids=["all", "none", "the list was cut", "a name that the user may not ask for", "a name that is not taken", "a row that cannot be read"])
 def test_the_jobs_of_a_name_are_all_of_them_only_when_the_server_says_so(zos, user, name, replies, found):
     zos.spool = {"JOB00007": OnSpool(name="DEMO9A1B"), "JOB00008": OnSpool(name="DEMO0001"), "JOB00009": OnSpool(status="INPUT", name="DEMO9A1B"),
                  "JOB00010": OnSpool(name="DEMO9A1D"), "JOB00011": OnSpool(name="DEMO9A1D")}
     zos.spool["JOB00010"].listed = lambda number: [JOB_HEADER, f"DEMO9A1D {number}          OUTPUT A        RC=0000"]  # no owner
     zos.replies = replies
     with contextlib.closing(JobSession.open(service(zos, user)._system)) as session:
+        if isinstance(found, Said):  # it would be a list of the wrong jobs
+            with pytest.raises(UpstreamError) as refused:
+                session.named(name)
+            assert session.said(refused.value) is found
+            return
         assert session.named(name) == found
         assert replies or session.spool_job("JOB00008", "DEMO0001").ended  # a job of another name is found as before
+
+
+def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_without_it(zos, user):
+    with contextlib.closing(JobSession.open(service(zos, replace(user, name="DEMO"))._system)) as session:
+        session.named("DEMO9A1B")
+    assert "LIST" in zos.commands and not any("JESJOBNAME" in one for one in zos.commands)
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
