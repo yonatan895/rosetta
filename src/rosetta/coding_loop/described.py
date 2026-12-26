@@ -115,11 +115,11 @@ def _messages(lines: Iterable[str], starts: Callable[[str], tuple[int, str] | No
     """Of each message the line above it, its first line as it stands, and its text from the identifier on, whose column `starts` tells."""
     found: list[tuple[str, int, list[str]]] = []
     before, more = "", False
-    for line in filter(None, (one[:_LINE_MAX].rstrip() for one in lines)):
-        if at := starts(line):
+    for line in (one[:_LINE_MAX].rstrip() for one in lines):
+        if line and (at := starts(line)):
             found.append((before.strip(), at[0], [line]))
             more = goes_on
-        elif more := more and len(line) - len(line.lstrip()) >= found[-1][1] + _FURTHER:
+        elif line and (more := more and len(line) - len(line.lstrip()) >= found[-1][1] + _FURTHER):
             found[-1][2].append(line)
         before = line
     for above, column, (first, *others) in found:

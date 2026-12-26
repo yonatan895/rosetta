@@ -113,10 +113,15 @@ def before(held: Mapping[str, Any], kind: str) -> bool:
 
 def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
     """The lines of a program, with blanks where a comment stands."""
-    marks = [r"/\*.*?(?:\*/|$)" if mark == "/*" else ("" if column == "any" else f"(?<=^.{{{column - 1}}})") + re.escape(mark) + ".*"
-             for mark, column in sorted(held.get("comment", {}).items(), key=lambda one: -len(one[0]))]  # the chart gives them back in another order
-    comment = re.compile("|".join(marks) or "(?!)")
-    return [comment.sub(lambda found: " " * len(found[0]), line).rstrip() for line in program]
+    marks = []
+    for mark, column in sorted(held.get("comment", {}).items(), key=lambda one: -len(one[0])):  # the chart gives them back in another order
+        if mark == "/*":
+            marks.append(r"/\*(?s:.*?)(?:\*/|\Z)" if column == "lines" else r"/\*.*?(?:\*/|$)")
+        else:
+            marks.append(("" if column == "any" else f"(?<=^.{{{column - 1}}})") + re.escape(mark) + ".*")
+    comment = re.compile("|".join(marks) or "(?!)", re.MULTILINE)
+    text = comment.sub(lambda found: re.sub(".", " ", found[0]), "\n".join(program))
+    return [line.rstrip() for line in text.split("\n")]
 
 
 def counted(held: Mapping[str, Any], program: Sequence[str]) -> list[int]:
@@ -135,7 +140,8 @@ def findings(held: Mapping[str, Any], program: Sequence[str]) -> list[tuple[int,
         elif "has" in rule:
             at = [number for number, statement in _joined(code) if has(rule["has"], statement)]
         elif "begins" in rule:
-            at = [number for number, line in enumerate(program, 1) if begins(rule["begins"], line)]
+            such = {number for number, line in enumerate(program, 1) if begins(rule["begins"], line)}
+            at = sorted(number for number in such if number - 1 not in such)  # of lines that follow each other the first
         else:
             at = [1] if begins(rule["first_line"], "".join(program[:1])) else []
         found += [(number, rule["tell"]) for number in at]
@@ -220,8 +226,8 @@ def check(name: str, held: Mapping[str, Any]) -> None:
     _check_start(held)
     _check_tell(held)
     for mark, column in held.get("comment", {}).items():
-        if not mark.strip() or column != "any" and not (type(column) is int and 0 < column <= RECORD_MAX):
-            raise Mistake(("comment", mark), "must be the column in which such a comment begins, or any")
+        if not mark.strip() or column not in ("any", *(["lines"] if mark == "/*" else [])) and not (type(column) is int and 0 < column <= RECORD_MAX):
+            raise Mistake(("comment", mark), "must be the column in which such a comment begins, or any, and for /* also lines")
     for number, rule in enumerate(held.get("wrong", ()), 1):
         _fields(("wrong", number), rule, {**_WRONG, "tell": _TEXT}, ("tell",))
         if len(_WRONG.keys() & rule.keys()) != 1:

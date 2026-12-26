@@ -1373,7 +1373,7 @@ def test_a_request_in_ones_own_words_is_not_taken_for_a_test(request_text):
 
 
 @pytest.mark.parametrize("text, starts", [
-    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
+    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("/* 1\nADDRESS TSO */", "IRXJCL"), ("/* x */ address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
     ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = mvsvar('SYSNAME')", "IRXJCL")])
 def test_the_text_of_a_rexx_program_decides_what_starts_it(text, starts):
     rexx = language("rexx")

@@ -1,7 +1,7 @@
 # REXX: an exec, copied into a library and started by the plain interpreter or by batch TSO/E. cobol.yaml explains the fields.
 writes_with: SAY
 form: rexx
-comment: {"/*": any}
+comment: {"/*": lines}
 steps: |
   //LIB      EXEC PGM=IEBGENER,TIME=(0,5)
   //SYSPRINT DD DUMMY

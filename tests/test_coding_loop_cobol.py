@@ -96,9 +96,10 @@ def test_what_the_binder_said_is_told_under_the_call_of_the_name():
 @pytest.mark.parametrize("change, words", [
     (lambda text: f"CBL ARITH(EXTEND),NOFLAGSTD\n{text}\n      *{'-' * 80}\n{'           DISPLAY TOTAL':<66}*> a comment that goes on", None),
     (lambda text: f"//COB EXEC IGYWCLG\n//COBOL.SYSIN DD *\n{text}\n/*", "Line 1: this is JCL. Give the source alone."),
+    (lambda text: f"{text}\n/*\n//", "Line 14: this is JCL. Give the source alone."),
     (lambda text: text.replace("AMOUNT", f"AMOUNT{'':45}"), "Line 10: the compiler does not read what stands behind column 72."),
     (lambda text: f"000100 process apost,nof\n{text}", "Line 1: FLAG can hide messages of the compiler."),
-], ids=["good", "inside its job", "too long a line", "options over ours"])
+], ids=["good", "inside its job", "a job behind it", "too long a line", "options over ours"])
 def test_what_would_go_wrong_without_a_word_of_the_compiler_is_refused_before_a_job(change, words):
     fault = COBOL.fault(change("\n".join(SOURCE if words else COBOL.copies)).split("\n"))
     assert fault == (words and f"The program was not run. {words}")

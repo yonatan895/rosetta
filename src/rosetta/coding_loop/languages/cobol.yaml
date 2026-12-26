@@ -78,15 +78,17 @@ good: {COB: 4, BIND: 4}
 # slash is for Language Environment. rexx.yaml has two ways to start.
 start: {parm: "@ARGUMENT@/"}
 
-# How a comment begins, and in which column it does (`any`). It goes to the end of its line, and one with /* to its */.
+# How a comment begins, and in which column it does (`any`). It goes to the end of its line, one with /* to its */ (with `lines` for the column
+# also in a later line).
 comment: {"*": 7, "/": 7, "*>": any}
 
 # What is certainly wrong with a program, found before a job: the last column that is read (`beyond`), or a form of text that must not stand
-# in a statement (`has`), at the beginning of a line (`begins`) or in that of the first (`first_line`). `tell` is for the model. In a form, ? is one
-# character, * any text, [ESU] or [0-8] one of these, {A,B} one of these texts, without a *.
+# in a statement (`has`), at the beginning of a line (`begins`, told once for lines that follow each other) or in that of the first
+# (`first_line`). `tell` is for the model. In a form, ? is one character, * any text, [ESU] or [0-8] one of these, {A,B} one of these texts,
+# without a *.
 # `form: rexx`, `hlasm` or `c` adds what Rosetta finds itself in such a text, or puts right.
 wrong:
-  - first_line: "//"
+  - begins: "//"
     tell: this is JCL. Give the source alone.
   - beyond: 72
     tell: the compiler does not read what stands behind column 72.
