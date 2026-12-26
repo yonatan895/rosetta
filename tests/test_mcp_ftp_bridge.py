@@ -4510,7 +4510,7 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
         assert not [node for node in imports if "ftplib" in (getattr(node, "module", ""), *(alias.name for alias in node.names))], name
     # Closed read-only protocol surface: no write, submit, TSO or console methods.
     assert {name for name, value in vars(backend.ZosBackend).items() if inspect.isfunction(value) and not name.startswith("_")} == {
-        "describe_dataset", "list_members", "list_datasets", "read_dataset", "stream_dataset", "read_uss", "list_jobs",
+        "describe_dataset", "list_members", "list_datasets", "read_dataset", "stream_dataset", "stream_file", "read_uss", "list_jobs",
         "describe_job", "stream_spool", "close"}
     assert isinstance(MockZosBackend(), backend.ZosBackend)
     assert isinstance(ftp_backend.FTPSession(FakeFTP(), _config()), backend.ZosBackend)

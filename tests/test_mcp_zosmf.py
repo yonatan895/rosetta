@@ -27,7 +27,19 @@ from rosetta.mcp.backend import UpstreamError, ZosBackend
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.zosmf_backend import ZosmfService, ZosmfSession
 from rosetta.zos_names import matches_dataset_pattern, same_batch_job
-from tests.fake_zosmf import HEBREW, PASSWORD, USER, DataSet, Job, Zosmf, from_ebcdic, world
+from tests.fake_zosmf import (
+    CLASS_FILE,
+    HEBREW,
+    PASSWORD,
+    SECRET_FILE,
+    USER,
+    DataSet,
+    Job,
+    Zosmf,
+    from_ebcdic,
+    world,
+)
+from tests.java_classes import failing_class
 from tests.test_mcp_ftp_bridge import FakeFTP, _FakeDataConn, certs  # noqa: F401  (fixture)
 
 LOGON = "/zosmf/services/authenticate"
@@ -42,7 +54,7 @@ def _server_side(files: dict[str, Path], name: str = "good") -> ssl.SSLContext:
 
 
 def _config(**given: Any) -> FTPConfig:
-    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True,
+    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True, "java_reader": True,
                         "security_product_decides": ("datasets", "jobs"), **given})
 
 
@@ -154,6 +166,10 @@ class _Ftp(FakeFTP):
             if ds is None or not ds.readable or (member not in ds.members if member else ds.dsorg == "PO"):
                 raise ftplib.error_perm("550 Data set not found")
             records, strip = ds.members[member].records if member else ds.records, ds.recfm.startswith("F")
+        elif arg.startswith("/"):
+            if arg != CLASS_FILE:
+                raise ftplib.error_perm("550 Command RETR fails")
+            records = [failing_class()]
         else:
             number, _, spool = arg.partition(".")
             files = [f for j in self.jobs if j.number == number and j.readable for f in j.files if f.id == int(spool)]
@@ -209,6 +225,9 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
     "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
     "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
+    "Java class, the line that failed": ({"path": CLASS_FILE, "line": 212}, ("Line 212 of PayRun.java", "     8 invokeinterface java.util.Map.get(")),
+    "Java class not there": ({"path": "/u/pay/None.class"}, (GONE,)),
+    "Java class refused": ({"path": SECRET_FILE}, (GONE,)),
     "read past the byte limit": ({"dataset": "PROD.BIG"}, ("RECORD 00001", "truncated")),
     "lines that hold a text": ({"dataset": "PROD.BIG", "find": ["record 02999"]}, ("2999: RECORD 02999 SOME TEXT", "end of the data set")),
     "lines from a line on": ({"dataset": "PROD.BIG", "from_line": 2990}, ("RECORD 03000", "end of the data set")),
@@ -258,6 +277,8 @@ def _tool_for(arguments: dict[str, Any]) -> str:
         return "zos_program_text" if "member" in arguments else "member_list"
     if "pattern" in arguments:
         return "dataset_list"
+    if "path" in arguments:
+        return "zos_java_text"
     return "jes_spool_read" if {"ddname", "spool_id"} & set(arguments) else "job_status"
 
 

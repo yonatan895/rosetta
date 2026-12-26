@@ -81,7 +81,8 @@ from rosetta.mcp.name_forms import (
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.program_reader import asked as program_request
-from rosetta.tool_names import PROGRAM_TOOL
+from rosetta.program_reader.java import asked as java_request
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 from rosetta.zos_names import (
     batch_job_number,
     dataset_pattern,
@@ -91,10 +92,10 @@ from rosetta.zos_names import (
 )
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, member_list, dataset_list and dataset_lines
-# as the amendments of ADR-0003 and ADR-0012 add them, and the program reader (ADR-0030). Any other tool is a
+# as the amendments of ADR-0003 and ADR-0012 add them, the program reader (ADR-0030) and the reader of Java classes (ADR-0031). Any other tool is a
 # new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL, JAVA_TOOL
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
@@ -137,11 +138,12 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 # other word, so the agent's table of them is held against this type.
 # Of a member that the program reader does not read (mcp/program_text.py).
 ProgramErrorCode = Literal["program_object", "not_a_program", "program_not_whole", "program_too_large"]
+JavaErrorCode = Literal["not_java", "java_damaged", "java_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
     "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
-] | ProgramErrorCode
+] | ProgramErrorCode | JavaErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
 LOGON_FAILED: Final = "logon_failed"
@@ -479,6 +481,8 @@ class FTPConfig:
     spool_dds: tuple[str, ...] = ()
     # Load modules may be read as text (MCP_PROGRAM_READER): this alone enables zos_program_text.
     program_reader: bool = False
+    # Java classes may be read as text (MCP_JAVA_READER): this alone enables zos_java_text.
+    java_reader: bool = False
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -542,8 +546,8 @@ class FTPConfig:
         except LookupError as exc:
             raise ValueError(f"unknown encoding: {self.encoding}") from exc
         object.__setattr__(self, "enabled_tools", (
-            *parse_enabled_tools([name for name in self.enabled_tools if name != PROGRAM_TOOL]),
-            *([PROGRAM_TOOL] if self.program_reader else [])))
+            *parse_enabled_tools([name for name in self.enabled_tools if name not in (PROGRAM_TOOL, JAVA_TOOL)]),
+            *([PROGRAM_TOOL] if self.program_reader else []), *([JAVA_TOOL] if self.java_reader else [])))
         object.__setattr__(
             self, "dataset_allowlist", parse_dataset_allowlist(self.dataset_allowlist)
         )
@@ -1559,6 +1563,9 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if program_request.asked(args) is None:
                 raise _InvalidParamsError("no text of a program is asked for")
             _check_dataset_policy(config, args["library"], args["member"])
+        elif name == JAVA_TOOL:
+            if java_request.asked(args) is None:
+                raise _InvalidParamsError("no text of a Java class is asked for")
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
         if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
@@ -1572,7 +1579,9 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
 def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName | None:
     """What a call that passed the policy would ask the server for, when only the security product
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
-    lists jobs and opens nothing."""
+    lists jobs and opens nothing. No list is about paths of z/OS UNIX."""
+    if name == JAVA_TOOL:
+        return AskedName(args["path"], args["path"].rpartition("/")[0] or "/")
     if DATASETS in config.security_product_decides:
         if name in ("dataset_read", zos_lines.TOOL):
             dsn, member = parse_dataset_target(args["dataset"], args.get("member"))

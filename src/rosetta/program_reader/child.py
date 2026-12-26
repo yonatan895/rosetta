@@ -12,6 +12,7 @@ import json
 import resource
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -40,7 +41,7 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
     return {"text": text[:room], "whole": whole and len(text) <= room}
 
 
-def main() -> None:
+def main(answer: Callable[..., dict[str, Any]] = answer) -> None:
     for what, most in ((resource.RLIMIT_AS, MEMORY_MAX), (resource.RLIMIT_CPU, SECONDS_MAX), (resource.RLIMIT_FSIZE, 0),
                        (resource.RLIMIT_CORE, 0), (resource.RLIMIT_NPROC, 0)):
         resource.setrlimit(what, (most, most))

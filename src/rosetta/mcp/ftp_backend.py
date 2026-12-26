@@ -1262,6 +1262,26 @@ class FTPSession:
         except Exception as exc:
             raise translate_ftp_error(exc) from exc
 
+    def stream_file(
+        self, path: str, on_chunk: Callable[[bytes], bool], *, deadline: float, timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        """Stream a validated absolute path in TYPE I. A name that begins with a slash is a z/OS UNIX file to the
+        server, whatever its current directory is. Stopped early the session ends as in ``stream_dataset``."""
+        try:
+            outcome = _receive(
+                self.ftp, f"RETR {path}", on_chunk, deadline=deadline, timeout_s=timeout_s, clock=clock, binary=True)
+            if outcome == "complete":
+                self.ftp.voidresp()
+                return outcome
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+        with contextlib.suppress(Exception):  # the session ends here
+            self.ftp.close()
+        return outcome
+
     def close(self) -> None:
         """End the session once: ``QUIT`` with a short bound (`_answered`), then the connection
         closed whatever the server answered (ftplib closes it only after an answered QUIT), then

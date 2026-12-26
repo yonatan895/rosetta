@@ -29,10 +29,11 @@ from rosetta.mcp import bridge
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
+from rosetta.mcp.java_text import java_text
 from rosetta.mcp.job_output import job_output
 from rosetta.mcp.program_text import program_text
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
-from rosetta.tool_names import PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 
 if TYPE_CHECKING:
     from rosetta.mcp.zosmf_backend import ZosmfService
@@ -133,6 +134,10 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
             raise ValueError("library and member (required) are strings")
         return dict(args)
+    if name == JAVA_TOOL:
+        if not _str_arg(args, "path", required=True):
+            raise ValueError("path (required) is a string")
+        return dict(args)
     raise KeyError(name)
 
 
@@ -181,7 +186,7 @@ def _run_tool(
     after the backend's close(), when its connection is closed. No slot by the deadline is the
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
     under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
-    the product refuses every call without a caller. A bridge that speaks for named systems
+    the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A bridge that speaks for named systems
     (`config.systems`) refuses a call for any other one, and a bridge without names a call that names
     one, before a session is opened: a call sent to the wrong connector reads nothing."""
     if name not in config.enabled_tools:
@@ -189,7 +194,7 @@ def _run_tool(
     if (system not in config.systems) if config.systems else system is not None:
         print("mcp bridge: a call for a system this bridge does not speak for was refused", file=sys.stderr, flush=True)
         raise ValueError("not a system of this bridge")
-    if caller is None and config.security_product_decides:
+    if caller is None and (config.security_product_decides or name == JAVA_TOOL):
         print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
         raise ValueError("no caller named")
     parsed_args = _extract_tool_args(name, args, config)
@@ -338,6 +343,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
             backend, config, parsed_args["dataset"], parsed_args["find"], parsed_args["from_line"])
     if name == PROGRAM_TOOL:
         return program_text(backend, config, parsed_args)
+    if name == JAVA_TOOL:
+        return java_text(backend, config, parsed_args)
     raise KeyError(name)
 
 
@@ -465,6 +472,22 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
             },
             "required": ["library", "member"],
+            "additionalProperties": False,
+        },
+    },
+    JAVA_TOOL: {
+        "description": "Read one compiled Java class of a z/OS UNIX file, a class file or a jar, and return a text about it: "
+        "what it holds, the instructions of a source line, or those of a method. Nothing of it runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute path of the .class or .jar file"},
+                "class": {"type": "string", "description": "Full class name; which classes a jar holds when omitted"},
+                "method": {"type": "string", "description": "Method name, with its parameter types in brackets where several share it"},
+                "line": {"type": ["integer", "string"], "description": "Source line, as a stack trace gives it"},
+                "offset": {"type": ["integer", "string"], "description": "Where a longer text goes on, as the text before said"},
+            },
+            "required": ["path"],
             "additionalProperties": False,
         },
     },
