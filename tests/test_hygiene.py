@@ -30,6 +30,19 @@ def test_no_file_holds_a_conflict_that_a_merge_left():
     assert (found.stdout, found.returncode) == ("", 1)
 
 
+def test_a_script_that_goes_on_after_it_refused_fails_the_test_that_ran_it():
+    """See tests/helpers_refusals.py. A test that reads only the message of a refusal passes when the run goes on."""
+    def ran(*lines, code):
+        body = "".join(f"echo 'FAIL: {line}' >&2; " for line in lines)
+        return subprocess.run(["sh", "-c", f"{body} exit {code}"], check=False, capture_output=True, text=True).returncode
+
+    found = "rendered Qdrant release refused: "  # one check prints such a line for each thing it finds
+    for lines, code, why in ((["a"], 0, "ended with 0"), (["a", "b"], 1, "went on"), (["a", f"{found}1", "b"], 1, "went on")):
+        with pytest.raises(AssertionError, match=why):
+            ran(*lines, code=code)
+    assert [ran("a", code=2), ran("a", "a", code=1), ran(f"{found}1", f"{found}2", "b", code=1)] == [2, 1, 1]
+
+
 def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     """Root-relative paths of files importing litellm (strings/URLs do not count)."""
     bad = []

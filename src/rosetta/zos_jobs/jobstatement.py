@@ -24,6 +24,8 @@ _COND_RE = re.compile(r"(?:^|,)COND=")
 _ALL_MESSAGES_RE = re.compile(r"(?:^|,)MSGLEVEL=\(1,1\)")
 # Not ANY, and not those that are left out: -NAME on the JOB statement, /NAME on //*MAIN.
 _SYSTEM_RE = re.compile(r"(?:^|,)(?:SYSTEM|SYSAFF|SCHENV)=(?!ANY\b|[-/])")
+# On both statements the names are the systems' own: JES3 does not start on a system that it knows by another one.
+_SYSTEM_NAMES_RE = re.compile(rf"(?:^|,)SYSTEM=(?!\(?(?:ANY|JGLOBAL|JLOCAL)\b)\(?({MVS_MEMBER}(?:,{MVS_MEMBER})*)(?:\)|,|$)")
 
 _JES3_RE = re.compile(r"//\*([A-Z]+)(?: +|$)")
 _JES3_NEXT_RE = re.compile(r"//\*(?=[^\s*])")
@@ -128,13 +130,20 @@ class _Jes3Statement:
 
 class JobStatement:
     """A checked JOB statement. `render` puts the job's name and id in. `has_cond`: a return code can end its jobs early.
-    `names_system`: it says which system its jobs run on, itself or with //*MAIN. `all_messages`: their log has the return code of each step."""
+    `names_system`: it says which system its jobs run on, itself or with //*MAIN. `systems`: the names in SYSTEM=, if that is how.
+    `all_messages`: their log has the return code of each step."""
 
-    def __init__(self, lines: tuple[str, ...], operands: str, *, all_messages: bool) -> None:
+    def __init__(self, lines: tuple[str, ...], operands: str, field: str) -> None:
+        """`field`: the parameters of the JOB statement. `operands`: the same without what stands in lists and in apostrophes."""
         self._lines = lines
-        self._all_messages = all_messages
+        self._all_messages = _ALL_MESSAGES_RE.search(field) is not None
         self.has_cond = _COND_RE.search(operands) is not None
-        self.names_system = any(_SYSTEM_RE.search(text) for text in (operands, *(text for _, text in self._main())))
+        on_main = ",".join(text.rstrip(",") for _, text in self._main())
+        self.names_system = any(_SYSTEM_RE.search(text) for text in (operands, on_main))
+        # With one of the two on the JOB statement JES3 passes over the one on //*MAIN (JCL Reference, //*MAIN statement, SYSTEM).
+        on_job = re.search(r"(?:^|,)(?:SYSTEM|SYSAFF)=", operands) is not None
+        found = _SYSTEM_NAMES_RE.search(re.sub(r"'[^']*'", "", field) if on_job else on_main)
+        self.systems = tuple(found[1].split(",")) if found else ()
 
     @classmethod
     def parse(cls, text: str) -> JobStatement:
@@ -187,7 +196,7 @@ class JobStatement:
         names = re.sub(r"\((-?)[^()]*\)|'[^']*'", r"\1", field)  # of a list only the sign that leaves out what is in it
         if not _MSGCLASS_RE.search(names):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
-        return cls(lines, names, all_messages=_ALL_MESSAGES_RE.search(field) is not None)
+        return cls(lines, names, field)
 
     @staticmethod
     def _continued(line: str, number: int) -> str:

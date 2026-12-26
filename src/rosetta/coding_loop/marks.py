@@ -44,9 +44,10 @@ class Proof(Protocol):
     the job was seen; the job is this run's and no other's; the agreed system had it (`at.sysname`), else it is `Ran.ELSEWHERE`;
     program and input are still what was written (`at.changed`), else it is `Ran.CHANGED`; and the output was read to its end or to
     `OUTPUT_LINES_KEPT` lines, never to fewer. Only after an abnormal end it may be missing: no output passes then. For a program that did not
-    run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that
-    ended with a return code it asks whether the system refused a part of it (`Language.refused_part`): then it is that too, with the code. And
-    it asks what the job left on the end (`Language.ended`). One test puts every proof to them, with every language."""
+    run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that did
+    not start it asks what the system lacks (`Language.lacks`). For one that ended with a return code it asks whether the system refused a part
+    of it (`Language.refused_part`): then it is that too, with the code. And it asks what the job left on the end (`Language.ended`). One test
+    puts every proof to them, with every language."""
 
     @property
     def frame(self) -> Frame:
@@ -85,6 +86,12 @@ class _Left:
     def program(self) -> Sequence[str]:
         return self.trial.program
 
+    def not_started(self) -> Evidence:
+        if refused := self.refused():
+            return refused
+        lacks = self.trial.language.lacks(self)
+        return Evidence(Ran.NOT_STARTED, said=(lacks,) if lacks else ())
+
     def data_set(self, kind: str) -> Sequence[str]:
         return self.at.data_set(self.run, kind, OUTPUT_LINES_KEPT) if kind in self.at.kinds(self.run) else ()
 
@@ -116,7 +123,7 @@ class DataSetMarks:
         # Without the mark of its beginning the program was not started, or it deleted the mark. These two words are there in both cases,
         # so all that is told is that there is no sign of its start.
         if begun is None and had == at.sysname and (code is None or told in ("OTHER", "ABEND")):
-            return _Left(at, run, trial).refused() or Evidence(Ran.NOT_STARTED)
+            return _Left(at, run, trial).not_started()
         if had != at.sysname or begun != [_begun(run)] or told not in _CODES:
             return _RECORDS
         if not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial):
@@ -167,6 +174,9 @@ class SpoolMarks:
             return _NO_OUTPUT
         if job is None:
             return None
+        # An output that is not listed, or not with the name of its step, would count as an empty one.
+        if not job.whole or ("", "", "SYSUT2") in job.by_step:
+            return _NO_OUTPUT
 
         def written(step: str) -> list[list[str]]:
             return [at.job_file(job, file, OUTPUT_LINES_KEPT) for file in job.by_step.get((step, "", "SYSUT2"), ())]
@@ -189,7 +199,7 @@ class SpoolMarks:
         if not begun and not ran and len(where) <= 1:
             if had not in (None, at.sysname):  # its later steps can have failed there, so nothing more is asked for
                 return Evidence(Ran.ELSEWHERE, system=had)
-            return left.refused() or Evidence(Ran.NOT_STARTED)
+            return left.not_started()
         # Also two of them, of a job that the system started again, and two steps with one name of the frame: one can be the program's.
         if had != at.sysname or begun != [[_begun(run)]] or len(ours) + len(own) != len(log.steps):
             return _RECORDS
@@ -220,9 +230,9 @@ class SpoolMarks:
 
 def _of_the_job(job: SpoolJob, ddname: str) -> tuple[int, ...]:
     """Its own files with this name. JES lists them under a name of its own, before all others: steps of the frame wrote to the spool before
-    the program did."""
+    the program did. A list can have the system's messages under no name, and a step of a program always has one."""
     _, step, within = min(((files[0], *key[:2]) for key, files in job.by_step.items()), default=(0, "", ""))
-    return job.by_step.get((step, within, ddname), ())
+    return job.by_step.get((step, within, ddname)) or job.by_step.get(("", "", ddname), ())
 
 
 def _printed(at: RunSession, job: SpoolJob, own: Sequence[Step], room: int) -> list[str]:

@@ -9,9 +9,11 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from rosetta.coding_loop.agreement import Agreement
 from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare
+from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
 from rosetta.coding_loop.store import (
@@ -50,9 +52,10 @@ _WHY: dict[Why, str] = {
                    "start the program. Ask the operators of this service to send its jobs to {system} only.",
     Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
     Why.OTHER_AGREEMENT: "Stopped: this service no longer runs what was agreed to. It is for another system, its language is not set for this "
-                         "one any more, or what is stored of it was changed. Propose it again.",
+                         "one any more or was described anew, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
+_LACKS = "Stopped: the job {run} ended before the program started. {lacks}."
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
     Unknown.NOT_REACHED: "there was then no working connection to look for its end",
@@ -93,10 +96,11 @@ def told_end(task: Task) -> str:
     else:
         assert task.why is not None
         count = len(task.versions)
-        text = _WHY[task.why].format(
+        lacks = "".join(last.evidence.said) if task.why is Why.NOT_STARTED and last and last.evidence else ""
+        text = (_LACKS if lacks else _WHY[task.why]).format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             other=last.evidence.system if last and last.evidence else "",
-            versions=f"{count} version{'' if count == 1 else 's'}")
+            versions=f"{count} version{'' if count == 1 else 's'}", lacks=lacks)
     return text + _furthest(task) + _left(task)
 
 
@@ -134,18 +138,21 @@ NOT_FOUND = ("There is no program with the code {code} on {system}. A program is
 DAMAGED = "What is stored of this program is not what was proposed, so it is not shown. Propose it again."
 NOT_STOPPED = ("None of your programs is at work on {system}, so there was nothing to stop. To stop one of another user, name its code: "
                "`programs on {system}` lists them.")
-NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop."
+_SHOWS_END = " `result of program {code} on {system}` shows how it ended."
+NOT_AT_WORK = "No program with the code {code} is at work on {system}, so there was nothing to stop. If one is still kept," + _SHOWS_END
 STOPPED = ("The work on program {code} stops. No further job is sent for it. One that is on {system} already goes on until its own end, and "
-           "its data sets are deleted then.")
+           "its data sets are deleted then." + _SHOWS_END)
 NO_STORE = ("The service on {system} cannot read or write what it keeps of programs, so nothing was started or changed. Its log has the "
             "reason for an operator.")
 _ASK = "Nothing comes by itself. Ask with `status of my programs on {system}` or `result of program {code} on {system}`."
+_TO_STOP = " To stop it, write `stop program {code} on {system}`."
+_STEER = " Ask again with `result of program {code} on {system}`." + _TO_STOP
 _YES: dict[Yes, str] = {
     Yes.STARTED: "You agreed to program {code}, and its work begins{after}. It takes up to {minutes} minutes. " + _ASK
-                 + " To stop it, write `stop program on {system}`.",
-    Yes.ALREADY: "You agreed to program {code} before, so nothing was started again.",
+                 + _TO_STOP,
+    Yes.ALREADY: "You agreed to program {code} before, so nothing was started again. `result of program {code} on {system}` shows how far it is.",
     Yes.TOO_MANY_NOW: "Not started: another one of your programs is at work on {system}, and {at_a_time} at a time is allowed. Wait for its "
-                      "end, or write `stop program on {system}`.",
+                      "end, or write `stop program on {system}`. Then write `agree {code} on {system}` again.",
     Yes.TOO_MANY_TODAY: "Not started: you had {a_day} programs written on {system} in the last 24 hours, and no more are allowed.",
     Yes.UNKNOWN: "Not started: no proposal with the code {code} waits for your yes on {system}. Your {proposals} newest ones wait, for {days} "
                  "days. Propose it again, and agree to the code that you see then.",
@@ -175,29 +182,40 @@ def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 
 def told_list(listed: Sequence[Listed]) -> list[str]:
     """One line for each program: its code, when it was proposed (UTC), whether it is the asking user's, how far it is, its language, and
     how its request begins."""
-    lines = []
-    for one in listed:
-        working = "waits for its turn" if one.started is None else "at work"
-        state = {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
-        said = " ".join(one.request.split())
-        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {state:<18}  {one.language}  "
-                     + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
-    return lines
+    return [f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {'yours' if one.mine else '-':<5}  {_state(one):<18}  {one.language}  {_begins(one)}"
+            for one in listed]
+
+
+def rows_of(listed: Sequence[Listed]) -> list[dict[str, Any]]:
+    """The same programs for a list that holds other tasks too."""
+    return [{"at": one.created, "what": f"{language(one.language).title} program", "state": _state(one), "id": one.code, "about": _begins(one)}
+            for one in listed]
+
+
+def _state(one: Listed) -> str:
+    working = "waits for its turn" if one.started is None else "at work"
+    return {"proposed": "waits for your yes", "working": working}.get(one.state) or _ENDS[one.end]
+
+
+def _begins(one: Listed) -> str:
+    said = " ".join(one.request.split())
+    return said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."
 
 
 _ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "stopped", End.NOT_KNOWN: "end not known", End.BY_USER: "stopped on request"}
 
 
 def told_progress(task: Task, before: int, now: float) -> str:
-    """How far a task at work is."""
+    """How far a task at work is, and how to steer it."""
     agreement, code = task.agreement, task.agreement.code
     if task.stop:
-        return f"The work on program {code} stops, as was asked. It ends with its present step."
+        return f"The work on program {code} stops, as was asked. It ends with its present step." + _SHOWS_END.format(code=code, system=agreement.system)
+    steer = _STEER.format(code=code, system=agreement.system)
     if task.started is None:
-        return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".")
+        return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".") + steer
     left = max(0, math.ceil(agreement.minutes - (now - task.started) / 60))
     return (f"Program {code} is at work. So far: {len(task.versions)} of {agreement.rounds} versions, {task.jobs} of {agreement.jobs} jobs, "
-            f"{task.calls} of {agreement.model_calls} answers of the model. Minutes left: {left} of {agreement.minutes}.")
+            f"{task.calls} of {agreement.model_calls} answers of the model. Minutes left: {left} of {agreement.minutes}." + steer)
 
 
 def told_left_over(leftovers: Sequence[Leftover], system: str) -> str:
@@ -216,6 +234,10 @@ def told_run_goes_on(runs: Sequence[Run], system: str) -> str:
             f"takes longer than {_LOST_H} hours, an operator should look at the job.")
 
 
+NOT_TRIED = ("Nothing was done. Your site describes {title} itself, and the self-test has not passed with this description on {system} yet. The "
+             "operators of this service run it.")
+
+
 def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, errs: bool = False) -> str:
     """For the operator: why the run of the self-test was not good. Its program copies its input, or `errs`: it has a fault to be seen."""
     if seen.ran is Ran.ELSEWHERE:
@@ -226,12 +248,16 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str], *, err
         return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{why}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
+    if seen.ran is Ran.NOT_STARTED and seen.said:
+        return f"its job {_named(run)} ended before its program started. {seen.said[0]}"
+    wrote = f". It wrote: {' '.join(line.strip() for line in seen.said)[:300]}" if seen.said else ""
     if errs:
         return (f"its job {_named(run)} ended, and no message was found on the fault in its program. A user's program with such a fault could "
-                "pass its tests, so leave the language out of `languages`")
-    if seen.ran is Ran.REFUSED and seen.return_code is not None:
-        return f"its job {_named(run)} ended, and the system refused a part of its program: {' '.join(line.strip() for line in seen.said)}"
-    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"
+                f"pass its tests, so leave the language out of `languages`{wrote}")
+    if seen.ran is Ran.REFUSED:
+        part = "" if seen.return_code is None else "a part of "
+        return f"its job {_named(run)} ended, and the system refused {part}its program: {' '.join(line.strip() for line in seen.said)}"
+    return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why{wrote}"
 
 
 def _named(run: Run) -> str:
@@ -267,7 +293,7 @@ def evidence(task: Task, version: Version) -> list[str]:
         elif (seen := run.evidence) is None or seen.ran in (Ran.NOT_KNOWN, Ran.NOT_SENT, Ran.ELSEWHERE, Ran.NOT_STARTED):
             told = "no result"
         elif seen.ran is Ran.REFUSED:
-            told = "refused by the system" if seen.return_code is None else "ended, a part of it refused by the system"
+            told = "refused by the system" if seen.return_code is None else "ended, and a message says that a part of it was refused"
         elif seen.ran is Ran.ABNORMAL:
             told = f"ended abnormally{f', code {seen.code}' if seen.code else ''}"
         else:

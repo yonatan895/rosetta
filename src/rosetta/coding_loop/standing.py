@@ -36,12 +36,12 @@ class Standing:
 
 def standing(agreement: Agreement, version: Version, runs: Sequence[Run]) -> Standing:
     own = {run.test: run for run in runs if run.version == version.n}
-    if version.finding and not own:
-        return Standing(0, 0, version.finding, outcome=version.finding)  # it was never run
     passed = 0
     for place, test in agreement.in_order():
         run = own.get(place)
         if run is None or run.evidence is None or run.evidence.ran in _NOTHING:
+            if version.finding:  # its text was at fault, so this run is never sent
+                return Standing(passed, 3 * passed, version.finding, outcome=version.finding)
             return Standing(passed, 1 + 3 * passed, place=place, run=run)
         if (wrong := compare(test, run.evidence, wrote=language(agreement.language).wrote, quiet=run.quiet)) is not None:
             return Standing(passed, 1 + 3 * passed + wrong.reached, wrong.text, outcome=wrong.outcome)

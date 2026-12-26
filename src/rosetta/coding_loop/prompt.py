@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
-from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.proposal import EXAMPLE
 from rosetta.coding_loop.store import Task
@@ -56,14 +55,14 @@ class Prompt:
     user: str
 
 
-def for_tests(spoken: Language, request: str, last: str = "", reason: str = "") -> Prompt:
+def for_tests(title: str, request: str, last: str = "", reason: str = "") -> Prompt:
     """The one prompt for the tests of a request, or for better ones than the `last` answer gave."""
     parts = [f"The request:\n{request}"]
     if reason:
         parts.append(f"Your last answer:\n{last}")
         parts.append(f"It cannot be used: {reason}")
     parts.append("Correct the tests." if reason else "Write the tests.")
-    return Prompt(_TESTS.format(title=spoken.title), "\n\n".join(parts))
+    return Prompt(_TESTS.format(title=title), "\n\n".join(parts))
 
 
 def for_round(task: Task) -> Prompt:

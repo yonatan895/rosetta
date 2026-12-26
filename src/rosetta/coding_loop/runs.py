@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import OWN_STEPS
+from rosetta.coding_loop.frame import OWN_STEPS, went_well
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -46,6 +46,8 @@ _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives 
 _CLEAR_PASSES = 20
 _FIND_S = 30.0  # a run whose job is not found ends the task, so it is worth a wait; a look at what it left follows in the same session
 _NO_SESSION = "no session of the jobs' user was free"
+_NOT_CARRIED = ("The program was not run. It stands in the text of its job, and that goes to this system in {text} only. {wrong} Leave such "
+                "characters out of comments. Write NE or \\= for \N{NOT SIGN}=, and hexadecimal constants in data.")
 
 
 class TooLong(UpstreamError):
@@ -78,15 +80,17 @@ class NotReady(Exception):
 
 class RunJobs:
     """The run jobs of one test system, over connections that `connect` opens, for programs in these `languages`. The runs have a `prefix`
-    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there.
+    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there. `paths` are the
+    settings that a language needs besides (`PATHS` of `zos_jobs/form.py`), and each stands under its name in capitals in a job.
     `JobStatementError` for a JOB statement that could run a program twice or lose its result."""
 
     def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, sysname: str,
-                 languages: Sequence[Language], proof: Proof | None = None) -> None:
+                 languages: Sequence[Language], proof: Proof | None = None, paths: Mapping[str, str] | None = None) -> None:
         self.system = system
         self.connect = connect
         self.prefix = prefix
         self.sysname = sysname
+        self.paths = {name.upper(): path for name, path in (paths or {}).items()}
         self.languages = {one.name: one for one in languages}
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
         system.job_statement.require_one_run(spool=system.results == "spool")
@@ -101,7 +105,7 @@ class RunJobs:
         program, parameter = language.call(trial.start, trial.argument)
         steps = self.proof.frame.around(language).render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "ARGUMENT": trial.argument, "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
+            "PARM": parameter, "ARGUMENT": trial.argument, "START": trial.start, **self.paths, **went_well(language.makes),
             "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
@@ -149,6 +153,15 @@ class RunSession:
         return f"{self._jobs.prefix}.{run_id}"
 
     # Before the job is sent
+
+    def fault(self, trial: Trial) -> str | None:
+        """What this connection cannot send of a program that stands in its job, in words for the model and the user."""
+        if OWN_STEPS not in trial.language.steps:
+            return None
+        text = self._at().job_text
+        wrong = [f"Line {number}: {char} (U+{ord(char):04X})." for number, line in enumerate(trial.program, 1)
+                 if (char := next((one for one in line if not one.encode(text, "ignore")), None))]
+        return _NOT_CARRIED.format(text=text, wrong=" ".join(wrong[:5])) if wrong else None
 
     def clear(self, run: Run) -> tuple[tuple[str, ...], bool]:
         """Delete what stands under the path of one run. What is still there, and whether that is all of it. The program and the input go

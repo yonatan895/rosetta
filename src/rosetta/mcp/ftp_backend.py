@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, Literal, Self
+from typing import Any, Literal, NamedTuple, Self
 
 from opentelemetry import trace
 
@@ -110,6 +110,13 @@ _SITE_ACCEPTED_RE = re.compile(r"200 site command was accepted\.?", re.IGNORECAS
 # JESJOBNAME=x, JESSTATUS=x and JESOWNER=x", "250 No tasks found for JESJOBName=x, ...".
 _JOB_FILTER_RE = re.compile(r"\b(JESOWNER|JESJOBNAME|JESSTATUS)\s*=\s*([^\s,]+)", re.IGNORECASE)
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
+# A row of a job's files: the id, the step and the step of its procedure that wrote the file, the class, the DD name, a count.
+# The manual prints two tables (IP User's Guide, "JES examples") and does not say which JES has which: one counts bytes; the
+# other counts records, names no step for the system's messages and has a last column for a comment. Both are read by their
+# columns, because a step can be blank, and a row in other columns by its words.
+_SPOOL_DD = r"\S +(?P<dd>[A-Z#$@][A-Z0-9#$@]{0,7})"
+_SPOOL_ROW_RE = re.compile(rf"\s*(?P<id>[0-9]+) (?P<step>.{{8}}) (?P<within>.{{8}}) {_SPOOL_DD}(?: +(?P<size>[0-9]+)(?: .*)?)?\s*")
+_SPOOL_WORDS_RE = re.compile(rf"\s*(?P<id>[0-9]+)(?: +(?P<step>\S+)(?: +(?P<within>\S+))??)?? +{_SPOOL_DD}(?: +(?P<size>[0-9]+))?\s*")
 
 # The server's reply when no member matches the pattern. Read only on the member listing,
 # after the entry showed the library on disk, and only in this exact form; any other 550
@@ -944,36 +951,27 @@ def _is_level2_header(line: str) -> bool:
     return [p.upper() for p in line.split()[:5]] == list(_LEVEL2_HEADER)
 
 
-def _parse_spool_table_line(line: str) -> tuple[int, str, int | None] | None:
-    """Parse one JESINTERFACELEVEL=2 spool row: (spool_id, ddname, byte_count or None);
-    BYTE-COUNT is only a size hint (units unverified on the site)."""
-    stripped = line.strip()
-    if not stripped or set(stripped) <= {"-"}:
+class _SpoolRow(NamedTuple):
+    spool_id: int
+    ddname: str
+    size: int | None  # in bytes or in records, so only a hint
+    step: str  # "" for none
+    within: str  # the step of its procedure; "" for none
+
+
+def _parse_spool_table_line(line: str) -> _SpoolRow | None:
+    """One row of a job's file table at JESINTERFACELEVEL=2; None for any other line, and for a row that cannot be read."""
+    row = _SPOOL_ROW_RE.fullmatch(line.upper()) or _SPOOL_WORDS_RE.fullmatch(line.upper())
+    if row is None:
         return None
-    lower = stripped.lower()
-    if "spool file" in lower:
-        return None
-    parts = stripped.split()
-    if len(parts) < 4:
-        return None
-    if parts[0].upper() in ("ID", "JOBNAME"):
-        return None
-    if not parts[0].isdigit():
-        return None
-    spool_num = int(parts[0])
-    # Standard z/OS JESINTERFACELEVEL=2 format:
-    #   ID STEPNAME [PROCSTEP] C DDNAME BYTE-COUNT
-    byte_count: int | None = None
-    if parts[-1].isdigit() and len(parts) >= 5:
-        ddname = parts[-2].upper()
-        byte_count = int(parts[-1])
-    elif len(parts[-2]) == 1:
-        ddname = parts[-1].upper()
-    else:
-        return None
-    if not _JES_IDENT_RE.fullmatch(ddname):
-        return None
-    return spool_num, ddname, byte_count
+    step, within = ((row[name] or "").strip() for name in ("step", "within"))
+    return _SpoolRow(int(row["id"]), row["dd"], int(row["size"]) if row["size"] else None, step, within)
+
+
+def _files_left_out(lines: list[str], reply: str) -> tuple[int, bool]:
+    """What the list of a job's files lacks: how many of its rows could not be read, and whether the server cut it."""
+    unread = sum(_names_a_spool_file(line) and _parse_spool_table_line(line) is None for line in lines)
+    return unread, any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
 
 
 def _report_name_forms(use: NameFormUse) -> None:
@@ -1130,12 +1128,10 @@ class FTPSession:
                 if parsed_job is not None and same_batch_job(parsed_job["job_id"], job_id):
                     job_info = _job_record(parsed_job)
                     continue
-                parsed_spool = _parse_spool_table_line(line)
-                if parsed_spool is not None:
-                    spool_num, ddname, byte_count = parsed_spool
-                    spool_dds[spool_num] = (ddname, byte_count)
-            limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
-            unread_file = any(_names_a_spool_file(line) and _parse_spool_table_line(line) is None for line in lines)
+                file = _parse_spool_table_line(line)
+                if file is not None:
+                    spool_dds[file.spool_id] = (file.ddname, file.size)
+            unread_files, limited = _files_left_out(lines, reply)
             if job_info is None:
                 unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
                 missing = UpstreamError("the job's row could not be read") if unread else JobNotListed("no such job")
@@ -1145,7 +1141,7 @@ class FTPSession:
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()
             )
-            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited or unread_file)
+            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited or unread_files > 0)
         except ZosBackendError:
             raise
         except Exception as exc:
