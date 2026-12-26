@@ -4447,7 +4447,7 @@ WRONG_VALUES = {
          "metrics.enabled": ["false"], "metrics.collector.enabled": ["false"], "qdrantRelease": [""]},
     "images": {"agent.repository": [""], "agent.tag": ["HEAD"], "agent.digest": ["sha256:abc"], "ingest.tag": ["latest"], "openobserve.digest": ["v1.1.2"],
                "openobserve.tag": [""], "otelcol.tag": [""]},
-    "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"]],
+    "ingest": {"workers": [0, "x"], "peerUrls": [["http://peer-0:6333"]], "retireDocs": [['bad"quote'], ["SA22*"], ["a__DOC__"], [""]],
                "collectionPolicy.shardNumber": [0, "x"], "collectionPolicy.replicationFactor": ["x"], "collectionPolicy.writeConsistencyFactor": ["x"], "workSize": ["10"],
                **dict.fromkeys(("enabled", "reingest", "contextualEnabled", "authorizeFromCatalog"), ("false",)),
                "embedTimeoutSeconds": [9, 601, "60"], "qdrantIngestTimeoutSeconds": [29, 601, 30.5, "x"],
@@ -4484,8 +4484,8 @@ WRONG_VALUES = {
         "auditKey.secretName": ["Bad_Name"], "bridgeToken.secretName": ["Bad_Name"], "pipeSecret.secretName": ["Bad_Name"],
         "auditKey.key": ["bad key"], "nodeNames": [["worker_a!"], ["a" * 64], "worker-a"]},
     "zosRead.connectors.0": {
-        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], []], "connection": ["https"], "zosmf.codePage": ["037"],
-        "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], []],
+        "id": ["Prod"], "systems": [["sysa"], []], "groups": [["a,b"], [], [""]], "connection": ["https"], "zosmf.codePage": ["037"],
+        "hints.0.name": ["<", "a" * 45], "hints.0.says": ["<", "a" * 161], "jobs.system": ["sysa"], "jobs.groups": [["a,b"], [], [""]],
         "jobs.prefix": ["ONE"], "jobs.volume": ["VOLUME1"], "jobs.job_prefix": ["LONGER"], "jobs.job_card": ["", "a" * 4097],
         "jobs.code_page": ["IBM-1140"], "jobs.results": ["tape"], "jobs.macro_libraries": [["A" * 45]], "jobs.step_libraries": [["A" * 45]]},
     "toolResearch": {

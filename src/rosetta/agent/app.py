@@ -2821,11 +2821,8 @@ async def probe_rerank_health() -> bool:
         )
     except Exception as exc:  # noqa: BLE001 — TimeoutError included
         error = type(exc).__name__
+    if error is not None:
         log.warning(json_log("healthz", "health", rerank_error=error))
-    else:
-        if error is not None:
-            # probe_reranker returns "<ExcType>: <text>"; the text is upstream.
-            log.warning(json_log("healthz", "health", rerank_error=error.split(":", 1)[0][:60]))
     rerank_health = (time.monotonic(), error is None)
     return error is None
 

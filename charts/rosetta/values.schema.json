@@ -938,7 +938,7 @@
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$" },
               "systems": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" } },
-              "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+              "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 256, "pattern": "^[^,]+$" } },
               "hints": {
                 "type": "array",
                 "maxItems": 12,
@@ -959,7 +959,7 @@
                 "required": ["system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "volume_hints", "max_kept"],
                 "properties": {
                   "system": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" },
-                  "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+                  "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 256, "pattern": "^[^,]+$" } },
                   "prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },
                   "volume": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,6}$" },
                   "job_prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,3}$" },
@@ -1135,7 +1135,6 @@
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1,
             "pattern": "^[^\"\\\\*?]+$",
             "not": { "pattern": "__[A-Z0-9_]+__" }
           },
