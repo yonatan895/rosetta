@@ -171,7 +171,7 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     assert "[z/OS observation]" not in text and SECRET in text and "> I propose this." in text, "nothing came from there yet"
     assert len(orders) == 1 and orders[0].startswith("agree ") and f"`stop task {code}`" in text and not rig.stand.started()
     asked, offers = say("yes")
-    assert asked.startswith("Nothing was done. For the task of this chat") and f"`{orders[0]}`" in asked and offers == orders
+    assert asked.startswith("Nothing was done. For the task of this chat") and f"`{orders[0]}`" in asked and offers == []
     assert say("status of my tasks")[1] == [f"result of task {code}"]
     say(orders[0])
     text, orders = until("passed all agreed tests")

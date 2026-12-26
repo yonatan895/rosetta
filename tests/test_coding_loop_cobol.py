@@ -1,6 +1,7 @@
 """COBOL as a language of the coding loop (ADR-0028): what its record says beyond the contract that tests/test_coding_loop.py puts to every
 language. The messages of the compiler, the binder and Language Environment are written here in the form that IBM's books show."""
 
+import itertools
 import json
 import time
 import types
@@ -8,7 +9,7 @@ import types
 import pytest
 
 from rosetta.coding_loop.described import described
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.runs import RunJobs, Trial
 from rosetta.coding_loop.store import End
 from rosetta.mcp.backend import UpstreamError
@@ -16,13 +17,16 @@ from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.zos_jobs.endpoint import job_system
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
     DESCRIBED,
+    NOT_SEEN,
     OTHERS,
     PREFIX,
     PROGRAMS,
+    REMARKS,
     STATEMENT,
     World,
     once,
     program,
+    right,
     zos,
 )
 from tests.test_zos_jobs import BLOCK
@@ -48,7 +52,7 @@ def left(program=SOURCE, **sets):
         if isinstance(found := sets.get(kind, ()), Exception):
             raise found
         return found
-    return types.SimpleNamespace(program=program, data_set=data_set)
+    return types.SimpleNamespace(program=program, data_set=data_set, whole=data_set)
 
 
 def test_what_the_compiler_said_is_told_under_the_programs_own_lines():
@@ -78,7 +82,7 @@ def test_a_language_that_a_file_describes_costs_time_only_in_step_with_the_lengt
     ran = [f" CEE3207S Exception {n}. From compile unit TOTALS at entry point TOTALS at statement {n} at address 0001." for n in range(1, 2001)]
     began = time.process_time()
     assert spoken.fault(["1 REXX", *["A B C" + " " * 65 + "+"] * 1700, *[" " * 70 + "+"] * 1698, "E"]) == "The program was not run. Line 1: this is REXX."
-    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:2] == ["Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
+    assert spoken.refused(left(program, LISTING=listing, BOUND=unknown))[:3] == ["IGYPS2121-S X.", "Line 2: CALL 'X0'.", "  IGYPS2121-S X1 is not defined."]
     assert spoken.ended(left(program, CEEMSG=ran), None)[:2] == ["Line 2: CALL 'X0'.", "  CEE3207S Exception 1."]
     assert time.process_time() - began < 2  # it takes 0.05
 
@@ -98,11 +102,15 @@ def test_what_the_binder_said_is_told_under_the_call_of_the_name():
     (lambda text: f"//COB EXEC IGYWCLG\n//COBOL.SYSIN DD *\n{text}\n/*", "Line 1: this is JCL. Give the source alone."),
     (lambda text: f"{text}\n/*\n//", "Line 14: this is JCL. Give the source alone."),
     (lambda text: text.replace("AMOUNT", f"AMOUNT{'':45}"), "Line 10: the compiler does not read what stands behind column 72."),
-    (lambda text: f"000100 process apost,nof\n{text}", "Line 1: FLAG can hide messages of the compiler."),
-], ids=["good", "inside its job", "a job behind it", "too long a line", "options over ours"])
+], ids=["good", "inside its job", "a job behind it", "too long a line"])
 def test_what_would_go_wrong_without_a_word_of_the_compiler_is_refused_before_a_job(change, words):
     fault = COBOL.fault(change("\n".join(SOURCE if words else COBOL.copies)).split("\n"))
     assert fault == (words and f"The program was not run. {words}")
+
+
+def test_an_option_that_can_hide_messages_is_refused_wherever_it_stands():
+    for line in map("".join, itertools.product(("       CBL ", "000100 process "), ("", "apost,", "LIB "), ("f(s)", "NOF", "FLAG(S)", "noflag"))):
+        assert COBOL.fault([line, *SOURCE]) == "The program was not run. Line 1: FLAG can hide messages of the compiler.", line
 
 
 SORTED = " ICE143I 0 BLOCKSET     SORT  TECHNIQUE SELECTED"  # by the sort of a SORT statement, which writes to the same file
@@ -161,3 +169,31 @@ def test_a_program_that_was_refused_and_one_that_ended_abnormally_are_told_why_u
         ["Test A: the system refused the program, so it did not run to its end.", "The system said:", "  Line 2: REFUSED", '    IGYPS0017-E "REFUSED" begins in the wrong area.'],
         [f"Test A: the program ended abnormally{code}.", "What is known of its end, and what it wrote with DISPLAY:", "  Line 2: PROGRAM-ID. TOOFAR.",
          "    IGZ0006S The reference to table T addressed an area outside of it.", "  BEFORE THE ERROR"], [""]]
+
+
+@program("       PROGRAM-ID. TIDIES.")
+def _(step):
+    del step.data[f"{step.path}.LISTING"]
+    return right(step)
+
+
+WARNING, WARNED = "      1  IGYDS1089-W   A warning.", "IGYDS1089-W A warning."
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+@pytest.mark.parametrize("name, listing, finding", [
+    ("SUM", [WARNING], WARNED),
+    ("SUM", [*["PP 5655-EC6"] * 2001, WARNING], WARNED),
+    ("SUM", [f"i{WARNING}"], WARNED),
+    ("SUM", [f"(COPY TAX,{'':300}) IGYDS1089-W A warning."], "\n  (COPY TAX,\n"),
+    ("SUM", [*["X" * 132] * 16_000, WARNING], NOT_SEEN.format("LISTING", "is longer than the 2 MB that are read of it", "The program must write less, or be shorter.")),
+    ("TIDIES", [WARNING], NOT_SEEN.format("LISTING", "is missing", "The program must delete no data set of the run.")),
+], ids=["of a step that ended well", "behind the lines of an output", "behind a control character", "behind the columns of an output", "behind what is read",
+        "in a data set that is gone"])
+def test_no_test_passes_with_a_message_that_the_site_counts_or_where_one_may_be_lost(tmp_path, zos, monkeypatch, route, name, listing, finding):  # noqa: F811
+    """A step that makes a program ready ends well with a warning, and the site has the W among what a program must not have."""
+    counts = [{"in": "LISTING", "messages": ["IGY??????-[WESU]", "*) IGY??????-W"], "line": "@LINE@ IGY"}]
+    monkeypatch.setitem(KNOWN, "cobol", described("cobol", DESCRIBED["cobol"] | {"refused": counts}))
+    monkeypatch.setitem(REMARKS, f"       PROGRAM-ID. {name}.", listing)
+    done, _ = World(tmp_path / "w", zos, route, language="cobol").play(f"```cobol\n       IDENTIFICATION DIVISION.\n       PROGRAM-ID. {name}.\n```")
+    assert done.end is End.STOPPED and done.runs[0].evidence.return_code == 0 and finding in done.versions[0].finding

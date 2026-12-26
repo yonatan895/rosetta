@@ -4689,9 +4689,9 @@ async def _job_stream(
             return
         yield format_openai_progress(chat_id, llm_model, step, "planning", "done")
         step += 1
+    orders: list[str] = []  # only the connectors' own sentences offer any
     if isinstance(order, str):
-        # A stop alone would be what Open WebUI writes into the empty field, where an answer is asked for.
-        text, orders = order, [one for one in job_orders.offered(order) if not one.startswith("stop task")]
+        text = order
         log.info(json_log(request_id, "job_order", outcome="answered"))
     else:
         kind = "read" if isinstance(order, tuple) else "planning" if isinstance(order, goal_orders.Order) or order.about_program else "job"

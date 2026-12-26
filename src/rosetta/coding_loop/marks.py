@@ -13,10 +13,10 @@ import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
-from rosetta.coding_loop.agreement import RETURN_CODES
+from rosetta.coding_loop.agreement import OUTPUT_CHARS, RETURN_CODES
 from rosetta.coding_loop.evidence import (
     ANOTHER_CODE,
     OUTPUT_LINES_KEPT,
@@ -49,8 +49,9 @@ class Proof(Protocol):
     `OUTPUT_LINES_KEPT` lines, never to fewer. Only after an abnormal end it may be missing: no output passes then. For a program that did not
     run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that did
     not start it asks what the system lacks (`Language.lacks`). For one that ended with a return code it asks whether the system refused a part
-    of it (`Language.refused_part`): then it is that too, with the code. And it asks what the job left on the end (`Language.ended`). One test
-    puts every proof to them, with every language."""
+    of it (`Language.refused_part`): then it is that too, with the code, and so it is when nobody can tell, because what the language reads for
+    that (`Left.whole`) is missing or was not read to its end. And it asks what the job left on the end (`Language.ended`). One test puts
+    every proof to them, with every language."""
 
     @property
     def frame(self) -> Frame:
@@ -72,7 +73,8 @@ type _Told = tuple[Sequence[str], Sequence[str]]  # the names of files, and what
 
 @dataclass(frozen=True)
 class _Files:
-    """What a run left, as the languages of its files read it. Of several files the lines on each stand under its name."""
+    """What a run left, as the languages of its files read it. Of several files the lines on each stand under its name. `unread` has the data
+    sets in which `whole` could not see all that the system said, and why."""
 
     at: RunSession
     run: Run
@@ -81,8 +83,9 @@ class _Files:
     kinds: AbstractSet[str]
     log: Callable[[str], Sequence[str]] = lambda ddname: ()
     steps: Sequence[Step] = ()
-    # What steps of the program itself wrote to the spool, by the name of the DD statement.
-    printed: Callable[[str], Sequence[str]] = lambda ddname: ()
+    # What steps of the program itself wrote to the spool, by the name of the DD statement, and whether these are all lines of it.
+    printed: Callable[[str], tuple[Sequence[str], bool]] = lambda ddname: ((), True)
+    unread: list[tuple[str, Unknown]] = field(default_factory=list)
 
     @functools.cached_property
     def _all(self) -> list[_Left]:
@@ -118,11 +121,12 @@ class _Files:
         return self.refused() or Evidence(Ran.NOT_STARTED, said=(lacks,) if lacks else ())
 
     def refused_part(self, code: int) -> Evidence | None:
-        """What it said against a part of one, when the program ended with this code. A message names a line and not the file, so where two
-        have one language it is told without the line."""
+        """What it said against a part of one, when the program ended with this code. The program was also refused as long as nobody can tell.
+        A message names a line and not the file, so where two have one language it is told without the line."""
         languages = [one.file.language.name for one in self._all]
         files = [one if languages.count(one.file.language.name) == 1 else replace(one, file=replace(one.file, program=())) for one in self._all]
-        return self._refusal(code, self._told(lambda one: one.file.language.refused_part(one), files))
+        return self._refusal(code, self._told(lambda one: one.file.language.refused_part(one), files)) or next(
+            (Evidence(Ran.REFUSED, code, said=(kind,), unknown=why) for kind, why in self.unread), None)
 
     def ended(self, code: int | None) -> list[str]:
         """What the job left on the end. A program that is steps itself tells it for all that these started."""
@@ -172,8 +176,21 @@ class _Left:
     def data_set(self, kind: str) -> Sequence[str]:
         kind = self.kinds.get(kind, kind)
         if kind.startswith("//"):
-            return self.of.printed(kind[2:])
+            return [line[:OUTPUT_CHARS] for line in self.of.printed(kind[2:])[0][:OUTPUT_LINES_KEPT]]
         return self.of.at.data_set(self.of.run, kind, OUTPUT_LINES_KEPT) if kind in self.of.kinds else ()
+
+    def whole(self, kind: str) -> Sequence[str]:
+        kind = self.kinds.get(kind, kind)
+        if kind.startswith("//"):  # a file without a line can be missing from the list, so one that is not there has none
+            lines, all_there = self.of.printed(kind[2:])
+        elif kind in self.of.kinds:
+            lines, all_there = self.of.at.all_of(self.of.run, kind)
+        else:  # no step wrote it, or the program deleted it, or it is not in a list that was cut
+            self.of.unread.append((kind, Unknown.NO_OUTPUT))
+            return ()
+        if not all_there:
+            self.of.unread.append((kind.lstrip("/"), Unknown.TOO_LONG))
+        return lines
 
 
 class DataSetMarks:
@@ -271,10 +288,12 @@ class SpoolMarks:
         ran = [step for step in own if step.code is not None or step.abend]
         abend = next((step.abend for step in ran if step.abend), None)
 
-        def printed(ddname: str) -> list[str]:
-            """What the program's steps wrote to files with this DD name."""
-            return [line for (step, within, name), files in job.by_step.items() if name == ddname and (within or step not in layout.around)
-                    for file in files for line in at.job_file(job, file, OUTPUT_LINES_KEPT)]
+        @functools.cache
+        def printed(ddname: str) -> tuple[Sequence[str], bool]:
+            """What the program's steps wrote to files with this DD name, and whether these are all lines."""
+            found = [at.all_of_file(job, file) for (step, within, name), files in job.by_step.items()
+                     if name == ddname and (within or step not in layout.around) for file in files]
+            return [line for lines, _ in found for line in lines], all(whole for _, whole in found)
 
         had = _had_it(run, where[0]) if len(where) == 1 else None
         if not begun and not ran and had not in (None, at.sysname):  # its later steps can have failed there, so nothing more is asked for

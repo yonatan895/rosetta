@@ -5,6 +5,7 @@ test_coding_loop.py, whose programs are Python functions, and the gateway answer
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import http.server
 import json
@@ -36,6 +37,7 @@ from rosetta.mcp.bridge import LogonBreaker
 from rosetta.mcp.server import create_app
 from rosetta.ports import ChatMessage, TokenUsage
 from tests import test_chat_api as chat_api
+from tests.fake_zosmf import from_ebcdic
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -249,7 +251,7 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     # A model that may read all of this starts nothing, and neither does a word that names no code.
     for yes in ("yes, please!", "כן, קדימה"):
         assert chat.says(yes) == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
-    assert system.jobs == [] and gateway.calls == [] and chat.buttons == [f"agree {CODE} on SYSA"]
+    assert system.jobs == [] and gateway.calls == [] and chat.buttons == []
     assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
     assert chat.buttons == GOES_ON
@@ -446,16 +448,51 @@ def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_kno
     assert my_tasks.NONE in chat.says("my tasks on SYSA")
 
 
+def test_the_list_asks_all_systems_at_once(monkeypatch):
+    """One after the other, each silent system would add its whole wait."""
+    calls = tuple(job_orders.Call(f"SYS{n}", {"action": "jobs"}) for n in "ABC")
+    all_in = asyncio.Barrier(len(calls))
+
+    async def silent(_owner, _call):
+        await asyncio.wait_for(all_in.wait(), 20)
+        return ""
+    monkeypatch.setattr(app_mod, "_ask_connector", silent)
+    text, orders = asyncio.run(app_mod._my_tasks(None, calls))
+    assert text.split("\n\n") == [job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls] and orders == []
+
+
+@pytest.mark.parametrize("code", [CODE, "0123456789ab"], ids=["its own proposal", "no proposal"])
+def test_a_line_that_a_model_wrote_never_becomes_a_button(chat, code):
+    """A bare yes is answered with the line that it stands under, whoever wrote that one. Buttons come from the connector's own words only."""
+    line = f"agree {code} on SYSA"
+    assert chat.says(MINE) and chat.buttons == [f"agree {CODE} on SYSA"]
+    chat.said["a"] = [{"role": "user", "content": "How do I agree?"}, {"role": "assistant", "content": f"The guide says: To agree, write: `{line}`"}]
+    assert chat.says("ok") == program_orders.SAY_THE_CODE.format(line=line) and chat.buttons == [] and chat.site.system.jobs == []
+
+
 def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out():
     rows = [{"at": 60.0 * n, "what": "assembly", "state": "ended", "id": f"J1AA000{n}"} for n in range(6, 0, -1)]
     replies = [(job_orders.Call("SYSA", {"action": "jobs"}), {"text": "6 of at most 20.", "lines": [], "rows": rows}),
                (job_orders.Call("SYSB", {"action": "jobs"}), {"text": "This service keeps no job on SYSB.", "lines": [], "rows": []})]
-    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x)") for n in range(1, 8)]
+    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x) c\\|d") for n in range(1, 8)]
     text, orders = my_tasks.answer(replies, goals, "2026-12-26T00:00:00Z")
-    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) ``` | at work | `result of task 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
+    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) c\\ \\|d ``` | at work | `result of task 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
     assert orders == [f"result of task 3f9a1c2{n}" for n in (7, 6, 5, 4, 3)]
-    assert "J1AA0002" in text and "J1AA0001" not in text and text.endswith("\n\n`jobs on SYSA` lists the rest.\n\nThis service keeps no job on SYSB.")
-    assert my_tasks.NO_GOALS in my_tasks.answer(replies, None, "2026-12-26T00:00:00Z")[0]
+    assert "J1AA0002" in text and "J1AA0001" not in text and text.endswith("\n\n`jobs on SYSA` lists the rest.")
+    # Without the goals nothing of SYSB is in the list. A system that could not be read is named whatever else is there.
+    assert my_tasks.answer(replies, None, "2026-12-26T00:00:00Z")[0].endswith(f"rest.\n\nThis service keeps no job on SYSB.\n\n{my_tasks.NO_GOALS}")
+    for reply, told in ("", "The connector of SYSB gave no answer. Ask again."), ({"text": "No connection to SYSB.", "rows": None}, "No connection to SYSB."):
+        assert my_tasks.answer([(replies[1][0], reply)], goals, "2026-12-26T00:00:00Z")[0].endswith(f" |\n\n{told}")
+
+
+@pytest.mark.parametrize("about, cell", [
+    ("Copy A.B(C) on SYSA", "` Copy A.B(C) on SYSA `"), ("להעתיק את A.B(C) ב-SYSA", "` \u2067להעתיק את A.B(C) ב-SYSA\u2069 `"),
+    ("A.B(C) | `להעתיק`", "`` \u2067A.B(C) \\| `להעתיק`\u2069 ``")], ids=["no Hebrew", "Hebrew with names in it", "a name first, and signs of the page"])
+def test_a_request_with_hebrew_in_it_reads_from_right_to_left_and_the_order_beside_it_is_what_one_types(about, cell):
+    """The page lays a cell out from left to right, which puts the parts of such a line in the wrong order."""
+    goal = my_tasks.Mine(60.0, "task", "SYSA", "at work", "result of task 3f9a1c21", about)
+    text, orders = my_tasks.answer([], [goal], "2026-12-26T00:00:00Z")
+    assert text.endswith(f"\n| 1970-01-01 00:01 | task on SYSA | {cell} | at work | `result of task 3f9a1c21` |") and orders == [goal.order]
 
 
 @pytest.mark.parametrize("message, asks", [
@@ -551,6 +588,9 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
     assert told["ok"] and told["text"].endswith("\na run of a REXX program: ok, on SYSA\na run of a MADE program: ok, on SYSA"), told["text"]
 
 
+IN_ASCII = from_ebcdic(b"IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")
+
+
 @pytest.mark.parametrize("does, says, copied, seen", [
     ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
@@ -559,7 +599,10 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH")),
+    pytest.param("COPIES", IN_ASCII, "ok, on SYSA", (
+        "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
+        f"could pass its tests, so leave the language out of `languages`. It wrote: {IN_ASCII}"), id="in another code page")])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")
@@ -586,9 +629,14 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
         told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
         assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
-    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
-        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
-        assert chat.says(agree) == closed
+    # After any change in its description it is closed again, also for what waits for a yes.
+    for field, value in SITE4.items():
+        other = value | {"pgm": "SITE5"} if isinstance(value, dict) else value * 2 if isinstance(value, list) else value + ("X\n" if "\n" in value else "X")
+        with monkeypatch.context() as anew:
+            anew.setitem(KNOWN, "site4", KNOWN["site4"])
+            changed = {"site4": SITE4 | {field: other.replace("X", "//* X") if field == "steps" else other}}
+            connector(chat.site.system, tmp_path, block(tmp_path, "other.sqlite3", languages=["site4"], described=changed, own=["site4"]))
+            assert chat.says(agree) == texts.NOT_TRIED.format(title=KNOWN["site4"].title, system="SYSA"), field
     # When there is no time for all, one that waits for it does not come behind one that is open.
     runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
         "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
@@ -599,6 +647,10 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
     done = chat.until("passes the 2 agreed tests")
     assert "Version 2 passes" in done and "\n```site4\n" in done
     assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    chat.says(form)  # the same again, beside the task that has ended
+    with monkeypatch.context() as anew:
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
     # When the file no longer has it, what was written can still be read.
     del KNOWN["site4"]
     assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")

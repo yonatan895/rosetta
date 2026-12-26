@@ -13,6 +13,7 @@ import re
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import zip_longest
@@ -21,19 +22,23 @@ from typing import Final
 
 from rosetta.agent.script_check import (
     _BEHIND_16,
+    _FIELD_MACROS,
     _KEYWORD_RE,
     _LABEL,
     _LAST,
     _MACHINE,
     _NO_OPERAND,
     _PLAIN,
+    _QUIET_MACROS,
     _REGISTER_RE,
+    _REXX_COMMENT_RE,
     _RUNS_PAST,
     _SYMBOL_RE,
     _UNDEFINED,
     _WITH_SYMBOLS,
     Check,
     Finding,
+    _balanced,
     _card,
     _hlasm_field,
     _HlasmReader,
@@ -97,6 +102,11 @@ def _wrapped(text: str, head: str) -> list[str]:
     return TextWrapper(_LAST, initial_indent=head, subsequent_indent=head, break_on_hyphens=False).wrap(text)
 
 
+def _goes_on(remark: str, comma: bool) -> bool:
+    """Whether what stands behind the blank that ends an operand can be more of it: then the blank may be one too many."""
+    return re.match(r"\S*[,(]|(?:\d*[A-Z](?:L\d+)?)?'" if comma else r",|[-+*/][\w(]", remark) is not None
+
+
 def _laid_out(parts: Sequence[_Part], head: str, cut: Callable[[str], int],
               comment: Callable[[str, int], list[str]]) -> tuple[list[str], list[str]] | None:
     """The remarks that have no room behind their operand, as lines of comment, and the statement's lines.
@@ -127,12 +137,18 @@ _ORDINARY: Final = _MACHINE | _PLAIN | _WITH_SYMBOLS
 _LINES_MAX: Final = 10  # of an ordinary statement
 _HEAD_RE = re.compile(r"\S*\s+(\S+)\s*")
 _OPERATION_RE = re.compile(r"[A-Z@#$_&][\w@#$&.]*", re.IGNORECASE)
+_OPERAND_RE = re.compile(r"(?!\d+\.$)[\w@#$&(=',*](?!\*)[^:;\"?!]*$|" + _KEYWORD_RE.pattern + "|.?'", re.IGNORECASE)
 _LONE_MARK_RE = re.compile(r"(.*?)(?:(?:^|\s{2,})[Xx*+-])+")  # a mark, wherever it stands behind the operand
 _JOINED_MARK_RE = re.compile(r".*=.*,[*+-]")  # right behind the comma of a keyword operand
 # With one of these the assembler has other columns, or it does not read each line as a statement.
 _OTHER_LINES: Final = {"ICTL", "AGO", "AIF", "AREAD", "AINSERT", "REPRO"}
+_AS_BASE_RE = re.compile(r"\((?:[^()]*,)?R(?:1[0-5]|[0-9])\)")  # in an address
 _USED_RE = re.compile(r"(?<![\w@#$&.'])R(?:1[0-5]|[0-9])(?![\w@#$'=])")
 _BORDER: Final = "*-=_+ "
+_NO_MARK: Final = "',()=.&"  # in column 72 one of these is text
+_NO_WORDS: Final = _NO_OPERAND | {"DC", "DS", "EQU", "ORG", "YREGS"}  # of a sentence
+_OWN: Final = _ORDINARY | _QUIET_MACROS | _FIELD_MACROS | _NO_WORDS | {"COPY"}
+_REGISTERS: Final = {"BASSM", "BSM", "CKSM", "CLCL", "CLCLE", "CLST", "EPSW", "IPM", "MVCL", "MVCLE", "MVST", "SPM", "SRST"}  # all operands
 
 
 def _hlasm_comment(text: str, column: int) -> list[str]:
@@ -153,15 +169,42 @@ def _shorter(line: str) -> list[str]:
 
 
 def _only_operand(lines: Sequence[str], at: int) -> bool:
-    """Whether a line can be nothing but the next operand, because its first word is no operation."""
+    """Whether a line can be nothing but the next operand, because its first word is no operation and has an operand's form."""
     text = lines[at].strip() if at < len(lines) and lines[at].startswith(" ") else ""
-    return text != "" and _OPERATION_RE.fullmatch(text[:_hlasm_field(text, 0, False)[0]]) is None
+    word = text[:_hlasm_field(text, 0, False)[0]]
+    return _OPERATION_RE.fullmatch(word) is None and _OPERAND_RE.match(word) is not None
 
 
-def _hlasm_statement(lines: Sequence[str], first: int) -> tuple[int, list[str]] | None:
+def _is_own(lines: Sequence[str], at: int, names: AbstractSet[str]) -> bool:
+    """Whether a line that the assembler reads as a part of the one before, for the sign in its column 72, is none for
+    certain: a comment, nothing, or a statement that cannot be the words of a remark, as COPY R1 TO R2 can: where two
+    blanks stand before its operand, or signs in it."""
+    line = lines[at] if at < len(lines) else ""
+    if not line or line.startswith(("*", ".*")):
+        return True
+    if (found := _HEAD_RE.match(line)) is None or (operation := found[1].upper()) not in _OWN:
+        return False
+    start = found.end()
+    end, quoted, outside = _hlasm_field(line, start, False)
+    operand, wide = line[start:end], start == len(line) or line[start - 2:start] == "  "
+    signs = re.search(r"[,('=*].", operand) is not None
+    if len(operation) > 4 and not wide:  # one blank is enough to reach column 16
+        return (operation in _NO_WORDS or signs and not quoted and outside.count("(") == outside.count(")")
+                or operation in ("AMODE", "RMODE") and line.partition(" ")[0] in names)
+    return wide and (operation in _NO_WORDS or signs or operand in names or re.search(r"\d", operand) is not None
+                     or operation == "END" and not operand)
+
+
+def _is_behind(line: str) -> bool:
+    """Whether a line that begins behind column 16 can be a statement, and not the next operand."""
+    words = line.split(None, 2)
+    return line[15:16] == " " and _OPERATION_RE.fullmatch(words[0]) is not None and (len(words) > 1 or words[0].upper() in _OWN)
+
+
+def _hlasm_statement(lines: Sequence[str], first: int, names: AbstractSet[str]) -> tuple[int, list[str]] | None:
     """Where the statement that begins in this line ends, and its new lines. It is read without regard to
     columns: an operand ends at its first blank, and behind a comma the next line belongs to it when that can
-    be nothing else. None when there are two ways to read it."""
+    be nothing else. None when there are two ways to read it. `names`: what stands in column 1 of the text."""
     found = _HEAD_RE.match(lines[first])
     # The operands of EXEC CICS and EXEC SQL have blanks between them.
     if found is None or found[1].upper() == "EXEC" or _OPERATION_RE.fullmatch(found[1]) is None:
@@ -175,14 +218,21 @@ def _hlasm_statement(lines: Sequence[str], first: int) -> tuple[int, list[str]] 
                  and not lines[at + 1][:15].strip() and lines[at + 1].strip() != "")
         text, end = line[:_LAST] if right else line, start
         if operation not in _NO_OPERAND:
-            end, quoted, _ = _hlasm_field(text, start, quoted)
-            if _JOINED_MARK_RE.fullmatch(text, start, end) and not right and _only_operand(lines, at + 1):
+            end, still, _ = _hlasm_field(text, start, quoted)
+            if end > _LAST and line[_LAST] not in _NO_MARK:
+                # The operand fills the line. In column 72 stands more of it, or a mark, with a name of the text behind it?
+                if len(line) == _LAST + 1 and line[_LAST - 1] == ",":
+                    text, end = line[:_LAST], _LAST  # a mark, if an operand follows
+                elif len(line) == _LAST + 1 or len(line) == RECORD and line[_LAST + 1:].isalnum():
+                    return None
+            elif _JOINED_MARK_RE.fullmatch(text, start, end) and not right and _only_operand(lines, at + 1):
                 end -= 1
+            quoted = still
         operand += text[start:end]
         remark = text[end:].strip()
         filled, comma = right and end == _LAST, operand.endswith(",") and operand != ","
-        # A keyword behind a blank: a remark, or the next operand of a macro call?
-        if _KEYWORD_RE.match(remark) and (comma or operation not in _ORDINARY):
+        # Behind the blank: a remark, or the next operand?
+        if _goes_on(remark, comma) or _KEYWORD_RE.match(remark) and (comma or operation not in _ORDINARY):
             return None
         if (comma or len(line) == _LAST + 1) and (lone := _LONE_MARK_RE.fullmatch(remark)):
             remark = lone[1]
@@ -191,10 +241,12 @@ def _hlasm_statement(lines: Sequence[str], first: int) -> tuple[int, list[str]] 
         at += 1
         if not (filled or comma):
             break
-        if quoted and not filled or not right and not _only_operand(lines, at):
+        if quoted and not filled or not right and not _only_operand(lines, at) or comma and right and _is_behind(lines[at]):
             return None
         start = len(lines[at]) - len(lines[at].lstrip()) if comma and not quoted else 15
-    if quoted or right:
+    outside = _hlasm_field(operand, 0, False)[2]
+    if (quoted or right or outside.count("(") != outside.count(")")
+            or line[_LAST:_LAST + 1].strip() and not _is_own(lines, at, names)):
         return None
     above = list[str]()
     if ordinary := operation in _ORDINARY:
@@ -219,31 +271,36 @@ def _hlasm_columns(lines: list[str]) -> list[str]:
     reader.read(cards)
     if reader.check.skipped or not _OTHER_LINES.isdisjoint(read.operation for read in reader.out):
         return lines
-    begins = [read.number for read in reader.out]
+    begins, names = [read.number for read in reader.out], {line.partition(" ")[0] for line in cards} - {""}
     for number in sorted({finding.line for finding in reader.check.findings} | _too_long(cards)):
         if cards[number - 1].startswith(("*", ".*")):
-            behind = "".join(cards[number:number + 1])
-            if number > text.at and (behind[:15].strip() or not behind):  # else the comment goes on there
-                text.replace(number - 1, number, _shorter(cards[number - 1]))
+            line, behind = cards[number - 1], "".join(cards[number:number + 1])
+            # Else the comment can go on there, or it is a statement, as *PROCESS is for the assembler.
+            if (number > text.at and (behind[:15].strip() or not behind) and line[1:2] in _BORDER
+                    and (not line[_LAST:_LAST + 1].strip() or not line.strip(_BORDER) or _is_own(cards, number, names))):
+                text.replace(number - 1, number, _shorter(line))
         elif place := bisect_right(begins, number):
             while place > 1 and _only_operand(cards, begins[place - 1] - 1):
                 place -= 1
             first = begins[place - 1] - 1
-            if first >= text.at and (read := _hlasm_statement(cards, first)):
+            if first >= text.at and (read := _hlasm_statement(cards, first, names)):
                 text.replace(first, *read)
     return text.whole()
 
 
 def _hlasm_labels(lines: list[str]) -> list[str]:
-    """The labels that the check calls wrong, in their form. Alone in its line one gets DS 0H, if a branch goes to it and a
-    machine instruction follows: before data that would give it another length, before a macro perhaps another address,
-    and a field that has lost its DS is no place in the code."""
+    """The labels that the check calls wrong, in their form. With a colon it is one if a statement uses it: any other
+    can be the first word of a remark. Alone in its line one gets DS 0H, if a branch goes to it and a machine
+    instruction follows: before data that would give it another length, before a macro perhaps another address, and a field
+    that has lost its DS is no place in the code."""
     told = _texts("hlasm", lines)
     reader = _HlasmReader(Check("HLASM"))
     reader.read(lines)
     names, new = Counter(_meant_label(read) or read.name for read in reader.out), list(lines)
-    targets = {name for read in reader.out if read.operation in _MACHINE and read.operation[0] in "BJ"
-               for name in _SYMBOL_RE.findall(read.operand.upper())}
+    uses = [(read.operation, set(_SYMBOL_RE.findall(_hlasm_field(read.operand.upper(), 0, False)[2])))
+            for read in reader.out if read.operation in _MACHINE | _WITH_SYMBOLS | {"DC"}]
+    used = set[str]().union(*(names for _, names in uses))
+    targets = set[str]().union(*(names for operation, names in uses if operation in _MACHINE and operation[0] in "BJ"))
     for read, behind in zip_longest(reader.out, reader.out[1:]):
         label, line = _meant_label(read), lines[read.number - 1]
         if _LABEL.format(label) not in told or names[label] > 1:
@@ -252,7 +309,7 @@ def _hlasm_labels(lines: list[str]) -> list[str]:
             indent = len(line) - len(line.lstrip())
             line = line[indent:indent + len(label)] + " " * indent + line[indent + len(label):]
         elif read.operation:
-            line = line.replace(":", " ", 1)
+            line = line.replace(":", " ", 1) if label in used else line
         elif label in targets and behind and behind.operation in _MACHINE and _card(line).upper() == read.name:
             head = f"{line[:len(label)]:<8} DS    0H"
             line = head + line[len(head):] if len(head) <= _LAST else line
@@ -260,9 +317,14 @@ def _hlasm_labels(lines: list[str]) -> list[str]:
     return new
 
 
+def _all_registers(operation: str) -> bool:
+    """Whether the last operand of a machine instruction is a register, and no address or number."""
+    return operation in _REGISTERS or operation in _MACHINE and operation.endswith("R") and operation != "TR"
+
+
 def _hlasm_registers(lines: list[str]) -> list[str]:
-    """An EQU for each register name that is used and not defined, when the check is certain of one of them and
-    the module does not number them in a way of its own."""
+    """An EQU for each register name that is used and not defined, when the check is certain of one of them, one is
+    used as a register, and the module does not number them in a way of its own."""
     if _texts("hlasm", lines).isdisjoint(_UNDEFINED.format(f"R{number}") for number in range(16)):
         return lines
     reader = _HlasmReader(Check("HLASM"))
@@ -270,7 +332,14 @@ def _hlasm_registers(lines: list[str]) -> list[str]:
     own = {name: (read.operation, read.operand.split(",")[0]) for read in reader.out
            if _REGISTER_RE.fullmatch(name := _meant_label(read) or read.name)}
     ends = [read.number for read in reader.out if read.operation == "END"]
-    if len(ends) != 1 or any(told != ("EQU", name[1:]) for name, told in own.items()):
+    # Behind LR, for USING or in the brackets of an address it is one; MVC R1,R2 alone can mean two fields that are not there.
+    certain = any(_all_registers(read.operation) and _USED_RE.match(read.operand.upper())
+                  or read.operation in _OWN and (_USED_RE if read.operation == "USING" else _AS_BASE_RE).search(read.operand.upper())
+                  for read in reader.out)
+    # And with an EQU nobody would see that B R1 is no BR R1.
+    wrong = any(read.operation in _MACHINE and not _all_registers(read.operation)
+                and _REGISTER_RE.fullmatch(read.operand.upper().rpartition(",")[2]) for read in reader.out)
+    if wrong or not certain or len(ends) != 1 or any(told != ("EQU", name[1:]) for name, told in own.items()):
         return lines
     used = {name for read in reader.out
             for name in _USED_RE.findall(_hlasm_field(read.operand.upper(), 0, False)[2])}
@@ -281,20 +350,27 @@ def _hlasm_registers(lines: list[str]) -> list[str]:
 
 # ---- REXX -------------------------------------------------------------------------------------
 
-_PLAIN_MARK_RE = re.compile(r"(?<=/)/\*|/\*(?=[,).;'\"])")
+# A /* that opens no comment for certain: in the sign of a comment in JCL, in quotes, and before a comma or a bracket.
+_PLAIN_MARK_RE = re.compile(r"(?<=/)/\*|(?<=')/\*(?=')|(?<=\")/\*(?=\")|/\*(?=[,;)])")
 _RUN_RE = re.compile(r"([-*=_+#. ])\1{3,}")
 _TEMPLATE_RE = re.compile(r"\b(?:PARSE|PULL|ARG)\b(?!\()", re.IGNORECASE)  # a string there is a pattern
+_NAMED_RE = re.compile(r"\b(?:CALL|SIGNAL|ADDRESS)\s*$", re.IGNORECASE)  # and behind these it is a name
+# An exec that reads its own lines, and not only the one that has failed.
+_OWN_LINES_RE = re.compile(r"\bSOURCELINE\b(?!\s*\(\s*SIGL\s*\))", re.IGNORECASE)
 
 
 def _rexx_comments(lines: list[str]) -> list[str]:
-    """A /* that is plainly the text of a comment gets a blank, so that the comment ends at its first */."""
+    """A /* that is plainly the text of a comment gets a blank, so that the comment ends at its first */. With more behind
+    that in the line, or with another */ before the next comment, this need not be the end that was meant; a line that
+    begins with the sign can be a comment of its own; and behind a / the sign is the text of a comment that has ended."""
     code, at = "\n".join(lines), 0
     while (opened := next((start for kind, start, _ in _rexx_parts(code[at:]) if kind == "open"), None)) is not None:
         at += opened
         start, end = at + 2, code.find("*/", at + 2)
-        text = code[start:end]
-        marks = text.count("/*")
-        if end < 0 or not marks or "\n" in text and len(_PLAIN_MARK_RE.findall(text)) < marks:
+        text, behind = code[start:end], code[end + 2:]
+        marks, following = text.count("/*"), _REXX_COMMENT_RE.search(behind)
+        if (end < 0 or not marks or len(_PLAIN_MARK_RE.findall(text)) < marks or behind.partition("\n")[0].strip()
+                or following is not None and following[0] == "*/" or re.search(r"\n\s*//?\*", text) or code[:at].endswith("/")):
             break
         new = text.replace("/*", "/ *")
         if "\n" not in text and new.endswith(" " * (marks + 1)):
@@ -308,14 +384,15 @@ def _rexx_records(lines: list[str]) -> list[str]:
     code, out, first, last = "\n".join(lines), list[str](), 0, ""
     for kind, start, end in _rexx_parts(code):
         if code[start:end] == "\n" and last != ",":
-            out += _rexx_clause(code[first:start].split("\n"))
+            out += _rexx_clause(code[first:start].split("\n"), first == 0)
             first = end
         if kind not in ("blank", "comment"):
             last = code[start:end]
-    return [*out, *_rexx_clause(code[first:].split("\n"))]
+    return [*out, *_rexx_clause(code[first:].split("\n"), first == 0)]
 
 
-def _rexx_clause(lines: list[str]) -> list[str]:
+def _rexx_clause(lines: list[str], top: bool) -> list[str]:
+    """`top`: the first of these lines is the first one of the exec."""
     at = 0
     while at < len(lines):
         behind = len(lines) - at - 1  # so many lines stay as they are, whatever becomes of this one
@@ -323,7 +400,7 @@ def _rexx_clause(lines: list[str]) -> list[str]:
         while at < len(new) - behind:
             if len(new[at]) <= RECORD:
                 at += 1
-            elif (step := _rexx_line(new, at)) is not None:
+            elif (step := _rexx_line(new, at, top)) is not None:
                 at, new = step
             else:
                 break
@@ -333,7 +410,7 @@ def _rexx_clause(lines: list[str]) -> list[str]:
     return lines
 
 
-def _rexx_line(lines: list[str], at: int) -> tuple[int, list[str]] | None:
+def _rexx_line(lines: list[str], at: int, top: bool) -> tuple[int, list[str]] | None:
     """The text with less of this line in one line, and from where on to look at it again."""
     begin, line = sum(len(before) + 1 for before in lines[:at]), lines[at]
     code = "\n".join(lines)
@@ -356,7 +433,10 @@ def _rexx_line(lines: list[str], at: int) -> tuple[int, list[str]] | None:
         signs = signs[:len(signs) - 1 - signs[-2::-1].index("\n")] if "\n" in signs[:-1] else []
         clause -= 1
     indent = len(line) - len(line.lstrip())
-    if kind == "comment" and start > indent and end == len(line):
+    top = top and not clause  # line 1 says that this is an exec: nothing goes before it, and a remark in it is divided
+    if top and kind == "comment" and line[:max(0, start)].rstrip().endswith(","):
+        return None
+    if not top and kind == "comment" and start > indent and end == len(line):
         remark = " " * max(0, min(indent, RECORD - end + start)) + line[start:]
         return clause, [*lines[:clause], remark, *lines[clause:at], line[:start].rstrip(), *lines[at + 1:]]
     if kind == "comment":
@@ -369,7 +449,9 @@ def _rexx_line(lines: list[str], at: int) -> tuple[int, list[str]] | None:
         alone = any(part == "string" and last - first > RECORD - len(lead) for part, first, last in parts)
         broken = None if alone else _rexx_break(line, parts, lead)
         broken = broken or (None if template else _rexx_cut(line, parts, lead))
-    return None if broken is None else (at, [*lines[:at], *broken, *lines[at + 1:]])
+    if broken is None or top and "REXX" in line.upper() and "REXX" not in broken[0].upper():
+        return None
+    return at, [*lines[:at], *broken, *lines[at + 1:]]
 
 
 def _rexx_break(line: str, parts: Sequence[tuple[str, int, int]], lead: str) -> tuple[str, str] | None:
@@ -397,8 +479,8 @@ def _rexx_cut(line: str, parts: Sequence[tuple[str, int, int]], lead: str) -> tu
     blank in it can stand."""
     for kind, start, end in reversed(parts):
         cut = line.rfind(" ", start + 1, RECORD - 6) + 1
-        if (kind == "string" and line[end:end + 1].upper() not in ("X", "B") and cut > len(lead) + 1
-                and line[start + 1:cut].strip() and line[cut:end - 1].strip()):
+        if (kind == "string" and line[end:end + 1].upper() not in ("X", "B", "(") and cut > len(lead) + 1
+                and not _NAMED_RE.search(line[:start]) and line[start + 1:cut].strip() and line[cut:end - 1].strip()):
             return f"{line[:cut]}{line[start]} || ,", f"{lead}{line[start]}{line[cut:]}"
     return None
 
@@ -413,9 +495,15 @@ def _jcl_comment(text: str, column: int) -> list[str]:
     return _wrapped(text, "//* ")
 
 
+def _jcl_remark(line: str) -> bool:
+    """Whether a line of comment is nothing else: with a letter or a sign behind the //*, or with the %% of a variable, it
+    can be a statement for JES3, or for a scheduler."""
+    return line[3:4] in ("", " ", "*", "-", "=", "_") and "%%" not in line
+
+
 def _jcl_shorter(line: str) -> list[str]:
     text = line[3:]
-    if len(line) <= RECORD or text[:1].isalpha():  # with a letter there it can be a statement for JES3
+    if len(line) <= RECORD or not _jcl_remark(line):
         return [line]
     return _wrapped(text.strip(), "//*" + " " * max(1, len(text) - len(text.lstrip())))
 
@@ -448,24 +536,29 @@ def _jcl_statement(lines: Sequence[str], numbers: Sequence[int]) -> list[str] | 
     found = _JCL_HEAD_RE.match(lines[numbers[0] - 1])
     if found is None:
         return None
-    parts = list[_Part]()
+    parts, operand = list[_Part](), ""
     for number in numbers:
         line = lines[number - 1]
         start = found.end() if number == numbers[0] else len(line) - len(line[2:].lstrip())
         end, quoted = _operand_end(line, start, False)
         comma, remark = line[start:end].endswith(","), line[end:].strip()
         if (not line.startswith("//") or quoted or start == len(line) or number != numbers[-1] and not comma
-                or _KEYWORD_RE.match(remark)):
+                or _goes_on(remark, comma) or _KEYWORD_RE.match(remark)
+                # A sign in column 72 behind the operand can be a mark, and words behind column 16 can be a remark.
+                or len(line) == end == _LAST + 1 and line[_LAST] not in _NO_MARK
+                or operand and start > 15 and _balanced(operand) and not (line[start] in "('" and found[1] == "JOB"
+                                                                       or _KEYWORD_RE.match(line, start))):
             return None
+        operand += line[start:end]
         parts.append(_Part(line[:start] if start < 16 or number == numbers[0] else _NEXT, line[start:end], remark,
                            len(line) - len(line[end:].lstrip())))
     laid = _laid_out(parts, _NEXT, _jcl_comma, _jcl_comment)
-    if laid is None:
+    comments = [lines[number - 1] for number in range(numbers[0], numbers[-1]) if number not in numbers]
+    if laid is None or not _balanced(operand) or not all(map(_jcl_remark, comments)):
         return None
-    between = [part for number in range(numbers[0], numbers[-1]) if number not in numbers
-               for part in _jcl_shorter(lines[number - 1])]
-    # Nothing may stand before a JOB statement.
-    return [*laid[1], *laid[0], *between] if found[1] == "JOB" else [*between, *laid[0], *laid[1]]
+    between = [part for line in comments for part in _jcl_shorter(line)]
+    # Nothing may stand before a JOB statement, or before the first one of a procedure.
+    return [*laid[1], *laid[0], *between] if found[1] in ("JOB", "PROC") else [*between, *laid[0], *laid[1]]
 
 
 # ---- all of them ------------------------------------------------------------------------------
@@ -507,14 +600,14 @@ def repaired(form: str, lines: Sequence[str]) -> Repaired:
     text is of another language, all lines stay as they are."""
     text, changed = [line.rstrip(" ") for line in lines], list[str]()
     check = check_script(form, "\n".join(text))
-    # With a number in its first line an exec is read without the columns 73 to 80.
-    numbered = form == "rexx" and any(_card(line) != line for line in text[:1])
-    if check is not None and check.language == form.upper() and not numbered:
+    # With a number in its first line an exec is read without the columns 73 to 80, and some execs read their own lines.
+    kept = form == "rexx" and (any(_card(line) != line for line in text[:1]) or _OWN_LINES_RE.search("\n".join(text)))
+    if check is not None and check.language == form.upper() and not kept:
         for step, words in _STEPS.get(form, ()):
             new = step(step(text))  # a line that was read as part of the one before can have a fault of its own
-            if new != text:
+            after = check_script(form, "\n".join(new))
+            # A finding that is gone because the check now skips its rule is not put right: dots that begin a line of comment.
+            if new != text and after is not None and after.skipped.keys() <= check.skipped.keys():
                 changed.append(f"{words} ({_where(text, new)})")
-                text = new
-        if changed:
-            check = check_script(form, "\n".join(text))
+                text, check = new, after
     return Repaired(tuple(text if changed else lines), tuple(changed), tuple(check.findings) if check else ())

@@ -25,8 +25,8 @@ type Found = tuple[str, str]  # the line of the program that a message speaks of
 
 WRONG_MAX, TOLD_MAX = 5, 10  # findings before a job, and messages
 _FURTHER = 4  # columns by which the later lines of a message are indented more than its first one
-_LINE_MAX = 255  # columns that are read of a line
-_CONTROL = r"[ 01+-]?\s*"  # before a message: the sign for the printer, and blanks
+_LINE_MAX = 255  # columns that are told of a line
+_CONTROL = r"[ 01+-]?"  # before a message: the sign for the printer. In the listing of a compiler it can be any character
 # The last letter of a code says how bad it is. An I tells nothing that went wrong.
 _RUN_TIME_RE = re.compile(r".?\s*((?:CEE|IGZ|IBM|EDC|FOR)[0-9]{4}[WESC]\s+\S.*)")
 # Where an error was at run time: the name of a program, the number of the line if the program has it, and addresses. Those and a relative
@@ -82,8 +82,8 @@ def _fault(held: Held, program: Sequence[str]) -> str | None:
 
 
 def _refused(held: Held, left: Left) -> list[str]:
-    """What the steps that make a program ready said against it: the messages that the file names, and those of the binder."""
-    found = [*_named(held, left, making=True)]
+    """What the system said against a program that did not run: the messages that the file names, and those of the binder."""
+    found = [*_named(held, left)]
     if "binder" in held:
         uses: dict[str, int] = {}
         for number, line in enumerate(form.codes(held, left.program), 1):
@@ -95,19 +95,18 @@ def _refused(held: Held, left: Left) -> list[str]:
 
 
 def _refused_part(held: Held, left: Left) -> list[str]:
-    return _told(_named(held, left, making=False))
+    return _told(_named(held, left))
 
 
-def _named(held: Held, left: Left, *, making: bool) -> Iterator[Found]:
+def _named(held: Held, left: Left) -> Iterator[Found]:
+    """The messages of every step. One that makes a program ready can end well in spite of them."""
     counted = form.counted(held, left.program)
     for one in held.get("refused", ()):
-        if form.before(held, one["in"]) is not making:
-            continue
-        line = one.get("line", "")
-        front = _CONTROL + (r"(?:[0-9]+\s+)?" if line.startswith(form.LINE) else "")
+        line, shared = one.get("line", ""), one["in"] == form.SAID  # the program writes there too
+        front = (_CONTROL if shared else ".?") + r"\s*" + (r"(?:[0-9]+\s+)?" if line.startswith(form.LINE) else "")
         starts = functools.partial(form.find, one["messages"], front=front, first=True)
-        # The program can write to the same file, and what it writes next is no part of a message.
-        for above, begun, text in _messages(left.data_set(one["in"]), starts, goes_on=one["in"] != form.SAID):
+        # What the program writes next is no part of a message.
+        for above, begun, text in _messages(left.whole(one["in"]), starts, goes_on=not shared):
             at = form.find(f"{line}*", begun) if line else None
             shown = _shown(left.program, _numbered(counted, at[1])) if at else ""
             yield shown or (above if "above" in one and form.begins(one["above"], text) else ""), text
@@ -117,15 +116,15 @@ def _messages(lines: Iterable[str], starts: Callable[[str], tuple[int, str] | No
     """Of each message the line above it, its first line as it stands, and its text from the identifier on, whose column `starts` tells."""
     found: list[tuple[str, int, list[str]]] = []
     before, more = "", False
-    for line in (one[:_LINE_MAX].rstrip() for one in lines):
+    for line in map(str.rstrip, lines):
         if line and (at := starts(line)):
             found.append((before.strip(), at[0], [line]))
             more = goes_on
         elif line and (more := more and len(line) - len(line.lstrip()) >= found[-1][1] + _FURTHER):
-            found[-1][2].append(line)
-        before = line
+            found[-1][2].append(line[:_LINE_MAX])
+        before = line[:_LINE_MAX]
     for above, column, (first, *others) in found:
-        yield above, first, " ".join(" ".join([first[column:], *others]).split())
+        yield above, first[:_LINE_MAX], " ".join(" ".join([first[column:column + _LINE_MAX], *others]).split())
 
 
 def _numbered(counted: Sequence[int], number: str) -> int | None:

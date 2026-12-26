@@ -386,6 +386,10 @@ class TaskStore:
         agreed to last, else the newest proposal. Raises `Damaged`."""
         return self._read(f"{_MEANT} ORDER BY {_FIRST}", (owner, code))
 
+    def waits(self, owner: str, code: str) -> Task | None:
+        """The user's proposal with this code, also beside a task with the same one. Raises `Damaged`."""
+        return self._read(f"{_MEANT} AND state = 'proposed' ORDER BY {_FIRST}", (owner, code))
+
     def newest(self, owner: str, most: int, *, mine: bool) -> tuple[Listed, ...]:
         """This user's tasks and proposals, and unless `mine` also what others agreed to, the newest first."""
         with self._lock:

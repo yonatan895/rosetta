@@ -284,8 +284,15 @@ class RunSession:
 
     def data_set(self, run: Run, kind: str, keep: int) -> list[str]:
         """The first `keep` lines. An error, also "not found" for a name that was just listed, says nothing of the run."""
+        return _first(lambda on_line: self._each_line(run, kind, on_line), keep)
+
+    def all_of(self, run: Run, kind: str) -> tuple[list[str], bool]:
+        """Every line with all its columns, and whether these are all lines: of a longer data set only the first 2 MB are read."""
+        return _all(lambda on_line: self._each_line(run, kind, on_line))
+
+    def _each_line(self, run: Run, kind: str, on_line: Callable[[str], bool]) -> End:
         try:
-            return _first(lambda on_line: self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES), keep)
+            return self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES)
         except SourceNotFound as exc:
             raise UpstreamError("a data set of the run could not be read") from exc
 
@@ -325,9 +332,15 @@ class RunSession:
 
     def job_file(self, job: SpoolJob, file: int, keep: int | None = None) -> list[str]:
         """The first `keep` lines of one output file, by its number, or all."""
-        only = replace(job, files={"": file})
+        return _first(lambda on_line: self._each_spool_line(job, file, on_line), keep)
+
+    def all_of_file(self, job: SpoolJob, file: int) -> tuple[list[str], bool]:
+        """`all_of` one output file."""
+        return _all(lambda on_line: self._each_spool_line(job, file, on_line))
+
+    def _each_spool_line(self, job: SpoolJob, file: int, on_line: Callable[[str], bool]) -> End:
         try:
-            return _first(lambda on_line: self._at().each_spool_line(only, "", on_line, _READ_MAX_BYTES), keep)
+            return self._at().each_spool_line(replace(job, files={"": file}), "", on_line, _READ_MAX_BYTES)
         except SourceNotFound as exc:
             raise NotShown("a file of the job's output could not be read") from exc
 
@@ -343,6 +356,19 @@ class RunSession:
     def delete_output(self, job: SpoolJob) -> None:
         with contextlib.suppress(DeletionAsked):  # nothing here waits for it
             self._at().delete_output(job)
+
+
+def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]:
+    lines: list[str] = []
+
+    def on_line(line: str) -> bool:
+        lines.append(line)
+        return True
+
+    end = read(on_line)
+    if end is End.NOT_READ:
+        raise UpstreamError("an output of the run was not read to its end")
+    return lines, end is End.WHOLE
 
 
 def _first(read: Callable[[Callable[[str], bool]], End], keep: int | None) -> list[str]:

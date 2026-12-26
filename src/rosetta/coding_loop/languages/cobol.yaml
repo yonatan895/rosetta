@@ -17,8 +17,8 @@ writes_with: DISPLAY
 # The options of the step COB are short forms, because a PARM has 100 characters. TEST and NOOPT let a message at run time name the line that
 # failed, and SSR lets a wrong subscript be such a message. OBJ, NOD and NOTERM ask for an object module and for nothing that needs a DD
 # statement more. NODYN lets a program find another one of its source. OUT keeps what a program displays apart from the messages, and from
-# those of a sort. NONUM numbers the lines as they stand. The others keep the listing short, so that no message is behind the lines that are
-# read. All else is as the system's owners set it.
+# those of a sort. NONUM numbers the lines as they stand. F(E) prints no message below E: change it together with `refused`. The others keep the
+# listing short. All else is as the system's owners set it.
 steps: |
   //COB      EXEC PGM=IGYCRCTL,REGION=0M,TIME=(1,0),
   //             PARM=('TEST,NOOPT,SSR,OBJ,NOD,NOTERM,NODYN,OUT(SAID)',
@@ -95,8 +95,9 @@ wrong:
   - begins: ["{CBL,PROCESS} {F,NOF,FLAG,NOFLAG}", "{CBL,PROCESS} *[ ,]{F,NOF,FLAG,NOFLAG}"]
     tell: FLAG can hide messages of the compiler.
 
-# The messages with which the system refuses a program, or goes on without a part of it. A test never passes with one. `in` is the data set,
-# `line` the place of the line's number in the message, and `above` the messages that have the statement in the line before them.
+# The messages with which the system refuses a program, or goes on without a part of it. A test never passes with one, also of a step that ended
+# well, nor where the data set is missing or longer than the 2 MB that are read of it. `in` is the data set, `line` the place of the line's
+# number in the message, and `above` the messages that have the statement in the line before them.
 refused:
   - in: LISTING
     messages: IGY??????-[ESU]

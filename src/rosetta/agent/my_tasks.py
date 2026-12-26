@@ -17,6 +17,7 @@ from rosetta.agent import job_orders, program_orders
 from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.coding_loop.texts import LISTED
 from rosetta.goals.texts import LISTED as GOALS_LISTED
+from rosetta.retrieve.hebrew import has_hebrew
 from rosetta.zos_names import ZOS_SYSTEM
 
 JOBS_MOST: Final = 5  # of each system
@@ -60,10 +61,10 @@ def order(message: str, systems: Sequence[str], programs: Collection[str], owner
 
 def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], goals: Sequence[Mine] | None, at: str) -> tuple[str, list[str]]:
     """The whole answer and the orders that it offers, from what each connector replied, or what is said in its place. `goals` is None
-    when they could not be read. What is not in the list is said."""
+    when they could not be read. What is not in the list is said, but of a system with a task in it not that no job is kept there."""
     mine, jobs, marks = list(goals or ()), [], []
     unread = [NO_GOALS] if goals is None else []
-    notes = [MORE_GOALS] if len(mine) >= GOALS_LISTED else []
+    notes, no_job = [MORE_GOALS] if len(mine) >= GOALS_LISTED else [], dict[str, str]()
     for call, reply in replies:
         if isinstance(reply, str):
             unread.append(reply if reply in (job_orders.DRY_RUN, job_orders.NO_TIME) else job_orders.NO_ANSWER_READ.format(system=call.system))
@@ -78,8 +79,13 @@ def answer(replies: Sequence[tuple[job_orders.Call, Mapping[str, Any] | str]], g
         jobs += rows[:JOBS_MOST]
         if rows:
             marks.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="jobs", at=at))
-        if len(rows) > JOBS_MOST or not rows:
-            notes.append(REST.format(system=call.system) if rows else reply["text"])
+        if len(rows) > JOBS_MOST:
+            notes.append(REST.format(system=call.system))
+        elif reply.get("rows") is None:
+            notes.append(reply["text"])
+        elif not rows:
+            no_job[call.system] = reply["text"]
+    notes += [text for system, text in no_job.items() if all(one.system != system for one in mine)]
     mine.sort(key=lambda one: one.at, reverse=True)
     jobs.sort(key=lambda one: one.at, reverse=True)
     parts = ["\n".join(marks)] if marks else []
@@ -102,6 +108,10 @@ def table(rows: Sequence[Mine], heads: Sequence[str] = _HEADS) -> str:
 
 
 def _as_it_stands(text: str) -> str:
-    """A user's words in a cell, none of which can be a sign of the page: a link, a picture, another column."""
+    """A user's words in a cell, none of which can be a sign of the page: a link, a picture, another column. A table reads a bar behind two
+    backslashes as another column, so a blank stands between a backslash of the user's and a bar. The page lays a cell out from left to
+    right, so words with Hebrew among them are set apart as a line that is read from right to left."""
     fence = "`" * (1 + max(map(len, re.findall("`+", text)), default=0))
-    return f"{fence} {text} {fence}".replace("|", "\\|") if text else ""
+    if has_hebrew(text):
+        text = f"\N{RIGHT-TO-LEFT ISOLATE}{text}\N{POP DIRECTIONAL ISOLATE}"
+    return f"{fence} {text} {fence}".replace("\\|", "\\ |").replace("|", "\\|") if text else ""

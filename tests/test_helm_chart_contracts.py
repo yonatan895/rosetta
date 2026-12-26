@@ -4704,6 +4704,8 @@ REFUSED = {
         (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-read"}),
         (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-audit"}),
         (DECIDES, {"zosRead.securityProductDecides": ["datasets"], "zosRead.datasetAllowlist": [], "zosRead.libraryAllowlist": ["TEAM"]}),
+        ("DEPARTMENT_KEY_GROUPS needs groupStatement.secretName",
+         {"groupStatement.secretName": "", "tunables.agent.CALLER_MODEL_KEYS_ENABLED": True, "tunables.agent.DEPARTMENT_KEY_GROUPS": "A=a"}),
         ("ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose",
          {"ingest.generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}}),
     ],
@@ -4818,6 +4820,15 @@ def test_the_agents_own_secret_for_a_gateway_is_none_of_the_other_secrets():
         wanted = {f"toolResearch.{gateway}.secretName must differ from " for gateway, name in zip(others, taken, strict=True) if name}
         messages = refusals(values)
         assert {start for start in wanted if any(message.startswith(start) for message in messages)} == wanted, taken
+
+
+def test_the_team_model_key_is_none_of_the_keys_of_others():
+    """Each gateway holds this list itself and refuses in the same words, so each is asked without the other."""
+    for other, key in itertools.product(("splunk", "gitlab"), ("api-key", "llm-api-key", "embed-api-key", "rerank-api-key", "context-llm-api-key")):
+        values = _everything()
+        for path, value in {f"teamTools.{other}.enabled": False, "gateway.apiKeySecretKey": "api-key", "teamTools.model.apiKeySecretKey": key}.items():
+            set_path(values, path, value)
+        assert OWN_KEY in refusals(values), (other, key)
 
 
 def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):

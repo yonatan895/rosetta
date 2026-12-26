@@ -44,7 +44,7 @@ _SHORT_RE = re.compile(r"[A-Z#$][A-Z0-9#$]{0,6}")
 _STATEMENT_RE = re.compile(r"//(\S*) +(EXEC|DD) +(\S.*)")
 _GOES_ON_RE = re.compile(r"// {1,13}(\S.*)")
 _OPERANDS_RE = re.compile(r"(?:[^\s']|'[^']*')*")
-_OF_THE_RUN_RE = re.compile(r"\bDSN(?:AME)?=@WORK@\.@ID@\.([^,\s()]*)")
+_OF_THE_RUN_RE = re.compile(r"\bDSN(?:AME)?='?@WORK@\.@ID@\.([^,\s()']*)")
 _TEMPORARY_RE = re.compile(r"\bDSN(?:AME)?=&&([^,\s()]*)")
 _PART_RE = re.compile(rf"\[[^\]]+\]|{LINE}|.")
 _WHOLE_RE = re.compile(r"(?:[^\[\]{}]|\[[^\[\]{}]+\]|\{(?:[^\[\]{}]|\[[^\[\]{}]+\])+\})+")
@@ -104,12 +104,12 @@ def _cond(tests: Sequence[str], after: str) -> list[str]:
 def starts(held: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The ways to start a program, each with its `pgm` and `parm`, and all but the last with `has`. The argument is the PARM, if the steps do
     not have it."""
-    return [{"pgm": "PROGRAM", "parm": "" if ARGUMENT in held["steps"] else ARGUMENT, **one} for one in _many(held.get("start", {}))]
+    return [{"pgm": "PROGRAM", "parm": "" if ARGUMENT in _sent(held) else ARGUMENT, **one} for one in _many(held.get("start", {}))]
 
 
-def before(held: Mapping[str, Any], kind: str) -> bool:
-    """Whether a step that makes a program ready writes this data set of the run, and not the program's own step."""
-    return _kinds(held["steps"])[kind]
+def _sent(held: Mapping[str, Any]) -> str:
+    """The steps without their comments, which no job has."""
+    return "\n".join(line for line in held["steps"].splitlines() if not line.startswith("//*"))
 
 
 def codes(held: Mapping[str, Any], program: Sequence[str]) -> list[str]:
@@ -317,6 +317,8 @@ def _check_steps(held: Mapping[str, Any]) -> None:
             continue
         if not (line.isascii() and line.isprintable()):
             raise Mistake(place, "a tab or a character outside ASCII stands here", number)
+        if line.startswith(ARGUMENT):
+            raise Mistake(place, f"{ARGUMENT} cannot begin a line, because one that looks like JCL would end the data. Write a blank before it", number)
         if not LONGEST.keys() >= set(_PLACE_RE.findall(line)) or "@" in _PLACE_RE.sub("", line):
             raise Mistake(place, f"an @ stands only around these names: {', '.join(LONGEST)}. {GO} has a line of its own", number)
         comma = re.fullmatch(r"//\S* +EXEC .*[^,]", line) is not None
@@ -384,7 +386,7 @@ def _check_start(held: Mapping[str, Any]) -> None:
         parm = one["parm"]
         if re.fullmatch("[ -%(-~]*", parm) is None or len(parm.replace(ARGUMENT, "X" * LONGEST["ARGUMENT"])) > PARM_MAX:
             raise Mistake((*place, "parm"), f"must be at most {PARM_MAX} characters with an argument of {LONGEST['ARGUMENT']}, without ' and &")
-        if ARGUMENT not in parm + held["steps"]:
+        if ARGUMENT not in parm + _sent(held):
             raise Mistake((*place, "parm"), f"must hold {ARGUMENT}, or the steps must: else the argument of a test is lost")
 
 
@@ -408,6 +410,11 @@ def _check_refused(held: Mapping[str, Any]) -> None:
             raise Mistake((*place, "in"), "must be the last part of a data set @WORK@.@ID@.NAME that the steps write")
         if one.get("line", LINE).count(LINE) != 1:
             raise Mistake((*place, "line"), f"must hold {LINE} once, where the number of the program's line stands")
+        _, *others = [(at, operands) for at, _, _, operands in _statements(held["steps"]) if one["in"] in _OF_THE_RUN_RE.findall(operands)]
+        for at, operands in others:
+            if re.search(r"\bDISP=\(?MOD\b", operands) is None:
+                raise Mistake(("steps",), f"what is written here would take the place of the messages that refused looks for in {one['in']}: write "
+                                          "DISP=MOD, or give it another name", at)
     for field, making, where in (("binder", True, "before"), ("run_time", False, "behind")):
         if field in held and kinds.get(held[field]) is not making:
             raise Mistake((field,), f"must be the last part of a data set @WORK@.@ID@.NAME that is written {where} {GO}")

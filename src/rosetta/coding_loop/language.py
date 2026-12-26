@@ -48,7 +48,12 @@ class Left(Protocol):
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
-        """The lines of the data set with this last part of its name in the language's steps; none when it is not there."""
+        """The first lines of the data set with this last part of its name in the language's steps, as many as an output can have; none when
+        it is not there."""
+
+    def whole(self, kind: str) -> Sequence[str]:
+        """Every line, with all its columns, of one in which the system says what it refuses. No test passes when `refused_part` asks for one
+        that is not there or that nobody can read to its end."""
 
     def log(self, ddname: str) -> Sequence[str]:
         """The lines of a file of the job's own log, a program's among them (`joblog.py`); none where the way to the system shows no log."""
@@ -85,8 +90,8 @@ class Language:
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
-    # Asked when a program ended with a return code: what the system said against a part of it. With any of it no test passes, whatever the code
-    # and the output are, because the system may have gone on without that part. Nothing in a language where it never does.
+    # Asked when a program ended with a return code: what the system said against a part of it, in any step. With any of it no test passes,
+    # whatever the code and the output are, because the system may have gone on without that part. Nothing in a language where it never does.
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain

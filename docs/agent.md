@@ -679,8 +679,8 @@ so every other text stays as it is. The [coding loop](adr/0028-coding-loop.md) u
 
 *What it changes* is only what can be read in one way. It moves an operand, a remark, a mark in column 72, a label or a comment,
 divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone and that a branch goes to. Numbers in
-columns 73 to 80 stay there; an exec with one in its first line is not changed. What the text says stays the same, and everything
-else stays a finding.
+columns 73 to 80 stay there; an exec with one in its first line, or one that reads its own lines, is not changed. What the text says
+stays the same, and everything else stays a finding.
 
 ## 6. Lifespan, pools, timeouts
 
@@ -2184,7 +2184,8 @@ one. A saved chat keeps them with the answer.
 <a id="my-tasks"></a>
 **`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
 programs of each system and twenty [goals](#goals), each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
-day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named.
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named, and so is
+one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
 
 **Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits. The last chunk of an answer from the worker
 of the goals has `goal` beside `job`, and the docs Pipe then names the service for tasks above it.
