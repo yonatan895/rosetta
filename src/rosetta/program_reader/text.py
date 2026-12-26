@@ -11,21 +11,15 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
-from rosetta.program_reader import cobol, flow, instructions
+from rosetta.program_reader import cobol, flow, instructions, statements
 from rosetta.program_reader.load_module import Module, Section, ebcdic
+from rosetta.program_reader.statements import OPENED, SERVICES
 
-SERVICES = {0: "EXCP", 1: "WAIT", 2: "POST", 3: "EXIT", 4: "GETMAIN", 5: "FREEMAIN", 6: "LINK", 7: "XCTL", 8: "LOAD", 9: "DELETE", 10: "GETMAIN or FREEMAIN", 11: "TIME", 12: "SYNCH", 13: "ABEND",
-            14: "SPIE", 18: "BLDL or FIND", 19: "OPEN", 20: "CLOSE", 21: "STOW", 22: "OPEN TYPE=J", 23: "CLOSE TYPE=T", 24: "DEVTYPE", 25: "TRKBAL", 26: "LOCATE or CATALOG", 27: "OBTAIN", 29: "SCRATCH",
-            30: "RENAME", 31: "FEOV", 34: "MGCR or QEDIT", 35: "WTO or WTOR", 36: "WTL", 40: "EXTRACT", 41: "IDENTIFY", 42: "ATTACH", 44: "CHAP", 46: "TTIMER or STIMERM", 47: "STIMER", 48: "DEQ",
-            51: "SNAP or SDUMP", 56: "ENQ or RESERVE", 57: "FREEDBUF", 60: "ESTAE", 62: "DETACH", 63: "CHKPT", 64: "RDJFCB", 68: "SYNADAF", 69: "BSP", 78: "LSPACE", 79: "STATUS", 83: "SMFWTM", 87: "DOM",
-            93: "TGET or TPUT", 95: "SYSEVENT", 96: "STAX", 99: "DYNALLOC", 107: "MODESET", 109: "ESPIE or another extended service", 110: "CICS", 112: "PGRLSE", 113: "PGFIX", 119: "TESTAUTH",
-            120: "GETMAIN or FREEMAIN", 121: "VSAM", 122: "extended LINK, LOAD or another", 130: "RACROUTE AUTH", 131: "RACROUTE VERIFY", 132: "RACROUTE LIST", 133: "RACROUTE DEFINE", 139: "CVAF"}
 ROUTINES = {160: "STORAGE OBTAIN", 204: "STORAGE RELEASE", 188: "ALESERV ADD", 192: "ALESERV DELETE", 200: "ALESERV SEARCH", 208: "DSPSERV", 304: "TIME", 312: "UCBSCAN"}  # proven by programs with their source
 MAKERS = {"5696234": "High Level Assembler", "5668962": "Assembler H 2", "5741SC1": "Assembler XF", "5734AS1": "Assembler H", "360SAS0": "Assembler F", "5655S71": "Enterprise COBOL 4", "5655G53": "Enterprise COBOL 3",
           "5655W32": "Enterprise COBOL 5", "5655EC6": "Enterprise COBOL 6", "5648A25": "COBOL for OS/390 and VM", "5688197": "COBOL for MVS and VM", "5668958": "VS COBOL II", "5740CB1": "OS/VS COBOL",
           "5655H31": "Enterprise PL/I 3", "5655W67": "Enterprise PL/I 4 or 5", "5688235": "PL/I for MVS and VM", "5668910": "OS PL/I 2", "5734PL1": "PL/I Optimizing Compiler", "5688187": "C/370",
           "5655121": "C/C++ for MVS/ESA", "5647A01": "C/C++ of OS/390", "5694A01": "XL C/C++ of z/OS 1", "5650ZOS": "XL C/C++ of z/OS 2"}
-OPENED = {0: "INPUT", 1: "RDBACK", 3: "INOUT", 4: "UPDAT", 6: "OUTINX", 7: "OUTIN", 14: "EXTEND", 15: "OUTPUT"}
 COMPARED = {15: "", 8: "E", 7: "NE", 4: "L", 2: "H", 11: "NL", 13: "NH", 1: "O", 14: "NO", 6: "LH", 9: "NLH"}
 COUNTED = COMPARED | {8: "Z", 7: "NZ", 4: "M", 2: "P", 11: "NM", 13: "NP"}
 TESTED = COMPARED | {8: "Z", 7: "NZ", 4: "M", 1: "O", 11: "NM", 14: "NO"}
@@ -38,6 +32,7 @@ NOT_SET = "set by nothing seen here"
 GOES_ON_ROOM = 120  # characters kept for the line that says where a part goes on
 FOLLOW_MAX = 320_000  # bytes of sections that one overview looks through
 SHOWN_MAX = 60  # sections and names of one list
+LIST_MAX, TEXTS_MAX = 40, 25  # kinds of calls and statements; texts
 
 
 def maker(said: str) -> str:
@@ -49,10 +44,15 @@ def _named(section: Section) -> str:
     return section.name or f"(section at {section.at:X})"
 
 
+def first(found: Sequence[str], most: int, between: str = ", ") -> str:
+    """A list of at most so many, which says how many it leaves out."""
+    return between.join(found[:most]) + (f" and {len(found) - most} more" if len(found) > most else "")
+
+
 def _places(found: Mapping[str, Sequence[str]]) -> list[str]:
     """What was found, the most frequent first, each with the first places."""
-    return [f"  {what}: {', '.join(at[:3])}{f' and {len(at) - 3} more' if len(at) > 3 else ''}"
-            for what, at in sorted(found.items(), key=lambda one: (-len(one[1]), one[0]))[:40]]
+    out = [f"  {what}: {first(at, 3)}" for what, at in sorted(found.items(), key=lambda one: (-len(one[1]), one[0]))]
+    return out[:LIST_MAX] + ([f"  and {len(out) - LIST_MAX} more"] if len(out) > LIST_MAX else [])
 
 
 class Text:
@@ -262,7 +262,7 @@ class Text:
         elif name in ("BR", "BCTR") or i.name == "BCR":
             r = operands[-1][1]
             if f.frames and r and (to := f.leads.get(at)) and regs[r] and regs[r][0] in ("at", "from") and r != 14:
-                notes.append("end of a performed part, goes on at " + ", ".join(self.label(a, s, f) for a in sorted(to)[:12]))
+                notes.append("end of a performed part, goes on at " + first([self.label(a, s, f) for a in sorted(to)], 12))
             elif r and regs[r] and regs[r][0] in ("at", "ext", "from"):
                 notes.append("to " + self.called(regs[r], s, f))
             elif name == "BR" and r == 14:
@@ -388,8 +388,7 @@ class Text:
     def users(uses: Sequence[tuple[int, int, bool]], s: Section) -> str:
         """The instructions that use a place of data, those that set it first."""
         said = sorted({(not written, by - s.at) for by, _, written in uses})
-        more = f" and {len(said) - 4} more" if len(said) > 4 else ""
-        return "  ; " + ", ".join("{} {:04X}".format("read by" if reads else "set by", by) for reads, by in said[:4]) + more if said else ""
+        return "  ; " + first(["{} {:04X}".format("read by" if reads else "set by", by) for reads, by in said], 4) if said else ""
 
     def overview(self, name: str, until: float) -> tuple[str, bool]:
         """The text, and whether every section was looked through: after `until` it begins with no further one."""
@@ -408,7 +407,7 @@ class Text:
         for section in cobols:
             out += self.statements(section)
         names = sorted(set(m.externals.values()))
-        out.append("Names it needs from outside: " + (", ".join(names[:SHOWN_MAX]) or "none"))
+        out.append("Names it needs from outside: " + (first(names, SHOWN_MAX) or "none"))
         if files := [d for d in sorted(self.dcbs) if not any(s.holds(d) for s in cobols)]:
             out.append("Files: " + "; ".join(self.dcb(d) for d in files))
         calls, services = self.found([s for s in looked if s not in quiet])
@@ -417,9 +416,9 @@ class Text:
             out.append("Calls and services of these sections of the run-time library are left out: " + ", ".join(sorted(s.name for s in quiet)))
         if left:
             out.append("Not looked through, because together they are too long for one overview; ask for them one by one: "
-                       + ", ".join(f"{s.name or f'{s.at:06X}'} ({s.length} bytes)" for s in left[:40]))
+                       + first([f"{s.name or f'{s.at:06X}'} ({s.length} bytes)" for s in left], LIST_MAX))
         texts = sorted(self.texts({s.number for s in left}), key=lambda one: -len(one[1]))
-        out.append(f"Texts in it ({len(texts)}, the longest first): " + "; ".join(f"{at:06X} '{text[:70]}'" for at, text in texts[:25]))
+        out.append(f"Texts in it ({len(texts)}, the longest first): " + first([f"{at:06X} '{text[:70]}'" for at, text in texts], TEXTS_MAX, "; "))
         code = [(at in f.sure, i.size) for s in looked for f in [self.flow(s.number)] for at, i in f.code.items()]
         if code or left:
             out.append(f"Read as instructions: {sum(size for _, size in code)} of {len(m.text)} bytes; {sum(size for sure, size in code if sure)} of them "
@@ -484,7 +483,7 @@ class Text:
             if at in f.calls and (said := words.statement(f.calls[at], regs, self.reader(s))):
                 verb = said.split(" ")[0] if said.startswith(("DISPLAY", "run-time")) else said
                 found.setdefault(verb if verb != "run-time" else said, []).append(at - s.at)
-                if verb == "DISPLAY" and "'" in said and len(shows) < 40:
+                if verb == "DISPLAY" and "'" in said:
                     shows.append(f"{at - s.at:04X} {said[8:120]}")
             elif self.performed(f, at) is not None and (to := f.leads.get(at)):
                 parts.setdefault(self.label(min(to), s, f), []).append(at - s.at)
@@ -492,12 +491,13 @@ class Text:
         out += [" " + one for one in words.files]
 
         def some(d: Mapping[str, Sequence[int]]) -> str:
-            return "; ".join(f"{k} ×{len(v)} at {', '.join(f'{a:04X}' for a in v[:4])}{'…' if len(v) > 4 else ''}" for k, v in sorted(d.items(), key=lambda x: x[1][0])[:40])
+            return first([f"{k} ×{len(v)} at {first([f'{a:04X}' for a in v], 4)}" for k, v in sorted(d.items(), key=lambda x: x[1][0])], LIST_MAX, "; ")
+
         out.append("Statements (offset in the section): " + (some(found) or "none found"))
         if parts:
             out.append("Performed parts (PERFORM of a paragraph): " + some(parts))
         if shows:
-            out.append("DISPLAY texts: " + "; ".join(shows[:25]))
+            out.append("DISPLAY texts: " + first(shows, TEXTS_MAX, "; "))
         return out
 
     def texts(self, left: set[int]) -> list[tuple[int, str]]:
@@ -521,8 +521,7 @@ class Text:
             s = next((one for one in self.m.sections.values() if one.name == name), None)
             if s is None:
                 named = [one.name for one in self.m.sections.values() if one.name]
-                more = f" and {len(named) - SHOWN_MAX} more" if len(named) > SHOWN_MAX else ""
-                return f"This program has no section {name}. Its sections: {', '.join(named[:SHOWN_MAX]) or 'none with a name'}{more}."
+                return f"This program has no section {name}. Its sections: {first(named, SHOWN_MAX) or 'none with a name'}."
             if offset >= s.length:
                 return f"Offset {offset:X} is not inside section {name}, which ends before offset {s.length:X}."
             return s, offset
@@ -538,6 +537,9 @@ class Text:
             return meant, True
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
+        f = self.flow(s.number)
+        if f.code and not f.frames:
+            return statements.part(self, s, start, head, LINES_MAX, room)
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM
         for at, line in self.lines(s, start, brief=True):
@@ -577,25 +579,30 @@ class Text:
     def operands(self, f: flow.Flow, i: instructions.Instruction) -> Iterator[str]:
         """What is known of the storage an instruction works on."""
         home, words = f.section, self.cobol(f.section.number)
+        told = False
         for address in i.addresses:
             where, loose = flow.address(f.regs[i.at], address)
             size = address.length or i.length
             if where and where[0] == "at" and 0 <= where[1] < len(self.m.text):
-                yield f"{self.label(where[1], home, f)}: at first {self.constant(where[1], min(32, size), i.name, home)}; {self.setters(f, f.uses, where[1], size)}."
+                said = self.setters(f, f.uses, where[1], size)
+                told = told or said != NOT_SET
+                yield f"{self.label(where[1], home, f)}: at first {self.constant(where[1], min(32, size), i.name, home)}; {said}."
             elif where and where[0] == "ext" and not loose:
                 _, name, at = where
                 same = {place: uses for (other, place), uses in f.outside.items() if other == name}
                 record = words.record(name) if words else None
                 said = self.setters(f, same, at, size, "" if record else NOT_SET)
+                told = told or said not in ("", NOT_SET)
                 yield (f"{words.place(name, at) if words else f'{name}+{at:X}'}: "
                        + "; ".join(filter(None, (record and f"offset {at + record[1]} in the record of {record[0]}", said))) + ".")
             elif where is None and address.base:
                 yield f"{instructions.address_text(address)}: R{address.base} is not known from the program alone; the dump has it."
+        if told:
+            yield "Not among those that set a field: a called program that gets its address, and a move whose length or place is known only when it runs."
 
     @staticmethod
     def setters(f: flow.Flow, used: Mapping[int, Sequence[tuple[int, int, bool]]], at: int, size: int, none: str = NOT_SET) -> str:
         """The instructions that write into `size` bytes at a place."""
         sets = sorted({by - f.section.at for place, uses in used.items() for by, length, written in uses
                        if written and place < at + size and at < place + max(length, 1)})
-        more = f" and {len(sets) - 8} more" if len(sets) > 8 else ""
-        return "set by " + ", ".join(f"{one:04X}" for one in sets[:8]) + more if sets else none
+        return "set by " + first([f"{one:04X}" for one in sets], 8) if sets else none
