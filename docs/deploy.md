@@ -2949,11 +2949,12 @@ stays, unused.
 <a id="key-birth-rule"></a>
 ### For people who add a key
 
-`scripts/airgap/operator_keys.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
+`scripts/airgap/key_table.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
 key, derived value or fixed rule does the job.
 
-1. Add one entry with its `lifecycle`. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`)
-   and its review date (`review_by`). An ended key goes to `RETIRED_KEYS`.
+1. Add one entry with its `lifecycle`. Its type (or `form`, `key_forms.py`) and its `helm_path` are all that the checks
+   and the chart's values need. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`) and its
+   review date (`review_by`). An ended key goes to `RETIRED_KEYS`.
 2. Run `python3 -I scripts/airgap/operator_keys.py --write` and
    `.venv/bin/python scripts/extension_surface.py --write`.
 3. `python3 -I scripts/airgap/operator_keys.py --check` names every place where the key is still missing. The

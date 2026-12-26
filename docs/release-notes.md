@@ -4589,3 +4589,11 @@ Nothing is removed from the extension surface.
 - You do nothing: no deploy, ingest or answer uses them.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 Every fault of the settings is named at once (proposed 2026-12-26)
+
+- `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each, so you correct the file
+  once. What it needs before that, such as `NAMESPACE`, still comes first and alone.
+- You do nothing: no key, default or message has changed.
+
+Nothing is removed from the extension surface.

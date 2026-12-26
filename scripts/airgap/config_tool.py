@@ -13,16 +13,27 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 try:
     from scripts.airgap import env_file as settings_file
-    from scripts.airgap import limits_file, model_config, operator_keys, presets, site_eval_arms, systems_file, tunables
+    from scripts.airgap import (
+        key_forms,
+        limits_file,
+        model_config,
+        operator_keys,
+        presets,
+        site_eval_arms,
+        systems_file,
+        tunables,
+    )
+    from scripts.airgap.key_values import Keys, own, refusals, rule
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
     import env_file as settings_file  # type: ignore[no-redef]
+    import key_forms  # type: ignore[no-redef]
     import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
@@ -30,28 +41,28 @@ except ModuleNotFoundError:
     import site_eval_arms  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
+    from key_values import Keys, own, refusals, rule  # type: ignore[no-redef]
 
-_DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
-_DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
-_SECRET_DATA_KEY = re.compile(r"[A-Za-z0-9._-]{1,253}")
-_REGISTRY = re.compile(
-    r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*"
-)
-_QDRANT_SIZE = re.compile(r"[1-9][0-9]*(?:\.[0-9]+)?(?:Ki|Mi|Gi|Ti)")
-_SHA40 = re.compile(r"[0-9a-f]{40}")
-_BASE_URL_KEYS = (
-    "GATEWAY_BASE_URL",
-    "EMBED_BASE_URL",
-    "LLM_BASE_URL",
-    "RERANK_BASE_URL",
-    "CONTEXT_LLM_BASE_URL",
-)
-_GATEWAY_FALLBACK_KEYS = (
-    "EMBED_BASE_URL",
-    "LLM_BASE_URL",
-    "RERANK_BASE_URL",
-    "CONTEXT_LLM_BASE_URL",
-)
+_GATEWAY_FALLBACK_KEYS = ("EMBED_BASE_URL", "LLM_BASE_URL", "RERANK_BASE_URL", "CONTEXT_LLM_BASE_URL")
+_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
+_SUBDOMAIN = r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?"
+_ANY = sys.maxsize
+# What this command alone checks of a key, or says in words of its own: the shape of the whole value, the most characters, the
+# words. Those for a whole number and a choice are in _in_own_words; every other key is refused in its row's (key_forms.py).
+_SHAPES = {
+    "GATEWAY_API_KEY_SECRET_KEY": (r"[A-Za-z0-9._-]+", 253, "must be a Kubernetes Secret data key"),
+    **dict.fromkeys(("GATEWAY_API_KEY_SECRET", "PULL_SECRET"), (_SUBDOMAIN, 253, "must be a DNS-subdomain Secret name")),
+    "NAMESPACE": (_LABEL, 63, "must be a DNS label of at most 63 characters"),
+    "QDRANT_RELEASE": (_LABEL, 253, "must be a DNS-1123 label"),
+    **dict.fromkeys(("STORAGE_CLASS", "SNAPSHOT_STORAGE_CLASS", "GATEWAY_CA_CONFIGMAP"), (
+        _SUBDOMAIN, 253, "must be a DNS-1123 name (lowercase alphanumerics, '-', '.')")),
+    "INGEST_WORK_SIZE": (r"[1-9][0-9]*(?:\.[0-9]+)?(?:Ki|Mi|Gi|Ti)", _ANY, "must be a positive quantity with a unit (Ki, Mi, Gi or Ti)"),
+    "INTERNAL_REGISTRY": (r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*", 253,
+                          "must be host[:port][/path] with no spaces, commas or '='"),
+    "IMAGE_SHA": (r"[0-9a-f]{40}", _ANY, "must be a full 40-character lowercase hex git SHA"),
+    "EMBED_MODEL_REVISION": (r"\s*\S(?s:.*)", _ANY, "must be a non-blank immutable revision"),
+    "OTEL_EXPORTER_OTLP_ENDPOINT": (r"(?ai:off|none|false|0)|https?://(?s:.*)", _ANY, "must be http(s)://... or off/none/false/0"),
+}
 _COLLECTION_POLICY_PRESET = {
     "QDRANT_SHARD_NUMBER": "6",
     "QDRANT_REPLICATION_FACTOR": "3",
@@ -337,99 +348,14 @@ def check_config(
         if sc_val and "nfs" in sc_val.lower():
             _add_unique(errors, f"{sc_key} must not use NFS; Qdrant-adjacent volumes require RWO block storage")
 
-    # 5. Per-key type, bound, enum, and syntax validation
+    # 5. Each key alone
     for entry in operator_keys.OPERATOR_KEYS:
         raw = values.get(entry.name, "")
-        if raw == "":
-            continue
-        tunable = tunables.BY_NAME.get(entry.name)
-        if tunable is not None:
-            # A site tunable has one parsing rule and one message, its own.
-            try:
-                tunable.parse(raw, values)
-            except ValueError as exc:
-                _add_unique(errors, str(exc))
-            continue
-        if entry.key_type == "bool":
-            try:
-                model_config.parse_strict_bool(entry.name, raw, False)
-            except ValueError as exc:
-                _add_unique(errors, str(exc))
-        elif entry.key_type == "int":
-            if not re.fullmatch(r"[0-9]+", raw):
-                _add_unique(errors, _int_bound_message(entry))
-            else:
-                num = int(raw)
-                if (entry.min_value is not None and num < entry.min_value) or (
-                    entry.max_value is not None and num > entry.max_value
-                ):
-                    _add_unique(errors, _int_bound_message(entry))
-        elif entry.key_type == "float":
-            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
-                _add_unique(errors, _float_bound_message(entry))
-            else:
-                fnum = float(raw)
-                if (entry.min_value is not None and fnum < entry.min_value) or (
-                    entry.max_value is not None and fnum > entry.max_value
-                ):
-                    _add_unique(errors, _float_bound_message(entry))
-        elif entry.key_type == "enum":
-            if entry.name == "EMBED_MODE" and raw == "hash":
-                continue  # Already reported with specific product-rule message above.
-            if raw not in entry.allowed_values:
-                allowed = ", ".join(entry.allowed_values)
-                _add_unique(errors, f"{entry.name} must be one of: {allowed}")
-        elif entry.key_type == "secret-ref":
-            if entry.name == "GATEWAY_API_KEY_SECRET_KEY":
-                if _SECRET_DATA_KEY.fullmatch(raw) is None:
-                    _add_unique(errors, "GATEWAY_API_KEY_SECRET_KEY must be a Kubernetes Secret data key")
-            elif len(raw) > 253 or _DNS_SUBDOMAIN.fullmatch(raw) is None:
-                _add_unique(errors, f"{entry.name} must be a DNS-subdomain Secret name")
-
-    # Additional syntax checks matching common.sh / map_values.py
-    ns = values.get("NAMESPACE", "")
-    if ns and (len(ns) > 63 or _DNS_LABEL.fullmatch(ns) is None):
-        _add_unique(errors, "NAMESPACE must be a DNS label of at most 63 characters")
-    qrel = values.get("QDRANT_RELEASE", "")
-    if qrel and (len(qrel) > 253 or _DNS_LABEL.fullmatch(qrel) is None):
-        _add_unique(errors, "QDRANT_RELEASE must be a DNS-1123 label")
-    for dns_key in ("STORAGE_CLASS", "SNAPSHOT_STORAGE_CLASS", "GATEWAY_CA_CONFIGMAP"):
-        val = values.get(dns_key, "")
-        if val and (len(val) > 253 or _DNS_SUBDOMAIN.fullmatch(val) is None):
-            _add_unique(errors, f"{dns_key} must be a DNS-1123 name (lowercase alphanumerics, '-', '.')")
-    work_size = values.get("INGEST_WORK_SIZE", "")
-    if work_size and _QDRANT_SIZE.fullmatch(work_size) is None:
-        _add_unique(errors, "INGEST_WORK_SIZE must be a positive quantity with a unit (Ki, Mi, Gi or Ti)")
-    reg = values.get("INTERNAL_REGISTRY", "")
-    if reg and (len(reg) > 253 or _REGISTRY.fullmatch(reg) is None):
-        _add_unique(errors, "INTERNAL_REGISTRY must be host[:port][/path] with no spaces, commas or '='")
-    sha = values.get("IMAGE_SHA", "")
-    if sha and _SHA40.fullmatch(sha) is None:
-        _add_unique(errors, "IMAGE_SHA must be a full 40-character lowercase hex git SHA")
-    rev = values.get("EMBED_MODEL_REVISION", "")
-    if rev and not rev.strip():
-        _add_unique(errors, "EMBED_MODEL_REVISION must be a non-blank immutable revision")
-    for url_key in _BASE_URL_KEYS:
-        if val := values.get(url_key, ""):
-            try:
-                model_config.require_plain_address(url_key, val)
-            except ValueError as exc:
-                _add_unique(errors, str(exc))
-    otel = values.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-    if otel and otel.lower() not in ("off", "none", "false", "0") and not otel.startswith(("http://", "https://")):
-        _add_unique(errors, "OTEL_EXPORTER_OTLP_ENDPOINT must be http(s)://... or off/none/false/0")
-    retire_raw = values.get("INGEST_RETIRE_DOCS", "")
-    if retire_raw:
-        for chunk in re.split(r"[,\n]", retire_raw):
-            entry_str = chunk.strip(" \t")
-            if not entry_str:
-                continue
-            if entry_str.startswith("@") or entry_str.endswith("@"):
-                _add_unique(errors, "INGEST_RETIRE_DOCS entries must be DOCID or DOCID@SOURCEREV (no empty side of '@')")
-            elif any(ch in entry_str for ch in ('"', "\\", "*", "?")):
-                _add_unique(errors, "INGEST_RETIRE_DOCS must not contain quotes, backslashes or wildcards")
-            elif any(ord(ch) < 32 or ord(ch) == 127 for ch in entry_str):
-                _add_unique(errors, "INGEST_RETIRE_DOCS must not contain control characters")
+        for said in _in_own_words(entry, raw) if raw else ():
+            _add_unique(errors, said)
+        if entry.name in tunables.BY_NAME or entry.key_type in ("float", "secret-ref") or entry.name.endswith("_BASE_URL"):
+            for said in refusals(values, own(entry.name)):
+                _add_unique(errors, said)
 
     # 6. Cross-key & mutually exclusive validators (reusing model_config owners)
     _check_cross_key_rules(effective, errors)
@@ -440,162 +366,74 @@ def check_config(
     return errors, warnings
 
 
-def _int_bound_message(entry: operator_keys.OperatorKey) -> str:
-    if entry.min_value is not None and entry.max_value is not None:
-        return f"{entry.name} must be an integer from {entry.min_value} to {entry.max_value}"
-    if entry.min_value == 1:
-        return f"{entry.name} must be a positive integer"
-    return f"{entry.name} must be an integer"
+def _in_own_words(entry: operator_keys.OperatorKey, raw: str) -> Iterator[str]:
+    """What only this command says of a value alone."""
+    least, most = entry.min_value, entry.max_value
+    if entry.name in tunables.BY_NAME:
+        return
+    if entry.name in _SHAPES:
+        shape, longest, words = _SHAPES[entry.name]
+        if len(raw) > longest or re.fullmatch(shape, raw) is None:
+            yield f"{entry.name} {words}"
+    elif entry.name == "INGEST_RETIRE_DOCS":
+        for named in key_forms.READERS[entry.form](entry.name, raw):
+            if named.startswith("@") or named.endswith("@"):
+                yield "INGEST_RETIRE_DOCS entries must be DOCID or DOCID@SOURCEREV (no empty side of '@')"
+            elif any(char in named for char in ('"', "\\", "*", "?")):
+                yield "INGEST_RETIRE_DOCS must not contain quotes, backslashes or wildcards"
+            elif any(ord(char) < 32 or ord(char) == 127 for char in named):
+                yield "INGEST_RETIRE_DOCS must not contain control characters"
+    elif entry.key_type == "bool":
+        try:
+            model_config.parse_strict_bool(entry.name, raw, False)
+        except ValueError as exc:
+            yield str(exc)
+    elif entry.key_type == "int":
+        if not re.fullmatch(r"[0-9]{1,4300}", raw) or int(raw) < (least or 0) or most is not None and int(raw) > most:
+            yield f"{entry.name} must be " + ("a positive integer" if most is None else f"an integer from {least} to {most}")
+    elif entry.key_type == "enum" and raw not in entry.allowed_values and (entry.name, raw) != ("EMBED_MODE", "hash"):  # said above
+        yield f"{entry.name} must be one of: {', '.join(entry.allowed_values)}"
 
 
-def _float_bound_message(entry: operator_keys.OperatorKey) -> str:
-    if entry.min_value is not None and entry.max_value is not None:
-        lo = int(entry.min_value) if float(entry.min_value).is_integer() else entry.min_value
-        hi = int(entry.max_value) if float(entry.max_value).is_integer() else entry.max_value
-        return f"{entry.name} must be a number from {lo} to {hi}"
-    return f"{entry.name} must be a number"
+@rule
+def _a_full_agent_waits(keys: Keys) -> Iterator[str]:
+    if keys["REQUEST_MAX_CONCURRENT"] > 0 and keys["REQUEST_QUEUE_WAIT_S"] == 0:
+        yield "REQUEST_QUEUE_WAIT_S must be greater than 0 while REQUEST_MAX_CONCURRENT is greater than 0"
 
 
-def _safe_bool(values: Mapping[str, str], key: str, default: bool) -> bool | None:
-    try:
-        return model_config.parse_strict_bool(key, values.get(key, ""), default)
-    except ValueError:
-        return None
+@rule
+def _data_key_has_a_secret(keys: Keys) -> Iterator[str]:
+    if keys.given("GATEWAY_API_KEY_SECRET_KEY") and not keys.given("GATEWAY_API_KEY_SECRET"):
+        yield "GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET"
+
+
+@rule
+def _policy_is_whole(keys: Keys) -> Iterator[str]:
+    missing = [key for key in _COLLECTION_POLICY_PRESET if not keys.given(key)]
+    if missing and len(missing) < len(_COLLECTION_POLICY_PRESET):
+        yield f"collection distribution policy is incomplete (missing: {' '.join(missing)})"
+    elif not missing and keys["QDRANT_WRITE_CONSISTENCY_FACTOR"] > keys["QDRANT_REPLICATION_FACTOR"]:
+        yield "QDRANT_WRITE_CONSISTENCY_FACTOR must not exceed QDRANT_REPLICATION_FACTOR"
 
 
 def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> None:
-    try:
-        model_config.reasoning_overrides(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    # request_overrides refuses the deadline and body-bound rules; queue wait > 0
-    # while concurrency > 0 is checked here, empty sides at the chart defaults.
-    try:
-        req = model_config.request_overrides(effective)
-        conc = req.get("requestMaxConcurrent", 4)
-        wait = req.get("requestQueueWaitSeconds", 30)
-        if conc > 0 and wait == 0:
-            _add_unique(
-                errors,
-                "REQUEST_QUEUE_WAIT_S must be greater than 0 while REQUEST_MAX_CONCURRENT is greater than 0",
-            )
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.network_policy(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.feedback_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.openwebui_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.team_tools_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.zos_read_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.group_statement(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.require_zos_bridge_agent_bounds(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    for rule in (model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
-                 model_config.require_model_tools_allowed, model_config.require_model_modes_on,
-                 limits_file.require_limits_fit, model_config.require_every_model_starts):
-        try:
-            rule(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    for rule in (model_config.require_chat_compact_fits, model_config.require_answer_window,
-                 model_config.require_splunk_templates_fit):
-        try:
-            rule(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    try:
-        model_config.require_callers_keys_encrypted(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
-        model_config.site_eval_config(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-    if effective.get("SITE_EVAL_ARMS", "") != "":
-        try:
-            site_eval_arms.site_eval_arms(effective, effective["SITE_EVAL_ARMS"])
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    for fn in (model_config.qdrant_sizing, model_config.ingest_resources, model_config.agent_resources):
-        try:
-            fn(effective)
-        except ValueError as exc:
-            _add_unique(errors, str(exc))
-
-    if _safe_bool(effective, "INGEST_AUTHORIZE_FROM_CATALOG", False) is True:
-        retire = [c.strip(" \t") for c in re.split(r"[,\n]", effective.get("INGEST_RETIRE_DOCS", "")) if c.strip(" \t")]
-        if not retire:
-            _add_unique(errors, "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS")
-
-    # map_values.py enables metrics only on exact `METRICS_ENABLED=true`.
-    sm = _safe_bool(effective, "SERVICEMONITOR_ENABLED", False)
-    metrics = effective.get("METRICS_ENABLED", "") == "true"
-    if sm is True and not metrics:
-        _add_unique(
-            errors,
-            "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to monitor a disabled endpoint",
-        )
-
-    if effective.get("GATEWAY_API_KEY_SECRET_KEY", "") and not effective.get("GATEWAY_API_KEY_SECRET", ""):
-        _add_unique(errors, "GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET")
-
-    for name in ("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"):
-        if effective.get(name, "") and effective.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""):
-            _add_unique(
-                errors,
-                f"{name} requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)",
-            )
-
-    pol_keys = ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR")
-    pol_vals = {k: effective.get(k, "") for k in pol_keys}
-    present = [k for k, v in pol_vals.items() if v != ""]
-    if 0 < len(present) < 3:
-        missing = [k for k in pol_keys if not pol_vals[k]]
-        _add_unique(errors, f"collection distribution policy is incomplete (missing: {' '.join(missing)})")
-    elif len(present) == 3 and all(re.fullmatch(r"[0-9]+", pol_vals[k]) for k in pol_keys):
-        if int(pol_vals["QDRANT_WRITE_CONSISTENCY_FACTOR"]) > int(pol_vals["QDRANT_REPLICATION_FACTOR"]):
-            _add_unique(errors, "QDRANT_WRITE_CONSISTENCY_FACTOR must not exceed QDRANT_REPLICATION_FACTOR")
-
-    # GATEWAY_BASE_URL already fills an empty LLM_BASE_URL in `effective`.
-    if effective.get("LLM_MODEL_REASONING", "") and not effective.get("LLM_BASE_URL", ""):
-        _add_unique(errors, "LLM_BASE_URL is required when LLM_MODEL_REASONING is set")
-
-    if _safe_bool(effective, "CONTEXTUAL_EMBED_ENABLED", False) is True:
-        for req_key in ("CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL"):
-            if not effective.get(req_key, ""):
-                _add_unique(errors, f"{req_key} is required when CONTEXTUAL_EMBED_ENABLED is set")
+    arms = effective.get("SITE_EVAL_ARMS", "")
+    # What the rows of these say shows the value. This command never does, and has refused them in its own words.
+    shown = refusals(effective, own("SERVICEMONITOR_ENABLED", *_COLLECTION_POLICY_PRESET))
+    for said in refusals(
+            effective, tunables.overrides, *model_config.REASONING_CHECKS, *model_config.REQUEST_CHECKS, _a_full_agent_waits,
+            *model_config.ACCESS_CHECKS, *model_config.TEAM_CHECKS, model_config.zos_read_config, model_config.group_statement,
+            model_config.require_zos_bridge_agent_bounds, model_config.require_one_text_around_hits,
+            model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
+            model_config.require_model_modes_on, limits_file.require_limits_fit, model_config.require_every_model_starts,
+            model_config.require_chat_compact_fits, model_config.require_answer_window,
+            model_config.require_splunk_templates_fit, model_config.require_callers_keys_encrypted,
+            model_config.site_eval_config, *((lambda values: site_eval_arms.site_eval_arms(values, arms),) if arms else ()),
+            model_config.qdrant_sizing, model_config.sized("INGEST"), model_config.sized("AGENT"),
+            model_config.catalog_authorizes_a_removal, model_config.monitor_has_metrics, _data_key_has_a_secret,
+            model_config.openobserve_is_bundled, _policy_is_whole, model_config.models_have_addresses):
+        if said not in shown:
+            _add_unique(errors, said)
 
 
 def main(argv: list[str] | None = None) -> int:

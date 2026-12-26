@@ -158,7 +158,7 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
 def asked_models() -> list[tuple[str, str, str]]:
     """Each model's id, gateway name and window; without a models file the one model, with no id."""
     if "AIRGAP_MODELS" not in os.environ:
-        default = model_config.CHAT_COMPACT_WINDOW_DEFAULTS["LLM_MAX_MODEL_LEN"]
+        default = operator_keys.OPERATOR_KEYS_BY_NAME["LLM_MAX_MODEL_LEN"].default
         return [("", os.environ["LLM_MODEL_REASONING"], os.environ.get("LLM_MAX_MODEL_LEN") or str(default))]
     return [(model["id"], model["settings"]["LLM_MODEL_REASONING"], model["settings"]["LLM_MAX_MODEL_LEN"])
             for model in json.loads(os.environ["AIRGAP_MODELS"])["models"]]
