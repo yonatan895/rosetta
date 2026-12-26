@@ -148,10 +148,24 @@ def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: 
 
 
 @pytest.mark.parametrize("show", ["part", "place"])
-def test_no_line_of_a_cobol_program_made_with_optimize_is_told_as_certain(show: str) -> None:
+def test_what_optimize_can_change_is_said_in_every_part_of_a_cobol_program(show: str) -> None:
     text, _, _ = _call(enterprise_cobol(optimize=True), show=show, offset="230")
-    assert "\n? OPTIMIZE lets the compiler move, merge and leave out instructions, which this reader has not learned: no line is certain" in text
-    assert "ADD L1+001(P3) TO W+010(P4) ?\n" in text and "CALL 'QTSTSUB' USING W+010(X*) ?\n" in text, text
+    assert "\n? OPTIMIZE lets the compiler put performed paragraphs in line and move, merge or leave out statements" in text
+    assert "ADD L1+001(P3) TO W+010(P4)\n" in text, text
+
+
+@pytest.mark.parametrize(("code", "constants", "said"), [
+    # A pattern; EDMK; if negative, a minus sign in front of the first digit; MVC.
+    ("D208D180A00E 4110D188 DF08D1808010 47B0B03C 0610 92601000 D2088018D180", "402020206B20202120", "MOVE W+010(P4) TO W+018(X9) edited ----,---9\n"),
+    # Two numbers to work fields; routine C0 of the runtime with their places and that of the result; the result.
+    ("F8F3D1808010 F8F3D1908014 5830905C 58F030C0 4110A00E 05EF F8778018D188", "0000000040 3D005800000180 3D005800000190 3D005800000180 00000000",
+     "COMPUTE W+018(P8) = W+010(P4) ** W+014(P4)\n"),
+    # The same with a routine that this reader does not know.
+    ("F8F3D1808010 F8F3D1908014 5830905C 58F031A4 4110A00E 05EF F8778018D188", "0000000040", "MOVE ? TO W+018(X8) ?\n"),
+], ids=["floating-sign", "power", "unknown-routine"])
+def test_a_statement_of_a_cobol_program_is_told_by_the_pattern_of_its_instructions(code: str, constants: str, said: str) -> None:
+    text, _, _ = _call(enterprise_cobol(code=code, constants=constants), show="part")
+    assert said in text, text
 
 
 @pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])

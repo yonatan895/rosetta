@@ -67,10 +67,11 @@ def cobol_program(cells_end: int = 0x140, storage: int = 0x100) -> bytes:
 _COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 0x294: 0x2C8, 0x298: 0x300, 0x3E8: 0x100}
 
 
-def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False) -> bytes:
+def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "") -> bytes:
     """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
-    they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE."""
+    they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
+    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words."""
     body = bytearray(0x400)
     for at, piece in {
         0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C"),
@@ -88,6 +89,10 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         0x2C8: bytes.fromhex("58102000 D2FF10003000 58402004 50401128 58402008 5040112C 07FE"),
     }.items():
         body[at:at + len(piece)] = piece
+    if code:
+        new = bytes.fromhex(code) + body[0x28E:0x2A0]
+        body[0x222:0x2A0] = new.ljust(0x7E, b"\0")
+        body[0x12E:0x12E + len(bytes.fromhex(constants))] = bytes.fromhex(constants)
     whole = b""
     for n in range(programs):
         for at, to in _COBOL_4.items():

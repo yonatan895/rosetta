@@ -200,6 +200,7 @@ def call(l: Lift, k: Ins, st: State, target: Expr | None) -> None:
             "call", to=f"runtime routine {why}", args=[], raw=block, named=named(l, st, t, block) if block is not None and 0 <= block < len(t) else [], **a
         )
         it.q = True
+        l.lost(st)
         return it
 
     if target is None:
@@ -239,12 +240,13 @@ def slot(l: Lift, k: Ins, st: State, n: int, t: bytes, b: int | None, prov: set[
         if t[b] not in DEVICE:
             it.q = True
     elif n in (0x1E4, 0x22C, 0x218) and b is not None:
-        f = next((f for f in l.p.files if f.number == u16(t, b + 1)), None)
-        opening = t[b] & 0x80
-        it = item("open" if opening else "close", file=f, mode=opening and mode(l, st, f))
-        l.eat_status(it, f)
-        if f is None or opening and not it.mode:
-            it.q = True
+        them: list[Any] = []
+        while u16(t, b + 1 + 2 * len(them)) != 0x8000 and len(them) < 255:  # the numbers of its files, and the end
+            them.append(next((f for f in l.p.files if f.number == u16(t, b + 1 + 2 * len(them))), None))
+        it = item("open" if t[b] & 0x80 else "close", files=[(f, mode(l, st, f) if t[b] & 0x80 else None) for f in them])
+        for f in them:
+            l.eat_status(it, f)
+        it.q = it.q or None in them or not them or it.kind == "open" and None in [how for _f, how in it.files]
     elif n == 0x100:
         if a1 is None or a1[0] != "p":
             raise Bad("dynamic call")
@@ -301,6 +303,28 @@ def slot(l: Lift, k: Ins, st: State, n: int, t: bytes, b: int | None, prov: set[
         prov |= q
         for i, h in enumerate(v.binary(e, 8)):
             st.m["DSA", a[2] + i], st.mp["DSA", a[2] + i] = h, frozenset(prov)
+        l.used |= prov
+    elif n in (0xC0, 0xB4) and b is not None:  # with packed numbers of 16 bytes: a power, or the division of one of 32 bytes
+        o, at = b + 4 + (n == 0xC0), []
+        for _ in range(3):
+            p, x = place(l, st, t, o)
+            at.append(p)
+            o += x
+        first, second, to = at if n == 0xC0 else (at[1], at[2], at[0])
+        e, q = l.number(st, first, 16 if n == 0xC0 else 32, "P")
+        d, q2 = l.number(st, second, 16, "P")
+        if u32(t, b) or e is None or d is None or d == v.num(0) or any(p[1] != "DSA" for p in at):
+            raise Bad(f"{n:X}")
+        prov |= q | q2
+        if n == 0xB4:
+            result = v.packed(v.over(e, d), 32)
+        else:
+            ten = u16(t, o)  # how many decimals the base has, then the same for the result
+            if t[b + 4] != 0x40 or ten != u16(t, o + 2) or ten > 30:
+                raise Bad("power")
+            result = v.packed(v.shift(("**", v.shift(e, -ten), d), ten), 16)
+        for i, c in enumerate(result):
+            st.m["DSA", to[2] + i], st.mp["DSA", to[2] + i] = c, frozenset(prov)
         l.used |= prov
     elif n == 0x1C and b is not None:
         e, size = element(l, st, t, b, prov)
@@ -372,9 +396,9 @@ def inspect(l: Lift, st: State, t: bytes, b: int, prov: set[int], item: Callable
 def string_(l: Lift, st: State, t: bytes, b: int, prov: set[int], item: Callable[..., Any]) -> None:
     into, n = element(l, st, t, b + 1, prov)
     o = b + 1 + n
-    parts: list[tuple[list[Any], Expr]] = []
+    parts: list[tuple[list[Any], Expr | None]] = []
     while t[o] != 0xFF and len(parts) < 50:
-        by, n = element(l, st, t, o, prov)
+        by, n = (None, 2) if t[o] == t[o + 1] == 0xEE else element(l, st, t, o, prov)  # BY SIZE, or by characters
         o += n
         count = u32(t, o)
         o += 4
@@ -386,7 +410,7 @@ def string_(l: Lift, st: State, t: bytes, b: int, prov: set[int], item: Callable
             o += n
             ops.append(e)
         parts.append((ops, by))
-        if t[o] not in (8,):
+        if t[o] not in (8, 0xEE):
             break
     it = item("string", parts=parts, into=into)
     if t[b] or t[o] != 0xFF:
@@ -443,6 +467,9 @@ def service(l: Lift, k: Ins, st: State, n: int, prov: set[int], item: Callable[.
         item("message", number=0)
         return
 
+    if n == 0xCC and current_date(l, st, prov):
+        return
+
     def put(p: Expr, cells: list[tuple[Any, ...]]) -> None:
         if p and p[0] == "p" and p[1] == "DSA":
             for j, c in enumerate(cells):
@@ -483,6 +510,29 @@ def service(l: Lift, k: Ins, st: State, n: int, prov: set[int], item: Callable[.
             result(f"service {n:X}", i, 17)
 
 
+GMT: list[tuple[str, ...]] = [(x,) for x in ("L", "L", "CVD", "NI", "ZAP", "UNPK", "TM", "BC", "TM", "BC", "TM", "BC", "MVI", "BC", "L", "L", "LA")]
+GMT += [("BALR", "BASR"), *((x,) for x in ("MVI", "OI", "L", "CVD", "UNPK", "OI"))]
+
+
+def current_date(l: Lift, st: State, prov: set[int]) -> bool:
+    """FUNCTION CURRENT-DATE: the local time as 17 characters, then this service for the difference to GMT and the code that writes it behind them"""
+    s, time = l.ops(l.next, tuple(GMT)), next((i for i in reversed(l.items) if i.kind == "service"), None)
+    if not s or time is None or time.slot != 0xB5C or [s[i].d1 for i in (5, 12, 18, 19, 22, 23)] != [17, 16, 16, 18, 19, 20]:
+        return False
+    a, end = l.ea(st, s[5].b1, 0), s[-1].at + 4
+    if a is None or a[:2] != ("p", "DSA") or a != time.to[2]:
+        return False
+    l.items.remove(time)
+    prov |= time.prov | {k.at for k in s}
+    l.swallow(l.next, end)
+    l.used |= prov
+    e = ("fn", "CURRENT-DATE", ())
+    for i in range(21):
+        st.m["DSA", a[2] + i], st.mp["DSA", a[2] + i] = (("r", e, 2 * i), ("r", e, 2 * i + 1)), frozenset(prov)
+    l.jumped = end
+    return True
+
+
 def cics(l: Lift, k: Ins, st: State, prov: set[int], item: Callable[..., Any], odd: Callable[..., Any]) -> None:
     args = words(l, st, st.r[1], prov)
     first = args[0]
@@ -518,15 +568,24 @@ def transfer(l: Lift, k: Ins, st: State, f: File, n: int, item: Callable[..., An
         it.verb = f"I/O {n:X}"
     l.eat_checks(it, f, st)
     l.eat_status(it, f)
-    seen: set[int]
-    out, seen, ok, first = {}, set(), True, None
-    for name, c9 in (("ok", 0), ("end", 0x10), ("invalid", 0x20), ("other", 0x30)):
-        ends = after(l, l.next, f, c9, seen, first)
-        if len(ends) != 1:
-            ok = False
-        elif name == "ok":
-            first = min(ends)
-        out[name] = min(ends) if ends else None
+    meet = None
+    while True:
+        out: dict[str, int | None] = {}
+        seen: set[int] = set()
+        roads: list[list[int]] = []
+        ok, first = True, meet
+        for name, c9 in (("ok", 0), ("end", 0x10), ("invalid", 0x20), ("other", 0x30)):
+            roads.append([])
+            ends = after(l, l.next, f, c9, seen, first, roads[-1])
+            if len(ends) != 1:
+                ok = False
+            elif name == "ok" and meet is None:
+                first = min(ends)
+            out[name] = min(ends) if ends else None
+        common = [o for o in roads[0] if all(o in r for r in roads[1:])]
+        if meet is not None or not common:
+            break
+        meet = common[0]  # every way takes this branch: it belongs to the program, as the one around an ELSE does
     it.out = out
     if not ok:
         it.q = True
@@ -545,8 +604,8 @@ def transfer(l: Lift, k: Ins, st: State, f: File, n: int, item: Callable[..., An
 LOADS = ("L", "LH", "LA", "LR", "SR", "SLR")
 
 
-def after(l: Lift, o: int, f: File, c9: int, seen: set[int], ok: int | None = None) -> set[int]:
-    """Where the program's own statements go on when the call ends with this status; ok: where they go on after a good one."""
+def after(l: Lift, o: int, f: File, c9: int, seen: set[int], ok: int | None, road: list[int]) -> set[int]:
+    """Where the program's own statements go on when the call ends with this status; ok: where they go on after a good one; road: the branches taken."""
     fcb = ("A", f.area)
     ends, done, begin = set(), set(), o
     work: list[Any] = [(o, None, None, False)]  # place, condition code, where a branch has led with nothing but loads since, is the result tested?
@@ -576,6 +635,7 @@ def after(l: Lift, o: int, f: File, c9: int, seen: set[int], ok: int | None = No
                     leave(o, land)
                     break
                 seen.add(o)
+                road.append(o)
                 o = land = to
                 continue
             if k.op == "BC" and isinstance(to, int) and cc is not None:
@@ -595,7 +655,8 @@ def after(l: Lift, o: int, f: File, c9: int, seen: set[int], ok: int | None = No
             s = l.ops(o, (("L",), ("LPR",), ("SRDA",), ("D",), ("STH", "ST"))) if k.op == "L" else None
             if s and l.f.ea(st["r"], k.b2, k.d2) == (fcb, 0xD8):  # RECORD IS VARYING DEPENDING ON: the length of the record that was read
                 e = l.f.ea(l.state_at(s[4].at)["r"], s[4].b2, s[4].d2)
-                f.depending = l.area(("p",) + e + ((),)) if e else None
+                w = l.area(("p", *e, ())) if e else None
+                f.depending = (*w, 2 if s[4].op == "STH" else 4) if w else None
                 while o <= s[4].at:
                     seen.add(o)
                     o += l.f.ins[o].size

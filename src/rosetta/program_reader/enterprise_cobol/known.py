@@ -19,8 +19,9 @@ UNSET = ("unset",)
 class Cells:
     """Half bytes by area and offset, a page of places at a time: a large table is mostly full, and one entry for each byte takes too much room."""
 
-    def __init__(self) -> None:
+    def __init__(self, image: bytes | bytearray | None = None) -> None:
         self.pages: dict[tuple[str, int], list[Any]] = {}
+        self.image = image  # of WORKING-STORAGE, where it stands in the module
 
     def put(self, area: str, off: int, cells: list[Any]) -> None:
         n = 0
@@ -34,7 +35,10 @@ class Cells:
 
     def get(self, area: str, off: int) -> Any:
         page = self.pages.get((area, off // PAGE))
-        return page[off % PAGE] if page else UNSET
+        c = page[off % PAGE] if page else UNSET
+        if c is UNSET and self.image is not None and area == "W" and 0 <= off < len(self.image):
+            c = v.BYTES[self.image[off]]
+        return c
 
     def add(self, i: Item) -> None:
         """what a store puts there; None where that is not known"""
@@ -54,7 +58,8 @@ def first(l: Lift) -> Cells:
     """what the start-up code puts into the data"""
     got: Cells | None = getattr(l, "first_values", None)
     if got is None:
-        got = l.first_values = Cells()
+        at = l.p.still.get(l.p.ws)
+        got = l.first_values = Cells(l.p.t[at[0] : at[1]] if at else None)
         for i in l.items:
             if not l.begin <= i.at < l.end:
                 got.add(i)
@@ -74,8 +79,8 @@ class Known:
 
     def bytes(self, area: str, off: int, n: int) -> bytes | None:
         out = [self.cell(area, off + j) for j in range(n)]
-        if any(c is None or not isinstance(c[0], int) or not isinstance(c[1], int) for c in out):
-            return None
+        if any(c is None or not isinstance(c[0], int) or not isinstance(c[1], int) for c in out) or self.first.image is not None and not any(map(any, out)):
+            return None  # without RENT a field without VALUE is zeros
         return bytes(c[0] << 4 | c[1] for c in out)
 
     def number(self, area: Any, off: Any, n: Any) -> Any:

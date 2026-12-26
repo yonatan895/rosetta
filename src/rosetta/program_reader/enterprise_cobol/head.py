@@ -61,7 +61,6 @@ UNTRIED = {
     "CALL ON OVERFLOW",
     "CALL ADDRESS OF",
     "CLOSE REEL",
-    "exponentiation",
     "DBCS literal",
     "nested program",
     "INITIAL",
@@ -104,7 +103,8 @@ STANDS = {"MOVE": ("MOVE", "ACCEPT"), "STOP": ("STOP",), "SEARCH": ()}
 def untried(p: Program) -> list[str]:
     have = set(p.options)
     out = [o for o in p.options if o not in TRIED]
-    out += [w for w, o in (("NORENT", "RENT"), ("DATA(24)", "DATA(31)")) if o not in have]
+    if "DATA(31)" not in have:
+        out.append("DATA(24)")
     if not have & {"TRUNC(STD)", "TRUNC(BIN)"}:
         out.append("TRUNC(OPT)")
     return out + [o for o in p.other if o in UNTRIED]
@@ -119,10 +119,11 @@ def program(p: Program) -> list[str]:
     new = [o for o in untried(p) if o != "OPTIMIZE"]
     if p.optimized:
         out.append(
-            "? OPTIMIZE lets the compiler move, merge and leave out instructions, which this reader has not learned: no line is certain, most stand as instructions"
+            "? OPTIMIZE lets the compiler put performed paragraphs in line and move, merge or leave out statements: their order and paragraphs can differ "
+            "from the source. This reader has learned it from one program only: check the statements that matter"
         )
     if new:
-        out.append("? NOT TRIED before on a program with {}: check the statements that matter".format(", ".join(new)))
+        out.append("? TRIED on one program at most with {}: check the statements that matter".format(", ".join(new)))
     for g in p.gaps:
         out.append(f"? {g}")
     return out
@@ -151,10 +152,11 @@ def files(l: Lift, t: Text, items: list[Item]) -> list[str]:
     used: dict[str, list[str]]
     p, out, used = l.p, [], {}
     for i in items:
-        if i.kind in ("open", "close", "io") and i.file is not None:
-            w = "OPEN " + (i.mode or "?") if i.kind == "open" else i.verb + (" NEXT" if reads_next(i) else "") if i.kind == "io" else "CLOSE"
-            if w not in used.setdefault(i.file.dd, []):
-                used[i.file.dd].append(w)
+        there = i.files if i.kind in ("open", "close") else [(i.file, i.verb + (" NEXT" if reads_next(i) else ""))] if i.kind == "io" else []
+        for f, w in there:
+            w = "CLOSE" if i.kind == "close" else "OPEN " + (w or "?") if i.kind == "open" else w
+            if f is not None and w not in used.setdefault(f.dd, []):
+                used[f.dd].append(w)
     vsam = [u.split()[1] for u in p.uses if u.startswith("VSAM")]
 
     def place(cell: int, off: int, n: int) -> str:
@@ -176,7 +178,7 @@ def files(l: Lift, t: Text, items: list[Item]) -> list[str]:
         if dcb:
             s += f" (RECFM {dcb} LRECL {f.longest})"
         if f.depending:
-            s += "  VARYING DEPENDING ON " + t.field(("f",) + tuple(f.depending[:2]) + ("B", 2, ()))
+            s += "  VARYING DEPENDING ON " + t.field(("f", *f.depending[:2], "B", f.depending[2], ()))
         for n, c, off in f.keys:
             s += f"  KEY {place(c, off, n)}"
         if f.status:
