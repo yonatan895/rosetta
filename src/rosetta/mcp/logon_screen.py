@@ -71,6 +71,11 @@ PASSWORD_WORDS = (
     r"password|passwd|passphrase|phrase|pass|pwd|pw|"
     r"keymasked|keyencrypted|sesskey"
 )
+# Key words of the key=value form, for each caller's own pattern.
+VALUE_WORDS = (
+    rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
+    r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
+)
 # VSAM (IDCAMS) and ACF2 keywords, which only take their value in brackets.
 _OPERAND_WORDS = rf"{PASSWORD_WORDS}|(?:master|control|update|read)pw|pwphrase"
 # Every word that a screening rule starts with, or that stands before the last part of one.

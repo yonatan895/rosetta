@@ -32,7 +32,7 @@ from rosetta.goals.place import Place
 from rosetta.goals.reads import Listed, Sources, manuals
 from rosetta.goals.worker import Order, Worker
 from rosetta.logs import configure_logging, error_type, json_log
-from rosetta.tool_names import SOURCES as SOURCE_TOOLS
+from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
 from rosetta.zos_names import bare
 
 log = logging.getLogger("goals")

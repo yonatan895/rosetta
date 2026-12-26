@@ -247,6 +247,10 @@ spec:
             - name: MCP_SPOOL_DDS
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
+            {{- if $z.programReader }}
+            - name: MCP_PROGRAM_READER
+              value: "true"
+            {{- end }}
             # Each logon is counted here before it is sent, and a container restart keeps the count: without
             # a good logon in between, this pod sends the password twice at most (ADR-0012 D9).
             - name: MCP_FTP_LOGON_STATE_FILE

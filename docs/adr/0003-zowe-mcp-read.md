@@ -191,6 +191,7 @@
 - **One more, `dataset_lines`** (accepted 2026-12-24): the closed set also holds the search inside one data set, which
   reads what `dataset_read` may read and is registered only when the operator names it
   ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
+- **And `zos_program_text`** (2026-12-26): the text of one load module, registered only with its own key ([ADR-0030](0030-program-reader.md)).
 - **Not amended:** "A wildcard or unfiltered listing is forbidden." still
   binds jobs: there is no job listing, because a JES listing shows other
   people's jobs, whose entitlements differ per job. A library's directory does

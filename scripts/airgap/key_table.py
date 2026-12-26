@@ -1192,6 +1192,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         acts_with="ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS=jes_spool_read", form="DD names", lifecycle="interlock",
     ),
     OperatorKey(
+        "ZOS_READ_PROGRAM_READER", _SEC_ZOS, "bool", False,
+        "The model may read one load module as text: its sections, what it calls, its messages, its instructions and the place that failed. The z/OS security product decides which; constants in a program are shown.",
+        _EX_MAP - {"task_bridge"}, helm_path="zosRead.programReader",
+        acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED", lifecycle="interlock",
+    ),
+    OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",

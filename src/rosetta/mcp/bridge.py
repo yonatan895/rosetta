@@ -70,12 +70,12 @@ from rosetta.mcp.logon_screen import (
     KEY_WORDS,
     NEXT_WORD,
     OVER_LINES,
-    PASSWORD_WORDS,
     QUOTED,
     TO_TOKEN,
     TO_VALUE,
     TOKEN,
     VALUE_CARDS,
+    VALUE_WORDS,
     hidden_to,
     mask,
     redact_logons,
@@ -90,6 +90,8 @@ from rosetta.mcp.name_forms import (
     check_form,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
+from rosetta.program_reader import asked as program_request
+from rosetta.tool_names import PROGRAM_TOOL
 from rosetta.zos_names import (
     batch_job_number,
     dataset_pattern,
@@ -98,10 +100,11 @@ from rosetta.zos_names import (
     same_batch_job,
 )
 
-# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list, dataset_list
-# and dataset_lines as the amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
+# Closed tool vocabulary (ADR-0003 decision 2): the four reads, member_list, dataset_list and dataset_lines
+# as the amendments of ADR-0003 and ADR-0012 add them, and the program reader (ADR-0030). Any other tool is a
+# new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
@@ -142,11 +145,13 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text). `_tool_error` sends no
 # other word, so the agent's table of them is held against this type.
+# Of a member that the program reader does not read (mcp/program_text.py).
+ProgramErrorCode = Literal["program_object", "not_a_program", "program_not_whole", "program_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
     "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
-]
+] | ProgramErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
 LOGON_FAILED: Final = "logon_failed"
@@ -258,14 +263,9 @@ _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-# Key words of the key-value form.
-_KV_KEY_WORDS = (
-    rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
-    r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
-)
 _GAP = rf"(?:\s++|{TO_VALUE})"
 _VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
-_KV_SECRET_RE = re.compile(rf"(?i)\b({_KV_KEY_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
+_KV_SECRET_RE = re.compile(rf"(?i)\b({VALUE_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{logon_screen.MARK}|[^)\n])*+\)?|{_VALUE})")
 _SPACE_PASSWORD_RE = re.compile(
     rf"(?i)\b(password|passwd|passphrase)(\s*+{NEXT_WORD}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"
@@ -277,7 +277,7 @@ _AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)({TO_TOKEN})(?=[A-Za-z0-9._~
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # A key up to where its value may start, and the rules that can run on from it over a line end.
 _TO_VALUE = r"(?:[\s=:(+\\-]++|\d{8}(?=\s))*+"
-_KEY_RE = re.compile(rf"(?i)(?:{_KV_KEY_WORDS}|{KEY_WORDS}){_TO_VALUE}")
+_KEY_RE = re.compile(rf"(?i)(?:{VALUE_WORDS}|{KEY_WORDS}){_TO_VALUE}")
 _OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES)
 # The cut start of a tail ring, whose keyword may be lost: a line of two words at most, and the lines
 # that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
@@ -479,6 +479,8 @@ class FTPConfig:
     jes_owner_prefixes: tuple[str, ...] = ()
     # The DD names of job output that may be read beside the two logs (MCP_SPOOL_DDS); empty: none.
     spool_dds: tuple[str, ...] = ()
+    # Load modules may be read as text (MCP_PROGRAM_READER): this alone enables zos_program_text.
+    program_reader: bool = False
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -541,7 +543,9 @@ class FTPConfig:
             codecs.lookup(self.encoding)
         except LookupError as exc:
             raise ValueError(f"unknown encoding: {self.encoding}") from exc
-        object.__setattr__(self, "enabled_tools", parse_enabled_tools(self.enabled_tools))
+        object.__setattr__(self, "enabled_tools", (
+            *parse_enabled_tools([name for name in self.enabled_tools if name != PROGRAM_TOOL]),
+            *([PROGRAM_TOOL] if self.program_reader else [])))
         object.__setattr__(
             self, "dataset_allowlist", parse_dataset_allowlist(self.dataset_allowlist)
         )
@@ -1530,6 +1534,10 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
+        elif name == PROGRAM_TOOL:
+            if program_request.asked(args) is None:
+                raise _InvalidParamsError("no text of a program is asked for")
+            _check_dataset_policy(config, args["library"], args["member"])
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
         if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
@@ -1547,6 +1555,9 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     if DATASETS in config.security_product_decides:
         if name in ("dataset_read", zos_lines.TOOL):
             dsn, member = parse_dataset_target(args["dataset"], args.get("member"))
+            return AskedName(canonical_dataset_name(dsn, member), dsn)
+        if name == PROGRAM_TOOL:
+            dsn, member = parse_dataset_target(args["library"], args["member"])
             return AskedName(canonical_dataset_name(dsn, member), dsn)
         if name == "member_list":
             library, _ = parse_dataset_target(args["library"])

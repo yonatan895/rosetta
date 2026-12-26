@@ -33,6 +33,7 @@ connectors:
       ca_file: /work/settings/zos-ca.pem
     # enabled: false                  # leaves this one out of the next deploy
     # spool_dds: [CEEDUMP, SYSUDUMP, SYSOUT] # these groups may read these files of a job too (docs/deploy.md#job-output)
+    # program_reader: true            # these groups may read load modules as text (docs/deploy.md#program-reader)
     # Assemble and disassemble on this system (docs/deploy.md#zos-jobs). Without this block it runs no job.
     # jobs:
     #   enabled: true

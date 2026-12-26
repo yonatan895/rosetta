@@ -2,7 +2,7 @@
 
 All ``ftplib`` wire logic lives in this module: verified ``AUTH TLS`` + ``PROT P`` or
 owner-accepted plain FTP, explicit passive mode (``set_pasv(True)``), ``TYPE A`` text
-transfers (never ``retrbinary``/``TYPE I``), ``SITE NOTRAILINGBLANKS`` and
+transfers (``TYPE I`` for the program reader alone, ADR-0030), ``SITE NOTRAILINGBLANKS`` and
 ``SITE SBSENDEOL=CRLF`` pins, ``SITE FILETYPE=JES`` queries, quoted ``name_forms``
 probing, and ``FtpDirectory``. Credentials never enter error strings, logs or results.
 """
@@ -347,7 +347,7 @@ class FtpDirectory:
 
             with NameCommand(self._ftp, command):
                 try:
-                    outcome = _receive_ascii(self._ftp, command, accept, deadline=deadline,
+                    outcome = _receive(self._ftp, command, accept, deadline=deadline,
                                              timeout_s=self._max_s, clock=self._clock)
                 except ftplib.error_perm as exc:
                     if _NO_DATA_SETS_REPLY.fullmatch(str(exc).strip()):
@@ -758,7 +758,7 @@ def site_reply(ftp: Any, operand: str) -> tuple[str, bool]:
     return code, reply.startswith("200") and "unrecogni" not in reply.lower()
 
 
-def _receive_ascii(
+def _receive(
     ftp: Any,
     command: str,
     accept: Callable[[bytes], bool],
@@ -766,12 +766,13 @@ def _receive_ascii(
     deadline: float | None = None,
     timeout_s: float = 15.0,
     clock: Callable[[], float] = time.monotonic,
+    binary: bool = False,
 ) -> Literal["complete", "stopped", "deadline"]:
-    """TYPE A receive loop shared by every text read (retrbinary would switch to TYPE I;
+    """The receive loop of every read, in TYPE A unless ``binary`` (retrbinary knows no deadline;
     retrlines drops record ends and refuses lines over 8 KiB). ``accept`` returns False to stop
     (``"stopped"``); a spent ``deadline`` returns ``"deadline"``; the caller ends the
     transfer."""
-    ftp.sendcmd("TYPE A")
+    ftp.sendcmd("TYPE I" if binary else "TYPE A")
     outcome: Literal["complete", "stopped", "deadline"] = "complete"
     with ftp.transfercmd(command) as conn:
         while True:
@@ -809,7 +810,7 @@ def _capped_retr(ftp: Any, command: str, max_bytes: int) -> tuple[bytes, bool]:
         buf.extend(chunk[:room])
         return len(chunk) <= room
 
-    truncated = _receive_ascii(ftp, command, accept) == "stopped"
+    truncated = _receive(ftp, command, accept) == "stopped"
     if truncated:
         _abort(ftp)
     else:
@@ -1205,7 +1206,7 @@ class FTPSession:
         ABOR or reply wait when stopped early or past ``deadline``."""
         try:
             _pin_text_format(self.ftp)
-            outcome = _receive_ascii(
+            outcome = _receive(
                 self.ftp,
                 f"RETR {job_id}.{spool_id}",
                 on_chunk,
@@ -1233,16 +1234,17 @@ class FTPSession:
         deadline: float,
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
+        binary: bool = False,
     ) -> StreamEnd:
         """Stream a validated data set or member in TYPE A into ``on_chunk``, pinned and named as
-        ``read_dataset`` does. Stopped early or past ``deadline``, both connections are closed without
+        ``read_dataset`` does, or ``binary`` in TYPE I, which needs no pins. Stopped early or past ``deadline``, both connections are closed without
         ABOR or reply wait: the call's session ends there, and the next call logs on as it always does."""
 
         def send(name: str) -> StreamEnd:
             command = f"RETR {name}"
             with NameCommand(self.ftp, command):
-                outcome = _receive_ascii(
-                    self.ftp, command, on_chunk, deadline=deadline, timeout_s=timeout_s, clock=clock)
+                outcome = _receive(
+                    self.ftp, command, on_chunk, deadline=deadline, timeout_s=timeout_s, clock=clock, binary=binary)
                 if outcome == "complete":
                     self.ftp.voidresp()
                     return outcome
@@ -1251,7 +1253,8 @@ class FTPSession:
             return outcome
 
         try:
-            _pin_text_format(self.ftp)
+            if not binary:
+                _pin_text_format(self.ftp)
             return self.config.name_forms.of(member is not None).send(
                 dataset, member, send, missing=name_missing, use=self.name_use)
         except ZosBackendError:
@@ -1289,7 +1292,7 @@ class FTPSession:
             keys=_OpenKey(cfg.encoding),
         )
         _pin_text_format(self.ftp)
-        outcome = _receive_ascii(
+        outcome = _receive(
             self.ftp,
             command,
             capture.accept,

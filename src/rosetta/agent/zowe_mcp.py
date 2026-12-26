@@ -20,7 +20,7 @@ from opentelemetry import propagate
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
-from rosetta.tool_names import ZOS_TOOLS
+from rosetta.tool_names import PROGRAM_TOOL, ZOS_TOOLS
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ZosSystems
 
@@ -30,12 +30,12 @@ if TYPE_CHECKING:
 log = logging.getLogger("agent")
 
 # Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the z/OS tools of tool
-# research and the read of a USS file. A bridge that registers any subset of it starts the agent
+# research, the program reader (ADR-0030) and the read of a USS file. A bridge that registers any subset of it starts the agent
 # cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the
 # caller's rule: the ordinary read plans the reads only, and the two lists and the search inside a data
 # set are called only by tool research when the operator lists them. Adding a tool needs a new decision
 # record (ADR-0003).
-ALLOWLIST = (*ZOS_TOOLS, "uss_read")
+ALLOWLIST = (*ZOS_TOOLS, PROGRAM_TOOL, "uss_read")
 
 _MCP_PATH = "/mcp"
 # The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.
@@ -60,6 +60,10 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_on_spool": ("not_on_spool", "z/OS JES lists no such job"),
     "not_cataloged": ("not_cataloged", "z/OS catalog shows no such data set"),
     "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
+    "program_object": ("program_object", "z/OS program is a program object"),
+    "not_a_program": ("not_a_program", "z/OS member is not a load module"),
+    "program_not_whole": ("program_not_whole", "z/OS program did not arrive whole"),
+    "program_too_large": ("program_too_large", "z/OS program is too large to be read"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),
@@ -229,7 +233,8 @@ class SystemsZoweMCP:
     def list_tools(self) -> list[str]:
         """The tools that every connector which answers registers, asked once for the life of the
         process and of all at the same time. One that gives no answer is logged by its id and left out:
-        it is read again as soon as it answers a call. None that answers raises the last fault."""
+        it is read again as soon as it answers a call. None that answers raises the last fault. The program
+        reader is a connector's own: it is listed when the site switched it on for any of them."""
         if self._listed is not None:
             return self._listed
         fault: ZoweMCPError | None = None
@@ -244,7 +249,9 @@ class SystemsZoweMCP:
                 log.warning(json_log("lifespan", "zos_connector_unreachable", connector=name, error=exc.code))
         if not found:
             raise fault or ZoweMCPError("upstream_error", "live state request failed")
-        self._listed = [tool for tool in found[0] if all(tool in tools for tools in found)]
+        self._listed = [tool for tool in found[0] if tool != PROGRAM_TOOL and all(tool in tools for tools in found)]
+        if self._systems.programs_read:
+            self._listed.append(PROGRAM_TOOL)
         return self._listed
 
     def call_tool(
@@ -254,6 +261,8 @@ class SystemsZoweMCP:
         connector = self._systems.connector_of(system or "")
         if connector is None:
             raise ZoweMCPError("invalid_request", "no z/OS connector speaks for this system")
+        if name == PROGRAM_TOOL and not connector.program_reader:
+            raise ZoweMCPError("programs_not_read", "z/OS connector reads no programs")
         outcome = "upstream_error"
         try:
             result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=bare(system or ""))

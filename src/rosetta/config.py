@@ -35,7 +35,7 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
-from rosetta.tool_names import SOURCES, ZOS_TOOLS, listed, of
+from rosetta.tool_names import PROGRAM_TOOL, SOURCES, ZOS_TOOLS, listed, of
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, spool_dds
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -1059,10 +1059,18 @@ class Settings(BaseSettings):
         held: float = handler(value)
         return held
 
-    def tool_research_tool_names(self) -> tuple[str, ...]:
+    def _listed_tools(self) -> tuple[str, ...]:
         """The operator's tool list for the mode, in order, without duplicates."""
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
         return tuple(dict.fromkeys(names))
+
+    def tool_research_tool_names(self) -> tuple[str, ...]:
+        """The tools of the mode: the operator's list and, where a key of its own switched it on, the program
+        reader (ADR-0030)."""
+        several = self.several_systems()
+        reads_programs = self.zowe_mcp_program_reader if several is None else bool(several.programs_read)
+        added = (PROGRAM_TOOL,) if reads_programs and self.zowe_mcp_enabled and self.tool_research_enabled else ()
+        return (*self._listed_tools(), *added)
 
     def tool_groups(self, source: str) -> frozenset[str]:
         """The Open WebUI groups that may use a live source (zos, splunk, gitlab)."""
@@ -1081,7 +1089,7 @@ class Settings(BaseSettings):
         request deadline while TOOL_RESEARCH_DEADLINE_S is unset. No tool's own timeout is
         counted: at run time no wait of the stage outlasts the answer reserve
         (answer_tools.time_before_reserve), so a slow call is cut and stated instead."""
-        names = self.tool_research_tool_names()
+        names = self._listed_tools()
         if any(name not in TOOL_RESEARCH_TOOL_SOURCES for name in names):
             raise ValueError("TOOL_RESEARCH_TOOLS names a tool this build does not offer")
         if any(name not in TOOL_RESEARCH_QUALIFIED_TOOLS for name in names):
@@ -1223,8 +1231,9 @@ class Settings(BaseSettings):
         return not self.llm_modes or name in self.llm_modes.split(",")
 
     def offers_tool(self, name: str) -> bool:
-        """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""
-        return not self.llm_tools or name in self.llm_tools.split(",")
+        """Whether this model may use a tool the site allows: LLM_TOOLS only narrows. A model that may read data
+        sets may read programs, which no list names."""
+        return not self.llm_tools or ("dataset_read" if name == PROGRAM_TOOL else name) in self.llm_tools.split(",")
 
     def site_map(self) -> SiteMap | None:
         """The site map (rosetta/site_map.py), None without one."""
@@ -1326,6 +1335,8 @@ class Settings(BaseSettings):
     zowe_mcp_security_product_decides: str = ""
     # The DD names of job output that may be read beside the two logs (ADR-0012 D2), as the chart gives them to both.
     zowe_mcp_spool_dds: str = ""
+    # Load modules may be read as text (ADR-0030), as the chart gives it to both.
+    zowe_mcp_program_reader: bool = False
     # Several z/OS systems (rosetta/zos_systems.py), as the chart renders the site's systems file: one
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.

@@ -115,6 +115,8 @@ class Connector:
     jobs: Jobs | None = None
     # The DD names of job output that may be read there beside the two logs (ADR-0012 D2).
     spool_dds: tuple[str, ...] = ()
+    # Whether load modules may be read there as text (ADR-0030).
+    program_reader: bool = False
 
     @property
     def token_variable(self) -> str:
@@ -155,6 +157,11 @@ class ZosSystems:
         return self._names(groups)[1]
 
     @property
+    def programs_read(self) -> tuple[str, ...]:
+        """The systems whose load modules may be read as text (ADR-0030), by their names in the file."""
+        return tuple(self._name(system, one) for one in self.connectors if one.program_reader for system in one.systems)
+
+    @property
     def programs(self) -> Mapping[str, tuple[str, ...]]:
         """The systems on which programs are written, for whomever, by their names in the file, each with the languages there."""
         return {self._name(one.jobs.system, one): one.jobs.programs for one in self.connectors if one.jobs and one.jobs.programs}
@@ -179,7 +186,7 @@ def load(text: str) -> ZosSystems:
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
                       tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
                       Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())))
-                      if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())))
+                      if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())), one.get("program_reader", False) is True)
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -223,6 +230,11 @@ class TurnSystems:
         """The DD names listed for any system of the turn: each connector still refuses those that are not its own."""
         return tuple(dict.fromkeys(
             dd for one in self.config.connectors if f"zos/{one.id}" in self.lanes() for dd in one.spool_dds))
+
+    @property
+    def programs(self) -> tuple[str, ...]:
+        """The systems of the turn whose load modules may be read."""
+        return tuple(system for system in self.systems if self.place(system) in self.config.programs_read)
 
     def question(self) -> str:
         """The one question the answer opens with when a read was wanted and no system, or no account, is known."""

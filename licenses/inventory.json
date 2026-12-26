@@ -291,6 +291,36 @@
         "files": [
           {
             "notice": true,
+            "path": "licenses/vendored/llvm/LICENSE",
+            "sha256": "eb425408dc2905e3506310bfdc33fdf00c1dfc2f2f01de95fb01809b29765be2"
+          },
+          {
+            "path": "src/rosetta/program_reader/instruction_table.py",
+            "sha256": "36317eaacda15970ab99cfd801ee1e91d4373f367967be5addc4a1d406993395"
+          }
+        ]
+      },
+      "class": "permissive",
+      "distributed_by_repo": true,
+      "id": "code:llvm-systemz-table",
+      "kind": "vendored-code",
+      "license_declared": "Apache-2.0 WITH LLVM-exception (licenses/vendored/llvm/LICENSE)",
+      "license_spdx": "Apache-2.0 WITH LLVM-exception",
+      "name": "z/Architecture instruction table, made from the SystemZ description of LLVM 21.1.8",
+      "ships_in": [
+        "repo.bundle",
+        "app-agent image",
+        "app-ingest image"
+      ],
+      "spdx_basis": "license-file-text",
+      "status": "declared"
+    },
+    {
+      "approval_ref": null,
+      "bind": {
+        "files": [
+          {
+            "notice": true,
             "path": "licenses/vendored/qdrant-skills/LICENSE",
             "sha256": "210b508429e913d9de5301f90508bc2cbf5b2281de5b45e607c04d58f0f3bd8f"
           },

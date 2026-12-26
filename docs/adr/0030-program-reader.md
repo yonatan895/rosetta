@@ -1,0 +1,35 @@
+# ADR-0030: A load module is read as text, by the z/OS connector itself
+
+- **Status:** accepted in direction 2026-12-26; this text, the texts for the model and the limits are proposed. Built and off. It amends
+  [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and D6. **No real z/OS system has sent it a program;** the transfers were tested with stand-ins, the
+  reading with public load modules.
+- **Context:** When a program fails, a message or a dump gives an offset in it, and often neither its source nor its listing is at hand. What ran is in the load
+  library, which `dataset_read` refuses because it holds no text.
+- **Decision:** One more read-only operation, `zos_program_text`, transfers one member of a load library as bytes and returns text about it: an overview, the
+  place of an offset, or a part of the instructions. Nothing of the program runs, and its bytes leave the connector for nowhere.
+
+## Decisions
+
+1. **The same way as every read.** The connector's checks of names, its one z/OS user, its limits, its filter for passwords and its frame hold, over FTP and z/OSMF. The
+   security product, or a site's own lists where it has them, decides which libraries. There is no list for programs.
+2. **One switch, off,** for each connector: constants stand in a program, and what the z/OS user may read all its groups can then read. It is no word in the list of
+   tools, because that list is one for all connectors.
+3. **A cut transfer is never read.** A load module says how long each record is and which is the last. If one is missing or runs over the end, nothing is shown.
+4. **The library's entry decides first.** Only a library with undefined record format on disk is read. A program object, which a PDSE holds, is refused: only z/OS's own
+   programs know its layout. An overlay program and an object deck are refused too.
+5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text, one at a time. When it
+   fails or takes too long, the answer is a refusal.
+6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
+   there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.
+   A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
+7. **Values behind a key word** such as `PASSWORD=` are replaced in the program before a line is made of it, since a line can end between the two. A password that
+   stands alone cannot be recognised and is shown.
+
+*Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
+enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
+
+## Consequences
+
+- The table of instructions comes from LLVM and is recorded with [its licence](../../licenses/vendored/llvm/LICENSE).
+- The text is no source: names of fields are missing, those of z/OS's own blocks too (block and offset stand there), and a program that was changed while it ran looks different.
+- Program objects stay closed. A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.

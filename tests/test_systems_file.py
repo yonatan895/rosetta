@@ -345,6 +345,17 @@ def test_the_output_of_programs_is_opened_for_one_connector_and_the_deploy_names
                 _selected(tmp_path, text))
 
 
+def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path):
+    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ")
+    without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
+    assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_PROGRAM_READER"] == "true"
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert [one.program_reader for one in systems.connectors] == [False, True]
+    assert ("    programs: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the load modules that the "
+            "z/OS user may read") in systems_file.describe(_selected(tmp_path, text))
+
+
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):
     without, off = _objects(_values(tmp_path)), _objects(_values(tmp_path, JOBS.replace("enabled: true", "enabled: false")))
     assert without == off

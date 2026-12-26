@@ -40,7 +40,9 @@ from rosetta.agent.source_result import (
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
+from rosetta.program_reader.asked import asked
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import PROGRAM_TOOL
 from rosetta.tracing import bind_module_tracer
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import lines_wanted
@@ -177,6 +179,13 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "not_on_spool": ("not_found", ("JES lists no job with this number for the z/OS user; its output is most likely "
                                    "no longer on the spool")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
+    # Only of the program reader (ADR-0030; proposed 2026-12-26).
+    "program_object": ("denied", ("this program is a program object, whose layout is not published, so it was not read; "
+                                  "AMBLIST can list it")),
+    "not_a_program": ("denied", "this member is not a load module, so there is no program in it to read"),
+    "program_not_whole": ("unavailable", "the program did not arrive whole, so nothing of it is shown"),
+    "program_too_large": ("unavailable", "the program is too large or takes too long to be read"),
+    "programs_not_read": ("denied", "programs of this system are not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
     "no_target": ("no_target", "no exact target was named"),
@@ -592,7 +601,7 @@ class ZosObservation(SourceResult):
         if self.has_content:
             cut = " Only part of the text was used." if outcome == "truncated" else ""
             return (
-                f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._READ_WORDS}{self._when}, "
+                f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._read_words}{self._when}, "
                 f"outcome: {outcome}.{cut}"
             )
         system = split_system(self.target)[0] if outcome == "not_found" else ""
@@ -601,6 +610,10 @@ class ZosObservation(SourceResult):
             f"outcome: {outcome} ({self.code}): "
             f"{self.failure}.{THERE_ONLY.format(system=system) if system else ''}"
         )
+
+    @property
+    def _read_words(self) -> str:
+        return self._READ_WORDS
 
     def notice(self, omitted_chars: int = 0) -> str:
         """The fixed opening line: the observation citation, or a manuals-only statement."""
@@ -916,6 +929,16 @@ def lines_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
 
 
+def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The text of one program, named by its library and its member (`program_reader.asked`)."""
+    library, member, wanted = args.get("library"), args.get("member"), asked(args)
+    name = f"{library}({member})"
+    if wanted is None or not exact_dataset_name(library) or not exact_dataset_name(name):
+        return None
+    given = wanted.arguments()
+    return SourceRead(PROGRAM_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": library, "member": member, **given}, name)
+
+
 def read_named[Z: ZosObservation](
     settings: Settings, zowe_mcp: ZoweMCP | None, request_id: str, kind: type[Z], read: SourceRead, audit_tag: str | None, *,
     step: int | None, route: str = "live", timeout_s: float | None = None, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND,
@@ -1155,3 +1178,26 @@ class ZosJobLines(ZosLines):
             elif row:
                 parts.append([int(row[1])] * 2)
         return " and ".join(f"{first} to {last}" for first, last in parts) or "none"
+
+
+@dataclass(frozen=True, slots=True)
+class ZosProgram(ZosObservation):
+    """One zos_program_text call of tool research (ADR-0030): what the program reader says of one load module.
+    `target` is the member's name alone; which text of it was asked for stands in `words`."""
+
+    tool: ClassVar[str] = PROGRAM_TOOL
+    _ASKED_WORDS: ClassVar[str] = "program "
+
+    words: str = ""
+
+    @classmethod
+    def of(
+        cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
+    ) -> Self:
+        wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)})
+        assert wanted is not None
+        return replace(super(ZosProgram, cls).of(read, result), words=wanted.words)
+
+    @property
+    def _read_words(self) -> str:
+        return f"{self.words} read from z/OS"

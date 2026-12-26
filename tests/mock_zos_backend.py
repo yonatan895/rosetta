@@ -161,9 +161,10 @@ class MockZosBackend:
         deadline: float,
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
+        binary: bool = False,
     ) -> StreamEnd:
         del timeout_s
-        self.calls.append(("stream_dataset", dataset, member))
+        self.calls.append(("stream_dataset", dataset, member, *(["binary"] if binary else [])))
         self._maybe_raise("stream_dataset")
         key = f"{dataset}({member})" if member else dataset
         if key not in self._datasets:

@@ -1,0 +1,262 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""A member of a load library as a binary transfer gives it: records one after the other, each saying its own length.
+
+The layout is IBM's, published so that applications can process it: z/OS MVS Program Management: Advanced Facilities,
+appendix B. A program object has no published layout and is refused by name. Every length is checked against the
+bytes that are there, and the last record says that it is the last: that is how a cut transfer is noticed."""
+
+from __future__ import annotations
+
+import re
+import struct
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Final
+
+from rosetta.mcp.logon_screen import VALUE_WORDS
+
+PROGRAM_MAX: Final = 4 * 1024 * 1024  # bytes of a program in storage; the format itself ends at 16 MiB
+SYMBOLS_MAX: Final = 20_000
+CONSTANTS_MAX: Final = 200_000
+# IBM-1047 is IBM-037 with six characters in other places; Python knows only the second.
+_IN_1047: Final = {0xAD: "[", 0xBD: "]", 0x5F: "^", 0xB0: "¬", 0xBA: "Ý", 0xBB: "¨"}
+_CHARACTERS: Final = [
+    c if 32 <= ord(c) < 127 or c in "¬¢£" else "."
+    for c in (_IN_1047.get(code, bytes([code]).decode("cp037")) for code in range(256))
+]
+_PROGRAM_OBJECT: Final = "IEWPLMH".encode("cp037")
+_FIRST_BYTES: Final = (0x20, 0x40, 0x80)  # of the record that opens a load module
+# A value behind a key word, in the characters of the program, where a line end stands for what is no character.
+_SECRET: Final = re.compile(rf"(?i)\b(?:{VALUE_WORDS})[ \n]{{0,8}}(?:[=:][ \n]{{0,8}}|\()['\"(]?([^\s,;)'\"]{{1,64}})")
+
+
+def without_secrets(text: bytes) -> bytes:
+    """The program with asterisks for each value that stands behind a key word such as PASSWORD=. The bridge's filter
+    reads the finished lines, and a line can end between the two."""
+    said = "".join(c if c != "." or code == 0x4B else "\n" for code, c in zip(text, ebcdic(text), strict=True))
+    out = bytearray(text)
+    for found in _SECRET.finditer(said):
+        out[found.start(1) : found.end(1)] = b"\x5c" * len(found[1])
+    return bytes(out)
+
+
+class Refused(Exception):
+    """A program that is not read. `code` is one of the bridge's error codes; nothing of the program stands in it."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(slots=True)
+class Section:
+    number: int
+    name: str  # "" for private code
+    at: int
+    length: int
+    common: bool = False
+    compilers: list[str] = field(default_factory=list)
+    patches: list[str] = field(default_factory=list)
+    remarks: list[str] = field(default_factory=list)
+
+    def holds(self, at: int) -> bool:
+        return self.at <= at < self.at + self.length
+
+
+@dataclass(slots=True, frozen=True)
+class AddressConstant:
+    at: int
+    length: int
+    to: int  # number of the name whose address stands here
+    call: bool  # a V-type constant
+
+
+@dataclass(slots=True)
+class Module:
+    text: bytes
+    sections: dict[int, Section]  # by number, in the order of their places
+    labels: dict[int, tuple[str, int]]  # an entry name inside a section, and its place
+    externals: dict[int, str]  # names that are not in the module
+    constants: list[AddressConstant]
+    binder: str = ""
+
+    def section_at(self, at: int) -> Section | None:
+        return next((section for section in self.sections.values() if section.holds(at)), None)
+
+    def entries(self, section: Section) -> list[int]:
+        """The places where a section can be entered by a name."""
+        return sorted({section.at} | {at for _, at in self.labels.values() if section.holds(at)})
+
+
+def ebcdic(data: bytes) -> str:
+    """Text of the program. What is no printable character becomes a dot, so that no control character gets out."""
+    return "".join(_CHARACTERS[code] for code in data)
+
+
+def _name(data: bytes) -> str:
+    return ebcdic(data).rstrip(" ") if any(data) else ""
+
+
+def _day(data: bytes) -> str:
+    """Packed YYDDD as a year and a day; the century is not stored."""
+    digits = data.hex()[:5]
+    if not digits.isdigit() or not 1 <= int(digits[2:]) <= 366:
+        return "no date"
+    year = int(digits[:2])
+    return f"{year + (1900 if year >= 65 else 2000)} day {digits[2:]}"
+
+
+def _half(data: bytes, at: int) -> int:
+    return int(struct.unpack_from(">H", data, at)[0])
+
+
+def _records(data: bytes) -> Iterator[tuple[str, bytes]]:
+    """Each record with its kind. ValueError where one is of no known kind or runs over the end, and where the
+    last text or the mark of the end is missing: then the module is not whole."""
+    at, text, ended = 0, 0, False
+    while at < len(data):
+        first = data[at]
+        if text:
+            kind, length, text = "text", text, 0
+        elif first in (0x40, 0x10):  # symbols for a test, and the scatter table: neither says anything here
+            kind, length = "other", 4 + _half(data, at + 2)
+        elif first in (0x20, 0x28):
+            kind, length = "names", 8 + _half(data, at + 6)
+        elif first == 0x80:
+            kind, length = "origin", 1 + data[at + 1]
+        elif first & 0xF0 == 0 and first & 3:
+            kind, length = "control", 16 + _half(data, at + 4) + _half(data, at + 6)
+            ended = ended or bool(first & 8)
+            text = _half(data, at + 14) if first & 1 else 0
+        else:
+            raise ValueError
+        if length <= 0 or at + length > len(data):
+            raise ValueError
+        yield kind, data[at : at + length]
+        at += length
+    if text or not ended:
+        raise ValueError
+
+
+def read(data: bytes) -> Module:
+    if data.startswith(_PROGRAM_OBJECT):
+        raise Refused("program_object")
+    if not data or data[0] not in _FIRST_BYTES:
+        raise Refused("not_a_program")
+    try:
+        records = list(_records(data))
+    except (ValueError, IndexError, struct.error):
+        raise Refused("program_not_whole") from None
+    module = Module(b"", {}, {}, {}, [])
+    texts: list[tuple[int, bytes]] = []
+    origin: dict[int, bytes] = {}
+    names = at = 0
+    pointers = (0, 0)
+    for kind, record in records:
+        if kind == "names":
+            names += (len(record) - 8) // 16
+            if names > SYMBOLS_MAX:
+                raise Refused("program_too_large")
+            _take_names(module, record)
+        elif kind == "origin" and len(record) > 2:
+            what, body = record[2] & 0x0F, record[3:]
+            origin[what] = origin.get(what, b"") + (body.ljust(248, b"\0")[:248] if what == 1 else body)
+        elif kind == "control":
+            if record[0] & 2:
+                pointers = _take_constants(record[16 : 16 + _half(record, 6)], pointers, module.constants)
+            if record[0] & 1:
+                at = int.from_bytes(record[9:12], "big")
+                if record[0] & 4 and not record[0] & 8:  # the end of a segment: an overlay, whose parts share addresses
+                    raise Refused("not_a_program")
+        elif kind == "text":
+            texts.append((at, record))
+    if not module.sections or not texts:
+        raise Refused("not_a_program")
+    size = max(at + length for at, length in [
+        *((at, len(text)) for at, text in texts), *((one.at, one.length) for one in module.sections.values())])
+    if size > PROGRAM_MAX:
+        raise Refused("program_too_large")
+    storage = bytearray(size)
+    for at, text in sorted(texts):
+        storage[at : at + len(text)] = text
+    module.text = without_secrets(bytes(storage))
+    module.sections = dict(sorted(module.sections.items(), key=lambda one: one[1].at))
+    _take_origin(module, origin)
+    return module
+
+
+def _take_names(module: Module, record: bytes) -> None:
+    number = _half(record, 4)
+    for start in range(8, len(record) - 15, 16):
+        entry = record[start : start + 16]
+        kind, at, length = entry[8] & 0x0F, int.from_bytes(entry[9:12], "big"), int.from_bytes(entry[13:16], "big")
+        if kind in (0, 4, 5, 13, 14, 15):
+            module.sections[number] = Section(number, _name(entry[:8]), at, length, common=kind in (5, 15))
+        elif kind == 3:
+            module.labels[number] = (_name(entry[:8]), at)
+        elif kind in (2, 10):
+            module.externals[number] = _name(entry[:8])
+        number += 1
+
+
+def _take_constants(data: bytes, pointers: tuple[int, int], out: list[AddressConstant]) -> tuple[int, int]:
+    at, again = 0, False
+    while at + 4 <= len(data):
+        if not again:
+            pointers = _half(data, at), _half(data, at + 2)
+            at += 4
+            if at + 4 > len(data):
+                break
+        flags, place = data[at], int.from_bytes(data[at + 1 : at + 4], "big")
+        if len(out) >= CONSTANTS_MAX:
+            raise Refused("program_too_large")
+        # Left out: offsets inside a relative instruction, and displacements in the pseudo register vector.
+        if flags & 0x7C not in (0x70, 0x78) and not flags & 0x20:
+            length = (flags >> 2 & 3) + 1 + (4 if flags & 0x40 else 0)
+            out.append(AddressConstant(place, length, pointers[0], bool(flags & 0x10)))
+        at, again = at + 4, bool(flags & 1)
+    return pointers
+
+
+def _product(data: bytes) -> str:
+    return f"{_name(data[:10])} version {data[10:11].hex()}.{data[11:12].hex()}, {_day(data[12:15])}"
+
+
+def _take_origin(module: Module, origin: dict[int, bytes]) -> None:
+    """Who made what, and when: compilers, binder, patches and IDENTIFY texts. A field that does not fit ends its kind."""
+    sections = module.sections
+    data, at = origin.get(4, b""), 0
+    while at + 2 < len(data):
+        numbers = []
+        while at + 2 <= len(data):
+            number = _half(data, at)
+            numbers.append(number & 0x7FFF)
+            at += 2
+            if number & 0x8000:
+                break
+        if at >= len(data):
+            break
+        products, at = 2 if data[at] == 1 else 1, at + 1
+        for _ in range(products):
+            said, at = data[at : at + 15], at + 15
+            if len(said) == 15:
+                for number in numbers:
+                    if number in sections:
+                        sections[number].compilers.append(_product(said))
+    data = origin.get(2, b"")
+    if len(data) >= 15:
+        clock = data[15:18].hex() if len(data) >= 18 else ""
+        module.binder = _product(data) + (f" {clock[1:3]}:{clock[3:5]}" if clock.isdigit() else "")
+    data = origin.get(1, b"")
+    for start in range(0, len(data), 248):
+        page = data[start : start + 248]
+        for at in range(1, 1 + 13 * (page[0] & 0x3F), 13):
+            said = page[at : at + 13]
+            if len(said) == 13 and _half(said, 0) in sections:
+                sections[_half(said, 0)].patches.append(f"{_day(said[2:5])} {_name(said[5:])}")
+    data, at = origin.get(8, b""), 0
+    while at + 6 <= len(data):
+        number, length = _half(data, at) & 0x7FFF, data[at + 5]
+        if number in sections and 0 < length <= 40:
+            sections[number].remarks.append(f"{_day(data[at + 2 : at + 5])} {_name(data[at + 6 : at + 6 + length])}")
+        at += 6 + length
