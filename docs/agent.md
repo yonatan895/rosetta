@@ -2128,14 +2128,15 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl` or `java` in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl`, `java` or [the site's own language](deploy.md#site-languages) in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
 | `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL also how to run it in a job of your own |
 | `stop program`, `delete program CODE` | no further job is sent; all that is kept of one that has ended goes |
 
 - **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
-- **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are.
+- **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are. One that the site
+  describes itself is closed until its self-test has passed with that description, and the answer says so.
 - **Java** is Java 8. A program reads the test's input from `System.in` and writes to `System.out`; its exit status is the return code. The compiler's errors are a finding like any other. If the user of the
   jobs has no access to z/OS UNIX, or the directory or the SDK is missing, the task stops after one job and says which. That is no fault of the program: [an operator sets it up](deploy.md#zos-programs).
 - **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.

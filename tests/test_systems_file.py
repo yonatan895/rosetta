@@ -89,12 +89,11 @@ JOBS = _BEFORE + "    jobs:\n" + _BLOCK.replace("    #  ", "     ")
     ("prefix: DEMO.WORK", "prefix: DEMO", "prefix: DEMO", "connectors.test.jobs.prefix must be a data set name of two or more qualifiers"),
     ("job_prefix: DEMO ", "job_prefix: LONGER ", "job_prefix", "must be the first one to four characters of a job name"),
     ("MACLIB, ", "MACLIB(X), ", "macro_libraries", "connectors.test.jobs.macro_libraries must hold data set names"),
-    ("enabled: true", "enabled: true\n      call_libraries: [CEE.X(Y)]", "call_libraries", "connectors.test.jobs.call_libraries must hold data set names"),
     ("results: data_sets", "results: tape", "results", "connectors.test.jobs.results must be one of: data_sets, spool"),
-    ("        // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
+    ("        // MSGLEVEL=(1,1),TIME=(1,0)", "        //STEP EXEC PGM=X", "//STEP EXEC", "connectors.test.jobs.job_card: job statement, line 2: "),
     ("[SYST]", "[SYST, SYSU]", "enabled: true", "must set system: this entry speaks for several, and jobs run on one of them"),
     ("enabled: true", "enabled: true\n      system: SYSA", "system: SYSA", "jobs.system must be one of the systems of this entry"),
-], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "library-of-calls", "results", "job-card", "which-system", "another-system"])
+], ids=["a-field", "nobody", "prefix", "job-prefix", "library", "results", "job-card", "which-system", "another-system"])
 def test_a_jobs_block_is_judged_by_the_job_librarys_rules_and_the_line_is_named(tmp_path, old, new, at, says):
     _refused_at(tmp_path, JOBS, "jobs:", old, new, at, says)
 
@@ -109,11 +108,11 @@ def _refused_at(folder, text, block, old, new, at, says):
     assert str(refused.value).startswith(f"systems.yaml line {line}: ") and says in str(refused.value)
 
 
-# The programs block in it switched on too, with the line that its JOB statement then needs.
+# The programs block in it switched on too.
 PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
-    "SYSTEM=SYST\n", "SYSTEM=SYST\n        //*MAIN FAILURE=CANCEL\n").replace("\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
+    "\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
 # And the worker that reaches goals with them.
-GOALS = PROGRAMS.replace("\n# goals:", "\ngoals:").replace("\n#   ", "\n  ")
+GOALS = PROGRAMS.replace("\n# goals:", "\ngoals:").replace("\n#   enabled: true", "\n  enabled: true").replace("\n#   secret: rosetta-goals", "\n  secret: rosetta-goals")
 
 
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
@@ -131,8 +130,54 @@ def test_a_programs_block_is_judged_by_the_rules_of_what_runs_them(tmp_path, old
     _refused_at(tmp_path, PROGRAMS, "programs:", old, new, at, says)
 
 
+# The language that only a site has, in the example.
+LANGUAGE = "languages:\n" + re.sub("(?m)^# ?", "", EXAMPLE.partition("\n# languages:\n")[2])
+_OWN = PROGRAMS.partition("\n# languages:\n")[0] + "\n" + LANGUAGE
+_GO, _SAID = "      @GO@\n", "      //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID\n"
+
+
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
-    ("//*MAIN FAILURE=CANCEL", "//*MAIN CLASS=X", "//*MAIN", "jobs.job_card: job statement, line 3: "),
+    ("  site4:", "  Site4:", "title", "languages.Site4 the name of a language is 1 to 16 of a-z and 0-9"),
+    ("  site4:", "  jcl:", "jcl", "languages.jcl cannot be described here: programs in it need code of Rosetta's own"),
+    ("title: Site", "titel: Site", "titel", "languages.site4.titel: is no field here. There are: title, writes_with, form, steps, "),
+    ("    writes_with: SHOW", "    #", "title", "languages.site4 must set writes_with"),
+    (_GO, "", "//SYSIN", "languages.site4.steps: an EXEC statement or the line @GO@ must come first"),
+    (_GO, "      //C EXEC PGM=X\n", "steps", "languages.site4.steps: the line @GO@ is missing. Before it stand the steps that make a program ready"),
+    (_GO, "      //C EXEC SITEPROC\n" + _GO, "//C ", "this step calls a procedure. Write out its steps: the JESJCL of a job that calls it shows them"),
+    (_GO, "      // IF (C.RC = 0) THEN\n" + _GO, "// IF", "only EXEC and DD statements stand here, their data, comments and the line @GO@"),
+    (_GO, _GO + "      //C EXEC PGM=X\n", "//C ", "behind @GO@ stand DD statements only: they belong to the one step that runs the program"),
+    (_GO, "      //C EXEC PGM=X,COND=(0,NE)\n" + _GO, "//C ", "leave COND out: each step gets one, so that none runs after one that failed"),
+    (_GO, "      //M0 EXEC PGM=X\n" + _GO, "//M0 ", "a step needs a name of its own, of at most 7 characters, and these are taken: AB, BEGUN, "),
+    (_GO, "".join(f"      //C{n} EXEC PGM=X\n" for n in range(8)) + _GO, "//C7 ", "at most 7 steps make a program ready"),
+    (_GO, "      //C EXEC PGM=X,\n" + _GO, "//C ", "this line ends with a comma, so the next one must go on with it"),
+    (_GO, "      //C EXEC PGM=X\n      //SYSLIN DD DSN=&&OBJECTS2,DISP=(,PASS)\n" + _GO, "//SYSLIN", "the name behind &&, has at most 7 characters"),
+    (_GO, _GO + "      //IN DD DUMMY\n", "//IN ", "the program's step has IN, OUT, PATH already"),
+    (_GO, _GO + "      //LOG DD SYSOUT=A\n", "//LOG ", "SYSOUT must be *, so that MSGCLASS of the JOB statement is the only output class"),
+    (_GO, _GO + "      //LOG DD DISP=OLD,DSNAME=@WORK@.@ID@.RC\n", "//LOG ", "the data sets BEGUN, DONE, IN, OUT, RC, WHERE of a run belong to the job"),
+    (_GO, _GO + "      //LOG DD DSN=@USER@.LOG\n", "//LOG ", "an @ stands only around these names: WORK, ID, VOL, "),
+    ("@ID@.SAID\n    start", "@ID@.SAID,UNIT=3390,VOL=SER=@VOL@\n    start", "//SYSPRINT", "with the longest names this line has 92 columns, and 71 are the most"),
+    (_GO, f"      //MAKE     EXEC PGM=A,PARM='{'X' * 42}'\n{_GO}", "//MAKE", "with the longest names and the comma before its COND this line has 72 columns"),
+    ("@WORK@.@ID@.SRC", "A.PROGRAM", "steps", "no DD statement reads the program, which stands in @WORK@.@ID@.SRC"),
+    (_SAID, "      //SYSPRINT DD SYSOUT=*\n", "steps", "a DD statement must name @WORK@.@ID@.SAID, for what the program writes with SHOW"),
+    ("languages:\n", 'languages:\n  cobol: {steps: "@GO@\\n//SYSIN DD DSN=@WORK@.@ID@.SRC\\n//LOG DD DSN=@WORK@.@ID@.SAID"}\n', "cobol:",
+     "languages.cobol.good.COB: must be a step before @GO@, with the highest return code that is still good"),
+    ("{pgm: SITE4}", "[{pgm: SITE4}, {pgm: SITE5}]", "start", "languages.site4.start.1: every way to start needs has, but the last one"),
+    ("{pgm: SITE4}", "{pgm: SITE4, parm: GO}", "start", "languages.site4.start.parm: must hold @ARGUMENT@, or the steps must: else the argument of a test is"),
+    ("      @TIME@\n", "", "tell: |", "must hold each of these once, on a line of its own: @ONCE@, @DATA@, @SAID@, @TIME@, @PATH@."),
+    ("{beyond: 72", "{beyond: 72, has: X", "{beyond", "languages.site4.wrong.1: needs exactly one of: beyond, has, begins, first_line"),
+    ("LINE @LINE@", "LINE", "{in: SAID", "languages.site4.refused.1.line: must hold @LINE@ once, where the number of the program's line stands"),
+    ('"ST4???[ES]"', '"ST4???[ES"', "{in: SAID", "is no form of text: each [ needs its ], each { its }"),
+    ("in: SAID", "in: LISTING", "{in: LISTING", "languages.site4.refused.1.in: must be the last part of a data set @WORK@.@ID@.NAME that the steps write"),
+    ("    refused:", "    run_time: LOG\n    refused:", "run_time", "must be the last part of a data set @WORK@.@ID@.NAME that is written behind @GO@"),
+    (LANGUAGE[LANGUAGE.index("    faulty:"):], "", "title", "languages.site4 faulty and refused belong together"),
+    ("      COPIES\n", f"      COPIES{'X' * 70}\n", "COPIESX", "copies: a rule of your own in wrong refuses this line: what stands behind column 72 is not read."),
+])
+def test_a_mistake_in_the_description_of_a_language_is_told_with_its_line_and_what_to_do(tmp_path, old, new, at, says):
+    _refused_at(tmp_path, _OWN, "zosmf:", old, new, at, says)
+
+
+@pytest.mark.parametrize(("old", "new", "at", "says"), [
+    ("SYSTEM=SYST,FAILURE=CANCEL", "SYSTEM=SYST", "//*MAIN", "jobs.job_card: job statement, line 3: "),
     ("max_sessions: 2", "max_sessions: 1", "enabled: true", "needs ftp.max_sessions of 2 or more, or none"),
     ("key_secret: zos-programs-key", "key_secret: zos-user-prod", "", "is the Secret of connectors.prod.user_secret"),
 ], ids=["may-run-twice", "one-session", "a-users-secret"])
@@ -286,7 +331,8 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
     env, before = _env(pod), _env(without["Deployment", name])
     held = json.loads(env["MCP_JOBS"].replace("$$", "$"))
     assert held.pop("programs") == {
-        "path": "/data/programs.sqlite3", "languages": ["rexx"], "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
+        "path": "/data/programs.sqlite3", "languages": ["rexx"], "described": {"rexx": systems_file.ours("rexx")}, "own": [],
+        "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30}
     assert held == json.loads(before["MCP_JOBS"].replace("$$", "$"))
     # The store is on a claim that no deploy deletes, and the one new way out is the gateway's address.
     mounts = {one["mountPath"]: one["name"] for one in pod["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]}
@@ -355,19 +401,37 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
     assert not new & set(_objects(_values(tmp_path, GOALS, **over, ZOS_READ_DRY_RUN="yes")))
 
 
+def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):
+    text = _OWN.replace("languages: [rexx]", "languages: [clist, hlasm, rexx, site4]") + "  rexx: {title: Rexx}\n"
+    found = _objects(_values(tmp_path, text, **_GATEWAY))
+    held = json.loads(_env(found["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
+    assert held["described"] == {"clist": systems_file.ours("clist"), "rexx": {**systems_file.ours("rexx"), "title": "Rexx"},
+                                 "site4": yaml.safe_load(LANGUAGE)["languages"]["site4"]} and held["own"] == ["rexx", "site4"]
+    systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert systems.programs == {"SYST": ("clist", "hlasm", "rexx", "site4")}
+    assert ("    NOTE: this file describes rexx, site4. No program is written in them before the self-test has passed with these descriptions"
+            ) in systems_file.describe(_selected(tmp_path, text))
+
+
 def test_the_paths_that_java_needs_reach_the_service_and_are_shown_to_the_operator(tmp_path):
     paths = {"java_sdk": "/usr/lpp/java/J8.0_64", "java_directory": "/u/" + "x" * 57}
     text = PROGRAMS.replace("languages: [rexx] ", "languages: [rexx, java] ").replace("tasks_a_day: 10", "\n        ".join(f"{name}: {path}" for name, path in paths.items()))
     held = json.loads(_env(_objects(_values(tmp_path, text, **_GATEWAY))["Deployment", "rag-mcp-ftp-test"])["MCP_JOBS"].replace("$$", "$"))["programs"]
-    assert held == {"path": "/data/programs.sqlite3", "languages": ["rexx", "java"], "sysname": "SYST", "prefix": "DEMO.RUNS", "tasks_a_day": 10, "keep_days": 30, **paths}
+    assert held["languages"] == ["rexx", "java"] and held.items() >= paths.items()
     told = f"zos-programs-key; java_sdk /usr/lpp/java/J8.0_64; java_directory {paths['java_directory']}"
     assert told in "\n".join(systems_file.describe(_selected(tmp_path, text)))
 
 
 def test_an_operator_whose_programs_could_come_to_any_system_is_told(tmp_path):
-    for text, told in ((PROGRAMS, False), (PROGRAMS.replace(",SYSTEM=SYST", ""), True), (JOBS.replace(",SYSTEM=SYST", ""), False)):
-        notes = [line for line in systems_file.describe(_selected(tmp_path, text)) if "NOTE: job_card names no system. If another one than SYST can" in line]
-        assert bool(notes) is told
+    another = "NOTE: SYSTEM= in job_card says {}, and these jobs are for {}. If that is not the same system, they run on the wrong one"
+    for text, told in ((PROGRAMS, []), (PROGRAMS.replace("SYSTEM=SYST,", ""), ["NOTE: job_card names no system. If another one than SYST can"]),
+                       (JOBS, []), (JOBS.replace("SYSTEM=SYST,", ""), []),
+                       # A block copied from the next system, and a name for the users that is not the system's own.
+                       (JOBS.replace("SYSTEM=SYST,", "SYSTEM=SYSA,"), [another.format("SYSA", "SYST")]),
+                       (PROGRAMS.replace("sysname: SYST ", "sysname: TST1 "), [another.format("SYST", "TST1")]),
+                       (PROGRAMS.replace("sysname: SYST ", "sysname: TST1 ").replace("SYSTEM=SYST,", "SYSTEM=(TST1,TST2),"), [])):
+        notes = [line.strip() for line in systems_file.describe(_selected(tmp_path, text)) if " job_card " in line]
+        assert len(notes) == len(told) and all(note.startswith(start) for note, start in zip(notes, told, strict=True))
 
 
 @pytest.mark.parametrize(("text", "over", "says"), [

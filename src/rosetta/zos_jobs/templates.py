@@ -3,7 +3,7 @@
 A value goes in only in the form of its name below, so JCL comes from a template and the JOB statement only: source text
 never enters one, and a finished line never passes column 71. A placeholder that holds libraries stands on a DD line of its own,
 which is written once for each library, the later ones without the DD name, and left out when there is none. One that holds tests of
-COND stands on a line of its own too.
+COND, or the lines of an IF statement, stands on a line of its own too.
 """
 
 from __future__ import annotations
@@ -36,8 +36,9 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "JAVA_SDK": UNIX_PATH,
     "JAVA_DIRECTORY": UNIX_PATH,
 }.items()}
-_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS", "CALLLIBS")} | {
-    "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)")}
+_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")} | {
+    "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)"),
+    "MADE": re.compile(rf"(?:IF \(| {{4}}){MVS_MEMBER}\.RC <= [0-9]{{1,4}}(?: &|\) THEN)"), "ENDIF": re.compile("ENDIF")}
 _PLACE_RE = re.compile(r"@([A-Z_]+)@")
 FINISHED = "ROSETTA DONE @ID@"
 RETURN_CODE_0 = "ROSETTA OK @ID@"  # written by a step that runs only after return code 0

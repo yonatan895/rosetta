@@ -1006,6 +1006,25 @@ def test_openwebui_is_on_by_default_and_the_bare_render_fails_closed_with_a_fixe
     assert "rag-openwebui" not in r.stdout
 
 
+@pytest.mark.parametrize("key", OWUI_FAIL_CLOSED_KEYS)
+def test_openwebui_fail_closed_names_exactly_the_one_missing_input(owui_chart, key):
+    """One input at a time: a check on its neighbour, such as the administrator roles in place of the sign-in roles, shows only here."""
+    values = _bare_default_values()
+    values.update(json.loads(json.dumps(OWUI_ON)))
+    section, _, rest = key.partition(".")
+    node = values[section]
+    path = rest.split(".")
+    for part in path[:-1]:
+        node = node[part]
+    node[path[-1]] = [] if path[-1] == "cidrs" else ""
+    r = _helm_template_with_values(values, chart=owui_chart)
+    assert r.returncode != 0
+    assert f"inputs are missing: {key}. Set them, or opt out with --set openwebui.enabled=false" in r.stderr
+    # Values (host, client id, CA) never reach the diagnostic.
+    for leaked in ("docs.apps.example.internal", "docs-frontend", "FAKE-CA-BUNDLE"):
+        assert leaked not in r.stderr
+
+
 def test_openwebui_opt_out_is_byte_identical_to_a_chart_without_the_component(tmp_path):
     """ADR-0007 K1: enabled=false renders byte-for-byte what a chart that does not contain
     the front end renders, even with every site input present."""

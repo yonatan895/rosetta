@@ -99,6 +99,8 @@ class ZosmfJobSession(ZosmfSession):
     """The work of one call. A data set request takes one of the process's few places and gives it back at once, so a job that is waited
     for holds none; a question about jobs takes none, because z/OSMF starts no address space for it."""
 
+    job_text = "ASCII"  # which other characters its request takes, and with which header, only a real z/OSMF can show
+
     def __init__(self, system: JobSystem, service: ZosmfService) -> None:
         super().__init__(service)
         self._config = replace(service.config, code_page=system.code_page)
@@ -269,7 +271,7 @@ class ZosmfJobSession(ZosmfSession):
         """One request, whatever comes of it. Nothing was sent only where the server was not reached, let nobody in or says by its numbers
         that the reader got no job. Any other end may have left the job there: z/OSMF also answers with an error when
         the job is in and only its status did not come in time."""
-        job = "\n".join(lines).encode("ascii")
+        job = "\n".join(lines).encode(self.job_text)
         try:
             conn = self._connected()
         except ZosBackendError as exc:
@@ -326,7 +328,7 @@ class ZosmfJobSession(ZosmfSession):
                 raise NotOurs
             if (status := _text(row, "status")) not in _STATUSES:
                 raise self._unusable("job", field="status", value=status or "null")
-            files = self._files_of(path)[0] if status == "OUTPUT" else []
+            files, more = self._files_of(path) if status == "OUTPUT" else ([], False)
         except SourceNotFound:
             return None
         files.sort(key=lambda file: file["id"])  # of two with one name, the later: a job that was started again has written both
@@ -336,7 +338,7 @@ class ZosmfJobSession(ZosmfSession):
             by_step[key] = (*by_step.get(key, ()), file["id"])
         ended = _text(row, "retcode")
         return _ListedJob(number, status, ended if ended not in ("", "NULL") else None, {_text(file, "ddname"): file["id"] for file in files},
-                          told=_told(row), by_step=by_step, path=path, records={file["id"]: file.get("record-count") for file in files})
+                          told=_told(row), by_step=by_step, whole=not more, path=path, records={file["id"]: file.get("record-count") for file in files})
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         assert isinstance(job, _ListedJob)

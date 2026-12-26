@@ -40,13 +40,14 @@ connectors:
     #   prefix: DEMO.WORK               # the service writes here and nowhere else
     #   volume: WORK01
     #   job_prefix: DEMO                # one to four characters; the rest of a job's name differs from job to job
-    #   job_card: |                     # your JOB statement (src/rosetta/zos_jobs/templates/job-statement.example)
+    #   job_card: |                     # your JOB statement; for JES2 with SYSTEM= on it (src/rosetta/zos_jobs/templates/job-statement.example)
     #     //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X,
-    #     // MSGLEVEL=(1,1),TIME=(1,0),SYSTEM=SYST
+    #     // MSGLEVEL=(1,1),TIME=(1,0)
+    #     //*MAIN SYSTEM=SYST,FAILURE=CANCEL
     #   macro_libraries: [SYS1.MACLIB, SYS1.MODGEN]
     #   volume_hints: {SHR001: shared with SYSA}
     #   # programs:                     # a model writes programs for these users and tests them here (docs/deploy.md#zos-programs)
-    #   #   enabled: true               # job_card then needs the line //*MAIN FAILURE=CANCEL
+    #   #   enabled: true               # job_card then needs FAILURE=CANCEL on //*MAIN
     #   #   languages: [rexx]           # in which they may be written: rexx, clist, hlasm, cobol, java, and with results: spool also jcl
     #   #   key_secret: zos-programs-key # Secret with the key llm-api-key: the model's key for this work alone
     #   #   sysname: SYST               # the system's own name, as D SYMBOLS shows it in &SYSNAME.: on another one a job starts no program
@@ -64,3 +65,34 @@ connectors:
 # goals:
 #   enabled: true
 #   secret: rosetta-goals             # Secret with the keys goals-token and llm-api-key: the model's key for this work alone
+
+# A language for programs that only you have (docs/deploy.md#site-languages). This one is invented: an interpreter that reads a program from SYSIN.
+# src/rosetta/coding_loop/languages/cobol.yaml explains each field and has a compiler and a binder. Of a language of ours, such as cobol, write
+# only the fields that are to differ. Then name it in `programs.languages`.
+# languages:
+#   site4:
+#     title: Site/4
+#     writes_with: SHOW               # what no test compares
+#     steps: |
+#       //* no step makes a program ready, so nothing but this stands before @GO@
+#       @GO@
+#       //SYSIN    DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+#       //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
+#     start: {pgm: SITE4}             # with the argument of a test as its PARM
+#     refused:                        # as in ST4012E LINE 2 - UNKNOWN WORD
+#       - {in: SAID, messages: "ST4???[ES]", line: LINE @LINE@}
+#     wrong:
+#       - {beyond: 72, tell: what stands behind column 72 is not read.}
+#     tell: |                         # to the model; the lines with @ become sentences of ours
+#       @ONCE@
+#       @DATA@
+#       - There are no dates in this language.
+#       @SAID@
+#       @TIME@
+#       @PATH@
+#     copies: |                       # for the self-test: it writes IN to OUT
+#       NOTE COPY
+#       COPIES
+#     faulty: |                       # and one that must be refused
+#       NOTE FAULT
+#       MISTAKE

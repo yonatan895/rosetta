@@ -14,18 +14,22 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import job_orders, my_tasks, program_orders
 from rosetta.coding_loop import loop, proposal, service, texts
 from rosetta.coding_loop.agreement import AgreedTest, Agreement
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
+from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.config import new_http_client
 from rosetta.mcp.bridge import LogonBreaker
@@ -42,6 +46,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     zos,
 )
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
+    DESCRIBED,
     HELD,
     MAKERS,
     OTHERS,
@@ -57,6 +62,7 @@ from tests.test_coding_loop import (  # noqa: F401  (fixture)
     start_zosmf,
 )
 from tests.test_job_orders import Dying, Site, frames_of
+from tests.test_systems_file import LANGUAGE
 from tests.test_zos_jobs import BLOCK, connector, held_port, quick  # noqa: F401  (fixture)
 
 KEY = "sk-" + "k" * 20
@@ -164,7 +170,7 @@ class Gateway:
 
 def block(tmp_path, path="programs.sqlite3", **changes):
     return BLOCK | {"job_card": STATEMENT, "programs": {
-        "path": str(tmp_path / path), "languages": ["rexx"], "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
+        "path": str(tmp_path / path), "languages": ["rexx"], "described": {"rexx": DESCRIBED["rexx"]}, "own": [], "prefix": PREFIX, "sysname": "SYSA", "tasks_a_day": 10, "keep_days": 30} | changes}
 
 
 @pytest.fixture
@@ -534,20 +540,23 @@ def test_the_self_test_of_the_jobs_tries_the_store_the_model_and_a_run_in_each_l
 def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_path):  # noqa: F811
     system, _ = operator
     _, service = behind_zosmf(system, start_zosmf)
-    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"]) | {"results": "spool"})
+    jobs = json.dumps(block(tmp_path, "over-zosmf.sqlite3", languages=["made", "rexx"], own=["rexx"]) | {"results": "spool"})
     client = TestClient(create_app(service.config, service.open, auth_token="t" * 32, breaker=LogonBreaker(), jobs=jobs, zosmf=service),
                         headers={"Authorization": "Bearer " + "t" * 32})
     told = client.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
-    assert told["ok"] and told["text"].endswith("\na run of a MADE program: ok, on SYSA\na run of a REXX program: ok, on SYSA"), told["text"]
+    # The one that the site describes comes first, because it is closed until then.
+    assert told["ok"] and told["text"].endswith("\na run of a REXX program: ok, on SYSA\na run of a MADE program: ok, on SYSA"), told["text"]
 
 
 @pytest.mark.parametrize("does, says, copied, seen", [
-    ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", "ok, on SYSA"),
+    ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
+        "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("SUM", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", (
-        "failed: its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why"), "ok, on SYSA"),
+        "failed: its job J00T0000, JOB00002, ended without the copy that its program should make. Its log may say why"), (
+        "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
-        "could pass its tests, so leave the language out of `languages`"))])
+        "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH"))])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")
@@ -556,7 +565,40 @@ def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goe
     told = connector(system, tmp_path, block(tmp_path, languages=["clist"]))[1]("self-test").json()
     system.close()
     assert told["text"].endswith(f"\na run of a CLIST program: {copied}\na fault in a CLIST program is seen: {seen}")
-    assert told["ok"] is (copied == seen)
+    assert told["ok"] is ("failed" not in copied + seen)
+
+
+SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
+
+
+@pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
+def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
+    form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
+    for says, good, seen in (("WHAT IS THIS?", False, "so leave the language out of `languages`. It wrote: WHAT IS THIS?"),
+                             ("ST4012E LINE 2 - WHAT?", True, (
+                                 "\na run of a Site/4 program: ok, on SYSA\na fault in a Site/4 program is seen: ok, on SYSA: "
+                                 "Line 2: MISTAKE ST4012E LINE 2 - WHAT?"))):
+        assert chat.says(form) == closed
+        monkeypatch.setitem(PROGRAMS, "MISTAKE", lambda step, says=says: step.said(says) or 0)
+        told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
+        assert told["ok"] is good and told["text"].endswith(seen)
+    agree = program_orders._OFFERED.search(chat.says(form))[1]
+    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
+    # When there is no time for all, one that waits for it does not come behind one that is open.
+    runs = SimpleNamespace(system=SimpleNamespace(name="SYSA"), languages={
+        "site4": KNOWN["site4"], "site5": replace(KNOWN["site4"], name="site5", title="Site/5")})
+    lines, _ = service.Programs(runs, None, tmp_path / "programs.sqlite3", Limits()).try_runs(0)
+    assert [line.partition(":")[0] for line in lines[::2]] == ["a run of a Site/5 program", "a run of a Site/4 program"]
+    gateway.programs = ["for the self-tests"] * 2 + ["MISTAKE", "SUM"]
+    chat.says(agree)
+    done = chat.until("passes the 2 agreed tests")
+    assert "Version 2 passes" in done and "\n```site4\n" in done
+    assert "\n  Line 2: MISTAKE\n    ST4012E LINE 2 - WHAT?\n" in gateway.calls[-1][2]["messages"][-1]["content"]
+    # When the file no longer has it, what was written can still be read.
+    del KNOWN["site4"]
+    assert "\n```site4\n" in chat.says("result of my program") and texts.PROGRAM.format(n=2) in chat.says("result of my program")
 
 
 def elsewhere(system):

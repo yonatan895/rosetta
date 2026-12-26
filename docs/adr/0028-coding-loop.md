@@ -1,8 +1,8 @@
 # ADR-0028: A program is written, run and corrected against agreed tests
 
-- **Status:** proposed (2026-12-24). The maintainer approved a first stage: REXX, one test system, tests that the user
-  confirms, off by default, the site's model key with a limit for each user. This record, the prompts and every text a person reads await his
-  acceptance. Built and off: without `programs` in the `jobs` block of a system nothing loads `src/rosetta/coding_loop/` there, and every
+- **Status:** accepted by the maintainer, with the prompts and every text that a person reads: REXX and HLASM on 2026-12-25; JCL, CLIST
+  and programs over z/OSMF on 2026-12-26. The first stage is one test system, tests that the user confirms, off by default, the site's
+  model key with a limit for each user. Built and off: without `programs` in the `jobs` block of a system nothing loads `src/rosetta/coding_loop/` there, and every
   rendered object, prompt and answer is as before. No real z/OS system has run it.
 - **Context:** An answer with a program says that nothing was run. A model corrects a program well from a precise finding, and
   only a run on z/OS gives one. [ADR-0027](0027-jobs-on-a-test-system.md) gives jobs on a test system for fixed templates.
@@ -59,6 +59,8 @@
      So the system must write its own (decision 9).
    - If there are no codes all the same, or if the log is longer than 2 MiB or cannot be read, the run is "not known",
      and the texts name that. The same holds after an operator's cancel.
+   - If a row in the list of the job's files cannot be read or lacks its step, or the server cut the list, the run is "not
+     known" too: an output that is not found there would pass for an empty one.
    - A program that used up the time of the whole job ended abnormally.
    - If only the mark of the program's start is missing, the task ends with the words that there is no sign of that
      start.
@@ -79,8 +81,11 @@
    left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
    the texts name no language, so what is corrected there is right for all.
 
-   Another language is one module, its steps and one row in a table, which says from which results its end can be
-   proven. Settings that it needs stand in a second one. Each takes the argument of a test, or it is refused at the start.
+   A record comes from a module (HLASM, JCL and Java need code of their own) or from a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
+   site describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach
+   the proofs, the held-back test, the limits or the steps around the program. A mistake is refused with its line. Nothing is agreed to,
+   written or run in the site's language before its self-test has passed with exactly that description, whose checksum the store keeps. No
+   step may call a procedure, and at most seven make a program ready. Each language takes the argument of a test.
 
    The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
    in one way: [columns, marks and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the program that
@@ -89,34 +94,34 @@
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
-   It costs a version, as any other does.
+   It costs a version, as any other does. Settings that a language needs, such as Java's paths, stand in one table (`PATHS`).
 
    In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
 
-   In HLASM (proposed 2026-12-25) the assembler and the binder make a program ready, and a third step starts it from a library that lasts as
+   In HLASM (accepted 2026-12-25) the assembler and the binder make a program ready, and a third step starts it from a library that lasts as
    long as the job. The finding on a refused program holds the errors of the step that failed, each with the program's own line where it is
    known; for one inside a macro that is the line that called it. After an abnormal end the system's dump is a data set of the run, with
    results on the spool too. From its head come the code, which nothing else tells with data sets, and the statement that failed.
 
-   In JCL (proposed 2026-12-25) a program is steps that stand between those of the job, so its end can be proven from the log only. Refused
+   In JCL (accepted 2026-12-26) a program is steps that stand between those of the job, so its end can be proven from the log only. Refused
    before any job is what would end the job around it, change it or hide its end: a JOB, JOBLIB, JCLLIB, INCLUDE or JES statement, a line with
    `//` alone, data or an `IF` without an end, and a step without a name of its own. No rule names a program, a data set or a library.
    What the system says against a statement, before the job or at a step, is a finding with the program's own line. A data set that is
    not there is such a case.
 
-   In CLIST (proposed 2026-12-25) `IKJEFT01` runs a program, because the other forms of batch TSO/E do not give its return code. TSO/E goes on
-   behind most of what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers, and no test passes
-   with one on an unknown command or a fault in a statement. The finding has the program's line. What a program hides or catches itself is not
-   seen: then only its results count. The job asks for the numbers, which a new user does not get, and the self-test tries a fault. Refused
-   before a job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`.
+   In CLIST (accepted 2026-12-26) `IKJEFT01` runs a program: other forms of batch TSO/E hide its return code. TSO/E goes on behind most of
+   what it does not take, and a faulty program can end with 0. So its messages are read, by their numbers: no test passes with one on an
+   unknown command or a faulty statement. The job asks for the numbers, and the self-test tries a fault. What a program hides is not
+   seen. A line of its own that begins with such a number looks like a message and fails the test too: the finding says so. Refused before a
+   job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`, such a `WRITE`.
 
    In COBOL (proposed 2026-12-25) the compiler and the binder make a program ready, as in HLASM. Severity E refuses it: the compiler then
    changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
    own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
    abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
-   releases 4 and 6 share is used. The binder's library is a setting: the binder does not look in the link list.
+   releases 4 and 6 share is used. Its file names the binder's libraries: the binder does not look in the link list.
 
    In Java (proposed 2026-12-25) `javac` compiles a program in a z/OS UNIX directory of its run, and the next step starts it. A REXX exec
    of ours gives both to the shell with `BPXWUNIX`. `BPXBATCH` returns an exit status times 256 and does not say that a user has no access
@@ -241,8 +246,10 @@ by the site.
 The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
 made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
 file of a data set that no step wrote; that `MVSVAR('SYSNAME')` gives the system's own name in `IRXJCL`; the sign before what a program
-writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the list of a job's statements and the
-messages on them, which the tests take from IBM's books; and the points that ADR-0027 names.
+writes into the job's log; the forms of the assembler's listing, the binder's messages, a dump, the lists of a job's files and statements
+with their messages, which the tests take from IBM's books; and the points that ADR-0027 names.
+
+Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CLIST, as a finding takes it, or its statements.
 
 Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
 release, and that what a program displayed just before an abnormal end is kept.
@@ -263,11 +270,12 @@ For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the she
 - **A service of its own for the loop.** It would hold the z/OS password a second time (decision 16). A site that wants the two apart gives
   programs an entry with a z/OS user of its own.
 
-## Amendment (proposed 2026-12-25): programs over z/OSMF
+## Amendment (accepted 2026-12-26): programs over z/OSMF
 
-- **Status:** proposed, pending the maintainer. Built and off. **It has never run against a real z/OSMF,** only against the stand-in that the tests of the jobs use.
-- **Decision.** Programs go over the connection of the entry's [jobs](0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf). The loop, the store and both proofs stay as they are. z/OSMF
+- **Status:** accepted by the maintainer 2026-12-26. Built and off. **It has never run against a real z/OSMF,** only against the stand-in that the tests of the jobs use.
+- **Decision.** Programs go over the connection of the entry's [jobs](0027-jobs-on-a-test-system.md#amendment-accepted-2026-12-25-jobs-over-zosmf). The loop, the store and both proofs stay as they are. z/OSMF
   states return codes too, but the proof reads the job's log anyway, so it has none of its own. A run whose job number did not come is looked for by name and id, and a lost answer then ends no program.
 - **What this changes.** Decision 16, "a system with one session cannot have this": over z/OSMF a run that is waited for holds no session.
+  A program in JCL stands in the text of its job. Which characters beyond ASCII the request for a job takes, only a real z/OSMF can show, so there a program with one is a finding before any job.
 - **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it and the step of its procedure, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
   that a logon renewed during a run goes unnoticed; and what a look every 2 seconds for up to 30 minutes costs that server. Where one is otherwise, a run ends as "not known" and never as passed.

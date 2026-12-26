@@ -187,8 +187,10 @@ def test_load_missing_artifacts_fails_closed(load_tree):
 
 
 def test_load_corrupted_checksum_fails(load_tree):
+    """The archive still reads as the image that the manifest names: only its checksum shows that it has changed."""
     _make_artifacts(load_tree / "dist")
-    (load_tree / "dist" / TAR["qdrant"]).write_bytes(b"corrupt\n")
+    with (load_tree / "dist" / TAR["qdrant"]).open("ab") as archive:
+        archive.write(bytes(512))
     refused = _refused_before_any_push(load_tree, "computed checksum did NOT match")
     assert "qdrant-image.tar: FAILED" in refused.stdout
 

@@ -1140,7 +1140,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET"):
                 if own[key] in others:
                     raise ValueError(f"{key} is the Secret of {others[own[key]]}: it must have its own")
-            programs = _programs(values, systems_file.programs_of(entry), others)
+            programs = _programs(values, systems_file.programs_of(entry), others, held)
         except ValueError as exc:
             raise ValueError(f"{held['file']}: connectors.{entry['id']}: {systems_file.in_fields(str(exc))}") from None
         if one is None:
@@ -1158,10 +1158,10 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 
 def _programs(
-    values: Mapping[str, str], held: Mapping[str, Any] | None, others: Mapping[str, str],
+    values: Mapping[str, str], held: Mapping[str, Any] | None, others: Mapping[str, str], file: Mapping[str, Any],
 ) -> dict[str, object]:
-    """The `programs` of a connector's jobs (ADR-0028): its worker calls the gateway of LLM_BASE_URL, and the network policy
-    names its addresses and that port."""
+    """The `programs` of a connector's jobs (ADR-0028), with the languages that are described in a file. Its worker calls the
+    gateway of LLM_BASE_URL, and the network policy names its addresses and that port."""
     if held is None:
         return {}
     secret, addresses = held["key_secret"], held["gateway_ip"]
@@ -1179,7 +1179,9 @@ def _programs(
         raise ValueError("jobs.programs must set gateway_ip, each IPv4 address behind the host name in LLM_BASE_URL: a network "
                          "policy cannot match a name")
     return {"programs": {**{key: value for key, value in held.items() if key != "enabled"}, "gateway_ip": addresses or [host],
-                         "gateway_port": url.port or (443 if url.scheme == "https" else 80)}}
+                         "gateway_port": url.port or (443 if url.scheme == "https" else 80),
+                         "described": {name: one for name, one in file["described"].items() if name in held["languages"]},
+                         "own": [name for name in file["own"] if name in held["languages"]]}}
 
 
 def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
