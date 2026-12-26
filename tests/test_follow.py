@@ -445,6 +445,7 @@ def test_system_members_and_rexx_are_followed_where_the_library_is_known():
                                                               ("PROGB0", ("SITE", "SYS1"))) for lib in libs]
     assert "- &X: not followed (the symbol &X has no value in what was read); CLOCK in SITE.PARMLIB(IEASYS00) line 1" in result.map_text()
     assert "Parameters for which no member is known here: MAXUSER." in result.map_text()
+    assert "- &amp;X: not followed" in result.paragraph()
     rexx = "/* REXX */\ncall payinit\n/* call notthis */\n'%PAYNEXT now'\ncall local\ninterpret x\nexit\nlocal: return\n"
     sent, result = _run({"SYS2.EXEC(PAYMAIN)": rexx, "SYS1.EXEC(PAYINIT)": "/* REXX */", "SYS2.EXEC(PAYNEXT)": "/* REXX */"},
                         "SYS2.EXEC(PAYMAIN)", site=SITE)
