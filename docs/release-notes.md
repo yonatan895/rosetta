@@ -4678,3 +4678,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 A deploy after a failed one starts hanging pods again (proposed 2026-12-26)
+
+- After a deploy that failed on a wrong image, Secret or setting, the next one could fail too, with the cause gone: Kubernetes tries such a
+  pod again only after up to 5 minutes. Now the deploy deletes [these pods](deploy.md#deploy-again), and new ones start at once.
+- You do nothing if your login may delete pods, as a namespace admin may.
+
+Nothing is removed from the extension surface.

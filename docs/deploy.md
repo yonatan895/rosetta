@@ -358,6 +358,13 @@ such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env`
 
 `deploy.rollout_wait_s` in [limits.yaml](#limits-file) makes every shorter wait longer.
 
+<a id="deploy-again"></a>
+**A deploy after a failed one (proposed 2026-12-26).** After a failed image pull or start Kubernetes tries a pod again
+only after up to 5 minutes, longer than most of these waits. Once Qdrant is ready, the deploy deletes and names each
+such pod of this release; a new one starts at once. It never deletes a pod that answers, of Qdrant or of another
+release, nor a z/OS connector that may have sent its password: a new pod would send it again. Correct the cause and
+restart it yourself.
+
 ### Objects in the namespace
 
 - **Foreign objects.** A deploy takes over an object only when no other release or tool owns it. Otherwise it refuses
