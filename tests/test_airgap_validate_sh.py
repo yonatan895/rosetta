@@ -1079,6 +1079,8 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     (ws / "dist").rmdir()
     ok = _guard_run(ws, "../MANIFEST.txt")
     assert ok.returncode == 0, ok.stderr
+    own = _guard_run(ws, "../MANIFEST.txt", {_UP: str(bundle / "sneakernet-signing.pub")})
+    assert (own.returncode, own.stderr) == (1, _inside(_UP))
     (bundle / "MANIFEST.txt").write_text((bundle / "MANIFEST.txt").read_text() + "x: y\n")
     bad = _guard_run(ws, "../MANIFEST.txt")
     assert bad.returncode != 0

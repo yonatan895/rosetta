@@ -505,12 +505,24 @@ def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(sit
     assert site.revision == _git(site.project, "rev-parse", "HEAD") and site.revision in site.record()["last-proof"]
 
 
-def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, tmp_path: Path) -> None:
+def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, tmp_path: Path, monkeypatch) -> None:
     outside, named = tmp_path / "outside.yaml", site.folder / "extra.yaml"
     outside.write_text("# one\n")
     named.symlink_to(outside)
     site.commit(site.settings)
     assert config_tool.unmerged_files(site.folder, {"QDRANT_EXTRA_VALUES": str(named)}) == ["QDRANT_EXTRA_VALUES"]
+    # Nor is a file that was edited after the merge, or one that has a namesake in the workspace.
+    asked = site.folder, {"QDRANT_EXTRA_VALUES": named.name}
+    named.unlink()
+    named.write_text("# one\n")
+    site.commit(site.settings)
+    assert config_tool.unmerged_files(*asked) == []
+    named.write_text("# two\n")
+    assert config_tool.unmerged_files(*asked) == ["QDRANT_EXTRA_VALUES"]
+    named.rename(tmp_path / named.name)
+    monkeypatch.chdir(tmp_path)
+    named.write_text("# one\n")
+    assert config_tool.unmerged_files(*asked) == ["QDRANT_EXTRA_VALUES"]
 
 
 @pytest.mark.parametrize(("release", "record", "env", "said"), [

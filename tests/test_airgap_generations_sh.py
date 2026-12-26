@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from tests.helpers_airgap import (
+    GAP_MANIFEST_LINES,
     connected_checkout,
     hold_preload,
     install_rendering_helm,
@@ -64,7 +65,7 @@ call=$*
 NOT_ENDED='--field-selector=status.phase!=Succeeded,status.phase!=Failed'
 value() { v=; [ ! -e "cluster/$1" ] || IFS= read -r v < "cluster/$1" || :; }
 put() { printf '%s\n' "$2" > "cluster/$1.$$" && mv "cluster/$1.$$" "cluster/$1"; }
-readable() { [ ! -e "cluster/unreadable-$1" ] || exit 1; }
+readable() { [ ! -e "cluster/unreadable-$1" ] || { grep -qv once "cluster/unreadable-$1" || rm "cluster/unreadable-$1"; exit 1; }; }
 refuse() { echo "Error from server ($1)" >&2; exit 1; }
 absent() { case "$call" in *' --ignore-not-found '*) exit 0 ;; esac; refuse NotFound; }
 changed() { value rv; put rv $((v + 1)); }
@@ -117,6 +118,7 @@ case "$call" in
         [ ! -e cluster/pod-soon ] || { rm cluster/pod-soon; put pods 1; }
         read=
         for name in rv replicas paused prior recorded image; do value "$name"; read="$read|$v"; done
+        case "$call" in *'?(@.name=="agent")].image'*) ;; *) read=$read-of-a-sidecar ;; esac
         printf %s "${read#?}" ;;
     '-n test-ns get deployment/rag-agent '*terminationGracePeriodSeconds*)
         printf %s "${AGENT_GRACE:-}" ;;
@@ -153,6 +155,7 @@ case "$call" in
                 pod) : > cluster/pod-soon ;;  # after the next listing
                 template) put image @OTHER_AGENT@; changed ;;
                 site-eval) put site-eval-pods Running ;;
+                unlisted) put unreadable-agent-pods '' ;;
             esac
         fi
         # Nothing deletes an evicted pod: a wait that counts it lasts to its end, with the agent down.
@@ -198,7 +201,10 @@ case "$call" in
     'create -f '*)
         case "${CREATE_RACE:-}" in
             scale) scaled 1 ;;
-            pod) put pods 1 ;;  # scaled up and back to 0 by hand: the count is as recorded, a pod is still there
+            # Scaled up and back to 0 by hand: the count is as recorded, a pod is still there. The first
+            # question about the Job then gets no answer.
+            pod) put pods 1; put unreadable-generations once ;;
+            template) put image @OTHER_AGENT@; changed ;;
             unreadable) put unreadable-agent-pods '' ;;
             foreign-job) foreign_job ;;
         esac
@@ -208,6 +214,7 @@ case "$call" in
         if grep -q '^  suspend: true$' "$3"; then job 'Suspended=True,' ''; else job '' 'Running|'; fi
         value created; put created $((v + 1))
         value created; put uid-generations "00000000-0000-4000-8000-00000000000$v"
+        [ "${CREATE_RACE:-}" != no-uid ] || exit 0
         [ "${PAUSE_AT:-}" != create ] || pause  # the Job exists, the client has not answered yet
         value uid-generations; printf %s "$v" ;;
     '-n test-ns patch job generations '*)
@@ -233,6 +240,7 @@ case "$call" in
             unreadable) put unreadable-agent '' ;;
             record) put prior two ;;
             template) put image @OTHER_AGENT@; changed ;;
+            image) put running sha256:other ;;
         esac ;;
     '-n test-ns wait --for=condition=failed job/generations '*)
         if [ -n "${PROBE_EXIT_DELAY:-}" ]; then
@@ -269,14 +277,15 @@ case "$call" in
         value uid-generations
         case "$call" in *"involvedObject.uid=$v,reason=FailedCreate "*) echo "${EVENT_MESSAGE:-}" ;; esac ;;
     '-n test-ns get job generations -o jsonpath={.status.active}'*) printf '   {}' ;;
-    '-n test-ns get pods -l batch.kubernetes.io/controller-uid='* | '-n test-ns get events --sort-by='*) ;;
+    '-n test-ns get pods -l batch.kubernetes.io/controller-uid='*) readable new-pods ;;
+    '-n test-ns get events --sort-by='*) ;;
     '-n test-ns logs job/generations') printf %s "${JOB_LOG:-}" ;;
     *) echo "$call" >> unknown-calls; exit 64 ;;
 esac
 """.replace("@OTHER_AGENT@", OTHER_AGENT).replace("@FOREIGN_UID@", FOREIGN_UID)
 
 # The second that the launcher waits between two refused patches passes at once.
-SLEEP = '#!/bin/sh\n[ "$*" != 1 ] || exit 0\nexec /bin/sleep "$@"\n'
+SLEEP = '#!/bin/sh\n[ "$*" != 1 ] && [ "$*" != "${SKIP:-}" ] || exit 0\nexec /bin/sleep "$@"\n'
 SKOPEO = '#!/bin/sh\nexec cat "registry/${*##*/}"\n'
 
 
@@ -647,7 +656,8 @@ def test_after_a_finished_ingest_the_job_runs_and_its_listing_is_printed(gen_tre
     delete = _index(ops, "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations")
     assert "--request-timeout=30s" in ops[delete]
     options = json.loads((gen_tree / "dist" / "generations-delete-options.json").read_text())
-    assert options["preconditions"] == {"uid": EARLIER_UID}
+    assert options == {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Foreground",
+                       "preconditions": {"uid": EARLIER_UID}}
     gone = _index(ops, "wait --for=delete job/generations")
     assert "--timeout=300s" in ops[gone]
     assert delete < gone < _index(ops, "create -f") < _index(ops, "logs job/generations")
@@ -700,13 +710,15 @@ def test_a_refusal_ends_the_wait_promptly_and_prints_the_module_output(gen_tree)
 def test_quota_refusal_uses_the_shared_fail_fast_and_bounded_removal(gen_tree):
     message = ('Error creating: pods "generations-x" is forbidden: exceeded quota: sentinel-q, '
                'requested: limits.memory=9991Gi, used: limits.memory=1Gi, limited: limits.memory=2Gi')
-    result = _live(gen_tree, "list", JOB_OUTCOME="hang", EVENT_MESSAGE=message)
+    _put(gen_tree, unreadable_new_pods="once")  # not known is not "no pod": asked again
+    result = _live(gen_tree, "list", JOB_OUTCOME="hang", EVENT_MESSAGE=message, SKIP="5")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "ResourceQuota refused the generations Job's pod" in result.stderr
     assert "lower INGEST_MEMORY_LIMIT in airgap.env" in result.stderr
     assert "the refused generations Job was removed; rerun sh scripts/airgap/generations.sh " in result.stderr
     assert "sentinel-q" not in result.stdout + result.stderr and "9991" not in result.stderr
     ops = _operations(gen_tree)
+    assert ops.count("get pods -l batch.kubernetes.io/controller-uid=") == 2
     assert "delete job generations" not in ops  # no earlier Job; never by name
     deletes = [line for line in ops.splitlines() if line.startswith("delete --raw ")]
     assert len(deletes) == 1 and "--request-timeout=30s" in deletes[0]
@@ -737,6 +749,22 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
         assert _watchers_left(gen_tree) == []
         assert proc.wait(timeout=10) == code
         assert b"job/generations in namespace test-ns may still be running" in text
+
+
+@pytest.mark.parametrize(("head", "packed", "env", "needle"), [
+    ("e" * 40, (IMAGE_SHA, "e" * 40), {}, "does not match the packed MANIFEST sha (eee"),
+    ("e" * 40, ("", ""), {}, "checkout HEAD does not match the packed MANIFEST sha"),
+    (IMAGE_SHA, ("upstream\n", "gap\n" + GAP_MANIFEST_LINES), {}, "this checkout is a gap release (origin: gap)"),
+    (IMAGE_SHA, ("", ""), {"STORAGE_CLASS": "nfs-client"}, "looks like NFS"),
+], ids=["another-release", "another-checkout", "undeclared-gap-release", "nfs"])
+def test_what_is_not_the_release_of_this_place_is_refused_before_any_call(site, head, packed, env, needle):
+    tree, _ = site
+    write_git_identity_stub(tree, head)
+    text = (tree / "dist" / "MANIFEST.txt").read_text()
+    write_signed_manifest(tree / "dist", text.replace(*packed), origin=None)
+    result = _live(tree, "list", **env)
+    assert result.returncode == 1 and needle in result.stderr, result.stderr
+    assert _operations(tree) == ""
 
 
 # ------------------------------------------------- data disposal: the whole run
@@ -968,6 +996,7 @@ def test_an_interrupt_while_the_create_is_in_flight_still_deletes_the_created_jo
     pytest.param({"paused": "true"}, "is paused", id="paused"),
     pytest.param({"rv": None}, "deployment/rag-agent does not exist", id="no-deployment"),
     pytest.param({"unreadable_agent": ""}, "cannot read deployment/rag-agent", id="deployment-unreadable"),
+    pytest.param({"rv": ""}, "cannot read deployment/rag-agent in namespace test-ns; nothing changed", id="no-version"),
 ])
 def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, state, needle):
     tree, _ = site
@@ -979,7 +1008,7 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, state, n
     # which may be newer.
     assert "deploy this release" not in result.stderr
     # Nothing was stopped, so no word of a restore; only an unreadable agent may still be held.
-    assert ("restore" in result.stderr) == ("unreadable_agent" in state)
+    assert ("restore" in result.stderr) == needle.startswith("cannot read")
     ops = _operations(tree)
     assert "patch" not in ops and "create -f" not in ops
 
@@ -1015,11 +1044,13 @@ def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_no
     assert _agent(tree) == UP
 
 
-def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site):
+@pytest.mark.parametrize(("after_stop", "needle"), [
+    ("stuck", "agent pods are still present"), ("unlisted", "cannot list the agent pods")])
+def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site, after_stop, needle):
     tree, _ = site
-    result = _dispose(tree, AFTER_STOP="stuck")
+    result = _dispose(tree, AFTER_STOP=after_stop)
     assert result.returncode == 1
-    assert "agent pods are still present" in result.stderr
+    assert needle in result.stderr and "readers stopped" not in result.stdout
     assert "create -f" not in _operations(tree)
     assert _agent(tree) == UP
 
@@ -1072,21 +1103,26 @@ def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(sit
     assert _agent(tree) == UP
 
 
-def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(site):
+@pytest.mark.parametrize(("race", "needle", "job"), [
+    ("foreign-job", "could not create job/generations", ("", FOREIGN_UID)),
+    ("no-uid", "the create returned no usable uid", ("Suspended=True,", OWN_UID))])
+def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(site, race, needle, job):
     """Another run creates its Job after this run's preflight: the create-only call is refused, nothing
-    is deleted, and the agent stays held at 0 with its record while that Job may delete."""
+    is deleted, and the agent stays held at 0 with its record while that Job may delete. So does a Job without a
+    uid of its own."""
     tree, agent = site
-    result = _dispose(tree, CREATE_RACE="foreign-job")
+    result = _dispose(tree, CREATE_RACE=race)
     assert result.returncode == 1
-    assert "could not create job/generations" in result.stderr
+    assert needle in result.stderr
     assert "has not finished" in result.stderr and "agent stays as it is" in result.stderr
-    assert (_get(tree, "job-generations"), _get(tree, "uid-generations")) == ("", FOREIGN_UID)
+    assert (_get(tree, "job-generations"), _get(tree, "uid-generations")) == job
     assert "delete --raw" not in _operations(tree)
     assert _agent(tree) == _held(agent)
 
 
 @pytest.mark.parametrize(("race", "needle"), [
     pytest.param("scale", "changed after the held-at-0 recheck", id="scaled-back"),
+    pytest.param("template", "changed after the held-at-0 recheck", id="another-image"),
     pytest.param("pod", "an agent pod appeared after the held-at-0 recheck", id="pod-appeared"),
     pytest.param("unreadable", "cannot list the agent pods", id="pods-unreadable"),
 ])
@@ -1103,7 +1139,7 @@ def test_an_agent_back_between_the_recheck_and_the_job_creation_deletes_that_job
     assert "--for=condition=complete" not in ops and "patch job" not in ops
     assert "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations" in ops
     assert _get(tree, "job-generations") is None
-    assert _agent(tree) == ((1, _held(agent)[1]) if race == "scale" else UP)
+    assert _agent(tree) == {"scale": (1, _held(agent)[1]), "template": _held(agent)}.get(race, UP)
 
 
 def test_an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is_held(site):
@@ -1117,6 +1153,7 @@ def test_an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is
     assert "stays at 0" not in result.stderr
     assert "never started" in result.stderr
     assert "cannot read job/generations, so the agent is left as it is" in result.stderr
+    assert "could not be restored" not in result.stderr
     assert (_get(tree, "job-generations"), _get(tree, "started-uid")) == ("Suspended=True,", None)
     assert _get(tree, "replicas") == "1"
 
@@ -1264,6 +1301,7 @@ def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_re
     ("template", "agent image changed after the agent was stopped"),
     ("scaled", "could not be set back to 2 replica(s). Restore it with: "),
     ("not-ready", "did not become ready within"),
+    ("image", "running pods do not use the verified registry images"),
 ])
 def test_a_disposal_that_succeeds_without_its_agent_back_does_not_end_with_0(site, after, said):
     """Nothing else is wrong here, so the exit code says that the chat is down."""
@@ -1281,6 +1319,8 @@ def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
     assert result.returncode == 0, result.stderr
     assert "held at 0 by an interrupted data disposal" in result.stderr
     assert "patch" not in _operations(tree)
+    image = rendered_container(_rendered(tree), "ingest")["image"]
+    assert image.startswith("reg.internal:5000/rosetta-ingest@sha256:")
 
 
 def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):

@@ -4280,8 +4280,7 @@ def _deploy_misses(monkeypatch, tmp_path, table: dict[str, str]) -> list[str]:
         for tool, source in table.items():
             if source not in decisions:
                 misses.append(f"mapper: no deploy decision for source {source} ({tool})")
-                continue
-            refusals, closes = decisions[source]
+            refusals, closes = decisions.get(source, ((), True))  # an unknown source closes them
             for mapped, refusal in refusals:
                 try:
                     mapped(tool)
