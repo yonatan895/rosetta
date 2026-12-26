@@ -132,6 +132,10 @@ class _CannotRun(_Answer):
         super().__init__(400, "cannot_run", message, file=file)
 
 
+def _was_not_run(name: str, why: str) -> _CannotRun:
+    return _CannotRun(name, f"{name} was not run. {why.removeprefix('The program was not run. ')}")
+
+
 @dataclass(slots=True)
 class _Known:
     """What this process still knows of a run. It spares z/OS a question or a job, and no finding rests on it."""
@@ -183,8 +187,8 @@ class RunService:
         for one in others:
             before = "" if one.language is main.language else _before(one)
             if before and not any(before in " ".join(line.upper().split()) for other in (main, *others) if other is not one for line in other.program):
-                raise _CannotRun(one.name, f"{one.name} was not run. The file that starts it must issue the command {before} first: without it a "
-                                           "statement that the system does not take is not seen.")
+                raise _was_not_run(one.name, f"The file that starts it must issue the command {before} first: without it a statement that the "
+                                             "system does not take is not seen.")
         # A program that is started runs those of its language in the same way.
         whole = [line for one in (main, *others) if one.language is main.language for line in one.program]
         trial = Trial(main.language, main.program, main.language.start(whole), lines, argument, main.name, others)
@@ -194,25 +198,22 @@ class RunService:
         except TemplateError:
             raise _CannotRun(None, "Nothing was run. These files do not fit into one job with this argument.") from None
         if layout.own_steps and (taken := sorted(layout.around.intersection(steps_of("\n".join(main.program))))):
-            raise _CannotRun(start, f"{start} was not run. The job around it has steps with these names already: {', '.join(taken)}. Give its steps others.")
+            raise _was_not_run(start, f"The job around it has steps with these names already: {', '.join(taken)}. Give its steps others.")
         number = hashlib.sha256(json.dumps([mark, self.system, files, start, argument, given, job]).encode()).hexdigest()[:16].upper()
         return Run(run_id, 1, 0, number, 0.0, None, None, quiet=False), trial
 
     def _file(self, name: str, spoken: str, text: str, *, started: bool) -> File:
-        def cannot(why: str) -> _CannotRun:
-            return _CannotRun(name, f"{name} was not run. {why}")
-
         language = self._runs.languages.get(spoken)
         if language is None:  # that may be new, so nothing is said of an earlier order
             raise _CannotRun(name, f"{name} cannot be run: its language cannot be used on {self.system}.")
         if not started and library_of(language) is None:
-            raise cannot("No other file can start a program in its language, so it can only be the one that is started.")
+            raise _was_not_run(name, "No other file can start a program in its language, so it can only be the one that is started.")
         try:
             lines = tuple(check_source(text))
         except Refused as refusal:
-            raise cannot(_ON_TEXT[refusal.reason].format(line=refusal.line)) from None
+            raise _was_not_run(name, _ON_TEXT[refusal.reason].format(line=refusal.line)) from None
         if fault := language.fault(lines):
-            raise cannot(fault.removeprefix("The program was not run. "))
+            raise _was_not_run(name, fault)
         return File(name, language, lines)
 
     # The three calls
@@ -271,7 +272,8 @@ class RunService:
     def about(self, came: float) -> dict[str, Any]:
         """What can be run here now, in words for the model that writes the programs."""
         spoken = [one for name, one in self._runs.languages.items() if self._offers(name)]
-        return {"languages": [{"name": one.name, "title": one.title, "about": one.about} for one in spoken], "together": _together(spoken),
+        return {"languages": [{"name": one.name, "title": one.title, "about": one.about, "wrote": one.wrote, "only_started": library_of(one) is None}
+                              for one in spoken], "together": _together(spoken),
                 "limits": {"files": FILES_MAX, "lines": SOURCE_LINES_MAX, "line": RECORD_CHARS, "argument": ARGUMENT_CHARS_MAX, "output": OUTPUT_LINES_MAX}}
 
     def left(self, came: float) -> dict[str, Any]:
@@ -342,6 +344,8 @@ class RunService:
         waits = known.sent and time.monotonic() - known.sent[-1] < (LISTED_S if jobs.whole else SEND_AGAIN_S)
         if waits or _began(kinds) or len(known.sent) == TRIES:
             return known.number
+        if fault := at.fault(trial):
+            raise _was_not_run(trial.name, fault)
         if at.changed(run, kinds, trial):  # nothing is there, or what a transfer that broke left
             left, all_gone = at.clear(run)
             if left or not all_gone:

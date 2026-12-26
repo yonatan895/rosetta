@@ -306,6 +306,8 @@ class RunSession:
                     listed.going.append(job)
                     continue
                 jcl = self.jcl(job)
+                if not jcl and not job.whole:
+                    raise NotShown("it is not known whose job this is")
                 self.same(run, jcl)
                 if any(run.id in line for line in jcl):
                     (listed.ended if any(map(last.search, jcl)) else listed.cut).append(job)
