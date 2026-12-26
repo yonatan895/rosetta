@@ -53,9 +53,20 @@ type Explain = Callable[[Sequence[str], str, Sequence[Statement]], Awaitable[str
 
 
 def users_words(rows: Sequence[Row]) -> str:
-    """The goal as it was typed and what its user answered since. The second writer hears these and the tests that the user shows, no more."""
+    """The goal as it was typed and what its user answered since."""
     later = [body["text"] for body in of(rows, "order") if body.get("text")]
     return "\n\n".join([str(rows[0].body["goal"]), *([texts.SAID_LATER, *later] if later else [])])
+
+
+def sites_words(rows: Sequence[Row], most: int) -> str:
+    """What the live tools brought, as it came, for the second writer: the newest reads, up to so many characters."""
+    came = {body["tool_call_id"]: body["content"] for body in of(rows, "message") if body["role"] == "tool"}
+    kept: list[str] = []
+    for text in dict.fromkeys(came.get(body["call"], "") for body in reversed(of(rows, "read")) if body["got"] and body["source"] != "manuals"):
+        if text and len(text) <= most:
+            kept.append(text)
+            most -= len(text)
+    return "\n\n".join(reversed(kept))
 
 
 def runs_of(rows: Sequence[Row]) -> list[Mapping[str, Any]]:
@@ -218,15 +229,22 @@ class Goal:
             except NotUsable as fault:
                 raise Refused(f"Not proposed: {fault}.") from None
 
-            def with_tests(added: Sequence[AgreedTest] = ()) -> Proposal:
-                return draft.with_tests(f"{said}\n{draft.goal}", users, added)
+            def with_tests(added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
+                return draft.with_tests(f"{said}\n{draft.goal}", users, added, one_new)
             try:
                 try:
                     proposal = with_tests()
                 except NotUsable:  # the user holds none back, or none that is new to the model and tells enough
                     titles = " and ".join(dict.fromkeys(self.spoken.languages[one.language].title for one in draft.files))
-                    heard = f"{said}\n\n{texts.USER_SHOWS.format(tests=tests_text(shown))}" if shown else said
-                    proposal = await self.second(titles, heard, with_tests)
+                    site = sites_words(rows, self.limits.window)
+                    heard = [said, *([texts.USER_SHOWS.format(tests=tests_text(shown))] if shown else []),
+                             *([texts.SITE_SAYS.format(reads=site)] if site else [])]
+                    try:
+                        proposal = await self.second(titles, "\n\n".join(heard), with_tests)
+                    except NotUsable:
+                        if all(test.shown for test in users):
+                            raise
+                        proposal = with_tests(one_new=False)  # what the user holds back is enough, and the page says that the model thought of it
             except NotUsable:
                 # Its own words could hold something of a test that is held back.
                 raise Refused(texts.NO_SECOND.format(start=draft.start)) from None

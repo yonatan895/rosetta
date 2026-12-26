@@ -21,6 +21,7 @@ from rosetta.coding_loop.agreement import (
     check_tests,
     checksum,
     given_in,
+    probe_tests,
 )
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.goals.place import Language
@@ -91,17 +92,25 @@ class Proposal:
         """What counts after a yes that leaves held-back tests out by their names."""
         return replace(self, cases=tuple(case for case in self.cases if case.test.shown or case.test.name not in names))
 
-    def with_tests(self, request: str, users: Sequence[AgreedTest], added: Sequence[AgreedTest] = ()) -> Proposal:
+    def new_to_the_model(self, words: str) -> list[str]:
+        """The held-back tests that hold something back: the model thought of no such case by itself, and reads none in these words."""
+        seen = {(case.start, case.test.input, case.test.argument) for case in self.shown}
+        return [case.test.name for case in self.held
+                if (case.start, case.test.input, case.test.argument) not in seen and not given_in(words, case.test)]
+
+    def with_tests(self, words: str, users: Sequence[AgreedTest], added: Sequence[AgreedTest] = (), one_new: bool = True) -> Proposal:
         """Also with the tests of the user and those `added` by the second writer, each of which starts the file that the user will start.
-        `NotUsable` where they cannot tell a right program from a wrong one; it names a test by its place among the added ones."""
+        `NotUsable` where they cannot tell a right program from a wrong one, or none is new to the model that must be (`one_new`); it names a
+        test by its place among the added ones."""
         names = {case.test.name for case in self.cases}
         theirs, more = ([_named_apart(test, names) for test in tests] for tests in (users, added))
-        own = [case.test for case in self.cases if case.start == self.start]
-        seen = {(test.input, test.argument) for test in (*own, *theirs, *more) if test.shown}
-        # What the model thought of too, or reads in the words, holds nothing back from it: it is run, but another one must be there.
-        holding = [test for test in theirs if test.shown or not ((test.input, test.argument) in seen or given_in(request, test))]
-        check_tests(request, [*more, *holding, *own], ALL_TESTS_MAX)
-        return replace(self, cases=(*self.cases, *(Case(self.start, test) for test in (*theirs, *more))))
+        whole = replace(self, cases=(*self.cases, *(Case(self.start, test) for test in (*theirs, *more))))
+        own, new = [case.test for case in self.cases if case.start == self.start], whole.new_to_the_model(words)
+        if one_new:
+            check_tests(words, [*more, *(test for test in theirs if test.shown or test.name in new), *own], ALL_TESTS_MAX)
+        else:
+            probe_tests([*theirs, *own])
+        return whole
 
     def against(self) -> list[tuple[str, str]]:
         """The pairs of tests that no program can pass both, because they get the same and expect different results."""

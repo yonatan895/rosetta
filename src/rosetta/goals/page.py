@@ -22,6 +22,7 @@ from rosetta.goals.goal import (
     runs_of,
     tests_text,
     tree,
+    users_words,
     verdict,
 )
 from rosetta.goals.log import Row, newest, of, since
@@ -173,7 +174,10 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     out.say("\n".join(f"- {texts.FILE.format(name=one.name, language=one.language, does=one.does)}" for one in proposal.files),
             texts.YOU_START.format(start=proposal.start))
     held = _names(proposal.held)
-    out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=held) if held else ""))
+    asked = newest(rows, "proposal") or {"own": 0, "users": 0}
+    added = _names(proposal.cases[asked["own"] + asked["users"]:])
+    out.say(texts.TESTS_ARE.format(system=proposal.system) + (" " + texts.HELD_ARE.format(names=held) if held else ""),
+            *([texts.ADDED.format(names=added)] if added else []), *([] if _any_new(rows, proposal) else [texts.NOT_NEW]))
     out.block("form", "\n\n".join(tests_text([case.test], case.start) for case in proposal.cases))
     if pairs := proposal.against():
         out.say(texts.AGAINST.format(pairs=", ".join(f"{one} and {other}" for one, other in pairs)))
@@ -182,6 +186,10 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> 
     out.say(texts.NOT_SHOWN)
     out.block("model", proposal.not_tested)
     out.say(texts.LIMITS.format(**{name: f"{value:,}" for name, value in proposal.limits}))
+
+
+def _any_new(rows: Sequence[Row], proposal: Proposal) -> bool:
+    return bool(proposal.new_to_the_model(f"{users_words(rows)}\n{proposal.goal}"))
 
 
 def _doubt(out: Page, rows: Sequence[Row], proposal: Proposal, names: Sequence[str]) -> None:
@@ -199,6 +207,7 @@ def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str) -> No
     if left := ", ".join(yes.get("without", ())):
         first.append(texts.LEFT_AT_YES.format(names=left))
     first += [texts.PART_NOT_COMPARED.format(name=case.test.name) for case in proposal.cases if case.test.not_compared]
+    first += [] if _any_new(rows, proposal) else [texts.NOT_NEW]
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first), texts.MODEL_SAYS_NOT_TESTED)
     out.block("model", proposal.not_tested)
     ended = next(row.at for row in reversed(rows) if row.kind == "verdict")

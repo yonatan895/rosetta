@@ -205,14 +205,14 @@ class Reads:
                     found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
 
-    def _down(self, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
+    def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None) -> None:
         """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing."""
-        self.log.add(self.task, ("read", {"tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now()}))
+        self.log.add(self.task, ("read", {"call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now()}))
 
     def _found(self, query: str, books: Sequence[str], call: str = "c0") -> None:
         """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself)."""
         audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]), degraded=None)
-        self._down("manuals_search", "manuals", query, books)
+        self._down(call, "manuals_search", "manuals", query, books)
 
     async def _search(self, args: dict[str, Any], call: str) -> str:
         query = args.get("query")
@@ -246,7 +246,7 @@ class Reads:
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
-        self._down(name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
+        self._down(call, name, where, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at)
         if seen.code == "logon_failed":
             raise Stop("logon", texts.LOGON.format(system=system or "z/OS", what="Rosetta's reads"))
         if not seen.has_content:
