@@ -2801,8 +2801,16 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
      secret: rosetta-goals
    ```
 4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB.
-5. **Look at its log.** `"action":"no_tool_calls"` means that the model server answered without a tool call. The worker asks it again every minute, and meanwhile tasks wait and say why. When the line keeps coming, ask the
-   platform team to turn tool calls on for this model.
+5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
+   `"action":"no_tool_calls"` means that it does not handle tool calls: ask the platform team to turn them on for this model. `"action":"model_not_checked"` has the `status` of its answer:
+
+   | `status` | What it means |
+   |---|---|
+   | 401, 403 | It refuses the `llm-api-key` of the Secret, or this key may not use the model |
+   | 400 | It refuses the request: often `LLM_MODEL_REASONING` is wrong, or tool calls are off |
+   | 404 | It does not know `LLM_MODEL_REASONING`, or `LLM_BASE_URL` is wrong |
+   | 402, 408, 429, 5xx | It cannot answer now, or the key is at its limit |
+   | `null` | No answer came that can be read; perhaps the pod does not reach it |
 
 - **What it reads** is what the chat's [live tools](#live-tools) may read; without them it has the manuals alone. Where the namespace refuses all traffic by default, `rag-goals` needs the ways out that `rag-agent` has.
 - **What is kept:** goals, programs, passages of manuals and what was read of the site lie on the claim, for whoever may open the pod, until 30 days after the last order or until the owner deletes the task.

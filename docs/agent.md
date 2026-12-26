@@ -2227,7 +2227,7 @@ more than 133 characters fails its test, where its end was cut off before and no
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
 - **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
-- **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
+- **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a model server that refuses the key or does not know the model, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
   same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when; after an hour a silent system lets its tasks wait too.
 - **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
   answered from what is there, without another run. It hands in with a reply without a call, once every file is written and one has changed since the last check.

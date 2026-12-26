@@ -46,7 +46,7 @@ from rosetta.goals.goal import (
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of
 from rosetta.goals.loop import Message, Reply, Stop, broken_off, go, question
-from rosetta.goals.model import GoalModel, NoTools
+from rosetta.goals.model import GoalModel, NoTools, not_ready, status_of
 from rosetta.goals.page import (
     DAY_S,
     ENDED,
@@ -96,7 +96,7 @@ class Worker:
         self._at_work: dict[str, asyncio.Task[None]] = {}
         self._places: dict[str, Place] = {}  # of the tasks at work
         self._changed, self._left = asyncio.Event(), asyncio.Event()
-        self._no_tools = ""  # why nothing can begin
+        self._not_ready = ""  # why nothing can begin, and since when
 
     def _systems(self, groups: Collection[str]) -> tuple[str, ...]:
         """The systems on which a user in these groups may have programs written."""
@@ -126,7 +126,7 @@ class Worker:
         found = page(task, rows, self._sees(rows, order), rows[0].body["owner"] == order.owner, limits_of(rows, self.limits), self._waits(task, rows))
         if not said and found.task["state"] == "works":
             place, at = self._places.get(task), self.model.silent_since
-            said = self._no_tools or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
+            said = self._not_ready or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
                 system=place.system, at=when(place.silent_since), minutes=f"{self.limits.run_minutes:g}") if place and place.silent_since else "")
         if said:
             found.parts.insert(0, ("say", [said]))
@@ -280,18 +280,22 @@ class Worker:
     # The work
 
     async def run(self) -> None:
-        """Work on what waits, for ever, once the model server showed that it takes tool calls."""
+        """Work on what waits, for ever, once the model server showed that it takes tool calls. Until then the pages say why it does not."""
+        why, since = "", 0.0
         while True:
             try:
                 await self.model.check()
-                self._no_tools = ""
                 break
-            except NoTools as fault:
-                self._no_tools = str(fault)
-                log.error(json_log("goals", "no_tool_calls"))
             except Exception as fault:  # noqa: BLE001 - it is asked again
-                log.warning(json_log("goals", "model_not_checked", error=error_type(fault)))
+                if (now := not_ready(fault)) != why:
+                    why, since = now, self.log.clock()
+                self._not_ready = why.format(at=when(since))
+                if isinstance(fault, NoTools):
+                    log.error(json_log("goals", "no_tool_calls"))
+                else:
+                    log.warning(json_log("goals", "model_not_checked", error=error_type(fault), status=status_of(fault)))
             await self._sleep(CHECK_AGAIN_S)
+        self._not_ready = ""
         async with asyncio.TaskGroup() as group:  # a task that cannot even write down how it ended ends them all, and the process is started anew
             while True:
                 self._start(group)

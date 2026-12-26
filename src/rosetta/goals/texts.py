@@ -335,4 +335,8 @@ LEFT: Final = ("Data of a test run could not be deleted: {names}. No other run s
                "there. Delete them, or ask somebody who may.")
 NOT_THIS_ONE: Final = "The model server answers, but {n} times it gave no answer to what this task sent. Its operators must look into that."
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
-NO_TOOLS: Final = "The model server answered without a call of a tool, so no task can begin. It is asked again every minute."
+NOT_READY: Final = ("Since {at} the model server {does}, so no task can go on. Its operators or those of Rosetta must correct that. It is asked again "
+                    "every minute, and the task goes on then.")
+NO_TOOLS: Final = "does not handle tool calls"
+REFUSES: Final = {401: "refuses Rosetta's key (code {code})", 403: "refuses Rosetta's key (code {code})",
+                  404: "does not know the model or the address that Rosetta uses (code {code})", None: "refuses what Rosetta asks (code {code})"}

@@ -1080,7 +1080,44 @@ def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp
         async def check(self) -> None:
             pages.append(said(rig.order("result")))
             if len(pages) == 1:
-                raise NoTools(texts.NO_TOOLS)
+                raise NoTools
 
     rig = Rig(tmp_path, Later(*PROPOSES))
     assert rig.play(new) == ["proposes"] and texts.NO_TOOLS in pages[1] and "waits for its turn" in pages[1]
+
+
+def test_after_a_new_start_too_a_task_says_why_it_cannot_go_on_and_since_when(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The log line has the code of the answer, and nothing that the server wrote."""
+    minutes, pages, codes = [0], [], (401, 401, 404, 400, 503)
+
+    def log() -> Log:
+        return Log(str(tmp_path / "goals.db"), clock=lambda: minutes[0] * 60)
+    server, _, _ = served(*(httpx2.Response(code, text="ITS WORDS") for code in codes), httpx2.ConnectError("ITS WORDS"),
+                          stream({"content": "echo(ok)"}), a_call(), stream({"content": "ok"}))
+
+    class Checked(Script):
+        async def check(self) -> None:
+            pages.append(said(rig.order("result")))
+            minutes[0] += 1
+            await server.check()
+
+    first = Rig(tmp_path, Script(*PROPOSES), log=log())
+    first.play(new)
+    first.log.close()
+
+    def at_work() -> dict[str, Any]:
+        pages.append(said(rig.order("result")))
+        return line(WHOLE, RUN)
+    rig = Rig(tmp_path, Checked(*PROPOSES, at_work, line(text="Done.")), log=log())
+    assert rig.play(agree) == ["passed"] and "model server" not in pages.pop()
+    refuses = "Since 1970-01-01 00:0{} UTC the model server {}, so no task can go on."
+    for page, says in zip(pages[1:], (
+            refuses.format(1, "refuses Rosetta's key (code 401)"), refuses.format(1, "refuses Rosetta's key (code 401)"),
+            refuses.format(3, "does not know the model or the address that Rosetta uses (code 404)"), refuses.format(4, "refuses what Rosetta asks (code 400)"),
+            *["The model server gives no answer that Rosetta can read since 1970-01-01 00:05 UTC."] * 2,
+            refuses.format(7, "does not handle tool calls")), strict=True):
+        assert says in page
+    assert "ITS WORDS" not in caplog.text
+    assert [json.loads(one.message) for one in caplog.records if "model_not_checked" in one.message] == [
+        {"request_id": "goals", "action": "model_not_checked", "error": error, "status": code}
+        for error, code in (*(("HTTPStatusError", code) for code in codes), ("ConnectError", None))]

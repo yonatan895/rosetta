@@ -36,6 +36,26 @@ class NoTools(RuntimeError):
     """The model server gives no tool calls, or does not take them back."""
 
 
+def status_of(fault: Exception) -> int | None:
+    """The code with which the gateway answered, None where it gave none."""
+    return fault.response.status_code if isinstance(fault, httpx2.HTTPStatusError) else None
+
+
+def _refused(status: int | None) -> bool:
+    """A person must correct something first. All else may pass by itself."""
+    return status is not None and status < 500 and status not in _LATER
+
+
+def not_ready(fault: Exception) -> str:
+    """Why no task can begin after a check that failed, with `{at}` for the time since when."""
+    status = status_of(fault)
+    if isinstance(fault, NoTools):
+        return texts.NOT_READY.format(at="{at}", does=texts.NO_TOOLS)
+    if _refused(status):
+        return texts.NOT_READY.format(at="{at}", does=texts.REFUSES.get(status, texts.REFUSES[None]).format(code=status))
+    return texts.MODEL_SILENT
+
+
 def _call_form(tools: Sequence[Message], may_call: bool) -> dict[str, Any]:
     # The tools stay in the request when none may be called, so that the beginning of every request stays the same.
     return {"tools": list(tools), "tool_choice": "auto" if may_call else "none"} if tools else {}
@@ -109,8 +129,8 @@ class GoalModel:
                 self.silent_since = None
                 return reply
             except httpx2.HTTPStatusError as fault:
-                code = fault.response.status_code
-                if code < 500 and code not in _LATER:
+                code = status_of(fault)
+                if _refused(code):
                     raise Stop("model", texts.MODEL_REFUSED.format(code=code)) from None
                 why = f"status {code}"
             except (httpx2.HTTPError, EOFError, ValueError) as fault:
@@ -140,11 +160,11 @@ class GoalModel:
             call, = reply.message["tool_calls"]
             json.loads(call["function"]["arguments"])["word"]
         except (KeyError, ValueError, TypeError):
-            raise NoTools(texts.NO_TOOLS) from None
+            raise NoTools from None
         answer = {"role": "tool", "tool_call_id": call["id"], "content": "ok"}
         try:
             await self.once([*asked, {"role": "assistant", **reply.message}, answer], [CHECK], True)
         except httpx2.HTTPStatusError as fault:
-            if fault.response.status_code < 500 and fault.response.status_code not in _LATER:
-                raise NoTools(texts.NO_TOOLS) from None
+            if _refused(status_of(fault)):
+                raise NoTools from None
             raise
