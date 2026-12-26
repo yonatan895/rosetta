@@ -324,7 +324,7 @@ esac
 '''
 CURL = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_ROOT/curl-calls"
-case "$*" in *sk-local-wrong*) printf 401 ;; *"-w "*) printf 200 ;; esac
+case "$*" in *sk-local-wrong*) printf "${FAKE_WRONG_KEY:-401}" ;; *"-w "*) printf 200 ;; esac
 """
 # The process number of the log's reader, to see that it has ended.
 PYTHON = """#!/bin/sh
@@ -453,8 +453,9 @@ PINNED = "transport probe requires a pinned image and numeric IPv4 HTTP backend 
     ("serve", {**LIMITS, "GATEWAY_DOCKER_LOG_MAX_BYTES": "-1"}, BOUNDS),
     ("transport-probe", {"GATEWAY_REASONING_URL": f"{HOST}:8000/v1"}, PINNED),
     ("transport-probe", {"LITELLM_IMAGE": "example.invalid/gateway:latest"}, PINNED),
+    ("transport-release", {"GATEWAY_TRANSPORT_NETWORK_CREATED": "yes"}, "transport network ownership must be 0 or 1"),
 ], ids=["master-key", "rerank-key", "url", "debug", "tokenize", "reasoning", "shape", "limit-missing", "memory-above", "log-above",
-        "files-above", "limit-no-number", "backend-by-name", "image-by-tag"])
+        "files-above", "limit-no-number", "backend-by-name", "image-by-tag", "ownership"])
 def test_a_setting_outside_its_values_is_refused_before_the_runtime_is_asked(lab, operation, settings, said):
     refused = lab.run(operation, **settings)
     assert refused.returncode == 1 and said in refused.stderr, refused.stderr
@@ -594,6 +595,15 @@ def test_network_name_reuse_refuses_launch_and_preserves_replacement_during_clea
     lab.release(_own(1))
     assert lab.networks == before and lab.calls("network", "rm") == []
     assert {call[0] for call in lab.calls()} == {"network", "ps"}
+    probe = lab.run(GATEWAY_TRANSPORT_NETWORK_ID=_own(1), GATEWAY_TRANSPORT_NETWORK_CREATED="1")
+    assert (probe.returncode, probe.stdout) == (1, "") and "transport network identity changed" in probe.stderr
+
+
+def test_a_release_that_finds_more_containers_than_a_launch_starts_removes_none(lab):
+    for number in range(3):
+        (lab.root / "containers" / _own(number)).write_text(f"box-{number} {OTHER_ID} {OWNER}\n")
+    refused = lab.run("transport-release", GATEWAY_RUN_OWNER=OWNER)
+    assert refused.returncode == 1 and len(lab.containers) == 3
 
 
 def test_network_replacement_after_create_cannot_inherit_cleanup_ownership(lab):
@@ -639,6 +649,12 @@ def test_a_launch_without_reasoning_checks_two_keys_on_a_network_of_its_own(lab)
     assert (lab.networks, lab.containers) == (BRIDGE, {})
 
 
+def test_a_gateway_that_accepts_a_wrong_key_is_stopped_and_never_handed_over(lab):
+    refused = lab.run("serve", FAKE_WRONG_KEY="200")
+    assert refused.returncode == 1 and "wrong key was accepted" in refused.stderr, refused.stderr
+    assert not (lab.root / "gateway.env").exists() and (lab.networks, lab.containers) == (BRIDGE, {})
+
+
 def test_saturated_gateway_log_preserves_docker_failure_and_reaps(lab):
     failed = lab.run("serve", **LIMITS, FAKE_LOG_BYTES="262144", FAKE_EXIT="37")
     assert failed.returncode == 37 and "excess output was discarded" in failed.stderr, failed.stderr
@@ -652,10 +668,15 @@ def test_saturated_gateway_log_preserves_docker_failure_and_reaps(lab):
     assert (lab.networks, lab.containers, lab.calls("volume")) == (BRIDGE, {}, [])
 
 
-def test_failed_gateway_log_destination_still_drains_without_exception_text(tmp_path):
+@pytest.mark.parametrize("destination", [".", "link"])
+def test_failed_gateway_log_destination_still_drains_without_exception_text(tmp_path, destination):
+    other = tmp_path / "other"
+    other.write_text("of another program\n")
+    (tmp_path / "link").symlink_to(other)
     result = subprocess.run(
-        [sys.executable, str(HOOKS / "log_capture.py"), str(tmp_path), "256"],
+        [sys.executable, str(HOOKS / "log_capture.py"), str(tmp_path / destination), "256"],
         input=b"original bytes without newlines" * 16384, capture_output=True, timeout=5, check=False,
     )
     assert result.returncode == 1
     assert result.stdout == b"" and result.stderr == b"Gateway host log capture failed.\n"
+    assert other.read_text() == "of another program\n"
