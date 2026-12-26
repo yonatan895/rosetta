@@ -328,6 +328,7 @@ USED_UP: Final = "Used up: {names}. To go on, give the goal again, with what you
 LIMIT_NAMES: Final = {"calls": "steps", "jobs": "test runs", "tokens": "what a model may read and write for one goal"}
 WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
+    "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
     "circles": "It ended because the model went in circles: it asked for the very same again and again, and nothing had changed.",
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."

@@ -853,15 +853,21 @@ def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> N
     assert rig.order("result")["task"]["question"] == "Which?"
 
 
-@pytest.mark.parametrize(("words", "told"), [("Now I will write the files.", texts.NOT_HANDED_IN.format(fault="COUNT, RUN are not written yet")), ("", texts.EMPTY)])
-def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_turn_alone(tmp_path: Path, words: str, told: str) -> None:
-    rig = Rig(tmp_path, Script(*PROPOSES, *[line(text=words)] * 3, line(WRONG, RUN), line(text="Done."), line(text="I have corrected it."), line(WHOLE),
-                               line(text="Done now.")))
+@pytest.mark.parametrize(("brings", "told", "why"), [
+    ([line(text="Now I will write the files.")] * 3, [texts.NOT_HANDED_IN.format(fault="COUNT, RUN are not written yet")] * 2, "idle"),
+    ([line()] * 3, [texts.EMPTY] * 2, "idle"), ([line(WHOLE, text="A beginning", cut=True), line()] * 2, [texts.CUT, texts.EMPTY, texts.CUT], "cut")])
+def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_turn_alone(
+        tmp_path: Path, brings: Sequence[dict[str, Any]], told: Sequence[str], why: str) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES, *brings[:3], line(WRONG, RUN), line(text="Done."), line(text="I have corrected it."), line(WHOLE),
+                               line(text="Done now."), line()))
     assert rig.play(new, agree) == ["proposes", "not_finished"] and not of(rig.rows(), "hand_in")
-    assert texts.WHY_ENDED["idle"] in (page := said(rig.order("result"))) and f"`agree {rig.proposed()} without NAME`" in page and "Used up" not in page
+    assert texts.WHY_ENDED[why] in (page := said(rig.order("result"))) and f"`agree {rig.proposed()} without NAME`" in page and "Used up" not in page
+    assert "A beginning" not in page, "nothing of it was taken"
     assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 2 and len(rig.stand.started()) == 2 + 3
-    first, second, failed, unchanged = [body["content"] for body in of(rig.rows(), "message") if body["role"] == "user"]
-    assert first == second == told and failed.startswith("Not finished.") and unchanged == texts.NOT_HANDED_IN.format(fault=texts.NOT_CHANGED)
+    *idle, failed, unchanged = [body["content"] for body in of(rig.rows(), "message") if body["role"] == "user"]
+    assert idle == told and failed.startswith("Not finished.") and unchanged == texts.NOT_HANDED_IN.format(fault=texts.NOT_CHANGED)
+    assert texts.WHY_ENDED["idle"] not in said(rig.order("result"))
+    assert rig.play(answer("Is it quick?")) == ["passed"] and texts.WHY_ENDED["idle"] in said(rig.order("result")), "else the question had no answer at all"
 
 
 def test_the_very_same_call_is_answered_from_what_is_there_and_ends_the_turn_when_it_comes_again_and_again(tmp_path: Path) -> None:

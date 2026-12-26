@@ -26,7 +26,7 @@ CHARS_A_TOKEN = 2.5  # of listings and programs, which take more tokens than pro
 # Until a turn is ended: replies in a row that brought nothing, answers that the very same was asked for again, and proposals.
 IDLE_MOST, AGAIN_MOST, PROPOSALS_MOST = 3, 3, 3
 CUT_LINE = "[... lines "  # begins the line that stands for those which a result leaves out
-_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN))
+_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN, texts.CUT))
 Message = dict[str, Any]
 
 
@@ -161,7 +161,7 @@ def fit(text: str, most: int) -> str:
 
 
 def _idle(turn: Sequence[Message]) -> int:
-    """How many replies in a row, since the last call, held neither a call nor finished files."""
+    """How many replies in a row, since the last call, held neither a call nor finished files, or were cut."""
     calls = [at for at, one in enumerate(turn) if one["role"] == "tool"]
     return sum(str(one.get("content")).startswith(_IDLE) for one in turn[calls[-1] + 1 if calls else 0:])
 
@@ -237,7 +237,10 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             message.pop("tool_calls", None)
         if reply.cut and not why:
             message["content"] = message.get("content") or "(cut)"
-            log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}))
+            ends = [("end", {"why": "cut"})] if _idle(turn) + 1 >= IDLE_MOST else []
+            log.add(task, reply.used, ("message", message), ("message", {"role": "user", "content": texts.CUT}), *ends)
+            if ends:
+                return
             continue
         if message.get("tool_calls"):
             message["tool_calls"] = [{**call, "id": f"c{len(every) + k}"} for k, call in enumerate(message["tool_calls"])]
