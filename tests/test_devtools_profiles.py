@@ -210,5 +210,9 @@ def test_answer_report_counts_each_outbound_call_by_kind(answer_row):
 
 
 def test_answer_model_wait_is_in_llm_ms_not_in_unattributed_ms(answer_row):
-    assert answer_row["log_line"]["llm_ms"] >= 100
-    assert answer_row["unattributed_ms"] < 100
+    """The wait is in llm_ms, and unattributed_ms is what the stage timings leave of the elapsed
+    time: its size is the host's load, so no limit is set on it."""
+    line = answer_row["log_line"]
+    assert line["llm_ms"] >= 100
+    timed = line["embed_ms"] + line["qdrant_ms"] + line["llm_ms"]
+    assert answer_row["unattributed_ms"] == line["elapsed_ms"] - timed

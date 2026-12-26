@@ -5,6 +5,9 @@ changes one real step, in its test only, and must fail on a named event."""
 
 from __future__ import annotations
 
+import json
+import threading
+
 import fitz
 import httpx
 import pytest
@@ -232,17 +235,71 @@ def test_a_fault_at_each_step_conforms_and_the_model_predicts_the_rerun(world, m
     assert world.c.converged()
 
 
+class _MeetingLock:
+    """The checker's lock, telling when a thread waits for it or has moved the model past `judged`."""
+
+    def __init__(self, checker):
+        self.checker, self.lock, self.judged, self.met = checker, checker.lock, None, threading.Event()
+
+    def __enter__(self):
+        if not self.lock.acquire(blocking=False):
+            self.met.set()
+            self.lock.acquire()
+
+    def __exit__(self, *exc):
+        if self.judged is not None and self.checker.candidates is not self.judged:
+            self.met.set()
+        self.lock.release()
+
+
 def test_another_changed_documents_failure_conforms_and_recovers(world, monkeypatch):
     # A changed other document fails beside the edit; the complete history keeps its lineage,
-    # so the rerun replaces its old revision too: the model's other-document fault.
+    # so the rerun replaces its old revision too: the model's other-document fault. The threads are
+    # held so that the tracked document is written while the checker judges that fault, and is
+    # recorded after it. The waits end at once; their 60 s only keep a broken run from hanging.
     from rosetta.ingest import run_ingest
 
     world.edit(1)
     world.change_other("The blue reactor now uses the eastern cooling channel during regular operation.")
+    lock, judging, recorded, failing = _MeetingLock(world.c), threading.Event(), threading.Event(), []
+    silent, invalidate = world.c._silent, run_ingest.delete_revision_completions
+    write_marker, append = run_ingest.write_completion, run_ingest.append_record
+
+    def fails(chunks, *args, **kwargs):
+        if other := any("blue reactor" in c.text for c in chunks):
+            failing.append(threading.get_ident())
+        return other
+
+    def judge():
+        states = silent()
+        if threading.get_ident() in failing:
+            lock.judged = world.c.candidates
+            judging.set()
+            lock.met.wait(60)
+        return states
+
+    def first_write(*args, **kwargs):
+        judging.wait(60)
+        return invalidate(*args, **kwargs)
+
+    def last_write(*args, **kwargs):
+        recorded.wait(60)
+        return write_marker(*args, **kwargs)
+
+    def record_it(progress, record):
+        append(progress, record)
+        recorded.set()
+
     with monkeypatch.context() as patched:
-        _fail_at(patched, world, "other", run_ingest, "embed_batch",
-                 lambda chunks, *a, **k: any("blue reactor" in c.text for c in chunks))
+        for owner, name, held in ((world.c, "lock", lock), (world.c, "_silent", judge),
+                                  (run_ingest, "delete_revision_completions", first_write),
+                                  (run_ingest, "write_completion", last_write), (run_ingest, "append_record", record_it)):
+            patched.setattr(owner, name, held)
+        _fail_at(patched, world, "other", run_ingest, "embed_batch", fails)
         assert world.run() == 1
+    assert lock.met.is_set()
+    rows = [json.loads(line) for line in world.progress.read_text().splitlines()[-2:]]
+    assert [(row["path"].rpartition("/")[2], row["status"]) for row in rows] == [("beta.pdf", "error"), (TRACKED, "upserted")]
     assert world.run() == 0
     assert world.c.converged() and world.serving() == {1}
 
@@ -506,7 +563,6 @@ def test_a_gate_without_its_residue_guards_does_not_conform(world, monkeypatch):
 def test_ledger_projection_reads_raw_jsonl_independently(tmp_path, monkeypatch):
     import ast
     import inspect
-    import json
 
     from rosetta.ingest import inventory
     from tests.specs import completion_conformance
