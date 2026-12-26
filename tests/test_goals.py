@@ -266,7 +266,7 @@ def test_no_call_shows_the_model_a_held_back_test_or_its_run(tmp_path: Path) -> 
     assert refused == texts.A_RUN and len(rig.sources.clients.zowe.asked) == 2  # type: ignore[union-attr]
     assert SECRET not in "".join(rig.model.sent)
     page = said(rig.order("result"), "data")
-    assert "The manuals (searches: 2), from these books:\n  Book 1 1\n" in page and " UTC:\n  SITE.NAMES\n" in page
+    assert "The manuals (searches: 2), from these books:\n  Book 1 1; Book 2 1; " in page and "without their texts):\n  SITE.NAMES\n" in page
     assert "z/OS SYSA, not read:\n  SITE.NONE: the target was not found" in page
 
 
@@ -367,21 +367,27 @@ def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_p
 
 
 def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.NAMES"})), *PROPOSES), **zos(lambda: "KEYS"))
+    rig = Rig(tmp_path, Script(line(*(call("dataset_read", {"dataset": name}) for name in ("SITE.DOC(REPORTS)", "SITE.NAMES", "SITE.DOC(ENDCODES)"))), *PROPOSES),
+              **zos(lambda: "KEYS"))
     rig.play(new)
     code = rig.proposed()
 
     def seen(owner: str, *groups: str) -> str:
         return said(rig.order("result", owner=owner, groups=groups))
-    assert "What will be built" in seen(OTHER, "ops") and rig.order("result", owner=OTHER)["orders"] == []
-    assert "read all that it read: the manuals, z/OS SYSA." in seen(OTHER, "audit") and "What will be built" not in seen(OTHER, "audit")
-    assert rig.order("list", owner=OTHER, groups=("audit",), system="SYSA")["tasks"][0]["about"] == ""
+    assert "\n  SITE.DOC(REPORTS, ENDCODES)\n  SITE.NAMES\n" in seen(OWNER, "ops") and "Only you see this proposal." in seen(OWNER, "ops")
+    assert seen(OTHER, "ops").endswith(f"\n{texts.NOT_YET}") and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["about"] == ""
+    assert "read all that it read: the manuals, z/OS SYSA." in seen(OWNER, "audit") and "SITE.DOC" not in seen(OWNER, "audit")
     assert "there is no task" in seen(OTHER, "others") and rig.order("list", owner=OTHER, groups=("others",), system="SYSA")["tasks"] == []
     before = len(rig.rows())
     for action, text in (("agree", ""), ("answer", "Do it otherwise."), ("stop", ""), ("delete", "")):
         found = said(rig.order(action, code if action == "agree" else "", text, owner=OTHER))
         assert "Nothing was" in found
     assert len(rig.rows()) == before and rig.order("list", owner=OTHER, system="SYSA")["tasks"][0]["state"] == "proposes"
+    rig.order("agree", code, "all together")
+    assert "Agreed at " in seen(OTHER, "ops") and ", without these tests: all together.\n" in seen(OTHER, "ops")
+    assert rig.order("result", owner=OTHER)["orders"] == [] and "stop the task and write" not in seen(OTHER, "ops")
+    assert "read all that it read: the manuals, z/OS SYSA." in seen(OTHER, "audit") and "Agreed" not in seen(OTHER, "audit")
+    assert rig.order("list", owner=OTHER, groups=("audit",), system="SYSA")["tasks"][0]["about"] == ""
     assert "SYSA: stopped.**" in said(rig.order("stop", groups=())) and "is deleted" in said(rig.order("delete", groups=()))
     assert rig.log.all("task") == []
 
@@ -568,18 +574,23 @@ def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_sta
 
 def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path) -> None:
     whole = {**PROPOSAL, "to_decide": [{"point": "An empty key.", "proposed": "it is counted"}], "assumed": ["Keys are in capitals"]}
+    other = {**whole, "assumed": ["Keys are short"], "tests": [{**PROPOSAL["tests"][0], "output": "A 2\nB 2"}, {**PROPOSAL["tests"][1], "name": "whole"}]}
     rig = Rig(tmp_path, Script(
         line(call("propose", {**whole, "to_decide": [{"point": "An empty key"}]}), call("propose", {**whole, "goal": "so " * 121, "assumed": ["so " * 31]}),
-             call("propose", whole)), line(text="Proposed."), line(call("propose", whole)), line(text="Again.")))
+             call("propose", whole)), line(text="Proposed."), line(call("propose", other)), line(text="Again.")))
     assert rig.play(new) == ["proposes"]
     none, long, _ = tool_texts(rig)
     assert '"proposed" must be a text' in none and '"goal" has 121 words and may have 80, "assumed" has 31 words and may have 20' in long
     page = said(rig.order("result"))
-    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "will be built", "The tests.", "cannot show")]
-    assert places == sorted(places)
+    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted", "2. Keys are in capitals", "**Read for it.**", "will be built", "The tests.", "cannot show")]
+    assert places == sorted(places) and "Changed since" not in page
     rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2: so be it, 3: no point\n1. A wish"))
-    answer = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
-    assert of(rig.rows(), "question")[-1]["content"] == answer and answer in rig.model.heard[-1]
+    quoted = '1 ("An empty key - proposed: it is counted"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
+    assert of(rig.rows(), "question")[-1]["content"] == quoted and quoted in rig.model.heard[-1]
+    assert (" UTC:** tests with another content (two keys), new tests (whole), tests that are gone (all together), what is assumed. All the rest is the same."
+            in said(rig.order("result")))
+    rig.play(answer("Is that all?"))
+    assert texts.UNCHANGED in said(rig.order("result"))
 
 
 def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_of_one_task(tmp_path: Path) -> None:

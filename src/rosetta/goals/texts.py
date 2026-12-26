@@ -193,6 +193,7 @@ NOT_FOR_YOU: Final = ("Only its state is shown to you. To see more you must be a
                       "read: {sources}.")
 SO_FAR: Final = "So far {calls} calls and {runs} test runs."
 LAST_STEPS: Final = " The last steps:"
+NOT_YET: Final = "Only its state is shown to you, because its user has agreed to nothing yet."
 TO_AGREE: Final = "To agree to exactly this: `agree {code}`"
 TO_LEAVE_OUT: Final = "To agree without tests that are wrong: `agree {code} without {name}`"
 TO_ANSWER: Final = {
@@ -211,7 +212,18 @@ TEST_IS_WRONG: Final = "The test is wrong: `agree {code} without {names}`"
 TO_SEE: Final = "To see how it stands: `result of task {code}`"
 TO_STOP: Final = "To stop it: `stop task {code}`"
 TO_DECIDE: Final = "**For you to decide.** Your yes takes what is proposed here. For something else, answer with the number:"
-ASSUMED: Final = "**Assumed**, because the model read it nowhere. Your yes takes all of it as true:"
+ASSUMED: Final = "**Assumed** by the model. Your yes takes all of it as true:"
+WHAT_WAS_READ: Final = "**Read for it.** If something that matters is not here, the model does not know it, so tell it:"
+NOTHING_READ: Final = "**Nothing was read for it:** no manual, and nothing of the site."
+CHANGED: Final = "**Changed since the proposal of {at}:** {parts}. All the rest is the same."
+UNCHANGED: Final = "**This is the proposal from before your last answer, unchanged.**"
+TESTS_THAT: Final = ("tests with another content", "new tests", "tests that are gone")
+PARTS: Final = {"to_decide": "what you are to decide", "assumed": "what is assumed", "goal": "what will be built", "files": "the files", "start": "what you start",
+                "may_touch": "what the programs may change", "not_tested": "what the tests cannot show", "limits": "the limits"}
+AGREED: Final = "Agreed at {at}, {left}."
+ANOTHER_YES: Final = " That cannot be changed while it works. To leave out another test, stop the task and write `agree {code} without NAME`."
+WHO_SEES: Final = ("Only you see this proposal. If you agree, everybody who may have programs written on {system} and may read what is named above sees the "
+                   "task: the goal, the tests, the programs and their results.")
 IT_WILL_BE: Final = "**What will be built**, in the model's words:"
 FILE: Final = "**{name}** ({language}): {does}"
 NOT_THERE: Final = "Not written yet."
@@ -241,7 +253,7 @@ TO_USE: Final = "**To take them into use.** Rosetta put nothing into any library
 OTHERS: Final = "; those of the other files that it calls must lie where it looks for them"
 RESTS_ON: Final = "**What it rests on:** the goal, the decisions and the assumptions as you agreed to them, and what was read."
 BOOKS: Final = "The manuals (searches: {n}), from these books:"
-READ: Final = "{source}, from {first} to {last}:"
+READ: Final = "{source}, from {first} to {last} (* is a list of names, without their texts):"
 NOT_READ: Final = "{source}, not read:"
 LAST_WORDS: Final = "**The model's last words**, checked by nobody:"
 TESTS_NOW: Final = "**The agreed tests** on the files as they are now:"

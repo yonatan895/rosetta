@@ -70,8 +70,10 @@ class Worker:
         config = self.sources.settings.several_systems()
         return tuple(one for one in config.job_systems(groups) if one in config.programs) if config else ()
 
-    def _sees(self, rows: Sequence[Row], groups: Collection[str]) -> bool:
-        return rows[0].body["system"] in self._systems(groups) and set(sources(rows)) <= self.sources.permitted(groups)
+    def _sees(self, rows: Sequence[Row], order: Order) -> bool:
+        """Its owner, and after their first yes also everybody else, as long as they may order on the system and read what it has read."""
+        return ((rows[0].body["owner"] == order.owner or bool(of(rows, "yes"))) and rows[0].body["system"] in self._systems(order.groups)
+                and set(sources(rows)) <= self.sources.permitted(order.groups))
 
     # The orders
 
@@ -88,7 +90,7 @@ class Worker:
 
     def _page(self, task: str, order: Order, said: str = "") -> Page:
         rows = self.log.rows(task)
-        found = page(task, rows, self._sees(rows, order.groups), rows[0].body["owner"] == order.owner, self._waits(task, rows))
+        found = page(task, rows, self._sees(rows, order), rows[0].body["owner"] == order.owner, self._waits(task, rows))
         if (silent := self.model.silent_since) and not said and found.task["state"] == "works":
             said = texts.SILENT.format(at=when(silent))
         if said:
@@ -101,7 +103,7 @@ class Worker:
         tasks = sorted(((header.at, task) for task, header in self.log.all("task") if (
             header.body["owner"] == order.owner if order.action == "mine" else order.system == header.body["system"] in may)), reverse=True)
         small = [(task, self.log.rows(task, *SMALL)) for _, task in tasks[:texts.LISTED]]
-        return [line(task, rows, self._sees(rows, order.groups), self._waits(task, rows)) for task, rows in small]
+        return [line(task, rows, self._sees(rows, order), self._waits(task, rows)) for task, rows in small]
 
     def _own(self, owner: str) -> list[str]:
         return [task for task, header in self.log.all("task") if header.body["owner"] == owner]

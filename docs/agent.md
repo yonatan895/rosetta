@@ -2202,11 +2202,12 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 | `answer task CODE: …` | the answer to a question, a wish to change something, `2: no` for the second point of a proposal, or `go on` |
 | `agree CODE`, or `agree CODE without TEST, TEST` where tests are wrong | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
 | `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
-| `stop task CODE`, `delete task CODE` | no further run, and what the runs left is deleted; all that is kept of a task that has ended goes |
+| `stop task CODE`, `delete task CODE` | no further run starts; the page names what is not deleted yet, and `answer task CODE: go on` takes the task up again. All that is kept of a task goes |
 
-- **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A bare "yes" is answered with the line to write.
-- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then the files and the tests. Each field has a
-  length, which the model is told. An answer by a number reaches the models with its point.
+- **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
+  never by the model that answers from the manuals. A stop is taken with any words behind its code.
+- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests. Each
+  field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order. 24 hours after it the task waits for the user. Data sets and jobs of test
   runs are refused, since a held-back test could be read there.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
@@ -2214,7 +2215,8 @@ worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/tes
 - **What it says of tests:** a test that is held back is never told to the model that writes the programs. If one fails twice, the user sees it and says whether it or the programs are wrong. A second call of a model
   adds tests from the user's words and from what was read of the site, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
   the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
-- **Who sees a task:** who may have programs written on its system and may use every source that it read. Others see its state and the names of the sources. Only its owner agrees, answers, stops and deletes.
+- **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
+  sources. Only its owner agrees, answers, stops and deletes.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
 
 <a id="caller-model-keys"></a>
