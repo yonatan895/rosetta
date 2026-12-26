@@ -237,7 +237,7 @@ class Text:
             for d in self.dcbs:
                 if value[1] in (d + 48, d + 49, d + 52, d + 53):
                     what = self.dcb(d)
-                    return "{}, file {}".format("CHECK" if value[1] >= d + 52 else what.partition("(")[2].split(" RECFM")[0].rstrip(")"), what.split(" (")[0])
+                    return "{}, file {} (at first)".format("CHECK" if value[1] >= d + 52 else what.partition("(")[2].split(" RECFM")[0].rstrip(")"), what.split(" (")[0])
             return "the address kept in " + self.label(value[1], home, f)
         return self.label(value[1], home, f) if value[0] == "at" else f"the address {value[1]:X}"
 
@@ -297,7 +297,7 @@ class Text:
                 notes.append(("" if f.lasts(where[1], length or 4) else "at first ") + value)
             elif i.name in ("LA", "LARL", "LAY", "LAE") and label.startswith("D") and not loose:
                 if where[1] in self.dcbs:
-                    notes.append("file " + self.dcb(where[1]))
+                    notes.append("at first file " + self.dcb(where[1]))
                 elif re.fullmatch(r"[^.]{4,}", t := ebcdic(self.m.text[where[1]:where[1] + 24])) and t.strip():
                     notes.append(f"{"" if f.lasts(where[1], 24) else "at first "}C'{t}'...")
         if i.name in flow.LINKS and not (operands[-1][0] == "r" and operands[-1][1] == 0):
@@ -432,7 +432,7 @@ class Text:
                 k += 1
             upto = marks[k]
             if at in self.dcbs and at + flow.FILE_BLOCK <= end:
-                upto, value = at + flow.FILE_BLOCK, "file control block " + self.dcb(at)
+                upto, value = at + flow.FILE_BLOCK, "file control block, at first " + self.dcb(at)
             elif at in self.cells and at + self.cells[at].length <= upto:
                 upto, value = at + self.cells[at].length, self.constant(at, 0, "", s)
             else:
@@ -482,7 +482,7 @@ class Text:
         names = sorted(set(m.externals.values()))
         out.append("Names it needs from outside: " + (first(names, SHOWN_MAX) or "none"))
         if files := [d for d in sorted(self.dcbs) if not any(s.holds(d) for s in told + cobols)]:
-            out.append("Files: " + "; ".join(self.dcb(d) for d in files))
+            out.append("Files, as their control blocks stand at first: " + "; ".join(self.dcb(d) for d in files))
         calls, services = self.found([s for s in looked if s not in quiet])
         out += (["Calls:", *_places(calls)] if calls else []) + (["System services:", *_places(services)] if services else [])
         if quiet:
