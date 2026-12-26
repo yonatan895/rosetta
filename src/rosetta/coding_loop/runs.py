@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import OWN_STEPS
+from rosetta.coding_loop.frame import OWN_STEPS, went_well
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -80,15 +80,17 @@ class NotReady(Exception):
 
 class RunJobs:
     """The run jobs of one test system, over connections that `connect` opens, for programs in these `languages`. The runs have a `prefix`
-    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there.
+    of their own. `sysname` is the name that the system has for itself, by which each job finds out whether it is there. `paths` are the
+    settings that a language needs besides (`PATHS` of `zos_jobs/form.py`), and each stands under its name in capitals in a job.
     `JobStatementError` for a JOB statement that could run a program twice or lose its result."""
 
     def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, sysname: str,
-                 languages: Sequence[Language], proof: Proof | None = None) -> None:
+                 languages: Sequence[Language], proof: Proof | None = None, paths: Mapping[str, str] | None = None) -> None:
         self.system = system
         self.connect = connect
         self.prefix = prefix
         self.sysname = sysname
+        self.paths = {name.upper(): path for name, path in (paths or {}).items()}
         self.languages = {one.name: one for one in languages}
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
         system.job_statement.require_one_run(spool=system.results == "spool")
@@ -103,7 +105,7 @@ class RunJobs:
         program, parameter = language.call(trial.start, trial.argument)
         steps = self.proof.frame.around(language).render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
-            "PARM": parameter, "ARGUMENT": trial.argument, "FAILED": tuple(f"({most},LT,{step})" for step, most in language.makes.items()),
+            "PARM": parameter, "ARGUMENT": trial.argument, "START": trial.start, **self.paths, **went_well(language.makes),
             "MACLIBS": system.macro_libraries, "STEPLIBS": system.step_libraries})
         return [*system.job_statement.render(system.job_name(run_id), run_id),
                 *(line for one in steps for line in (trial.program if one == OWN_STEPS else (one,)))]
@@ -246,8 +248,24 @@ class RunSession:
 
     def data_set(self, run: Run, kind: str, keep: int) -> list[str]:
         """The first `keep` lines. An error, also "not found" for a name that was just listed, says nothing of the run."""
+        return _first(lambda on_line: self._each_line(run, kind, on_line), keep)
+
+    def all_of(self, run: Run, kind: str) -> tuple[list[str], bool]:
+        """Every line with all its columns, and whether these are all lines: of a longer data set only the first 2 MB are read."""
+        lines: list[str] = []
+
+        def on_line(line: str) -> bool:
+            lines.append(line)
+            return True
+
+        end = self._each_line(run, kind, on_line)
+        if end is End.NOT_READ:
+            raise UpstreamError("a data set of the run was not read to its end")
+        return lines, end is End.WHOLE
+
+    def _each_line(self, run: Run, kind: str, on_line: Callable[[str], bool]) -> End:
         try:
-            return _first(lambda on_line: self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES), keep)
+            return self._at().each_line(f"{self.path(run.id)}.{kind}", on_line, _READ_MAX_BYTES)
         except SourceNotFound as exc:
             raise UpstreamError("a data set of the run could not be read") from exc
 

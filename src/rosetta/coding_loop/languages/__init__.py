@@ -1,14 +1,18 @@
-"""The languages in which programs can be written, one module each (ADR-0028). One more is its module with a `LANGUAGE`, its file of steps, and
-its place in `KNOWN` here and in `LANGUAGES` of `zos_jobs/form.py`."""
+"""The languages in which programs can be written (ADR-0028). HLASM, JCL and Java need code of their own: each is a module here with a
+`LANGUAGE` and a file of steps. The others are files that only describe a language (`*.yaml` here), as a site can describe one of its own. The
+deploy reads them, and they come with the configuration of a system: `service.programs_of` puts them into `KNOWN`."""
 
 from __future__ import annotations
 
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.languages import clist, hlasm, jcl, rexx
+from rosetta.coding_loop.languages import hlasm, java, jcl
 
-KNOWN = {one.name: one for one in (rexx.LANGUAGE, hlasm.LANGUAGE, jcl.LANGUAGE, clist.LANGUAGE)}
+KNOWN = {one.name: one for one in (hlasm.LANGUAGE, jcl.LANGUAGE, java.LANGUAGE)}
 
 
 def language(name: str) -> Language:
-    """`KeyError` for a language that is not in the table."""
-    return KNOWN[name]
+    """Of a language that a system no longer has only the name is left, with which one can still read what was written in it. No program runs in
+    it, because the runs of a system have it not."""
+    return KNOWN.get(name) or Language(
+        name=name, title=name.upper(), tag=name, steps="", makes={}, start=lambda lines: "", call=lambda start, argument: ("", ""),
+        fault=lambda lines: None, refused=lambda left: (), how="", wrote="It wrote", copies=())

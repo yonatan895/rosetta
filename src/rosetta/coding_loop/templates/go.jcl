@@ -1,4 +1,4 @@
-//GO       EXEC PGM=@PGM@,REGION=64M,TIME=(0,30),
+//GO       EXEC PGM=@PGM@,REGION=@REGION@,TIME=(0,30),
 //             COND=((0,NE,OWN),(0,NE,WHERE),(0,NE,OUT0),(0,NE,SAID0),
 //             @FAILED@,
 //             (0,NE,BEGUN)),

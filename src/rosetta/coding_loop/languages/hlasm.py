@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from rosetta.agent.script_check import check_script
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.language import IN_OUT, ONCE, PATH, TIME, Language, Left
 from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs.binder import binder_errors
@@ -189,7 +190,7 @@ LANGUAGE = Language(
 {PATH}
 - A statement stands in columns 1 to 71. One that is longer has a mark in column 72 and goes on in column 16. Use no tabs.
 - The source ends with END. It has no *PROCESS OVERRIDE and no ACONTROL FLAG with a number: they hide messages of the assembler.""",
-    wrote="What is known of its end, and what it wrote to SYSPRINT", ended=_ended,
+    wrote="What is known of its end, and what it wrote to SYSPRINT", ended=_ended, repair=lambda lines: repaired("hlasm", lines).lines,
     copies=(
         "* HLASM",
         "COPYIN   CSECT",

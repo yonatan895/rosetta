@@ -2,6 +2,7 @@ import ast
 import collections
 import os
 import re
+import socketserver
 import subprocess
 import sys
 import tomllib
@@ -28,6 +29,30 @@ def test_no_file_holds_a_conflict_that_a_merge_left():
     """Git writes these lines where two branches differ. In a document nothing else notices them."""
     found = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], cwd=ROOT, check=False, capture_output=True, text=True)
     assert (found.stdout, found.returncode) == ("", 1)
+
+
+def test_a_script_that_goes_on_after_it_refused_fails_the_test_that_ran_it():
+    """See tests/helpers_refusals.py. A test that reads only the message of a refusal passes when the run goes on."""
+    def ran(*lines, code):
+        body = "".join(f"echo 'FAIL: {line}' >&2; " for line in lines)
+        return subprocess.run(["sh", "-c", f"{body} exit {code}"], check=False, capture_output=True, text=True).returncode
+
+    found = "rendered Qdrant release refused: "  # one check prints such a line for each thing it finds
+    for lines, code, why in ((["a"], 0, "ended with 0"), (["a", "b"], 1, "went on"), (["a", f"{found}1", "b"], 1, "went on")):
+        with pytest.raises(AssertionError, match=why):
+            ran(*lines, code=code)
+    assert [ran("a", code=2), ran("a", "a", code=1), ran(f"{found}1", f"{found}2", "b", code=1)] == [2, 1, 1]
+    with pytest.raises(AssertionError, match="ended with 0"):
+        subprocess.run(["sh", "-c", "echo ::error::a >&2"], check=False, capture_output=True, text=True)
+
+
+def test_a_client_that_hangs_up_on_a_stand_in_server_writes_into_no_other_test(capsys):
+    for fault, shown in ((ConnectionResetError(), False), (BrokenPipeError(), False), (ValueError("seen"), True)):
+        try:
+            raise fault
+        except (OSError, ValueError):
+            socketserver.BaseServer(("", 0), None).handle_error(None, ("127.0.0.1", 1))
+        assert ("Exception occurred" in capsys.readouterr().err) is shown
 
 
 def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:

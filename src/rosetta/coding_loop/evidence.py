@@ -21,7 +21,9 @@ class Ran(StrEnum):
     ENDED = "ended"
     ABNORMAL = "abnormal"
     CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
-    REFUSED = "refused"  # the system refused the program, or, where it has a return code, a part of it: `said` holds what it said
+    # The system refused the program, or, where it has a return code, a part of it: `said` holds what it said. With `unknown` too nobody can
+    # tell, and `said` holds the name of the data set that would.
+    REFUSED = "refused"
     NOT_SENT = "not_sent"  # the server took nothing of the job
     ELSEWHERE = "elsewhere"  # another system than the agreed one had the job, which therefore did not start the program
     NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
@@ -74,6 +76,18 @@ class Fault:
     outcome: str = field(repr=False)
 
 
+# Why nobody can tell whether the system refused a part of a program that ended, and what the program can do about it.
+_UNREAD = {
+    Unknown.NO_OUTPUT: ("is missing", "The program must delete no data set of the run."),
+    Unknown.TOO_LONG: ("is longer than the 2 MB that are read of it", "The program must write less, or be shorter."),
+}
+
+
+def unread(evidence: Evidence) -> str:
+    assert evidence.unknown is not None
+    return f"the data set {evidence.said[0]}, in which the system says what it refuses, {_UNREAD[evidence.unknown][0]}"
+
+
 def compare(test: AgreedTest, evidence: Evidence, *, wrote: str = "It wrote", quiet: bool = False) -> Fault | None:
     """The first difference between a run that ended and what was agreed, or None. The text of a test that is held back says only
     that it failed and whether the program ended abnormally. `wrote` begins what the program wrote besides its output (`Language.wrote`).
@@ -99,6 +113,9 @@ def _fault(test: AgreedTest, evidence: Evidence, wrote: str, quiet: bool) -> tup
         said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
     if refused:
         return f"Test {test.name}: the system refused the program, so it did not run to its end.{said}", -1
+    if evidence.ran is Ran.REFUSED and evidence.unknown:
+        return (f"Test {test.name}: {unread(evidence)}. So nobody can tell whether the system refused a part of the program, and the test "
+                f"does not pass, whatever the result. {_UNREAD[evidence.unknown][1]}"), -1
     if evidence.ran is Ran.REFUSED:  # its messages come to a file into which the program writes too
         return (f"Test {test.name}: the system refused a part of the program, or the program wrote a line that begins like the system's message on "
                 f"that. The two look alike, so the test does not pass, whatever the result.{said}\nIf the line is the program's own, put a word in "

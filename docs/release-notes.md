@@ -4518,3 +4518,66 @@ Nothing is removed from the extension surface.
 - Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write COBOL programs too, off by default (proposed 2026-12-25)
+
+- With `cobol` in `languages` a user writes "new cobol program on SYST". Each version is compiled, bound and run, and corrected by the messages of the compiler or of Language Environment.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write Java programs too, off by default (proposed 2026-12-25)
+
+- With `java` in `languages` a user writes "new java program on SYST". The system's own Java 8 compiles and runs it, and it is corrected from the messages.
+- It needs `java_sdk`, `java_directory` and access to z/OS UNIX. Run the [self-test](deploy.md#zos-programs) first, which says what is missing: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The foot of a page no longer stands in a program that the model reads (proposed 2026-12-25)
+
+- Where a program in a manual runs over a page break, the model read the chapter's title as a line of it and could copy it. This
+  title, and the topic's beside it, is now [left out](agent.md#listing-titles) for the model.
+- You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A deploy says when the JOB statement names another test system (proposed 2026-12-26)
+
+- `job_card` may name the system on its `//*MAIN` line, as the example now does. A deploy prints a NOTE when that is not the name of the
+  system in the same block, because the jobs would run on the other one. Nothing is refused.
+- You do nothing, unless the NOTE is right.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Buttons for jobs and programs, and "my tasks" (proposed 2026-12-26)
+
+- Where jobs on a test system are on, the orders that fit an answer stand under it as buttons. A press sends the order as if the user had
+  typed it.
+- "my tasks" lists a user's programs on all systems, and the newest jobs apart.
+- You do nothing: the deploy installs the docs Pipe as always.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Hebrew sentences about passwords are read in their own order of words (proposed 2026-12-26)
+
+- The summary of a long chat, and the stored copy of questions, answers and rating comments, lose passwords that such sentences
+  announce. One that a sentence leaves open can stay. What was taken out before still is.
+- You do nothing. Records that are already stored stay as they are.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A site can describe a language of its own for programs (proposed 2026-12-26)
+
+- `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).
+  Without it nothing changes. It opens when its self-test has passed.
+- REXX, CLIST and COBOL are such files of ours now (`src/rosetta/coding_loop/languages/`), so a correction of one is a change of text.
+- For CLIST and COBOL too, a message against the program now counts behind line 2,001 of a data set, and no test passes where that data set is
+  missing or longer than 2 MB.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Reads of several z/OS names at once no longer hold each other up (proposed 2026-12-26)
+
+- Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.
+
+Nothing is removed from the extension surface.

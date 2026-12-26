@@ -1,0 +1,160 @@
+# COBOL: a program that is compiled, bound and started from a library of its own job.
+#
+# This file also explains how a language is described. A site describes one of its own in the file of its z/OS systems, under
+# `languages: NAME:` (docs/deploy.md#site-languages). Under the name of one of ours it writes only the fields that are to differ. Quote a
+# text that begins with a sign.
+#
+# The compiler's release is not asked for: the options, data sets and messages used here are the same in releases 4 and 6 of Enterprise COBOL.
+
+# The word with which a program writes what no test compares, for the texts. `title` is the language's name in them, if not that in capitals.
+writes_with: DISPLAY
+
+# The steps that make a program ready, the line @GO@, and the DD statements of the step that runs it, which has IN, OUT and PATH already.
+# @WORK@.@ID@.SRC holds the program. @WORK@.@ID@.SAID takes what it writes besides OUT. A data set @WORK@.@ID@.NAME of your own is deleted after
+# the run. @STEPLIBS@ and @MACLIBS@ are the libraries of the jobs block. Write no COND: no step runs after one that failed. A step cannot call a
+# procedure: write out its steps.
+#
+# The options of the step COB are short forms, because a PARM has 100 characters. TEST and NOOPT let a message at run time name the line that
+# failed, and SSR lets a wrong subscript be such a message. OBJ, NOD and NOTERM ask for an object module and for nothing that needs a DD
+# statement more. NODYN lets a program find another one of its source. OUT keeps what a program displays apart from the messages, and from
+# those of a sort. NONUM numbers the lines as they stand. F(E) prints no message below E: change it together with `refused`. The others keep the
+# listing short. All else is as the system's owners set it.
+steps: |
+  //COB      EXEC PGM=IGYCRCTL,REGION=0M,TIME=(1,0),
+  //             PARM=('TEST,NOOPT,SSR,OBJ,NOD,NOTERM,NODYN,OUT(SAID)',
+  //             'NONUM,NOS,NOX,NOMAP,NOLIST,NOOFF,F(E),LC(0)')
+  //STEPLIB  DD DISP=SHR,DSN=@STEPLIBS@
+  //SYSIN    DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+  //SYSLIN   DD DSN=&&OBJ,DISP=(NEW,PASS),UNIT=SYSALLDA,
+  //             SPACE=(TRK,(15,15)),RECFM=FB,LRECL=80
+  //SYSPRINT DD DSN=@WORK@.@ID@.LISTING,
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(15,15)),RECFM=FBA,LRECL=133
+  //SYSUT1   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT2   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT3   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT4   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT5   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT6   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT7   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT8   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT9   DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT10  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT11  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT12  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT13  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT14  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSUT15  DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //SYSMDECK DD UNIT=SYSALLDA,SPACE=(CYL,(1,1))
+  //BIND     EXEC PGM=IEWBLINK,REGION=64M,TIME=(0,30),
+  //             PARM='LIST=OFF,MSGLEVEL=4'
+  //SYSLIB   DD DISP=SHR,DSN=CEE.SCEELKEX
+  //         DD DISP=SHR,DSN=CEE.SCEELKED
+  //SYSLIN   DD DSN=&&OBJ,DISP=(OLD,DELETE)
+  //SYSLMOD  DD DSN=&&LIB(PROGRAM),DISP=(NEW,PASS),UNIT=SYSALLDA,
+  //             SPACE=(TRK,(15,15,1)),DSNTYPE=LIBRARY
+  //SYSPRINT DD DSN=@WORK@.@ID@.BOUND,
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(5,5)),RECFM=FBA,LRECL=121
+  @GO@
+  //STEPLIB  DD DSN=&&LIB,DISP=(OLD,DELETE)
+  //         DD DISP=SHR,DSN=@STEPLIBS@
+  //SAID     DD DISP=OLD,DSN=@WORK@.@ID@.SAID
+  //SYSOUT   DD DSN=@WORK@.@ID@.CEEMSG,
+  //             DISP=(NEW,CATLG,CATLG),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(5,5)),RECFM=FBA,LRECL=121
+  //CEEOPTS  DD *
+  MSGFILE(SYSOUT),TERMTHDACT(MSG),ABTERMENC(ABEND)
+  /*
+  //CEEDUMP  DD DUMMY
+  //IDIOFF   DD DUMMY
+  //ABNLIGNR DD DUMMY
+# The highest return code of a step that is still good, where that is not 0. What severity E stands for the compiler may have changed or left
+# out, so what would run is not what one reads.
+good: {COB: 4, BIND: 4}
+
+# What the last step starts: `pgm`, if not the member PROGRAM, and its `parm`, if not the argument of a test alone, @ARGUMENT@. The steps can
+# hold @ARGUMENT@ instead, as in clist.yaml. A slash beside it is written only where the argument has one: the part of a PARM behind its last
+# slash is for Language Environment. rexx.yaml has two ways to start.
+start: {parm: "@ARGUMENT@/"}
+
+# How a comment begins, and in which column it does (`any`). It goes to the end of its line, one with /* to its */ (with `lines` for the column
+# also in a later line).
+comment: {"*": 7, "/": 7, "*>": any}
+
+# What is certainly wrong with a program, found before a job: the last column that is read (`beyond`), or a form of text that must not stand
+# in a statement (`has`), at the beginning of a line (`begins`, told once for lines that follow each other) or in that of the first
+# (`first_line`). `tell` is for the model. In a form, ? is one character, * any text, [ESU] or [0-8] one of these, {A,B} one of these texts,
+# without a *.
+# `form: rexx`, `hlasm` or `c` adds what Rosetta finds itself in such a text, or puts right.
+wrong:
+  - begins: "//"
+    tell: this is JCL. Give the source alone.
+  - beyond: 72
+    tell: the compiler does not read what stands behind column 72.
+  - begins: ["{CBL,PROCESS} {F,NOF,FLAG,NOFLAG}", "{CBL,PROCESS} *[ ,]{F,NOF,FLAG,NOFLAG}"]
+    tell: FLAG can hide messages of the compiler.
+
+# The messages with which the system refuses a program, or goes on without a part of it. A test never passes with one, also of a step that ended
+# well, nor where the data set is missing or longer than the 2 MB that are read of it. `in` is the data set, `line` the place of the line's
+# number in the message, and `above` the messages that have the statement in the line before them.
+refused:
+  - in: LISTING
+    messages: IGY??????-[ESU]
+    line: "@LINE@ IGY"
+# The first words of lines that the compiler does not count.
+uncounted: [CBL, PROCESS]
+# The data sets with the messages of the binder, and with those of Language Environment while the program runs.
+binder: BOUND
+run_time: CEEMSG
+
+# What the model is told of a program. The lines @ONCE@, @DATA@, @SAID@, @TIME@ and @PATH@ become sentences of ours, and @COPIES@ the program below.
+tell: |
+  @ONCE@
+  @DATA@
+    Write ASSIGN TO S-IN and ASSIGN TO S-OUT, because IN alone is a reserved word. Give both files RECORDING MODE F, BLOCK CONTAINS 0
+    RECORDS, and records of exactly 80 and 133 characters, or OPEN ends with file status 39. Begin a record of OUT with the result, not
+    with a print control character, and write it without ADVANCING.
+  - It is compiled with Enterprise COBOL and bound with Language Environment. Both must end with 0 or 4. There are no copybooks.
+  - All of it is in this one source. If that holds several programs, the first one is started, and each ends with END PROGRAM.
+  - The argument comes with PROCEDURE DIVISION USING, as a group of the LINKAGE SECTION: its length, PIC S9(4) COMP, 0 for none, and then
+    its text. Read no more of the text than that.
+  - Put the return code into RETURN-CODE and end with GOBACK.
+  @SAID@
+  @TIME@
+  @PATH@
+  - Fixed form: a comment has * in column 7, names of divisions, sections and paragraphs begin in column 8, and statements stand in columns
+    12 to 72. Nothing stands behind column 72. Use no tabs.
+  - The compiler's release is not known. Leave out what only new ones have, such as comments with *> and the function TRIM.
+
+# For the self-test: a program that writes its input as it is, and one with a fault, by which it finds out that `refused` sees what the
+# system says. The 2 is needed where the first line begins with a blank.
+copies: |2
+         IDENTIFICATION DIVISION.
+         PROGRAM-ID. COPYIN.
+         ENVIRONMENT DIVISION.
+         INPUT-OUTPUT SECTION.
+         FILE-CONTROL.
+             SELECT INPUT-FILE ASSIGN TO S-IN.
+             SELECT OUTPUT-FILE ASSIGN TO S-OUT.
+         DATA DIVISION.
+         FILE SECTION.
+         FD  INPUT-FILE RECORDING MODE F BLOCK CONTAINS 0 RECORDS.
+         01  INPUT-RECORD PIC X(80).
+         FD  OUTPUT-FILE RECORDING MODE F BLOCK CONTAINS 0 RECORDS.
+         01  OUTPUT-RECORD PIC X(133).
+         PROCEDURE DIVISION.
+             OPEN INPUT INPUT-FILE OUTPUT OUTPUT-FILE.
+         NEXT-LINE.
+             READ INPUT-FILE AT END GO TO LAST-LINE.
+             WRITE OUTPUT-RECORD FROM INPUT-RECORD.
+             GO TO NEXT-LINE.
+         LAST-LINE.
+             CLOSE INPUT-FILE OUTPUT-FILE.
+             GOBACK.
+faulty: |2
+         IDENTIFICATION DIVISION.
+         PROGRAM-ID. COPYIN.
+         PROCEDURE DIVISION.
+             MOVE 1 TO NOT-DEFINED.
+             GOBACK.

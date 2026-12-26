@@ -49,7 +49,7 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           # The rule and the tables that models_file.py, limits_file.py and tunables.py read.
           Path("src/rosetta/levels.py"), Path("src/rosetta/limits.py"), Path("src/rosetta/tool_names.py"),
           # The job library's rules for a jobs block, which systems_file.py checks its file against.
-          Path("src/rosetta/zos_jobs/form.py"), Path("src/rosetta/zos_jobs/jobstatement.py"),
+          Path("src/rosetta/zos_jobs/form.py"), Path("src/rosetta/zos_jobs/jobstatement.py"), Path("src/rosetta/zos_jobs/language_form.py"),
           # The deploy mapper runs the Splunk gateway's own rules for its file, which read this data file.
           Path("src/rosetta/gateways/config_file.py"), Path("src/rosetta/gateways/splunk_file.py"),
           Path("src/rosetta/gateways/splunk_catalogue.py"),

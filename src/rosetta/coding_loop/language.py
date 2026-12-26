@@ -1,8 +1,8 @@
 """What a language is to the coding loop (ADR-0028).
 
 One loop works on the programs of every language. What differs between them stands in a record for each and nowhere else: the loop, the
-store, the comparison, the orders and the texts ask the record and name no language. The table of the languages is `LANGUAGES` of
-`zos_jobs/form.py`; `languages/` has a module for each with its record, and beside it the steps of its programs (`frame.py`).
+store, the comparison, the orders and the texts ask the record and name no language. A record is a module's in `languages/`, or `described.py`
+makes it from a file, ours or a site's.
 """
 
 from __future__ import annotations
@@ -40,7 +40,11 @@ class Left(Protocol):
     def program(self) -> Sequence[str]: ...
 
     def data_set(self, kind: str) -> Sequence[str]:
-        """The lines of the data set with this last part of its name; none when it is not there."""
+        """The first lines of the data set with this last part of its name, as many as an output can have; none when it is not there."""
+
+    def whole(self, kind: str) -> Sequence[str]:
+        """Every line, with all its columns, of one in which the system says what it refuses. No test passes when `refused_part` asks for one
+        that is not there or that nobody can read to its end."""
 
     def log(self, ddname: str) -> Sequence[str]:
         """The lines of a file of the job's own log, a program's among them (`joblog.py`); none where the way to the system shows no log."""
@@ -55,8 +59,8 @@ class Language:
     name: str  # in an order, the agreement, its code, the store and the settings
     title: str  # in a sentence
     tag: str  # of its fenced block
-    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, two at most, each with the highest return
-    # code that is still good.
+    # The steps, as `frame.py` takes them, and those among them that make a program ready to run, each with the highest return code that is
+    # still good.
     steps: str
     makes: Mapping[str, int]
     # How a program is started, judged from its lines. It is stored with each version, and only `call` reads it.
@@ -71,11 +75,20 @@ class Language:
     how: str  # what the model that writes a program is told of how it runs
     wrote: str  # begins what a program wrote besides OUT, after the lines of `ended`
     copies: tuple[str, ...]  # a program that writes its input as it is, for the self-test
+    # The lines of an answer with their form put right, as far as that is certain. This is the program from then on: it is stored, run and
+    # shown. What stays wrong is for `fault` to say.
+    repair: Callable[[Sequence[str]], Sequence[str]] = lambda lines: lines
     # Asked when a program ended, with its return code, or None after an abnormal end: what the job left that says where and why. It stands in
     # the finding, and two findings that differ in it are not the same. The code itself is told without it, as far as the log has it.
     ended: Callable[[Left, int | None], Sequence[str]] = lambda left, code: ()
-    # Asked when a program ended with a return code: what the system said against a part of it. With any of it no test passes, whatever the code
-    # and the output are, because the system may have gone on without that part. Nothing in a language where it never does.
+    # Asked when a program ended with a return code: what the system said against a part of it, in any step. With any of it no test passes,
+    # whatever the code and the output are, because the system may have gone on without that part. Nothing in a language where it never does.
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    region: str = "64M"  # of the step GO
+    # Asked when a program did not start and nothing was said against it: what the system lacks for every program of this language, in a
+    # sentence for a person, without its full stop. It ends the task and counts against no version. Empty when the job found no such thing.
+    lacks: Callable[[Left], str] = lambda left: ""
+    # The checksum of a description that is the site's own. Nothing is agreed to, written or run in it before its self-test has passed with that.
+    own: str = ""

@@ -2682,7 +2682,7 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where the assembler and disassembler are, if not in the link list |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
@@ -2703,20 +2703,21 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    Its profile is the only fence: [what to check](adr/0028-coding-loop.md#what-rests-on-the-sites-profile-alone).
 3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
-4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
-   line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
+4. **Write `//*MAIN SYSTEM=SYST,FAILURE=CANCEL` behind the JOB statement in `job_card`,** with the name in `sysname`. A job that comes to another system starts no program. No program may run
+   twice, and JES3 starts a job without `FAILURE=CANCEL` again after a system failure. JES2 does not go by the line: name the system [on the JOB statement](../src/rosetta/zos_jobs/templates/job-statement.example) and choose a job class that is not restarted.
    With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
    With `jcl` in `languages` let it say `TIME` too: the steps of such a program have no limit of their own.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and a CLIST with
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and for some one with
    a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: a list of `rexx`, `clist`, `hlasm` and `jcl`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java` and [your own](#site-languages). `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
@@ -2724,10 +2725,20 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
 | `keep_days` | 30 | how long a task is kept with its programs and results |
 
+- **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
+  self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
+  The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
+- <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
+  `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field. Of one of ours write only what is to
+  differ: it replaces our field in later releases too. Nobody gets a program in it before the self-test has passed with exactly these fields,
+  yours and ours. Run it after each release: a change of our code, or of a field that you replaced, does not close the language again.
 - **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
+- **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
+  MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
+  with stand-ins; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
 - **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program

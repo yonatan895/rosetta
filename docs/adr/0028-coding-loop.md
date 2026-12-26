@@ -72,21 +72,32 @@
 
    Each proof owes five things: the job's end was seen, the job is this run's, the agreed system had it, program and
    input are unchanged, and the output was read to its end or to the agreed limit. After an abnormal end the output may
-   be missing, because nothing passes then. One test puts all of them to it, with every language.
+   be missing, because nothing passes then. One test puts all of them to it, with every language. Each proof owes a
+   sixth (proposed 2026-12-26): where the system can refuse a part of a program and go on, all that it said was read, or no test passes.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in steps of its own only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **One loop for every language, and a record for each.** The record says what differs: the steps that make a program ready and start it,
-   what is wrong with a text for certain, what the system said against a program or a part of it, what a job left that says where and why a
-   program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
-   so what is corrected there is right for all.
+   what is wrong with a text for certain, what the system said against a program or a part of it, what it lacks for the language, what a job
+   left that says where and why a program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and
+   the texts name no language, so what is corrected there is right for all.
 
-   Another language is one module, its steps and one row in a table, which says from which results its end can be
-   proven. Each takes the argument of a test, or it is refused at the start.
+   A record comes from a module (HLASM, JCL and Java need code) or a file (REXX, CLIST, COBOL; proposed 2026-12-26). A
+   site describes a language of its own, or what differs in one of ours, in its systems file, trusted as before. The description has no part
+   in the proofs, the held-back test, the limits or the steps around the program. Nothing is agreed to, written or run in that language before
+   its self-test has passed with the description, whose checksum the store keeps. What the site describes replaces ours in later releases
+   too, and changes of our code close nothing. At most seven steps make a program ready, none calls a procedure, and each language takes a
+   test's argument.
+
+   The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
+   in one way: [columns, marks, labels and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the
+   program that is stored, run and shown to the model. From JCL also go a JOB statement that says nothing of a step, with a `//*MAIN` behind it
+   that only names a system, a `//` at the end and empty lines between statements: the job around the program has the first two, would end at
+   the third, and reads the others as data.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
-   It costs a version, as any other does.
+   It costs a version, as any other does. Settings that a language needs, such as Java's paths, stand in one table (`PATHS`).
 
    In REXX `IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E. Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
@@ -108,6 +119,18 @@
    unknown command or a faulty statement. The job asks for the numbers, and the self-test tries a fault. What a program hides is not
    seen. A line of its own that begins with such a number looks like a message and fails the test too: the finding says so. Refused before a
    job: `REXX` in the first line, a statement beyond column 72, `PROFILE NOMSGID`, such a `WRITE`.
+
+   In COBOL (proposed 2026-12-25) the compiler and the binder make a program ready, as in HLASM. Severity E refuses it: the compiler then
+   changed or left out something, so what ran would not be what one reads. The messages of the step that failed stand under the program's
+   own lines. While the program runs, those of Language Environment go to a data set of their own, apart from what it displays. After an
+   abnormal end they give the reason and the line; the code U4038 alone gives neither. The compiler's release is not asked for: only what
+   releases 4 and 6 share is used. Its file names the binder's libraries: the binder does not look in the link list.
+
+   In Java (proposed 2026-12-25) `javac` compiles a program in a z/OS UNIX directory of its run, and the next step starts it. A REXX exec
+   of ours gives both to the shell with `BPXWUNIX`. `BPXBATCH` returns an exit status times 256 and does not say that a user has no access
+   to z/OS UNIX; the JZOS launcher needs a load module of the SDK's level. Missing access, directory or SDK end the task and count against
+   no version. The exec puts the characters that differ between code pages where Java has them. The shell limits processor time and files,
+   and ends a program that waits. The run deletes its directory; a later run deletes what a cancelled job left.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
    job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
    configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
@@ -203,7 +226,7 @@ Promised, whatever a program does:
 - It can change its own source, input or output. Changed source or input is seen and fails the test. The input is written new for each run.
 - It can delete or change what other runs, and other services with the same prefix, keep there. The run it hits fails or ends as "not known". A
   prefix for this loop alone keeps the assembly service's sources out of its reach by accident, not by right.
-- It can submit jobs. They run on after the task, and this code neither counts nor ends them.
+- It can submit jobs, and in Java start processes. They run on after the task, and this code neither counts nor ends them.
 - It can copy the input of a held-back test to a place that this code does not know. A later program that prints it in a shown test would
   bring it to the model. The agreed output is not there to be copied.
 - Whoever has the random number can write a finished record. It stands in the job's own input, which a user may be able to read on the
@@ -218,7 +241,8 @@ the site a second user and a right to submit for it.
 
 Everything a program may read, write, delete, submit or command. ADR-0027 lists what to check. Added by this loop: the user's programs
 are not known beforehand, so the profile is the only fence. Processor time and output are limited for each step by the job, the time of a
-program in JCL by `TIME` of the JOB statement alone; storage under the prefix, and what further jobs use, by the site.
+program in JCL by `TIME` of the JOB statement alone; storage under the prefix and in the directory for Java, and what further jobs use,
+by the site.
 
 ## What only a z/OS system can show
 
@@ -229,6 +253,11 @@ writes into the job's log; the forms of the assembler's listing, the binder's me
 with their messages, which the tests take from IBM's books; and the points that ADR-0027 names.
 
 Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CLIST, as a finding takes it, or its statements.
+
+Not shown either: that the messages of the COBOL compiler and of Language Environment have the form of the books and name the line in every
+release, and that what a program displayed just before an abnormal end is kept.
+
+For Java also: that `SYSCALLS` and `BPXWUNIX` work in `IRXJCL`, and what the shell of z/OS and IBM's SDK make of the texts that ran on Linux only.
 
 ## Rejected
 

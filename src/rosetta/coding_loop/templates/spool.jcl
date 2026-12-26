@@ -34,6 +34,7 @@ EXIT 8
 //             SPACE=(TRK,5),RECFM=FB,LRECL=133
 //SYSUT1   DD DUMMY,DCB=(RECFM=FB,LRECL=133,BLKSIZE=1330)
 @MAKE@
+//         @MADE@
 //BEGUN    EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=((0,NE,OWN),(0,NE,WHERE),
 //             @FAILED@,
@@ -45,6 +46,7 @@ EXIT 8
 ROSETTA BEGUN @ID@ @NONCE@
 /*
 @RUN@
+//         @ENDIF@
 //SAIDC    EXEC PGM=IEBGENER,TIME=(0,5),
 //             COND=((0,NE,WHERE),EVEN)
 //SYSPRINT DD DUMMY

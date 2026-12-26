@@ -1,0 +1,39 @@
+# REXX: an exec, copied into a library and started by the plain interpreter or by batch TSO/E. cobol.yaml explains the fields.
+writes_with: SAY
+form: rexx
+comment: {"/*": lines}
+steps: |
+  //LIB      EXEC PGM=IEBGENER,TIME=(0,5)
+  //SYSPRINT DD DUMMY
+  //SYSIN    DD DUMMY
+  //SYSUT1   DD DISP=SHR,DSN=@WORK@.@ID@.SRC
+  //SYSUT2   DD DSN=@WORK@.@ID@.LIB(PROGRAM),
+  //             DISP=(NEW,CATLG,DELETE),UNIT=3390,VOL=SER=@VOL@,
+  //             SPACE=(TRK,(6,1,1)),RECFM=FB,LRECL=80
+  @GO@
+  //SYSEXEC  DD DISP=SHR,DSN=@WORK@.@ID@.LIB
+  //SYSTSPRT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
+  //SYSTSIN  DD DUMMY
+# Batch TSO/E when the exec says ADDRESS TSO or calls a function that only TSO/E has, else the plain interpreter, which reaches less. MVSVAR,
+# SETLANG, STORAGE and SYSCPUS are in both (TSO/E REXX Reference, "TSO/E external functions"). A wrong choice costs a failed test and nothing else.
+start:
+  - has: ["ADDRESS {TSO,'TSO',\"TSO\"}", "{GETMSG,LISTDSI,MSG,OUTTRAP,PROMPT,SYSDSN,SYSVAR,TRAPMSG}("]
+    pgm: IKJEFT1B
+    parm: "%PROGRAM @ARGUMENT@"
+  - pgm: IRXJCL
+    parm: PROGRAM @ARGUMENT@
+tell: |
+  @ONCE@
+  @DATA@
+    Read and write with EXECIO. The number on EXIT is the return code.
+  - Without TSO/E. A program that needs TSO/E commands or functions says ADDRESS TSO, and is then run in batch TSO/E.
+  @SAID@
+  @TIME@
+  @PATH@
+  - A line has at most 80 characters, without tabs.
+copies: |
+  /* REXX */
+  ADDRESS TSO
+  'EXECIO * DISKR IN (STEM L. FINIS'
+  'EXECIO' L.0 'DISKW OUT (STEM L. FINIS'
+  EXIT RC
