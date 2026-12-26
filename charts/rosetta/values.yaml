@@ -2,6 +2,7 @@
 # map_values.py produces the release values from it. No real registry
 # hostname, credential, endpoint, corpus path or private namespace belongs here.
 # SecurityContext, probes, selector labels and ports stay in the templates.
+# A null takes a default away; the schema refuses it where that is a protection.
 
 # Agent replicas (rag-agent only).
 replicaCount: 3

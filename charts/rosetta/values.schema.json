@@ -4,14 +4,13 @@
   "type": "object",
   "additionalProperties": false,
   "if": {
-    "properties": { "requestMaxConcurrent": { "exclusiveMinimum": 0 } },
-    "required": ["requestMaxConcurrent"]
+    "properties": { "requestMaxConcurrent": { "exclusiveMinimum": 0 } }
   },
   "then": {
     "required": ["requestQueueWaitSeconds"],
     "properties": { "requestQueueWaitSeconds": { "exclusiveMinimum": 0 } }
   },
-  "required": ["requestMaxBodyBytes", "requestBodyBudgetBytes", "replicaCount", "images", "qdrantRelease", "models", "gateway", "tracing", "metrics", "route", "storage", "ingest", "pullSecret", "resources"],
+  "required": ["networkPolicy", "requestDeadlineSeconds", "requestMaxConcurrent", "requestMaxBodyBytes", "requestBodyBudgetBytes", "replicaCount", "images", "qdrantRelease", "models", "gateway", "tracing", "metrics", "route", "storage", "ingest", "pullSecret", "resources"],
   "definitions": {
     "nonPlaceholderString": {
       "type": "string",
@@ -35,6 +34,11 @@
           "enum": ["Always", "IfNotPresent", "Never"]
         }
       }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["limits"],
+      "properties": { "limits": { "type": "object", "required": ["memory"] } }
     },
     "appImage": {
       "allOf": [
@@ -463,6 +467,7 @@
     "openobserve": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["retentionDays"],
       "properties": {
         "credentialsSecretName": {
           "type": "string",
@@ -504,6 +509,7 @@
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["enabled"],
       "properties": {
         "enabled": { "type": "boolean" },
         "allowedNamespaces": {
@@ -516,13 +522,8 @@
           }
         }
       },
-      "if": {
-        "properties": { "enabled": { "const": false } },
-        "required": ["enabled"]
-      },
-      "then": {
-        "properties": { "allowedNamespaces": { "maxItems": 0 } }
-      }
+      "if": { "properties": { "enabled": { "const": false } } },
+      "then": { "properties": { "allowedNamespaces": { "maxItems": 0 } } }
     },
     "route": {
       "type": "object",
@@ -562,7 +563,7 @@
           },
           "then": {
             "properties": { "secretName": { "minLength": 1 } },
-            "required": ["secretName"]
+            "required": ["secretName", "retentionDays"]
           }
         }
       ]
@@ -736,6 +737,7 @@
         "splunk": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["resources"],
           "properties": {
             "enabled": { "type": "boolean" },
             "authMode": { "type": "string", "enum": ["oidc", "bearer"] },
@@ -773,12 +775,13 @@
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
           }
         },
-            "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the gateway container." }
+            "resources": { "$ref": "#/definitions/resources" }
           }
         },
         "gitlab": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["resources"],
           "properties": {
             "enabled": { "type": "boolean" },
             "authMode": { "type": "string", "enum": ["oidc", "bearer"] },
@@ -816,7 +819,7 @@
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
           }
         },
-            "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the gateway container." }
+            "resources": { "$ref": "#/definitions/resources" }
           }
         }
       }
@@ -825,6 +828,7 @@
       "type": "object",
       "additionalProperties": false,
       "description": "Read-only z/OS dataset reads for the Docs chat (ADR-0012, #1294); default off.",
+      "required": ["resources"],
       "properties": {
         "enabled": { "type": "boolean" },
         "dryRun": { "type": "boolean" },
@@ -929,7 +933,7 @@
             }
           }
         },
-        "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the bridge container." },
+        "resources": { "$ref": "#/definitions/resources" },
         "nodeNames": {
           "type": "array",
           "uniqueItems": true,
@@ -948,7 +952,7 @@
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$" },
               "systems": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" } },
-              "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+              "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 256, "pattern": "^[^,]+$" } },
               "hints": {
                 "type": "array",
                 "maxItems": 12,
@@ -969,7 +973,7 @@
                 "required": ["system", "groups", "prefix", "volume", "job_prefix", "job_card", "code_page", "results", "macro_libraries", "step_libraries", "volume_hints", "max_kept"],
                 "properties": {
                   "system": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,8}$" },
-                  "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^,]+$" } },
+                  "groups": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "maxLength": 256, "pattern": "^[^,]+$" } },
                   "prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7})+$" },
                   "volume": { "type": "string", "pattern": "^[A-Z0-9#$@]{1,6}$" },
                   "job_prefix": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,3}$" },
@@ -1113,7 +1117,7 @@
     "ingest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "workers", "reingest", "collectionPolicy"],
+      "required": ["enabled", "workers", "reingest", "collectionPolicy", "resources"],
       "if": {
         "properties": { "authorizeFromCatalog": { "const": true } },
         "required": ["authorizeFromCatalog"]
@@ -1145,7 +1149,6 @@
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1,
             "pattern": "^[^\"\\\\*?]+$",
             "not": { "pattern": "__[A-Z0-9_]+__" }
           },
@@ -1187,10 +1190,7 @@
           },
           "description": "W<=RF validation stays owned by validate_collection_policy in shell (D6)."
         },
-        "resources": {
-          "type": "object",
-          "description": "Kubernetes resource requests/limits for the ingest container."
-        }
+        "resources": { "$ref": "#/definitions/resources" }
       },
       "allOf": [
         {
@@ -1221,24 +1221,12 @@
     "resources": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["agent"],
+      "required": ["agent", "feedback", "goals", "openwebui"],
       "properties": {
-        "agent": {
-          "type": "object",
-          "description": "Kubernetes resource requests/limits for the agent container."
-        },
-        "feedback": {
-          "type": "object",
-          "description": "Kubernetes resource requests/limits for the feedback service container."
-        },
-        "goals": {
-          "type": "object",
-          "description": "Kubernetes resource requests/limits for the container of the goals' worker."
-        },
-        "openwebui": {
-          "type": "object",
-          "description": "Kubernetes resource requests/limits for the Open WebUI container."
-        }
+        "agent": { "$ref": "#/definitions/resources" },
+        "feedback": { "$ref": "#/definitions/resources" },
+        "goals": { "$ref": "#/definitions/resources" },
+        "openwebui": { "$ref": "#/definitions/resources" }
       }
     }
   }

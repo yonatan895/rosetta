@@ -218,7 +218,6 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
   *'get secret '*"jsonpath={{.data['ftp-user']}} {{.data['ftp-password']}} "*) printf 'dQ== cA== ' ;;
   *'get secret '*"jsonpath={{.data['goals-token']}}"*)
     printf '%s' "${{FAKE_GOALS_TOKEN_B64:-}}" ;;
-
   *'get secret '*"jsonpath={{.data['ftp-user']}}"*) printf 'dQ== cGFzcw== ' ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;

@@ -4088,7 +4088,8 @@ async def test_lookups_off_keeps_the_turn_byte_identical(stream):
     wired, wired_llm, wired_first = await _answer(settings, spy, message, stream=stream)
     bare, bare_llm, bare_first = await _answer(settings, None, message, stream=stream)
     assert spy.calls == []
-    assert wired == bare and wired_first == bare_first
+    untimed = [replace(output, llm_ms=0, ttft_ms=None) for output in (wired, bare)]
+    assert untimed[0] == untimed[1] and wired_first == bare_first
     assert wired_llm.calls == bare_llm.calls
     assert not any(s in wired.answer for s in _LINE_STARTS)
     assert [h.chunk_id for h in wired.hits] == ["c-ZQX100E", "c-ZQX101E"]

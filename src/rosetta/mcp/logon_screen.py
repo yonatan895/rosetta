@@ -64,64 +64,6 @@ _FTP_PROGRAM_RE = re.compile(r"(?i)(?:\A|,)PGM\s*=\s*FTP(?=[\s,]|\Z)")
 _DOTTED_HOST_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 _FTP_INPUT_DDS = frozenset({"INPUT", "SYSIN"})
 
-_NETRC_KEYS = frozenset({"login", "password", "account"})
-
-# Connect:Direct SIGNON/SUBMIT/COPY ids: (userid,password[,new password]). A value the line end
-# leaves open runs to its closing parenthesis within three lines, or to the end of the text.
-_NODE_ID_RE = re.compile(
-    r"(?i)\b((?:[PS]NODEID|USERID)\s{0,80}=\s{0,80}\(\s{0,80}(?:-\s{0,80})?"
-    r"[^\s,()-][^\s,()]{0,127}\s{0,80}(?:-\s{0,80})?,)"
-    r"(?:\"[^\"\n]*\"?|'[^'\n]*'?|[^)\n\"'])*(?:(?:\n[^)\n]{0,80}){1,3}(?=\)|\Z))?"
-)
-# Teradata utilities: .LOGON [tdpid/]userid,password[,'account'].
-_LOGON_COMMA_RE = re.compile(
-    r"(?i)(\.[ \t]{0,40}LOGON[ \t]{1,40}(?:[^\s/,;]{1,128}/)?|\bLOGON[ \t]{1,40}[^\s/,;]{1,128}/)"
-    r"([^\s/,;]{1,128}[ \t]{0,40},[ \t]{0,40})(?:\"[^\"\n]*\"?|'[^'\n]*'?|[^;\n\"'])+"
-)
-# SQL: CONNECT TO x USER u USING p. A host variable or a parameter marker is no secret.
-_USER_USING_RE = re.compile(
-    r"(?i)\b(USER\s{1,80}\S{1,130}(?:[ \t]{1,80}\d{8}(?=\s))?\s{1,80}USING(?:[ \t]{1,80}\d{8}(?=\s))?\s{1,80})(?!:[A-Z]|\?(?:[\s;]|\Z))"
-    r"(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^\s;]+)"
-)
-_CONNECT_RE = re.compile(r"(?i)\bCONNECT\b")
-_STATEMENT_END_RE = re.compile(r"(?i);|\bEND-EXEC\b")
-_CONNECT_REACH = 200
-# scheme://user:password@host, to the last @ of the word; host:port/... is no user:password.
-_URL_USER_RE = re.compile(
-    r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)(?!\d{1,5}/)[^\s'\"<>]{1,256}(?=@)"
-)
-_URL_USER_CUT_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)[^\s'\"<>]{1,256}\Z")
-_QUOTE_PASS_RE = re.compile(r"(?i)\b(QUOTE[ \t]{1,80}(?:PASS|ACCT)[ \t]{1,80})[^\n]+")
-
-_TOOL_RE = re.compile(r"(?i)\b(?:(curl)|ldap(?:search|modify|add|delete|modrdn|exop|compare)|(sshpass))\b")
-# A template field or a command substitution may hold blanks.
-_CLI_WORD = r"(?:(?:\{\{[^}\n]{1,80}\}\}|\$\([^)\n]{1,80}\))\S*|\S+)"
-_CLI_VALUE = rf"(?:\"[^\"\n]*\"?|'[^'\n]*'?|{_CLI_WORD})"
-_CURL_USER_RE = re.compile(
-    r"(\s(?:-u|-U|--user|--proxy-user)[ \t=]{0,40})"
-    rf"(?:(\"[^\"\n:]{{1,128}}:)[^\"\n]*|('[^'\n:]{{1,128}}:)[^'\n]*|([^\s:\"']{{1,128}}:){_CLI_WORD})"
-)
-_LDAP_PASSWORD_RE = re.compile(rf"(\s-w[ \t]{{0,40}})(?!\?){_CLI_VALUE}")
-_SSHPASS_RE = re.compile(rf"(\s-p[ \t]{{0,40}}){_CLI_VALUE}")
-
-# TSO: LOGON userid/password[/newpassword].
-_TSO_LOGON_RE = re.compile(r"(?i)\b(LOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7}/)[^\s/]*(?:/[^\s/]*)?")
-# A value that only names a variable or a template field, as scripts in a repository write it. In
-# single quotes a shell takes $NAME as it stands, so there it can be the secret itself.
-_VARIABLE_RE = re.compile(
-    r"\"?\$\w{1,80}\"?|[\"']?(?:\$\{[^}\s]{1,80}\}|\$\([^)\n]{1,80}\)|\{\{[^}\n]{1,80}\}\})[\"']?"
-)
-
-
-def _mask(match: re.Match[str], *, code: bool) -> str:
-    """The groups of a match kept, the rest redacted line by line."""
-    kept = "".join(group for group in match.groups() if group)
-    value = match.group()[len(kept) :]
-    if code and "'" not in kept and _VARIABLE_RE.fullmatch(value.strip()):
-        return match.group()
-    return kept + "\n".join([REDACTED] * (value.count("\n") + 1))
-
-
 # Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
 # PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
 PASSWORD_WORDS = (
@@ -131,10 +73,102 @@ PASSWORD_WORDS = (
 )
 # VSAM (IDCAMS) and ACF2 keywords, which only take their value in brackets.
 _OPERAND_WORDS = rf"{PASSWORD_WORDS}|(?:master|control|update|read)pw|pwphrase"
+# Every word that a screening rule starts with, or that stands before the last part of one.
+KEY_WORDS = (
+    rf"{_OPERAND_WORDS}|token|bearer|basic|(?:\.[ \t]{{0,40}})?logon|[ps]nodeid|user(?:id)?|using|quote|"
+    r"acc(?:oun)?t|curl|ldap\w*|sshpass"
+)
 # The rest of a card after its continuation mark: blanks and a number in columns 73-80.
-_CARD_END = r"[ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n"
-_GOES_ON_RE = re.compile(rf"[-+]{_CARD_END}")
-_LIST_GOES_ON_RE = re.compile(rf",{_CARD_END}")
+CARD_END = r"[ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n"
+MARK = rf"[-+\\]{CARD_END}"
+# Between the words of a statement: blanks, and marks that take it on to the next card.
+_BLANK = rf"(?:[ \t]|{MARK})"
+_GAP = rf"(?:\s++|{MARK})"
+_CARD_GAP = rf"(?:[ \t]{{1,80}}\d{{8}}(?=\s))?{_GAP}++"
+# No value: the next card starts with an option, a symbol, a JCL line, a keyword, an operand, a label,
+# a message or a sentence.
+A_VALUE = (
+    rf"(?!\s*+(?:[-+](?!{CARD_END})|[%)&]|/[/*]|(?:{KEY_WORDS})(?![^\s()=:,])"
+    r"|=\w+['(]|[\w$#@]*\(|['\"]?[\w$#@.-]+['\"]?[ \t]*=[ \t]*[^\s=]|['\"]?[\w .-]+['\"]?:[\s'\"]"
+    r"|[a-z]{3,5}\d{3,5}[a-z] \w|[a-z]+(?: [a-z]+){3}))"
+)
+# Between a key and its value: a mark that takes the statement on to the card with the value.
+TO_VALUE = rf"(?:{MARK}{A_VALUE}[ \t]*+)"
+# Behind the characters of a value: a mark that takes it on, for - only to column 1, as TSO does.
+JOIN = rf"(?<![-+=:\s])(?<!{re.escape(REDACTED)})(?:[+\\]{CARD_END}[ \t]*+|-{CARD_END}(?![ \t])){A_VALUE}"
+# Between a word and its value: a mark with a blank before it or behind it.
+NEXT_WORD = rf"(?:(?<=\s){MARK}|{MARK}(?=[ \t])){A_VALUE}"
+# What stands between Bearer or Basic and its token, and what makes up the token. On the next card a word
+# with a colon is a key or a URL.
+_NO_KEY = r"(?!\s*+\S*:)"
+TO_TOKEN = rf"(?:\s++|{NEXT_WORD}{_NO_KEY})++"
+TOKEN = rf"(?:{JOIN}{_NO_KEY}|[A-Za-z0-9._~+/=-])"
+
+# A quoted value; the byte cap or the end of a record can cut its closing quote off.
+QUOTED = rf"\"(?:{MARK}|[^\"\n])*+\"?|'(?:{MARK}|[^'\n])*+'?"
+
+_NETRC_KEYS = frozenset({"login", "password", "account"})
+
+# Connect:Direct SIGNON/SUBMIT/COPY ids: (userid,password[,new password]). A value the line end
+# leaves open runs to its closing parenthesis within three lines, or to the end of the text.
+_NODE_ID_RE = re.compile(
+    rf"(?i)\b((?:[PS]NODEID|USERID){_GAP}*+={_GAP}*+\({_GAP}*+[^\s,()]{{0,128}}{_GAP}*+,)"
+    rf"(?:{QUOTED}|[^)\n\"'])*(?:(?:\n[^)\n]{{0,80}}){{1,3}}(?=\)|\Z))?"
+)
+# Teradata utilities: .LOGON [tdpid/]userid,password[,'account'].
+_LOGON_COMMA_RE = re.compile(
+    rf"(?i)(\.[ \t]{{0,40}}LOGON{_BLANK}{{1,40}}(?:[^\s/,;]{{1,128}}/)?|\bLOGON{_BLANK}{{1,40}}[^\s/,;]{{1,128}}/)"
+    rf"([^\s/,;]{{1,128}}{_BLANK}{{0,40}},{_BLANK}{{0,40}})(?:{QUOTED}|[^;\n\"'])+"
+)
+# SQL: CONNECT TO x USER u USING p. A host variable or a parameter marker is no secret.
+_USER_USING_RE = re.compile(
+    rf"(?i)\b(USER{_GAP}++\S{{1,130}}{_CARD_GAP}USING{_CARD_GAP})(?!:[A-Z]|\?(?:[\s;]|\Z))"
+    rf"(?:(?:{QUOTED})+|[^\s;]+)"
+)
+_CONNECT_RE = re.compile(r"(?i)\bCONNECT\b")
+_STATEMENT_END_RE = re.compile(r"(?i);|\bEND-EXEC\b")
+_CONNECT_REACH = 200
+# scheme://user:password@host, to the last @ of the word; host:port/... is no user:password.
+_URL_USER_RE = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)(?!\d{1,5}/)[^\s'\"<>]{1,256}(?=@)"
+)
+_URL_USER_CUT_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)[^\s'\"<>]{1,256}\Z")
+_QUOTE_PASS_RE = re.compile(rf"(?i)\b(QUOTE{_BLANK}{{1,80}}(?:PASS|ACCT){_BLANK}{{1,80}})[^\n]+")
+
+_TOOL_RE = re.compile(r"(?i)\b(?:(curl)|ldap(?:search|modify|add|delete|modrdn|exop|compare)|(sshpass))\b")
+_COMMAND_RE = re.compile(rf"{_TOOL_RE.pattern}(?:\\{CARD_END}|[^\n])*+")
+# A template field or a command substitution may hold blanks.
+_CLI_WORD = r"(?:(?:\{\{[^}\n]{1,80}\}\}|\$\([^)\n]{1,80}\))\S*|\S+)"
+_CLI_VALUE = rf"(?:{QUOTED}|{_CLI_WORD})"
+_CURL_USER_RE = re.compile(
+    rf"(\s(?:-u|-U|--user|--proxy-user)(?:=|{_BLANK}){{0,40}})"
+    rf"(?:(\"[^\"\n:]{{1,128}}:)(?:{MARK}|[^\"\n])*+|('[^'\n:]{{1,128}}:)(?:{MARK}|[^'\n])*+|([^\s:\"']{{1,128}}:){_CLI_WORD})"
+)
+_LDAP_PASSWORD_RE = re.compile(rf"(\s-w{_BLANK}{{0,40}})(?!\?){_CLI_VALUE}")
+_SSHPASS_RE = re.compile(rf"(\s-p{_BLANK}{{0,40}}){_CLI_VALUE}")
+
+# TSO: LOGON userid/password[/newpassword].
+_TSO_LOGON_RE = re.compile(
+    rf"(?i)\b(LOGON{_GAP}++[A-Z#$@][A-Z0-9#$@]{{0,7}}/)(?:{JOIN}|[^\s/])*+(?:/(?:{JOIN}|[^\s/])*+)?"
+)
+# A value that only names a variable or a template field, as scripts in a repository write it. In
+# single quotes a shell takes $NAME as it stands, so there it can be the secret itself.
+_VARIABLE_RE = re.compile(
+    r"\"?\$\w{1,80}\"?|[\"']?(?:\$\{[^}\s]{1,80}\}|\$\([^)\n]{1,80}\)|\{\{[^}\n]{1,80}\}\})[\"']?"
+)
+
+
+def mask(match: re.Match[str], *, code: bool = False) -> str:
+    """The groups of a match kept, the rest redacted line by line."""
+    kept = "".join(group for group in match.groups() if group)
+    value = match.group()[len(kept) :]
+    if code and "'" not in kept and _VARIABLE_RE.fullmatch(value.strip()):
+        return match.group()
+    return kept + _marks(value)
+
+
+_GOES_ON_RE = re.compile(rf"[-+]{CARD_END}")
+_LIST_GOES_ON_RE = re.compile(rf"[-+,]{CARD_END}")
 _JCL_CARD_RE = re.compile(r"//[ \t]+")
 # How often a value may go on to the next card, and from which width a JCL card is full.
 VALUE_CARDS = 5
@@ -142,7 +176,7 @@ _JCL_WIDTH = 71
 # Operand form PASSWORD(x) and list form PASSWORD=(old,new), up to the first value.
 _OPERAND_OPEN = (
     rf"(?<![A-Z0-9#$@])(?P<word>{_OPERAND_WORDS})"
-    rf"(?:(?P<list>\s{{0,8}}=\s{{0,8}})\([ \t]*|(?:\s*|[ \t]{{0,40}}[-+]{_CARD_END}\s*)\(\s*)"
+    rf"(?:(?P<list>\s{{0,8}}=\s{{0,8}}(?:{MARK}\s*)?)\([ \t]*|(?:\s*|[ \t]{{0,40}}[-+]{CARD_END}\s*)\(\s*)"
 )
 _OPERAND_OPEN_RE = re.compile(rf"(?i){_OPERAND_OPEN}")
 # Values on one line up to the closing bracket: bare, quoted, or with the doubled quotes of a
@@ -214,7 +248,7 @@ _COMMAND_STEP_RE = re.compile(
     r"|TSS[ \t]{1,40}[A-Z]{2,12}(?=\()"
     r"|(?-i:CHANGE|INSERT)[ \t]{1,40}(?!INTO\b)(?=(?-i:[A-Z0-9#$@*]{1,8}[ \t]|(?:USING|LIKE)\())"
     r"|PARM(?:\.\w{1,8})?=|PROC[ \t]{1,40}\d{1,2}[ \t]))"
-    rf"|[-+,]{_CARD_END}|\n(?=// {{13,80}}\S)"
+    rf"|[-+,]{CARD_END}|\n(?=// {{13,80}}\S)"
     r"|(?P<end>[;\n])"
 )
 # Without that statement in view: an upper-case operand on a line that starts with operands.
@@ -232,7 +266,7 @@ _SYMBOL_RE = re.compile(
 # A text that starts inside a value: its cards up to the closing bracket. What tells it from code is
 # the closing quote of a phrase, a bare value alone on its card, or what follows the bracket.
 _INSIDE_VALUE_RE = re.compile(
-    rf"(?:[^'\"()\n]{{0,100}}[-+]{_CARD_END}){{0,{VALUE_CARDS}}}"
+    rf"(?:[^'\"()\n]{{0,100}}[-+]{CARD_END}){{0,{VALUE_CARDS}}}"
     r"(?:(?:[^'\"()\n]{0,100}[^'\"()\s]'{1,2}|[ \t]{0,80}(?:'[^'\n]{1,100}'|[A-Z0-9#$@]{1,8}))"
     r"(?=\)[ \t]{1,40}(?:[A-Z]{3}|[-+][ \t]{0,80}$))"
     r"|(?:[^'\"()\n]{0,100}[^'\"()\s]'|[ \t]{0,80}[A-Z0-9#$@]{4,8})(?=\)[ \t]{0,80}$)"
@@ -310,45 +344,16 @@ def _is_variable(text: str, at: int, value: str, end: int) -> bool:
     return _line_before(text, at).count(quote) % 2 == 1 and after.count(quote) % 2 == 1
 
 
-# The end of a line whose secret may stand on the next one: a tail may not start there.
-_OPEN_WORD_RE = re.compile(r"(?i)\b(?:USING|ACCOUNT|ACCT|QUOTE)\Z")
-_OPEN_USER_RE = re.compile(r"(?i)\bUSER\s{1,80}\S{1,130}\Z")
-_OPEN_NODE_ID_RE = re.compile(r"(?i)\b(?:[PS]NODEID|USERID)\s{0,80}=\s{0,80}\(\Z")
+# The rules above that can run over a line end.
+OVER_LINES = (_OPERAND_OPEN_RE, _NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QUOTE_PASS_RE, _USER_USING_RE, _COMMAND_RE)
 
 
-_CARD_NUMBER_RE = re.compile(r"(?<=[\s+-])\d{8}\Z")
-
-
-def _operand_goes_on(text: str, end: int) -> bool:
-    """Whether the values of a password operand run over the line end at or after `end`."""
-    line_end = text.find("\n", end)
-    if line_end < 0 or text[max(0, end - 1) : end] not in ("-", "+", ","):
-        return False
-    pos = max(0, end - _OPERAND_REACH)
-    while opened := _OPERAND_OPEN_RE.search(text, pos, line_end + 1):
-        pos = max(opened.end(), _value_end(text, opened, min(len(text), line_end + _JCL_WIDTH)))
-        if pos > line_end:
-            return True
-    return False
-
-
-def open_at_line_end(text: str, end: int) -> bool:
-    """Whether a match of this module can run from the line ending at `end` into the next."""
-    if number := _CARD_NUMBER_RE.search(text, max(0, end - 9), end):
-        end = number.start()
-        while end > 0 and text[end - 1] in " \t":
-            end -= 1
-    if _operand_goes_on(text, end):
-        return True
-    if text[max(0, end - 1) : end] == "\\" or _OPEN_WORD_RE.search(text, max(0, end - 8), end):
-        return True
-    line = text.rfind("\n", max(0, end - 220), end) + 1
-    if _OPEN_USER_RE.search(text, line or max(0, end - 220), end):
-        return True
-    opened = text.rfind("(", max(0, end - 500), end)
-    return opened > text.rfind(")", max(0, end - 500), end) and (
-        _OPEN_NODE_ID_RE.search(text, max(0, opened - 170), opened + 1) is not None
-    )
+def hidden_to(rule: re.Pattern[str], text: str, at: int) -> int:
+    """Where what `rule` hides from `at` on ends, or 0 when it hides nothing there."""
+    match = rule.match(text, at)
+    if match and rule is _OPERAND_OPEN_RE:
+        return _value_end(text, match, len(text))
+    return match.end() if match else 0
 
 
 # What a logon expects on its next line. "host": a host, then a user id. "user": a user id, or a
@@ -566,20 +571,15 @@ def _screen_netrc(lines: list[str], *, leading: bool, code: bool) -> None:
             lines[index] = "".join(out) + line[done:]
 
 
-def _screen_command_lines(lines: list[str], *, code: bool) -> None:
+def _redact_command(command: re.Match[str], *, code: bool) -> str:
     """Passwords given to curl, the LDAP utilities and sshpass, over backslash continuations."""
-    pattern: re.Pattern[str] | None = None
-    for index, line in enumerate(lines):
-        tool = _TOOL_RE.search(line)
-        if tool:
-            pattern = _CURL_USER_RE if tool.group(1) else _SSHPASS_RE if tool.group(2) else _LDAP_PASSWORD_RE
-        if pattern is None:
-            continue
-        start = tool.end() if tool else 0
-        # A leading blank stands for the line end of a continued line.
-        lines[index] = line[:start] + pattern.sub(partial(_mask, code=code), " " + line[start:])[1:]
-        if not line.rstrip().endswith("\\"):
-            pattern = None
+    text = command.group()
+    first: dict[re.Pattern[str], int] = {}
+    for tool in _TOOL_RE.finditer(text):
+        first.setdefault(_CURL_USER_RE if tool[1] else _SSHPASS_RE if tool[2] else _LDAP_PASSWORD_RE, tool.end())
+    for pattern, at in reversed(first.items()):
+        text = text[:at] + pattern.sub(partial(mask, code=code), text[at:])
+    return text
 
 
 def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool, code: bool) -> None:
@@ -636,16 +636,15 @@ def redact_logons(
     so a short run of logon-shaped lines is redacted there. `code`: the text is a repository's or
     a build log's, cut only at line ends, where shell, build files and prose share words with FTP
     input: a block no JCL names needs a transfer subcommand, and a variable is no secret."""
-    mask = partial(_mask, code=code)
+    hide = partial(mask, code=code)
     lines = text.split("\n")
     _screen_ftp_input(lines, leading=leading, cut=cut, code=code)
     _screen_netrc(lines, leading=leading, code=code)
-    _screen_command_lines(lines, code=code)
-    text = "\n".join(lines)
+    text = _COMMAND_RE.sub(partial(_redact_command, code=code), "\n".join(lines))
     for pattern in (_NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QUOTE_PASS_RE, _URL_USER_RE):
-        text = pattern.sub(mask, text)
+        text = pattern.sub(hide, text)
     if cut and not code:
-        text = _URL_USER_CUT_RE.sub(mask, text)
+        text = _URL_USER_CUT_RE.sub(hide, text)
 
     def connect(match: re.Match[str]) -> str:
         """Redact only in a CONNECT statement, whose keyword may stand before a cut start."""
@@ -654,7 +653,7 @@ def redact_logons(
         if _CONNECT_RE.search(statement) or (
             leading and match.start() < _CONNECT_REACH and statement == before
         ):
-            return mask(match)
+            return hide(match)
         return match.group()
 
     return _USER_USING_RE.sub(connect, text)

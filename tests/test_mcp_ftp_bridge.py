@@ -1215,7 +1215,7 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
     ("machine h login BOB password is,QXJZ1 account QXJZ2\nmachine i", ["machine h login BOB password", "machine i"]),
     ("SUBMIT PROC=P SNODEID=(BOB,QXJZ1,'QXJZ)2') X=Y", ["PROC=P SNODEID=(BOB,", ") X=Y"]),
     (".LOGON production1/BOB, QXJZ1;\nSELECT 1;", ["production1/BOB", "SELECT 1;"]),
-    ("CONNECT TO D USER BOB USING 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+    ("CONNECT TO D USER BOB USING 'QXJZ''QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("CONNECT TO D USER BOB USING".ljust(72) + "00010000\n 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("machine h login BOB account".ljust(72) + "00010000\n = (QXJZ1 QXJZ2)\nmachine i", ["machine h login BOB account", "\nmachine i"]),
     ("get https://BOB:QX@JZ1@h.example.test/x", ["https://BOB:[REDACTED]@h.example.test/x"]),
@@ -1240,7 +1240,8 @@ def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) 
         "LOOP     EQU   *\n         GET   INDCB,AREA\n         MVC   OUT(80),AREA\n         PUT   OUTDCB,OUT\n         B     LOOP",
         " EXEC SQL CONNECT TO :LOC USER :UID USING :PWD END-EXEC.\n THE USER GUIDE USING THE PANELS",
         "Values of the nightly copy\nUSER = BOB\nPROMPT = X\nUSER NAME FIELD\nof the first panel\nPUT X INTO IT",
-        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\nldapsearch -w ? -b o=x",
+        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\ncurl -w X h | ldapsearch -w ? -b o=x",
+        "THE BASIC -\n RULES OF A USER -\n GUIDE\nUSE TOKEN +\n AND USERID -\n AS KEYS",
     ],
 )
 def test_d6_leaves_ordinary_text_alone(text: str) -> None:
@@ -1263,10 +1264,23 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    *props.VALUES_OVER_CARDS, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD [REDACTED]\n ([REDACTED])")])
+    *props.VALUES_OVER_CARDS, *props.VALUES_OVER_LINES, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD ~\n (~)"),
+    # The bridge's own rules.
+    ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=~\n ~ X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= ~\n (~\n ~) X"),
+    ("PASSWORD - 00000100\n  QXJZ1\nPASSWORD-\n QXJZ1", "PASSWORD - 00000100\n  ~\nPASSWORD-\n ~"), ("password-\nprotected",) * 2,
+    ("LOGON +\n BOB/QXJZ1/+\nQXJZ2", "LOGON +\n BOB/~\n~"), (".LOGON -\n BOB, -\n QXJZ1", ".LOGON -\n BOB, -\n ~"),
+    ("SIGNON USERID=( +\n BOB +\n , +\n QXJZ1)", "SIGNON USERID=( +\n BOB +\n ,~\n ~)"),
+    ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n ~\n ~"),
+    ("QUOTE +\n PASS +\n QXJZ1\nsshpass -p \\\n QXJZ1 ssh h\nldapadd -w \\\n QXJZ1 -v", "QUOTE +\n PASS +\n ~\nsshpass -p \\\n ~ ssh h\nldapadd -w \\\n ~ -v"),
+    ("curl -u \\\n \"BOB:QXJZ1 \\\n QXJZ2\" -U 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u \\\n \"BOB:~\n ~\" -U 'BOB:~\n ~' h"),
+    # Next lines that hold no value.
+    *((f"PASSWORD {mark}\n{line}", f"PASSWORD ~\n{line}") for mark, line in (
+        ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
+        ("-", "ask the help desk for it"), ("-", "'HOST A-B.C':'X'"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " 'A-B.C'  =  X"), ("-", "\n NAME(X)"))),
+    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n ~\n ~)")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
-    assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+    assert shown == [line.rstrip("0123456789 ") for line in expected.replace("~", "[REDACTED]").split("\n")]
     for end in range(len(text)):  # the byte cap may cut anywhere
         assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
     assert "QX" not in bridge._screen_part(b"//SYSIN DD *\nUSR\nQXJZ\n", "ascii", final=False)
@@ -1311,7 +1325,7 @@ def test_d6_redacts_a_private_key_whose_begin_is_not_in_the_text() -> None:
         "//T EXEC PGM=FTP\n//INPUT DD DSN=A.B\n//  DD *\nQXJZQXJZ\nTYPE E\nMODE S\nSTRUCT F\n/*",
         "CONNECT TO DB1\n  USER BOB USING\n  'QXJZQXJZ';",
         " SIGNON USERID=( -\n  BOB, -\n  QXJZQXJZ, -\n  QXJZQXJZ) CASE=YES",
-        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\n",
+        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\nmachine i login BOB account\n QXJZ,QXJZ",
         "ftp h.example.test <<EOF\nBOB\nQXJZQXJZ\nput a b\nEOF\necho one\necho two\necho three",
     ],
 )

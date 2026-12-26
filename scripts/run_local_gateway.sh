@@ -586,9 +586,10 @@ if [ -n "$GATEWAY_TRANSPORT_NETWORK_ID" ]; then
     [ "$_admitted_network_id" = "$GATEWAY_TRANSPORT_NETWORK_ID" ] || die "transport network identity changed"
     GATEWAY_NETWORK_TARGET="$GATEWAY_TRANSPORT_NETWORK_ID"
 fi
-# Armed before this run creates any daemon container or network. The controller's group-KILL
-# may interrupt it; recovery uses the admitted label and exact network ID.
-trap 'stop_gateway || true; stop_log_capture; rm -rf "$CFG_DIR"; [ -z "${OTEL_ENV_TMP:-}" ] || rm -f "$OTEL_ENV_TMP"' EXIT
+# Armed before this run creates a container or network, so that die stops them; twice, as docker refuses while
+# it removes a --rm container itself. The controller's group-KILL may interrupt it; recovery uses the admitted
+# label and exact network ID.
+trap 'stop_gateway || stop_gateway || true; stop_log_capture; rm -rf "$CFG_DIR"; [ -z "${OTEL_ENV_TMP:-}" ] || rm -f "$OTEL_ENV_TMP"' EXIT
 trap 'exit 130' INT TERM
 if [ "$GATEWAY_RESET_KEYS" = "1" ]; then
     gateway_docker volume rm "$PG_VOLUME" >/dev/null 2>&1 || true
@@ -615,7 +616,6 @@ while [ "$i" -lt 60 ]; do
     sleep 1
 done
 if [ "$_OK" != "1" ]; then
-    stop_gateway
     die "postgres did not answer within 60s"
 fi
 
@@ -679,7 +679,6 @@ while [ "$i" -lt 90 ]; do
     sleep 1
 done
 if [ "$_OK" != "1" ]; then
-    stop_gateway
     die "gateway did not answer within 90s — see $GATEWAY_LOG"
 fi
 
@@ -702,7 +701,6 @@ mint_key() {
             "${BASE}/v1/models")"
     fi
     if [ "$_code" != "200" ]; then
-        stop_gateway
         die "key $3 unusable (models HTTP $_code — see $GATEWAY_LOG)"
     fi
 }
@@ -719,7 +717,6 @@ for _leg in $_legs; do
     if ! curl -s -m 5 -o /dev/null -w '%{http_code}' \
         -H "Authorization: Bearer ${_k}" \
         "${BASE}/v1/models" | grep -qx '200'; then
-        stop_gateway
         die "self-check failed for ${_leg%%:*} leg (see $GATEWAY_LOG)"
     fi
 done
@@ -728,7 +725,6 @@ unset _leg _k _legs
 if curl -s -m 5 -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer sk-local-wrong" \
     "${BASE}/v1/models" | grep -qx '200'; then
-    stop_gateway
     die "self-check failed: wrong key was accepted (see $GATEWAY_LOG)"
 fi
 

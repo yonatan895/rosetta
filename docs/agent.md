@@ -2333,7 +2333,7 @@ Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos
 
 ### Secrets taken out of z/OS text
 
-Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password, passphrase and key operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=`, their `NEW` forms, `READPW(...)` and its kind, `KEYMASKED`, `KEYENCRYPTED`, `SESSKEY`), assignments to a password, secret, token or API key, a password word followed by a value, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
+Before text leaves the bridge, control characters are removed and secrets become `[REDACTED]`: PEM private keys, password, passphrase and key operands (`PASSWORD(...)`, `PHRASE(...)`, `PW=`, their `NEW` forms, `READPW(...)` and its kind, `KEYMASKED`, `KEYENCRYPTED`, `SESSKEY`), assignments to a password, secret, token or API key, a password word followed by a value, `Bearer` and `Basic` values, and TSO `LOGON user/password`. Statements are read over lines that end in `-`, `+` or `\`. Logon secrets without such a word are recognised by where they stand (`mcp/logon_screen.py`, which the GitLab gateway uses too):
 
 - the input of a step that runs the FTP client, and lines followed by FTP subcommands;
 - NETRC entries, Connect:Direct node ids, Teradata `LOGON` and SQL `CONNECT`;
