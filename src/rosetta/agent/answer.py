@@ -40,6 +40,7 @@ from rosetta.agent.images import (
     TurnImages,
     wire_messages,
 )
+from rosetta.agent.listing_titles import without_page_titles
 from rosetta.agent.live_state import (
     SYSTEM_PROMPT_SYSTEMS_EXTENSION,
     SYSTEM_PROMPT_ZOS_EXTENSION,
@@ -1174,15 +1175,21 @@ def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
 def priced_excerpt_tokens(hit: SearchHit) -> int:
     """The packer's estimate (`_plan_packed_excerpts`) of one whole excerpt: its framed
     header and its whole stripped text, at a one-digit label."""
-    return estimate_tokens(_shipped_excerpt(1, hit, hit.text.strip()))
+    source = hit.text.strip()
+    return estimate_tokens(_shipped_excerpt(1, hit, _compose_body(hit, source, 0, len(source))))
 
 
-def _compose_body(source: str, start: int, end: int) -> str:
+def _read_text(hit: SearchHit, part: str) -> str:
+    """What the model reads of a part of the stored text. An approved script stays as its file is."""
+    return part if hit.placed_as() == "shelf" else without_page_titles(part, hit.heading)
+
+
+def _compose_body(hit: SearchHit, source: str, start: int, end: int) -> str:
     """Exact shipped text for source[start:end] with leading/truncation markers; the one rule
     producers and the verifier share, so recorded offsets reconstruct it."""
     lead = _LEADING_MARKER if start > 0 else ""
     tail = _TRUNCATED_SUFFIX if end < len(source) else ""
-    return f"{lead}{source[start:end]}{tail}"
+    return f"{lead}{_read_text(hit, source[start:end])}{tail}"
 
 
 @dataclass
@@ -1251,9 +1258,10 @@ class SuppliedExcerpt(BaseModel):
     """One excerpt exactly as supplied to the model in the final prompt:
     the request-local, additive response projection reused by
     the JSON, stream, chat and console surfaces. `text` is the source slice
-    [start_char, end_char) of the stripped chunk text, i.e. what the prompt
-    carried after every trim round (leading/trailing cut markers excluded);
-    it is never reconstructed from a fresh search. `index` is the prompt
+    [start_char, end_char) of the stripped chunk text as the model read it
+    (`_read_text`), i.e. what the prompt carried after every trim round
+    (leading/trailing cut markers excluded); it is never reconstructed from
+    a fresh search. `index` is the prompt
     label [n] and is the only per-entry handle: `citation` is display text
     and may repeat across versions (`duplicate_citation`). Offsets are
     characters of the stripped chunk text; the stated location is the
@@ -1295,7 +1303,7 @@ def _supplied_excerpts(
         hit = p.hit
         source = hit.text.strip()
         start, end = p.source_range()
-        text = source[start:end]
+        text = _read_text(hit, source[start:end])
         limit = max(0, min(SUPPLIED_EXCERPT_MAX_CHARS, budget))
         clipped = len(text) > limit
         text = text[:limit]
@@ -1545,10 +1553,10 @@ def _fitted_range(
     selected = _select_range(source, spans, max_chars, requested)
     if selected is None:
         return None
-    target = max(max_chars, len(_compose_body(source, selected[0], selected[1])))
+    target = max(max_chars, len(_compose_body(hit, source, selected[0], selected[1])))
     while selected is not None:
         start, end = selected[0], selected[1]
-        shipped = len(neutralize_frames(_compose_body(source, start, end)))
+        shipped = len(neutralize_frames(_compose_body(hit, source, start, end)))
         if shipped <= target:
             return selected
         keep = min(end - start - 1, (end - start) * target // shipped)
@@ -1564,7 +1572,7 @@ def _packed_excerpt(
     return PackedExcerpt(
         index=index,
         hit=hit,
-        body=_compose_body(source, start, end),
+        body=_compose_body(hit, source, start, end),
         truncated=start > 0 or end < len(source),
         start=start,
         end=end,
@@ -1728,7 +1736,7 @@ def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) ->
         source = last.hit.text.strip()
         start, end = last.source_range()
         consistent = 0 <= start <= end <= len(source) and last.body == _compose_body(
-            source, start, end
+            last.hit, source, start, end
         )
         if not consistent:
             # A body not reproducing its recorded range is dropped (whole-unit invariant).
@@ -1742,7 +1750,7 @@ def _trim_packed_by_weight(packed: list[PackedExcerpt], target_weight: float) ->
         if new_end is None or new_end < last.required_end:
             packed.pop()
         else:
-            last.body = _compose_body(source, start, new_end)
+            last.body = _compose_body(last.hit, source, start, new_end)
             last.truncated = True
             last.start, last.end = start, new_end
         return
@@ -1830,7 +1838,7 @@ def _verify_trim_last(
     source = last.hit.text.strip()
     start, end = last.source_range()
     consistent = 0 <= start <= end <= len(source) and last.body == _compose_body(
-        source, start, end
+        last.hit, source, start, end
     )
     if not consistent:
         packed.pop()
@@ -1840,7 +1848,7 @@ def _verify_trim_last(
     if new_end is None or new_end < last.required_end:
         packed.pop()
     else:
-        last.body = _compose_body(source, start, new_end)
+        last.body = _compose_body(last.hit, source, start, new_end)
         last.truncated = True
         last.start, last.end = start, new_end
 

@@ -972,8 +972,6 @@ def _forbid_external_work(monkeypatch, module, tmp_path):
         ("scripts.gate_l1", ["--update-baseline"]),
         ("scripts.capture_pool", ["--out", "must-not-create.jsonl"]),
         ("scripts.replay_sweep", ["--pools", "must-not-read.jsonl"]),
-        ("scripts.answer_taxonomy", ["--answers", "must-not-read.json", "--packing", "must-not-read.json"]),
-        ("scripts.packing_diagnostic", []),
     ],
 )
 def test_every_golden_entry_point_refuses_a_generated_file_before_any_effect(

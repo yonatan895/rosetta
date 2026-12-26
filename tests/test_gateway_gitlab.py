@@ -1827,5 +1827,6 @@ def test_the_agent_never_reads_untagged_and_its_secret_is_its_own(tmp_path: Path
     with pytest.raises(common.GatewayConfigError, match="the agent's secret must differ from the bearer secret"):
         gitlab.build_gateway({**_env(tmp_path), "GITLAB_GATEWAY_AGENT_SECRET": BEARER}, transport=fake.transport())
     plain = gitlab.build_gateway(_env(tmp_path), transport=fake.transport())
-    assert _post(plain.app, [_call("read_file", project="team/app", file_path="src/main.py")],
-                 _agent_headers())[0].status_code == 401
+    part = {"Authorization": f"Bearer {AGENT_SECRET[1:]}"}
+    for app, headers in ((plain.app, _agent_headers()), (gateway.app, part)):
+        assert _post(app, [_call("read_file", project="team/app", file_path="src/main.py")], headers)[0].status_code == 401

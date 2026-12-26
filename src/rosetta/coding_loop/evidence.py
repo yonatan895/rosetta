@@ -21,7 +21,9 @@ class Ran(StrEnum):
     ENDED = "ended"
     ABNORMAL = "abnormal"
     CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
-    REFUSED = "refused"  # the system refused the program or a part of it: `said` holds what it said
+    # The system refused the program, or, where it has a return code, a part of it: `said` holds what it said. With `unknown` too nobody can
+    # tell, and `said` holds the name of the data set that would.
+    REFUSED = "refused"
     NOT_SENT = "not_sent"  # the server took nothing of the job
     ELSEWHERE = "elsewhere"  # another system than the agreed one had the job, which therefore did not start the program
     NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
@@ -34,8 +36,9 @@ class Unknown(StrEnum):
     NO_END = "no_end"  # a look for it, the last one after the time was over, found no end of the job
     NOT_REACHED = "not_reached"  # the time was over, and there was no working connection to look for it
     RECORDS = "records"  # what the job's own steps should have left is missing or says something else
-    NO_OUTPUT = "no_output"  # the job ended, and JES shows none of its output, or that of another job
+    NO_OUTPUT = "no_output"  # the job ended, and JES does not show its output, or not all of it, or shows that of another job
     NO_CODES = "no_codes"  # the job's log shows no return code of any step
+    TOO_LONG = "too_long"  # the job's log, or an output, is longer than what is read of a file
     NO_NUMBER = "no_number"  # the results are on the spool, and the submit was not confirmed
     LOGON = "logon"  # the system takes no logon any more
     STOPPED = "stopped"  # a look after the user's stop found no end of the job
@@ -64,12 +67,25 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True)
 class Fault:
-    """Why a run does not pass. `reached` orders the faults of one test: -1 for a program that the system refused, 0 for an abnormal end,
-    1 for another return code, 2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the loop compares and nobody reads."""
+    """Why a run does not pass. `reached` orders the faults of one test: -1 for a program that the system refused, whole or in part, 0 for an
+    abnormal end, 1 for another return code, 2 for another output. `text` is what may be told; `outcome` is the whole of it, which only the
+    loop compares and nobody reads."""
 
     text: str
     reached: int
     outcome: str = field(repr=False)
+
+
+# Why nobody can tell whether the system refused a part of a program that ended, and what the program can do about it.
+_UNREAD = {
+    Unknown.NO_OUTPUT: ("is missing", "The program must delete no data set of the run."),
+    Unknown.TOO_LONG: ("is longer than the 2 MB that are read of it", "The program must write less, or be shorter."),
+}
+
+
+def unread(evidence: Evidence) -> str:
+    assert evidence.unknown is not None
+    return f"the data set {evidence.said[0]}, in which the system says what it refuses, {_UNREAD[evidence.unknown][0]}"
 
 
 def compare(test: AgreedTest, evidence: Evidence, *, wrote: str = "It wrote", quiet: bool = False) -> Fault | None:
@@ -91,11 +107,19 @@ def compare(test: AgreedTest, evidence: Evidence, *, wrote: str = "It wrote", qu
 
 def _fault(test: AgreedTest, evidence: Evidence, wrote: str, quiet: bool) -> tuple[str, int] | None:
     said = "".join(f"\n  {line}" for line in evidence.said)
-    said = f"\n{'The system said' if evidence.ran is Ran.REFUSED else wrote}:{said}" if said else ""
+    refused = evidence.ran is Ran.REFUSED and evidence.return_code is None
+    said = f"\n{'The system said' if refused else wrote}:{said}" if said else ""
     if quiet:
         said = "\nWhat the program wrote is not shown, because input of a test that is held back may still be on the system."
-    if evidence.ran is Ran.REFUSED:
+    if refused:
         return f"Test {test.name}: the system refused the program, so it did not run to its end.{said}", -1
+    if evidence.ran is Ran.REFUSED and evidence.unknown:
+        return (f"Test {test.name}: {unread(evidence)}. So nobody can tell whether the system refused a part of the program, and the test "
+                f"does not pass, whatever the result. {_UNREAD[evidence.unknown][1]}"), -1
+    if evidence.ran is Ran.REFUSED:  # its messages come to a file into which the program writes too
+        return (f"Test {test.name}: the system refused a part of the program, or the program wrote a line that begins like the system's message on "
+                f"that. The two look alike, so the test does not pass, whatever the result.{said}\nIf the line is the program's own, put a word in "
+                "front of it."), -1
     if evidence.ran is Ran.CHANGED:
         return (f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the run was "
                 f"missing. The program must change none of them but OUT.{said}"), 0

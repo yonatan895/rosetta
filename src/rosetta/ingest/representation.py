@@ -176,17 +176,15 @@ def read_manifest_record(
     client: QdrantReader, completions_collection: str, *, validate_envelope: bool = False
 ) -> StoredManifest | None:
     """Stored contract + state, or None when absent/legacy/unparseable; never raises on
-    stored data. `validate_envelope` (repair) also checks the target and digest."""
+    stored data, and always when the read itself fails: a contract taken for absent would be
+    replaced. `validate_envelope` (repair) also checks the target and digest."""
     if not client.collection_exists(completions_collection):
         return None
-    try:
-        points = client.retrieve(
-            completions_collection,
-            ids=[manifest_point_id(completions_collection)],
-            with_payload=True,
-        )
-    except Exception:  # noqa: BLE001 — unreachable store reads as absent here
-        return None
+    points = client.retrieve(
+        completions_collection,
+        ids=[manifest_point_id(completions_collection)],
+        with_payload=True,
+    )
     if not points:
         return None
     payload = points[0].payload or {}

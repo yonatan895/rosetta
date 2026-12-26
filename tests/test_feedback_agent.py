@@ -478,17 +478,20 @@ async def test_delivered_record_is_labelled_by_the_body_only_when_it_says_so(mon
 @pytest.mark.anyio
 async def test_unreachable_service_is_unavailable_and_logs_no_text(caplog):
     def handler(request):
-        raise httpx2.ConnectError("refused", request=request)
+        raise httpx2.ConnectError("refused SYNTHETIC-UPSTREAM-TEXT", request=request)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         client = FeedbackClient(_settings(), client=http)
         with caplog.at_level("WARNING", logger="feedback"):
+            client.start()
+            client.submit(_record())
+            await asyncio.wait_for(client._queue.join(), 2)
             result = await client.rate(Rating(request_id="0123456789ab", rating="bad",
                                               comment="SYNTHETIC-COMMENT-TEXT"))
         await client.aclose()
     assert result == "unavailable"
-    assert "SYNTHETIC-COMMENT-TEXT" not in caplog.text
-    assert json.loads(caplog.records[-1].getMessage())["error"] == "ConnectError"
+    assert "SYNTHETIC-" not in caplog.text
+    assert [json.loads(line)["error"] for line in caplog.messages] == ["ConnectError"] * 2
 
 
 RID = "0123456789ab"

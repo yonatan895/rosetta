@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
-from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.proposal import EXAMPLE
 from rosetta.coding_loop.store import Task
@@ -22,7 +21,7 @@ You write the tests for one {{title}} program on z/OS. The program is written la
 corrects them and agrees to them. Then the program is run once for each test, and its output is compared with yours, line by line.
 
 What is known of the program:
-- It reads DD IN, records of up to {RECORD_CHARS} characters, and writes its result to DD OUT, lines of up to {OUTPUT_CHARS} characters.
+- Its input is records of up to {RECORD_CHARS} characters. Its output is lines of up to {OUTPUT_CHARS} characters.
 - It may get one argument, of up to {ARGUMENT_CHARS_MAX} characters.
 - Its return code is one of {", ".join(map(str, RETURN_CODES))}.
 
@@ -56,14 +55,14 @@ class Prompt:
     user: str
 
 
-def for_tests(spoken: Language, request: str, last: str = "", reason: str = "") -> Prompt:
+def for_tests(title: str, request: str, last: str = "", reason: str = "") -> Prompt:
     """The one prompt for the tests of a request, or for better ones than the `last` answer gave."""
     parts = [f"The request:\n{request}"]
     if reason:
         parts.append(f"Your last answer:\n{last}")
         parts.append(f"It cannot be used: {reason}")
     parts.append("Correct the tests." if reason else "Write the tests.")
-    return Prompt(_TESTS.format(title=spoken.title), "\n\n".join(parts))
+    return Prompt(_TESTS.format(title=title), "\n\n".join(parts))
 
 
 def for_round(task: Task) -> Prompt:

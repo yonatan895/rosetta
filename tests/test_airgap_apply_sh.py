@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from scripts.airgap import change_view, config_tool, operator_keys
+from scripts.airgap import change_view, config_tool, env_file, operator_keys
 
 from tests import test_airgap_deploy_sh as packed
 from tests.helpers_airgap import (
@@ -363,11 +363,11 @@ def test_the_revision_counts_the_content_of_every_file_that_a_key_names(tmp_path
     ({"LAYOUT": ""}, "", 2, ["NOT COMPARED: stopped at the index"]),
     ({"CLIENT_FAILS": "get -f"}, "", 2, ["NOT COMPARED: stopped at the live objects"]),
     ({"CLIENT_FAILS": "owner=helm"}, "", 2, ["NOT COMPARED: stopped at the images, the charts or Helm's record"]),
-    ({"CLIENT_FAILS": "rosetta-change-record"}, "", 2, ["NOT COMPARED: stopped at the last proof"]),
+    *(({"CLIENT_FAILS": f".data.last-{part}"}, "", 2, ["NOT COMPARED: stopped at the last proof"]) for part in ("proof", "try", "auto")),
     ({"LOCK_HELD": "airgap:deploy since now"}, "", 2, ["NOT COMPARED: stopped at a running change"]),
     ({}, "$(id)", 2, ["NOT COMPARED: stopped at the inputs"]),
-], ids=["same", "by-hand", "not-deployed", "index", "index-unread", "live-unread", "helm-unread", "record-unread",
-        "change-running", "settings-unread"])
+], ids=["same", "by-hand", "not-deployed", "index", "index-unread", "live-unread", "helm-unread", "proof-unread", "try-unread",
+        "auto-unread", "change-running", "settings-unread"])
 def test_the_drift_check_tells_same_from_different_from_not_compared(site: Site, env, setting, code, said) -> None:
     (site.folder / "auto-deploy").write_text("namespace=ns\nmerging=maintainers only, checked by ann on 2026-01-02\n")
     site.set(setting)
@@ -456,19 +456,31 @@ def _automatic(site: Site, **mark: str):
 
 def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure(site: Site) -> None:
     look = _automatic(site)
-    assert "E_AUTO_FIRST" in look().stderr
+
+    def refused(said: str) -> bool:
+        """The scheduler learns of a refusal from the exit code alone."""
+        run = look()
+        return run.returncode != 0 and said in run.stderr
+
+    assert refused("E_AUTO_FIRST")
     # A person's first run.
     assert site.run("apply.sh", "--confirm", site.revision).returncode == 0
     site.deployed()
     same = look()
     assert (same.returncode, site.stages()) == (0, []), same.stderr
     assert " result=nothing-new " in site.record()["last-auto"]
+    # A person's run that ended without a proof stops it, whatever is merged next.
+    proved = (site.state / "record").read_text()
+    (site.state / "record").write_text(proved.replace(" state=proved ", " state=not-proved ", 1))
+    site.set("RRF_K=61", root=site.project)
+    assert refused("the last run did not end with a proof (time=") and site.stages() == []
+    (site.state / "record").write_text(proved)
     # A change of Qdrant is a person's: refused once, and nothing is tried again, whatever is merged next.
     site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
     site.set("QDRANT_MEMORY_LIMIT=48Gi", root=site.project)
-    assert "E_UNATTENDED_QDRANT" in look().stderr and "deploy" not in site.stages()
+    assert refused("E_UNATTENDED_QDRANT") and "deploy" not in site.stages()
     site.set("RRF_K=62", root=site.project)
-    assert "E_AUTO_STOPPED" in look().stderr and site.stages() == []
+    assert refused("E_AUTO_STOPPED") and site.stages() == []
 
 
 def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(site: Site) -> None:
@@ -493,12 +505,24 @@ def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(sit
     assert site.revision == _git(site.project, "rev-parse", "HEAD") and site.revision in site.record()["last-proof"]
 
 
-def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, tmp_path: Path) -> None:
+def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, tmp_path: Path, monkeypatch) -> None:
     outside, named = tmp_path / "outside.yaml", site.folder / "extra.yaml"
     outside.write_text("# one\n")
     named.symlink_to(outside)
     site.commit(site.settings)
     assert config_tool.unmerged_files(site.folder, {"QDRANT_EXTRA_VALUES": str(named)}) == ["QDRANT_EXTRA_VALUES"]
+    # Nor is a file that was edited after the merge, or one that has a namesake in the workspace.
+    asked = site.folder, {"QDRANT_EXTRA_VALUES": named.name}
+    named.unlink()
+    named.write_text("# one\n")
+    site.commit(site.settings)
+    assert config_tool.unmerged_files(*asked) == []
+    named.write_text("# two\n")
+    assert config_tool.unmerged_files(*asked) == ["QDRANT_EXTRA_VALUES"]
+    named.rename(tmp_path / named.name)
+    monkeypatch.chdir(tmp_path)
+    named.write_text("# one\n")
+    assert config_tool.unmerged_files(*asked) == ["QDRANT_EXTRA_VALUES"]
 
 
 @pytest.mark.parametrize(("release", "record", "env", "said"), [
@@ -524,17 +548,27 @@ def test_the_automatic_deploy_leaves_a_release_and_a_changed_qdrant_to_a_person(
     ({"merging": ""}, {}, "E_AUTO_MERGING"),
     ({"namespace": "other"}, {"AUTO_DEPLOY_NAMESPACE": "other"}, "E_AUTO_OFF: the settings are for namespace ns, not for other"),
     ({}, {"local": "1"}, "E_AUTO_BRANCH: the checkout is not the merged main branch"),
-], ids=["no-bastion-mark", "no-git-mark", "another-namespace", "merging-not-confirmed", "settings-of-another", "local-commit"])
+    ({}, {"branch": "side"}, "is not in a checkout of branch main"),
+], ids=["no-bastion-mark", "no-git-mark", "another-namespace", "merging-not-confirmed", "settings-of-another", "local-commit",
+        "another-branch"])
 def test_the_automatic_deploy_is_off_without_both_marks_and_the_merged_branch(site: Site, mark, env, said) -> None:
     look = _automatic(site, **mark)
     if env.pop("local", ""):
+        _git(site.settings, "pull", "-q", "origin", "main")
         site.set("RRF_K=61")
+    if branch := env.pop("branch", ""):
+        _git(site.settings, "switch", "-qc", branch)
     result = look(**env)
     assert result.returncode != 0 and said in result.stderr
     assert site.stages() == [] and site.record() == {}
 
 
-def test_a_value_that_may_be_a_credential_is_never_shown_and_a_removal_is_named() -> None:
+def test_settings_in_a_repository_that_git_cannot_read_count_as_shared(tmp_path) -> None:
+    (tmp_path / ".git").mkdir()
+    assert env_file.in_a_repository(tmp_path / "airgap.env")
+
+
+def test_a_value_that_may_be_a_credential_is_never_shown_and_a_removal_is_named(tmp_path, capsys) -> None:
     def pod(env: list[dict]) -> dict:
         return {("Deployment", "a"): {"kind": "Deployment", "metadata": {"name": "a"},
                                       "spec": {"containers": [{"name": "c", "env": env}]}}}
@@ -544,6 +578,9 @@ def test_a_value_that_may_be_a_credential_is_never_shown_and_a_removal_is_named(
     old[("Secret", "s")] = {"kind": "Secret", "metadata": {"name": "s"}, "data": {"a": "djE="}}
     new[("Secret", "s")] = {"kind": "Secret", "metadata": {"name": "s"}, "data": {"a": "djI=", "b": "djM="}}
     old[("Route", "r")] = {"kind": "Route", "metadata": {"name": "r"}}
+    # The cluster is not asked for a Secret either.
+    (tmp_path / "rendered").write_text(json.dumps(new["Secret", "s"]))
+    assert (change_view.main(["objects", str(tmp_path / "rendered")]), "Secret" in capsys.readouterr().out) == (0, False)
     assert change_view.changes(old, new) == [
         "~ Deployment/a spec.containers[c].env[N].value: 1 -> 2",
         "~ Deployment/a spec.containers[c].env[URL].value: http://***@h/ -> http://***@h/x",

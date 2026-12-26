@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
-from scripts.airgap import check_app_ownership, check_route_exposure
+from scripts.airgap import check_app_ownership, check_qdrant_render, check_route_exposure
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -181,6 +181,7 @@ case "$*" in
       *'go-template='*) echo present ;;
       *) printf '%s' "${{FAKE_STATEMENT_B64:-}}" ;;
     esac ;;
+  *'get secret owui-secrets '*'range .data'*) printf '%s\\n' "${{OWUI_DATA_B64:-}}" ;;
   *'get secret splunk-gw '*'range .data'*)
     printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret gitlab-gw '*'range .data'*)
@@ -235,6 +236,11 @@ case "$*" in
 
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     [ -z "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
+  # A z/OS bridge that stopped its logons, and the time its Secret was written.
+  *'get pods -l app=rag-mcp-ftp '*) [ -z "${{ZOS_PODS_FILE:-}}" ] || cat "$ZOS_PODS_FILE" ;;
+  *' exec pod/rag-mcp-ftp-'*) echo True ;;
+  *' --show-managed-fields '*) echo 2026-12-24T09:00:00Z ;;
+  *' apply -f -') cat > "${{APPLIED:-/dev/null}}" ;;
   *'get secret openobserve-credentials '*'jsonpath='*)
     [ "${{OO_SECRET_ABSENT:-}}" != 1 ] || {{ echo 'Error from server (NotFound): secret "openobserve-credentials" not found' >&2; exit 1; }}
     case "$*" in *root-user-email*) printf 'dGVzdC11c2Vy' ;; *) printf '%s' "${{OO_PASSWORD_B64:-VGVzdC1wYXNzMQ==}}" ;; esac ;;
@@ -262,7 +268,7 @@ cat "$f"
 
 
 def _deploy_tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py"])
+    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py", "logon_stops.py"])
     copy_chart(tmp_path)
     for values in ("qdrant-openshift.values.yaml", "qdrant-operator-secret.values.yaml"):
         shutil.copy(REPO / "charts" / values, tmp_path / "charts")
@@ -719,8 +725,8 @@ def _qdrant_block(rendered):
 
 
 def test_agent_qdrant_write_key_fails_closed(tree):
-    """A render wiring the full-access key must stop the deploy before apply."""
-    _stub_with_qdrant_key(tree, "key: api-key")
+    """A render wiring any key but the read-only one must stop the deploy before apply."""
+    _stub_with_qdrant_key(tree, "key: other")
     r = _run(tree)
     assert r.returncode != 0
     assert "read-only-api-key" in r.stderr
@@ -1456,10 +1462,12 @@ def test_other_servicemonitor_read_error_still_blocks_mutations(tree):
 
 
 def test_readable_owned_leftover_servicemonitor_is_still_cleaned(tree):
-    path = tree[0] / "sm.json"
-    path.write_text(json.dumps({"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
-                                "metadata": {"name": "rag-agent", "namespace": "ns"}}))
-    result = _run(tree, ("SM_FILE", str(path)))
+    monitor = {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor", "metadata": {"name": "rag-agent", "namespace": "ns"}}
+    others = {**monitor, "metadata": {**monitor["metadata"], "labels": {"app.kubernetes.io/managed-by": "other"}}}
+    refused = _run(tree, ("SM_FILE", _write_json(tree, "sm.json", others)))
+    assert refused.returncode != 0 and "ownership preflight refused" in refused.stderr
+    assert _mutations(tree) == []
+    result = _run(tree, ("SM_FILE", _write_json(tree, "sm.json", monitor)))
     assert result.returncode == 0, result.stderr
     cleanup = json.loads((tree[0] / "dist/app-disabled-cleanup.json").read_text())
     assert {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
@@ -1513,6 +1521,23 @@ def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replica
     assert (result.returncode != 0) is bool(ends), result.stderr
     assert ("rollout of deploy/rag-agent did not succeed within 300s" in result.stderr) is bool(ends)
     assert ("The agent rollout goes on: old pods finish" in result.stdout) is bool(leaving)
+
+
+def test_a_refused_logon_is_kept_before_the_release_removes_its_pod(tree):
+    """Reads are off, so the release takes the bridge away, and with it the only count of refused logons."""
+    pods = _write_json(tree, "zos-pods.json", {"items": [{
+        "metadata": {"name": "rag-mcp-ftp-1", "labels": {"app": "rag-mcp-ftp"}},
+        "status": {"phase": "Running", "startTime": "2026-12-24T10:00:00Z"},
+        "spec": {"containers": [{"name": "bridge", "env": [{"name": "MCP_FTP_PASSWORD", "valueFrom": {
+            "secretKeyRef": {"name": "zos-user", "key": "ftp-password"}}}]}]}}]})
+    kept = tree[0] / "kept.json"
+    result = _run(tree, ("ZOS_PODS_FILE", pods), ("APPLIED", str(kept)))
+    assert result.returncode == 0, result.stderr
+    record = json.loads(kept.read_text())
+    assert (record["kind"], record["metadata"]["name"]) == ("ConfigMap", "rag-zos-logon-stops")
+    assert "zos-user" in json.dumps(record["data"])
+    log = _helm_log(tree).splitlines()
+    assert log.index("apply") < log.index("upgrade")
 
 
 def test_legacy_cleanup_waits_for_successful_rollouts(tree):
@@ -1731,6 +1756,18 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, r
     if admin_key:
         env.append(("OWUI_ADMIN_KEY_B64", b64(OWUI_ADMIN_KEY)))
     return (run or _run)(tree, *env, *extra)
+
+
+@pytest.mark.parametrize("front_end", [(), OWUI_ENV], ids=["front-end-off", "front-end-on"])
+def test_another_owners_route_of_the_front_ends_name_is_refused(tree, front_end):
+    """With the front end off, the deploy deletes the Route of this name."""
+    set_openwebui_pin(tree[0], GOOD_PIN)
+    route = _owui_route()
+    ours = _routes_judged(tree, *front_end, ("ROUTES_FILE", _route_list(tree, route)))
+    route["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "other"}
+    others = _routes_judged(tree, *front_end, ("ROUTES_FILE", _route_list(tree, route)))
+    assert ours.returncode == 0, ours.stderr
+    assert others.returncode == 1 and "Route exposure preflight refused" in others.stderr
 
 
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
@@ -1983,6 +2020,10 @@ def test_openwebui_missing_secret_key_refuses_before_mutation(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
+def _route_after(tree, *env):
+    return _part(tree, "resolve_deploy_inputs\nKC=kubectl\nverify_openwebui_route ''", *env)
+
+
 def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
     live = _write_json(tree, "owui-route.json", _owui_route(host="other.example"))
     r = _owui_deploy(tree, live=live)
@@ -1990,6 +2031,17 @@ def test_openwebui_route_not_converged_after_release_is_deleted_and_fails(tree):
     assert "Route rag-openwebui did not converge" in r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") > log.index("upgrade")
+    stays = _owui_deploy(tree, ("DELETE_FAIL", "1"), live=live, run=_route_after)
+    assert stays.returncode == 1 and "is not its contract AND could not be deleted: run 'kubectl -n ns delete" in stays.stderr
+
+
+def test_another_owners_route_that_does_not_fit_is_left_alone_after_the_release(tree):
+    """The same Route as above, but not ours: it is not deleted. That test shows when a deploy asks this."""
+    route = _owui_route(host="other.example")
+    route["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "other"}
+    r = _owui_deploy(tree, live=_write_json(tree, "owui-route.json", route), run=_route_after)
+    assert r.returncode != 0 and "Route rag-openwebui ownership is not established" in r.stderr
+    assert "delete" not in _helm_log(tree)
 
 
 @pytest.mark.parametrize(("drift", "field"), [
@@ -2003,12 +2055,42 @@ def test_a_live_front_end_route_differs_by_each_field_of_its_contract(drift, fie
         check_route_exposure.verify_openwebui(_owui_route(**drift), "ns", SERVICE_CA, OWUI_HOST)
 
 
+@pytest.mark.parametrize(("spec", "said"), [
+    ({"alternates": ("other",)}, "has alternateBackends"), ({"to": "rag-agent"}, "exposes a protected Service other than")])
+def test_the_front_ends_route_leads_to_the_front_end_alone(spec, said):
+    judged = lambda route: check_route_exposure.inventory(
+        {"kind": "List", "items": [route]}, "ns", {"rag-agent"}, ("enabled", None, None))
+    assert judged(_owui_route()) == "openwebui-route-present"
+    with pytest.raises(ValueError, match=said):
+        judged(_owui_route(**spec))
+
+
+def test_a_qdrant_render_that_opens_the_store_or_the_node_is_refused():
+    context = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True,
+               "capabilities": {"drop": ["ALL"]}}
+    keys = [{"name": f"QDRANT__SERVICE__{name}", "valueFrom": {"secretKeyRef": {"name": "own", "key": key}}}
+            for name, key in (("API_KEY", "api-key"), ("READ_ONLY_API_KEY", "read-only-api-key"))]
+
+    def found(*env, **init):
+        pod = {"containers": [{"name": "qdrant", "image": "r/q", "securityContext": context, "env": [*keys, *env]}],
+               "initContainers": [{"image": "r/q", "securityContext": {**context, **init}}]}
+        return check_qdrant_render.problems([{"kind": "StatefulSet", "spec": {"template": {"spec": pod}}}], "r/", "", "own")
+
+    assert found() == []
+    assert found({"name": keys[0]["name"], "value": ""}) == ["Qdrant does not read both keys from Secret own"]  # the later one wins
+    assert found(privileged=True) == ["a container is privileged or may escalate"]
+
+
 def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
     routes = _route_list(tree, _owui_route(termination="edge"))
     r = _owui_deploy(tree, ("ROUTES_FILE", routes))
     assert r.returncode == 0, r.stderr
     log = _helm_log(tree)
     assert log.index("delete\nroute.route.openshift.io/rag-openwebui") < log.index("upgrade")
+    tree[1].unlink()
+    stays = _owui_deploy(tree, ("ROUTES_FILE", routes), ("DELETE_FAIL", "1"))
+    assert stays.returncode == 1 and "upgrade" not in _helm_log(tree)
+    assert "cannot remove incompatible owned Route rag-openwebui before the release" in stays.stderr
 
 
 def test_openwebui_off_renders_and_runs_nothing_of_it(plain):
@@ -2056,12 +2138,18 @@ def test_route_off_removal_failure_blocks_the_release(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
+def test_a_cluster_that_does_not_say_what_it_knows_is_refused(tree):
+    """An old public way to the agent could not be looked for."""
+    r = _run(tree, ("DISCOVERY_FAIL", "1"))
+    assert r.returncode == 1 and "cannot discover optional application APIs" in r.stderr and _mutations(tree) == []
+
+
 @pytest.mark.parametrize(("env", "message"), [
     (("ROUTES_READ_FAIL", "1"), "cannot list Routes in namespace 'ns'"),
     (("DISCOVERY_FAIL", "1"), "cannot discover the Route API"),
-    ("not-json", "Route exposure preflight refused"),
+    ("not-json", "Route exposure preflight refused"), ("", "Route exposure preflight refused"),
     ('{"kind":"List","items":[{"kind":"Deployment"}]}', "Route exposure preflight refused"),
-], ids=["routes-read-fail", "discovery-fail", "not-json", "not-a-route"])
+], ids=["routes-read-fail", "discovery-fail", "not-json", "empty", "not-a-route"])
 def test_routes_that_cannot_be_judged_are_refused(tree, env, message):
     if isinstance(env, str):
         (tree[0] / "routes.json").write_text(env)
@@ -2252,6 +2340,8 @@ def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_ca
     assert _helm_log(tree) == "", "no client call before the stage is known"
     declared_in_the_shell = _part(tree, _STAGE, *_gap_env(tree))
     assert declared_in_the_shell.returncode == 0, declared_in_the_shell.stderr
+    one = "GAP_REHEARSAL_KUBE_CONTEXT" if declared else "GAP_REHEARSAL_INSTALLED_WORKSPACE"
+    _stage_refused(tree, _part(tree, _STAGE, *_gap_env(tree), (one, "")), "this checkout is a gap release (origin: gap)")
 
 
 @pytest.mark.parametrize("origin", [None, "GAP"], ids=["missing", "malformed"])
@@ -2300,6 +2390,8 @@ _LIVE_TARGETS = {
                                         "HELM_KUBECONTEXT names another context"),
     "kubeconfig-from-airgap-env": (_REH_ENV + "export KUBECONFIG='{kubeconfig}'\n", _LIVE_ENV, (),
                                    "GAP_REHEARSAL_KUBE_CONTEXT does not name the context"),
+    "kc-in-process-env": (_REH_ENV, _LIVE_ENV, (("KC", "oc"),),
+                          "this stage's KC differs from the rehearsal workspace's airgap.env"),
     "installed-is-not-a-workspace": (_REH_ENV, _LIVE_ENV, (("GAP_REHEARSAL_INSTALLED_WORKSPACE", "{root}/dist"),),
                                      "the installed workspace is not a release workspace"),
 }
@@ -2340,6 +2432,8 @@ def test_gap_promotion_deploys_only_the_bundle_the_identity_names(tree):
     base = (*_BOTH_ANCHORS, *_RELEASE_PATH)
     wrong = _run(tree, *base, ("GAP_PROMOTE_IDENTITY", "0" * 64))
     _refused_before_any_cluster_write(tree, wrong, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
+    short = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity[:12]))
+    _stage_refused(tree, short, "GAP_PROMOTE_IDENTITY is not this bundle's release identity")
     both = _part(tree, _STAGE, *base, ("GAP_PROMOTE_IDENTITY", identity),
                  ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tree[0])), ("GAP_REHEARSAL_KUBE_CONTEXT", REH_CTX))
     _stage_refused(tree, both, "declares both a rehearsal and a promotion")
@@ -3150,6 +3244,13 @@ def test_another_change_in_the_namespace_stops_the_deploy_before_any_mutation(tr
     assert _mutations(tree) == []
     # Another's lock is never removed, an own one always.
     assert _lock_calls(tree) == {"INGEST_JOB": ["take", "release"], "LOCK_HELD": ["take"]}.get(next(iter(env)), [])
+    if "INGEST_JOB" in env:  # the pipeline ends in a deploy: it asks the same
+        script = (". scripts/airgap/common.sh; . scripts/airgap/one_shot_job.sh; . scripts/airgap/change_lock.sh\n"
+                  "KC=kubectl; NAMESPACE=ns; take_change_lock airgap:pipeline")
+        asked = subprocess.run(["sh", "-c", script, str(tree[0] / "scripts/airgap/x.sh")], cwd=tree[0], text=True,
+                               env={"PATH": system_path(tree[0] / "bin"), "HELM_LOG": str(tree[1]), **env},
+                               capture_output=True, check=False)
+        assert asked.returncode == 1 and said in asked.stderr
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -4181,8 +4282,13 @@ def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
 
 
 def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
+    # What is compared with the release's images, and that it differs, is judged above; here, that each role is.
+    with (tree[0] / "scripts/airgap/image_identity.sh").open("a") as script:
+        script.write('verify_running_images() { echo "compared: $*"; }\n')
     r = _gitlab_deploy(tree, splunk=True)
     assert r.returncode == 0, r.stderr
+    assert re.findall("(?m)^compared: (.*)$", r.stdout) == [
+        "qdrant agent openobserve openwebui openwebui_proxy", "splunk_gateway", "gitlab_gateway"]
     assert "==> Splunk gateway on:" in r.stdout and "==> GitLab gateway on:" in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in SPLUNK_OBJECTS + GITLAB_OBJECTS:
@@ -4764,7 +4870,8 @@ _PARITY_CASES = {
     "group-statement-malformed": (lambda t: _owui(t, *_gitlab_env(t, FAKE_STATEMENT_B64=b64("short-statement-7731"))),
                                   ("E_GROUP_STATEMENT_SECRET: Secret rag-group-statement key statement-key must be "
                                    "at least 32 characters")),
-    "group-statement-reused": (lambda t: _owui(t, *_splunk_env(t, FAKE_STATEMENT_B64=b64(SPLUNK_BEARER))),
+    "group-statement-reused": (lambda t: _owui(t, *_splunk_env(t, FAKE_STATEMENT_B64=b64(GROUP_STATEMENT)),
+                                               ("OWUI_DATA_B64", b64(GROUP_STATEMENT))),
                                ("E_GROUP_STATEMENT_SECRET_REUSED: Secret rag-group-statement holds a value that "
                                 "another Secret of this deployment holds")),
     "group-statement-previous-reused": (lambda t: _owui(t, *_gitlab_env(

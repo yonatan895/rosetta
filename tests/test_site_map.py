@@ -288,10 +288,11 @@ def _places(steps, catalogue, codes=(), query="IEASYS00 from the parmlib on SYSB
     ([[(_LINES, _SYSB)], [(_READ, _KIND)]], {}, [_SYSB, _SYSB]),
     ([[(_LINES, _MANUAL)], [(_READ, _MANUAL)]], {}, [_SYSB, _SYSB]),
     ([[(_LINES, _KIND)], [(_READ, _KIND)], [(_LINES, _KIND)]], {_SYSB: "not_readable"}, [_SYSB, _PROD, _PROD]),
+    ([[(_READ, _KIND)], [(_READ, _KIND)]], {_SYSB: "not_cataloged"}, [_SYSB, _PROD]),
     ([[(_LINES, _KIND)], [(_READ, _KIND)]], {_SYSB: "timeout"}, [_SYSB, _SYSB]),
     ([[("manuals_search", _SYSB), (_READ, _KIND)]], {}, [_SYSB]),
 ], ids=["search-read", "two-searches-a-step", "read-search-a-step", "full-name-first", "manuals-name", "a-miss-moves-on",
-        "a-failure-does-not", "a-manuals-query"])
+        "not-cataloged-moves-on", "a-failure-does-not", "a-manuals-query"])
 def test_one_name_keeps_one_place_for_the_turn_whichever_tool_asks(steps, codes, places):
     assert _places(steps, (_READ, _LINES, "manuals_search"), codes) == places
 
@@ -417,10 +418,11 @@ def test_the_check_stops_before_it_uses_up_what_the_chats_share():
 
     def listed(name):
         asked.append(name)
-        return None if name.startswith("SYS1.") else "not_readable"
+        return None if name.startswith("SYS1.") else ("not_readable", "not_cataloged")[len(asked) - 1]
 
     assert site_map_check.check(site, listed, say=said.append) == 3
     assert asked == ["OPS.SYSA.PARMLIB", "OPS.PROD.PARMLIB"] and "--from 3" in said[-1]
+    assert said[-2].endswith(": the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it")
     said.clear()
     assert site_map_check.check(site, lambda name: "names_held", start=3, say=said.append) == 3
     assert said == ["STOPPED     3 roles.parmlib on SYSA, library 3: names_held; go on later with --from 3"]

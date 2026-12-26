@@ -1539,7 +1539,7 @@ def _sources_page(client: Any, cursor: str | None) -> tuple[dict[str, Any] | Non
 def fetch_coverage(client: Any) -> dict[str, Any]:
     """Doc ids the deployed build serves, from every `/v1/sources` page. `status` is "known"
     only after a complete walk of one build; any failure gives "unknown" with a fixed `reason`.
-    Coverage never touches a verdict or exit code; `titles` feed eval/coverage.py only."""
+    Coverage never touches a verdict or exit code."""
     doc_ids: set[str] = set()
     titles: set[tuple[str, str]] = set()
     build_id: str | None = None

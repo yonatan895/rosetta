@@ -43,6 +43,7 @@ from rosetta.mcp.backend import (
     LogonFailed,
     MemberListing,
     MemberRow,
+    NotCataloged,
     SourceNotFound,
     SpoolFileInfo,
     SpoolReadResult,
@@ -80,7 +81,7 @@ _END_WORDS: Final = frozenset({"CANCELED", "CONV ABEND", "CONV ERROR", "JCL ERRO
 _FIELDS: Final = frozenset({
     "items", "moreRows", "returnedRows", "totalRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
     "member", "m4date", "mtime", "cnorc", "amode", "rmode",
-    "jobname", "jobid", "owner", "status", "retcode", "id", "ddname", "byte-count", "record-count",
+    "jobname", "jobid", "owner", "status", "retcode", "id", "stepname", "procstep", "ddname", "byte-count", "record-count",
     "step-data", "step-name", "completion",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
 })
@@ -402,7 +403,7 @@ class ZosmfSession:
             if unread:
                 raise UpstreamError("the data set's row could not be read")
             if not more:
-                raise SourceNotFound("no such data set")
+                raise NotCataloged("no such data set")
         raise self._unusable("data set entry", field="moreRows", rows=len(rows))
 
     def list_datasets(self, pattern: str) -> DatasetListing:
@@ -412,7 +413,7 @@ class ZosmfSession:
         rows, unread, more = self._items("data set list", f"/zosmf/restfiles/ds?{level}", "dsname", self._config.listing_max_lines)
         fitting = tuple(DatasetRow(name, self._entry(row)) for row in rows if matches_dataset_pattern(pattern, name := _text(row, "dsname")))
         if not fitting and not more and not unread:
-            raise SourceNotFound("no data set fits the pattern")
+            raise NotCataloged("no data set fits the pattern")
         return DatasetListing(fitting, len(rows) + unread, unread, "line_cap" if more else None)
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing:

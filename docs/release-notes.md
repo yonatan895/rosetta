@@ -4422,7 +4422,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-25 Jobs can go over z/OSMF too, off by default (proposed 2026-12-25)
 
-- An entry with `connection: zosmf` may now have an enabled `jobs` block. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
+- An entry with `connection: zosmf` may now have an enabled `jobs` block, with programs too. **It has never run against a real z/OSMF:** begin with the [list for the first hour](deploy.md#zosmf-jobs).
 - A deletion can be answered with "was asked for": then ask again.
 - With FTP nothing changes.
 
@@ -4494,5 +4494,186 @@ Nothing is removed from the extension surface.
 - Where a model writes programs on a test system, `languages: [rexx, hlasm]` adds HLASM: a user writes "new hlasm program on SYST".
   Each version is assembled, bound and run, and corrected by the messages or by the statement at which it failed.
 - Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this. Without `hlasm` in the list no such program runs.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A C or PL/I program that speaks of REXX is no example of REXX (proposed 2026-12-25)
+
+- With `ANSWER_SCRIPT_PLACES_ENABLED` on, such a program from a manual could stand in the prompt as an example of REXX. It is passed over now.
+- You do nothing. With the key off, as shipped, nothing changes.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write JCL programs too, off by default (proposed 2026-12-25)
+
+- With `jcl` in `languages` a user writes "new jcl program on SYST" for one step or more. It is corrected from JCL errors, missing data sets and return codes.
+- It needs `results: spool`, and `TIME` in `job_card`, because such steps have no limit of their own. Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write CLIST programs too, off by default (proposed 2026-12-25)
+
+- With `clist` in `languages` a user writes "new clist program on SYST". It runs in batch TSO/E. A version with a statement or command that
+  TSO/E did not take does not pass, even if it ends with 0.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write COBOL programs too, off by default (proposed 2026-12-25)
+
+- With `cobol` in `languages` a user writes "new cobol program on SYST". Each version is compiled, bound and run, and corrected by the messages of the compiler or of Language Environment.
+- Run the [self-test](deploy.md#zos-programs) first: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 A model can write Java programs too, off by default (proposed 2026-12-25)
+
+- With `java` in `languages` a user writes "new java program on SYST". The system's own Java 8 compiles and runs it, and it is corrected from the messages.
+- It needs `java_sdk`, `java_directory` and access to z/OS UNIX. Run the [self-test](deploy.md#zos-programs) first, which says what is missing: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The foot of a page no longer stands in a program that the model reads (proposed 2026-12-25)
+
+- Where a program in a manual runs over a page break, the model read the chapter's title as a line of it and could copy it. This
+  title, and the topic's beside it, is now [left out](agent.md#listing-titles) for the model.
+- You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A deploy says when the JOB statement names another test system (proposed 2026-12-26)
+
+- `job_card` may name the system on its `//*MAIN` line, as the example now does. A deploy prints a NOTE when that is not the name of the
+  system in the same block, because the jobs would run on the other one. Nothing is refused.
+- You do nothing, unless the NOTE is right.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Buttons for jobs and programs, and "my tasks" (proposed 2026-12-26)
+
+- Where jobs on a test system are on, the orders that fit an answer stand under it as buttons. A press sends the order as if the user had
+  typed it.
+- "my tasks" lists a user's programs on all systems, and the newest jobs apart.
+- You do nothing: the deploy installs the docs Pipe as always.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Hebrew sentences about passwords are read in their own order of words (proposed 2026-12-26)
+
+- The summary of a long chat, and the stored copy of questions, answers and rating comments, lose passwords that such sentences
+  announce. One that a sentence leaves open can stay. What was taken out before still is.
+- You do nothing. Records that are already stored stay as they are.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A site can describe a language of its own for programs (proposed 2026-12-26)
+
+- `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).
+  Without it nothing changes. It opens when its self-test has passed.
+- REXX, CLIST and COBOL are such files of ours now (`src/rosetta/coding_loop/languages/`), so a correction of one is a change of text.
+- For CLIST and COBOL too, a message against the program now counts behind line 2,001 of a data set, and no test passes where that data set is
+  missing or longer than 2 MB.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Reads of several z/OS names at once no longer hold each other up (proposed 2026-12-26)
+
+- Where the security product decides, a good name was told "too many names were refused" while others were still on their way. Now it waits for them. The limits are the same, and you do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Unused programs for measurements and upkeep are gone (proposed 2026-12-26)
+
+- Gone are release acceptance, the triage of missed questions, the failure and packing reports, review sheets, the builder of the
+  question sets, two coverage measures, the rename script, and a search server that the chart never started.
+- You do nothing: no deploy, ingest or answer uses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Every fault of the settings is named at once (proposed 2026-12-26)
+
+- `airgap:validate` stopped at the first wrong value in `airgap.env`. Now it prints a `FAIL:` line for each. Some checks still come
+  alone: first what it needs before that, such as `NAMESPACE`; last `SITE_EVAL_ARMS` and what only the chart refuses.
+- You do nothing: no key, default or message has changed. Five small things differ:
+- A key that is wrong itself gets its own line only. What depends on it is checked when it is right.
+- Some numbers may have more zeros in front: `ZOS_FTP_MAX_SESSIONS=008` was refused and means 8 now.
+- `airgap:config -- check` refuses `EMBED_TIMEOUT_S=0600`, as the deploy always did, and no longer breaks off at an endless number.
+- A wrong value under the old name `TOOL_RESEARCH_SPLUNK_PACED_CHECK` beside the new one stops a deploy and an ingest too, as `airgap:validate` always did.
+- `dist/rosetta-release-values.yaml` holds the same values in another order.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An answer says when the catalog shows no such data set (proposed 2026-12-26)
+
+- Where the security product decides and `dataset_list` is in `ZOS_READ_ENABLED_TOOLS`, a read says so in place of "not found, or may not be read".
+  It counts as a refused name as before.
+- The two limits on refused names may be 0, which is none ([when](deploy.md#zos-no-lists)). You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An FTP session no longer repeats what z/OS refused (proposed 2026-12-26)
+
+- After "not authorized" a session sends no other command of that kind. Before, an order that may not see its own job asked for it every second, and a
+  cleaning asked for each old data set. [Test the words](deploy.md#zos-no-lists) once by hand.
+- Old output of jobs on the spool goes with the cleaning, no longer with the next order. The first cleaning comes 10 minutes after the connector starts,
+  the others every 6 hours as before.
+- Run the site probe for a job by itself ([step 5](deploy.md#zos-read-deploy)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An ingest reads the new index once instead of twice (proposed 2026-12-26)
+
+- What an ingest takes unchanged from the serving index is now proven by the same read that seals the new one. The full read before the first
+  document is gone. The log shows the stages `seal` (passages, before the checks) and `receipt` (control records, after the source catalog).
+- If a passage taken over is not the one that was sealed, the log says `"action":"carry","result":"refused"`, and the same run embeds the documents
+  that differ before it switches; all that it took over when the serving index itself has changed ([how](ingest.md#carry-proof)). Before, a vector
+  that changed in the new index after the copy went live unnoticed.
+- Until that proof the publish state file is version 4, which an earlier release refuses. Before you go back to one, finish the ingest or
+  [remove the unfinished build](install_and_ops.md#remove-an-unpublished-build).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A read of Qdrant that fails no longer costs a finished build (proposed 2026-12-26)
+
+- If Qdrant did not answer at the moment when an ingest read under which model and rules an index was built, the ingest took it for an index
+  without that record. The unfinished build could then only be continued with `INGEST_REINGEST=true`, which embeds everything. Now the ingest
+  stops, and the same command goes on where it was.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A document damaged while an index is built costs that document, not the build (proposed 2026-12-26)
+
+- If a page number or a title was damaged in the new index after the ingest had checked the document, the ingest ended at the source
+  catalog, and so did every later one. Now it ends with the name of the document's file, and the same command embeds that document alone.
+- In a build that embeds everything, the last check used what had been read before the index build. Now it reads the passages again, without
+  their vectors.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 The extra processes of an ingest need less memory (proposed 2026-12-26)
+
+- With `INGEST_SEAL_READERS` or `INGEST_COPY_STREAMS` above 1, each of these processes kept pages in memory that it was done with, several
+  times what it needs. The ingest pod could be stopped for want of memory. Now a process lets go of each page at once.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An access label that breaks in a new index is found before the switch (proposed 2026-12-26)
+
+- If a stored access label broke after the ingest had set it, the index went live with the wrong label. Now the ingest ends with
+  `an access label did not read back from …; run again`, and the same command sets the label and embeds nothing. No search looks at labels yet.
+- What to do after `stored build content does not match its seal` stands in the [table of last log lines](install_and_ops.md#refusals-and-recovery).
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An ingest can delete the snapshots of older indexes (proposed 2026-12-26)
+
+- New key `INGEST_DROP_OLD_SNAPSHOTS`, off by default: an ingest takes no snapshot at its switch and deletes those of every older index, those
+  made by hand too ([what it does](deploy.md#drop-old-snapshots)). The older indexes stay.
+- Corrected in the [upgrade guide](install_and_ops.md#upgrade-across-a-rules-change): the index alone is the way back, not a snapshot of it.
+- You do nothing.
 
 Nothing is removed from the extension surface.

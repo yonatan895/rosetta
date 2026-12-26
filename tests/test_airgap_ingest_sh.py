@@ -132,7 +132,7 @@ until_there() { until [ -e "$1" ]; do /bin/sleep 0.02; done; }
 lasts() { : > "$1-lasts"; exec /bin/sleep 60; }
 case "$*" in
   *'get pvc ingest-work'*) echo persistentvolumeclaim/ingest-work ;;
-  *'get job ingest'*deletionTimestamp*) [ "$READ" != fails ] || exit 1; [ ! -e job ] || cat job ;;
+  *'get job ingest --ignore-not-found --request-timeout=30s '*deletionTimestamp*) [ "$READ" != fails ] || exit 1; [ ! -e job ] || cat job ;;
   *'get job ingest'*creationTimestamp*) echo 2026-01-02T03:04:05Z ;;
   *'get job ingest'*uncountedTerminatedPods*) printf %s "$COUNTERS" ;;
   *'get job ingest'*status.active*) printf %s "${COUNTERS%%\{*}" ;;
@@ -149,7 +149,7 @@ case "$*" in
   *'logs -f ingest-first') echo 'first pod failure'; : > first-followed; exit 1 ;;
   *'logs -f ingest-second') echo 'second pod progress'; lasts follower ;;
   *'logs job/ingest --tail=1 '*) printf 'earlier\n{"path": "x.pdf", "action": "upsert"}\033[2J\n' ;;
-  'delete --raw '*)
+  'delete --raw '*' --request-timeout=30s')
     [ "$DELETE" != lasts ] || lasts delete
     [ "$DELETE" != refused ] || exit 1
     [ "$DELETE" != raced ] || echo '0e000000-0000-4000-8000-00000000000e||' > job
@@ -157,11 +157,12 @@ case "$*" in
     # The Job stays until its pod, which may hold the publisher lock, has stopped.
     echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
   *'wait --for=delete job/ingest --timeout=300s '*) rm -f job ;;
-  'apply -f dist/ingest-rendered.yaml') [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
-  *'wait --for=condition=failed job/ingest '*)
+  'apply -f dist/ingest-rendered.yaml') [ ! -e job ] || exit 24; [ "$(tail -n1 bin/kubectl.lock)" = take ] || exit 25
+    echo "$NEW_UID||" > job ;;
+  *"wait --for=condition=failed job/ingest --timeout=${INGEST_TIMEOUT}s")
     [ "$OUTCOME" = fails ] || lasts failed
     until_there follower-lasts; until_there complete-lasts; ends Failed ;;
-  *'wait --for=condition=complete job/ingest '*)
+  *"wait --for=condition=complete job/ingest --timeout=${INGEST_TIMEOUT}s")
     [ "$DIST" != read-only ] || chmod 555 dist
     case "$OUTCOME" in
       completes) ends Complete ;;
@@ -555,8 +556,10 @@ def _patch(tree, patch):
 
 
 def test_ingest_sizing_equals_what_the_resource_patch_produced(ingest_tree):
+    """Neither run takes the digest that the caller's shell names: nothing has proven it."""
     jobs = []
-    for sizing in ((_patch(ingest_tree, _job(resources=SIZES)), ("CI_REHEARSAL", "1")), SIZING.items()):
+    for sizing in ((_patch(ingest_tree, _job(resources=SIZES)), ("CI_REHEARSAL", "1"),
+                    ("IMAGE_DIGEST_INGEST", "sha256:" + "1" * 64)), SIZING.items()):
         r = _run_ingest(ingest_tree, *sizing)
         assert r.returncode == 0, r.stderr
         jobs.append(rendered_container(_rendered(ingest_tree), "ingest"))

@@ -171,6 +171,8 @@ class _Ftp(FakeFTP):
 
 
 GONE = "not_readable: the target was not found, or the z/OS user may not read it"
+NOT_CATALOGED = ("not_cataloged: the catalog shows the z/OS user no such data set: it does not exist, or the user may "
+                 "not see it")
 IS_LIBRARY = "is_library: the data set is a library; name one member of it"
 NOT_LISTED = "not_on_spool: JES lists no such job for the z/OS user"
 OFFLINE = "not_online: z/OS data set is not confirmed on disk"
@@ -180,20 +182,20 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "names, one character %": ({"pattern": "PROD.%EXT"}, ("PROD.TEXT  sequential", "PROD.NEXT")),
     "names, everything": ({"pattern": "PROD.**"}, (
         "PROD.MIGRATED  not on disk", "PROD.TAPE  not confirmed on disk", "PROD.VSAM  not confirmed on disk")),
-    "names, none fits": ({"pattern": "PROD.NOPE.*"}, (GONE,)),
+    "names, none fits": ({"pattern": "PROD.NOPE.*"}, (NOT_CATALOGED,)),
     "members": ({"library": "PROD.LIB"}, ("$GAMMA", "ALPHA", "2026/11/02 09:14", "BETA")),
     "members by prefix": ({"library": "PROD.LIB", "prefix": "$G"}, ("$GAMMA",)),
     "members, none fits": ({"library": "PROD.LIB", "prefix": "ZZ"}, ("No member matches.",)),
     "members of an empty library": ({"library": "PROD.EMPTY.LIB"}, ("No member matches.",)),
     "members of a load library": ({"library": "PROD.LOAD"}, ("PGM1",)),
-    "members of a library not there": ({"library": "PROD.NOPE"}, (GONE,)),
+    "members of a library not there": ({"library": "PROD.NOPE"}, (NOT_CATALOGED,)),
     "members of a library not permitted": ({"library": "PROD.SECRET"}, (GONE,)),
     "read fixed records": ({"dataset": "PROD.TEXT.FIXED"}, ("FIRST LINE\n\nTHIRD [LINE] ^ HERE\nLAST",)),
     "read variable records": ({"dataset": "PROD.TEXT.VARY"}, ("SHORT\nWITH BLANKS AT END   \n\nEND",)),
     "read a member": ({"dataset": "PROD.LIB", "member": "$GAMMA"}, ("GAMMA TEXT",)),
     "read a member not there": ({"dataset": "PROD.LIB", "member": "NOPE"}, (GONE,)),
     "read a library without a member": ({"dataset": "PROD.LIB"}, (IS_LIBRARY,)),
-    "read a data set not there": ({"dataset": "PROD.NOPE"}, (GONE,)),
+    "read a data set not there": ({"dataset": "PROD.NOPE"}, (NOT_CATALOGED,)),
     "read a data set not permitted": ({"dataset": "PROD.SECRET"}, (GONE,)),
     "read a migrated data set": ({"dataset": "PROD.MIGRATED"}, (OFFLINE,)),
     "read a tape data set": ({"dataset": "PROD.TAPE"}, (OFFLINE,)),
@@ -489,6 +491,8 @@ def test_an_answer_is_taken_only_when_it_proves_itself(wired, capsys, operation:
         if expected == "failed":
             assert words == "upstream_error: z/OS request failed", where
             assert "mcp bridge: no usable answer from z/OSMF: " in said or name == "half", where
+        elif expected == "absent" and asked == "entry":  # a search that shows nothing says more than an error
+            assert words == (NOT_CATALOGED if status < 400 else GONE), where
         elif expected == "absent":
             assert (absent in words or words in (GONE, NOT_LISTED) or words.startswith("not_found: ")) and shown not in words, where
         else:
@@ -517,7 +521,7 @@ def test_a_data_set_that_only_begins_other_names_is_not_there(up) -> None:
     for style in ("book", "seen"):
         z, service = up(style)
         z.sets |= {name: DataSet(name) for name in ("PROD.GROUP.A", "PROD.GROUP.B", "PROD.GROUP.C")}
-        assert _words(_ask(service, dataset="PROD.GROUP")).startswith(GONE)
+        assert _words(_ask(service, dataset="PROD.GROUP")) == NOT_CATALOGED
         assert not any("/ds/" in path for _, path, _ in z.requests)
 
 

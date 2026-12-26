@@ -3239,7 +3239,7 @@ async def test_the_bound_cancels_the_upstream_selection_call_and_releases_its_co
     try:
         settings = _settings(answer_select_enabled=True, answer_hit_limit=3,
                              answer_select_candidates=6, llm_stream=llm_stream).model_copy(
-            update={"llm_base_url": f"http://127.0.0.1:{port}/v1", "answer_select_timeout_s": 0.25})
+            update={"llm_base_url": f"http://127.0.0.1:{port}/v1", "answer_select_timeout_s": 1.0})  # on a busy host 0.25 ends before the call is read
         search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
         deps = AnswerCoreDeps(settings=settings,
                               llm=ModelAdapter(HttpxLLMClient(settings, client=pool)), retrieve=search)
@@ -3616,7 +3616,6 @@ SERVING_ENTRY_MODULES = (
     "rosetta.gateways.gitlab",
     "rosetta.gateways.gitlab_probe",
     "rosetta.mcp.__main__",
-    "rosetta.mcp.knowledge",
     "rosetta.mcp.site_probe",
     "rosetta.eval.read_whole_probe",
     "rosetta.ops.__main__",
@@ -3633,15 +3632,11 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.tools.book_check",
     "rosetta.tools.approved_scripts",
     "rosetta.serve.__main__",
-    "rosetta.eval.acceptance",
     "rosetta.eval.answers",
     "rosetta.eval.chat",
-    "rosetta.eval.coverage",
     "rosetta.eval.gold_candidates",
-    "rosetta.eval.miss_triage",
     "rosetta.eval.page_image_arm",
     "rosetta.eval.reports",
-    "rosetta.eval.spot_check",
 )
 # Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
 # entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.

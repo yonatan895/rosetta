@@ -64,6 +64,17 @@ class ContextCheckTests(TestCase):
         self.workflow.write_text("x"*(ENTRY_BUDGET-agents), encoding="utf-8")
         self.assertFalse(any("entry path budget" in e for e in check(self.root)[0]))
 
+    def test_a_text_that_nobody_reads_to_its_end_is_refused_with_its_line(self):
+        half, cell = "word " * 60, "word " * 60
+        guide = self.root/"docs/guide.md"
+        guide.write_text(f'<a id="here"></a>{half}\n{half}\n- {half}\n- {half}\n{half} two\n| a | {cell}|\n| {cell} b | c |\n'
+                         f"```\n{half}{half}{half}\n```\n{half}\n", encoding="utf-8")
+        self.assertEqual([error.split(" words")[0] for error in check(self.root)[0]],
+                         ["docs/guide.md:4: paragraph of 122", "docs/guide.md:7: table cell of 61"])
+        (self.root/"docs/records").mkdir()
+        guide.rename(self.root/"docs/records/guide.md")
+        self.assertEqual(check(self.root)[0], [])
+
     def test_chain_includes_separators_and_client_limit(self):
         (self.root/"src").mkdir()
         (self.root/"src/AGENTS.md").write_text("x"*(CHAIN_BUDGET-8))

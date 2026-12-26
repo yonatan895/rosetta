@@ -24,6 +24,12 @@ from pydantic import BaseModel, Field, ValidationError
 from qdrant_client import models
 
 from rosetta.config import Settings, StagingSettings
+from rosetta.ingest.catalog import (
+    DATA_FIELDS,
+    SourceCatalogError,
+    accumulate_catalog_record,
+    agreed_labels,
+)
 from rosetta.ingest.chunk import Chunk
 from rosetta.ingest.qdrant_io import (
     check_collection_distribution,
@@ -48,6 +54,8 @@ _COMPLETION_KEYWORD_INDEXES = ("doc_id", "sha256", "rules_v", "generation_id", "
 
 # Text buffered by single-pass verification; documents past it verify by per-document scans.
 DEFAULT_VERIFY_TEXT_BUDGET_BYTES = 64 * 1024 * 1024
+# What a check of stored points reads.
+_VERIFIED_FIELDS = [*DATA_FIELDS, "rules_v", "text"]
 
 
 @dataclass(frozen=True)
@@ -119,7 +127,7 @@ class VerificationSnapshot:
     pair_counts: dict[tuple[str | None, str | None], int]
     pair_samples: dict[tuple[str | None, str | None], list[str]]
     doc_points: dict[tuple[str, str], _DocPointsSummary]
-    catalog_acc: dict[str, dict] | None = None
+    catalog_acc: dict[str, dict]
     catalog_error: str | None = None
 
     def has_stored_points(self, doc_id: str, source_rev: str) -> bool:
@@ -169,6 +177,8 @@ class VerificationSnapshot:
             return False
         if summary.sha256s != {sha256} or summary.rules_vs != {rules_v}:
             return False
+        if not _catalog_takes(self.catalog_acc.get(source_rev), marker.expected_chunks):
+            return False
         if summary.deferred:
             return verify_doc_points(
                 client,
@@ -194,25 +204,18 @@ def prefetch_verification_state(
     client: QdrantReader,
     settings: Settings,
     *,
-    include_catalog_fields: bool = False,
     completions: CompletionSnapshot | None = None,
     text_budget_bytes: int = DEFAULT_VERIFY_TEXT_BUDGET_BYTES,
     target_pairs: set[tuple[str, str]] | None = None,
 ) -> VerificationSnapshot:
     """Stream `<collection>` once (plus one `<collection>__completions` read)
-    to feed stale-marker, coverage, residue, and optional catalog checks."""
-    from rosetta.ingest.catalog import (
-        DATA_FIELDS,
-        SourceCatalogError,
-        accumulate_catalog_record,
-    )
-
+    to feed stale-marker, coverage, residue and catalog checks."""
     comp = completions if completions is not None else prefetch_completions(client, settings)
     collection = settings.qdrant_collection
     pair_counts: dict[tuple[str | None, str | None], int] = {}
     pair_samples: dict[tuple[str | None, str | None], list[str]] = {}
     doc_points: dict[tuple[str, str], _DocPointsSummary] = {}
-    catalog_acc: dict[str, dict] | None = {} if include_catalog_fields else None
+    catalog_acc: dict[str, dict] = {}
     catalog_error: str | None = None
 
     if not client.collection_exists(collection):
@@ -227,11 +230,6 @@ def prefetch_verification_state(
             catalog_error=catalog_error,
         )
 
-    fields = (
-        list(dict.fromkeys((*DATA_FIELDS, "rules_v", "text")))
-        if include_catalog_fields
-        else ["doc_id", "source_rev", "sha256", "rules_v", "text"]
-    )
     buffered_bytes = 0
     offset: int | str | uuid.UUID | None = None
     while True:
@@ -239,7 +237,7 @@ def prefetch_verification_state(
             collection,
             scroll_filter=None,
             limit=settings.ingest_scan_page_size,
-            with_payload=fields,
+            with_payload=_VERIFIED_FIELDS,
             offset=offset,
         )
         for p in page:
@@ -274,11 +272,10 @@ def prefetch_verification_state(
                             summary.buffered_bytes = 0
                             summary.deferred = True
 
-            if catalog_acc is not None and catalog_error is None:
-                try:
-                    accumulate_catalog_record(catalog_acc, payload)
-                except SourceCatalogError as exc:
-                    catalog_error = str(exc)
+            try:
+                accumulate_catalog_record(catalog_acc, payload)
+            except SourceCatalogError as exc:
+                catalog_error = catalog_error or str(exc)
 
         if offset is None or not page:
             break
@@ -619,9 +616,11 @@ def carry_marker(
     return marker
 
 
-def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) -> int:
-    """Remove carried markers bound to this staging; returns the count. A forced build must
-    re-embed what an earlier unforced attempt carried."""
+def delete_carried_completions(
+    client: QdrantPoints, settings: StagingSettings, revisions: frozenset[str] | None = None
+) -> int:
+    """Remove carried markers bound to this staging, all or those of `revisions`; returns the count.
+    A forced build must re-embed what an earlier unforced attempt carried."""
     name = completion_collection_name(settings)
     if not client.collection_exists(name):
         return 0
@@ -629,7 +628,7 @@ def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) 
         client,
         name,
         scroll_filter=None,
-        with_payload=["doc_id", "target_collection", "carried_from"],
+        with_payload=["doc_id", "source_rev", "target_collection", "carried_from"],
         page_size=settings.ingest_scan_page_size,
     )
     ids: list[int | str | uuid.UUID] = [
@@ -638,6 +637,7 @@ def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) 
         if (p.payload or {}).get("doc_id")
         and (p.payload or {}).get("target_collection") == settings.qdrant_collection
         and (p.payload or {}).get("carried_from")
+        and (revisions is None or (p.payload or {}).get("source_rev") in revisions)
     ]
     if ids:
         client.delete(name, points_selector=models.PointIdsList(points=ids), wait=True)
@@ -780,6 +780,12 @@ def _match_digests(
     return h_content.hexdigest() == content_digest
 
 
+def _catalog_takes(folded: dict | None, expected_chunks: int) -> bool:
+    """Whether the source catalog can take every point of a revision (it does not count one that it
+    cannot). What it refuses is not complete: each later run would skip the document and end there."""
+    return folded is not None and folded["count"] == expected_chunks and agreed_labels(folded) is not None
+
+
 def verify_doc_points(
     client: QdrantReader,
     settings: Settings,
@@ -800,7 +806,7 @@ def verify_doc_points(
         settings.qdrant_collection,
         scroll_filter=_rev_filter(doc_id, source_rev),
         limit=expected_chunks + 1,
-        with_payload=["sha256", "rules_v", "source_rev", "text"],
+        with_payload=_VERIFIED_FIELDS,
     )
     if len(scoped) != expected_chunks:
         return False
@@ -817,17 +823,21 @@ def _verify_batch(
 ) -> bool:
     ids: list[str] = []
     texts: dict[str, str] = {}
+    folded: dict[str, dict] = {}
     for p in points:
         payload = p.payload or {}
         if payload.get("sha256") != sha256 or payload.get("rules_v") != rules_v:
             return False
         if payload.get("source_rev") != source_rev:
             return False
+        with contextlib.suppress(SourceCatalogError):
+            accumulate_catalog_record(folded, payload)
         pid = str(p.id)
         ids.append(pid)
         texts[pid] = str(payload.get("text") or "")
     ids.sort()
-    return _match_digests(ids, texts, chunk_ids_digest, content_digest)
+    return (_catalog_takes(folded.get(source_rev), len(points))
+            and _match_digests(ids, texts, chunk_ids_digest, content_digest))
 
 
 def is_doc_complete(

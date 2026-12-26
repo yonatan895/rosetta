@@ -31,6 +31,7 @@ from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import (
     next_page,
+    rows_of,
     shown,
     told,
     told_delete,
@@ -45,8 +46,9 @@ if TYPE_CHECKING:
 
 PATH = "/jobs"
 WITHIN_S_MAX = 120.0
-# Results go by their age also where nobody orders another job.
-CLEAN_EVERY_S = 6 * 3600.0
+# Results go by their age also where nobody orders another job. The first time is soon: a connector can be started again more often than every
+# six hours, and only this cleaning takes old output from the spool. It is not at once, so that one that fails again and again sends no password.
+CLEAN_FIRST_S, CLEAN_EVERY_S = 600.0, 6 * 3600.0
 PARTS: dict[str, Part] = {"listing": "LIST", "messages": "MSGS", "source": "DSM", "log": "LOG"}
 
 
@@ -111,8 +113,8 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
             return read
         case "jobs":
             def listed() -> dict[str, Any]:
-                first, *rows = told_jobs(service.jobs(within_s=within_s))
-                return {"text": first, "lines": rows, "id": None}
+                first, *lines = told_jobs(jobs := service.jobs(within_s=within_s))
+                return {"text": first, "lines": lines, "id": None, "rows": rows_of(jobs)}
             return listed
         case "delete":
             job_id = named("id")
@@ -141,10 +143,11 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
 
 
 def _clean_by_age(service: JobService, wait: Callable[[float], object]) -> None:
+    wait(CLEAN_FIRST_S)
     while True:
-        wait(CLEAN_EVERY_S)
         gone = service.clean(within_s=60)
         log(f"system={service.name} cleaning deleted={gone}")
+        wait(CLEAN_EVERY_S)
 
 
 def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSystem], JobConnection]:
@@ -156,15 +159,13 @@ def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSyst
     return functools.partial(ZosmfJobSession, service=zosmf)
 
 
-def _programs(system: JobSystem, held: Mapping[str, Any] | None, config: FTPConfig) -> Programs | None:
+def _programs(system: JobSystem, held: Mapping[str, Any] | None, connect: Callable[[JobSystem], JobConnection]) -> Programs | None:
     """The programs that a model writes for this system, where its jobs block has them; else their package is not loaded."""
     if held is None:
         return None
-    if config.backend == ZOSMF:
-        raise ValueError("programs run over FTP only")
     from rosetta.coding_loop.service import programs_of
     try:
-        programs = programs_of(system, held, JobSession.open)
+        programs = programs_of(system, held, connect)
     except (KeyError, TypeError) as exc:
         raise ValueError("MCP_JOBS holds no programs block that the deployment renders") from exc
     programs.start()
@@ -173,8 +174,8 @@ def _programs(system: JobSystem, held: Mapping[str, Any] | None, config: FTPConf
 
 def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str,
           zosmf: ZosmfService | None = None) -> None:
-    system = job_system(text, config, breaker, sessions)
-    service, programs = JobService(system, _connect(config, zosmf)), _programs(system, json.loads(text).get("programs"), config)
+    system, connect = job_system(text, config, breaker, sessions), _connect(config, zosmf)
+    service, programs = JobService(system, connect), _programs(system, json.loads(text).get("programs"), connect)
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
 
     @app.post(PATH)

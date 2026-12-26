@@ -72,6 +72,7 @@ class SpoolFile:
     id: int
     ddname: str
     records: list[bytes]
+    step: str = "JES2"  # and behind it the step of its procedure, where it has one
 
 
 @dataclass
@@ -494,8 +495,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                      "program-name": "PGM", "completion": how} for n, (name, how) in enumerate(job.steps, 1)]
             return self._json(200, {**row, "retcode": job.ended or "null"})  # BOOK: the word, in an example
         if len(parts) == 3:
-            return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": "JES2", "byte-count": sum(map(len, f.records)),
-                                     "record-count": len(f.records)} for f in job.files])
+            return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": f.step.partition(" ")[0], "procstep": f.step.partition(" ")[2] or None,
+                                     "byte-count": sum(map(len, f.records)), "record-count": len(f.records)} for f in job.files])
         if parts[3] == "JCL":
             return self._content(variable(job.jcl), asked.get("fileEncoding", "IBM-1047"), fixed=True, chunked=True)
         file = next((f for f in job.files if str(f.id) == parts[3]), None)

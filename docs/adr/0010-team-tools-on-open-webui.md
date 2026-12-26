@@ -1,45 +1,32 @@
 # ADR-0010: Team tools on the same Open WebUI instance, through separate Team models
 
-- **Status:** accepted. The maintainer
-  accepted TD1 to TD5 on 2026-10-31, and TD6 to TD8 plus the ADR-0005 and
-  framework-reading rows below on 2026-11-02 (in session). This record **amends** [ADR-0007](0007-open-webui-docs-front-end.md)
-  (its decision paragraph, V2, R2, one no-go item and its reading of the
-  framework rule), item 6 and "What does not change" of
-  [ADR-0008](0008-open-webui-main-docs-platform.md), and the decision of
-  [ADR-0005](0005-answer-feedback-data-boundary.md), as listed under
-  "Amendments" below. Accepting it enables nothing: until the registration PR
-  (T4) merges, the chart keeps tool servers, tools and model connections off,
-  and that PR stays default-off. Amended by
-  [ADR-0014](0014-gitlab-team-token-gateway.md) (accepted 2026-12-07): the GitLab gateway
-  reads with one read-only team token instead of TD4's per-user tokens (named
-  exception E4) and may run in a bearer-secret caller mode (B1). Amended by
-  [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (approved by the
-  maintainer 2026-11-25 in session; accepted by merging): the Splunk gateway
-  searches through the site's Splunk MCP Server with an MCP-only token (TD7's
-  credential and go-live input 3), with an off switch for TD5's comment and
-  a bearer mode (B2, approved as a named exception). Amended by
-  [ADR-0017](0017-tool-directed-research.md) (accepted 2026-12-03, enables
-  nothing): the rejection of a repository-owned tool loop and the
-  framework-reading row are replaced for one bounded stage on the Docs
-  answer path, under the limits that record pins; TD1 holds as written
-  (nothing is attached to the Docs model in Open WebUI), and Team models are
-  unchanged. *Accepted 2026-12-03:* that record's
-  "Amendment: role-tiered capabilities" makes a stored model grant the
-  control between capability tiers on the Docs path (the trust-model
-  sentence on access grants) and takes TD7's "new decision" for groups with
-  different entitlements; Team models stay as written.
-  Status note 2026-11-25: the Splunk gateway's deployment pull request
-  does T4 registration for the Splunk gateway only, default off
-  ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is
-  pending. Open WebUI v0.13.4 cannot create a model from the environment,
-  so creating the Team model and setting `function_calling: native` is an
-  admin step. Tool-server and model grants name the team group by its Open
-  WebUI group id. The Kind `openwebui` lane's team-tools step runs T4's
-  acceptance checks as far as Kind can, in bearer mode against a fake Splunk
-  (first green 2026-11-25;
-  [team tools](../openwebui-dev.md#team-tools-lane)); the multi-turn TD8 trace
-  with a model-driven tool call, TD6 and oidc mode are not run. The decisions
-  below are unchanged.
+- **Status:** accepted. The maintainer accepted TD1 to TD5 on 2026-10-31, and TD6 to TD8 plus the ADR-0005 and
+  framework-reading rows below on 2026-11-02 (in session). This record **amends**
+  [ADR-0007](0007-open-webui-docs-front-end.md) (its decision paragraph, V2, R2, one no-go item and its reading of the
+  framework rule), item 6 and "What does not change" of [ADR-0008](0008-open-webui-main-docs-platform.md), and the
+  decision of [ADR-0005](0005-answer-feedback-data-boundary.md), as listed under "Amendments" below. Accepting it
+  enables nothing: until the registration PR (T4) merges, the chart keeps tool servers, tools and model connections off,
+  and that PR stays default-off.
+  - Amended by [ADR-0014](0014-gitlab-team-token-gateway.md) (accepted 2026-12-07): the GitLab gateway reads with one
+    read-only team token instead of TD4's per-user tokens (named exception E4) and may run in a bearer-secret caller
+    mode (B1).
+  - Amended by [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (approved by the maintainer 2026-11-25 in session;
+    accepted by merging): the Splunk gateway searches through the site's Splunk MCP Server with an MCP-only token (TD7's
+    credential and go-live input 3), with an off switch for TD5's comment and a bearer mode (B2, approved as a named
+    exception).
+  - Amended by [ADR-0017](0017-tool-directed-research.md) (accepted 2026-12-03, enables nothing): the rejection of a
+    repository-owned tool loop and the framework-reading row are replaced for one bounded stage on the Docs answer path,
+    under the limits that record pins; TD1 holds as written (nothing is attached to the Docs model in Open WebUI), and
+    Team models are unchanged. *Accepted 2026-12-03:* that record's "Amendment: role-tiered capabilities" makes a stored
+    model grant the control between capability tiers on the Docs path (the trust-model sentence on access grants) and
+    takes TD7's "new decision" for groups with different entitlements; Team models stay as written.
+  - Status note 2026-11-25: the Splunk gateway's deployment pull request does T4 registration for the Splunk gateway
+    only, default off ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is pending. Open WebUI v0.13.4
+    cannot create a model from the environment, so creating the Team model and setting `function_calling: native` is an
+    admin step. Tool-server and model grants name the team group by its Open WebUI group id. The Kind `openwebui` lane's
+    team-tools step runs T4's acceptance checks as far as Kind can, in bearer mode against a fake Splunk (first green
+    2026-11-25; [team tools](../openwebui-dev.md#team-tools-lane)); the multi-turn TD8 trace with a model-driven tool
+    call, TD6 and oidc mode are not run. The decisions below are unchanged.
 - **Context:**
   - ADR-0007 deferred team tools (Splunk, GitLab, mail) to their own ADR,
     "likely on a separate instance", and fixed the rule "this instance holds
@@ -56,18 +43,16 @@
     system_oauth`) and forwards the signed-in user's access token, never the ID
     token.
 - **Decision:**
-  1. **TD1, one instance, separate Team models.** Team tools run on the same
-     Open WebUI instance as the docs platform. Each tool set is offered only
-     through its own "Team" model, visible to the team group. The **Docs
-     model stays tool-free**: it is still only the hash-checked docs Pipe over
-     the agent, with no tool, tool server or Function attached. Mail, when it
-     is approved, is a separate Team model.
-     *(Amendment 2026-12-08, the maintainer's decision: "offered only
-     through" is a default, not a lock. A new chat with a Team model starts
-     with that model's tools only, but Open WebUI offers a tool server to any
-     chat of a user who holds its grant, and every team user holds every team
-     tool's grant. Open WebUI's built-in tools are turned off on each Team
-     model by an admin step.)*
+  1. **TD1, one instance, separate Team models.** Team tools run on the same Open WebUI instance as
+     the docs platform. Each tool set is offered only through its own "Team" model, visible to the
+     team group. The **Docs model stays tool-free**: it is still only the hash-checked docs Pipe
+     over the agent, with no tool, tool server or Function attached. Mail, when it is approved, is a
+     separate Team model.
+
+     *(Amendment 2026-12-08, the maintainer's decision: "offered only through" is a default, not a
+     lock. A new chat with a Team model starts with that model's tools only, but Open WebUI offers a
+     tool server to any chat of a user who holds its grant, and every team user holds every team
+     tool's grant. Open WebUI's built-in tools are turned off on each Team model by an admin step.)*
   2. **TD2, the agent image.** Each gateway is its own Deployment running the
      existing agent image with its own module entry point
      (`python -m mainframe_rag.gateways.<name>`). No new image, dependency,
@@ -87,30 +72,23 @@
      hash of the caller's `sub` and the request id in an SPL comment. The
      hash-to-user map exists only in the gateway's decision log. Raw identity
      never enters SPL or Splunk's `_audit`.
-  6. **TD6, single-audience gateway tokens (hard requirement).** The token a
-     gateway verifies carries exactly one audience, that gateway's own. It is
-     obtained by RFC 8693 token exchange or by AD FS on-behalf-of. Extra
+  6. **TD6, single-audience gateway tokens (hard requirement).** The token a gateway verifies carries exactly one
+     audience, that gateway's own. It is obtained by RFC 8693 token exchange or by AD FS on-behalf-of. Extra
      audiences on the Open WebUI token are not used. Every gateway entry point fixes `require_single_audience=True`
-     (not an operator setting): a token whose audience is not exactly this
-     gateway, including any multi-audience token, is refused. `audience` and
-     `accepted_audiences` name only this gateway, never Open WebUI or another
+     (not an operator setting): a token whose audience is not exactly this gateway, including any multi-audience
+     token, is refused. `audience` and `accepted_audiences` name only this gateway, never Open WebUI or another
      gateway.
-     *Reason:* TD4 presents the verified token to Vault, so any token Vault
-     accepts for a user can read that user's PAT. That PAT reaches more than
-     the gateway's capped tools and outlives the session. A token also valid
-     at the Splunk gateway or Open WebUI (the trial broker issued
-     `aud: ["gitlab-gateway","splunk-gateway"]`) would let a compromise of
-     either read every caller's PAT. A NetworkPolicy limiting Vault egress
-     to the GitLab gateway is defence in depth, not the control.
-     *Vault binding:* the JWT auth role the GitLab gateway logs in with sets
-     `bound_audiences` to the GitLab gateway's audience alone. Its
-     `user_claim` must give the same value, and so the same Vault entity
-     alias, in the user's enrollment login (when they store their PAT) and in
-     the gateway's login, because the identity-templated KV path is keyed on
-     it. A per-client identifier (an exchange may issue a new `sub`, and AD FS
-     identifiers can differ per client) would point the gateway at another
-     path. Site acceptance shows one user's enrollment write and the
-     gateway's read resolving to the same path.
+     - *Reason:* TD4 presents the verified token to Vault, so any token Vault accepts for a user can read that
+       user's PAT. That PAT reaches more than the gateway's capped tools and outlives the session. A token also
+       valid at the Splunk gateway or Open WebUI (the trial broker issued
+       `aud: ["gitlab-gateway","splunk-gateway"]`) would let a compromise of either read every caller's PAT. A
+       NetworkPolicy limiting Vault egress to the GitLab gateway is defence in depth, not the control.
+     - *Vault binding:* the JWT auth role the GitLab gateway logs in with sets `bound_audiences` to the GitLab
+       gateway's audience alone. Its `user_claim` must give the same value, and so the same Vault entity alias, in
+       the user's enrollment login (when they store their PAT) and in the gateway's login, because the
+       identity-templated KV path is keyed on it. A per-client identifier (an exchange may issue a new `sub`, and
+       AD FS identifiers can differ per client) would point the gateway at another path. Site acceptance shows one
+       user's enrollment write and the gateway's read resolving to the same path.
   7. **TD7, one Splunk service token, on a stated premise.** The Splunk
      gateway searches with one read-only service token for every caller. That
      is acceptable only because every team-group member has the same Splunk
@@ -169,11 +147,15 @@ Only the clauses below change, and only while `teamTools` is enabled.
 | Clause | Was | Now |
 |---|---|---|
 | ADR-0007 decision, last sentences | Team tools "likely on a separate instance"; "this instance holds no tool, tool server or model connection" | Team tools are on this instance (TD1). The **Docs model** holds no tool, tool server or Function. Tool servers exist only for Team models. |
-| ADR-0007 V2, model connections | no gateway or LiteLLM key, no OpenAI or Ollama connection; the only model is the docs Pipe | One OpenAI-compatible connection, to LiteLLM only, with Open WebUI's own per-leg key from a Secret, limited to the designated reasoning model. Its base model is selectable by no user directly; only Team models restricted to the team group use it. *(Amendment 2026-12-08: one connection entry while one gateway is on, and one entry per gateway, with the same endpoint and key and a model id per tool set, while several are on.)* |
+| ADR-0007 V2, model connections | no gateway or LiteLLM key, no OpenAI or Ollama connection; the only model is the docs Pipe | One OpenAI-compatible connection, to LiteLLM only, with Open WebUI's own per-leg key from a Secret, limited to the designated reasoning model. Its base model is selectable by no user directly; only Team models restricted to the team group use it. |
+| | | *(Amendment 2026-12-08: one connection entry while one gateway is on, and one entry per gateway, with the same endpoint and key and a model id per tool set, while several are on.)* |
 | ADR-0007 V2, tool servers | none | Tool servers come only from the environment (`TOOL_SERVER_CONNECTIONS`): repository-owned gateways, `type: mcp`, `auth_type: system_oauth`, granted to the team group. |
 | ADR-0007 R2, egress | agent Service, DNS, IdP | also the gateway Services and LiteLLM |
 | ADR-0007 no-go, "a model other than the agent becomes reachable" | any such model stops the platform | stops it unless it is the designated reasoning model, reached only through a Team model by team-group members |
-| ADR-0007, "Reading of no LangChain / second vector DB / new orchestration framework" | a pinned, unmodified third-party image may contain such libraries only while their features are off and outside every answer path (V1, V2) | Unchanged, with one exception: Open WebUI's built-in tool-calling loop is on (TD3), only in Team-model chats, only over the designated reasoning model through LiteLLM, only with the repository-owned gateways' read-only tools registered from the environment, and only in native function-calling mode (TD8). Nothing else in the image is turned on. *(Amendment 2026-12-08: "only" describes defaults an admin stores on the Team model's row, not locks: Team-model chats (a user who holds a tool server's grant can tick it in another chat), the calling mode (accepted 2026-11-25), and no tool other than the gateways' once the admin step has turned Open WebUI's built-in tools off on each Team model (the maintainer's decision of 2026-12-08).)* The rules still bind this repository's code, dependencies and the Docs answer path in full: no orchestration framework (LangChain, LlamaIndex or another) is added to this repository or the agent image the gateways run, and no repository-owned tool loop exists. |
+| ADR-0007, "Reading of no LangChain / second vector DB / new orchestration framework" | a pinned, unmodified third-party image may contain such libraries only while their features are off and outside every answer path (V1, V2) | Unchanged, with one exception: Open WebUI's built-in tool-calling loop is on (TD3), only in Team-model chats, only over the designated reasoning model through LiteLLM, only with the repository-owned gateways' read-only tools registered from the environment, and only in native function-calling mode (TD8). Nothing else in the image is turned on. |
+| | | *(Amendment 2026-12-08: "only" describes defaults an admin stores on the Team model's row, not locks: Team-model chats (a user who holds a tool server's grant can tick it in another chat),* |
+| | | *the calling mode (accepted 2026-11-25), and no tool other than the gateways' once the admin step has turned Open WebUI's built-in tools off on each Team model (the maintainer's decision of 2026-12-08).)* |
+| | | The rules still bind this repository's code, dependencies and the Docs answer path in full: no orchestration framework (LangChain, LlamaIndex or another) is added to this repository or the agent image the gateways run, and no repository-owned tool loop exists. |
 | ADR-0005 decision ("only in the feedback store"), as amended by ADR-0007 | Open WebUI chat history may hold question, answer and excerpt text | It may also hold tool output (Splunk events, GitLab content) returned in Team-model chats, as user session state under ADR-0007 S1 to S4, not quality records. Telemetry still holds no content. Enabling it at a site waits for go-live item 6. |
 | ADR-0008 item 6 | no tool, tool server or model connection until this ADR | as this table |
 | ADR-0008, "What does not change" | "The Pipe is the only model. Open WebUI never reaches Qdrant or a gateway." | The Pipe is the only **Docs** model. Open WebUI never reaches Qdrant; it reaches LiteLLM and the team-tool gateways only for Team models. |

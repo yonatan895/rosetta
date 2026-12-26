@@ -36,6 +36,8 @@ with open(os.environ["KC_LOG"], "a") as log:
 path = pathlib.Path(os.environ["SECRET_FILE"])
 secret = json.loads(path.read_text()) if path.exists() else None
 verb = argv[2]
+if verb == os.environ.get("REFUSED"):
+    sys.exit("Forbidden")
 if verb == "get" and argv[3] == "secret":
     if secret:
         data, notes = secret["data"], secret["metadata"].get("annotations", {})
@@ -159,6 +161,18 @@ def test_rotate_refuses_another_secret_name_before_any_change(tree):
     result = _run(tree, "rotate", "--confirm", "other")
     assert result.returncode != 0 and "E_QDRANT_KEYS_CONFIRM" in result.stderr
     assert _writes(tree) == []
+
+
+@pytest.mark.parametrize(("command", "verb"), [(["create"], "create"), (["adopt"], "annotate"), (["rotate", "--confirm", SECRET], "patch")],
+                         ids=["create", "adopt", "rotate"])
+def test_a_write_that_the_cluster_refuses_is_never_told_as_done(tree, command, verb):
+    """Whoever reads "Rotated" throws the old keys away."""
+    if command != ["create"]:
+        _existing(tree)
+    before = _secret(tree)
+    result = _run(tree, *command, REFUSED=verb)
+    assert result.returncode != 0 and "E_QDRANT_KEYS_WRITE" in result.stderr
+    assert (_secret(tree), [line for line in result.stdout.splitlines() if line.startswith("==>")]) == (before, [])
 
 
 def test_the_read_calls_a_secret_whole_only_with_both_keys_and_local_yaml(tree):

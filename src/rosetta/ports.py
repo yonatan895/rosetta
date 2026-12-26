@@ -130,6 +130,8 @@ class QdrantReader(Protocol):
 class QdrantPoints(QdrantReader, Protocol):
     """Read surface plus collection/alias/snapshot administration and point writes; writer only."""
 
+    def count(self, collection_name: str, *, exact: bool = True) -> models.CountResult: ...
+
     def create_collection(
         self,
         collection_name: str,
@@ -218,9 +220,15 @@ class QdrantShardRecovery(Protocol):
         location: str,
         *,
         api_key: str | None = None,
+        checksum: str | None = None,
         priority: models.SnapshotPriority | None = None,
         wait: bool = True,
     ) -> bool | None: ...
+
+
+@runtime_checkable
+class QdrantPeer(QdrantReader, QdrantShardRecovery, Protocol):
+    """One direct peer endpoint read from and asked to recover."""
 
 
 @runtime_checkable

@@ -10,22 +10,24 @@ next yes.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from rosetta.coding_loop import proposal, texts
-from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable
+from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable, checksum
+from rosetta.coding_loop.described import described
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.gateway import GatewayModel
 from rosetta.coding_loop.language import Language
-from rosetta.coding_loop.languages import language
+from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import POLL_S, Loop, Model, place, what_failed
 from rosetta.coding_loop.prompt import Prompt
@@ -33,7 +35,7 @@ from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
 from rosetta.coding_loop.store import Damaged, Run, TaskStore, Why, WorkerHeld, Yes
 from rosetta.config import Settings
 from rosetta.zos_jobs.connection import LINK_ERRORS, JobConnection, NotSent, log
-from rosetta.zos_jobs.form import check_programs
+from rosetta.zos_jobs.form import PATHS, check_programs
 from rosetta.zos_jobs.system import JobSystem
 
 # How a part of an answer is shown, and its lines: a sentence of ours ("say"), our text form in a block ("form"), what was read from the
@@ -51,8 +53,15 @@ _CODE_RE = re.compile(rf"[0-9a-f]{{{CODE_CHARS}}}")
 _TRY_ID = "J00T0000"
 
 
-def _copying(one: Language) -> Trial:
-    return Trial(one, one.copies, one.start(one.copies), input=("1", "2"))
+def _trial(one: Language, program: tuple[str, ...]) -> Trial:
+    return Trial(one, program, one.start(program), input=("1", "2"))
+
+
+def _tries(one: Language) -> Iterator[tuple[str, Trial, Ran]]:
+    """What the self-test runs in a language: its name, the run, and how it must end."""
+    yield f"a run of a {one.title} program", _trial(one, one.copies), Ran.ENDED
+    if one.errs:
+        yield f"a fault in a {one.title} program is seen", _trial(one, one.errs), Ran.REFUSED
 
 
 def _say(text: str) -> Answer:
@@ -113,7 +122,13 @@ class Programs:
             log(f"system={self.system} programs: the store failed: error={type(exc).__name__} at {place(exc)}")
             return _say(texts.NO_STORE.format(system=self.system))
 
+    def _closed(self, store: TaskStore, name: str) -> Answer | None:
+        spoken = language(name)
+        return None if store.proven(name, spoken.own) else _say(texts.NOT_TRIED.format(title=spoken.title, system=self.system))
+
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
+        if closed := self._closed(store, name):
+            return closed
         try:
             request, tests = proposal.read(text)
             agreement = Agreement.propose(self.system, name, request, tests or (), self._limits)
@@ -123,6 +138,8 @@ class Programs:
         return _proposal(agreement)
 
     def _agree(self, store: TaskStore, owner: str, code: str) -> Answer:
+        if (waits := store.waits(owner, code)) and (closed := self._closed(store, waits.agreement.language)):
+            return closed
         yes = store.agree(owner, code)
         if yes is Yes.RUN_GOES_ON:
             return _say(texts.told_run_goes_on(store.going(owner), self.system))
@@ -142,11 +159,11 @@ class Programs:
 
     def _list(self, store: TaskStore, owner: str, *, mine: bool) -> Answer:
         if not (listed := store.newest(owner, texts.LISTED, mine=mine)):
-            return _say((texts.NONE_OF_YOURS if mine else texts.NONE).format(system=self.system, orders=self._orders()))
+            return _say((texts.NONE_OF_YOURS if mine else texts.NONE).format(system=self.system, orders=self._orders())) | {"rows": []}
         parts: list[Part] = [("say", [(texts.YOURS if mine else texts.LIST).format(system=self.system)]), ("form", texts.told_list(listed))]
         if any(one.mine and one.state == "working" for one in listed) and (task := store.find(owner)) is not None:
             parts.append(("say", [texts.told_progress(task, store.before(task.id), store.now())]))
-        return {"parts": parts}
+        return {"parts": parts, "rows": texts.rows_of(listed)}
 
     def _result(self, store: TaskStore, owner: str, code: str | None) -> Answer:
         task = store.find(owner, code)
@@ -164,8 +181,9 @@ class Programs:
         parts: list[Part] = [("say", [texts.told_end(task)] + ([] if found else [texts.MEANS]))]
         if found:
             parts += [("say", [texts.FOUND.format(n=version.n)]), ("data", found.split("\n"))]
-        parts += [("say", [texts.PROGRAM.format(n=version.n)]), (language(task.agreement.language).tag, version.program.split("\n")),
-                  ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
+        spoken = language(task.agreement.language)
+        parts += [("say", [texts.PROGRAM.format(n=version.n)]), (spoken.tag, version.program.split("\n")),
+                  *([("say", [spoken.use])] if spoken.use else []), ("say", [texts.RUNS]), ("form", texts.evidence(task, version)), *agreed]
         # All of it was read from the system by then.
         return {"parts": parts, "at": f"{datetime.fromtimestamp(task.ended, UTC):%Y-%m-%dT%H:%M:%SZ}"}
 
@@ -187,7 +205,7 @@ class Programs:
 
     def jcl(self) -> list[str]:
         """The job of one run in each language, with an example id and no random number. Nothing is sent."""
-        return [line for one in self._runs.languages.values() for line in self._runs.jcl("J00A0000", "0" * 16, _copying(one))]
+        return [line for one in self._runs.languages.values() for line in self._runs.jcl("J00A0000", "0" * 16, _trial(one, one.copies))]
 
     def check(self, within_s: float) -> tuple[list[str], bool]:
         """Whether the store can be written and the model answers: what the self-test of the jobs cannot see."""
@@ -202,20 +220,37 @@ class Programs:
         return lines, good
 
     def try_runs(self, within_s: float) -> tuple[list[str], bool]:
-        """For each language one line on a run of a program that copies its input, sent and read as those of a task, and whether all were
-        good. They show what the self-test of the jobs cannot: the path of the runs, what makes a program ready and starts it, and to which
-        system the jobs come. None is sent without a second left, or when it could meet something of the one before."""
+        """For each language a line on a run of a program that copies its input, sent and read as those of a task, and on one that has a fault
+        where the system may go on behind it, and whether all were good. They show what the self-test of the jobs cannot: the path of the
+        runs, what makes a program ready and starts it, to which system the jobs come, and that such a fault is seen. None is sent without a
+        second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in self._runs.languages.values():
-                told, fine = "not tried", False
-                if free and until - time.monotonic() > 1:
-                    told, fine, free = self._tried(_copying(one), until)
-                lines.append(f"a run of a {one.title} program: {told}")
-                good = good and fine
+            for one in sorted(self._runs.languages.values(), key=self._open):  # first those that wait for it
+                passed = True
+                for what, trial, ends in _tries(one):
+                    told, fine = "not tried", False
+                    if free and until - time.monotonic() > 1:
+                        told, fine, free = self._tried(trial, ends, until)
+                    lines.append(f"{what}: {told}")
+                    passed = passed and fine
+                if passed and one.own:
+                    try:
+                        self._opened().prove(one.name, one.own)
+                    except Exception as exc:  # noqa: BLE001 - as in `check`
+                        lines.append(f"what is kept of the self-test of {one.title}: failed: {what_failed(exc)}")
+                        passed = False
+                good = good and passed
         return lines, good
 
-    def _tried(self, trial: Trial, until: float) -> tuple[str, bool, bool]:
+    def _open(self, one: Language) -> bool:
+        """Whether programs are written in it. A store that fails keeps no language from its self-test, and `check` tells of it."""
+        try:
+            return self._opened().proven(one.name, one.own)
+        except Exception:  # noqa: BLE001 - as in `check`
+            return False
+
+    def _tried(self, trial: Trial, ends: Ran, until: float) -> tuple[str, bool, bool]:
         """What to tell of the run, whether it was good, and whether another one with its id can follow and may end otherwise."""
         run = Run(_TRY_ID, 1, 0, secrets.token_hex(8).upper(), time.time(), None, None, quiet=False)
         try:
@@ -225,7 +260,7 @@ class Programs:
                 run = replace(run, number=at.submit(run, trial))
                 seen = self._seen(at, run, trial, until)
                 log(f"system={self.system} programs: self-test run={run.id} job={run.number} ran={seen.ran}")
-                good = (seen.ran, seen.return_code, seen.output) == (Ran.ENDED, 0, trial.input)
+                good = seen.ran is ends and seen.unknown is None and (ends is Ran.REFUSED or (seen.return_code, seen.output) == (0, trial.input))
                 left, _ = at.clear(replace(run, over=seen.ran is not Ran.NOT_KNOWN))
                 if good:
                     at.drop(run)
@@ -236,8 +271,10 @@ class Programs:
             return f"failed: {what_failed(exc)}", False, False
         if not good or left:
             free = not left and seen.ran is not Ran.ELSEWHERE and seen.unknown is not Unknown.NO_END
-            return f"failed: {texts.told_try(run, seen, self._runs.sysname, left)}", False, free
-        return f"ok, on {self._runs.sysname}", True, True
+            return f"failed: {texts.told_try(run, seen, self._runs.sysname, left, errs=ends is Ran.REFUSED)}", False, free
+        # What was seen of a fault is what the model gets, so an operator can tell whether a site's own language names the right line.
+        saw = ": " + " ".join(map(str.strip, seen.said)) if ends is Ran.REFUSED else ""
+        return f"ok, on {self._runs.sysname}{saw}", True, True
 
     def _seen(self, at: RunSession, run: Run, trial: Trial, until: float) -> Evidence:
         while (seen := at.look(run, trial)) is None:
@@ -292,7 +329,10 @@ class Programs:
 
 def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[JobSystem], JobConnection]) -> Programs:
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
+    paths = {name: held[name] for name in PATHS if name in held}
     check_programs(prefix=held["prefix"], sysname=held["sysname"], languages=held["languages"], results=system.results,
-                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"])
-    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [language(name) for name in held["languages"]])
+                   tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], described=held["described"], paths=paths)
+    for name, one in held["described"].items():
+        KNOWN[name] = replace(described(name, one), own=checksum(json.dumps(one, sort_keys=True)) if name in held["own"] else "")
+    runs = RunJobs(system, connect, held["prefix"], held["sysname"], [KNOWN[name] for name in held["languages"]], paths=paths)
     return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))

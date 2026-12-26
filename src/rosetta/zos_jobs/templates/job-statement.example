@@ -1,5 +1,6 @@
 //@JOB@ JOB (ACCOUNT),'@ID@',CLASS=A,MSGCLASS=X,
-//             MSGLEVEL=(1,1),LINES=(50,CANCEL),SYSTEM=TESTSYS
+//             MSGLEVEL=(1,1),LINES=(50,CANCEL)
+//*MAIN SYSTEM=TESTSYS,FAILURE=CANCEL
 //* The service puts the job's name in the first place and its id in
 //* the second. All other values are the site's. The names differ, so
 //* jobs run beside one another: JES lets jobs of one name wait for
@@ -25,14 +26,15 @@
 //*           listing has about 20 thousand lines. The service reads at
 //*           most 8 MB, about 60 thousand lines, so 50 leaves room for
 //*           the listing and still ends a job that runs away.
-//* SYSTEM    the test system by name, or another one can run the job.
+//* SYSTEM    the test system by its own name (SYSNAME), or another
+//*           one can run the job. JES3 reads it on //*MAIN, as here,
+//*           or on the JOB statement. For JES2 write it there:
+//*           ...,SYSTEM=TESTSYS
 //*
 //* Under JES3 its statements MAIN, FORMAT, NET, NETACCT and OPERATOR
-//* may follow here. The other way to name the system is one of them:
-//*   //*MAIN SYSTEM=TESTSYS
-//* A value in both places (z/OS 2.2 JCL Reference): for SYSTEM and
-//* LINES the JOB statement wins (pages 676 and 428), for CLASS
-//* //*MAIN does (page 668).
+//* may stand behind the JOB statement. A value in both places (z/OS
+//* 2.2 JCL Reference): for SYSTEM and LINES the JOB statement wins
+//* (pages 676 and 428), for CLASS //*MAIN does (page 668).
 //* After a system failure JES3 starts a job again, cancels it or holds
 //* it, as FAILURE= of //*MAIN or else the job class says (page 670).
 //* These jobs may start again: each first deletes what an earlier run
@@ -40,17 +42,19 @@
 //*
 //* If programs that a model wrote run on this system too (programs: in
 //* the systems file), their jobs get this same statement. Then:
-//* FAILURE   the line //*MAIN FAILURE=CANCEL is required, so that JES3
-//*           starts no such job again. For JES2 it is a comment, and
-//*           the class must be one that JES2 does not start again. A
-//*           job that starts again all the same ends before the
-//*           program: a data set that it makes exists already.
-//* SYSTEM    say it here, in one of the two ways above. On a system
-//*           that is not named as "sysname" says, a job starts no
-//*           program, and its user's task ends with that.
-//* MSGLEVEL  (1,1) if results are read from the spool: a program's
-//*           return code is the one in the job log. Without it
-//*           nothing is known of a run.
+//* FAILURE   CANCEL on //*MAIN is required, so that JES3 starts no
+//*           such job again. JES2 reads the line as a comment or
+//*           passes over this word, so there the class must be one
+//*           that is not started again. A job that starts again all
+//*           the same ends before the program: a data set that it
+//*           makes exists already.
+//* SYSTEM    say it, with the name in "sysname". On a system that has
+//*           another one a job starts no program, and its user's task
+//*           ends with that.
+//* MSGLEVEL  (1,1) is required if results are read from the spool: a
+//*           program's return code is the one in the job log.
+//* TIME      processor time of the whole job, as in TIME=(1,0). The
+//*           steps of a program in JCL have no other limit.
 //* COND      must not be there: it could end a run before its result
 //*           is written down.
 //* CLASS     better one of its own with one initiator and a short

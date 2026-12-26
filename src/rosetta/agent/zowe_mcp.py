@@ -57,6 +57,7 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_online": ("not_online", "z/OS data set is not on disk"),
     "is_library": ("is_library", "z/OS data set is a library and no member was named"),
     "not_on_spool": ("not_on_spool", "z/OS JES lists no such job"),
+    "not_cataloged": ("not_cataloged", "z/OS catalog shows no such data set"),
     "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),

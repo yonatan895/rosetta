@@ -2,6 +2,7 @@ import ast
 import collections
 import os
 import re
+import socketserver
 import subprocess
 import sys
 import tomllib
@@ -30,12 +31,36 @@ def test_no_file_holds_a_conflict_that_a_merge_left():
     assert (found.stdout, found.returncode) == ("", 1)
 
 
+def test_a_script_that_goes_on_after_it_refused_fails_the_test_that_ran_it():
+    """See tests/helpers_refusals.py. A test that reads only the message of a refusal passes when the run goes on."""
+    def ran(*lines, code):
+        body = "".join(f"echo 'FAIL: {line}' >&2; " for line in lines)
+        return subprocess.run(["sh", "-c", f"{body} exit {code}"], check=False, capture_output=True, text=True).returncode
+
+    found = "rendered Qdrant release refused: "  # one check prints such a line for each thing it finds
+    for lines, code, why in ((["a"], 0, "ended with 0"), (["a", "b"], 1, "went on"), (["a", f"{found}1", "b"], 1, "went on")):
+        with pytest.raises(AssertionError, match=why):
+            ran(*lines, code=code)
+    assert [ran("a", code=2), ran("a", "a", code=1), ran(f"{found}1", f"{found}2", "b", code=1)] == [2, 1, 1]
+    with pytest.raises(AssertionError, match="ended with 0"):
+        subprocess.run(["sh", "-c", "echo ::error::a >&2"], check=False, capture_output=True, text=True)
+
+
+def test_a_client_that_hangs_up_on_a_stand_in_server_writes_into_no_other_test(capsys):
+    for fault, shown in ((ConnectionResetError(), False), (BrokenPipeError(), False), (ValueError("seen"), True)):
+        try:
+            raise fault
+        except (OSError, ValueError):
+            socketserver.BaseServer(("", 0), None).handle_error(None, ("127.0.0.1", 1))
+        assert ("Exception occurred" in capsys.readouterr().err) is shown
+
+
 def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     """Root-relative paths of files importing litellm (strings/URLs do not count)."""
     bad = []
     for p in paths:
         text = p.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(text)) if "litellm" in text else ():
+        for node in ast.walk(ast.parse(text)) if re.search(r"\b(?:import|from)\b(?:.|\\\n)*?\blitellm", text) else ():
             imported = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
@@ -90,14 +115,16 @@ def test_litellm_is_only_imported_by_the_gateway_only_hooks():
 ORT_OPT_OUT = "ORT_DISABLE_TELEMETRY"
 
 
-@pytest.mark.parametrize("ambient", [None, "0", ""], ids=["unset", "set-to-0", "set-empty"])
-@pytest.mark.parametrize(
-    "first_import", ["rosetta.agent.app", "rosetta.ingest.run_ingest", "tests.conftest"])
+@pytest.mark.parametrize(("first_import", "ambient"), [
+    ("rosetta", None), ("rosetta", "0"), ("rosetta", ""), ("tests.conftest", "0")])
 def test_processes_that_load_the_embedding_runtime_leave_no_usage_files(tmp_path, first_import, ambient):
-    """The agent and ingest images start by importing their module and pytest by importing the
-    conftest; the first sparse embedding imports fastembed. onnxruntime loads with them and, unless
-    its opt-out is already in force, writes a device id and a usage-event queue under HOME that
-    longer-lived processes send. The opt-out is forced, so no ambient value brings the files back."""
+    """The agent and ingest images start by importing a module of the package, so the package itself comes
+    first, and pytest by importing the conftest; the first sparse embedding imports fastembed. onnxruntime
+    loads with them and, unless its opt-out is already in force, writes a device id and a usage-event queue
+    under HOME that longer-lived processes send. The opt-out is forced, so no ambient value brings the files
+    back, and nothing else in the package touches it."""
+    assert [path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*.py")
+            if ORT_OPT_OUT in path.read_text(encoding="utf-8")] == ["src/rosetta/__init__.py"]
     home = tmp_path / "home"
     home.mkdir()
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin",
@@ -236,8 +263,6 @@ CITATION_LINES = (
      "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
     ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
      "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
-    ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
-     "adjudication note written into the golden corpus; the builder rewrites the holdout pin"),
     ("tests/test_license_inventory.py", r"issuecomment-\d+",
      "asserts the approval references the licence inventory records"),
     ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
@@ -292,8 +317,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'tool call may go out with no token (#1088 item 3)'): 1,
     ('scripts/run_local_stack.sh',
      "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
-    ('src/rosetta/eval/miss_triage.py',
-     'no selected answer row carries final_hits: the report predates #1191 or was '): 1,
     ('src/rosetta/ingest/placement.py',
      '(snapshot-gated replica/rebuild migration, issue #360) — '): 1,
     ('src/rosetta/ingest/publish.py',
@@ -322,12 +345,20 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      '#1193'): 1,
     ('tests/test_map_values.py',
      "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
-    ('tests/test_miss_triage.py',
-     'predates #1191'): 1,
 }
 
 
+# What every citation holds. Each starts with fixed letters, so a search of a whole file costs little.
+CITATION_HINTS = tuple(map(re.compile, (r"#\d{3}", r"ssues?[ /]\d", r"pull/\d", r"PRs? \d")))
+
+
+def _may_cite(text: str) -> bool:
+    return any(hint.search(text) for hint in CITATION_HINTS)
+
+
 def _citation_spans(line: str) -> list[re.Match[str]]:
+    if not _may_cite(line):
+        return []
     spared = [m.span() for p in NOT_CITATION for m in p.finditer(line)]
     return [m for m in CITATION.finditer(line)
             if not any(a <= m.start() and m.end() <= b for a, b in spared)]
@@ -366,7 +397,7 @@ def _citation_violations(root: Path) -> list[str]:
         except (UnicodeDecodeError, FileNotFoundError):
             continue
         used: collections.Counter[str] = collections.Counter()
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(text.splitlines() if _may_cite(text) else (), 1):
             found = _citation_spans(line)
             if not found or any(p == path and rx.search(line) for p, rx in lines):
                 continue

@@ -21,6 +21,7 @@ from rosetta.mcp.bridge import FTPConfig, SessionCall, current_call_deadline
 from rosetta.mcp.directory import parse_dataset_entry
 from rosetta.mcp.ftp_backend import (
     FTPSession,
+    _files_left_out,
     _is_level2_header,
     _names_a_job,
     _parse_job_line,
@@ -90,12 +91,15 @@ def _quoted(name: str) -> str:
 
 
 class JobSession:
+    job_text = NETWORK_CODE_PAGE  # and that of every data set
+
     def __init__(self, system: JobSystem, ftp: Any, config: FTPConfig) -> None:
         self._system = system
         self._ftp = ftp
         self._reader = FTPSession(ftp, config)
         self._mode: Literal["SEQ", "JES"] | None = None  # as the server confirmed it last; None: not known
         self._filtered = False
+        self._told = False  # that a list of files was not whole
         self._slot: SessionCall | None = None
 
     @classmethod
@@ -169,7 +173,7 @@ class JobSession:
         except _LINK_ERRORS as exc:
             raise NotSent(_reply_code(exc)) from exc
         with conn:
-            conn.sendall("".join(f"{line}\r\n" for line in lines).encode("latin-1"))
+            conn.sendall("".join(f"{line}\r\n" for line in lines).encode(self.job_text))
             if isinstance(conn, ssl.SSLSocket):
                 conn.unwrap()
         reply: str = self._ftp.voidresp()
@@ -231,9 +235,13 @@ class JobSession:
             raise ReplyLost(answered=True)
         return listed_job_id(known[1].upper())
 
-    def find(self, name: str, job_id: str) -> str | None:
+    def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
         """Not known: over FTP a job is asked for by its number only."""
         return None
+
+    @property
+    def jobs_refused(self) -> bool:
+        return any(verb != "SITE" and mode == "FILETYPE=JES" for verb, mode in self._ftp.refused)
 
     def back_to_data_sets(self) -> None:
         """After a submit. Not confirmed, the session reads nothing more, and `usable` says so."""
@@ -318,7 +326,7 @@ class JobSession:
         self._switch("JES")
         lines: list[str] = []
         try:
-            _list(self._ftp, f"LIST {number}", lines.append)
+            reply = _list(self._ftp, f"LIST {number}", lines.append)
         except ftplib.error_perm as exc:
             if _reply_code(exc) != "550":
                 raise
@@ -333,13 +341,17 @@ class JobSession:
         if rows[0]["name"] != name:
             raise NotOurs
         files: dict[str, int] = {}
-        by_step: dict[tuple[str, str], tuple[int, ...]] = {}
+        by_step: dict[tuple[str, str, str], tuple[int, ...]] = {}
         for line in lines:
             if found := _parse_spool_table_line(line):
-                files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
-                step = (line.split()[1], found[1])
-                by_step[step] = (*by_step.get(step, ()), found[0])
-        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step=by_step)
+                files[found.ddname] = found.spool_id  # of two with one name, the later: a job that was started again has written both
+                key = (found.step, found.within, found.ddname)
+                by_step[key] = (*by_step.get(key, ()), found.spool_id)
+        unread, cut = _files_left_out(lines, reply)
+        if (unread or cut) and not self._told:
+            self._told = True  # once: a job is looked at every few seconds
+            log(f"job={number} the list of its files is not whole: rows not read: {unread}, cut by the server: {cut}")
+        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step=by_step, whole=not (unread or cut))
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """`each_line` of one output file of a job that `spool_job` found."""
@@ -372,22 +384,23 @@ class JobSession:
         return True
 
 
-def _list(ftp: Any, command: str, on_line: Callable[[str], Any]) -> None:
-    """A LIST that finds nothing can be answered at once with its final reply (IP User's Guide, "JES examples"), where
+def _list(ftp: Any, command: str, on_line: Callable[[str], Any]) -> str:
+    """The final reply. A LIST that finds nothing can be answered with it at once (IP User's Guide, "JES examples"), where
     ftplib would wait for another one."""
     before, send = vars(ftp).get("sendcmd"), ftp.sendcmd
 
     def watched(sent: str) -> str:
         reply: str = send(sent)
         if sent == command and reply.startswith("2"):
-            raise _OnlyReply
+            raise _OnlyReply(reply)
         return reply
 
     ftp.sendcmd = watched
     try:
-        ftp.retrlines(command, on_line)
-    except _OnlyReply:
-        pass
+        final: str = ftp.retrlines(command, on_line)
+        return final
+    except _OnlyReply as only:
+        return str(only)
     finally:
         if before is None:
             del ftp.sendcmd

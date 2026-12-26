@@ -70,6 +70,7 @@ class _Bm25:
         self.read = []
 
     def _encode(self, name, texts, weight):
+        assert texts, "the encoder is asked for nothing"
         for text in texts:
             self.read.append((name, text))
             words = sorted({sum(ord(c) << i for i, c in enumerate(word)) for word in text.split()})

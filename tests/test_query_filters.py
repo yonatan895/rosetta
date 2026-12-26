@@ -21,7 +21,6 @@ from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.identifier_lookups import run_identifier_lookups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import Settings
-from rosetta.eval.identifier_coverage import identifier_coverage, not_found_as_written
 from rosetta.ingest.bounds import EmbedInputTooLarge
 from rosetta.ingest.embed import HashEmbedder, VllmEmbedder
 from rosetta.ports import AsyncReaderAdapter, DenseUnavailable
@@ -759,10 +758,9 @@ def test_a_search_by_words_alone_keeps_the_identifier_filter_and_says_what_it_wa
     assert held == []  # nothing to score further passages by
 
 
-def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on():
-    """The eval's text-free count on one synthetic log: ordinary retrieval of the derived query
-    supplies 11 of the 17 identifiers the collection documents (the derived query carries the first 12,
-    one of them undocumented); one exact lookup each supplies all 17."""
+def test_lookups_supply_every_documented_identifier_of_a_pasted_log():
+    """Ordinary retrieval of the derived query supplies 11 of the 17 identifiers the collection documents
+    (the derived query carries the first 12, one of them undocumented); one exact lookup each supplies all 17."""
     ids = [f"ZZQ{100 + i}I" for i in range(20)]
     undocumented = ["ZZQ105I", "ZZQ113I", "ZZQ118I"]
     points = [_stored(i + 1, f"{mid}\nExplanation: original synthetic entry.", message_ids=[mid], doc_id="SA22-0001-00" if i < 10 else "SA22-0002-00")
@@ -783,13 +781,11 @@ def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on():
         off = RetrievalResult(*await async_search(client, embedder, "c", derive_retrieval_query(log, settings),
                                                   limit=settings.answer_hit_limit, settings=settings))
         on = await run_identifier_lookups(log, off, lookup=lookup, product=None, version=None, settings=settings)
-        return off, on, await not_found_as_written(log, lookup, settings=settings)
+        return off, on
 
-    off, on, not_found = asyncio.run(run())
-    assert sorted(i.value for i in not_found) == undocumented
-    for result, supplied in ((off, 11), (on, 17)):
-        assert identifier_coverage(log, result.hits, not_found).as_dict() == {
-            "identifiers": 20, "in_evidence": supplied, "not_found_as_written": 3}
+    off, on = asyncio.run(run())
+    supplied = [{mid for mid in ids if any(hit.text.startswith(mid) for hit in result.hits)} for result in (off, on)]
+    assert (len(supplied[0]), supplied[1]) == (11, set(ids) - set(undocumented))
     assert on.hits[: len(off.hits)] == off.hits  # ordinary hits first, untouched
 
 

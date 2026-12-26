@@ -187,8 +187,14 @@ def test_load_missing_artifacts_fails_closed(load_tree):
 
 
 def test_load_corrupted_checksum_fails(load_tree):
+    """The archive still reads as the image that the manifest names: only its checksum shows that it has changed.
+    A listed member that is not there is no less a refusal."""
     _make_artifacts(load_tree / "dist")
-    (load_tree / "dist" / TAR["qdrant"]).write_bytes(b"corrupt\n")
+    away = (load_tree / "dist/sbom.json").rename(load_tree / "sbom.json")
+    _refused_before_any_push(load_tree, "sbom.json: No such file")
+    away.rename(load_tree / "dist/sbom.json")
+    with (load_tree / "dist" / TAR["qdrant"]).open("ab") as archive:
+        archive.write(bytes(512))
     refused = _refused_before_any_push(load_tree, "computed checksum did NOT match")
     assert "qdrant-image.tar: FAILED" in refused.stdout
 
@@ -511,6 +517,8 @@ def test_load_verifies_optional_signed_member_like_the_others(load_tree):
     copy alone."""
     bundle, registry = load_tree / "bundle", f"{REGISTRY}/team"
     _make_artifacts(bundle, optional=("openwebui", "openwebui_proxy"))
+    (load_tree / "dist").mkdir()  # what lies here from an older bundle is not looked at
+    (load_tree / "dist/SHA256SUMS").touch()
     options = f"--dest-cert-dir /certs --authfile /a.json --format v2s2 --src-tls-verify=false --tmpdir {load_tree}"
     run = _run_load(load_tree, AIRGAP_BUNDLE_DIR=str(bundle), INTERNAL_REGISTRY=registry, INSECURE_REGISTRY="true",
                     SKOPEO_ARGS=options)

@@ -1676,6 +1676,7 @@ def test_a_field_line_longer_than_the_form_is_measured_and_never_scanned():
     """Scanning it first made the cost of a long line grow with its square."""
     from rosetta.ingest.text_doc import header_fields
 
+    assert header_fields([_T, *_LINES, *HDR_BODY]) == header_fields([_T, *_LINES, *HDR_BODY[:4]]) != (), "it ends at the empty line"
     lines: list = [_T, _LINES[0], _MeasuredOnly(), _LINES[2]]
     assert header_fields(lines) == ()
 

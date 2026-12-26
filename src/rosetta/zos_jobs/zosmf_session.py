@@ -15,6 +15,7 @@ import contextlib
 import http.client
 import json
 import re
+import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -65,6 +66,7 @@ _NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4
 # Every status there is. The book writes null for one that "cannot be determined", and that is no sign that a job still runs.
 _STATUSES: Final = frozenset({"INPUT", "ACTIVE", "OUTPUT"})
 _JCL_MAX_BYTES: Final = 64 * 1024
+_FIND_AGAIN_S = 2.0
 _CODE_RE = re.compile(r"CC ([0-9]{1,5})")
 _ABEND_RE = re.compile(r"ABEND ?(S[0-9A-F]{3}|U[0-9]{4})")
 
@@ -96,6 +98,8 @@ def _shown(line: bytes) -> str:
 class ZosmfJobSession(ZosmfSession):
     """The work of one call. A data set request takes one of the process's few places and gives it back at once, so a job that is waited
     for holds none; a question about jobs takes none, because z/OSMF starts no address space for it."""
+
+    job_text = "ASCII"  # which other characters its request takes, and with which header, only a real z/OSMF can show
 
     def __init__(self, system: JobSystem, service: ZosmfService) -> None:
         super().__init__(service)
@@ -267,7 +271,7 @@ class ZosmfJobSession(ZosmfSession):
         """One request, whatever comes of it. Nothing was sent only where the server was not reached, let nobody in or says by its numbers
         that the reader got no job. Any other end may have left the job there: z/OSMF also answers with an error when
         the job is in and only its status did not come in time."""
-        job = "\n".join(lines).encode("ascii")
+        job = "\n".join(lines).encode(self.job_text)
         try:
             conn = self._connected()
         except ZosBackendError as exc:
@@ -288,12 +292,16 @@ class ZosmfJobSession(ZosmfSession):
             raise NotSent(str(answer.status))
         raise ReplyLost(answered=True)
 
-    def find(self, name: str, job_id: str) -> str | None:
-        for row in self._job_rows(owner=self._system.user.name, prefix=name)[0]:
-            number = _text(row, "jobid")
-            if batch_job_number(number) is not None and self._names_id(_job_path(name, number), job_id):
-                return listed_job_id(number)
-        return None
+    def find(self, name: str, job_id: str, within_s: float = 0.0) -> str | None:
+        until = time.monotonic() + within_s
+        while True:
+            for row in self._job_rows(owner=self._system.user.name, prefix=name)[0]:
+                number = _text(row, "jobid")
+                if batch_job_number(number) is not None and self._names_id(_job_path(name, number), job_id):
+                    return listed_job_id(number)
+            if time.monotonic() + _FIND_AGAIN_S > until:
+                return None
+            time.sleep(_FIND_AGAIN_S)
 
     def _names_id(self, path: str, job_id: str) -> bool:
         jcl = b""
@@ -320,13 +328,17 @@ class ZosmfJobSession(ZosmfSession):
                 raise NotOurs
             if (status := _text(row, "status")) not in _STATUSES:
                 raise self._unusable("job", field="status", value=status or "null")
-            files = self._files_of(path)[0] if status == "OUTPUT" else []
+            files, more = self._files_of(path) if status == "OUTPUT" else ([], False)
         except SourceNotFound:
             return None
         files.sort(key=lambda file: file["id"])  # of two with one name, the later: a job that was started again has written both
+        by_step: dict[tuple[str, str, str], tuple[int, ...]] = {}
+        for file in files:
+            key = (_text(file, "stepname"), _text(file, "procstep"), _text(file, "ddname"))
+            by_step[key] = (*by_step.get(key, ()), file["id"])
         ended = _text(row, "retcode")
         return _ListedJob(number, status, ended if ended not in ("", "NULL") else None, {_text(file, "ddname"): file["id"] for file in files},
-                          told=_told(row), path=path, records={file["id"]: file.get("record-count") for file in files})
+                          told=_told(row), by_step=by_step, whole=not more, path=path, records={file["id"]: file.get("record-count") for file in files})
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         assert isinstance(job, _ListedJob)
@@ -347,6 +359,8 @@ class ZosmfJobSession(ZosmfSession):
         return False
 
     # ---- FTP needs these
+
+    jobs_refused = False
 
     def back_to_data_sets(self) -> None:
         """No mode to leave."""

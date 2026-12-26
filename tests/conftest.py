@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socketserver
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,6 +21,10 @@ from qdrant_client import models
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
+
+from tests.helpers_refusals import ends_where_it_refuses
+
+subprocess.run = ends_where_it_refuses(subprocess.run)
 
 
 def _connect_again_at_once() -> None:
@@ -60,6 +65,10 @@ def _let_no_commit_wait_for_the_disk() -> None:
     import sqlite3
 
     class Connection(sqlite3.Connection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            super().execute("PRAGMA synchronous=OFF")  # `journal_mode=WAL` of a new file waits too, and comes first
+
         def execute(self, sql, *parameters):
             if sql.startswith(("PRAGMA journal_mode=", "PRAGMA synchronous=")):  # a change of the journal waits too
                 done = super().execute("PRAGMA synchronous=OFF")
@@ -118,6 +127,23 @@ def _let_a_server_answer_and_stop_at_once() -> None:
 
 
 _let_a_server_answer_and_stop_at_once()
+
+
+def _let_no_client_that_hangs_up_write_into_another_test() -> None:
+    """The thread of a stand-in server can outlive its test. When its client is gone it printed that to stderr,
+    where a later test found it in the output of its own program. Any other fault is still shown."""
+    import socketserver
+
+    real = socketserver.BaseServer.handle_error
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ConnectionError):
+            real(self, request, client_address)
+
+    socketserver.BaseServer.handle_error = handle_error
+
+
+_let_no_client_that_hangs_up_write_into_another_test()
 
 
 class _HermeticAsyncQdrant:

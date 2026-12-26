@@ -386,6 +386,10 @@ class TaskStore:
         agreed to last, else the newest proposal. Raises `Damaged`."""
         return self._read(f"{_MEANT} ORDER BY {_FIRST}", (owner, code))
 
+    def waits(self, owner: str, code: str) -> Task | None:
+        """The user's proposal with this code, also beside a task with the same one. Raises `Damaged`."""
+        return self._read(f"{_MEANT} AND state = 'proposed' ORDER BY {_FIRST}", (owner, code))
+
     def newest(self, owner: str, most: int, *, mine: bool) -> tuple[Listed, ...]:
         """This user's tasks and proposals, and unless `mine` also what others agreed to, the newest first."""
         with self._lock:
@@ -418,6 +422,19 @@ class TaskStore:
                                         " AND (other.agreed, other.rowid) < (one.agreed, one.rowid)", (task_id,)).fetchone()[0])
 
     # What needs no owner, because it shows nothing
+
+    def proven(self, language: str, own: str) -> bool:
+        """Whether programs may be written in a language: it is one of ours, or `own`, the checksum of the site's description, is that with which
+        it has passed its self-test."""
+        if not own:
+            return True
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = ?", (f"proven:{language}",)).fetchone()
+        return row is not None and row["value"] == own
+
+    def prove(self, language: str, own: str) -> None:
+        with self._writing() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"proven:{language}", own))
 
     def purge(self) -> int:
         """Delete every task that is older than `keep_days` and not at work, with all that belongs to it. How many went. One that has
@@ -499,6 +516,9 @@ class Work:
 
     def now(self) -> float:
         return self._store.now()
+
+    def proven(self, language: str, own: str) -> bool:
+        return self._store.proven(language, own)
 
     def next(self) -> str | None:
         """The task at work that was agreed to first."""

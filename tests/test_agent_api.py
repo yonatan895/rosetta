@@ -667,7 +667,7 @@ def test_answer_script_block_passes_through_unvalidated(client, monkeypatch):
     assert "SA22-9999-99" not in body["answer"]
 
 
-def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch):
+def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch, caplog):
     class NotReady:
         status_code = 503
         text = "Internal Server Error: secret bits"
@@ -676,12 +676,8 @@ def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch):
         async def get(self, *a, **k):
             return NotReady()
 
-    class Boom:
         async def post(self, *a, **k):
             raise RuntimeError("vllm said: token=abc")
-
-        def close(self):
-            pass
 
     monkeypatch.setattr(app_mod, "http", NotReadyPool())
     monkeypatch.setattr(app_mod.settings, "embed_base_url", "http://embed.internal/v1")
@@ -691,6 +687,7 @@ def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch):
     body = resp.json()
     assert body["qdrant"] is False and body["embed"] is False
     assert "secret bits" not in resp.text and "token=abc" not in resp.text
+    assert '"embed_error": "RuntimeError"' in caplog.text and "token=abc" not in caplog.text
     assert set(body) == {"status", "qdrant", "embed", "representation", "rerank"}
     assert body["rerank"] is None
 
@@ -722,7 +719,7 @@ def test_router_and_http_exception_errors_use_fixed_envelopes(client):
      ValueError("budget invariant violated: internal detail")),
 ], ids=["response-construction", "prompt-build"])
 def test_unhandled_error_returns_internal_shape(
-    monkeypatch, servable_representation_gate, path, seam, error
+    monkeypatch, servable_representation_gate, capfd, path, seam, error
 ):
     """ServerErrorMiddleware re-raises after the 500 is sent, so the client must not
     surface that re-raise."""
@@ -743,6 +740,8 @@ def test_unhandled_error_returns_internal_shape(
     assert resp.status_code == 500
     assert resp.json() == {"code": "internal", "message": "internal error"}
     assert str(error) not in resp.text
+    logged = "".join(capfd.readouterr())
+    assert "unhandled" in logged and str(error) not in logged, logged
 
 
 def test_healthz_qdrant_unready_structured(client, monkeypatch):
@@ -1559,7 +1558,7 @@ def test_error_shape_is_structured(client, monkeypatch):
     assert set(body) == {"code", "message"}
 
 
-UNSEARCHABLE_QUERIES = ["   ", "\t\n", "\x00x", "a\x1bb"]
+UNSEARCHABLE_QUERIES = ["   ", "\t\n", "\x00x", "CANARY\x1bb"]
 
 
 @pytest.mark.parametrize(
@@ -1567,7 +1566,7 @@ UNSEARCHABLE_QUERIES = ["   ", "\t\n", "\x00x", "a\x1bb"]
     [("/v1/search", {}), ("/v1/answer", {}), ("/v1/answer", {"stream": True})],
     ids=["search", "answer", "answer-sse"],
 )
-def test_blank_or_control_query_refused_before_any_work(client, monkeypatch, path, extra):
+def test_blank_or_control_query_refused_before_any_work(client, monkeypatch, caplog, path, extra):
     search = MagicMockSearch()
     llm = FakeLLM()
     monkeypatch.setattr(app_mod, "retrieve_search", search.search)
@@ -1576,6 +1575,7 @@ def test_blank_or_control_query_refused_before_any_work(client, monkeypatch, pat
         resp = client.post(path, json={"query": query, **extra})
         assert resp.status_code == 422, repr(query)
         assert resp.json() == {"code": "invalid_request", "message": "request body failed validation"}
+    assert caplog.text.count("query_unsearchable") == len(UNSEARCHABLE_QUERIES) and "CANARY" not in caplog.text
     assert search.calls == []
     assert llm.calls == 0
 
@@ -3758,7 +3758,7 @@ async def test_httpx_llm_client_chat_stream_empty_content_recovers_via_post():
     assert items[1]["usage"].total_tokens == 8
 
 
-def test_overlong_query_fails_closed_before_retrieval(client, monkeypatch):
+def test_overlong_query_fails_closed_before_retrieval(client, monkeypatch, caplog):
     called = []
     orig = app_mod.retrieve_search
 
@@ -3770,6 +3770,7 @@ def test_overlong_query_fails_closed_before_retrieval(client, monkeypatch):
     resp = client.post("/v1/search", json={"query": "x" * 2001})
     assert resp.status_code == 422
     assert resp.json() == {"code": "invalid_request", "message": "request body failed validation"}
+    assert '"chars": 2001' in caplog.text and "xxx" not in caplog.text
     assert called == []
     assert client.post("/v1/search", json={"query": "x" * 2000}).status_code == 200
 

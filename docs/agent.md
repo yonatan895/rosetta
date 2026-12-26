@@ -43,10 +43,6 @@ inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Rout
 
 `page_start` and `page_end` count the pages of the PDF from 0, `physical_page_…` and `physical_pages` from 1.
 
-`python -m rosetta.mcp.knowledge` offers search, evidence and sources as [MCP tools](evidence-contract.md) (`knowledge_search`,
-`evidence_read`, `sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions and ends an idle one after
-`KNOWLEDGE_MCP_SESSION_TTL_S` (1800). It passes on `traceparent` and `tracestate`, never a caller's credentials.
-
 **The index check.** Before any embedding or model call, every route that searches checks that the served index was built for the agent's
 settings. The turn then stays with that index. A check is reused for 5 seconds, so a switch of the index shows after that. An index
 that does not fit, or an empty one, gives `representation_unavailable` ([serving contract](#serving-contract)).
@@ -158,9 +154,10 @@ The agent hands a record over once, beside the answer. A full queue or a failed 
 never delays or fails an answer; the record is then lost.
 
 <a id="saved-text-screening"></a>
-**Passwords** are taken out of the stored copy of a record and of a rating's comment (`feedback/screen.py`). One that nothing
-announces, such as a word alone on a line, is not found. A text that cannot be screened is not stored. Neither is a text over 16,000
-characters that takes more than 0.25 seconds, because the screen holds up every running turn.
+**Passwords** are taken out of the stored copy of a record and of a rating's comment (`feedback/screen.py`), those that English and
+Hebrew sentences announce by the rule of the [chat summary](#chat-auto-compact). One that nothing announces, such as a word alone on
+a line, is not found. A text that cannot be screened is not stored. Neither is a text over 16,000 characters that takes more than
+0.25 seconds, because the screen holds up every running turn.
 
 <a id="live-and-failed-turns"></a>
 **Live and failed turns.** A turn that read z/OS, Splunk or GitLab, the later turns of its chat, and a turn that ended in an error leave
@@ -373,6 +370,12 @@ the question after the excerpts; `chat_first` is described [below](#chat-first).
   (`agent/prompt_frames.py`).
 - Only the excerpts left in the final prompt may be [cited](#5-citation-validation). Earlier answers of a chat are
   conversation, not evidence. The example citation in the closing instruction is an invented one.
+
+<a id="listing-titles"></a>
+**A page break inside a listing** (proposed 2026-12-25). Manuals print the chapter's title, often with the topic's, at the foot
+of a page. The stored text keeps both, so a program that runs over a page break holds them, and a model copies what it is shown.
+Between lines of code the model is therefore not shown the title of the passage's chapter, nor the topic's title beside it. A
+topic's title alone stays, because it can be a statement. Stored text, search, citations and positions do not change.
 
 **The budget.** A prompt may take `LLM_MAX_MODEL_LEN` less `LLM_RESERVED_OUTPUT_TOKENS`, less the thinking reserve for the
 question's [complexity](#query-complexity), less 128 tokens. A larger reserve therefore leaves less room for excerpts and chat.
@@ -652,7 +655,7 @@ run, and no model is called.
 |---|---|
 | JCL | columns and continuation, statement form and names, quotes and parentheses, duplicate DD names in a step, pairs of IF/ENDIF and PROC/PEND |
 | REXX | comments, quotes, pairs of DO/SELECT and END |
-| HLASM | columns 16, 71 and 72; in a complete module also double labels, names that are not defined and a missing END |
+| HLASM | columns 16, 71 and 72; in a complete module also the form of labels, double labels, names that are not defined and a missing END |
 | C | comments, quotes, braces and brackets |
 
 - *The section* says what was checked, what was not and why, and at most 10 findings for each script. A rule that cannot be sure
@@ -665,6 +668,15 @@ run, and no model is called.
 - *Records.* The log line counts `script_checks` and `script_findings`. Citations, `verification_state`, `script` and
   `script_review_required` do not change. When the check itself fails, the answer has no section and the log has
   `script check failed (<type>)`.
+
+**The repair of the form** (`agent/script_repair.py`) puts HLASM, REXX and JCL right without a model: lines in; lines out, in words
+what was changed, and what the check still finds. It starts only at a finding of the check or at a line of more than 80 characters,
+so every other text stays as it is. The [coding loop](adr/0028-coding-loop.md) uses it. In an answer of the chat no script is changed.
+
+*What it changes* is only what can be read in one way. It moves an operand, a remark, a mark in column 72, a label or a comment,
+divides a line, and adds an `EQU` for a register name and `DS 0H` to a label that stands alone and that a branch goes to. Numbers in
+columns 73 to 80 stay there; an exec with one in its first line, or one that reads its own lines, is not changed. What the text says
+stays the same, and everything else stays a finding.
 
 ## 6. Lifespan, pools, timeouts
 
@@ -859,9 +871,8 @@ This section says what the logs may hold and which lines other programs read. Sp
 [metric contract](metric-contract.md).
 
 A log line is one JSON object (`logs.py`), and one about a request has `request_id` and `action`; the warning of an optional stage that
-failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The MCP servers over
-HTTP (`python -m rosetta.mcp`, `python -m rosetta.mcp.knowledge`) do so for warnings and errors; their own lines, such as
-`mcp tools/call name=…`, are plain text.
+failed has only a `message`. The first lines of a start are plain text. The feedback service logs the same way. The z/OS bridge over
+HTTP (`python -m rosetta.mcp`) does so for warnings and errors; its own lines, such as `mcp tools/call name=…`, are plain text.
 
 **Never in a log or a span:** the text of a question, prompt, excerpt or answer, headers, secrets, messages of exceptions, and on spans
 names of documents. An error is logged by its class name, an unhandled one also with file, function and line of each frame, because the
@@ -1673,7 +1684,8 @@ that is covered by the summary.
 - Below the model's text, code adds the manual pages that earlier answers cited (40), the names of live reads (24) and up to
   2,000 characters of identifiers and data set names. [limits.yaml](deploy.md#limits-file) can raise the first and the last. At a site
   with [several z/OS systems](#several-zos-systems) it also adds the system that the user named last.
-- Passwords that a word on their line announces become `(credential removed)`. One that nothing announces can stay.
+- Passwords that a word on their line announces, or a Hebrew sentence in its own order of words, become `(credential removed)`. One
+  that nothing announces, or that a sentence leaves open, can stay.
 - The block is text from the client. It enters the prompt as data, at most a quarter of the threshold long, and never as an
   excerpt: a page that only the summary names cannot be cited.
 
@@ -1884,7 +1896,7 @@ This section says what happens to a pasted screenshot. Images are off by default
 ## Open WebUI docs Pipe (front end)
 
 The Pipe is the Open WebUI function that gives the users the agent as three chat models. It translates between Open WebUI and
-the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
+the agent's streaming `POST /v1/chat` and keeps no state of its own. The only copy is
 `charts/rosetta/files/openwebui/docs_pipe.py`. The chart ships it, and `airgap:deploy` installs it and compares its SHA-256
 (`provision_pipe.py`). There is no other chat: while Open WebUI is down, users have none
 ([ADR-0018](adr/0018-retire-operator-console.md)).
@@ -1894,7 +1906,8 @@ the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
 - It is written for Open WebUI **0.13.4**. A new version is a change of its own: raise `OPEN_WEBUI_VERSION` and the line
   `required_open_webui_version` together, and run the Pipe tests against the new interface.
 - It imports only the standard library, `httpx` and `pydantic`, and has no `requirements:` line, because Open WebUI would
-  install packages when it loads the file.
+  install packages when it loads the file. Two of Open WebUI's own tables are imported where they are used: groups for the
+  [statement](#user-groups), chats for the [buttons](#task-buttons). A failure there costs no answer.
 - It cannot import the agent. What it copies from there (headers of a citation list, progress kinds, the summary block) is held
   equal by tests.
 - It calls only the agent: one call for a question, or two when [the connection was lost](#asking-once-more). No model, no tool,
@@ -1945,6 +1958,7 @@ the agent's streaming `POST /v1/chat` and keeps no state. The only copy is
   so they do not come back as history.
 - *A failure* after some text ends with the incomplete status, one before any text with `Request failed`. When the agent sent
   [the passages it had found](#passages-of-a-failed-answer), these follow as a list and as sources.
+- *Buttons* under an answer about a job, a program or a goal: [the orders that fit next](#task-buttons).
 - *The answer reference.* With [ratings](#openwebui-ratings) on, a complete answer ends with `` Answer reference: `<id>` ``, the only
   way for the rating to know its answer. Turns that are not recorded get none. The line is removed before the chat is sent again.
 
@@ -2099,10 +2113,10 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 - **Only a person starts a job.** Code reads the order from the newest message, which must be the order alone beside its code block. No model, read text or earlier message can start one. A message that holds an order and more, or that starts like one and names a permitted system, is answered with how to write one, and nothing is sent. Any other message is an ordinary question.
 - **The source is sent as it stands.** When it is not certain where a code block begins and ends, nothing is sent.
 - **No default system.** Without one the answer asks which. For an id it is the system of the chat's last job when that has this id, else the only one open to the user.
-- **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
+- **Who.** The user needs a group of the `jobs` block; the groups that permit z/OS reads do not count. This is checked at every order and every reading. Others who order an assembly or a disassembly, or ask for [their tasks](#my-tasks), read "Jobs on z/OS are not open to you."; what else they write is an ordinary question. Whoever may order can see and delete every job of this service there. Only a streaming question from the docs Pipe without images can be an order.
 - **Never sent twice.** Neither the agent nor the Pipe repeats an order. When its outcome is not known, the answer says so and how to look. "Regenerate", or two models side by side, are two orders. At a site with jobs the Pipe also does not ask a question with a word like "assemble" again after a lost connection.
 - **Time.** An answer waits up to 45 s for the job and then gives the id to ask with.
-- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true`.
+- **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true` and the [orders](#task-buttons) that fit next.
 - **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
 <a id="programs"></a>
@@ -2114,20 +2128,42 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST` or `new hlasm program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST`, or `clist`, `hlasm`, `cobol`, `jcl`, `java` or [the site's own language](deploy.md#site-languages) in its place, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
-| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run |
+| `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run; for JCL also how to run it in a job of your own |
 | `stop program`, `delete program CODE` | no further job is sent; all that is kept of one that has ended goes |
 
 - **Only the line with the code starts anything.** The code is the beginning of the checksum of all that was shown. A bare "yes" is answered with the line to write. No model has a tool for any of this.
-- **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are.
+- **The language is always named.** Without one, or with one that is not set for this system, the answer says which there are. One that the site
+  describes itself is closed until its self-test has passed with that description, and the answer says so.
+- **Java** is Java 8. A program reads the test's input from `System.in` and writes to `System.out`; its exit status is the return code. The compiler's errors are a finding like any other. If the user of the
+  jobs has no access to z/OS UNIX, or the directory or the SDK is missing, the task stops after one job and says which. That is no fault of the program: [an operator sets it up](deploy.md#zos-programs).
 - **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
 - **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
   the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a proposal is its owner's until the yes, a test that is held back is shown to nobody from then until the end, an order may leave out the only
   permitted system, and every order can be sent twice and does nothing twice.
 - **The agent holds nothing.** Each order reads or writes the connector's store and is answered at once; the work goes on there, whatever happens to the chat. Nothing comes by itself: the user asks.
   If the agent is lost during an order, the docs Pipe [asks once more](#asking-once-more), because its step is `planning` and not `job`.
+
+<a id="task-buttons"></a>
+### Buttons and one list for every kind of task
+
+**Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own. **Decision owners:**
+`agent/job_orders.py` (which orders fit), `agent/my_tasks.py` (the list, and the form in which each kind of task gives its lines).
+
+**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop. What a
+user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for follow-ups, five at most and a stop last,
+because Tab writes the first into the empty field. A press sends the order as the user's next message, and it is checked like a typed
+one. A saved chat keeps them with the answer.
+
+<a id="my-tasks"></a>
+**`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
+programs of each system, each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
+day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer in 20 seconds
+is named, and so is one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
+
+**Another kind of task** names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key
@@ -2196,7 +2232,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 
 | Tool | On z/OS |
 |---|---|
-| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works |
+| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works or z/OS answers "not authorized" |
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
@@ -2253,7 +2289,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 |---|---|---|
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
-| `not_found` | `not_found`, `not_readable`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
+| `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
 | `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library` | a library was named without a member |

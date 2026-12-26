@@ -19,7 +19,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
-from rosetta.agent.live_state import exact_dataset_name, member_prefix
+from rosetta.agent.live_state import (
+    NAME_REFUSED,
+    NOT_CATALOGED_TEXT,
+    exact_dataset_name,
+    member_prefix,
+)
 from rosetta.agent.source_result import SourceRead, age_text
 from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.config import Settings
@@ -36,7 +41,7 @@ if TYPE_CHECKING:
 # The tools that read the content of one data set or member.
 _CONTENT_TOOLS: Final = tuple(name for name in DATASET_TOOLS if TOOLS[name].names == "dataset")
 # The codes that say that a name is not there for this reader, after which its kind is looked for further on.
-_MISSES: Final = frozenset({"denied", "not_found", "not_readable"})
+_MISSES: Final = NAME_REFUSED | {"denied", "not_found"}
 # The bridge's word for a library that was read without a member.
 IS_LIBRARY: Final = "is_library"
 # Names one prompt shows, close names one line gives, corrections of one turn (a step that made no
@@ -116,6 +121,10 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "not_readable": (
         "it does not exist or may not be read (the two are not told apart), and it is not tried "
         "again for some minutes. Do not try other spellings of it."
+    ),
+    # proposed 2026-12-26
+    "not_cataloged": (
+        f"{NOT_CATALOGED_TEXT}. It is not tried again for some minutes. Do not try other spellings of it."
     ),
     "names_held": (
         "not tried: too many names were refused a short time ago. Ask for no other new data set "

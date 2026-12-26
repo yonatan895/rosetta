@@ -222,6 +222,7 @@ def test_the_fifth_level_is_listed_and_not_read():
 
 @pytest.mark.parametrize(("codes", "reads", "stop"), [
     (["logon_failed"], 1, "logon_refused"), (["denied", "not_readable"], 2, "refused_names"),
+    (["not_cataloged", "not_cataloged"], 2, "refused_names"),
     (["timeout", "timeout"], 2, "source_busy"), (["names_held"], 1, "names_held"),
 ])
 def test_it_stops_at_a_refused_logon_two_refused_names_or_two_busy_answers(codes, reads, stop):
@@ -252,11 +253,17 @@ def test_a_library_that_may_hold_the_name_ends_the_search_and_the_open_end_is_sa
     assert sent == [JOB] and _map(result)[-1][1:3] == ("not_followed", "order")
     sent, result = _run({JOB: job.format("PROD.A,PROD.B"), "PROD.A(PAYPROC)": "denied", **there})
     assert sent[1:] == ["PROD.A(PAYPROC)"] and _map(result)[-1][1:3] == ("refused", "denied")
-    # Where z/OS does not tell "missing" from "may not be read", the later member is read and says so.
-    sent, result = _run({JOB: job.format("PROD.A,PROD.B"), "PROD.A(PAYPROC)": "not_readable", **there})
-    assert sent[1:] == ["PROD.A(PAYPROC)", "PROD.B(PAYPROC)"]
-    assert ("- PROD.B(PAYPROC): read (PROD.A(PAYPROC) could not be checked, so the job may use a member there); "
-            f"EXEC in {JOB} line 2") in result.map_text()
+    # Where z/OS does not tell "missing" from "may not be read" or not seen, the later member is read and says so.
+    for code in ("not_readable", "not_cataloged"):
+        sent, result = _run({JOB: job.format("PROD.A,PROD.B"), "PROD.A(PAYPROC)": code, **there})
+        assert sent[1:] == ["PROD.A(PAYPROC)", "PROD.B(PAYPROC)"]
+        assert ("- PROD.B(PAYPROC): read (PROD.A(PAYPROC) could not be checked, so the job may use a member there); "
+                f"EXEC in {JOB} line 2") in result.map_text()
+        # So does each further name that the library would be asked for.
+        sent, result = _run({JOB: _calls("P", "Q"), "PROD.A(*)": code, "PROD.B(*)": ("P", "Q"), "PROD.B(P)": "x", "PROD.B(Q)": "x"},
+                            list_first=True)
+        assert sent[1:] == ["PROD.A(*)", "PROD.B(*)", "PROD.B(P)", "PROD.B(Q)"]
+        assert all(f"PROD.A({name}) could not be checked" in result.map_text() for name in "PQ")
     sent, result = _run({JOB: job.format("PROD.A")})
     assert follow.OPEN_END in result.map_text()
     sent, result = _run({JOB: job.format("PROD.A")}, site=SITE)
@@ -438,6 +445,7 @@ def test_system_members_and_rexx_are_followed_where_the_library_is_known():
                                                               ("PROGB0", ("SITE", "SYS1"))) for lib in libs]
     assert "- &X: not followed (the symbol &X has no value in what was read); CLOCK in SITE.PARMLIB(IEASYS00) line 1" in result.map_text()
     assert "Parameters for which no member is known here: MAXUSER." in result.map_text()
+    assert "- &amp;X: not followed" in result.paragraph()
     rexx = "/* REXX */\ncall payinit\n/* call notthis */\n'%PAYNEXT now'\ncall local\ninterpret x\nexit\nlocal: return\n"
     sent, result = _run({"SYS2.EXEC(PAYMAIN)": rexx, "SYS1.EXEC(PAYINIT)": "/* REXX */", "SYS2.EXEC(PAYNEXT)": "/* REXX */"},
                         "SYS2.EXEC(PAYMAIN)", site=SITE)

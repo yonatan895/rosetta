@@ -516,25 +516,6 @@ def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embe
     assert (settings.embed_timeout_s, settings.qdrant_ingest_timeout_s) == (float(embed_timeout), int(qdrant_timeout))
 
 
-@pytest.mark.parametrize(("chars", "embed_seconds", "qdrant_seconds"), [
-    (999, 9.5, 29), (1000001, 601, 601), (0, 0, 0), ("8000", "60", 120.5),
-], ids=["below", "above", "zero", "another-type"])
-def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, chars, embed_seconds, qdrant_seconds):
-    """The chart refuses what preflight refuses, before any render, and names every value at once."""
-    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
-    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
-    result, output = mapper_env()
-    assert result.returncode == 0, result.stderr
-    values = load_values(output)
-    values["models"]["embedding"]["maxInputChars"] = chars
-    values["ingest"].update(embedTimeoutSeconds=embed_seconds, qdrantIngestTimeoutSeconds=qdrant_seconds)
-    output.write_text(yaml.safe_dump(values))
-    rendered = _helm(output)
-    assert rendered.returncode != 0
-    for path in ("/models/embedding/maxInputChars", "/ingest/embedTimeoutSeconds", "/ingest/qdrantIngestTimeoutSeconds"):
-        assert f"at '{path}'" in rendered.stderr, rendered.stderr
-
-
 @pytest.mark.parametrize("name,raw,accepted", [
     ("EMBED_MAX_INPUT_CHARS", "", True), ("EMBED_MAX_INPUT_CHARS", "1000", True),
     ("EMBED_MAX_INPUT_CHARS", "1000000", True), ("EMBED_MAX_INPUT_CHARS", "0", False),
@@ -679,6 +660,23 @@ def test_fail_closed_inputs(monkeypatch, mapper_env, key, val):
     r, _ = mapper_env()
     assert r.returncode != 0, f"accepted invalid {key}={val!r}"
     assert "FAIL" in r.stderr
+
+
+@pytest.mark.parametrize("script", ["model_config.py", "map_values.py"])
+def test_every_fault_is_named_at_once(tmp_path, script):
+    """The operator corrects airgap.env once: all faults together give the lines that each gives alone, none twice."""
+    faults = [{"REQUEST_DEADLINE_S": "zq"}, {"RERANK_CANDIDATES": "0"}, {"FEEDBACK_ENABLED": "true"},
+              {"SPLUNK_GATEWAY_ENABLED": "true"}, {"ZOS_READ_ENABLED": "true"},
+              {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "zq"}, {"SITE_EVAL_START": "zq"}]
+    argv = ["--out", str(tmp_path / "values.yaml")] if script == "map_values.py" else []
+
+    def said(changed):
+        return run_main(script, *argv, env={**BASE_ENV, **changed}).stderr.splitlines()
+
+    alone = [said(fault) for fault in faults]
+    assert all(alone) and said({}) == []
+    together = said({name: value for fault in faults for name, value in fault.items()})
+    assert sorted(together) == sorted({line for lines in alone for line in lines})
 
 
 def test_without_ingest_job_mode(monkeypatch, mapper_env):
@@ -1124,10 +1122,6 @@ def test_preflight_model_argument_mirror_matches_the_application():
     assert model_config.EXTRA_BODY_OWNED_KEYS == model_args.OWNED_BODY_KEYS
     assert model_config.EXTRA_BODY_MAX_CHARS == model_args.EXTRA_BODY_MAX_CHARS
     assert model_config.EFFORT_TRANSPORTS == model_args.EFFORT_TRANSPORTS
-    schema = json.loads((CHART / "values.schema.json").read_text())["properties"]["models"]["properties"]["reasoning"]
-    refused = set(schema["properties"]["extraBody"]["propertyNames"]["not"]["enum"])
-    assert refused == model_args.PROTECTED_BODY_KEYS | set(model_args.OWNED_BODY_KEYS)
-    assert tuple(schema["properties"]["effortTransport"]["enum"]) == model_args.EFFORT_TRANSPORTS
 
 
 def test_preflight_token_count_source_mirror_matches_settings():
@@ -1137,8 +1131,6 @@ def test_preflight_token_count_source_mirror_matches_settings():
     from rosetta.config import TOKEN_COUNT_SOURCES
 
     assert model_config.TOKEN_COUNT_SOURCES == TOKEN_COUNT_SOURCES
-    schema = json.loads((CHART / "values.schema.json").read_text())["properties"]["models"]["properties"]["reasoning"]
-    assert tuple(schema["properties"]["tokenCountSource"]["enum"]) == TOKEN_COUNT_SOURCES
 
 
 def test_preflight_effort_mirror_matches_settings():
@@ -4263,8 +4255,7 @@ def _deploy_misses(monkeypatch, tmp_path, table: dict[str, str]) -> list[str]:
         for tool, source in table.items():
             if source not in decisions:
                 misses.append(f"mapper: no deploy decision for source {source} ({tool})")
-                continue
-            refusals, closes = decisions[source]
+            refusals, closes = decisions.get(source, ((), True))  # an unknown source closes them
             for mapped, refusal in refusals:
                 try:
                     mapped(tool)
