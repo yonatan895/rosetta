@@ -109,6 +109,8 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
     out = Page(task={name: head[name] for name in ("code", "system", "state", "at", "sources", "about")})
     rests = "" if state == "works" else texts.RESTS.format(at=when(next(row.at for row in reversed(rows) if row.kind in ("end", "stopped"))))
     out.say(texts.HEAD.format(code=code, system=system, state=head["said"], at=when(rows[0].at), rests=rests))
+    if sees:
+        out.say(f"> {about(rows)}")  # a quotation: these are the words of its user
     if not sees:
         read = ", ".join(map(texts.source_name, sources(rows))) or "nothing so far"
         out.say(texts.NOT_FOR_YOU.format(system=system, sources=read) if owns or of(rows, "yes") else texts.NOT_YET)
@@ -212,7 +214,7 @@ def _proposal(out: Page, rows: Sequence[Row], proposal: Proposal, told: str, own
     before = rows[: len(rows) - len(since(list(rows), "question"))]
     if last := agreed(before) or proposal_of(before):
         out.say(_changed(last, proposal, next(row.at for row in reversed(before) if row.kind == "proposal")))
-    out.block("model", told)
+    out.block("model", told, texts.LAST_WORDS)
     out.block("model", "\n".join(points[:first]), texts.TO_DECIDE)
     out.block("model", "\n".join(points[first:]), texts.ASSUMED)
     if reads := _reads(rows):

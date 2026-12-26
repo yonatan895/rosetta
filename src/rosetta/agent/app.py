@@ -4643,7 +4643,7 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
     if newest.role != "user":
         return None
     programs, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
-    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "")
+    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "", hebrew=bool(settings.goals_url))
     if isinstance(order, tuple) and settings.goals_url and tag:  # who may order nowhere now still has the goals that they gave
         return (*order, goal_orders.Order("mine", tag, tuple(sorted(groups))))
     if order is None and programs:
@@ -4657,7 +4657,7 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
         found = job_orders.read(newest.content, permitted)
         order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
     if order is None and settings.goals_url and tag:
-        return goal_orders.meant(newest.content, before)
+        return goal_orders.meant(newest.content, before, tag, groups)
     if order is None or allowed or isinstance(order, goal_orders.Order):
         return order
     log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused", source="zos_jobs",

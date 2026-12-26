@@ -186,6 +186,7 @@ NOT_AN_ANSWER: Final = "Nothing was done: that is no answer. To agree, write the
 NO_TASK: Final = "Nothing was done: there is no task {code} of yours. A task is kept for {days} days after its user's last order."
 AT_WORK: Final = "Nothing was done, because the task has work to do. Wait until it asks or ends, or stop it."
 TAKEN: Final = "Your answer of {at} was taken, and nothing is done twice. This is how the task stands now:"
+SAME_WORDS: Final = "To answer the question below with the same words, send them once more."
 GIVEN_BEFORE: Final = "You gave this goal at {at}, and this is what came of it. To have it done anew, send it once more."
 STOPPED: Final = "You stopped it. No further test run starts."
 STOPPED_BY_OTHER: Final = "Somebody else who may have programs written for {system} stopped it. No further test run starts."
@@ -236,11 +237,11 @@ TO_LEAVE_OUT: Final = "To agree without tests that are wrong: `agree {code} with
 TO_ANSWER: Final = {
     "asks": ("To answer: `answer task {code}: <your answer>`. Write whole sentences: who writes the held-back tests reads your answer and not "
              "the question."),
-    "proposes": ("To have something changed: `answer task {code}: <what is to change>`, or for a point with a number `answer task {code}: 1: <what you "
-                 "want instead>`. The model reads your words, so do not write there what a held-back test holds."),
+    "proposes": ("To ask, or to have something changed: `answer task {code}: <your words>`, or for a point with a number `answer task {code}: 1: "
+                 "<what you want instead>`. The model reads your words, so do not write there what a held-back test holds."),
     "paused": "To go on: `answer task {code}: go on`",
     "stopped": "To go on after all: `answer task {code}: go on`",
-    "passed": "To ask, or to have something changed: `answer task {code}: <what is to change>`. Nothing runs before you agree to it.",
+    "passed": "To ask, or to have something changed: `answer task {code}: <your words>`. Nothing is changed or run before you agree to it.",
     "not_finished": "To go on with it: `answer task {code}: <what it should know or do>`"}
 WHO_IS_WRONG: Final = ("**Every test that the model could see passed. This, which it never sees, failed.** Either the programs or the test is wrong, and "
                        "only you can say which. The model reads your answer, so write there what the programs do wrong, and not what the test holds:")

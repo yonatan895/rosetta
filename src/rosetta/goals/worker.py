@@ -20,11 +20,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_request, check_test
+from rosetta.coding_loop.agreement import TESTS_MAX, NotUsable, check_test
 from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
-from rosetta.goals.agreement import plain
+from rosetta.goals.agreement import check_goal, plain
 from rosetta.goals.goal import Goal, agreed, asked, given_up, left_of, limits_of, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, of
@@ -131,7 +131,7 @@ class Worker:
             return _said(texts.NOT_ON.format(system=order.system, systems=", ".join(may) or "no system"))
         try:
             goal, tests = read_request(order.text)
-            check_request(goal)
+            check_goal(goal)
             brought = [replace(test, name=plain(test.name)) for test in tests or ()]
             if len(brought) > TESTS_MAX:
                 raise NotUsable(f"there may be at most {TESTS_MAX} tests")
@@ -205,7 +205,7 @@ class Worker:
         if order.action == "answer" and typed and typed == last.body.get("typed") and not again:  # its user has seen nothing of the task since
             if state != "works":
                 self.log.add(task, order.row())
-            return self._page(task, order, texts.TAKEN.format(at=when(last.at)))
+            return self._page(task, order, "\n".join([texts.TAKEN.format(at=when(last.at)), *([texts.SAME_WORDS] if state == "asks" else [])]))
         if order.action == "answer" and state == "works" or order.action == "delete" and task in self._at_work:
             return self._page(task, order, texts.AT_WORK)
         if order.action == "answer" and (not typed or state == "proposes" and YES.fullmatch(typed) or _A_YES_RE.match(typed)):

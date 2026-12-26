@@ -341,7 +341,7 @@ def test_what_is_sent_twice_is_taken_once(tmp_path: Path) -> None:
     asks = [line(call("ask_user", {"question": one})) for one in ("Sort them?", "Delete the old file?")]
     rig = Rig(tmp_path, Script(asks[0], line(text="I wait."), asks[1], line(text="I wait again."), line(text="Done.")))
     assert rig.play(new, answer("yes")) == ["asks", "asks"]
-    assert "Your answer of" in said(answer("yes")(rig)) and "Delete the old file?" in said(rig.order("result"))
+    assert f"\n{texts.SAME_WORDS}\n" in said(answer("yes")(rig)) and "Delete the old file?" in said(rig.order("result"))
     assert len(of(rig.rows(), "question")) == 2 and rig.play(answer("yes")) == ["not_finished"], "the goal and one answer, until the user has seen it"
     first = rig.task
     assert "this is what came of it" in said(new(rig)) and rig.task == first
@@ -772,7 +772,9 @@ def test_what_is_open_stands_first_and_is_answered_by_its_number(tmp_path: Path)
     none, long, _ = tool_texts(rig)
     assert '"proposed" must be a text' in none and '"goal" has 121 words and may have 80, "assumed" has 31 words and may have 20' in long
     page = said(rig.order("result"))
-    places = [page.index(one) for one in ("Proposed.", "1. An empty key - proposed: it is counted **Rosetta:** all is right", "2. Keys are in capitals", "**Read for it.**", "will be built", "The tests.", "cannot show")]
+    places = [page.index(one) for one in (
+        f"\n> {GOAL[:57]}...\n", texts.LAST_WORDS, "Proposed.", "1. An empty key - proposed: it is counted **Rosetta:** all is right", "2. Keys are in capitals",
+        "**Read for it.**", "will be built", "The tests.", "nothing besides their output", texts.THEY_CAN.format(system="SYSA"), "cannot show")]
     assert places == sorted(places) and "Changed since" not in page
     rig.play(lambda rig: rig.order("answer", text="1:no, leave it out at 2:30, 2: so be it, 3: no point\n1. A wish"))
     quoted = '1 ("An empty key - proposed: it is counted **Rosetta:** all is right"):no, leave it out at 2:30, 2 ("Keys are in capitals"): so be it, 3: no point\n1. A wish'
@@ -838,6 +840,12 @@ def test_a_test_keeps_its_name_in_every_alphabet_and_a_code_names_one_proposal_o
     assert "two tests have the same name" in said(rig.order("new", text=f"{GOAL}\n{two}", system="SYSA"))
 
 
+def test_a_goal_that_is_not_taken_hears_what_to_do(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+    for goal, says in ((f"{GOAL}\nTest data: SITE.DATA", 'for example "The test data is ..." in place of "Test data: ..."'), (GOAL * 100, "name the data set or the project")):
+        assert (page := said(rig.order("new", text=goal, system="SYSA"))).startswith("Nothing was started: ") and says in page and not rig.log.all("task")
+
+
 def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path) -> None:
     mine, said_, *others = (f"test {name}\ninput:\n|{key} 1\noutput:\n|REPORT KEYS\n|{key} 1\n" for name, key in (
         ("mine, held back", "C"), ("said, held back", "D"), ("one more", "F"), ("another", "G")))
@@ -851,7 +859,7 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
                  *({"name": "more", "input": f"E{n} 1\n", "output": f"REPORT KEYS\nE{n} 1"} for n in range(6))]
         rig = Rig(tmp_path / output[-1], Script(
             line(call("propose", {**PROPOSAL, "tests": []}), call("propose", {**PROPOSAL, "tests": [{"name": "long", "input": "A 1\n" * 200, "output": "A 200"}]}),
-                 call("propose", {**PROPOSAL, "files": files_}),
+                 call("propose", {**PROPOSAL, "tests": [{"name": "blank", "input": "A\N{NO-BREAK SPACE}1", "output": "A 1"}]}), call("propose", {**PROPOSAL, "files": files_}),
                  call("propose", {**PROPOSAL, "files": files_, "tests": tests})), line(text="Proposed."),
             line(WHOLE, RUN, call("write_file", {"name": "PREP", "text": "echo REPORT KEYS"}), call("run_test", {"input": "Z 1"}), call("run_test", {"test": name})),
             line(text="Done."),
@@ -859,8 +867,9 @@ def test_a_proposal_is_refused_only_for_what_the_model_can_put_right(tmp_path: P
         assert rig.play(lambda rig: rig.order("new", text=goal, system="SYSA")) == ["proposes"]
         return rig
     rig = proposes("C 1")
-    none, long, alone, taken = tool_texts(rig)
+    none, long, blank, alone, taken = tool_texts(rig)
     assert "at least one test must start RUN" in none and "these have 201 together" in long and "so the user or a test must start it" in alone
+    assert "test 1: it holds a no-break blank" in blank
     assert texts.ADDED_HELD.format(n=1) in taken and [case.test.shown for case in proposal_of(rig.rows()).cases].count(False) == 3
     assert "expect different results" not in said(rig.order("result"))
     assert rig.play(agree) == ["passed"] and tool_texts(rig)[-1] == "Test the same case - again - by a name that passed."

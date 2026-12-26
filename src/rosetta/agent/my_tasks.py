@@ -23,6 +23,7 @@ from rosetta.zos_names import ZOS_SYSTEM
 JOBS_MOST: Final = 5  # of each system
 OFFERED_MOST: Final = 5
 _FORM: Final = re.compile(rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL (?:OF )?)?MY TASKS(?: ON (?P<system>{ZOS_SYSTEM}))?")
+_HEBREW: Final = re.compile("(?:(?:הצג|הראה|הראי|רשימת|מה) )?(?:כל )?(?:את )?ה?משימות שלי")
 
 # proposed 2026-12-26, as every text below
 YOURS: Final = f"**Your tasks**, the newest first, at most {LISTED} programs of each system:"
@@ -46,11 +47,12 @@ class Mine:
     about: str = ""  # how the user's own words begin
 
 
-def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str) -> tuple[job_orders.Call, ...] | str | None:
+def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str, hebrew: bool = False) -> tuple[job_orders.Call, ...] | str | None:
     """What to ask the connectors when the newest message is this order, for the user with the tag `owner`, who may order on `systems`; on
     `programs` of them programs are written. Nothing for a user who may order nowhere, and None for every other message."""
     lines = job_orders.said(message.splitlines())
-    found = _FORM.fullmatch(job_orders.plain(lines[0])) if len(lines) == 1 else None
+    words = job_orders.plain(lines[0]) if len(lines) == 1 else ""
+    found = _FORM.fullmatch("MY TASKS" if hebrew and _HEBREW.fullmatch(words) else words)
     if found is None:
         return None
     if systems and found["system"] and found["system"] not in systems:

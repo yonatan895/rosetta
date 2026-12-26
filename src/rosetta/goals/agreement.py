@@ -15,9 +15,11 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from rosetta.coding_loop.agreement import (
+    REQUEST_CHARS_MAX,
     AgreedTest,
     NotCompared,
     NotUsable,
+    check_request,
     check_test,
     check_tests,
     checksum,
@@ -159,6 +161,17 @@ def plain(name: str) -> str:
     return f"case {name}" if name.isdigit() else name
 
 
+def check_goal(goal: str) -> None:
+    """As the older loop checks a request, and here also with what to do about it."""
+    if len(goal) > REQUEST_CHARS_MAX:
+        raise NotUsable(f"the goal has {len(goal):,} characters and may have {REQUEST_CHARS_MAX:,}. Shorten it, and name the data set or the project "
+                        "that holds the rest, because the model can read there")
+    try:
+        check_request(goal)
+    except NotUsable as fault:
+        raise NotUsable(f'{fault}, for example "The test data is ..." in place of "Test data: ..."' if goal.strip() else str(fault)) from None
+
+
 def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
     """Apart in more than capitals, because a user who leaves a test out may write its name in any."""
     name, at = test.name, 1
@@ -232,6 +245,8 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
 
 
 def _test(one: Mapping[str, Any], number: int) -> AgreedTest:
+    if "\N{NO-BREAK SPACE}" in "".join(str(one.get(name) or "") for name in ("input", "output", "argument")):
+        raise NotUsable(f"test {number}: it holds a no-break blank, which looks like a blank and is another sign. Write blanks")
     try:
         return AgreedTest(
             plain(str(one["name"])) or f"case {number}", lines_of(one.get("input", "")), lines_of(one["output"]), int(one.get("return_code", 0)), True,
