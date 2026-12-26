@@ -15,7 +15,6 @@ from rosetta.coding_loop.store import End
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.zos_jobs.endpoint import job_system
-from tests.fake_zosmf import from_ebcdic
 from tests.test_coding_loop import (  # noqa: F401  (fixture)
     DESCRIBED,
     NOT_SEEN,
@@ -188,10 +187,9 @@ WARNING, WARNED = "      1  IGYDS1089-W   A warning.", "IGYDS1089-W A warning."
     ("SUM", [f"i{WARNING}"], WARNED),
     ("SUM", [f"(COPY TAX,{'':300}) IGYDS1089-W A warning."], "\n  (COPY TAX,\n"),
     ("SUM", [*["X" * 132] * 16_000, WARNING], NOT_SEEN.format("LISTING", "is longer than the 2 MB that are read of it", "The program must write less, or be shorter.")),
-    ("SUM", [from_ebcdic(WARNING.encode("ascii"))], NOT_SEEN.format("LISTING", "has lines in another code page", "The program must write no control characters.")),
     ("TIDIES", [WARNING], NOT_SEEN.format("LISTING", "is missing", "The program must delete no data set of the run.")),
 ], ids=["of a step that ended well", "behind the lines of an output", "behind a control character", "behind the columns of an output", "behind what is read",
-        "in another code page", "in a data set that is gone"])
+        "in a data set that is gone"])
 def test_no_test_passes_with_a_message_that_the_site_counts_or_where_one_may_be_lost(tmp_path, zos, monkeypatch, route, name, listing, finding):  # noqa: F811
     """A step that makes a program ready ends well with a warning, and the site has the W among what a program must not have."""
     counts = [{"in": "LISTING", "messages": ["IGY??????-[WESU]", "*) IGY??????-W"], "line": "@LINE@ IGY"}]

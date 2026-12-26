@@ -80,7 +80,6 @@ class Fault:
 _UNREAD = {
     Unknown.NO_OUTPUT: ("is missing", "The program must delete no data set of the run."),
     Unknown.TOO_LONG: ("is longer than the 2 MB that are read of it", "The program must write less, or be shorter."),
-    Unknown.RECORDS: ("has lines in another code page", "The program must write no control characters."),
 }
 
 

@@ -589,6 +589,9 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
     assert told["ok"] and told["text"].endswith("\na run of a REXX program: ok, on SYSA\na run of a MADE program: ok, on SYSA"), told["text"]
 
 
+IN_ASCII = from_ebcdic(b"IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")
+
+
 @pytest.mark.parametrize("does, says, copied, seen", [
     ("COPIES", "IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "ok, on SYSA: Line 2: CONTROL NOSUCH IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH")),
@@ -598,9 +601,9 @@ def test_the_self_test_runs_programs_over_zosmf_too(operator, start_zosmf, tmp_p
     ("COPIES", "STMT 2 - INVALID KEYWORD - NOSUCH", "ok, on SYSA", (
         "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
         "could pass its tests, so leave the language out of `languages`. It wrote: STMT 2 - INVALID KEYWORD - NOSUCH")),
-    pytest.param("COPIES", from_ebcdic(b"IKJ56526I STMT 2 - INVALID KEYWORD - NOSUCH"), "ok, on SYSA", (
-        "failed: its job J00T0000, JOB00003, ended, and the data set SAID, in which the system says what it refuses, has lines in another code page"),
-        id="in another code page")])
+    pytest.param("COPIES", IN_ASCII, "ok, on SYSA", (
+        "failed: its job J00T0000, JOB00003, ended, and no message was found on the fault in its program. A user's program with such a fault "
+        f"could pass its tests, so leave the language out of `languages`. It wrote: {IN_ASCII}"), id="in another code page")])
 def test_the_self_test_shows_whether_a_fault_is_seen_behind_which_the_system_goes_on(gateway, monkeypatch, tmp_path, does, says, copied, seen):
     """TSO/E does so in a CLIST, and its messages count by their numbers, which a system may leave out."""
     system, clist = Mainframe(), language("clist")

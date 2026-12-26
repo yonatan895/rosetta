@@ -1456,9 +1456,9 @@ def _(step):
     return step.said(*["X" * 132] * 16_000, MESSAGE) or right(step)
 
 
-@program("GOES ON IN ASCII")
+@program("WRITES RECORDS TOO")
 def _(step):
-    return step.said("READY", from_ebcdic(MESSAGE.encode("ascii"))) or right(step)
+    return step.said("\x00\x12\x34\x5c PACKED", "\x00" * 80, "\x9f" * 80, from_ebcdic(b"TEXT 1 IN ASCII")) or right(step)
 
 
 MESSAGE = "IKJ56526I STMT 2 - INVALID KEYWORD - ON"
@@ -1470,13 +1470,16 @@ NOT_SEEN = ("Test A: the data set {}, in which the system says what it refuses, 
     ("GOES ON, LATE", f"  Line 2: GOES ON, LATE\n    {MESSAGE}\n", "ended, and a message says that a part of it was refused"),
     ("GOES ON, TOO LATE", NOT_SEEN.format("SAID", "is longer than the 2 MB that are read of it", "The program must write less, or be shorter."),
      "ended, and nobody can tell whether a part of it was refused"),
-    ("GOES ON IN ASCII", NOT_SEEN.format("SAID", "has lines in another code page", "The program must write no control characters."),
-     "ended, and nobody can tell whether a part of it was refused"),
-], ids=["behind the lines of an output", "behind what is read of a data set", "in another code page"])
+], ids=["behind the lines of an output", "behind what is read of a data set"])
 def test_no_program_passes_when_the_systems_word_against_it_is_hard_to_find(world, tmp_path, zos, name, finding, told):
     done, _ = World(tmp_path / "c", zos, world.route, language="clist").play(*(f"```clist\nPROC 0\n{one}\n```" for one in (name, "SUM")))
     assert (done.end, done.best) == (End.PASSES, 2) and finding in done.versions[0].finding
     assert evidence(done, done.versions[0])[0].startswith(f"A: {told} (")
+
+
+def test_a_right_program_passes_that_writes_what_is_no_text_beside_the_systems_messages(tmp_path, zos):
+    done, _ = World(tmp_path / "w", zos, language="clist").play("```clist\nPROC 0\nWRITES RECORDS TOO\n```")
+    assert (done.end, done.best) == (End.PASSES, 1)
 
 
 def test_a_line_of_a_clist_that_looks_like_a_message_is_not_told_as_the_systems_word_and_the_next_version_can_pass(tmp_path, zos):
