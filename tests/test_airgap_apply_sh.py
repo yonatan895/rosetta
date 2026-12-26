@@ -363,11 +363,11 @@ def test_the_revision_counts_the_content_of_every_file_that_a_key_names(tmp_path
     ({"LAYOUT": ""}, "", 2, ["NOT COMPARED: stopped at the index"]),
     ({"CLIENT_FAILS": "get -f"}, "", 2, ["NOT COMPARED: stopped at the live objects"]),
     ({"CLIENT_FAILS": "owner=helm"}, "", 2, ["NOT COMPARED: stopped at the images, the charts or Helm's record"]),
-    ({"CLIENT_FAILS": "rosetta-change-record"}, "", 2, ["NOT COMPARED: stopped at the last proof"]),
+    *(({"CLIENT_FAILS": f".data.last-{part}"}, "", 2, ["NOT COMPARED: stopped at the last proof"]) for part in ("proof", "try", "auto")),
     ({"LOCK_HELD": "airgap:deploy since now"}, "", 2, ["NOT COMPARED: stopped at a running change"]),
     ({}, "$(id)", 2, ["NOT COMPARED: stopped at the inputs"]),
-], ids=["same", "by-hand", "not-deployed", "index", "index-unread", "live-unread", "helm-unread", "record-unread",
-        "change-running", "settings-unread"])
+], ids=["same", "by-hand", "not-deployed", "index", "index-unread", "live-unread", "helm-unread", "proof-unread", "try-unread",
+        "auto-unread", "change-running", "settings-unread"])
 def test_the_drift_check_tells_same_from_different_from_not_compared(site: Site, env, setting, code, said) -> None:
     (site.folder / "auto-deploy").write_text("namespace=ns\nmerging=maintainers only, checked by ann on 2026-01-02\n")
     site.set(setting)
