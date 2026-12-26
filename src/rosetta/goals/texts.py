@@ -78,7 +78,9 @@ LISTS: Final = {
                      "belongs under to_decide")),
     "files": (9, "the programs"),
     "tests": (10, ("at least one ordinary case and one edge case that start the file the user will start, and one for each part that can be tested "
-                   "alone. Each output is the whole output, line by line, worked out from the input by hand")),
+                   "alone. A list or table of the site that the programs read changes one day: let them read it through a DD, and give one test a "
+                   "list of its own, with every form that its page allows, which a job that only tests start builds from the input. Each output "
+                   "is the whole output, line by line, worked out from the input by hand")),
     "not_tested": (8, "what these tests cannot show, one thing in each: the size of real data, rights, other programs, special cases")}
 
 PROPOSED: Final = "The proposal is shown to the user, with all tests."
