@@ -40,6 +40,10 @@ _SIGNS = tuple((re.compile(form, re.IGNORECASE | re.MULTILINE), told) for form, 
     (rf"{_LINE}test +[^\n]*[^\s.]\s*\n{_LINE}(?:(?:input|output) *:(?: *none)? *$|argument *:|return code *:)", _TITLE)))
 # No test is there yet that a request could name; an answer to a proposal names one to say what is wrong with it: "test two keys: ...".
 _IN_A_REQUEST = (re.compile(rf"{_LINE}(?:the +)?tests?\b[^\n:]{{0,40}}:", re.IGNORECASE | re.MULTILINE), _TITLE)
+# An answer may speak of a held-back test that is there: "the held-back test is right". A sentence that could hold a case, or bring a new one, may not.
+_ONE_THERE_RE = re.compile(r"\b(?:the|this|that|these|those|your|my)\b(?:(?!\b(?:an?|new|next|following|other|own)\b)[^\n.]){0,30}?"
+                           r"\b(?:held[ _-]*back|hidden|secret)\b", re.IGNORECASE)
+_OF_A_CASE_RE = re.compile(r"[\d:|]|\b(?:add|where|when|with|input|argument|output|code|gives?|expects?|becomes?)\b", re.IGNORECASE)
 _IN_AN_ANSWER = ((re.compile(r"\btests *:", re.IGNORECASE), 'holds "tests:", which must be a line of its own'),
                  (re.compile(r"\b(?:hidden|secret) +tests?\b|מבחן (?:נסתר|סמוי|סודי|מוסתר|חבוי)", re.IGNORECASE), "speaks of a hidden test"))
 # It stands between apostrophes in JCL, where an ampersand starts a symbol.
@@ -192,7 +196,8 @@ def check_request(request: str) -> None:
 
 def check_answer(words: str) -> None:
     """The same for what a user answers to a proposal or a question, beside the tests in it."""
-    if told := _part_of_a_test(words, *_IN_AN_ANSWER):
+    spoken = re.sub(r"[^.\n]+", lambda part: part[0] if _OF_A_CASE_RE.search(part[0]) else _ONE_THERE_RE.sub("that one", part[0]), words)
+    if told := _part_of_a_test(spoken, *_IN_AN_ANSWER):
         raise NotUsable(f"{told.format(of='answer')}. The models read all of its words, so nothing of a test may stand in them. Write a test under a "
                         "line \"tests:\", or say this in other words")
 

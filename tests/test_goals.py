@@ -372,13 +372,18 @@ def test_an_answer_that_holds_a_test_in_another_form_does_nothing(tmp_path: Path
     rows, held = rig.rows(), "test mine, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1"
     for text, why in (
             (held, "line 1 of the answer looks like the title of a test"), ("Do it.\nHeld back: A 1 gives A 1", 'line 2 of the answer says "held back"'),
+            *((f"{words} A 1 gives A 1", 'says "held back"') for words in ("The held-back test:", "Add another held-back test where", "The following held-back test:", "Hold it back:",
+                                                                            "Take the held-back test where KEY becomes key, not")),
+            ("test the held-back\ninput:\nA 1\noutput:\nA 1", "line 1 of the answer looks like the title of a test"),
             (f"And my tests: {held}", 'holds "tests:"'), ("A hidden test: A 1 gives A 1", "speaks of a hidden test"),
             (f"tests:\n{held.replace('|', '')}", "line 3 of the tests cannot be read"), ("Take this.\ntests:", 'there is no test under "tests:"'),
             (f"tests:\n{held}\nstarts: COUNT", "line 7 of the tests names another file than RUN"), (f"tests:\n{held}\n{held}", "two tests have the same name"),
             ("tests:\n" + "\n".join(held.replace("mine", f"mine {n}") for n in range(11)), "at most 10 tests"),
             (f"tests:\n{SECOND.replace('```', '')}", "has each of these tests already"), (f"Yes.\ntests:\n{held}", texts.NOT_AN_ANSWER)):
         assert why in said(rig.order("answer", text=text)).split("\n")[0] and rig.rows() == rows, text
-    assert rig.play(answer("test two keys: B stands before A.")) == ["proposes"], "a test that the model sees may be named"
+    for words in ("test two keys: B stands before A.", "The held-back test is right as it is. Read the goal again.", "One of the hidden tests is wrong, so leave it out.",
+                  "There is a mistake in the test held back from you.", "My held-back test is right.\nA blank line is no key.", "המבחן הנסתר נכון"):
+        assert rig.play(answer(words)) == ["proposes"] and json.loads(rig.model.sent[-1])[-1]["content"] == words, "it speaks of one that is there"
 
 
 def test_a_line_is_left_out_that_holds_an_input_or_a_long_output_or_is_a_short_one() -> None:
