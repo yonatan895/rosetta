@@ -1623,6 +1623,29 @@ def require_callers_keys_encrypted(keys: Keys) -> Iterator[str]:
                "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
 
 
+# --- what is watched and what is ingested ---
+
+
+@rule
+def monitor_has_metrics(keys: Keys) -> Iterator[str]:
+    if keys["SERVICEMONITOR_ENABLED"] and not keys["METRICS_ENABLED"]:
+        yield "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to monitor a disabled endpoint"
+
+
+@rule
+def openobserve_is_bundled(keys: Keys) -> Iterator[str]:
+    for name in ("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"):
+        if keys.given(name) and keys.given("OTEL_EXPORTER_OTLP_ENDPOINT"):
+            yield f"{name} requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)"
+
+
+@rule
+def catalog_authorizes_a_removal(keys: Keys) -> Iterator[str]:
+    """The catalog authority only extends an explicit removal."""
+    if keys["INGEST_AUTHORIZE_FROM_CATALOG"] and not keys["INGEST_RETIRE_DOCS"]:
+        yield "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS"
+
+
 # --- the served models ---
 
 
@@ -1652,10 +1675,14 @@ def require_model_modes_on(keys: Keys) -> Iterator[str]:
 
 
 @rule
-def _models_are_named(keys: Keys) -> Iterator[str]:
+def _embedding_is_named(keys: Keys) -> Iterator[str]:
     for name in ("EMBED_MODEL", "EMBED_BASE_URL"):
         if not keys.given(name):
             yield f"{name} is required for deploy/ingest (see airgap.env.example)"
+
+
+@rule
+def models_have_addresses(keys: Keys) -> Iterator[str]:
     if keys.given("LLM_MODEL_REASONING") and not keys.given("LLM_BASE_URL"):
         yield "LLM_BASE_URL is required when LLM_MODEL_REASONING is set"
     for name in ("CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL"):
@@ -1665,7 +1692,7 @@ def _models_are_named(keys: Keys) -> Iterator[str]:
 
 REASONING_CHECKS = (own(*names_at("models.reasoning.")), _efforts_served, _effort_sent_once)
 # Of every render. What a model may do is held against the site's switches, which an ingest render has off.
-MODEL_CHECKS = (own(*MODEL_CONFIG_KEYS), *REASONING_CHECKS, *REQUEST_CHECKS, _models_are_named)
+MODEL_CHECKS = (own(*MODEL_CONFIG_KEYS), *REASONING_CHECKS, *REQUEST_CHECKS, _embedding_is_named, models_have_addresses)
 
 
 def validate_model_config(values: Mapping[str, str]) -> None:

@@ -83,26 +83,6 @@ def _passed(*names: str) -> tuple[Check, Check]:
 
 
 @rule
-def _monitor_has_metrics(keys: Keys) -> Iterator[str]:
-    if keys["SERVICEMONITOR_ENABLED"] and not keys["METRICS_ENABLED"]:
-        yield "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to monitor a disabled endpoint"
-
-
-@rule
-def _openobserve_is_bundled(keys: Keys) -> Iterator[str]:
-    for name in ("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"):
-        if keys.given(name) and keys["OTEL_EXPORTER_OTLP_ENDPOINT"] != "":
-            yield f"{name} requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)"
-
-
-@rule
-def _catalog_authorizes_a_removal(keys: Keys) -> Iterator[str]:
-    """The catalog authority only extends an explicit removal."""
-    if keys["INGEST_AUTHORIZE_FROM_CATALOG"] and not keys["INGEST_RETIRE_DOCS"]:
-        yield "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS"
-
-
-@rule
 def _site_map_is_used(keys: Keys) -> Iterator[str]:
     """The site map, which common.sh has checked and turned into JSON (site_map.py)."""
     site_map = keys.raw.get("AIRGAP_SITE_MAP", "")
@@ -148,7 +128,7 @@ def _route_ca(values: Mapping[str, str]) -> str:
 
 
 OBSERVABILITY_CHECKS = (own("OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICEMONITOR_ENABLED", "ZOS_READ_ENABLED", "TOOL_RESEARCH_ENABLED"),
-                        _monitor_has_metrics)
+                        model_config.monitor_has_metrics)
 
 
 def observability() -> tuple[bool, str, bool]:
@@ -262,29 +242,24 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # Deploy passes --without-ingest-job so steady-state values keep ingest off even
     # with CORPUS_PVC set; generations mode never renders the ingest Job either.
     ingest = keys.given("CORPUS_PVC") and not deploy_only and not generations_args
-    held: dict[str, typing.Any] = {}
-
-    def owner(name: str, config: typing.Callable[[Mapping[str, str]], typing.Any]) -> Check:
-        """The check of an area, which keeps the values it gives."""
-        return lambda values: held.__setitem__(name, config(values))
-
-    checks = [
+    # What an area writes beside its rows. Each of these refuses first what its own rules refuse.
+    areas: dict[str, typing.Callable[[Mapping[str, str]], dict | None]] = {
+        "zosRead": model_config.zos_read_config, "toolResearch": model_config.tool_research_config,
+        "groupStatement": model_config.group_statement, "siteEval": model_config.site_eval_config, "tunables": tunables.overrides}
+    checks: list[Check] = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
-        *model_config.ACCESS_CHECKS, owner("idpCa", _idp_ca), *model_config.TEAM_CHECKS,
-        owner("zosRead", model_config.zos_read_config),
-        owner("toolResearch", model_config.tool_research_config), owner("groupStatement", model_config.group_statement),
-        owner("siteEval", model_config.site_eval_config), owner("tunables", tunables.overrides), _site_map_is_used,
+        *model_config.ACCESS_CHECKS, _idp_ca, *model_config.TEAM_CHECKS, *areas.values(), _site_map_is_used,
         model_config.require_zos_bridge_agent_bounds, model_config.require_research_mode_starts,
         model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
         model_config.require_callers_keys_encrypted, model_config.require_chat_compact_fits,
-        model_config.require_splunk_templates_fit, limits_file.require_limits_fit, owner("routeCa", _route_ca),
+        model_config.require_splunk_templates_fit, limits_file.require_limits_fit, _route_ca,
         model_config.sized("INGEST"), model_config.sized("AGENT"), _digests_are_whole,
-        own("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"), _openobserve_is_bundled,
+        own("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"), model_config.openobserve_is_bundled,
     ]
     if ingest or generations_args:
         checks += _passed(*names_at("ingest.collectionPolicy."))
     if ingest:
-        checks += [own(*names_at("ingest.")), _catalog_authorizes_a_removal]
+        checks += [own(*names_at("ingest.")), model_config.catalog_authorizes_a_removal]
     if deploy_only:
         checks.append(model_config.require_answer_window)
     if deploy_only and env(tunables.MODELS_ENV):
@@ -298,6 +273,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     values = block(os.environ, "", without=(
         "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "toolResearch.", "siteEval.", "ingest."))
+    held = {name: config(os.environ) or {} for name, config in areas.items()}
     tracing, endpoint, monitored = observability()
     policy_enabled, policy_namespaces = keys["AGENT_NETWORK_POLICY"], keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]
 
@@ -322,8 +298,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         images["openwebui"] = image("rosetta-openwebui", "v0.13.4-slim", "OPENWEBUI")
         # ADR-0007 E1: the allow-list proxy sidecar of the same pod.
         images["openwebuiProxy"] = image("nginxinc/nginx-unprivileged", "1.30.6-alpine", "OPENWEBUI_PROXY")
-        if held["idpCa"]:
-            openwebui["oidc"]["caBundle"] = held["idpCa"]
+        if idp_ca := _idp_ca(os.environ):
+            openwebui["oidc"]["caBundle"] = idp_ca
 
     model = keys["LLM_MODEL_REASONING"]
     values["models"].setdefault("reasoning", {}).update(baseUrl=keys["LLM_BASE_URL"] if model else "", model=model)
@@ -342,7 +318,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "requests": {"cpu": "50m", "memory": "64Mi"},
             "limits": {"cpu": "250m", "memory": "256Mi"},
         }
-    if held["siteEval"] and not deploy_only:
+    if not deploy_only:
         # The arms reach only the CronJob, which the ingest and generations renders never hold:
         # their values carry none, so a value preflight would refuse cannot stop either step.
         held["siteEval"].pop("arms", None)
@@ -353,7 +329,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         held["limits"] = limits_file.chart_values(os.environ, ingest=not deploy_only)
     else:
         # The generations Job reads no tunable, and keeps the release's deadline and no retry.
-        held["tunables"] = None
+        del held["tunables"]
 
     # Off, the ingest block keeps the chart's shape; the generations listing needs every direct peer and the
     # selected policy, as the publication gate does, and opens its Qdrant client with the ingest timeout.
@@ -361,8 +337,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         ("QDRANT_PEER_URLS", "QDRANT_INGEST_TIMEOUT_S", *names_at("ingest.collectionPolicy.")) if generations_args else ())}
     job = block(os.environ if ingest else {key: value for key, value in os.environ.items() if key in counted}, "ingest.")["ingest"]
     values.update({
-        **{name: held[name] for name in ("zosRead", "toolResearch", "groupStatement", "siteEval", "tunables", "limits")
-           if held.get(name)},
+        **{name: written for name, written in held.items() if written},
         "networkPolicy": {"enabled": policy_enabled, "allowedNamespaces": policy_namespaces},
         "gateway": {
             **values["gateway"],
@@ -372,7 +347,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "images": images,
         "tracing": {**values["tracing"], "enabled": tracing, "endpoint": endpoint},
         "metrics": {"enabled": keys["METRICS_ENABLED"], "serviceMonitor": {"enabled": monitored}},
-        "route": {**values["route"], "destinationCA": held["routeCa"]},
+        "route": {**values["route"], "destinationCA": _route_ca(os.environ)},
         "ingest": {"enabled": ingest, **job, **({"generations": {"args": list(generations_args)}} if generations_args else {})},
         "_meta": {"namespace": keys["NAMESPACE"]},
     })
