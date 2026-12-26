@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 LEGEND = """One line: offset in the section, statement. ? in front: found by its look, not by following the program. L in front of an offset: something jumps there; D and L with an offset name places in the section, & is an address.
 Offsets are hexadecimal, other numbers decimal. word, half and byte are storage of 4, 2 and 1 bytes; bytes(place, n) is n bytes; R5+1C is 1C behind the address in R5. What a place in the program holds stands behind its name: byte(D0040) (at first C'Y'). It is the value before the program runs. Mostly it is a constant, but nothing here proves that; the program can have changed it by then.
 Where an instruction here writes on the place, its name stands alone. (at first) behind a service means its parameters.
-Addresses in the program's own constants, and lists of parameters made of them, are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
+A file is named by the DD name that its control block holds at first. Addresses in the program's own constants, addresses made with a number of them, and lists of parameters are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
@@ -686,7 +686,7 @@ class Statements:
 
     def file(self, value: Said, r: int | None = None) -> str:
         if value and value[0] == "at" and not isinstance(value, str) and value[1] in self.t.dcbs:
-            name = self.t.dcb(value[1]).split(" (")[0]
+            name, self.at_first = self.t.dcb(value[1]).split(" (")[0], True
             return name if [self.t.dcb(d).split(" (")[0] for d in self.t.dcbs].count(name) < 2 else f"{name} at {value[1] - self.s.at:04X}"
         return "the DCB at " + self.says(value, r) if value or r is not None else "a DCB set at run time"
 
@@ -794,7 +794,8 @@ class Statements:
             while len(out) < 8 and a + 12 <= len(self.m.text):
                 end, long, flags = self.m.text[a], self.m.text[a + 1], self.m.text[a + 2]
                 major, minor = self.cell(a + 4, at), self.cell(a + 8, at)
-                out.append(f"{named(major, 8)} {named(minor, long)}{(" shared" if flags & 0x80 and n == 56 else "")}{(" SYSTEMS" if flags & 0x48 == 0x48 else " SYSTEM" if flags & 0x40 else " STEP")}")
+                how = (" shared" if flags & 0x80 and n == 56 else "") + (" SYSTEMS" if flags & 0x48 == 0x48 else " SYSTEM" if flags & 0x40 else " STEP") if self.fixed(a, 3) else ", scope set at run time"
+                out.append(f"{named(major, 8)} {named(minor, long)}{how}")
                 if end:
                     break
                 a += 12
@@ -872,7 +873,7 @@ class Statements:
             verb = "CHECK" if value[1] - d in (52, 53) else "NOTE or POINT" if value[1] - d > 80 else " or ".join(x for x in re.split(", ", rest.split(" RECFM")[0].split(" LRECL")[0].split(" BLKSIZE")[0].rstrip(")")))
             end = self.t.word(d + 32)
             area = ", R0 = " + self.pointer(regs[0], 0) if verb in ("GET", "PUT", "GET or PUT") else ", DECB " + self.pointer(regs[1], 1)
-            return f"{verb} {what}{area}{(", at the end of the file: goto " + self.t.label(end, self.s, f) if end and end > 1 and verb not in ("PUT", "WRITE", "NOTE or POINT") else "")}"
+            return f"{verb} {what} (at first){area}{(", at the end of the file: goto " + self.t.label(end, self.s, f) if end and end > 1 and verb not in ("PUT", "WRITE", "NOTE or POINT") else "")}"
         if value is None or value[0] in ("from", "is", "was"):
             k, v = i.operands[-1]
             r = v if k == "r" else v.base

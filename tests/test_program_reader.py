@@ -166,6 +166,32 @@ def test_a_literal_too_is_told_as_what_stands_there_at_first(code: str) -> None:
     assert "if bytes(D0060, 3) (at first C'ABC') = bytes(R3, 3):" in program.part("QTSTMAIN", 0, 9000)[0] and "D0060(3),0(R3)  ; at first C'ABC'" in program.place("QTSTMAIN", 0xC, b"")
 
 
+def _file_block(dd: str) -> bytes:
+    """A data control block as the DCB macro leaves it: GET, RECFM=FB, LRECL=80, BLKSIZE=800."""
+    block = bytearray(88)
+    for at, piece in {21: b"\0\0\1", 26: b"\x40", 28: b"\0\0\0\1", 36: b"\x90", 40: ebcdic(dd.ljust(8)), 48: b"\2", 50: b"\x48", 62: b"\x03\x20", 82: b"\0\x50"}.items():
+        block[at:at + len(piece)] = piece
+    return bytes(block)
+
+
+def test_a_file_is_named_as_its_control_block_stands_at_first() -> None:
+    # LA 2,80, MVC 28(8,2),E0; LA 1,80, L 15,48(,1), BALR 14,15: the DD name is another one when the GET runs
+    code = _code("4120C080 D2072028C0E0 4110C080 58F01030 05EF 1BFF 07FE")
+    program = _laid(0xE8, {0: code, 0x80: _file_block("SYSUT1"), 0xE0: ebcdic("OTHER   ")})
+    part, place, overview = program.part("QTSTMAIN", 0, 9000)[0], program.place("QTSTMAIN", 0x18, b""), program.overview("QTSTPGM", float("inf"))[0]
+    assert "GET SYSUT1 (at first), R0 = " in part and "A file is named by the DD name that its control block holds at first." in part
+    assert "calls GET, file SYSUT1 (at first)" in place and "at first file SYSUT1 (GET RECFM=FB LRECL=80 BLKSIZE=800)" in place
+    assert "Files, as their control blocks stand at first: SYSUT1 (GET " in overview and "GET, file SYSUT1 (at first)" in overview
+
+
+@pytest.mark.parametrize(("store", "told"), [("4700 0000", " shared SYSTEMS (at first)"), ("92C0C062", ", scope set at run time (at first)")], ids=["untouched", "scope-stored"])
+def test_the_scope_of_an_enq_is_told_only_where_no_instruction_writes_on_it(store: str, told: str) -> None:
+    # LA 1,60, SVC 56, behind a NOP or MVI 62,X'C0'
+    body = {0: _code(f"{store} 4110C060 0A38 1BFF 07FE"), 0x60: bytes.fromhex("FF08C800 00000070 00000070"), 0x70: ebcdic("QTSTNAME")}
+    text = _laid(0x78, body, None, (0x64, 0x68)).part("QTSTMAIN", 0, 9000)[0]
+    assert f"ENQ or RESERVE 'QTSTNAME' 'QTSTNAME'{told}" in text
+
+
 STORES = {"MVHI": "E54CC0600007", "ASI": "EB01C060006A", "LAA": "EB34C06000F8", "CSY": "EB34C0600014", "STAM": "9B34C05C", "STMH": "EB34C05C0026", "STMY": "EB34C05C0090", "MVGHI": "E548C05C0007",
           "AGSI": "EB01C05C007A", "CDS": "BB24C05C", "CSG": "EB34C05C0030", "STGRL": "C43B0000002B", "CVDY": "E330C05C0026", "CVDG": "E330C054002E"}
 
