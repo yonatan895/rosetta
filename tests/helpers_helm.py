@@ -50,11 +50,11 @@ def merge_values(dst: dict, src: dict) -> dict:
     return dst
 
 def set_path(values: dict, path: str, value) -> dict:
-    """Assign a dotted path in a values mapping, creating parents as needed."""
+    """Assign a dotted path in a values mapping, creating parents as needed; a number is a place in a list."""
     *parents, leaf = path.split(".")
     node = values
     for part in parents:
-        node = node.setdefault(part, {})
+        node = node[int(part)] if isinstance(node, list) else node.setdefault(part, {})
     node[leaf] = value
     return values
 

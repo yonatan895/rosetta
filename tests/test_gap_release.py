@@ -1869,6 +1869,8 @@ def test_rehearsal_lane_arguments_and_missing_inputs(tmp_path: Path):
     for args in ((), ("promote",), ("prepare", "a"), ("rehearse", "a", "b"), ("differential", "a")):
         proc = _lane(*args, env=env)
         assert proc.returncode == 2 and proc.stderr.startswith("gap_rehearsal.sh prepare <installed-workspace>"), args
+    lane = LANE.read_text()
+    assert lane.count("check expect-refusal --rc") == 2 and '(umask 077 && mkdir "$STATE/private")' in lane
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     workspace.mkdir()
     state.mkdir()

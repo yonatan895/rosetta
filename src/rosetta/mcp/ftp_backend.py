@@ -107,6 +107,10 @@ _SERVER_LIMIT_RE = re.compile(r"\bJESENTRYLIMIT\s+of\s+[0-9]+\s+reached\b", re.I
 # too ("User x is not authorized to filter on JESOWNER, JESOWNER remains x"), so any other text, in
 # any language, confirms nothing (IP User's Guide, "JES security").
 _SITE_ACCEPTED_RE = re.compile(r"200 site command was accepted\.?", re.IGNORECASE)
+# How the FTP server of z/OS words an access that its own check refuses: with 550 for a name, with 200
+# for a job filter. What is not there has other words (IP and SNA Codes, FTPD reply codes; IP User's
+# Guide, "JES security"), and so has an open that fails after that check (abend 913).
+_NOT_AUTHORIZED = "not authorized"
 # The filters a list was made with, as the replies to LIST name them: "125 List started OK for
 # JESJOBNAME=x, JESSTATUS=x and JESOWNER=x", "250 No tasks found for JESJOBName=x, ...".
 _JOB_FILTER_RE = re.compile(r"\b(JESOWNER|JESJOBNAME|JESSTATUS)\s*=\s*([^\s,]+)", re.IGNORECASE)
@@ -687,11 +691,42 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
         progress.append("passive")
         # ftplib takes a listing for UTF-8, and one national character in it would end the read.
         ftp.encoding = "latin-1"
+        _stop_after_a_refusal(ftp)
     except Exception:
         with contextlib.suppress(Exception):
             ftp.close()
         raise
     return ftp
+
+
+def _stop_after_a_refusal(ftp: Any) -> None:
+    """A security product can count what it refuses in one session. So once z/OS has said that a
+    command is not authorized, in its first reply or its last, no other of its kind is sent in this
+    session: each gets the same reply from here, which says nothing of the name that it asked for.
+    The job filters are one kind; RETR, LIST, STOR and DELE are one each for data sets and one each
+    for jobs (ADR-0012)."""
+    send, receive, refused = ftp.sendcmd, ftp.getmultiline, dict[tuple[str, str] | None, str]()
+    mode, kind = "FILETYPE=SEQ", None  # of the last command
+
+    def sendcmd(cmd: str) -> str:
+        nonlocal mode, kind
+        verb, _, operand = cmd.partition(" ")
+        if operand.startswith("FILETYPE="):
+            mode = operand
+        kind = (verb, mode) if verb in ("RETR", "LIST", "STOR", "DELE") or operand.startswith("JES") else None
+        if (reply := refused.get(kind)) is None:
+            return str(send(cmd))
+        if reply.startswith("5"):
+            raise ftplib.error_perm(reply)
+        return reply
+
+    def getmultiline() -> str:
+        reply = str(receive())
+        if kind and _NOT_AUTHORIZED in reply.lower():
+            refused[kind] = reply
+        return reply
+
+    ftp.sendcmd, ftp.getmultiline, ftp.refused = sendcmd, getmultiline, refused
 
 
 def _pin_text_format(ftp: Any) -> tuple[str, ...]:

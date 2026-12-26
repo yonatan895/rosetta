@@ -230,6 +230,9 @@ def test_pack_refuses_a_tampered_reference_docs_archive_before_pulling_images(pa
 # --- the bundle ---
 
 
+EARLIER = ("app-agent-0.tar", "qdrant-pdf-rag-{}.tar")  # of a pack before the refused one
+
+
 class Packed(NamedTuple):
     root: Path
     refused: subprocess.CompletedProcess[str]
@@ -246,6 +249,9 @@ def packed(checkout, tmp_path_factory) -> Packed:
     member = root / "pack-images/otelcol-image.tar"
     good = member.read_bytes()
     write_docker_archive(member, [{"etc/otelcol": b"otelcol"}])
+    (root / "dist").mkdir(exist_ok=True)
+    for earlier in EARLIER:
+        (root / "dist" / earlier.format(_git(root, "rev-parse", "HEAD"))).touch()
     refused = _run_pack(root)
     left = {path.name for path in (root / "dist").iterdir()}
     member.write_bytes(good)
@@ -394,6 +400,7 @@ def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed)
     assert packed.refused.returncode != 0
     assert "otelcol-image.tar is not a single-image oci-archive" in packed.refused.stderr
     assert "otelcol-image.tar" in packed.left and not [name for name in packed.left if name.startswith("SHA256SUMS")]
+    assert not [name for name in packed.left if name.startswith("qdrant-pdf-rag") or name == EARLIER[0]]
 
 
 def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):

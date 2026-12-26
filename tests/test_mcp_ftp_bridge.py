@@ -56,6 +56,7 @@ class FakeFTP:
     # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
     mvs_lists: dict[str, list[str] | Exception] | None = None
     no_file: str = "550 File not found"
+    getmultiline = None  # ftplib's; every reply here comes from the methods below
 
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -684,7 +685,7 @@ def test_job_status_exact_target_and_prefix_allowlist_guardrails() -> None:
     fake.jes_lines = list(JES_FIXTURE)
     for cfg, asked, code in (
         ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"),
-        ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
+        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
         ({"jes_jobname_prefixes": (), "jes_owner_prefixes": ()}, {"job_id": "JOB00123"}, "denied:"),
     ):
         refused = bridge.job_status(_jes(fake, **cfg), **asked)
@@ -1065,6 +1066,8 @@ def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refus
         said = NOT_ON_SPOOL if answer.startswith(b"250") else REFUSED
         assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else said] * 4 + [HELD] * 4
         assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
+        # A session sends no filter after one that was refused.
+        assert sum(c.startswith("SITE JES") for c in srv.received_commands) == 4 * {"JESOWNER": 1, "JESJOBNAME": 2}.get(refused or "", 3)
 
 
 def test_a_listed_job_that_has_lost_the_log_is_no_refused_name() -> None:
@@ -1264,6 +1267,7 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
     assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
     for end in range(len(text)):  # the byte cap may cut anywhere
         assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
+    assert "QX" not in bridge._screen_part(b"//SYSIN DD *\nUSR\nQXJZ\n", "ascii", final=False)
     stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
     for start in range(len(stream)):  # and so may the start of a tail
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
@@ -2142,6 +2146,30 @@ def test_ftps_real_tls_verifies_ca_and_hostname_and_never_downgrades(certs) -> N
             assert not any(c.startswith(("USER ", "PASS ")) for c in srv.received_commands)
 
 
+def test_a_session_sends_no_more_commands_of_a_kind_that_z_os_refused() -> None:
+    """A security product can count what it refuses in one session. What is not there has other words and is asked for
+    again. The job filters are one kind; each verb is one for data sets and one for jobs."""
+    no, gone, done = "550 RETR fails: A.B. User not authorized.", "550 A.GONE not found", "250 done"
+    no_filter = "200 User READER is not authorized to filter on JESOWNER, JESOWNER remains READER"
+    steps = [  # a command, its reply, and whether z/OS gets it
+        ("RETR 'A.GONE'", gone, True), ("RETR 'A.GONE'", gone, True), ("RETR 'A.B'", no, True), ("RETR 'A.B'", no, False),
+        ("RETR 'A.C'", no, False), ("LIST 'A.*'", done, True), ("SITE FILETYPE=JES", done, True),
+        ("SITE JESOWNER=*", no_filter, True), ("SITE JESJOBNAME=*", no_filter, False), ("RETR JOB00001.2", done, True),
+        ("LIST JOB00001", no, True), ("LIST JOB00002", no, False), ("SITE FILETYPE=SEQ", done, True),
+        ("LIST 'A.*'", done, True), ("RETR 'A.C'", no, False)]
+    told = []
+    with _MiniFTPSServer(replies={command: f"{reply}\r\n".encode() for command, reply, sent in steps if sent}) as srv:
+        ftp = ftp_backend.connect(_config(host="127.0.0.1", port=srv.port, timeout_s=1.0))
+        for command, _, _ in steps:
+            try:
+                told.append((command, ftp.sendcmd(command)))
+            except ftplib.error_perm as exc:
+                told.append((command, f"refused: {exc}"))
+        ftp.quit()
+        assert srv.received_commands[2:-1] == [command for command, _, sent in steps if sent]
+    assert told == [(command, reply if reply[0] == "2" else f"refused: {reply}") for command, reply, _ in steps]
+
+
 def test_logon_free_connectivity_probe_never_sends_credentials(certs) -> None:
     for tls, found in ((_tls(certs, "good"), ("ftps_verified", "ftps")), (_tls(certs, "ss"), ("ftps_unverified", None)),
                        ({"reject_auth": True}, ("plain_only", "plain"))):
@@ -2714,7 +2742,7 @@ async def test_a_calls_deadline_counts_its_wait_for_a_session_slot() -> None:
 # ------------------------------------------- D4 Point 2: bearer caller auth
 
 
-def test_http_bearer_caller_auth_and_healthz() -> None:
+def test_http_bearer_caller_auth_and_healthz(monkeypatch) -> None:
     client = TestClient(server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="top-secret-token\n"))
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     health = client.get("/healthz")  # reachable for kubelet probes without a token
@@ -2725,8 +2753,13 @@ def test_http_bearer_caller_auth_and_healthz() -> None:
         assert refused.json() == {"code": "unauthorized", "message": "a valid bridge token is required"}
     ok = client.post("/mcp", json=listed, headers={"Authorization": "Bearer top-secret-token"})  # without the line end
     assert ok.status_code == 200 and [t["name"] for t in ok.json()["result"]["tools"]] == ["dataset_read"]
+    monkeypatch.setattr(server, "handle_request", lambda *_a, **_k: {}["QTNAME"])
+    broken = client.post("/mcp", json=listed, headers={"Authorization": "Bearer top-secret-token"})
+    assert broken.json()["error"]["message"] == "internal error"
     with pytest.raises(RuntimeError, match="MCP_BRIDGE_AUTH_TOKEN"):
         server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="   ")
+    with pytest.raises(ValueError, match="jobs need the bearer token"):
+        server.create_app(_config(), lambda _cfg: FakeFTP(), jobs="{}")
 
 
 # ------------------------------------------- Async offload concurrency
@@ -2913,7 +2946,7 @@ PROBE_LIST = [
     "         001 JES2              A JESJCL          100",
     "         002 JES2              A JESMSGLG        120",
     "         003 JES2              A JESYSMSG         80",
-    "3 spool files",
+    "3 spool files", "MRKJOBQ  JOB99999 MRKOWNQ  OUTPUT A        RC=0000",
 ]
 JOB_LOG = (
     b"1                    J E S 2  J O B  L O G  --  S Y S T E M  MRKSYSQ  --\r\n"
@@ -3150,6 +3183,9 @@ def test_site_probe_tls_check_on_a_real_loopback_ftps_server(certs) -> None:
         assert checks["zos.tls"]["status"] == "fail" and checks["zos.tls"]["reason"] == "tls_error"
         assert checks["zos.logon"]["reason"] == "not_reached" and receipt.exit_code() == 1
         assert not any(c.startswith(("USER", "PASS")) for c in srv.received_commands)
+    with _MiniFTPSServer(**_tls(certs, "good"), replies={"PROT P": b"536 no\r\n"}) as srv:
+        _, checks = _probe(ProbeFTP(), dataset=None, job=None, port=srv.port, **cfg)
+        assert (checks["zos.tls"]["status"], checks["zos.tls"]["reason"]) == ("fail", "prot_p_refused")
 
 
 def _probe_env(monkeypatch, **ftp: str) -> None:
@@ -3957,7 +3993,8 @@ def test_without_a_list_every_cataloged_name_is_shown_and_a_list_without_an_answ
     assert ask("GUESS.**") == REFUSED
     assert ask("GUESS.*.LIB") == HELD == host.read("PAY.SECRET.DATA")
     # What is opened to the security product is one kind of data, not the other.
-    assert not bridge._matches_jes_prefixes(host.cfg, "PAYROLL", "READER")
+    for cfg in (host.cfg, _config(jes_owner_prefixes=("BRIDGE",))):
+        assert not bridge._matches_jes_prefixes(cfg, "PAYROLL", "READER")
     with pytest.raises(bridge._DeniedError):
         bridge._check_dataset_policy(_config(**_OPEN_JOBS), "PAY.SECRET.DATA")
 
@@ -4260,6 +4297,14 @@ def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused
         assert ask(_JOBCARD) == (_NOT_FOUND, MEMBER_WIRES)
     assert ask({"library": LIB}, "member_list") == (_NOT_FOUND, ["LIST 'USER.JCL'", "LIST //'USER.JCL'"])
     assert ask.learned == (None, None)
+
+
+@pytest.mark.parametrize(("words", "sent"), [("User not authorized.", 1), ("not found", 4)], ids=["refused", "missing"])
+def test_auto_sends_a_name_that_z_os_refuses_in_one_form(words: str, sent: int) -> None:
+    with _MiniFTPSServer(replies={wire: f"550 RETR fails: {words}\r\n".encode() for wire in MEMBER_WIRES}) as srv:
+        cfg = _wire_config(srv, dataset_allowlist=(), library_allowlist=(LIB,), **_AUTO)
+        assert _said(_over_ftp(cfg, "dataset_read", _JOBCARD)) == _NOT_FOUND
+        assert [c for c in srv.received_commands if c.startswith("RETR")] == MEMBER_WIRES[:sent]
 
 
 @pytest.mark.parametrize(("failure", "code"), [

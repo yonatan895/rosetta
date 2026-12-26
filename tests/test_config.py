@@ -560,6 +560,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_server_side": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
+    "ingest_drop_old_snapshots": False,
     "ingest_defer_optimizers": True,
     "dense_quantization": "scalar_int8",
     "ingest_dense_reuse": "fresh",

@@ -1,5 +1,6 @@
 """Retained publication generations: read-only `list` and snapshot-only `dispose-snapshots`
-(never a collection or alias delete); data disposal (`dispose`) and the removal of a build that was
+(never a collection or alias delete), and the same deletes as the last step of an ingest
+(`drop_old_snapshots`); data disposal (`dispose`) and the removal of a build that was
 never published (`dispose-unpublished`) are `rosetta.ingest.disposal`.
 Snapshots are node-local (Qdrant v1.19.2): every direct peer is listed and a delete is proved by
 re-listing its peer. Output never carries payloads, keys or upstream error text.
@@ -9,13 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import IO, Any
 from urllib.parse import urlsplit
@@ -23,6 +27,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from rosetta.config import Settings
+from rosetta.ingest import stage_timing
 from rosetta.ingest.build import (
     build_aliases,
     build_phase,
@@ -60,6 +65,9 @@ from rosetta.ingest.qdrant_io import (
 from rosetta.ingest.retirement import InvalidTombstone, read_tombstone, tombstone_matches
 from rosetta.ports import QdrantSnapshotAdmin, QdrantSnapshotReader
 from rosetta.qdrant_clients import new_qdrant_client
+
+# The ingest run's own logger, as stage_timing's.
+log = logging.getLogger("ingest")
 
 KEEP_FLOOR = 1
 DEFAULT_KEEP = 1
@@ -660,6 +668,56 @@ def _targets(registry: Registry, build_ids: Sequence[str]) -> list[Generation]:
     return chosen
 
 
+def _delete_listed(
+    entry: QdrantSnapshotReader,
+    registry: Registry,
+    targets: Sequence[Generation],
+    progress: Path,
+    plan: dict[str, Any],
+    gone: Callable[[SnapshotEntry], None],
+) -> dict[str, int]:
+    """Delete the data snapshots that the peers listed for `targets`, each through the peer that stores
+    it, and tell `gone`. The caller holds the publish lock. Stopped anywhere, it leaves only files
+    that the next run lists again."""
+    record = disposal_record_path(progress, registry.alias)
+    peers = {p.index: p for p in registry.peers.peers}
+    labels = _labels(registry)
+    _record(record, {
+        "event": "planned", "alias": registry.alias, **plan,
+        "builds": [{"build_id": g.build_id, "physical": g.physical,
+                    "snapshots": [s.as_json(labels) for s in g.snapshots],
+                    "retained_control_snapshots": [s.as_json(labels) for s in g.control_snapshots]}
+                   for g in targets],
+    })
+    deleted = deleted_bytes = 0
+    for g in targets:
+        for s in g.snapshots:
+            _recheck(entry, registry.alias, g)
+            _record(record, {"event": "deleting", "build_id": g.build_id, "peer": s.peer,
+                             "collection": s.collection, "snapshot": s.name})
+            delete_snapshot_on_peer(peers[s.peer], s.collection, s.name)
+            deleted += 1
+            deleted_bytes += s.size_bytes or 0
+            _record(record, {"event": "deleted", "build_id": g.build_id, "peer": s.peer,
+                             "collection": s.collection, "snapshot": s.name, "size_bytes": s.size_bytes})
+            gone(s)
+    # What remains is read again from every peer: nothing is claimed from the plan.
+    kept_count = kept_bytes = 0
+    for g in targets:
+        for peer in registry.peers.peers:
+            left = _listed_names(peer, g.physical)
+            if left:
+                raise Refused(f"E_NOT_CONVERGED: peer {peer.index} ({peer.label}) still lists "
+                              f"{len(left)} snapshot(s) of {g.physical}; list again and rerun")
+            control = _listed(peer, g.control)
+            kept_count += len(control)
+            kept_bytes += sum(s.size or 0 for s in control)
+    done = {"deleted": deleted, "deleted_bytes": deleted_bytes, "data_snapshots_remaining": 0,
+            "control_snapshots_remaining": kept_count, "control_snapshot_bytes_remaining": kept_bytes}
+    _record(record, {"event": "done", **done})
+    return done
+
+
 def dispose_snapshots(
     entry: QdrantSnapshotReader,
     settings: Settings,
@@ -683,7 +741,6 @@ def dispose_snapshots(
                                  sidecar_state, sidecar)
         assess(registry, keep)
         targets = _targets(registry, build_ids)
-        peers = {p.index: p for p in registry.peers.peers}
         labels = _labels(registry)
         # Control snapshots belong to the kept control collection: retained, never planned.
         for g in targets:
@@ -705,54 +762,131 @@ def dispose_snapshots(
             out("DRY RUN: nothing deleted. Rerun with --execute (optionally --recovery-ref <ticket>) to "
                 "delete exactly the data snapshots each peer lists then.")
             return
-        record = disposal_record_path(progress, alias)
-        planned: dict[str, Any] = {
-            "event": "planned", "alias": alias, "keep": keep, "operator": operator or default_operator(),
-            "builds": [{"build_id": g.build_id, "physical": g.physical,
-                        "snapshots": [s.as_json(labels) for s in g.snapshots],
-                        "retained_control_snapshots": [s.as_json(labels) for s in g.control_snapshots]}
-                       for g in targets],
-        }
+        plan: dict[str, Any] = {"keep": keep, "operator": operator or default_operator()}
         if recovery_ref is not None:
-            planned["recovery_ref"] = recovery_ref
-        _record(record, planned)
-        deleted = deleted_bytes = 0
-        for g in targets:
-            for s in g.snapshots:
-                _recheck(entry, alias, g)
-                _record(record, {"event": "deleting", "build_id": g.build_id, "peer": s.peer,
-                                 "collection": s.collection, "snapshot": s.name})
-                delete_snapshot_on_peer(peers[s.peer], s.collection, s.name)
-                deleted += 1
-                deleted_bytes += s.size_bytes or 0
-                _record(record, {"event": "deleted", "build_id": g.build_id, "peer": s.peer,
-                                 "collection": s.collection, "snapshot": s.name, "size_bytes": s.size_bytes})
-                out(f"DELETED peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name}")
-        # What remains is read again from every peer: nothing is claimed from the plan.
-        kept_count = kept_bytes = 0
-        for g in targets:
-            for peer in registry.peers.peers:
-                left = _listed_names(peer, g.physical)
-                if left:
-                    raise Refused(f"E_NOT_CONVERGED: peer {peer.index} ({peer.label}) still lists "
-                                  f"{len(left)} snapshot(s) of {g.physical}; list again and rerun")
-                control = _listed(peer, g.control)
-                kept_count += len(control)
-                kept_bytes += sum(s.size or 0 for s in control)
-        _record(record, {"event": "done", "deleted": deleted, "deleted_bytes": deleted_bytes,
-                         "data_snapshots_remaining": 0, "control_snapshots_remaining": kept_count,
-                         "control_snapshot_bytes_remaining": kept_bytes})
-        out(f"DONE deleted {deleted} data snapshot(s), {deleted_bytes} bytes; verified on all "
+            plan["recovery_ref"] = recovery_ref
+        done = _delete_listed(
+            entry, registry, targets, progress, plan,
+            lambda s: out(f"DELETED peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name}"))
+        out(f"DONE deleted {done['deleted']} data snapshot(s), {done['deleted_bytes']} bytes; verified on all "
             f"{len(registry.peers.peers)} peer(s): 0 data snapshots of the named builds remain; "
-            f"{kept_count} control snapshot(s), {kept_bytes} bytes, of the named builds remain "
-            f"(control collections are never disposed). Record: {record.name} beside the publish lock")
+            f"{done['control_snapshots_remaining']} control snapshot(s), "
+            f"{done['control_snapshot_bytes_remaining']} bytes, of the named builds remain "
+            "(control collections are never disposed). "
+            f"Record: {disposal_record_path(progress, alias).name} beside the publish lock")
+
+
+# --- the last step of an ingest ----------------------------------------------
+
+ALIAS_WAIT_S = 30.0
+_LOOK_TIMEOUT_S = 5  # one look must not outlast the wait when a pod is silent
+
+
+def _not_everywhere(
+    settings: Settings, connect: Callable[[str], QdrantSnapshotReader], serving: str
+) -> str | None:
+    """Why the switch to `serving` is not proven on every pod, or None. Each pod is asked itself:
+    an alias change reaches the pods one after the other."""
+    view = read_peer_view(settings, connect(settings.qdrant_url), connect)
+    for peer in view.peers:
+        try:
+            aliases = peer.client.get_aliases().aliases if peer.reachable else None
+        except Exception:  # noqa: BLE001 - fixed text
+            aliases = None
+        if aliases is None:
+            return f"peer {peer.index} ({peer.label}) does not answer"
+        if (settings.qdrant_collection, serving) not in {(d.alias_name, d.collection_name) for d in aliases}:
+            return f"peer {peer.index} ({peer.label}) does not name the new index"
+    return None if view.complete else "QDRANT_PEER_URLS does not name every member of the cluster once"
+
+
+def _drop_when_everywhere(
+    settings: Settings, progress: Path, serving: str, gone: Callable[[SnapshotEntry, str], None]
+) -> list[dict[str, Any]]:
+    """The cleaning itself; returns the older indexes whose snapshots it leaves, with the reasons."""
+    alias = settings.qdrant_collection
+    deadline = time.monotonic() + ALIAS_WAIT_S
+    with _closing(lambda url: _client(url, settings, _LOOK_TIMEOUT_S)) as connect:
+        while why := _not_everywhere(settings, connect, serving):
+            if time.monotonic() >= deadline:
+                raise Refused(f"E_NOT_EVERYWHERE: {why}; nothing deleted")
+            time.sleep(1)
+    with _closing(lambda url: _client(url, settings)) as connect:
+        entry = connect(settings.qdrant_url)
+        registry = read_registry(entry, settings, read_peer_view(settings, entry, connect),
+                                 *read_sidecar(progress, alias))
+        labels = _labels(registry)
+        if registry.live != serving:
+            raise Refused("E_CHANGED: the alias no longer names the new index; nothing deleted")
+        if not registry.snapshots_complete:
+            unread = ", ".join(f"peer {i} ({labels[i]})" for i in sorted(registry.unreadable_listings))
+            raise Unreadable(f"E_PEER_UNREADABLE: {unread or registry.peers.problem}: the snapshots could not "
+                             "be listed; nothing deleted")
+        assess(registry, KEEP_FLOOR)
+        targets, kept = [], []
+        for g in registry.generations:
+            # The command's guard of the newest ones is not the ingest's: the index is the way back.
+            reasons = [r for r in g.reasons if r not in ("KEEP_N", "UNORDERED")]
+            if g.snapshots and not reasons:
+                targets.append(g)
+            elif g.snapshots and not g.live:
+                kept.append({"collection": g.physical, "snapshots": len(g.snapshots), "reasons": reasons})
+        if targets:
+            _delete_listed(entry, registry, targets, progress, {"keep": 0, "operator": "ingest"},
+                           lambda s: gone(s, labels[s.peer]))
+    return kept
+
+
+def drop_old_snapshots(settings: Settings, *, progress: Path, serving: str) -> None:
+    """INGEST_DROP_OLD_SNAPSHOTS, the last step of a publish run, under its publish lock: once every pod
+    names `serving`, delete the data snapshots of every older published index. The switch has
+    happened, so nothing here fails the run: the last line says what is left and why, and the next
+    run starts again from what the pods list."""
+    deleted: list[int] = []
+
+    def gone(s: SnapshotEntry, peer: str) -> None:
+        deleted.append(s.size_bytes or 0)
+        log.info(json.dumps({"action": "old_snapshot_deleted", "peer": peer, "collection": s.collection,
+                             "snapshot": s.name, "size_bytes": s.size_bytes}))
+
+    end: dict[str, Any] = {"result": "done"}
+    with stage_timing.stage("old_snapshots"):
+        try:
+            if kept := _drop_when_everywhere(settings, progress, serving, gone):
+                end["kept"] = kept
+        except (Refused, Unreadable) as exc:
+            end = {"result": "stopped", "reason": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never echo upstream text
+            end = {"result": "stopped", "reason": f"E_QDRANT_UNREADABLE: {type(exc).__name__}; nothing more deleted"}
+    end |= {"deleted": len(deleted), "deleted_bytes": sum(deleted)}
+    (log.info if end["result"] == "done" and "kept" not in end else log.warning)(
+        json.dumps({"action": "old_snapshots", **end}))
 
 
 # --- entry -------------------------------------------------------------------
 
 
-def _client(url: str, settings: Settings) -> QdrantSnapshotAdmin:
-    return new_qdrant_client(settings, url=url, timeout=settings.qdrant_ingest_timeout_s)
+def _client(url: str, settings: Settings, timeout: int | None = None) -> QdrantSnapshotAdmin:
+    return new_qdrant_client(settings, url=url, timeout=timeout or settings.qdrant_ingest_timeout_s)
+
+
+@contextmanager
+def _closing(
+    connect: Callable[[str], QdrantSnapshotReader],
+) -> Iterator[Callable[[str], QdrantSnapshotReader]]:
+    """`connect` with one client per URL, all closed at the end."""
+    made: list[Any] = []
+
+    @cache
+    def tracked(url: str) -> QdrantSnapshotReader:
+        made.append(connect(url))
+        return made[-1]
+
+    try:
+        yield tracked
+    finally:
+        for client in made:
+            getattr(client, "close", lambda: None)()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -837,16 +971,7 @@ def main(
         if args.progress is not None and not args.progress.is_file():
             raise Refused("E_PROGRESS: --progress must name the ingest inventory file that exists; "
                           "its directory holds the publish lock and sidecar")
-        connector = connect or (lambda url: _client(url, settings))
-        with ExitStack() as stack:
-            made: list[Any] = []
-
-            def tracked(url: str) -> QdrantSnapshotReader:
-                client = connector(url)
-                made.append(client)
-                return client
-
-            stack.callback(lambda: [getattr(c, "close", lambda: None)() for c in made])
+        with _closing(connect or (lambda url: _client(url, settings))) as tracked:
             entry = tracked(settings.qdrant_url)
             if args.command == "list":
                 sidecar_state, sidecar = read_sidecar(args.progress, settings.qdrant_collection)

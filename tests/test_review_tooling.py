@@ -681,7 +681,7 @@ class TestCiUnitPartition(unittest.TestCase):
                     round_robin[phase].pop("rule")
                 with self.assertRaises(ValueError):  # balanced results are not a round-robin shard
                     validate(round_robin, 1, xml, input_hashes(root), shards=4)
-                for tamper in ("hash", "text", "name", "missing-phase", "extra"):
+                for tamper in ("hash", "text", "name", "missing-phase", "left-out", "extra"):
                     forged = copy.deepcopy(proof)
                     if tamper == "hash":
                         forged["collect"]["rule"]["durations_sha256"] = "0" * 64
@@ -693,6 +693,9 @@ class TestCiUnitPartition(unittest.TestCase):
                         forged["collect"]["rule"]["name"] = "other"
                     elif tamper == "missing-phase":
                         forged["execute"].pop("rule")
+                    elif tamper == "left-out":  # collected, and neither eligible nor excluded
+                        for phase in ("collect", "execute"):
+                            forged[phase]["all"].append("tests/z.py::test_z")
                     else:
                         forged["collect"]["rule"]["extra"] = 1
                         forged["execute"]["rule"]["extra"] = 1

@@ -1,6 +1,7 @@
 """The signed dev kit (ADR-0009 §8): pack.sh, install.sh, link-tools.sh, and kit image layout."""
 
 import ast
+import functools
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,16 +26,15 @@ from tests.helpers_airgap import (
     REPO,
     copy_chart,
     copy_license_inputs,
-    gen_other_pub,
-    gen_sign_keypair,
     make_bin_tree,
     plant_stdlib_shadows,
     symlink_tools,
+    write_stub,
 )
 from tests.helpers_devkit_kit import INSTALLER, _git, session
 from tests.helpers_image_inventory import tar_bytes
 from tests.helpers_posix_shells import posix_shells
-from tests.helpers_task_artifact import task_archive, task_members
+from tests.helpers_task_artifact import TASK_ASSET
 
 TOOLS = ("sh", "dirname", "basename", "awk", "sed", "git", "tar", "gzip", "sha256sum", "date", "cat",
          "chmod", "cp", "mkdir", "rm", "mv", "grep", "tr", "cut", "head", "ls", "openssl", "python3",
@@ -41,10 +42,11 @@ TOOLS = ("sh", "dirname", "basename", "awk", "sed", "git", "tar", "gzip", "sha25
 ORAS_EXE = b"MZ fake oras.exe for the kit tests\n"
 ORAS_LINUX = b"\x7fELF fake linux oras for the kit tests\n"
 ORAS_LICENSE = b"Apache License 2.0 (test copy)\n"
+TASK_LICENSE = b"MIT License (task test copy)\n"
 HERDR_LICENSE = b"Apache License 2.0 (herdr test copy)\r\n"
-# The Windows herdr pins: (pin, archive kind, archive prefix, kit directory, override variable).
-HERDR_WINDOWS = (("herdr-core-windows-pin.txt", "zip", "", "herdr-core-windows", "DEVKIT_HERDR_CORE_WINDOWS_ARCHIVE"),
-                 ("herdr-app-windows-pin.txt", "tar", "herdr-app/", "herdr-app-windows",
+# The Windows herdr pins: (pin, archive ending, archive prefix, kit directory, override variable).
+HERDR_WINDOWS = (("herdr-core-windows-pin.txt", ".zip", "", "herdr-core-windows", "DEVKIT_HERDR_CORE_WINDOWS_ARCHIVE"),
+                 ("herdr-app-windows-pin.txt", ".tar.gz", "herdr-app/", "herdr-app-windows",
                   "DEVKIT_HERDR_APP_WINDOWS_ARCHIVE"))
 # The agents VM scripts the kit carries (agents-vm/), as tracked in the repository.
 AGENTS_VM_SOURCES = ("scripts/devkit/agents_vm.py", "scripts/devkit/agents-vm.env.example",
@@ -56,54 +58,46 @@ ISSUES = {
 }
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 
-# Stub registry: `skopeo copy oci:DIR docker://REPO:TAG` stores DIR's manifest
-# bytes under the tag and the digest; `skopeo inspect --raw docker://REF` serves
-# them. Knobs reproduce registries that convert images or move tags.
-STUB_SKOPEO = r'''#!{python}
-import hashlib, json, os, shutil, sys
-from pathlib import Path
-args = sys.argv[1:]
-with open(os.environ["SKOPEO_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\n")
-store = Path(os.environ["STUB_REGISTRY"])
-def ref_path(ref):
-    ref = ref.removeprefix("docker://")
-    if "@" in ref:
-        repo, _, name = ref.partition("@")
-    else:
-        repo, _, name = ref.rpartition(":")
-    return store / repo.replace("/", "_") / name.replace(":", "_")
-if args[0] == "copy":
-    src, dst = args[-2], args[-1]
-    if src.startswith("docker://"):
-        shutil.copytree(os.environ["DEVKIT_TEST_LAYOUT"], dst.removeprefix("oci:"))
-        sys.exit(0)
-    if os.environ.get("STUB_COPY_FAIL"):
-        sys.exit(1)
-    layout = Path(src.removeprefix("oci:"))
-    digest = json.loads((layout / "index.json").read_text())["manifests"][0]["digest"]
-    raw = (layout / "blobs/sha256" / digest[7:]).read_bytes()
-    repo = dst.removeprefix("docker://").rpartition(":")[0]
-    for target in (ref_path(dst), ref_path(f"{repo}@{digest}")):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
-    sys.exit(0)
-if args[0] == "inspect":
-    path = ref_path(args[-1])
-    if not path.is_file():
-        sys.exit(1)
-    raw = path.read_bytes()
-    if ("@" in args[-1] and os.environ.get("STUB_CONVERT")) or ("@" not in args[-1] and os.environ.get("STUB_TAG_MOVED")):
-        raw = raw.replace(b'"schemaVersion":2', b'"schemaVersion": 2')
-    sys.stdout.buffer.write(raw)
-    sys.exit(0)
-sys.exit(2)
+# Stub registry: `skopeo copy oci:DIR docker://REPO:TAG` stores DIR's manifest bytes under the tag and
+# the digest; `skopeo inspect --raw docker://REF` serves them. Knobs reproduce registries that convert
+# images or move tags. The log holds a line per call, each argument behind a unit separator.
+STUB_SKOPEO = r'''#!/bin/sh
+set -eu
+{ printf '\037%s' "$@"; echo; } >> "$SKOPEO_LOG"
+for arg; do from=${to:-}; to=$arg; done
+stored() {
+    ref=${1#docker://}
+    case "$ref" in *@*) path=${ref%%@*}/${ref#*@} ;; *) path=${ref%:*}/${ref##*:} ;; esac
+    path=$STUB_REGISTRY/$path
+}
+case "$1 $from" in
+    copy\ docker://*) cp -R "$DEVKIT_TEST_LAYOUT" "${to#oci:}" ;;
+    copy\ *)
+        [ -z "${STUB_COPY_FAIL:-}" ] || exit 1
+        layout=${from#oci:}
+        digest=$(sed 's/.*"digest": "\(sha256:[0-9a-f]*\)".*/\1/' "$layout/index.json")
+        for ref in "$to" "${to%:*}@$digest"; do
+            stored "$ref"
+            mkdir -p "${path%/*}"
+            cp "$layout/blobs/sha256/${digest#sha256:}" "$path"
+        done ;;
+    inspect\ *)
+        stored "$to"
+        [ -f "$path" ] || exit 1
+        case "$to" in *@*) changed=${STUB_CONVERT:-} ;; *) changed=${STUB_TAG_MOVED:-} ;; esac
+        sed "s/\"schemaVersion\":2/\"schemaVersion\":${changed:+ }2/" "$path" ;;
+    *) exit 2 ;;
+esac
 '''
 
 STUB_OC = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$OC_LOG"
 printf '%s\n' "$STUB_POD_IMAGE_ID"
 '''
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def fenced_after(marker: str, path: Path) -> str:
@@ -177,36 +171,6 @@ def github():
     server.server_close()
 
 
-def _write_oras_archives(tree: Path) -> dict[str, Path]:
-    win = tree / "oras_1.3.4_windows_amd64.zip"
-    with zipfile.ZipFile(win, "w") as archive:
-        archive.writestr("oras.exe", ORAS_EXE)
-        archive.writestr("LICENSE", ORAS_LICENSE)
-    linux = tree / "oras_1.3.4_linux_amd64.tar.gz"
-    with tarfile.open(linux, "w:gz") as archive:
-        for name, data in (("oras", ORAS_LINUX), ("LICENSE", ORAS_LICENSE)):
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-
-    def sha(data: bytes) -> str:
-        return hashlib.sha256(data).hexdigest()
-
-    for pin, archive, binary in (("oras-windows-pin.txt", win, ORAS_EXE), ("oras-pin.txt", linux, ORAS_LINUX)):
-        text = (REPO / "scripts/tools" / pin).read_text()
-        lines = []
-        for line in text.splitlines():
-            if line.startswith("sha256:"):
-                line = f"sha256: {sha(archive.read_bytes())}"
-            elif line.startswith("binary-sha256:"):
-                line = f"binary-sha256: {sha(binary)}"
-            elif line.startswith("license-sha256:"):
-                line = f"license-sha256: {sha(ORAS_LICENSE)}"
-            lines.append(line)
-        (tree / "scripts/tools" / pin).write_text("\n".join(lines) + "\n")
-    return {"DEVKIT_ORAS_ARCHIVE": win, "DEVKIT_ORAS_LINUX_ARCHIVE": linux}
-
-
 def installed_name(member: str) -> str:
     """Where the runbook installs an agents-vm/ kit member, relative to scripts/devkit/ (a kit
     member name cannot start with "_": the package travels as package/, __init__.py as init.py)."""
@@ -220,13 +184,14 @@ def pin_members(text: str) -> dict[str, str]:
     return {line.split()[2]: line.split()[1] for line in text.splitlines() if line.startswith("member: ")}
 
 
-def herdr_member_bytes(pin: str, name: str) -> bytes:
-    """The fixture's fake bytes for one pinned member (the licence is a real-looking text)."""
-    return HERDR_LICENSE if name == "LICENSE" else f"fake {pin} {name}\n".encode()
+def herdr_files(pin: str) -> dict[str, bytes]:
+    """The fixture's fake bytes for each member the real pin names (the licence is a real-looking text)."""
+    return {name: HERDR_LICENSE if name == "LICENSE" else f"fake {pin} {name}\n".encode()
+            for name in pin_members((REPO / "scripts/tools" / pin).read_text())}
 
 
-def write_herdr_archive(path: Path, kind: str, prefix: str, files: dict[str, bytes]) -> None:
-    if kind == "zip":
+def write_archive(path: Path, files: dict[str, bytes], prefix: str = "") -> None:
+    if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w") as archive:
             for name, data in files.items():
                 archive.writestr(prefix + name, data)
@@ -238,33 +203,38 @@ def write_herdr_archive(path: Path, kind: str, prefix: str, files: dict[str, byt
                 archive.addfile(info, io.BytesIO(data))
 
 
-def _write_herdr_archives(tree: Path) -> dict[str, Path]:
-    """Fake Windows herdr archives holding the real pins' member names, and the pins rebound
-    to them (archive, binary, licence and every member digest)."""
-    def sha(data: bytes) -> str:
-        return hashlib.sha256(data).hexdigest()
+def _pinned_archive(tree: Path, pin: str, name: str, files: dict[str, bytes], binary: str, prefix: str = "") -> Path:
+    """Write a fake archive, and the tree's copy of the real pin with the digests of the fake (the
+    archive's, the binary's, the licence's and every member's)."""
+    archive = tree / name
+    write_archive(archive, files, prefix)
+    digests = {"sha256": archive.read_bytes(), "binary-sha256": files[binary], "license-sha256": files["LICENSE"]}
+    lines = []
+    for line in (REPO / "scripts/tools" / pin).read_text().splitlines():
+        field, _, value = line.partition(": ")
+        if field == "member":
+            member = value.split()[1]
+            line = f"member: {_sha(files[member])} {member}"
+        elif field in digests:
+            line = f"{field}: {_sha(digests[field])}"
+        lines.append(line)
+    (tree / "scripts/tools" / pin).write_text("\n".join(lines) + "\n")
+    return archive
 
-    env = {}
-    for pin, kind, prefix, _, variable in HERDR_WINDOWS:
-        text = (REPO / "scripts/tools" / pin).read_text()
-        files = {name: herdr_member_bytes(pin, name) for name in pin_members(text)}
-        archive = tree / f"{pin}.{'zip' if kind == 'zip' else 'tar.gz'}"
-        write_herdr_archive(archive, kind, prefix, files)
-        fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line and not line.startswith("#"))
-        lines = []
-        for line in text.splitlines():
-            if line.startswith("sha256:"):
-                line = f"sha256: {sha(archive.read_bytes())}"
-            elif line.startswith("binary-sha256:"):
-                line = f"binary-sha256: {sha(files[fields['binary']])}"
-            elif line.startswith("license-sha256:"):
-                line = f"license-sha256: {sha(HERDR_LICENSE)}"
-            elif line.startswith("member: "):
-                name = line.split()[2]
-                line = f"member: {sha(files[name])} {name}"
-            lines.append(line)
-        (tree / "scripts/tools" / pin).write_text("\n".join(lines) + "\n")
-        env[variable] = archive
+
+def _write_archives(tree: Path) -> dict[str, Path]:
+    """Every pinned archive the pack reads, as a small fake, by its override variable."""
+    env = {
+        "DEVKIT_ORAS_ARCHIVE": _pinned_archive(tree, "oras-windows-pin.txt", "oras_1.3.4_windows_amd64.zip",
+                                               {"oras.exe": ORAS_EXE, "LICENSE": ORAS_LICENSE}, "oras.exe"),
+        "DEVKIT_ORAS_LINUX_ARCHIVE": _pinned_archive(tree, "oras-pin.txt", "oras_1.3.4_linux_amd64.tar.gz",
+                                                     {"oras": ORAS_LINUX, "LICENSE": ORAS_LICENSE}, "oras"),
+        "DEVKIT_TASK_ARCHIVE": _pinned_archive(tree, "task-pin.txt", TASK_ASSET,
+                                               {"task": b"fake task\n", "LICENSE": TASK_LICENSE}, "task"),
+    }
+    for pin, ending, prefix, _, variable in HERDR_WINDOWS:
+        binary = li.read_pin(REPO, pin)["binary"]
+        env[variable] = _pinned_archive(tree, pin, pin + ending, herdr_files(pin), binary, prefix)
     return env
 
 
@@ -282,24 +252,20 @@ def _write_inventory(tree: Path, inventory: dict, *, approve: bool = True) -> No
 
 
 def _resolve_kit_inventory(tree: Path) -> None:
-    """The fixture's owner: rebind the oras records to the fake pins, resolve every
+    """The fixture's owner: rebind the tool records to the fake pins, resolve every
     open kit decision and approve the result, so a pack can pass the licence gate."""
-    _resolve_tools_only(tree)
-    inventory = _inventory(tree)
-    for entry in inventory["devkit"]["components"]:
-        if entry["status"] == "pending-owner-decision":
-            entry.update(status="approved", approval_ref="test-owner-record")
-    _write_inventory(tree, inventory)
-
-
-def _resolve_tools_only(tree: Path) -> None:
-    """Rebind the oras records to the fixture's fake pins and nothing else."""
     inventory = _inventory(tree)
     for entry in inventory["devkit"]["components"]:
         if entry["kind"] == "tool":
             pin = li.read_pin(tree, entry["bind"]["pin"].removeprefix("scripts/tools/"))
             entry["bind"].update({k: pin[k] for k in li.KIT_TOOL_FIELDS if k in pin})
-    _write_inventory(tree, inventory, approve=False)
+        if entry["status"] == "pending-owner-decision":
+            entry.update(status="approved", approval_ref="test-owner-record")
+    # The release scope records the Task pin too.
+    task = next(entry["bind"] for entry in inventory["components"] if entry["id"] == "tool:task")
+    task["files"][0]["sha256"] = _sha((tree / "scripts/tools/task-pin.txt").read_bytes())
+    task["pin_license_sha256"] = task["bundle_member"]["sha256"] = _sha(TASK_LICENSE)
+    _write_inventory(tree, inventory)
 
 
 def _commit_inventory(ctx, inventory: dict, *, approve: bool = True) -> None:
@@ -308,10 +274,28 @@ def _commit_inventory(ctx, inventory: dict, *, approve: bool = True) -> None:
 
 
 def _set_pin(tree: Path, digest: str, key: str | None = None) -> None:
-    if key is None:
-        key = subprocess.run([sys.executable, "scripts/devkit_key.py"], cwd=tree, check=True,
-                             capture_output=True, text=True).stdout.strip()
-    (tree / "scripts/tools/devkit-pin.txt").write_text(f"key: {key}\ndigest: {digest}\n")
+    (tree / "scripts/tools/devkit-pin.txt").write_text(f"key: {key or devkit_key.key(tree)}\ndigest: {digest}\n")
+
+
+@functools.cache
+def _key_pair(_name: str) -> tuple[bytes, bytes]:
+    """The private and the public PEM of a test key, made once per process."""
+    key = subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+                         check=True, capture_output=True).stdout
+    return key, subprocess.run(["openssl", "pkey", "-pubout"], input=key, check=True, capture_output=True).stdout
+
+
+def _host(tmp: Path, root: Path) -> dict[str, str]:
+    """The release key pair in `tmp`, and an environment whose PATH is root/bin: the real tools, the stubs."""
+    (root / "bin").mkdir(exist_ok=True)
+    symlink_tools(root, TOOLS)
+    write_stub(root / "bin/skopeo", STUB_SKOPEO)
+    write_stub(root / "bin/oc", STUB_OC)
+    for name, pem in zip(("signing.key", "release-signing.pub"), _key_pair("release"), strict=True):
+        (tmp / name).write_bytes(pem)
+    return {"PATH": str(root / "bin"), "HOME": str(tmp), "SKOPEO_LOG": str(tmp / "skopeo.log"),
+            "OC_LOG": str(tmp / "oc.log"), "STUB_REGISTRY": str(tmp / "registry"),
+            "SNEAKERNET_SIGNING_KEY": str(tmp / "signing.key")}
 
 
 @pytest.fixture
@@ -324,51 +308,60 @@ def pack_tree(tmp_path, github):
         shutil.copy(REPO / "scripts/devkit" / name, tree / "scripts/devkit" / name)
     for relative in ("scripts/devkit_key.py", "scripts/dependency_lock.py", "requirements.lock.txt",
                      "requirements.dev.lock.txt", "images.txt", "deploy/workspace/bastion.template.yaml",
-                     "docs/runbooks/devkit-windows.md", "docs/adr/0009-gap-fork.md", "scripts/tools/task-pin.txt",
+                     "docs/runbooks/devkit-windows.md", "docs/adr/0009-gap-fork.md",
                      "scripts/tools/helm-pin.txt", "scripts/tools/oc-pin.txt", "scripts/tools/install-task.sh",
                      "scripts/tools/task-artifact.sh", "scripts/tools/install-helm.sh",
-                     "docs/runbooks/agents-vm-windows.md", *(f"scripts/tools/{pin}" for pin, *_ in HERDR_WINDOWS),
-                     *AGENTS_VM_SOURCES):
+                     "docs/runbooks/agents-vm-windows.md", *AGENTS_VM_SOURCES):
         (tree / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tree / relative)
     shutil.copytree(REPO / "locks", tree / "locks")
     shutil.copytree(REPO / "images", tree / "images")
     copy_license_inputs(tree)
     copy_chart(tree)
-    archives = {**_write_oras_archives(tree), **_write_herdr_archives(tree)}
+    archives = _write_archives(tree)
     _resolve_kit_inventory(tree)
     layout = tmp_path / "registry-layout"
     digest = oci_layout(layout, b"pinned")
     _set_pin(tree, digest)
     _git(tree, "init", "-q", "-b", "main")
-    _git(tree, "config", "user.name", "Test")
-    _git(tree, "config", "user.email", "test@example.com")
-    _git(tree, "remote", "add", "origin", "https://github.com/acme/kit.git")
+    with (tree / ".git/config").open("a") as config:
+        config.write('[user]\n\tname = Test\n\temail = test@example.com\n'
+                     '[remote "origin"]\n\turl = https://github.com/acme/kit.git\n')
     _git(tree, "add", ".")
     _git(tree, "commit", "-q", "-m", "init")
-    symlink_tools(tree, TOOLS)
-    skopeo = tree / "bin/skopeo"
-    skopeo.write_text(STUB_SKOPEO.replace("{python}", sys.executable))
-    skopeo.chmod(0o755)
-    oc = tree / "bin/oc"
-    oc.write_text(STUB_OC)
-    oc.chmod(0o755)
-    key = gen_sign_keypair(tmp_path)
-    pub = tmp_path / "release-signing.pub"
-    subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)], check=True)
-    env = {
-        "PATH": str(tree / "bin"),
-        "HOME": str(tmp_path),
-        "SKOPEO_LOG": str(tmp_path / "skopeo.log"),
-        "OC_LOG": str(tmp_path / "oc.log"),
-        "STUB_REGISTRY": str(tmp_path / "registry"),
-        "DEVKIT_TEST_LAYOUT": str(layout),
-        "DEVKIT_GITHUB_API": github,
-        "SNEAKERNET_SIGNING_KEY": str(key),
-        "DEVKIT_TASK_ARCHIVE": str(task_archive()),
-        **{name: str(path) for name, path in archives.items()},
-    }
-    return {"tree": tree, "env": env, "digest": digest, "pub": pub, "tmp": tmp_path}
+    env = {**_host(tmp_path, tree), "DEVKIT_TEST_LAYOUT": str(layout), "DEVKIT_GITHUB_API": github,
+           **{name: str(path) for name, path in archives.items()}}
+    return {"tree": tree, "env": env, "digest": digest, "pub": tmp_path / "release-signing.pub", "tmp": tmp_path}
+
+
+@pytest.fixture
+def signed(tmp_path):
+    """(ctx, kit): a signed kit as install.sh reads one, copied as plain bytes without modes. That it
+    reads what pack.sh writes is shown on a packed kit, below."""
+    kit = tmp_path / f"mfr-devkit-{'c' * 64}"
+    digest = oci_layout(kit / "image", b"pinned")
+    config = json.loads((kit / "image/blobs/sha256" / digest[7:]).read_bytes())["config"]["digest"]
+    for source in ("scripts/devkit/install.sh", "scripts/airgap/image_manifest.py"):
+        shutil.copyfile(REPO / source, kit / Path(source).name)
+    (kit / "oras.exe").write_bytes(ORAS_EXE)
+    (kit / "oras").write_bytes(ORAS_LINUX)
+    (kit / "MANIFEST.txt").write_text(
+        f"kit: {kit.name}\nkey: {'c' * 64}\nimage_digest: {digest}\nimage_config_digest: {config}\n"
+        f"image_format: oci-layout\noras_sha256: {_sha(ORAS_EXE)}\noras_linux_sha256: {_sha(ORAS_LINUX)}\n"
+        "license_gate: enforced\nsigned: ephemeral\n")
+    ctx = {"env": _host(tmp_path, tmp_path), "digest": digest, "pub": tmp_path / "release-signing.pub", "tmp": tmp_path}
+    shutil.copyfile(ctx["pub"], kit / "sneakernet-signing.pub")
+    names = sorted(p.relative_to(kit).as_posix() for p in kit.rglob("*") if p.is_file())
+    (kit / "SHA256SUMS").write_text("".join(f"{_sha((kit / name).read_bytes())}  {name}\n" for name in names))
+    (kit / "SHA256SUMS.sha256").write_text(f"{_sha((kit / 'SHA256SUMS').read_bytes())}  SHA256SUMS\n")
+    _sign(kit, "release")
+    return ctx, kit
+
+
+def _sign(kit: Path, name: str) -> None:
+    (kit.parent / f"{name}.key").write_bytes(_key_pair(name)[0])
+    subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(kit.parent / f"{name}.key"), "-out",
+                    str(kit / "SHA256SUMS.sig"), str(kit / "SHA256SUMS")], check=True)
 
 
 def run_pack(ctx, *args, **env):
@@ -380,6 +373,13 @@ def kit_dir(ctx) -> Path:
     kits = sorted((ctx["tree"] / "dist").glob("mfr-devkit-*"))
     assert len(kits) == 1, kits
     return kits[0]
+
+
+def refused(ctx, done, *messages: str) -> None:
+    """The pack failed with these messages and left no kit."""
+    assert done.returncode != 0
+    assert [message for message in messages if message not in done.stderr] == [], done.stderr
+    assert not list((ctx["tree"] / "dist").glob("mfr-devkit-*"))
 
 
 def run_install(ctx, kit: Path, *args, **env):
@@ -415,13 +415,6 @@ def test_help_prints_the_header_comment_only_and_names_every_option(script, tmp_
         assert option in result.stdout, option
 
 
-@pytest.fixture
-def packed(pack_tree):
-    done = run_pack(pack_tree)
-    assert done.returncode == 0, done.stderr
-    return pack_tree, kit_dir(pack_tree), done.stdout
-
-
 def _manifest(kit: Path) -> dict[str, str]:
     fields: dict[str, str] = {}
     for line in (kit / "MANIFEST.txt").read_text().splitlines():
@@ -431,15 +424,19 @@ def _manifest(kit: Path) -> dict[str, str]:
     return fields
 
 
-def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packed):
-    ctx, kit, stdout = packed
+def test_a_packed_kit_binds_its_pins_holds_exactly_its_files_and_installs(pack_tree):
+    done = run_pack(pack_tree)
+    assert done.returncode == 0, done.stderr
+    kit = kit_dir(pack_tree)
+    _signed_plain_files_bind_the_pins(pack_tree, kit, done.stdout)
+    _agents_vm_and_windows_herdr_files_are_exact(pack_tree, kit)
+    _notices_name_every_kit_component(pack_tree, kit)
+    _install_pushes_reads_back_and_checks_the_pod(pack_tree, kit)
+
+
+def _signed_plain_files_bind_the_pins(ctx, kit, stdout):
     tree = ctx["tree"]
-    sys.path.insert(0, str(tree / "scripts"))
-    try:
-        from devkit_key import inputs, key
-        expected_key, expected_inputs = key(tree), inputs(tree)
-    finally:
-        sys.path.remove(str(tree / "scripts"))
+    expected_key, expected_inputs = devkit_key.key(tree), devkit_key.inputs(tree)
     assert kit.name == f"mfr-devkit-{expected_key}"
     # Plain files only: no link, no archive member at the top, NTFS-safe names.
     every = sorted(p for p in kit.rglob("*"))
@@ -449,11 +446,11 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
     files = {p.relative_to(kit).as_posix() for p in every if p.is_file()}
     sums = dict(reversed(line.split("  ", 1)) for line in (kit / "SHA256SUMS").read_text().splitlines())
     assert set(sums) == files - {"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sha256"}
-    assert all(hashlib.sha256((kit / name).read_bytes()).hexdigest() == want for name, want in sums.items())
+    assert all(_sha((kit / name).read_bytes()) == want for name, want in sums.items())
     verify = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(ctx["pub"]), "-signature",
                              str(kit / "SHA256SUMS.sig"), str(kit / "SHA256SUMS")], capture_output=True, check=False)
     assert verify.returncode == 0
-    fingerprint = hashlib.sha256((kit / "SHA256SUMS").read_bytes()).hexdigest()
+    fingerprint = _sha((kit / "SHA256SUMS").read_bytes())
     assert (kit / "SHA256SUMS.sha256").read_text() == f"{fingerprint}  SHA256SUMS\n"
     assert f"Trust anchor (publish on GitHub, carry separately): {fingerprint[:16]}" in stdout
     printed = stdout.split("----- anchor bootstrap -----\n", 1)[1].split("----- end anchor bootstrap -----", 1)[0]
@@ -464,12 +461,12 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
     assert fields["image_format"] == "oci-layout"
     assert fields["commit"] == _git(tree, "rev-parse", "HEAD")
     assert fields["snapshot_issues"] == "1118 588"
-    assert fields["oras_sha256"] == hashlib.sha256(ORAS_EXE).hexdigest()
-    assert fields["oras_linux_sha256"] == hashlib.sha256(ORAS_LINUX).hexdigest()
+    assert fields["oras_sha256"] == _sha(ORAS_EXE)
+    assert fields["oras_linux_sha256"] == _sha(ORAS_LINUX)
     pins = [line.split(" ", 2)[1:] for line in (kit / "MANIFEST.txt").read_text().splitlines()
             if line.startswith("pin_sha256: ")]
     assert [path for _, path in pins] == expected_inputs
-    assert all(hashlib.sha256((tree / path).read_bytes()).hexdigest() == digest for digest, path in pins)
+    assert all(_sha((tree / path).read_bytes()) == digest for digest, path in pins)
     # The extracted binaries, not their archives.
     assert (kit / "oras.exe").read_bytes() == ORAS_EXE
     assert (kit / "oras").read_bytes() == ORAS_LINUX
@@ -484,17 +481,15 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
         (1118, ISSUES[1118]["comments"]), (588, [])]
     sbom = json.loads((kit / "sbom.json").read_text())
     assert sbom["image"]["digest"] == ctx["digest"] and sbom["kit_key"] == expected_key
-    assert "oras-LICENSE" in (kit / "THIRD-PARTY-NOTICES.txt").read_text()
     assert fields["license_status"].startswith("OK (") and "kit_unresolved=0 kit_approval=current" in fields["license_status"]
     # Enforced by default, even with an ephemeral key.
     assert fields["license_gate"] == "enforced" and fields["signed"] == "ephemeral"
-    assert (kit / "task-LICENSE").read_bytes() == task_members()["task-LICENSE"]
+    assert (kit / "task-LICENSE").read_bytes() == TASK_LICENSE
 
 
-def test_kit_carries_the_agents_vm_scripts_runbook_and_windows_herdr_files_exactly(packed):
+def _agents_vm_and_windows_herdr_files_are_exact(ctx, kit):
     """agents-vm/ holds the tracked agents VM files and nothing else (no bytecode), runs from
     the kit alone, and the Windows herdr directories hold exactly the pinned member files."""
-    ctx, kit, _ = packed
     tree = ctx["tree"]
     shipped = {p.relative_to(kit / "agents-vm").as_posix() for p in (kit / "agents-vm").rglob("*") if p.is_file()}
     # The package travels as package/ (a member name cannot start with "_"); the runbook
@@ -516,21 +511,65 @@ def test_kit_carries_the_agents_vm_scripts_runbook_and_windows_herdr_files_exact
                           cwd=ctx["tmp"], capture_output=True, text=True, check=False)
     assert runs.returncode == 0, runs.stderr
     for pin, _, _, directory, _ in HERDR_WINDOWS:
-        members = pin_members((tree / "scripts/tools" / pin).read_text())
-        files = {p.relative_to(kit / directory).as_posix(): p for p in (kit / directory).rglob("*") if p.is_file()}
-        assert set(files) == set(members)
-        for name, path in files.items():
-            assert path.read_bytes() == herdr_member_bytes(pin, name)
-            assert hashlib.sha256(path.read_bytes()).hexdigest() == members[name]
+        files = {p.relative_to(kit / directory).as_posix(): p.read_bytes()
+                 for p in (kit / directory).rglob("*") if p.is_file()}
+        assert files == herdr_files(pin)
     assert not [p for p in kit.rglob("*") if p.suffix in (".zip", ".gz")]
     # The runbook's Windows block reads the core's pinned version from sbom.json.
     tools = json.loads((kit / "sbom.json").read_text())["tools"]
     core = li.read_pin(tree, "herdr-core-windows-pin.txt")
     assert [t["version"] for t in tools if t["pin"] == "scripts/tools/herdr-core-windows-pin.txt"] == [core["version"]]
+
+
+def _notices_name_every_kit_component(ctx, kit):
     notices = (kit / "THIRD-PARTY-NOTICES.txt").read_text()
-    for tool in ("herdr-core-windows", "herdr-app-windows"):
-        licence = HERDR_LICENSE.decode().replace("\r\n", "\n").rstrip()
-        assert f"### kit-tool:{tool}: {tool}/LICENSE (kit member)\n{licence}" in notices
+    inventory = _inventory(ctx["tree"])
+    assert "Owner approval of the kit inventory: current" in notices
+    assert f"Kit scope digest: {li.kit_scope_digest(inventory)}" in notices
+    # Every wheel the dev image installs (the dev lock, independently read), every RPM
+    # NEVRA of the package list, every tool pin and the shared base and project.
+    lock = [line.split(" ", 1)[0] for line in (ctx["tree"] / "requirements.dev.lock.txt").read_text().splitlines()
+            if line and not line.startswith("#")]
+    assert len(lock) == len(inventory["python"]) + len(inventory["devkit"]["python"])
+    rpms = [line for line in (ctx["tree"] / "images/devkit-packages.txt").read_text().splitlines()
+            if line and not line.startswith("#")]
+    wanted = ["image:ubi9-python-314-minimal", "project:mainframe-rag", "### project:mainframe-rag: LICENSE",
+              "### image:ubi9-python-314-minimal: licenses/ubi9-python-314-minimal.rpms.txt"]
+    wanted += [f"\n{pinned}  " for pinned in lock] + [f"nevra: {nevra}  RPM License tag: " for nevra in rpms]
+    wanted += [f"pin: {li.kit_pin_path(pin)} " for _, pin in li.KIT_TOOL_PINS]
+    for tool, name in (("herdr-core", "LICENSE"), ("opencode", "LICENSE"), ("rg", "LICENSE"), ("rg", "UNLICENSE"),
+                       ("fd", "LICENSE"), ("fd", "LICENSE-APACHE"), ("ast-grep", "LICENSE"), ("uv", "LICENSE"), ("uv", "LICENSE-APACHE")):
+        path = f"images/devkit/agents/{tool}-{name}"
+        wanted.append(f"### kit-tool:{tool}: {path}\n{(REPO / path).read_text().rstrip()}")
+    for tool, member, text in (("oras-windows", "oras-LICENSE", ORAS_LICENSE), ("task", "task-LICENSE", TASK_LICENSE),
+                               ("herdr-core-windows", "herdr-core-windows/LICENSE", HERDR_LICENSE),
+                               ("herdr-app-windows", "herdr-app-windows/LICENSE", HERDR_LICENSE)):
+        wanted.append(f"### kit-tool:{tool}: {member} (kit member)\n{text.decode().replace(chr(13), '').rstrip()}")
+    assert [text for text in wanted if text not in notices] == []
+
+
+def _install_pushes_reads_back_and_checks_the_pod(ctx, kit):
+    digest = ctx["digest"]
+    key = _manifest(kit)["key"]
+    done = run_install(ctx, kit, "--verify-pod", "mfr-bastion",
+                       STUB_POD_IMAGE_ID=f"quay.example/mf/devkit@{digest}")
+    assert done.returncode == 0, done.stderr
+    assert "licence rehearsal" not in done.stderr
+    readback = f"readback: quay.example/mf/devkit:{key} = {digest}"
+    assert readback in done.stdout
+    assert f"pod: mfr-bastion runs {digest}" in done.stdout
+    calls = [line.split("\x1f")[1:] for line in Path(ctx["env"]["SKOPEO_LOG"]).read_text().splitlines()]
+    copy = next(c for c in calls if c[0] == "copy" and c[-1].startswith("docker://quay.example"))
+    auth = str(ctx["tmp"] / "session/private/auth.json")
+    assert "--preserve-digests" in copy and copy[copy.index("--dest-authfile") + 1] == auth
+    assert copy[-2:] == [f"oci:{kit}/image", f"docker://quay.example/mf/devkit:{key}"]
+    oc = Path(ctx["env"]["OC_LOG"]).read_text()
+    assert f"--kubeconfig {ctx['tmp']}/session/private/kubeconfig get pod mfr-bastion" in oc
+    # Repeatable: the next run passes every step again, and only a pod that runs another image refuses it.
+    again = run_install(ctx, kit, "--verify-pod", "mfr-bastion",
+                        STUB_POD_IMAGE_ID="quay.example/mf/devkit@sha256:" + "e" * 64)
+    assert readback in again.stdout and again.returncode != 0
+    assert "pod mfr-bastion does not run this kit's image" in again.stderr
 
 
 def test_kit_agents_vm_scripts_import_only_the_standard_library_and_their_own_package():
@@ -554,98 +593,6 @@ def test_kit_agents_vm_scripts_import_only_the_standard_library_and_their_own_pa
     assert outside == []
 
 
-def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(packed):
-    ctx, kit, _ = packed
-    notices = (kit / "THIRD-PARTY-NOTICES.txt").read_text()
-    inventory = _inventory(ctx["tree"])
-    assert "Owner approval of the kit inventory: current" in notices
-    assert f"Kit scope digest: {li.kit_scope_digest(inventory)}" in notices
-    # Every wheel the dev image installs (the dev lock, independently read), every RPM
-    # NEVRA of the package list, every tool pin and the shared base and project.
-    lock = [line.split(" ", 1)[0] for line in (ctx["tree"] / "requirements.dev.lock.txt").read_text().splitlines()
-            if line and not line.startswith("#")]
-    assert len(lock) == len(inventory["python"]) + len(inventory["devkit"]["python"])
-    for pinned in lock:
-        assert f"\n{pinned}  " in notices, pinned
-    rpms = [line for line in (ctx["tree"] / "images/devkit-packages.txt").read_text().splitlines()
-            if line and not line.startswith("#")]
-    for nevra in rpms:
-        assert f"nevra: {nevra}  RPM License tag: " in notices, nevra
-    for _, pin in li.KIT_TOOL_PINS:
-        assert f"pin: {li.kit_pin_path(pin)} " in notices, pin
-    for tool, name in (("herdr-core", "LICENSE"), ("opencode", "LICENSE"), ("rg", "LICENSE"), ("rg", "UNLICENSE"),
-                       ("fd", "LICENSE"), ("fd", "LICENSE-APACHE"), ("ast-grep", "LICENSE"), ("uv", "LICENSE"), ("uv", "LICENSE-APACHE")):
-        text = (REPO / f"images/devkit/agents/{tool}-{name}").read_text().rstrip()
-        assert f"### kit-tool:{tool}: images/devkit/agents/{tool}-{name}\n{text}" in notices
-    assert "image:ubi9-python-314-minimal" in notices and "project:mainframe-rag" in notices
-    assert f"### kit-tool:oras-windows: oras-LICENSE (kit member)\n{ORAS_LICENSE.decode().rstrip()}" in notices
-    task_license = task_members()["task-LICENSE"].decode().rstrip()
-    assert f"### kit-tool:task: task-LICENSE (kit member)\n{task_license}" in notices
-    assert "### project:mainframe-rag: LICENSE" in notices
-    assert "### image:ubi9-python-314-minimal: licenses/ubi9-python-314-minimal.rpms.txt" in notices
-
-
-def _drop(group: str, key: str, value: str):
-    def mutate(inventory):
-        records = inventory["devkit"][group]
-        records.remove(next(e for e in records if e[key] == value))
-    return mutate
-
-
-@pytest.mark.parametrize("mutate, message", [
-    (_drop("components", "id", "rpm:git-core"),
-     "devkit: rpm git-core-0:2.52.1-1.el9_9.x86_64: kit package has no license record"),
-    (_drop("python", "name", "ruff"), "devkit: python:ruff: locked dev package has no kit license record"),
-    (_drop("components", "id", "kit-tool:oc"), "devkit: tool scripts/tools/oc-pin.txt: kit tool has no license record"),
-])
-def test_pack_refuses_a_kit_component_missing_from_the_inventory(pack_tree, mutate, message):
-    """Even with a current kit approval, a component the kit ships without a record refuses."""
-    inventory = _inventory(pack_tree["tree"])
-    mutate(inventory)
-    _commit_inventory(pack_tree, inventory)
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert message in done.stderr
-    assert "the dev kit licence check failed" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
-    assert not (pack_tree["tmp"] / "skopeo.log").exists()
-
-
-def test_pack_refuses_a_stale_kit_approval(pack_tree):
-    inventory = _inventory(pack_tree["tree"])
-    openssl = next(e for e in inventory["devkit"]["components"] if e["id"] == "rpm:openssl")
-    # A re-derived RPM header now declares more than the approved record did.
-    openssl.update(license_declared="Apache-2.0 AND MIT", license_spdx="Apache-2.0 AND MIT")
-    _commit_inventory(pack_tree, inventory, approve=False)
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert "devkit approval: kit dependency or license records changed since the approved digest" in done.stderr
-    assert "kit_approval=stale" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
-    # Re-approving the new digest is the fix the message names; the next pack passes.
-    _commit_inventory(pack_tree, inventory)
-    assert run_pack(pack_tree).returncode == 0
-
-
-@pytest.mark.parametrize("status, message", [
-    ("pending-owner-decision", "devkit: rpm:git-core: GPL-2.0-only (strong-copyleft) awaits owner decision"),
-    # Exclusion is no way out: the image installs the exact RPM list either way.
-    ("excluded", "devkit: rpm:git-core: excluded, but the kit still ships it"),
-])
-def test_pack_refuses_an_unresolved_kit_decision(pack_tree, status, message):
-    """A withdrawn decision (status only, so the approved digest stays current) refuses
-    an ordinary pack with an ephemeral key: enforcement does not depend on the key."""
-    inventory = _inventory(pack_tree["tree"])
-    git = next(e for e in inventory["devkit"]["components"] if e["id"] == "rpm:git-core")
-    git.update(status=status, approval_ref=None)
-    _commit_inventory(pack_tree, inventory, approve=False)
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert message in done.stderr
-    assert "kit_approval=current" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
-
-
 def _open_decision(ctx) -> None:
     """An open RPM decision and no kit approval, committed."""
     inventory = _inventory(ctx["tree"])
@@ -655,19 +602,27 @@ def _open_decision(ctx) -> None:
     _commit_inventory(ctx, inventory, approve=False)
 
 
-@pytest.mark.parametrize("args, env, message", [
-    ((), {}, "devkit: rpm:libedit: NOASSERTION (unknown) awaits owner decision"),
-    ((), {"CI_REHEARSAL": "1"}, "devkit approval: no owner approval is recorded for the kit inventory"),
-    (("--license-rehearsal",), {}, "--license-rehearsal needs CI_REHEARSAL=1"),
+def test_pack_refuses_a_kit_component_without_a_licence_record_before_any_pull(pack_tree):
+    """Even with a current kit approval. What the licence gate finds: tests/test_license_inventory.py."""
+    inventory = _inventory(pack_tree["tree"])
+    records = inventory["devkit"]["components"]
+    records.remove(next(e for e in records if e["id"] == "rpm:git-core"))
+    _commit_inventory(pack_tree, inventory)
+    refused(pack_tree, run_pack(pack_tree), "kit package has no license record", "kit_approval=current",
+            "the dev kit licence check failed")
+    assert not (pack_tree["tmp"] / "skopeo.log").exists()
+
+
+@pytest.mark.parametrize("args, env, messages", [
+    ((), {"CI_REHEARSAL": "1"}, ("devkit: rpm:libedit: NOASSERTION (unknown) awaits owner decision",
+                                 "devkit approval: no owner approval is recorded for the kit inventory")),
+    (("--license-rehearsal",), {}, ("--license-rehearsal needs CI_REHEARSAL=1",)),
     (("--license-rehearsal",), {"CI_REHEARSAL": "1", "SNEAKERNET_KEY_TRUSTED": "true"},
-     "--license-rehearsal cannot be combined with SNEAKERNET_KEY_TRUSTED=true"),
+     ("--license-rehearsal cannot be combined with SNEAKERNET_KEY_TRUSTED=true",)),
 ])
-def test_pack_enforces_open_decisions_unless_an_explicit_ci_rehearsal(pack_tree, args, env, message):
+def test_pack_enforces_open_decisions_unless_an_explicit_ci_rehearsal(pack_tree, args, env, messages):
     _open_decision(pack_tree)
-    done = run_pack(pack_tree, *args, **env)
-    assert done.returncode != 0
-    assert message in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+    refused(pack_tree, run_pack(pack_tree, *args, **env), *messages)
 
 
 def test_licence_rehearsal_kit_records_open_items_and_installs_only_as_a_rehearsal(pack_tree):
@@ -683,86 +638,64 @@ def test_licence_rehearsal_kit_records_open_items_and_installs_only_as_a_rehears
     assert "Owner approval of the kit inventory: absent" in notices
     assert "Components awaiting owner decision: 1\n  - rpm:libedit: NOASSERTION (unknown)" in notices
     # The gap installer refuses it before any push; only an explicit CI rehearsal accepts it.
-    refused = run_install(pack_tree, kit)
-    assert refused.returncode != 0
-    assert "the kit MANIFEST has no license_gate: enforced" in refused.stderr
+    ordinary = run_install(pack_tree, kit)
+    assert ordinary.returncode != 0
+    assert "the kit MANIFEST has no license_gate: enforced" in ordinary.stderr
     assert not (pack_tree["tmp"] / "registry").exists()
     accepted = run_install(pack_tree, kit, "--rehearsal")
     assert accepted.returncode == 0, accepted.stderr
     assert "WARNING: licence rehearsal kit accepted for a CI rehearsal" in accepted.stderr
 
 
-def test_pack_refuses_a_pending_digest_and_writes_no_kit(pack_tree):
-    _set_pin(pack_tree["tree"], "sha256:PENDING")
-    _git(pack_tree["tree"], "commit", "-q", "-am", "pending")
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert "records digest: sha256:PENDING, which is no longer a committed state: record key:" in done.stderr
-    assert "in one pin PR, after the change merges" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
-    assert not (pack_tree["tmp"] / "skopeo.log").exists()
-
-
-def test_pack_refuses_a_stale_key_and_writes_no_kit(pack_tree):
+def test_pack_refuses_a_stale_key_before_any_pull(pack_tree):
+    """The other refusals of the pin's check: tests/test_devkit_key.py."""
     _set_pin(pack_tree["tree"], pack_tree["digest"], key="0" * 64)
     _git(pack_tree["tree"], "commit", "-q", "-am", "stale")
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert "is stale: the kit inputs changed" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+    refused(pack_tree, run_pack(pack_tree), "is stale: the kit inputs changed")
+    assert not (pack_tree["tmp"] / "skopeo.log").exists()
 
 
 def test_pack_refuses_a_pulled_image_that_is_not_the_pinned_digest(pack_tree):
     other = pack_tree["tmp"] / "other-layout"
     oci_layout(other, b"not the pinned image")
-    done = run_pack(pack_tree, DEVKIT_TEST_LAYOUT=str(other))
-    assert done.returncode != 0
-    assert "not the pinned" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+    refused(pack_tree, run_pack(pack_tree, DEVKIT_TEST_LAYOUT=str(other)), "not the pinned")
 
 
 def test_pack_refuses_an_oras_archive_off_its_pin(pack_tree):
     bad = pack_tree["tmp"] / "bad.zip"
-    with zipfile.ZipFile(bad, "w") as archive:
-        archive.writestr("oras.exe", b"tampered")
-        archive.writestr("LICENSE", ORAS_LICENSE)
-    done = run_pack(pack_tree, DEVKIT_ORAS_ARCHIVE=str(bad))
-    assert done.returncode != 0
-    assert "does not match scripts/tools/oras-windows-pin.txt" in done.stderr
+    write_archive(bad, {"oras.exe": b"tampered", "LICENSE": ORAS_LICENSE})
+    refused(pack_tree, run_pack(pack_tree, DEVKIT_ORAS_ARCHIVE=str(bad)),
+            "does not match scripts/tools/oras-windows-pin.txt")
 
 
-@pytest.mark.parametrize("pin, kind, prefix, directory, variable", HERDR_WINDOWS)
-def test_pack_refuses_a_windows_herdr_archive_off_its_pin(pack_tree, pin, kind, prefix, directory, variable):
-    files = {name: herdr_member_bytes(pin, name)
-             for name in pin_members((pack_tree["tree"] / "scripts/tools" / pin).read_text())}
+def test_pack_refuses_a_windows_herdr_archive_off_its_pin(pack_tree):
+    pin, ending, prefix, _, variable = HERDR_WINDOWS[1]
+    files = herdr_files(pin)
     files[next(iter(files))] = b"tampered"
-    bad = pack_tree["tmp"] / f"bad-{pin}"
-    write_herdr_archive(bad, kind, prefix, files)
-    done = run_pack(pack_tree, **{variable: str(bad)})
-    assert done.returncode != 0
-    assert f"does not match scripts/tools/{pin}: download it again from the pinned origin" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+    bad = pack_tree["tmp"] / f"bad{ending}"
+    write_archive(bad, files, prefix)
+    refused(pack_tree, run_pack(pack_tree, **{variable: str(bad)}),
+            f"does not match scripts/tools/{pin}: download it again from the pinned origin")
 
 
-@pytest.mark.parametrize("pin, kind, prefix, directory, variable", HERDR_WINDOWS)
-def test_pack_refuses_a_windows_herdr_archive_with_a_file_its_pin_does_not_list(
-        pack_tree, pin, kind, prefix, directory, variable):
-    """The archive digest is re-pinned (a pin edited without its member lines): the extra file
-    still refuses, so the kit never ships an unlisted file."""
-    tree = pack_tree["tree"]
-    text = (tree / "scripts/tools" / pin).read_text()
-    files = {name: herdr_member_bytes(pin, name) for name in pin_members(text)}
-    files["extra.dll"] = b"not pinned"
-    extra = pack_tree["tmp"] / f"extra-{pin}"
-    write_herdr_archive(extra, kind, prefix, files)
-    digest = hashlib.sha256(extra.read_bytes()).hexdigest()
-    (tree / "scripts/tools" / pin).write_text(re.sub(r"(?m)^sha256: .*$", f"sha256: {digest}", text))
+def _repin(tree: Path, pin: str, field: str, value: str) -> None:
+    path = tree / "scripts/tools" / pin
+    path.write_text(re.sub(rf"(?m)^{field}: .*$", f"{field}: {value}", path.read_text()))
     _resolve_kit_inventory(tree)
     _git(tree, "commit", "-q", "-am", "repin")
-    done = run_pack(pack_tree, **{variable: str(extra)})
-    assert done.returncode != 0
-    assert f"does not hold exactly the member files scripts/tools/{pin} lists, with their digests" in done.stderr
-    assert "the archive's files are not exactly the pinned member files" in done.stderr
+
+
+@pytest.mark.parametrize("pin, ending, prefix, directory, variable", HERDR_WINDOWS)
+def test_pack_refuses_a_windows_herdr_archive_with_a_file_its_pin_does_not_list(
+        pack_tree, pin, ending, prefix, directory, variable):
+    """The archive digest is re-pinned (a pin edited without its member lines): the extra file
+    still refuses, so the kit never ships an unlisted file."""
+    extra = pack_tree["tmp"] / f"extra{ending}"
+    write_archive(extra, {**herdr_files(pin), "extra.dll": b"not pinned"}, prefix)
+    _repin(pack_tree["tree"], pin, "sha256", _sha(extra.read_bytes()))
+    refused(pack_tree, run_pack(pack_tree, **{variable: str(extra)}),
+            f"does not hold exactly the member files scripts/tools/{pin} lists, with their digests",
+            "the archive's files are not exactly the pinned member files")
 
 
 @pytest.mark.parametrize("pin, field, value, message", [
@@ -772,14 +705,8 @@ def test_pack_refuses_a_windows_herdr_archive_with_a_file_its_pin_does_not_list(
      "scripts/tools/herdr-app-windows-pin.txt core-min is newer than the Windows herdr-core pin"),
 ])
 def test_pack_refuses_windows_herdr_versions_the_image_core_does_not_match(pack_tree, pin, field, value, message):
-    tree = pack_tree["tree"]
-    path = tree / "scripts/tools" / pin
-    path.write_text(re.sub(rf"(?m)^{field}: .*$", f"{field}: {value}", path.read_text()))
-    _resolve_kit_inventory(tree)
-    _git(tree, "commit", "-q", "-am", "repin")
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert message in done.stderr
+    _repin(pack_tree["tree"], pin, field, value)
+    refused(pack_tree, run_pack(pack_tree), message)
 
 
 def test_repository_windows_herdr_pins_are_consistent_with_their_origin_and_the_image_core():
@@ -808,78 +735,47 @@ def test_repository_windows_herdr_pins_are_consistent_with_their_origin_and_the_
     assert version(app["core-min"]) <= version(core["version"])
 
 
-def test_snapshot_only_resign_keeps_the_image_and_records_the_new_snapshot(packed):
-    ctx, kit, _ = packed
-    first = _manifest(kit)
-    aside = ctx["tmp"] / "previous-kit"
-    kit.rename(aside)
-    _GitHub.issues = {**ISSUES, 588: {**ISSUES[588], "comments": ["a later note"]}}
-    try:
-        done = run_pack(ctx, "--reuse-image", str(aside / "image"),
-                        DEVKIT_TEST_LAYOUT=str(ctx["tmp"] / "no-registry"))
-    finally:
-        _GitHub.issues = ISSUES
+def test_snapshot_only_resign_keeps_the_image_and_records_the_new_snapshot(pack_tree, monkeypatch):
+    """--reuse-image takes the image/ of an earlier kit and asks no registry."""
+    earlier = Path(pack_tree["env"]["DEVKIT_TEST_LAYOUT"])
+    monkeypatch.setattr(_GitHub, "issues", {**ISSUES, 588: {**ISSUES[588], "comments": ["a later note"]}})
+    start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    done = run_pack(pack_tree, "--reuse-image", str(earlier), DEVKIT_TEST_LAYOUT=str(pack_tree["tmp"] / "no-registry"))
     assert done.returncode == 0, done.stderr
-    second = _manifest(kit_dir(ctx))
-    assert second["image_digest"] == first["image_digest"] and second["key"] == first["key"]
-    issues = json.loads((kit_dir(ctx) / "issues.json").read_text())["issues"]
+    kit = kit_dir(pack_tree)
+    fields = _manifest(kit)
+    assert fields["image_digest"] == pack_tree["digest"] and fields["key"] == devkit_key.key(pack_tree["tree"])
+    assert _files(kit / "image") == _files(earlier)
+    issues = json.loads((kit / "issues.json").read_text())["issues"]
     assert issues[1]["comments"][0]["body"] == "a later note"
-    assert second["snapshot_time"] >= first["snapshot_time"]
+    assert fields["snapshot_time"] >= start
+    assert not (pack_tree["tmp"] / "skopeo.log").exists()
 
 
-def test_snapshot_refuses_credential_shaped_text_naming_only_where(pack_tree):
+def _files(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_snapshot_refuses_credential_shaped_text_naming_only_where(pack_tree, monkeypatch):
     planted = "ghp_" + "A" * 36
-    _GitHub.issues = {**ISSUES, 1118: {**ISSUES[1118], "comments": ["fine", f"token {planted}"]}}
-    try:
-        done = run_pack(pack_tree)
-    finally:
-        _GitHub.issues = ISSUES
-    assert done.returncode != 0
-    assert "issue #1118 comment 1 matches a credential pattern" in done.stderr
+    monkeypatch.setattr(_GitHub, "issues", {**ISSUES, 1118: {**ISSUES[1118], "comments": ["fine", f"token {planted}"]}})
+    done = run_pack(pack_tree)
+    refused(pack_tree, done, "issue #1118 comment 1 matches a credential pattern")
     assert planted not in done.stderr + done.stdout
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
 
 
-def test_install_verifies_pushes_reads_back_and_checks_the_pod(packed):
-    ctx, kit, _ = packed
-    digest = ctx["digest"]
-    key = _manifest(kit)["key"]
-    done = run_install(ctx, kit, "--verify-pod", "mfr-bastion",
-                       STUB_POD_IMAGE_ID=f"quay.example/mf/devkit@{digest}")
-    assert done.returncode == 0, done.stderr
-    assert _manifest(kit)["license_gate"] == "enforced" and "licence rehearsal" not in done.stderr
-    assert f"readback: quay.example/mf/devkit:{key} = {digest}" in done.stdout
-    assert f"pod: mfr-bastion runs {digest}" in done.stdout
-    calls = [json.loads(line) for line in Path(ctx["env"]["SKOPEO_LOG"]).read_text().splitlines()]
-    copy = next(c for c in calls if c[0] == "copy" and c[-1].startswith("docker://quay.example"))
-    auth = str(ctx["tmp"] / "session/private/auth.json")
-    assert "--preserve-digests" in copy and copy[copy.index("--dest-authfile") + 1] == auth
-    assert copy[-2:] == [f"oci:{kit}/image", f"docker://quay.example/mf/devkit:{key}"]
-    oc = Path(ctx["env"]["OC_LOG"]).read_text()
-    assert f"--kubeconfig {ctx['tmp']}/session/private/kubeconfig get pod mfr-bastion" in oc
-    # Repeatable: the next ordinary run after a successful one passes again.
-    again = run_install(ctx, kit)
-    assert again.returncode == 0, again.stderr
-
-
-def test_install_accepts_a_kit_copied_as_plain_bytes_without_modes(packed):
-    ctx, kit, _ = packed
-    copy = ctx["tmp"] / "transfer" / kit.name
-    for path in kit.rglob("*"):
-        target = copy / path.relative_to(kit)
-        if path.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(path.read_bytes())
-            target.chmod(0o644)
-    done = run_install(ctx, copy)
+def test_install_accepts_a_kit_copied_as_plain_bytes_without_modes(signed):
+    """A gap key that is another key is no obstacle."""
+    ctx, kit = signed
+    assert not [p for p in kit.rglob("*") if p.is_file() and p.stat().st_mode & 0o111]
+    done = run_install(ctx, kit, SNEAKERNET_GAP_TRUSTED_PUB=str(_other_pub(ctx)))
     assert done.returncode == 0, done.stderr
 
 
-def _tamper_member(kit: Path) -> None:
-    blob = next((kit / "image/blobs/sha256").iterdir())
-    blob.write_bytes(blob.read_bytes() + b"x")
+def _other_pub(ctx) -> Path:
+    path = ctx["tmp"] / "other.pub"
+    path.write_bytes(_key_pair("other")[1])
+    return path
 
 
 def _extra_file(kit: Path) -> None:
@@ -896,13 +792,12 @@ def _edit_manifest(kit: Path) -> None:
 
 
 @pytest.mark.parametrize(("damage", "message"), [
-    (_tamper_member, "a kit member is missing or differs from SHA256SUMS"),
     (_extra_file, "the kit holds files SHA256SUMS does not list"),
     (_link, "the kit holds a link or special file"),
     (_edit_manifest, "a kit member is missing or differs from SHA256SUMS"),
 ])
-def test_install_refuses_a_damaged_kit_before_any_push(packed, damage, message):
-    ctx, kit, _ = packed
+def test_install_refuses_a_damaged_kit_before_any_push(signed, damage, message):
+    ctx, kit = signed
     damage(kit)
     done = run_install(ctx, kit)
     assert done.returncode != 0
@@ -913,43 +808,34 @@ def test_install_refuses_a_damaged_kit_before_any_push(packed, damage, message):
 @pytest.mark.parametrize(("trust", "message"), [
     (lambda ctx, kit: None, "SNEAKERNET_TRUSTED_PUB is unset"),
     (lambda ctx, kit: str(kit / "sneakernet-signing.pub"), "SNEAKERNET_TRUSTED_PUB points inside the kit"),
-    (lambda ctx, kit: str(gen_other_pub(ctx["tmp"])), "the kit's signing key is not SNEAKERNET_TRUSTED_PUB"),
+    (lambda ctx, kit: str(_other_pub(ctx)), "the kit's signing key is not SNEAKERNET_TRUSTED_PUB"),
 ])
-def test_install_requires_an_independent_trusted_key(packed, trust, message):
-    ctx, kit, _ = packed
+def test_install_requires_an_independent_trusted_key(signed, trust, message):
+    ctx, kit = signed
     done = run_install(ctx, kit, SNEAKERNET_TRUSTED_PUB=trust(ctx, kit))
     assert done.returncode != 0
     assert message in done.stderr
     assert not Path(ctx["env"]["STUB_REGISTRY"]).exists()
 
 
-@pytest.mark.parametrize("encoding", ["pem-copy", "der"])
-def test_install_refuses_an_upstream_anchor_that_is_the_gap_key(packed, encoding):
+def test_install_refuses_an_upstream_anchor_that_is_the_gap_key(signed):
     """Kits are signed by the upstream key only: the gap key as SNEAKERNET_TRUSTED_PUB is
-    refused before any push, by key identity (a DER re-encoding too)."""
-    ctx, kit, _ = packed
-    same = ctx["tmp"] / "anchors" / "gap.pub"
-    same.parent.mkdir()
-    if encoding == "der":
-        subprocess.run(["openssl", "pkey", "-pubin", "-in", str(ctx["pub"]), "-outform", "DER", "-out", str(same)],
-                       check=True, capture_output=True)
-        assert same.read_bytes() != Path(ctx["pub"]).read_bytes()
-    else:
-        shutil.copy(ctx["pub"], same)
+    refused before any push, by key identity (here a DER re-encoding)."""
+    ctx, kit = signed
+    same = ctx["tmp"] / "gap.pub"
+    subprocess.run(["openssl", "pkey", "-pubin", "-in", str(ctx["pub"]), "-outform", "DER", "-out", str(same)],
+                   check=True, capture_output=True)
+    assert same.read_bytes() != ctx["pub"].read_bytes()
     done = run_install(ctx, kit, SNEAKERNET_GAP_TRUSTED_PUB=str(same))
     assert done.returncode != 0
     assert ("SNEAKERNET_TRUSTED_PUB holds the same key as SNEAKERNET_GAP_TRUSTED_PUB: a kit is signed by the "
             "upstream release key only") in done.stderr
     assert not Path(ctx["env"]["STUB_REGISTRY"]).exists()
-    again = run_install(ctx, kit, SNEAKERNET_GAP_TRUSTED_PUB=str(gen_other_pub(ctx["tmp"] / "anchors", "gap")))
-    assert again.returncode == 0, again.stderr
 
 
-def test_install_refuses_a_signature_the_trusted_key_does_not_verify(packed):
-    ctx, kit, _ = packed
-    other = gen_sign_keypair(ctx["tmp"], "other.key")
-    subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(other), "-out", str(kit / "SHA256SUMS.sig"),
-                    str(kit / "SHA256SUMS")], check=True)
+def test_install_refuses_a_signature_the_trusted_key_does_not_verify(signed):
+    ctx, kit = signed
+    _sign(kit, "other")
     done = run_install(ctx, kit)
     assert done.returncode != 0
     assert "the SHA256SUMS signature does not verify with SNEAKERNET_TRUSTED_PUB" in done.stderr
@@ -960,23 +846,15 @@ def test_install_refuses_a_signature_the_trusted_key_does_not_verify(packed):
     ("STUB_TAG_MOVED", "points at another digest than this kit's image"),
     ("STUB_COPY_FAIL", "the copy to quay.example/mf/devkit failed"),
 ])
-def test_install_refuses_a_registry_that_does_not_read_back_the_kit_digest(packed, knob, message):
-    ctx, kit, _ = packed
+def test_install_refuses_a_registry_that_does_not_read_back_the_kit_digest(signed, knob, message):
+    ctx, kit = signed
     done = run_install(ctx, kit, **{knob: "1"})
     assert done.returncode != 0
     assert message in done.stderr
 
 
-def test_install_refuses_a_pod_running_another_image(packed):
-    ctx, kit, _ = packed
-    done = run_install(ctx, kit, "--verify-pod", "mfr-bastion",
-                       STUB_POD_IMAGE_ID="quay.example/mf/devkit@sha256:" + "e" * 64)
-    assert done.returncode != 0
-    assert "pod mfr-bastion does not run this kit's image" in done.stderr
-
-
-def test_install_refuses_without_the_session_registry_auth(packed):
-    ctx, kit, _ = packed
+def test_install_refuses_without_the_session_registry_auth(signed):
+    ctx, kit = signed
     root = ctx["tmp"] / "token-only-session"
     (root / "private").mkdir(parents=True)
     (root / "private/kubeconfig").write_text("{}\n")
@@ -987,11 +865,9 @@ def test_install_refuses_without_the_session_registry_auth(packed):
 
 @pytest.mark.parametrize("repository", ["https://quay.example/mf/devkit", "quay.example/mf/devkit:tag",
                                         "quay.example/mf/devkit@sha256:" + "a" * 64, "quay.example"])
-def test_install_refuses_a_registry_reference_with_scheme_tag_or_no_path(packed, repository):
-    ctx, kit, _ = packed
-    full = {**ctx["env"], "MFR_SESSION_DIR": str(session(ctx)), "SNEAKERNET_TRUSTED_PUB": str(ctx["pub"])}
-    done = subprocess.run(["sh", str(kit / "install.sh"), "--registry", repository], capture_output=True,
-                          text=True, env=full, check=False)
+def test_install_refuses_a_registry_reference_with_scheme_tag_or_no_path(signed, repository):
+    ctx, kit = signed
+    done = run_install(ctx, kit, "--registry", repository)
     assert done.returncode != 0
     assert "--registry must be <registry>/<path> with no scheme, tag or digest" in done.stderr
 
@@ -1020,9 +896,9 @@ def test_layout_reader_refuses_links_and_blobs_that_differ(tmp_path):
     assert os.path.isdir(good)
 
 
-def test_install_refuses_a_kit_path_skopeo_would_read_as_another_layout(packed):
+def test_install_refuses_a_kit_path_skopeo_would_read_as_another_layout(signed):
     """skopeo splits `oci:<path>` at ':' and would open a directory other than the verified one."""
-    ctx, kit, _ = packed
+    ctx, kit = signed
     moved = ctx["tmp"] / "kits/a:b" / kit.name
     moved.parent.mkdir(parents=True)
     kit.rename(moved)
@@ -1044,31 +920,30 @@ def test_pack_refuses_a_runbook_whose_bootstrap_drifted_from_the_adr(pack_tree):
     runbook = pack_tree["tree"] / "docs/runbooks/devkit-windows.md"
     runbook.write_text(runbook.read_text().replace("if($e){\"FAIL:", "if($false){\"FAIL:", 1))
     _git(pack_tree["tree"], "commit", "-q", "-am", "drift")
-    done = run_pack(pack_tree)
-    assert done.returncode != 0
-    assert "step 1 differs from the anchor bootstrap in ADR-0009" in done.stderr
-    assert not list((pack_tree["tree"] / "dist").glob("mfr-devkit-*"))
+    refused(pack_tree, run_pack(pack_tree), "step 1 differs from the anchor bootstrap in ADR-0009")
 
 
-@pytest.mark.parametrize("form", ["py", "pyc"])
-def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory, form):
-    """devkit_key.py and license_inventory.py run while the
-    kit signing key is set; a group-only stdlib shadow beside them must not run."""
+def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory):
+    """devkit_key.py and license_inventory.py run while the kit signing key is set; a group-only stdlib
+    shadow beside them, as source or as bytecode alone, must not run."""
     tree = pack_tree["tree"]
     marker = tmp_path_factory.mktemp("shadow") / "ran.log"
     python = shutil.which("python3", path=str(tree / "bin"))
-    planted = plant_stdlib_shadows(tree, {"": ("json",), "scripts": ("argparse", "hashlib", "json"),
-                                          "scripts/airgap": ("argparse", "hashlib", "json", "tarfile"),
-                                          "scripts/devkit": ("argparse", "json")}, marker, form, python)
+    planted = plant_stdlib_shadows(tree, {"": ("json",), "scripts": ("argparse", "json"),
+                                          "scripts/airgap": ("argparse", "json", "tarfile"),
+                                          "scripts/devkit": ("argparse",)}, marker, "py", python)
+    planted += plant_stdlib_shadows(tree, {"scripts": ("hashlib",), "scripts/airgap": ("hashlib",),
+                                           "scripts/devkit": ("json",)}, marker, "pyc", python)
     _git(tree, "add", "-f", *planted)
     _git(tree, "commit", "-q", "-m", "group-only change")
     done = run_pack(pack_tree)
     assert done.returncode == 0, done.stderr
     assert (kit_dir(pack_tree) / "SHA256SUMS.sig").is_file()
     assert not marker.exists(), marker.read_text()
-    # The plant is live: the same script run without -I loads it.
+    # The plant is live: the same script run without -I loads both forms.
     subprocess.run([python, "scripts/devkit_key.py", "--check"], cwd=tree, capture_output=True, check=False)
-    assert "argparse from " in marker.read_text()
+    ran = marker.read_text()
+    assert "argparse from " in ran and "hashlib.pyc" in ran
 
 
 # ---- scripts/devkit/link-tools.sh: a checkout in the kit image gets its tools ---------
@@ -1080,10 +955,6 @@ def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path
 FAKE_TASK = b'#!/bin/sh\ncase " $* " in *" --version "*) echo 3.53.1;; *) echo "fake-task $*";; esac\n'
 FAKE_HELM = b'#!/bin/sh\necho v4.3.0+gtest\n'
 FAKE_TASK_ARCHIVE = b"stand-in for task_linux_amd64.tar.gz\n"
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 @pytest.fixture

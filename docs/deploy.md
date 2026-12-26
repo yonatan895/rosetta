@@ -741,15 +741,29 @@ unfinished build](install_and_ops.md#remove-an-unpublished-build), then run agai
 
 <a id="server-side-copy"></a>
 **`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among themselves,
-and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS` and all data
-on every pod; otherwise the run copies as usual, and a `server_copy` line gives the reason. Each pod must also reach
-its own address, which the run cannot check: if one does not, three attempts fail, and this ingest and every later one
-stop, also without the key.
+and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS`, all data on
+every pod and at least as many shards as pods, and each pod must reach the others at these addresses: the run asks each
+one first, which changes nothing.
 
-Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its
+Take this and not more `INGEST_COPY_STREAMS`: the pods pass on whole shards with their finished search index, so nothing
+is built again, and the run and every pod have less to do. More streams are for pods that cannot copy among themselves.
+
+Otherwise, and when it retires documents, the run copies as usual, and a `server_copy` line gives the reason. With the
+reason `fetch` the line before it names the pod, the source and the answer: `500` the pod does not reach the source,
+`400` the source refused the key, `403` this Qdrant may not fetch from addresses, an error name: no answer in time.
+
+A copy that has begun and cannot be finished in three attempts stops this ingest and every later one, also without the
+key. Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its
 last `snapshots/recover` request answered, take the key out, [remove the unfinished
 build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back to a release without
 this key before one of the two is done.
+
+<a id="drop-old-snapshots"></a>
+**`INGEST_DROP_OLD_SNAPSHOTS`** (default `false`): with `true` an ingest takes no snapshot when it switches, and ends by
+deleting the data snapshots of every older index, those made by hand too: copy one that you need off the cluster first.
+The older indexes stay; they are the way back. Nothing is deleted unless every Qdrant pod, each named in
+`QDRANT_PEER_URLS`, answers and serves the new index. The last `old_snapshots` log line says what is left and why; the
+next ingest tries again.
 
 <a id="dense-quantization"></a>
 **`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. With
@@ -864,7 +878,8 @@ decision](records/2026-10-03-qdrant-capacity-note.md).
   space before a rebuild.
 - **Snapshot volume (500Gi).** Every ingest that switches leaves a snapshot of the old index, about `S`:
   `retained * S` must fit the 500Gi claim, with `retained` the number you keep. A copy elsewhere frees nothing.
-  [`generations.sh list`](#generations-job) shows each with its size.
+  [`generations.sh list`](#generations-job) shows each with its size, and
+  [`INGEST_DROP_OLD_SNAPSHOTS`](#drop-old-snapshots) keeps none.
 - **In all,** the shipped volumes take 3120Gi, without the corpus and optional parts.
 - **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
   ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
@@ -1859,7 +1874,7 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 | Row of the probe | What to do |
 |---|---|
 | `zos.jes_interface_level2` `fail`, `jes_refused` | The z/OS user has no JES interface over FTP. Leave the tools off until the z/OS team enables it |
-| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26). In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
 | `zos.jes_spool_mapping` not `pass` | The job log does not stand where it should. Leave `jes_spool_read` off |
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most
@@ -2456,7 +2471,7 @@ reasons are in [ADR-0012](adr/0012-zos-dataset-read-pilot.md).
 
 `ZOS_READ_ENABLED=true` deploys one pod, `rag-mcp-ftp`, on the agent image, so it needs no further image. Only agent
 pods reach it (Service `rag-mcp-ftp`, port 8081, no Route); it reaches only DNS and `ZOS_FTP_HOST_IP`. It contacts
-z/OS only when a question needs a read, never at start; with [jobs](#zos-jobs) also every 6 hours, to delete old results. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
+z/OS only when a question needs a read, never at start; with [jobs](#zos-jobs) also 10 minutes after it (proposed 2026-12-26) and then every 6 hours, to delete old results. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
 several z/OS systems, use the [systems file](#systems-file).
 
 | Key in `airgap.env` | Default | What it does |
@@ -2508,7 +2523,8 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
    oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp -- python3 -m rosetta.mcp --site-probe --dataset 'LIBRARY(MEMBER)' --receipt /tmp/receipt.jsonl
    ```
 
-   Add `--library LIBRARY` when `member_list` is on, and `--job-id JOBnnnnn` with a job tool. `--probe` exits 0 when ftps or plain FTP
+   Add `--library LIBRARY` when `member_list` is on. With a job tool run it again with `--job-id JOBnnnnn` alone (proposed 2026-12-26): each run is one
+   session, in which z/OS refuses two commands at most while permissions are missing. `--probe` exits 0 when ftps or plain FTP
    works. The site probe marks each check `pass`, `fail` or `inconclusive` and exits 0 when none failed, 1 when one did, 2 on a configuration
    error, 3 on an unexpected one. Keep its receipt: it holds codes and counts, no names.
 
@@ -2598,13 +2614,19 @@ no new name is sent until the 15 minutes are over. Names read since the bridge s
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
-[limits file](#limits-file), or use lists of names that the user may read, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
+[limits file](#limits-file), or use lists of names that the user may read. When the security
 team corrects a permission, `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp` makes the bridge forget the refused names.
 
 *No limit* (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or job, not over many. Where the security team
-confirms that each FTP logon counts by itself (in Top Secret `TSS MODIFY(STATUS)`, lines VTHRESH for refused accesses and PTHRESH for wrong
-passwords), set both limits to 0, which is none. A refused name is then still not sent again for 10 minutes. Over z/OSMF keep the limits: it
-can serve many reads in one session.
+confirms that each FTP logon counts by itself, set both limits to 0, which is none. A refused name is then still not sent again for 10 minutes.
+`TSS MODIFY(STATUS)` does not answer that: it shows how many Top Secret allows, in the lines VTHRESH for refused accesses and PTHRESH for wrong
+passwords. Over z/OSMF keep the limits: one logon there serves everybody for hours.
+
+*In one FTP session* (proposed 2026-12-26) the bridge sends no other command of a kind that z/OS answered with "not authorized": reads, lists, writes and
+deletions, each apart for data sets and jobs, and job filters. One command of `dataset_list` can still be refused in every catalog below its pattern.
+
+*Test the words* by hand over FTP, with the bridge's user: read a data set that it may not read, and one that does not exist. Only the first
+may be answered with "not authorized", at once or after a line "125". With other words that rule does nothing.
 
 <a id="zos-session-cap"></a>
 ### Sessions, time and name forms
@@ -2624,7 +2646,7 @@ exists, run the site probe: if another form reads, it prints the line for `airga
 put `//` first or the member after the closing quote.
 
 With a fixed form each read sends a name once. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
-refused data set costs two attempts, a refused member four.
+missing data set costs two attempts and a missing member four. One that z/OS answers with "not authorized" costs one.
 
 *In the log:* `mcp bridge: ftp session wait limit=N open=N waiting=K` when a read waits for a session, and with `auto` `mcp bridge: name forms … commands=N` for each read.
 
@@ -2665,7 +2687,7 @@ or stopped stops no other.
 
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the result
 ([what users write and read](agent.md#zos-jobs)). It is off unless an entry of the [systems file](#systems-file) has a `jobs` block. The decision is
-[ADR-0027](adr/0027-jobs-on-a-test-system.md). Steps 1 to 4 send nothing to z/OS. From the deploy in step 5 on, the group can order jobs, and the connector logs on every 6 hours to delete old results.
+[ADR-0027](adr/0027-jobs-on-a-test-system.md). Steps 1 to 4 send nothing to z/OS. From the deploy in step 5 on, the group can order jobs, and the connector logs on 10 minutes after each start (proposed 2026-12-26) and then every 6 hours, to delete old results.
 
 1. *One path for all data sets of the service,* such as `DEMO.WORK`; each is deleted after a day. A first part that is no user ID needs a catalog of its own, or z/OS
    refuses the first data set. Nothing below the path may ever be in a link list, an APF list or a procedure library.

@@ -4620,3 +4620,70 @@ Nothing is removed from the extension surface.
 - The two limits on refused names may be 0, which is none ([when](deploy.md#zos-no-lists)). You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 An FTP session no longer repeats what z/OS refused (proposed 2026-12-26)
+
+- After "not authorized" a session sends no other command of that kind. Before, an order that may not see its own job asked for it every second, and a
+  cleaning asked for each old data set. [Test the words](deploy.md#zos-no-lists) once by hand.
+- Old output of jobs on the spool goes with the cleaning, no longer with the next order. The first cleaning comes 10 minutes after the connector starts,
+  the others every 6 hours as before.
+- Run the site probe for a job by itself ([step 5](deploy.md#zos-read-deploy)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An ingest reads the new index once instead of twice (proposed 2026-12-26)
+
+- What an ingest takes unchanged from the serving index is now proven by the same read that seals the new one. The full read before the first
+  document is gone. The log shows the stages `seal` (passages, before the checks) and `receipt` (control records, after the source catalog).
+- If a passage taken over is not the one that was sealed, the log says `"action":"carry","result":"refused"`, and the same run embeds the documents
+  that differ before it switches; all that it took over when the serving index itself has changed ([how](ingest.md#carry-proof)). Before, a vector
+  that changed in the new index after the copy went live unnoticed.
+- Until that proof the publish state file is version 4, which an earlier release refuses. Before you go back to one, finish the ingest or
+  [remove the unfinished build](install_and_ops.md#remove-an-unpublished-build).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A read of Qdrant that fails no longer costs a finished build (proposed 2026-12-26)
+
+- If Qdrant did not answer at the moment when an ingest read under which model and rules an index was built, the ingest took it for an index
+  without that record. The unfinished build could then only be continued with `INGEST_REINGEST=true`, which embeds everything. Now the ingest
+  stops, and the same command goes on where it was.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 A document damaged while an index is built costs that document, not the build (proposed 2026-12-26)
+
+- If a page number or a title was damaged in the new index after the ingest had checked the document, the ingest ended at the source
+  catalog, and so did every later one. Now it ends with the name of the document's file, and the same command embeds that document alone.
+- In a build that embeds everything, the last check used what had been read before the index build. Now it reads the passages again, without
+  their vectors.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 The extra processes of an ingest need less memory (proposed 2026-12-26)
+
+- With `INGEST_SEAL_READERS` or `INGEST_COPY_STREAMS` above 1, each of these processes kept pages in memory that it was done with, several
+  times what it needs. The ingest pod could be stopped for want of memory. Now a process lets go of each page at once.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An access label that breaks in a new index is found before the switch (proposed 2026-12-26)
+
+- If a stored access label broke after the ingest had set it, the index went live with the wrong label. Now the ingest ends with
+  `an access label did not read back from …; run again`, and the same command sets the label and embeds nothing. No search looks at labels yet.
+- What to do after `stored build content does not match its seal` stands in the [table of last log lines](install_and_ops.md#refusals-and-recovery).
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 An ingest can delete the snapshots of older indexes (proposed 2026-12-26)
+
+- New key `INGEST_DROP_OLD_SNAPSHOTS`, off by default: an ingest takes no snapshot at its switch and deletes those of every older index, those
+  made by hand too ([what it does](deploy.md#drop-old-snapshots)). The older indexes stay.
+- Corrected in the [upgrade guide](install_and_ops.md#upgrade-across-a-rules-change): the index alone is the way back, not a snapshot of it.
+- You do nothing.
+
+Nothing is removed from the extension surface.

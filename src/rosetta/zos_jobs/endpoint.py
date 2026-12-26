@@ -46,8 +46,9 @@ if TYPE_CHECKING:
 
 PATH = "/jobs"
 WITHIN_S_MAX = 120.0
-# Results go by their age also where nobody orders another job.
-CLEAN_EVERY_S = 6 * 3600.0
+# Results go by their age also where nobody orders another job. The first time is soon: a connector can be started again more often than every
+# six hours, and only this cleaning takes old output from the spool. It is not at once, so that one that fails again and again sends no password.
+CLEAN_FIRST_S, CLEAN_EVERY_S = 600.0, 6 * 3600.0
 PARTS: dict[str, Part] = {"listing": "LIST", "messages": "MSGS", "source": "DSM", "log": "LOG"}
 
 
@@ -142,10 +143,11 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
 
 
 def _clean_by_age(service: JobService, wait: Callable[[float], object]) -> None:
+    wait(CLEAN_FIRST_S)
     while True:
-        wait(CLEAN_EVERY_S)
         gone = service.clean(within_s=60)
         log(f"system={service.name} cleaning deleted={gone}")
+        wait(CLEAN_EVERY_S)
 
 
 def _connect(config: FTPConfig, zosmf: ZosmfService | None) -> Callable[[JobSystem], JobConnection]:

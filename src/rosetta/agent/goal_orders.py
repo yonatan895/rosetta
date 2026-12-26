@@ -7,6 +7,7 @@ wrote down. No model has a tool that gives one. Every order can be sent twice an
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -243,13 +244,13 @@ def _read_line(line: str) -> tuple[Action, Mapping[str, str | None]] | None:
 async def ask(settings: Settings, order: Order) -> Mapping[str, Any] | None:
     """The worker's answer to an order, or None when there is none that can be read."""
     try:
-        async with client() as http:
+        async with asyncio.timeout(ANSWER_S), client() as http:
             sent = {name: value for name, value in asdict(order).items() if name != "left"}
             reply = await http.post(f"{settings.goals_url.rstrip('/')}/orders", json=sent, timeout=ANSWER_S,
                                     headers={"Authorization": f"Bearer {settings.goals_token}"})
             reply.raise_for_status()
             found = reply.json()
-    except (httpx2.HTTPError, ValueError):
+    except (httpx2.HTTPError, TimeoutError, ValueError):
         return None
     return found if isinstance(found, dict) else None
 

@@ -147,7 +147,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "ingest_scan_page_size", "ingest_copy_request_bytes", "ingest_seal_readers",
     "ingest_seal_schema", "ingest_copy_streams", "ingest_finish_interrupted_copy",
     "ingest_copy_passthrough", "ingest_direct_writes", "ingest_uncompressed_reads",
-    "ingest_carry_batch", "ingest_swap_index_wait_s", "ingest_copy_server_side",
+    "ingest_carry_batch", "ingest_swap_index_wait_s", "ingest_drop_old_snapshots", "ingest_copy_server_side",
     "ingest_defer_optimizers", "dense_quantization", "ingest_dense_reuse",
     "contextual_embed_enabled", "context_llm_model", "context_llm_timeout_s", "context_max_chars",
 })

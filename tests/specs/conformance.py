@@ -283,10 +283,10 @@ class Recorder:
 
 @contextmanager
 def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path, *,
-              writers: Any = None, names: Iterable[str] = ()) -> Iterator[Conformance]:
+              writers: Any = None, names: Iterable[str] = (), cfg: Config = CONFIG) -> Iterator[Conformance]:
     """`writers`: the instance or class whose calls write the storage `client` reads
     (default `client`). `names`: the builds already stored, oldest first."""
-    conformance = Conformance(Storage(client, alias, progress, list(names)))
+    conformance = Conformance(Storage(client, alias, progress, list(names)), cfg)
     recorder = Recorder(conformance)
     recorder.wrap_client(monkeypatch, client if writers is None else writers)
     recorder.install(monkeypatch)

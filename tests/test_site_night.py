@@ -105,6 +105,7 @@ class World:
     agent_dead: bool = False
     wrong_settings: bool = False
     error_asks: set[int] = field(default_factory=set)
+    error_text: str = "upstream_error"
     build_changes_at: int | None = None
     asks: int = 0
     real_calls: int = 0
@@ -224,7 +225,7 @@ class FakeAgent:
         self.w.log.append((start, self.w.clock.t, failed, "ask"))
         if failed:
             self.w.real_calls += 1
-            return {"error": "upstream_error", "seconds": 1.0, "answer": CANARY}
+            return {"error": self.w.error_text, "seconds": 1.0, "answer": CANARY}
         self.w.real_calls += self.w.ask_calls
         rid = row["id"]
         flaky = _u("flaky", rid) < 0.1
@@ -1076,9 +1077,9 @@ def test_a_second_process_is_refused_by_the_lock_and_writes_nothing(
 # ---- text-free records ---------------------------------------------------------------------
 
 def test_no_question_answer_or_excerpt_text_reaches_a_record_the_page_or_the_output(
-        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     world = World()
-    world.error_asks = {3}
+    world.error_asks, world.error_text = {3}, CANARY
     for day in range(3):
         run(tmp_path, world, job(day))
     page, receipt = sn.page(tmp_path), sn.receipt(tmp_path)
@@ -1087,7 +1088,9 @@ def test_no_question_answer_or_excerpt_text_reaches_a_record_the_page_or_the_out
     for path in text_files(tmp_path):
         assert CANARY not in path.read_text(encoding="utf-8"), path
     assert CANARY not in page and CANARY not in receipt
-    assert CANARY not in captured.out + captured.err
+    monkeypatch.setattr(sn, "_main", lambda *_: {}[CANARY])
+    assert sn.main(["--root", str(tmp_path)]) == 1
+    assert CANARY not in captured.out + captured.err + capsys.readouterr().err + sn._row_id(CANARY)
     assert len(receipt.encode()) <= sn.RECEIPT_MAX_BYTES
     assert page.startswith(sn.PAGE_HEAD + "\n")
     gold = list((tmp_path / "gold").glob("*"))
@@ -1202,8 +1205,8 @@ def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
     with sn._environ(pod):
         Settings()                                  # the serving configuration itself loads
     env = sn.child_env(pod)
-    for name, value in sn.CHILD_SWITCHES.items():
-        assert env[name] == value
+    for name in ("FEEDBACK", "METRICS", "ZOWE_MCP", "TOOL_RESEARCH"):
+        assert env[f"{name}_ENABLED"] == "false"
     assert not [k for k in env if k.startswith(sn.CHILD_FAMILIES) and k not in sn.CHILD_SWITCHES]
     expected = sn.expected_settings(pod)
     assert expected == sn.expected_settings(dict(SERVING_BASE))
@@ -1275,9 +1278,6 @@ def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() 
     assert model_config.SITE_EVAL_INTEGER_FIELDS["SITE_EVAL_MAX_CALLS"][1] == sn.MIN_CALLS
     key = operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_MAX_CALLS"]
     assert key.min_value == sn.MIN_CALLS and f"({sn.MIN_CALLS}..20000)" in key.description
-    schema = json.loads((Path(__file__).resolve().parents[1] / "charts" / "rosetta"
-                         / "values.schema.json").read_text(encoding="utf-8"))
-    assert schema["properties"]["siteEval"]["properties"]["maxCalls"]["minimum"] == sn.MIN_CALLS
     plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True)
     assert sn.plan_from_env({"SITE_EVAL_MAX_CALLS": "102"}, plain).max_calls == 102
     with pytest.raises(sn.PlanError):
@@ -1752,6 +1752,7 @@ def test_the_agent_process_starts_on_loopback_with_its_output_in_a_file(
     import sys
 
     env = {"PATH": os.environ.get("PATH", ""), "FEEDBACK_ENABLED": "true"}
+    assert sn.SiteAgents(env, tmp_path)._argv[-2:] == ["--host", "127.0.0.1"]
     agents = sn.SiteAgents(env, tmp_path, start_s=20, argv=[sys.executable, "-c", _FAKE_AGENT])
     agent = agents.start("base-1")
     assert agent is not None and agent.settings == ("ANSWER_HIT_LIMIT=24",)

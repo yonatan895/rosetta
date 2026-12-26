@@ -2179,8 +2179,8 @@ one. A saved chat keeps them with the answer.
 <a id="my-tasks"></a>
 **`my tasks`**, or `my tasks on SYST`, lists the user's own tasks of every system on which they may order, the newest first and at most ten
 programs of each system and twenty [goals](#goals), each with its state and the order that shows it. Under a heading of their own stand the newest jobs of the last
-day, of everybody and at most five of each system, because no service knows who sent a job. A system that gave no answer is named, and so is
-one of which nothing is in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
+day, of everybody and at most five of each system, because no service knows who sent a job. What gives no answer in 20 seconds is named,
+and so is a system with nothing in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
 
 **Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits. The last chunk of an answer from the worker
 of the goals has `goal` beside `job`, and the docs Pipe then names the service for tasks above it.
@@ -2300,7 +2300,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 
 | Tool | On z/OS |
 |---|---|
-| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works |
+| `dataset_read` | one `RETR` of the whole name in quotes, never repeated; with the [name form](deploy.md#zos-name-forms) `auto` one for each form until one works or z/OS answers "not authorized" |
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |

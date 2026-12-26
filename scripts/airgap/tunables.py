@@ -1013,8 +1013,8 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="switch"),
     # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
     Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
-            "Processes that read the pages of each content seal pass of a publish run (the carry "
-            "guard, the publication seal and its checks); 1 reads them in the ingest process. "
+            "Processes that read the pages of each content seal pass of a publish run (the "
+            "publication seal and its checks); 1 reads them in the ingest process. "
             "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
             "this many reads at once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16,
@@ -1024,7 +1024,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "The schema a publish run writes a NEW content seal in: 1 hashes each stored vector "
             "as JSON text, as before; 2 hashes the same content with each vector as its 32-bit "
             "values, which costs the ingest process less. Every check of a stored seal (the "
-            "carry guard, a rerun, disposal) computes in that seal's own schema, so generations "
+            "proof of what was carried, a rerun, disposal) computes in that seal's own schema, so generations "
             "sealed under either value keep working at either value, and the first publish "
             "after a change still reads the serving generation in its own schema. A release "
             "from before this key refuses a generation sealed with 2: publish once with 1 "
@@ -1057,7 +1057,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "points as the bytes the Qdrant server sent, through the same client, without "
             "building a client object per point; a page or response it was not proven on is "
             "copied the decoded way, with one log line naming the reason. The copy, its id-set "
-            "check and the carry seal are unchanged; false copies through the client's point "
+            "check and the publication seal are unchanged; false copies through the client's point "
             "objects, as before (docs/ingest.md#copy-passthrough).",
             lifecycle="rollout",
             exit_evidence="one site publish with it on and the maintainer's default approval",
@@ -1089,12 +1089,14 @@ TUNABLES: tuple[Tunable, ...] = (
     # The staging data copy made by the Qdrant peers themselves (docs/ingest.md#server-side-copy).
     Tunable("INGEST_COPY_SERVER_SIDE", "bool", False, ("ingest",), "operational",
             "The staging data copy of a publish run against a live generation is made by the Qdrant "
-            "peers: each peer recovers each staging shard from its own stream of the live shard "
+            "peers: each peer recovers each staging shard from one peer's stream of the live shard "
             "(the ingest writer key travels in the body of each recover request), and the copy is "
             "proven on every peer before staging is used. Only with two or more peers in "
-            "QDRANT_PEER_URLS over plain HTTP that each hold every shard, and a staging configured "
-            "as the live generation; anything else is copied through the points API, as before, "
-            "with one log line naming the reason. A run stopped during the copy leaves a mark in "
+            "QDRANT_PEER_URLS over plain HTTP that each hold every shard and show beforehand, in a "
+            "request that changes nothing, that they can fetch a shard from each other, and a "
+            "staging configured as the live generation; anything else, and a run that retires "
+            "documents, is copied through the points API, as before, with one log line naming the "
+            "reason. A run stopped during the copy leaves a mark in "
             "the publish state file: the next run, whatever this key says then, repeats the copy "
             "and proves it before it goes on, and after three failed attempts stops, deleting "
             "nothing; false copies through the points API, as before "
@@ -1102,7 +1104,7 @@ TUNABLES: tuple[Tunable, ...] = (
             acts_with="QDRANT_PEER_URLS", lifecycle="rollout",
             exit_evidence="One site update publication with the key on whose copy stage line shows "
                           "server_copy_fallbacks 0 and server_copy_calls equal to peers times shards, "
-                          "with the carry seal and the publication seal passing.",
+                          "with the publication seal and its proof of what was carried passing.",
             review_by="2027-02-01"),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
@@ -1121,6 +1123,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "waiting, as before (docs/ingest.md#swap-index-wait).",
             minimum=0, maximum=172800,
             lifecycle="capacity"),
+    # The snapshots of older published indexes, gone with the ingest (docs/ingest.md#drop-old-snapshots).
+    Tunable("INGEST_DROP_OLD_SNAPSHOTS", "bool", False, ("ingest",), "operational",
+            "The alias switch takes no safety snapshot, and the ingest ends by deleting the data "
+            "snapshots of every older published index, those made by hand too, once every Qdrant "
+            "pod names the new index. The older indexes stay: they are the way back, a snapshot is "
+            "not. What cannot be deleted costs a log line, never the run, and the next ingest tries "
+            "again; false takes a snapshot at each switch and deletes none, as before "
+            "(docs/ingest.md#drop-old-snapshots).",
+            lifecycle="rollout",
+            exit_evidence="one site ingest with it on whose old_snapshots line says done, and the "
+                          "maintainer's default approval",
+            review_by="2027-02-01"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
             "While a publish run writes points into the new generation it builds (the staging "

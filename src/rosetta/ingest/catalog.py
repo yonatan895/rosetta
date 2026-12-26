@@ -132,28 +132,29 @@ def _bound_markers(
 
 
 def accumulate_catalog_record(acc: dict[str, dict], payload: dict[str, Any]) -> None:
-    """Fold one data point's identity/page payload into a catalog accumulator."""
+    """Fold one data point's identity/page payload into a catalog accumulator; one that the catalog
+    cannot take raises, and is not counted."""
     rev = payload.get("source_rev")
     if not isinstance(rev, str) or not rev:
         raise SourceCatalogError("a stored chunk has no source revision")
     start, end = payload.get("page_start"), payload.get("page_end")
     if type(start) is not int or type(end) is not int or start < 0 or end < start:
         raise SourceCatalogError("a stored chunk has an invalid page span")
+    labels = {key: payload.get(key) for key in DATA_FIELDS[1:6]}
+    if not all(value is None or isinstance(value, str) for value in labels.values()):
+        raise SourceCatalogError("a stored chunk has a non-text identity label")
     a = acc.setdefault(
         rev,
         {
             "count": 0,
-            "labels": {k: set() for k in DATA_FIELDS[1:6]},
+            "labels": {k: set() for k in labels},
             "spans": set(),
             "first": None,
             "last": None,
         },
     )
     a["count"] += 1
-    for key in DATA_FIELDS[1:6]:
-        value = payload.get(key)
-        if value is not None and not isinstance(value, str):
-            raise SourceCatalogError("a stored chunk has a non-text identity label")
+    for key, value in labels.items():
         a["labels"][key].add(value)
     a["spans"].add((start, end))
     first = (start, _edge_label(payload.get("page_label"), 0))
@@ -162,17 +163,22 @@ def accumulate_catalog_record(acc: dict[str, dict], payload: dict[str, Any]) -> 
     a["last"] = _pick_edge(a["last"], last, lower=False)
 
 
+def agreed_labels(a: dict) -> dict[str, str | None] | None:
+    """The identity labels that all counted points of a revision share; None when they do not."""
+    if any(len(values) != 1 for values in a["labels"].values()):
+        return None
+    return {key: next(iter(values)) for key, values in a["labels"].items()}
+
+
 def _finalize_source_catalog(markers: dict[str, Any], acc: dict[str, dict]) -> list[dict]:
     if set(acc) != set(markers):
         raise SourceCatalogError("stored source revisions do not match the build's completion markers")
     entries = []
     for rev in sorted(acc):
         a, marker = acc[rev], markers[rev]
-        labels = {}
-        for key, values in a["labels"].items():
-            if len(values) != 1:
-                raise SourceCatalogError("a source revision's chunks disagree on its labels")
-            labels[key] = next(iter(values))
+        labels = agreed_labels(a)
+        if labels is None:
+            raise SourceCatalogError("a source revision's chunks disagree on its labels")
         if (a["count"] != marker.expected_chunks or labels["doc_id"] != marker.doc_id
                 or labels["sha256"] != marker.sha256 or not rev.endswith("|" + marker.sha256)):
             raise SourceCatalogError("a source revision does not match its completion marker")
@@ -203,7 +209,7 @@ def build_source_catalog(
     """One entry per source revision of the staging build, verified against
     its completion markers. Raises SourceCatalogError on any inconsistency."""
     control = physical + "__completions"
-    if snapshot is not None and snapshot.catalog_acc is not None:
+    if snapshot is not None:
         markers = _bound_markers(
             client, control, physical, page_size=page_size,
             control_records=snapshot.completions.raw_records,

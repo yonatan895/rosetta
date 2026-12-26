@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
-from scripts.airgap import check_app_ownership, check_route_exposure
+from scripts.airgap import check_app_ownership, check_qdrant_render, check_route_exposure
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -181,6 +181,7 @@ case "$*" in
       *'go-template='*) echo present ;;
       *) printf '%s' "${{FAKE_STATEMENT_B64:-}}" ;;
     esac ;;
+  *'get secret owui-secrets '*'range .data'*) printf '%s\\n' "${{OWUI_DATA_B64:-}}" ;;
   *'get secret splunk-gw '*'range .data'*)
     printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret gitlab-gw '*'range .data'*)
@@ -724,8 +725,8 @@ def _qdrant_block(rendered):
 
 
 def test_agent_qdrant_write_key_fails_closed(tree):
-    """A render wiring the full-access key must stop the deploy before apply."""
-    _stub_with_qdrant_key(tree, "key: api-key")
+    """A render wiring any key but the read-only one must stop the deploy before apply."""
+    _stub_with_qdrant_key(tree, "key: other")
     r = _run(tree)
     assert r.returncode != 0
     assert "read-only-api-key" in r.stderr
@@ -2054,6 +2055,32 @@ def test_a_live_front_end_route_differs_by_each_field_of_its_contract(drift, fie
         check_route_exposure.verify_openwebui(_owui_route(**drift), "ns", SERVICE_CA, OWUI_HOST)
 
 
+@pytest.mark.parametrize(("spec", "said"), [
+    ({"alternates": ("other",)}, "has alternateBackends"), ({"to": "rag-agent"}, "exposes a protected Service other than")])
+def test_the_front_ends_route_leads_to_the_front_end_alone(spec, said):
+    judged = lambda route: check_route_exposure.inventory(
+        {"kind": "List", "items": [route]}, "ns", {"rag-agent"}, ("enabled", None, None))
+    assert judged(_owui_route()) == "openwebui-route-present"
+    with pytest.raises(ValueError, match=said):
+        judged(_owui_route(**spec))
+
+
+def test_a_qdrant_render_that_opens_the_store_or_the_node_is_refused():
+    context = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True,
+               "capabilities": {"drop": ["ALL"]}}
+    keys = [{"name": f"QDRANT__SERVICE__{name}", "valueFrom": {"secretKeyRef": {"name": "own", "key": key}}}
+            for name, key in (("API_KEY", "api-key"), ("READ_ONLY_API_KEY", "read-only-api-key"))]
+
+    def found(*env, **init):
+        pod = {"containers": [{"name": "qdrant", "image": "r/q", "securityContext": context, "env": [*keys, *env]}],
+               "initContainers": [{"image": "r/q", "securityContext": {**context, **init}}]}
+        return check_qdrant_render.problems([{"kind": "StatefulSet", "spec": {"template": {"spec": pod}}}], "r/", "", "own")
+
+    assert found() == []
+    assert found({"name": keys[0]["name"], "value": ""}) == ["Qdrant does not read both keys from Secret own"]  # the later one wins
+    assert found(privileged=True) == ["a container is privileged or may escalate"]
+
+
 def test_openwebui_incompatible_owned_route_is_retired_before_the_release(tree):
     routes = _route_list(tree, _owui_route(termination="edge"))
     r = _owui_deploy(tree, ("ROUTES_FILE", routes))
@@ -2111,12 +2138,18 @@ def test_route_off_removal_failure_blocks_the_release(tree):
     assert "upgrade" not in _helm_log(tree)
 
 
+def test_a_cluster_that_does_not_say_what_it_knows_is_refused(tree):
+    """An old public way to the agent could not be looked for."""
+    r = _run(tree, ("DISCOVERY_FAIL", "1"))
+    assert r.returncode == 1 and "cannot discover optional application APIs" in r.stderr and _mutations(tree) == []
+
+
 @pytest.mark.parametrize(("env", "message"), [
     (("ROUTES_READ_FAIL", "1"), "cannot list Routes in namespace 'ns'"),
     (("DISCOVERY_FAIL", "1"), "cannot discover the Route API"),
-    ("not-json", "Route exposure preflight refused"),
+    ("not-json", "Route exposure preflight refused"), ("", "Route exposure preflight refused"),
     ('{"kind":"List","items":[{"kind":"Deployment"}]}', "Route exposure preflight refused"),
-], ids=["routes-read-fail", "discovery-fail", "not-json", "not-a-route"])
+], ids=["routes-read-fail", "discovery-fail", "not-json", "empty", "not-a-route"])
 def test_routes_that_cannot_be_judged_are_refused(tree, env, message):
     if isinstance(env, str):
         (tree[0] / "routes.json").write_text(env)
@@ -3211,6 +3244,13 @@ def test_another_change_in_the_namespace_stops_the_deploy_before_any_mutation(tr
     assert _mutations(tree) == []
     # Another's lock is never removed, an own one always.
     assert _lock_calls(tree) == {"INGEST_JOB": ["take", "release"], "LOCK_HELD": ["take"]}.get(next(iter(env)), [])
+    if "INGEST_JOB" in env:  # the pipeline ends in a deploy: it asks the same
+        script = (". scripts/airgap/common.sh; . scripts/airgap/one_shot_job.sh; . scripts/airgap/change_lock.sh\n"
+                  "KC=kubectl; NAMESPACE=ns; take_change_lock airgap:pipeline")
+        asked = subprocess.run(["sh", "-c", script, str(tree[0] / "scripts/airgap/x.sh")], cwd=tree[0], text=True,
+                               env={"PATH": system_path(tree[0] / "bin"), "HELM_LOG": str(tree[1]), **env},
+                               capture_output=True, check=False)
+        assert asked.returncode == 1 and said in asked.stderr
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -4830,7 +4870,8 @@ _PARITY_CASES = {
     "group-statement-malformed": (lambda t: _owui(t, *_gitlab_env(t, FAKE_STATEMENT_B64=b64("short-statement-7731"))),
                                   ("E_GROUP_STATEMENT_SECRET: Secret rag-group-statement key statement-key must be "
                                    "at least 32 characters")),
-    "group-statement-reused": (lambda t: _owui(t, *_splunk_env(t, FAKE_STATEMENT_B64=b64(SPLUNK_BEARER))),
+    "group-statement-reused": (lambda t: _owui(t, *_splunk_env(t, FAKE_STATEMENT_B64=b64(GROUP_STATEMENT)),
+                                               ("OWUI_DATA_B64", b64(GROUP_STATEMENT))),
                                ("E_GROUP_STATEMENT_SECRET_REUSED: Secret rag-group-statement holds a value that "
                                 "another Secret of this deployment holds")),
     "group-statement-previous-reused": (lambda t: _owui(t, *_gitlab_env(

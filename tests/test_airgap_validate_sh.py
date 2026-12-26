@@ -1662,9 +1662,9 @@ def test_validate_invalid_boolean_from_env_file_then_corrected(tree):
 
 
 def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
-    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "nfs-client"})
+    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "managed-nfs"})
     assert r.returncode != 0
-    assert "SNAPSHOT_STORAGE_CLASS='nfs-client' looks like NFS" in r.stderr
+    assert "SNAPSHOT_STORAGE_CLASS='managed-nfs' looks like NFS" in r.stderr
     ok = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "gp3-block"})
     assert ok.returncode == 0, ok.stderr
 
