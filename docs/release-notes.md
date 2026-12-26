@@ -4578,6 +4578,7 @@ Nothing is removed from the extension surface.
 
 - With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.
 - It needs [programs](deploy.md#zos-programs) on that system and a Secret of its own ([set-up](deploy.md#goals)). No real model and no real z/OS system has run this.
+- Take the block out before you go back to an earlier release, which refuses a file with it.
 
 Nothing is removed from the extension surface.
 
