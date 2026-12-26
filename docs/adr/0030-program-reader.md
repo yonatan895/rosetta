@@ -22,8 +22,9 @@
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
    there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.
    A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
-7. **Values behind a key word** such as `PASSWORD=` are replaced in the program before a line is made of it, since a line can end between the two. A password that
-   stands alone cannot be recognised and is shown.
+7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
+   the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
+   key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
 
 *Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).

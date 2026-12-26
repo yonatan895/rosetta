@@ -17,6 +17,10 @@ STATEMENTS = bytes.fromhex("90ECD00C 05C0 1B33 41400003 5A30C02E 4640C006 95E850
                            "5030C032 07FE 0000 00000005 00000000 00000000 000F0000") + ebcdic("REPORT DONE")
 
 
+# STM, BALR 12,0; BAL 1,over the parameters of a WTO whose text ends in a key word; over: SVC 35, LA 1,ECB, SVC 1; LM, BR 14; the ECB.
+ASKING = bytes.fromhex("90ECD00C 05C0 4510C01A 00160000") + ebcdic("TYPE THE PASSWORD:") + bytes.fromhex("0A23 4110C02A 0A01 98ECD00C 07FE 0000 00000000")
+
+
 def load_module(sections: dict[str, bytes], calls: dict[int, str] | None = None, addresses: tuple[int, ...] = ()) -> bytes:
     """The bytes of a member with these sections one after the other; `calls`: where a V-type constant stands and for
     which name; `addresses`: where an address inside the first section stands."""
@@ -36,6 +40,21 @@ def load_module(sections: dict[str, bytes], calls: dict[int, str] | None = None,
         piece = text[start:start + 1024]
         data += b"\x01" + bytes(8) + start.to_bytes(3, "big") + bytes(2) + len(piece).to_bytes(2, "big") + piece
     return data + b"\x0e\0\0\0\0\0" + len(where).to_bytes(2, "big") + bytes(8) + where
+
+
+def overlay(relocated: bool) -> bytes:
+    """A root and two parts, QTSTA and QTSTB, that lie at the same address, each the end of a segment. `relocated`: a
+    segment ends with the record of its address constants, as it does where it holds one."""
+    parts = {"QTSTROOT": (1, 0, bytes.fromhex("90ECD00C 07FE 0000")), "QTSTA": (2, 8, bytes.fromhex("41300001 07FE 0000")), "QTSTB": (3, 8, bytes.fromhex("41300002 07FE 0000"))}
+    names = b"".join(ebcdic(name.ljust(8)) + b"\0" + at.to_bytes(3, "big") + bytes([segment]) + len(body).to_bytes(3, "big")
+                     for name, (segment, at, body) in parts.items())
+    data = b"\x20\0\0\0" + (1).to_bytes(2, "big") + len(names).to_bytes(2, "big") + names
+    for number, (_, at, body) in enumerate(parts.values(), 1):
+        end = 8 if number == len(parts) else 0
+        data += bytes([(1 if relocated else 5 | end)]) + bytes(8) + at.to_bytes(3, "big") + bytes(2) + len(body).to_bytes(2, "big") + body
+        if relocated:
+            data += bytes([6 | end]) + bytes(5) + (8).to_bytes(2, "big") + bytes(8) + 2 * number.to_bytes(2, "big") + b"\x0c" + (at + 4).to_bytes(3, "big")
+    return data
 
 
 def failing_program(**more: bytes) -> bytes:

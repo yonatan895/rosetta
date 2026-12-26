@@ -180,7 +180,7 @@ class _Follower:
 
     def at(self, n: int) -> instructions.Instruction | None:
         if n not in self.decoded:
-            self.decoded[n] = instructions.decode(self.text, n)
+            self.decoded[n] = self.m.instruction(n)
         return self.decoded[n]
 
     def seen(self, i: instructions.Instruction) -> instructions.Instruction:
@@ -200,7 +200,7 @@ class _Follower:
                     return None
                 n = int.from_bytes(self.text[r.at:r.at + r.length], "big")
                 return ("ext", self.names[r.to], n) if r.to in self.names else ("at", n)
-        return ("is", int.from_bytes(self.text[at:at + length], "big", signed=True))
+        return None if self.m.hides(at, length) else ("is", int.from_bytes(self.text[at:at + length], "big", signed=True))
 
     def held(self, name: str, at: int) -> Value:
         """What a load from outside finds: what the frame says, else the one thing that the program itself puts there."""
@@ -575,7 +575,8 @@ class _Follower:
         while self.work:
             at = self.work.pop()
             i, regs, sure = self.at(at), f.regs[at], at in f.sure
-            if i is None or not self.constant.isdisjoint(range(at, i.end)) and not (i.name in LINKS or "b" in i.facts):
+            if (i is None or not self.constant.isdisjoint(range(at, i.end)) and not (i.name in LINKS or "b" in i.facts)
+                    or not sure and self.m.hides(at, i.size)):  # what only looks like code can be the hidden value
                 f.sure.discard(at)
                 f.code.pop(at, None)
                 continue
@@ -819,7 +820,8 @@ class _Follower:
             if i is None and n > 1 and text[at] == 0 and jump and at < jump <= at + 256 and 0 <= jump < end:  # a jump over X'00..', where the program would end on purpose
                 at = jump
                 continue
-            if i is None or i.name not in ORDINARY or at in self.dead or any(known[at - first:i.end - first]):
+            if (i is None or i.name not in ORDINARY or at in self.dead or any(known[at - first:i.end - first])
+                    or not n and self.m.hides(at, i.size)):
                 self.dead.update(been)  # what runs into this from another start fails as well
                 return None
             odd += i.name in SELDOM
