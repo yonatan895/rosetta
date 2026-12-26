@@ -123,6 +123,12 @@ def asked(message, *before, systems=("SYST",)):
     (f"cancel program {CODE} on SYST", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE} on SYST now, it loops!", ["SYST"], {"action": "program-stop", "id": CODE}),
     (f"stop program {CODE}, please, it loops", ["SYST"], {"action": "program-stop", "id": CODE}),
+    (f"result of program {CODE}?", ["SYST"], {"action": "program-result", "id": CODE}),
+    *((f"{line}{more}", ["SYST"], f"nothing was done. Write the order alone, for example: `{line}`") for line, more in (
+        (f"stop program {CODE} on SYST", ", or wait for its end?"), (f"stop program {CODE} on SYST", ": what happens to its data sets then?"),
+        (f"delete program {CODE}", "?"), (f"agree {CODE} on SYST", "?"), (f"stop program {CODE}", f" and program {CODE[::-1]}"))),
+    ("new REXX program on SYST, or is there one already?", ["SYST"], None),
+    ("new rexx program on SYST: does IN hold a zero?", ["SYST"], program_orders.Draft("SYST", "a" * 64, "rexx", "does IN hold a zero?")),
     (f"```text\n{MINE}\n```", ["SYSA"], {"action": "program-propose", "language": "rexx", "text": f"\n{MINE.partition(chr(10))[2]}\n```"}),
     (f"agree {CODE}", ["SYST", "SYSU"], f"name one, for example: `agree {CODE} on SYST`. You may use: SYST, SYSU."),
     ("New REXX program on SYSX: add the numbers", ["SYST"], "SYSX is not a system on which you may have programs written. You may on: SYST."),

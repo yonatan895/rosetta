@@ -208,6 +208,13 @@ def test_a_goals_block_that_could_not_work_is_refused(tmp_path, text, says):
         _selected(tmp_path, text)
 
 
+def test_systems_may_share_the_model_key_of_their_programs(tmp_path):
+    file = yaml.safe_load(PROGRAMS)
+    file["connectors"]["more"] = file["connectors"]["test"] | {"systems": ["SYSU"], "user_secret": "zos-user-more", "token_secret": "zos-token-more"}
+    held = json.loads(_selected(tmp_path, json.dumps(file))["AIRGAP_SYSTEMS"])["connectors"]
+    assert [one["jobs"]["programs"]["key_secret"] for one in held if "jobs" in one] == ["zos-programs-key"] * 2
+
+
 def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
     text = PROGRAMS.replace("results: data_sets ", "results: spool ")
     _selected(tmp_path, text)
@@ -675,6 +682,12 @@ def test_a_deploy_stops_where_the_programs_have_no_key_for_the_model(tmp_path):
     for text, key, stops in ((PROGRAMS, "llm-api-key", True), (JOBS, "llm-api-key", False), (GOALS, "goals-token", True)):
         done = _preflight(tmp_path, "False", check="export ZOS_READ_ENABLED\nrequire_zos_connector_secrets", text=text, missing=key)
         assert (f"required Secret key is missing or empty: {key}" in done.stderr) is stops, done.stderr
+
+
+def test_a_deploy_knows_from_the_operator_file_whether_a_worker_for_goals_runs(tmp_path):
+    for more, secret in (("", "rosetta-goals"), ("ZOS_READ_DRY_RUN=true\n", "")):
+        done = _preflight(tmp_path, "", check='export ZOS_READ_ENABLED\necho "Secret: $(goals_secret)."', text=GOALS, env=_FILE + more)
+        assert f"Secret: {secret}." in done.stdout, done.stderr
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):

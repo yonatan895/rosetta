@@ -284,8 +284,9 @@ PARTS: Final = {"to_decide": "what you are to decide", "assumed": "what is assum
                 "may_touch": "what the programs may change", "not_tested": "what the tests cannot show", "limits": "the limits", "rests": "what the outputs rest on"}
 AGREED: Final = "Agreed at {at}, {left}."
 ANOTHER_YES: Final = " That cannot be changed while it works. To leave out another test, stop the task and write `agree {code} without NAME`."
-WHO_SEES: Final = ("Only you see this proposal. If you agree, everybody who may have programs written on {system} and may read what is named above sees the "
-                   "task: the goal, the tests, the programs and their results, and may stop it.")
+WHO_SEES: Final = ("Only you see this proposal. Everybody who may have programs written on {system} sees that there is a task and can stop it, also before "
+                   "you agree. After your yes, those of them who may read what is named above see all of it: the goal, the tests, the programs and their "
+                   "results.")
 IT_WILL_BE: Final = "**What will be built**, in the model's words:"
 THE_FILES: Final = "**The files**, in the model's words. You will start {start}:"
 FILE: Final = "**{name}** ({language}):"
@@ -352,4 +353,8 @@ LEFT: Final = ("Data of a test run could not be deleted, because {why}: {names}.
                "read there. Delete them, or ask somebody who may.")
 NOT_THIS_ONE: Final = "The model server answers, but {n} times it gave no answer to what this task sent. Its operators must look into that."
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."
-NO_TOOLS: Final = "The model server answered without a call of a tool, so no task can begin. It is asked again every minute."
+NOT_READY: Final = ("Since {at} the model server {does}, so no task can go on. Its operators or those of Rosetta must correct that. It is asked again "
+                    "every minute, and the task goes on then.")
+NO_TOOLS: Final = "does not handle tool calls"
+REFUSES: Final = {401: "refuses Rosetta's key (code {code})", 403: "refuses Rosetta's key (code {code})",
+                  404: "does not know the model or the address that Rosetta uses (code {code})", None: "refuses what Rosetta asks (code {code})"}

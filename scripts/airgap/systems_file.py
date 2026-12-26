@@ -369,12 +369,13 @@ def load(text: str) -> dict[str, Any]:
                                                     "its own, so that no two processes hold one password")
             secret_of[secret] = f"connectors.{key.text}.{field}"
         connectors.append(entry)
+    key_of: dict[str, str] = {}  # the connectors may share one: it is a key for this work, whatever system does it
     for entry in connectors:
-        if (programs := entry.get("jobs", {}).get("programs")) and programs["key_secret"] in secret_of:
-            raise models_file.Refused(body.line, f"connectors.{entry['id']}.jobs.programs.key_secret is the Secret of "
-                                                 f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
-        if programs:
-            secret_of[programs["key_secret"]] = f"connectors.{entry['id']}.jobs.programs.key_secret"
+        if programs := entry.get("jobs", {}).get("programs"):
+            if programs["key_secret"] in secret_of:
+                raise models_file.Refused(body.line, f"connectors.{entry['id']}.jobs.programs.key_secret is the Secret of "
+                                                     f"{secret_of[programs['key_secret']]}: the model's key has a Secret of its own")
+            key_of[programs["key_secret"]] = f"connectors.{entry['id']}.jobs.programs.key_secret"
     default = _system(blocks["default_system"], "default_system") if "default_system" in blocks else ""
     if default and default not in system_of:
         raise models_file.Refused(blocks["default_system"].line, "default_system names a system that no connector speaks for")
@@ -385,7 +386,7 @@ def load(text: str) -> dict[str, Any]:
     named = dict.fromkeys(name for entry in connectors if (programs := programs_of(entry)) for name in programs["languages"])
     return {"default": default, "connectors": connectors, "own": [name for name in named if name in own],
             "described": {name: held for name in named if (held := own.get(name) or ours(name))},
-            **({"goals": _goals(blocks["goals"], connectors, secret_of)} if "goals" in blocks else {})}
+            **({"goals": _goals(blocks["goals"], connectors, secret_of | key_of)} if "goals" in blocks else {})}
 
 
 def _goals(node: models_file.Node, entries: Sequence[Mapping[str, Any]], secret_of: Mapping[str, str]) -> dict[str, Any]:
