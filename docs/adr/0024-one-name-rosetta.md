@@ -83,5 +83,5 @@ next release refuses a former name with the same line.
   rebase onto the commit that adds the script, run it, commit the result on top of the
   generated commit, then replay that commit onto main. A name a branch adds that no rule
   covers fails `--check` and gets a rule, with its verdict and reason, in the script.
-- The script is deleted when the last carried branch has merged; this record keeps the map.
+- The script is deleted, as decided here: the last carried branch has merged. This record keeps the map.
   A later document that must name a former name writes it as: formerly `name`.
