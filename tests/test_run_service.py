@@ -177,7 +177,7 @@ CHANGES = re.compile("STOR|DELE|PUT|POST /zosmf/restfiles")  # the requests that
 
 def test_a_connector_that_is_killed_after_any_step_never_runs_a_program_twice_or_loses_what_it_found(site, monkeypatch):
     """A new process has only the system to go by, and a request that changes nothing there leaves it as the one before did."""
-    asked, connect, points = order(("REPORT", "rexx", "SUM")), socket.create_connection, 0
+    asked, connect, points = order(("REPORT", "rexx", "SUM"), input=["1"] * 60), socket.create_connection, 0  # longer than what comes before a break
 
     def connects(*args, **more):
         if worker.killed and len(site.requests) >= worker.killed:
@@ -187,7 +187,7 @@ def test_a_connector_that_is_killed_after_any_step_never_runs_a_program_twice_or
     monkeypatch.setattr(socket, "create_connection", connects)
     site.reset()
     requests, evidence = requests_of(site, asked)
-    assert evidence["ran"] == "ended" and evidence["output"] == ("6",)
+    assert evidence["ran"] == "ended" and evidence["output"] == ("60",)
     for number, request in enumerate(requests, 1):
         for where in ("during", "after") if request.startswith("STOR") else ("after",) if CHANGES.match(request) else ():
             site.reset()
