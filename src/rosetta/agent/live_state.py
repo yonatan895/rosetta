@@ -50,6 +50,7 @@ from rosetta.zos_names import (
     MVS_NAME_RE,
     MVS_QUALIFIER,
     dataset_pattern,
+    logged_system,
     names_apart,
     split_system,
 )
@@ -266,7 +267,8 @@ def _audit(
     step: int | None = None, source: str | None = None, system: str = "",
 ) -> None:
     """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text. At a site
-    with several z/OS systems also the `system`, which stands in each target too."""
+    with several z/OS systems also the `system`, which stands in each target too, and the connector where
+    several have it."""
     record: dict[str, Any] = {
         "request_id": request_id,
         "action": "live_fetch",
@@ -277,7 +279,7 @@ def _audit(
         "degraded": degraded,
     }
     if system:
-        record["system"] = system
+        record |= logged_system(system)
     if audit_tag is not None:
         record["audit_tag"] = audit_tag
     if step is not None:

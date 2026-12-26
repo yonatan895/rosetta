@@ -21,6 +21,7 @@ from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
 from rosetta.tool_names import ZOS_TOOLS
+from rosetta.zos_names import bare
 from rosetta.zos_systems import ZosSystems
 
 if TYPE_CHECKING:
@@ -216,9 +217,9 @@ class HttpZoweMCP:
 
 
 class SystemsZoweMCP:
-    """The clients of several connectors as one: the system a call is for says which connector gets it.
-    Each connector has its own HTTP client, token and timeout, so one that hangs or refuses holds up no
-    call to another."""
+    """The clients of several connectors as one: the system a call is for, by its name in the file, says which
+    connector gets it, and the connector gets the system alone. Each connector has its own HTTP client, token
+    and timeout, so one that hangs or refuses holds up no call to another."""
 
     def __init__(self, systems: ZosSystems, clients: Mapping[str, HttpZoweMCP],
                  count: Callable[[str, str], None] = lambda connector, outcome: None) -> None:
@@ -255,7 +256,7 @@ class SystemsZoweMCP:
             raise ZoweMCPError("invalid_request", "no z/OS connector speaks for this system")
         outcome = "upstream_error"
         try:
-            result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=system)
+            result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=bare(system or ""))
             outcome = "complete"
             return result
         except ZoweMCPError as exc:
@@ -267,11 +268,11 @@ class SystemsZoweMCP:
     def order_job(self, system: str, request: Mapping[str, object], within_s: float) -> dict:
         """An order for the one system on which a connector runs jobs (`Connector.jobs`), and for no other of its systems."""
         connector = self._systems.connector_of(system)
-        if connector is None or connector.jobs is None or connector.jobs.system != system:
+        if connector is None or connector.jobs is None or connector.jobs.system != bare(system):
             raise ZoweMCPError("not_sent", "no z/OS connector runs jobs on this system")
         outcome = "upstream_error"
         try:
-            reply = self._clients[connector.id].order_job(system, request, within_s)
+            reply = self._clients[connector.id].order_job(bare(system), request, within_s)
             outcome = "complete"
             return reply
         finally:

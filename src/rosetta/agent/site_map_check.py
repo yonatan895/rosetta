@@ -10,7 +10,7 @@ z/OS user may not read can look the same, and each counts against the limits the
 (mcp/refused_names.py): the run therefore stops after `REFUSED_MAX` of them, at the first other
 fault, and says where to go on. The limit itself is unchanged, and a library that was listed
 costs the chats no count afterwards. Printed are places in the file and systems, never a name.
-At a site with several z/OS systems (docs/deploy.md#systems-file) each library is asked for through the
+At a site with several z/OS systems (docs/deploy.md#systems-file) each library is asked for through each
 connector of its system, which counts on its own; a system without a connector is named and passed over.
 Exit codes: 0 all given, 1 something is not, 2 nothing could be checked, 3 stopped early."""
 
@@ -30,7 +30,7 @@ from rosetta.agent.live_state import (
 )
 from rosetta.config import Settings
 from rosetta.site_map import SiteMap
-from rosetta.zos_names import on_system, split_system
+from rosetta.zos_names import on_system
 from rosetta.zos_systems import ZosSystems
 
 REFUSED_MAX = 2
@@ -50,17 +50,17 @@ def places(site: SiteMap, only: str = "", systems: ZosSystems | None = None) -> 
     """(place in the file, exact library name) once per different library, in the file's order; with several
     systems once per connector, the name on its system."""
     seen: set[tuple[str, str]] = set()
-    for system in site.systems:
-        connector = systems.connector_of(system.name) if systems else None
-        if only and system.name != only or systems and connector is None:
+    for system, there in ((one, there) for one in site.systems for there in (systems.names_of(one.name) if systems else ("",))):
+        if only and system.name != only:
             continue
-        found = [(f"roles.{role.name} on {system.name}, library {index}", name)
+        connector = systems.connector_of(there) if systems else None
+        found = [(f"roles.{role.name} on {there or system.name}, library {index}", name)
                  for role in site.roles for index, name in enumerate(site.libraries(role, system), start=1)]
-        found += [(f"facts on {system.name}", name.partition("(")[0]) for name, _ in site.facts_names(system)[:1]]
+        found += [(f"facts on {there or system.name}", name.partition("(")[0]) for name, _ in site.facts_names(system)[:1]]
         for place, name in found:
             if (key := (connector.id if connector else "", name)) not in seen:
                 seen.add(key)
-                yield place, on_system(system.name if connector else "", name)
+                yield place, on_system(there, name)
 
 
 def check(
@@ -74,7 +74,7 @@ def check(
         bad = True
         say(f"NOT USABLE  {problem}")
     for system in site.systems if systems else ():
-        if systems and systems.connector_of(system.name) is None and only in ("", system.name):
+        if systems and not systems.names_of(system.name) and only in ("", system.name):
             say(f"NOT ASKED   {system.name}: no connector of the systems file speaks for it")
     todo = list(places(site, only, systems))
     if listed is None:
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     def listed(name: str) -> str | None:
-        system, library = split_system(name)
+        system, _, library = name.rpartition(":")
         asked = library_request({"library": library})
         assert asked is not None  # the map holds only names of this grammar
         return read_named(settings, bridge, "site-map-check", ZosListing, asked.on(system), CALLER, step=0, max_rows=1,

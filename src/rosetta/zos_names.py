@@ -81,6 +81,23 @@ def split_system(target: str) -> tuple[str, str]:
     return (match[1], match[2]) if match else ("", target)
 
 
+# Where several z/OS accounts read one system, the entry of the systems file stands behind it: `SYST as pay`
+# (rosetta/zos_systems.py). No target carries it.
+AS = " as "
+ZOS_ACCOUNT = rf"{ZOS_SYSTEM}(?:{AS}[a-z][a-z0-9-]{{0,15}})?"
+
+
+def bare(system: str) -> str:
+    """The system alone, `SYST` of `SYST as pay`."""
+    return system.partition(AS)[0]
+
+
+def logged_system(system: str) -> dict[str, str]:
+    """A system as the fields of a log line, with the connector where several have it."""
+    name, _, connector = system.partition(AS)
+    return {"system": name} | ({"connector": connector} if connector else {})
+
+
 # A pattern of data set names (ADR-0012 D2 as amended 2026-12-24): the first qualifier is written
 # out, and each later one holds `*` (any characters of it) and `%` (one character), or is `**` alone
 # (any number of qualifiers), as the FTP server reads them.

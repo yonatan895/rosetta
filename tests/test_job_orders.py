@@ -105,6 +105,43 @@ def test_what_an_order_lacks_is_asked_for_and_nothing_is_sent(message, before, s
     assert says in asked(message, *before, systems=systems)
 
 
+def test_an_order_of_who_has_a_system_with_two_accounts_says_which_or_does_nothing():
+    """The buttons and older answers name the system alone: then the account stands behind the same id or code in the chat."""
+    from rosetta.agent import goal_orders, my_tasks, program_orders
+
+    mine, code = ("SYST as pay", "SYSU", "SYST as billing"), "0123456789ab"
+    chat = [("assistant", f"Its id is J1AA0001. Ask: result of J1AA0001 on SYST as billing. Or `stop program {code} on SYST as pay`."), ("assistant", LEFT)]
+    before = [ChatMessage(role=role, content=text) for role, text in chat]
+
+    def program(message, before=before):
+        found = program_orders.order(message, before, dict.fromkeys(mine, ("rexx",)), "a" * 64)
+        return (found.system, found.request["action"]) if isinstance(found, job_orders.Call) else found
+
+    def goal(message):
+        found = goal_orders.order(message, before, mine, "me", {"ops"})
+        return (found.system, found.text) if isinstance(found, goal_orders.Order) else found
+
+    which = job_orders.ACCOUNT.format(system="SYST", systems="SYST as pay, SYST as billing")
+    code_block = f"\n{TICKS}\nSYST AS PAY\n{TICKS}"
+    assert asked(f"Assemble this on syst  as Pay.{code_block}", systems=mine) == ("SYST as pay", {"action": "assemble", "source": "SYST AS PAY"})
+    assert asked("jobs on SYST as billing", systems=mine) == ("SYST as billing", {"action": "jobs"})
+    assert asked("jobs on SYSU", systems=mine) == ("SYSU", {"action": "jobs"})
+    for message in (f"assemble this on SYST{code_block}", "jobs on SYST", "disassemble M of A.LOAD on SYST", "result of J1AA0009 on SYST"):
+        assert asked(message, *chat, systems=mine) == which, message
+    for message in ("result of J1AA0001 on SYST", "listing of that job", "delete J1AA0001 on SYST"):
+        assert asked(message, *chat, systems=mine)[0] == "SYST as billing", message
+    assert asked("result of J1AA0001", *chat, ("user", "result of J1AA0001 on SYST as pay"), systems=mine)[0] == "SYST as pay", "the last word counts"
+    assert program("new rexx program on SYST as pay: add") == program_orders.Draft("SYST as pay", "a" * 64, "rexx", "add")
+    assert program(f"stop program {code} on SYST") == program(f"stop program {code} on SYST as pay") == ("SYST as pay", "program-stop")
+    assert program("new rexx program on SYST: add") == program(f"agree {code} on SYST", []) == program("programs on SYST") == which
+    assert goal("new task on SYST as billing: count") == ("SYST as billing", "count") and goal("tasks on SYST as pay") == ("SYST as pay", "")
+    assert goal("new task on SYST: count") == goal("tasks on SYST") == which
+    assert [call.system for call in my_tasks.order("my tasks on SYST", mine, (), "a" * 64)] == ["SYST as pay", "SYST as billing"]
+    # Who has it with one account writes and reads the system alone, and what stands behind it is no account.
+    assert asked("jobs on SYST as pay") is None and asked("jobs on SYST") == ("SYST", {"action": "jobs"})
+    assert "looks like an order" in asked(f"assemble this on SYST as pay{code_block}")
+
+
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
     "Now I assemble this on SYSA and it fails. How do I assemble this on a z/OS system?",
@@ -120,16 +157,16 @@ NO_ORDERS = [
 
 class Site:
     """An agent with two connectors. SYSA runs jobs for the group builders and SYSB for others, if `runs` names them. The one of SYSA is
-    real, with the jobs block `block`. `programs`: a model writes programs for both."""
+    real, with the jobs block `block`. `programs`: a model writes programs for both. `second`: the system of the second connector."""
 
-    def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB"), system=None, block=BLOCK, programs=False):
+    def __init__(self, monkeypatch, tmp_path, runs=("SYSA", "SYSB"), system=None, block=BLOCK, programs=False, second="SYSB"):
         self.system, self.sent = system or Zos(), []
         spoken = block.get("programs", {"languages": ["rexx"]})["languages"]
         self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
-            {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [name], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": name, "groups": [group]} | ({"programs": spoken} if programs else {})} if name in runs else {})
-            for name, group in (("SYSA", "builders"), ("SYSB", "others"))]}
+            {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [system], "groups": ["readers"], "hints": []}
+            | ({"jobs": {"system": system, "groups": [group]} | ({"programs": spoken} if programs else {})} if name in runs else {})
+            for name, group, system in (("SYSA", "builders", "SYSA"), ("SYSB", "others", second))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)
         monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(self.config))
@@ -200,6 +237,39 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert "ASMA044E Undefined symbol" in str(prompts) and len(site.system.jobs) == 1 and tools.feedback.records == []
     held = reading_age.chat_readings([ChatMessage(role="assistant", content=text)], None)
     assert [(one.source, one.target, one.age_s is not None) for one in held.readings] == [("zos", f"SYSA:{name}", True)]
+
+
+def test_each_of_two_teams_orders_jobs_on_one_system_with_its_own_account(tools, monkeypatch, tmp_path, caplog):  # noqa: F811
+    """The connector of the second team is told apart by its address: both speak for SYSA."""
+    caplog.set_level("INFO")
+    site, source = Site(monkeypatch, tmp_path, second="SYSA"), f"\n{TICKS}\n{SOURCE}{TICKS}"
+    history = []
+
+    def says(message, *groups):
+        response, prompts = _post_as(tools, list(groups), _chat_payload(message, history=history))
+        text, final = _shown(response, True)
+        assert prompts == [] or groups == ("readers",)
+        if len(groups) > 1:
+            history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": text}])
+        return text, final.get("orders", [])
+
+    for group, host in (("builders", "sysa"), ("others", "sysb")):
+        text, _ = says(f"assemble this on SYSA{source}", group)
+        assert site.sent.pop()[0] == host and "Assembled on SYSA, job" in text and " as " not in text.partition(TICKS)[0]
+    both = ("builders", "others")
+    text, _ = says(f"assemble this on SYSA{source}", *both)
+    assert text == job_orders.ACCOUNT.format(system="SYSA", systems="SYSA as a, SYSA as b") and site.sent == []
+    ends, ran = site.system.run, []
+    site.system.run = lambda *job: ran.append(job)
+    text, orders = says(f"assemble this on SYSA as b{source}", *both)
+    (system, job, work), = ran
+    assert text.startswith(f"[z/OS observation] SYSA:{job}: ") and f"in your message on SYSA as b. Its id is {job}." in text
+    assert text.endswith(f"Ask: result of {job} on SYSA as b.") and orders == [f"result of {job} on SYSA"], "a button takes no account"
+    ends(system, job, work)
+    assert "Assembled on SYSA as b: return code 8" in says(orders[0], *both)[0]
+    assert f"The listing of {job} on SYSA as b." in says("listing of that job", *both)[0]
+    assert [host for host, _ in site.sent] == ["sysb"] * 3 and '"system": "SYSA", "connector": "b"' in caplog.text
+    site.system.close()
 
 
 def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed(tools, site):  # noqa: F811

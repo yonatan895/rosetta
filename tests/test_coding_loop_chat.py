@@ -436,6 +436,26 @@ def test_a_program_is_its_owners_until_the_yes_and_everybodys_after_it(chat, gat
     assert "B, held back: return code 0" in chat.until("passes the 2 agreed tests", f"result of program {code}")
 
 
+def test_a_member_of_two_teams_says_with_which_account_a_program_is_written_and_runs(tools, gateway, monkeypatch, tmp_path):  # noqa: F811
+    """Both connectors speak for SYSA. That of the second team is told apart by its address."""
+    site, both = Site(monkeypatch, tmp_path, system=Mainframe(), block=block(tmp_path), programs=True, second="SYSA"), ("builders", "others")
+    chat = Chat(tools, site, monkeypatch)
+    assert chat.says(MINE, groups=both) == job_orders.ACCOUNT.format(system="SYSA", systems="SYSA as a, SYSA as b") and site.sent == []
+    named = MINE.replace("on SYSA", "on SYSA as b", 1)
+    shown = chat.says(named, groups=both)
+    assert f"```text\n{named}\n```" in shown and f"To agree, write: `agree {CODE} on SYSA as b`\n" in shown
+    assert chat.buttons == [f"agree {CODE} on SYSA"], "a button takes no account, and the chat has it"
+    assert chat.says("yes", groups=both) == program_orders.SAY_THE_CODE.format(line=f"agree {CODE} on SYSA as b")
+    del chat.said["a"][-2:]
+    assert f"`stop program {CODE} on SYSA as b`" in chat.says(chat.buttons[0] if chat.buttons else f"agree {CODE} on SYSA", groups=both)
+    assert chat.buttons == GOES_ON and [host for host, _ in site.sent] == ["sysb"] * 2
+    listed = chat.says("my tasks on SYSA", groups=both)
+    assert all(f"| REXX program on {one} |" in listed and f"`result of program {CODE} on {one}`" in listed for one in ("SYSA as a", "SYSA as b"))
+    assert {*chat.buttons} == {f"result of program {CODE} on SYSA"}
+    assert "SYSA as " not in chat.says(f"result of program {CODE} on SYSA") and [host for host, _ in site.sent][-1] == "sysa"
+    site.system.close()
+
+
 def test_my_tasks_come_from_every_system_and_jobs_stand_apart_because_nobody_knows_whose_they_are(chat):
     """The connector of SYSB gives no answer: this site has the system of one only."""
     chat.site.system.execute = lambda *_: None  # the job does not end
@@ -475,7 +495,7 @@ def test_the_list_asks_all_systems_at_once_and_waits_20_seconds_for_a_silent_one
     assert goal_orders.ANSWER_S == 20
     monkeypatch.setattr(goal_orders, "ANSWER_S", 0.05)
     monkeypatch.setattr(goal_orders, "client", lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(late)))
-    owner = SimpleNamespace(remaining=lambda: None, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
+    owner = SimpleNamespace(remaining=lambda: None, job_systems={}, request=SimpleNamespace(scope={}, state=SimpleNamespace(request_id="r")))
     text, orders = asyncio.run(app_mod._my_tasks(owner, (*calls, goal_orders.Order("mine", "0" * 64, ()))))
     assert text.split("\n\n") == [my_tasks.NO_GOALS, *(job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls)] and orders == []
     assert waits == [20.0] * 3

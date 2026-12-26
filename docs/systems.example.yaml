@@ -7,7 +7,7 @@
 default_system: SYSA
 
 connectors:
-  prod:                               # names the objects: rag-mcp-ftp-prod
+  prod:                               # names the objects: rag-mcp-ftp-prod. Who has two accounts on a system writes it: SYSA as prod
     systems: [SYSA, SYSB]             # one entry serves systems that share their catalog
     groups: [zos-staff, docs-admins]  # Open WebUI groups that may use it
     user_secret: zos-user-prod        # Secret with the keys ftp-user and ftp-password
@@ -21,7 +21,7 @@ connectors:
     hints:                            # for the model, and seen by everybody in these groups; refuses no read
       - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
   test:
-    systems: [SYST]
+    systems: [SYST]                   # another team's entry may name it too, with a z/OS user, Secrets, groups and a path of its own
     groups: [zos-test, docs-admins]
     user_secret: zos-user-test
     token_secret: zos-token-test
