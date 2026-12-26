@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from qdrant_client import models
 
-from rosetta.ingest import access_labels, stage_timing
+from rosetta.ingest import stage_timing
 from rosetta.ingest.copy_passthrough import Unproven, kept_passthrough
 
 if TYPE_CHECKING:
@@ -41,26 +41,24 @@ class NotProven(RuntimeError):
 
 @dataclass(frozen=True)
 class Carried:
-    """What a build took unchanged from the serving generation `live`: the revisions, and the label
-    `live` holds for each document (by SHA-256) that this build labelled anew, None for no label;
-    with the seal of `live` and the binding that seal was made with."""
+    """What a build took unchanged from the serving generation `live`: the revisions, and for each
+    document (by SHA-256) of which this build then replaced a field, that field as `live` holds it,
+    None for no such field; with the seal of `live` and the binding that seal was made with."""
 
     live: str
     binding: list[str]
     seal: dict
     revisions: frozenset[str]
-    labels: dict[str, str | None]
+    replaced: dict[str, dict[str, Any]]
 
     def as_live_holds(self, payload: dict) -> dict | None:
         """The payload `live` holds for a passage that has `payload` here; None when it was not taken."""
         if payload.get("source_rev") not in self.revisions:
             return None
-        sha = payload.get("sha256")
-        if sha not in self.labels:
+        before = self.replaced.get(payload.get("sha256", ""))
+        if before is None:
             return payload
-        label = self.labels[sha]
-        rest = {key: value for key, value in payload.items() if key != access_labels.FIELD}
-        return rest if label is None else {**rest, access_labels.FIELD: label}
+        return {key: value for key, value in {**payload, **before}.items() if key not in before or value is not None}
 
 
 def decode_content_seal(value: object) -> dict:

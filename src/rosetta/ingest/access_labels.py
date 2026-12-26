@@ -170,15 +170,15 @@ def differ(client: QdrantReader, collection: str, labels: AccessLabels) -> bool:
     return any(_differs(client, collection, label, shas) for label, shas in labels.groups().items())
 
 
-def replaced(client: QdrantReader, live: str, labels: AccessLabels) -> dict[str, str | None]:
-    """The label `live` holds for each walked document that has another one now, by the document's
-    SHA-256; None for chunks written before the field."""
-    held: dict[str, str | None] = {}
+def replaced(client: QdrantReader, live: str, labels: AccessLabels) -> dict[str, dict[str, str | None]]:
+    """The label's field as `live` holds it for each walked document that has another label now, by
+    the document's SHA-256; None for chunks written before the field."""
+    held: dict[str, dict[str, str | None]] = {}
     for label, shas in labels.groups().items():
         if _differs(client, live, label, shas):
             for sha in shas:
                 for point in _differs(client, live, label, [sha]):
-                    held[sha] = (point.payload or {}).get(FIELD)
+                    held[sha] = {FIELD: (point.payload or {}).get(FIELD)}
     return held
 
 

@@ -5946,8 +5946,9 @@ def _carried_world(own: int, theirs: int):
     sealed = {"schema": theirs, "data": seal("live", binding, theirs)}
 
     def new_seal(revisions=("one", "two"), labels=None):
+        held = {"sha-one": "everyone"} if labels is None else labels
         return seal("new", ["next", "alias", "new", "g", "c"], own, Carried(
-            "live", binding, sealed, frozenset(revisions), {"sha-one": "everyone"} if labels is None else labels))
+            "live", binding, sealed, frozenset(revisions), {sha: {"access_label": label} for sha, label in held.items()}))
 
     return fake, new_seal, seal("new", ["next", "alias", "new", "g", "c"], own)
 
@@ -6017,7 +6018,7 @@ def test_only_a_marker_written_for_this_build_makes_a_document_carried(tmp_path,
     here = {**_marker("staging", "here", "s3", "rev-here", 1), "carried_from": live}
     assert carried(own, earlier) is None
     found = carried(own, earlier, here)
-    assert (found.live, found.revisions, found.labels) == (live, {"rev-here"}, {})
+    assert (found.live, found.revisions, found.replaced) == (live, {"rev-here"}, {})
     assert found.seal == _seal(fake, live)
 
 
