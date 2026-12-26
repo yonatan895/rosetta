@@ -48,6 +48,7 @@ from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
+from rosetta.program_reader.java.asked import exact_path
 from rosetta.zos_names import ZOS_SYSTEM, split_system
 
 log = logging.getLogger(__name__)
@@ -91,6 +92,11 @@ _ZOS_PROGRAM: Final = re.compile(
     r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
     re.ASCII,
 )
+_ZOS_JAVA: Final = re.compile(
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): Java (?:overview|line|part)(?: [^ ]+){{0,2}}(?: (?:line|from) [0-9]+)? read from z/OS{_WHEN}, "
+    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
+    re.ASCII,
+)
 _ZOS_LISTING: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): member list read from z/OS{_WHEN}, outcome: "
     r"(?:(?P<outcome>truncated) \(members shown: [0-9]+; more exist\)\. Only part of the list was used\."
@@ -116,7 +122,7 @@ _ZOS_LINES: Final = re.compile(
     re.ASCII,
 )
 _THERE_ONLY: Final = re.escape(live_state.THERE_ONLY).replace(re.escape("{system}"), ZOS_SYSTEM)
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program |Java file )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -310,16 +316,20 @@ def parse_line(
         outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
         return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
                                   match.group("at") or match.group("read_at")))
-    match = _ZOS_PROGRAM.fullmatch(line)
-    if match is not None:
-        target = match.group("target")
-        if not live_state.exact_dataset_name(split_system(target)[1]) or not _cut_matches(match):
-            return None
-        return _shown(EarlierRead("zos", live_state.ZosProgram.tool, target, match.group("outcome"), match.group("at")))
+    for pattern, tool, named in ((_ZOS_PROGRAM, live_state.ZosProgram.tool, live_state.exact_dataset_name),
+                                 (_ZOS_JAVA, live_state.ZosJava.tool, exact_path)):
+        match = pattern.fullmatch(line)
+        if match is not None:
+            target = match.group("target")
+            if not named(split_system(target)[1]) or not _cut_matches(match):
+                return None
+            return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
         tool, target = _zos_named(match.group("target"))
-        if match.group("of"):
+        if match.group("of") == "Java file ":
+            tool = live_state.ZosJava.tool if exact_path(split_system(target)[1]) else None
+        elif match.group("of"):
             other = live_state.ZosProgram.tool if match.group("of") == "program " else live_state.ZosLines.tool
             tool = other if tool == live_state.ZosObservation.tool else None
         system = split_system(target)[0] if match.group("outcome") == "not_found" else ""

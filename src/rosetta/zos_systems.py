@@ -36,7 +36,8 @@ _ID: Final = re.compile(r"[a-z](?:[a-z0-9-]{0,14}[a-z0-9])?")
 _SYSTEM: Final = re.compile(ZOS_SYSTEM)
 # The argument of a z/OS tool that names a system, and those that name what is read there.
 ARGUMENT: Final = "system"
-_NAMES: Final = ("dataset", "library", "pattern", "job_id", "job_name")
+_PATH: Final = "path"  # of a z/OS UNIX file: the one name in which upper and lower case differ
+_NAMES: Final = ("dataset", "library", "pattern", "job_id", "job_name", _PATH)
 
 _DOTTED: Final = rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+(?:\({MVS_MEMBER}\))?"
 # A name with its system as a person types or pastes it: `SYST:PAY.JCL(NIGHT2)`, in any case, the name or the
@@ -107,6 +108,8 @@ class Connector:
     spool_dds: tuple[str, ...] = ()
     # Whether load modules may be read there as text (ADR-0030).
     program_reader: bool = False
+    # Whether Java classes may be read there as text (ADR-0031).
+    java_reader: bool = False
 
     @property
     def token_variable(self) -> str:
@@ -136,6 +139,11 @@ class ZosSystems:
         return tuple(system for one in self.connectors if one.program_reader for system in one.systems)
 
     @property
+    def java_read(self) -> tuple[str, ...]:
+        """The systems whose Java classes may be read as text (ADR-0031)."""
+        return tuple(system for one in self.connectors if one.java_reader for system in one.systems)
+
+    @property
     def programs(self) -> Mapping[str, tuple[str, ...]]:
         """The systems on which programs are written, for whomever, each with the languages there."""
         return {one.jobs.system: one.jobs.programs for one in self.connectors if one.jobs and one.jobs.programs}
@@ -149,7 +157,8 @@ def load(text: str) -> ZosSystems:
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
                       tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
                       Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())))
-                      if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())), one.get("program_reader", False) is True)
+                      if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())), one.get("program_reader", False) is True,
+                      one.get("java_reader", False) is True)
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -193,6 +202,11 @@ class TurnSystems:
         """The systems of the turn whose load modules may be read."""
         return tuple(system for system in self.systems if system in self.config.programs_read)
 
+    @property
+    def java(self) -> tuple[str, ...]:
+        """The systems of the turn whose Java classes may be read."""
+        return tuple(system for system in self.systems if system in self.config.java_read)
+
     def question(self) -> str:
         """The one question the answer opens with when a read was wanted and no system is known."""
         return QUESTION.format(systems=", ".join(one.name for one in self.site.systems))
@@ -214,7 +228,8 @@ class TurnSystems:
             if isinstance(value := left.get(key), str) and ":" in value:
                 prefix, _, name = value.strip(_AROUND).partition(":")
                 named.add(self._name(prefix))
-                left[key] = name.strip(_AROUND).upper()
+                name = name.strip(_AROUND)
+                left[key] = name if key == _PATH else name.upper()
         named = named or ({self.only} - {""})
         if len(named) != 1 or not named <= set(self.systems) or ARGUMENT in left:
             return None

@@ -3,16 +3,23 @@ means for the model stands with the other tools (test_answer_tools.py)."""
 
 from __future__ import annotations
 
+import json
 import struct
 from typing import Any
 
 import pytest
 
+from rosetta import zos_systems
+from rosetta.agent import live_state
+from rosetta.agent.earlier_reads import EarlierRead, parse_line
+from rosetta.agent.tools import TOOLS, tools_for
+from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, java_text, program_text, server
 from rosetta.program_reader.java import jar as jars
 from rosetta.program_reader.load_module import Refused
 from tests.java_classes import RUN, JavaClass, failing_class, jar, two
 from tests.mock_zos_backend import MockZosBackend
+from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
 
 PATH = "/usr/lpp/pay/PayRun.class"
 JAR = "/usr/lpp/pay/pay.jar"
@@ -243,3 +250,75 @@ def test_every_refused_path_counts_and_needs_a_caller_whatever_the_lists_say(ove
 def test_only_its_own_switch_registers_the_tool() -> None:
     assert TOOL not in _config(java_reader=False, program_reader=True, enabled_tools=("dataset_read", TOOL)).enabled_tools
     assert _config().enabled_tools == ("dataset_read", TOOL)
+
+
+# --- the agent's side -----------------------------------------------------------------------------------------
+
+_AT = "2026-12-26T10:00:00Z"
+_FILES = {JAR: CLASSES, PATH: b"no class"}
+
+
+class _Connector:
+    """The connector's own request handler over two files, as the agent's client."""
+
+    def __init__(self) -> None:
+        self.callers: list[str | None] = []
+
+    def list_tools(self, _timeout_s: float) -> list[str]:
+        return ["dataset_read"]
+
+    def call_tool(self, _name: str, arguments: dict[str, Any], *_: Any, caller: str | None = None, **__: Any) -> dict[str, Any]:
+        self.callers.append(caller)
+        text, result, _ = _call(_FILES.get(arguments["path"]), caller=caller, **arguments)
+        if result["isError"]:
+            raise ZoweMCPError(*_classify_tool_error([{"type": "text", "text": text}]))
+        return result
+
+
+@pytest.mark.anyio
+async def test_a_planner_goes_from_a_stack_trace_to_the_line_that_failed_and_each_read_is_cited(monkeypatch) -> None:
+    monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
+    # The site has lists of data sets, so its other reads name no caller; this one always does.
+    settings, client = _settings(zowe_mcp_java_reader=True, tool_research_max_zos_calls=5, tool_research_guidance_enabled=True), _Connector()
+
+    async def read(asked: Any, step: int, _timeout: float) -> live_state.ZosObservation:
+        return live_state.read_named(settings, client, "r", TOOLS[TOOL].kind, asked, "b" * 64, step=step)  # type: ignore[arg-type, type-var]
+
+    model = ScriptedModel(*(json.dumps({"tool": TOOL, "args": args}) for args in (
+        {"path": "pay.jar"}, {"path": JAR}, {"path": JAR, "class": NAME, "method": "post", "line": 212}, {"path": PATH}, {"path": "/u/none.jar"})),
+        '{"done": true}')
+    ledger = await _run(model, read, catalogue=settings.tool_research_tool_names(), searched=("Why did PayRun fail?",), settings=settings)
+    prompts, record = _prompts(model), TOOLS[TOOL]
+    assert record.line in prompts[0] and record.usage in prompts[1] and NAME in prompts[2] and "8 invokeinterface java.util.Map.get" in prompts[3]
+    assert f"- {PATH}: it is neither a Java class nor a jar." in prompts[4]
+    assert "- /u/none.jar: it does not exist or may not be read" in prompts[5] and client.callers == ["b" * 64] * 4
+    said, at = [obs.ledger_line() for obs in ledger.observations], f"read from z/OS, acquired_at {_AT}, outcome: complete."
+    assert said[:2] == [f"[z/OS observation] {JAR}: Java {words} {at}" for words in ("overview", f"line {NAME} post line 212")]
+    assert f"z/OS read of Java file {PATH} not used, acquired_at {_AT}, outcome: denied (not_java): the file is neither" in said[2]
+    assert [parse_line(line) for line in said] == [EarlierRead("zos", TOOL, path, outcome, _AT) for path, outcome in (
+        (JAR, "complete"), (JAR, "complete"), (PATH, "denied"), ("/u/none.jar", "not_found"))]
+
+
+@pytest.mark.parametrize(("given", "offered"), [
+    ({}, False), ({"zowe_mcp_java_reader": True}, True), ({"zowe_mcp_program_reader": True}, False),
+    ({"zowe_mcp_java_reader": True, "tool_research_enabled": False, "tool_research_tools": ""}, False)])
+def test_the_tool_is_there_only_with_its_own_key_and_only_beside_the_other_tools(given: dict[str, Any], offered: bool) -> None:
+    assert (TOOL in _settings(**given).tool_research_tool_names()) is offered
+
+
+def test_of_several_systems_only_those_with_the_key_have_their_classes_read() -> None:
+    config = zos_systems.load(json.dumps({"default": "", "connectors": [
+        {"id": "prod", "url": "http://prod", "systems": ["SYSA"], "groups": ["admins"], "hints": [], "program_reader": True},
+        {"id": "test", "url": "http://test", "systems": ["SYST"], "groups": ["admins"], "hints": [], "java_reader": True}]}))
+    both = zos_systems.choose(config, None, ("admins",), ("SYSA and SYST",))
+    tools = tools_for(_settings(), both)
+    assert tools[TOOL].line == TOOLS[TOOL].line + " Java classes can be read on SYST only."
+    assert tools["zos_program_text"].line.endswith(" Programs can be read on SYSA only.")
+    # A path keeps its upper and lower case, also when it is written as a read shows it.
+    assert both.take({"path": f"SYST:{PATH}"}) == ({"path": PATH}, "SYST")
+    client = SystemsZoweMCP(config, {name: _Connector() for name in ("prod", "test")})  # type: ignore[dict-item]
+    assert client.list_tools() == ["dataset_read", "zos_program_text", TOOL]
+    assert not client.call_tool(TOOL, {"path": JAR}, caller="b" * 64, system="SYST")["isError"]
+    with pytest.raises(ZoweMCPError) as refused:
+        client.call_tool(TOOL, {"path": JAR}, caller="b" * 64, system="SYSA")
+    assert refused.value.code == "java_not_read"

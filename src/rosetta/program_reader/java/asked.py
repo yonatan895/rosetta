@@ -12,7 +12,7 @@ from typing import Any, Final
 NAMES: Final = frozenset({"path", "class", "method", "line", "offset"})
 PATH_MAX: Final = 1023  # bytes of a path name in z/OS UNIX
 # What no path to a class needs, and what an FTP server, a shell or the C library reads as more than a name.
-_NOT_IN_A_PATH: Final = re.compile(r"[\s\x00-\x1f\x7f-\x9f'\"\\*?\[\]:;|&<>~]|\x60|//|/\.\.?(?:/|\Z)")
+_NOT_IN_A_PATH: Final = re.compile(r"[^!-~]|['\"\\*?\[\]:;|&<>~\x60]|//|/\.\.?(?:/|\Z)")
 _CLASS: Final = re.compile(r"[\w$-]+(?:[./][\w$-]+)*")
 _METHOD: Final = re.compile(r"(?:[\w$-]{1,200}|<init>|<clinit>)(?:\(([\w$.,\[\]-]{0,1000})\))?")
 _NUMBER: Final = re.compile(r"[0-9]{1,9}")

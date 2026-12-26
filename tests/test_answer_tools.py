@@ -292,7 +292,8 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read", "zos_program_text"}
+    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read", "zos_program_text",
+                         "zos_java_text"}
     assert zos_tools < set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
@@ -355,9 +356,9 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
         "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
         "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos",
         "search_code": "gitlab", "list_repository_tree": "gitlab", "list_pipelines": "gitlab", "list_pipeline_jobs": "gitlab",
-        "zos_program_text": "zos"}
-    # The program reader has a key of its own and stands in no list of tools (ADR-0030).
-    assert tuple(answer_tools.SOURCE_TOOLS) == (*config.TOOL_RESEARCH_TOOL_NAMES, "zos_program_text")
+        "zos_program_text": "zos", "zos_java_text": "zos"}
+    # The readers of programs and Java classes have keys of their own and stand in no list of tools (ADR-0030, ADR-0031).
+    assert tuple(answer_tools.SOURCE_TOOLS) == (*config.TOOL_RESEARCH_TOOL_NAMES, "zos_program_text", "zos_java_text")
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
         with pytest.raises(TypeError):
@@ -2322,7 +2323,7 @@ _TOOL_TEXTS_SHA256 = {
     "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
     "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb", "search_code": "3671e6907752f07c",
     "list_repository_tree": "6675a79ae3533554", "list_pipelines": "cbdd04e13a980346", "list_pipeline_jobs": "66756ca2ea414ab4",
-    "zos_program_text": "461a2ec04a2ce29e"}
+    "zos_program_text": "461a2ec04a2ce29e", "zos_java_text": "e1bfc4d390635e9b"}
 
 
 def test_every_tool_keeps_its_prompt_bytes_and_has_its_name_in_the_turn_record():
