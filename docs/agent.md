@@ -2122,6 +2122,13 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 - **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true` and the [orders](#task-buttons) that fit next.
 - **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
+<a id="zos-dumps"></a>
+**Dumps** (proposed 2026-12-26, [ADR-0032](adr/0032-dumps-read-by-ipcs.md), off without [`dumps`](deploy.md#zos-dumps) in the `jobs` block). `read dump PAY.DUMP.D361 on SYST` is one more order like those above. IPCS makes the reports, and code tells the abend and reason code, module, CSECT, PSW, registers and the traceback of Language Environment.
+
+- **Sections:** the same order with `, section NAME` behind it, one job each: `trace`, `blocks`, `conditions`, `stack`, `cobol`, `pli`, `c`, `errors`, `console`, and at an address `where 1B2042DC asid 0044`, `code` and `storage`, these two also with `length 64`, up to 256. Longer ones have pages: `listing of ID page 2`.
+- **Storage** of the program shows only in a section that was asked for, screened for passwords.
+- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing. No value is guessed.
+
 <a id="programs"></a>
 ### Programs for a z/OS test system
 

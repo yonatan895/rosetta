@@ -296,6 +296,11 @@ def test_a_dump_is_read_from_the_chat_and_the_next_question_may_be_about_it(tool
     # Others have their own jobs, on a system where no dump is read, and no job of the model's is one.
     refused, _ = _shown(_post_as(tools, ["others"], _chat_payload("read dump PAY.DUMP.D361 on SYSB"))[0], True)
     assert refused == job_orders.NOT_OPEN and len(site.system.jobs) == 1
+
+    def lost(*_):
+        raise ZoweMCPError("unknown", "the connector gave no answer")
+    monkeypatch.setattr(app_mod.zowe_mcp, "order_job", lost)
+    assert _shown(_post_as(tools, ["builders"], ordered)[0], True)[0] == job_orders.NO_ANSWER.format(system="SYSA")
     site.system.close()
 
 

@@ -226,7 +226,7 @@ def test_without_the_setting_no_dump_is_read(zos, user):  # noqa: F811
     system = service(zos, user)
     for asked in ({"action": "dump", "dump": DUMP}, {"action": "jcl", "kind": "dump"}):
         with pytest.raises(ValueError):
-            order(system, asked)()
+            order(system, asked)
     assert zos.commands == [] and system.self_test(within_s=2).job_id[3] == "T"
     with pytest.raises(FormError, match="miglib must hold data set names"):
         DumpSettings(("SYS1.MIGLIB(X)",))

@@ -4728,3 +4728,11 @@ Nothing is removed from the extension surface.
 - With one entry for each system you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 IPCS can read a dump on a test system, off by default (proposed 2026-12-26)
+
+- With `dumps` in the `jobs` block of the systems file a user writes "read dump PAY.DUMP.D361 on SYST" and gets the abend, its place, the registers and the traceback.
+- Read first [who can then see storage](deploy.md#zos-dumps), and begin with the dump made on purpose there: no real z/OS system has run this.
+- You do nothing.
+
+Nothing is removed from the extension surface.
