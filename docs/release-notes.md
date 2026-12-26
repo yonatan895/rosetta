@@ -4580,8 +4580,8 @@ Nothing is removed from the extension surface.
 
 - With a `goals` block in the systems file a user writes "new task on SYST" and what they want to have. Rosetta reads, proposes programs and tests, and after the user's yes writes and runs them.
 - It needs [programs](deploy.md#zos-programs) on that system and a Secret of its own ([set-up](deploy.md#goals)). No real model and no real z/OS system has run this.
-- Without the block five things are new for single programs: more words for a yes get the line to write, a stop may have words behind its code, a question such as `delete program CODE?` orders nothing, tests may have
-  names in every alphabet, and a record of `OUT` over 133 characters fails its test instead of being cut ([details](agent.md#goals)).
+- Without the block six things are new for single programs: more words for a yes get the line to write, a stop may have words behind its code, with a question mark, as in `delete program CODE?`, a message agrees to, stops
+  and deletes nothing, tests that were not taken are named, tests may have names in every alphabet, and a record of `OUT` over 133 characters fails its test instead of being cut ([details](agent.md#goals)).
 - Take the block out before you go back to an earlier release, which refuses a file with it.
 
 Nothing is removed from the extension surface.

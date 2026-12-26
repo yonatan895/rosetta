@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -113,10 +114,13 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
     (f"yes, agree {OF_ONE.code}", ["proposes", PROPOSED], lines(more=PROGRAM)),
     *((words, ["asks"], order("answer", "", CODE, words)) for words in ("80", "yes", "1: The title is KEYS.\n2: Stop with 8.", "stop when a key is empty", "x" * 300)),
     ("stop!", ["asks"], lines("asks")), ("What do you mean by a title?", ["asks"], None), ("80", ["asks", MANUALS], None),
-    (MINE, ["asks"], order("answer", "", CODE, MINE)), *((MINE, [state], lines(state)) for state in ("proposes", "works", "passed")),
+    (MINE, ["asks"], order("answer", "", CODE, MINE)), *((MINE, [state], f"{lines(state)}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}") for state in ("proposes", "works", "passed")),
     (f"answer task {CODE}:\n{MINE}", ["proposes"], order("answer", "", CODE, MINE)), ("Which tests are there?\ntests:\nIVP", ["passed"], None),
     *((words, [state], order("stop", "", CODE)) for state in ("works", "waits") for words in (
         "stop", "Stop it now, it changes my data!", "please cancel the task", "עצור", "תפסיקי את זה מיד", "stop\nit deletes my members")),
+    (f"Stop it, or can I still give you another test?\n{MINE.partition(chr(10))[2]}", ["works"], f"{lines('works')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
+    *((words, ["works"], lines("works")) for words in ("stop?", "Stop it? It loops")), *(("go on?", [state], lines(state)) for state in ("stopped", "asks")),
+    ("cancel a job in JES3, how?", ["works"], None), ("What do you mean by a title?\ntests:\ntest a, held back", ["asks"], f"{lines('asks')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
     ("stop", ["works", MANUALS], order("stop", "", CODE)), ("cancel a job in JES3", ["works"], lines("works")), ("How do I stop a job?", ["works"], None),
     ("stop", ["works", BEGUN], lines(more=f"{AT_WORK}\n\n{page('works', block='')}")), ("stop", [BEGUN], None), ("stop", ["works", "passed"], None),
     ("stop", ["works", BEGUN, (f"result of program {OF_ONE.code}", MANUALS)], lines("works")),
@@ -124,9 +128,54 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
     ("yes", ["works"], None), (f"yes, agree {CODE}", ["works", MANUALS], lines("works")), (f"how is task {CODE}?", ["passed", MANUALS], lines("passed")),
     (f"how is task {CODE[::-1]}?", ["proposes", MANUALS], None)])
 def test_what_is_meant_for_a_task_of_the_chat_never_goes_to_the_manuals(message: str, answers: list[str | tuple[str, str]], found: object) -> None:
+    assert read(message, *answers) == found
+
+
+def read(message: str, *answers: str | tuple[str, str]) -> object:
+    """What the chat makes of a message behind these answers: the readers in the order in which the agent asks them."""
     turns = [one if isinstance(one, tuple) else ("And this?", page(one) if one in texts.STATES else one) for one in answers]
     before = [ChatMessage(role=role, content=text) for turn in turns for role, text in zip(("user", "assistant"), turn, strict=True)]
-    assert (goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) or goal_orders.meant(message, before, "me", {"ops"})) == found
+    return (goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) or program_orders.order(message, before, {"SYSA": ["rexx"]}, "me")
+            or goal_orders.meant(message, before, "me", {"ops"}))
+
+
+TESTS = MINE.partition("\n")[2]  # they hold question marks
+ORDERS = {
+    f"agree {CODE}": f"agree {CODE}", f"agree {CODE} without Blank lines": f"agree {CODE}", f"stop task {CODE}": f"stop task {CODE}", f"kill {CODE}": f"stop task {CODE}",
+    f"delete task {CODE}": f"delete task {CODE}", f"answer task {CODE}: go on": f"answer task {CODE}: go on",
+    **{line: line for line in (f"agree {OF_ONE.code} on SYSA", f"stop program {OF_ONE.code}", f"delete program {OF_ONE.code}", "stop program on SYSA", "stop program")}}
+
+
+@pytest.mark.parametrize("mark", ["?", "\N{ARABIC QUESTION MARK}", "\N{FULLWIDTH QUESTION MARK}", "\N{INTERROBANG}"])
+def test_a_question_mark_in_the_own_words_of_a_message_lets_no_order_through_wherever_it_stands(mark: str) -> None:
+    """The answer is the line to write, and says that tests in the message were not taken. All of the agent's readers are asked."""
+    more = f"or can I still give you another test{mark}"
+    stops = {words: lines("works") for words in ("Stop", "Stop it now", "please cancel the task", "תפסיקי את זה")}
+    for order_, line in (ORDERS | stops).items():
+        state, shown = "stopped" if "go on" in order_ else "works", line if order_ in stops else f"`{line}"
+        pages = [state] if order_ in stops else []  # an order gets its line without a page that could show it too
+        for text in (f"{order_}{mark}", f"{order_}, {more}", f"{order_} {more}", f"{order_}{mark} It loops.", f'{order_}. The "log" is empty, {more}',
+                     f"{order_}\n{more}\nThanks", f"`{order_}{mark}`"):
+            for tests in ("", f"\n{TESTS}", f"\n\n{TESTS}\nThanks", f"\n```\n{TESTS}\n```"):
+                found = read(text + tests, *pages)
+                assert isinstance(found, str) and shown in found, text + tests
+                assert ("**The tests in your message were not taken.**" in found) is bool(tests), text + tests
+        assert shown in str(read(f"{order_}\n{TESTS}\n{more}", *pages)), "a question below the tests"
+        above = read(f"{more}\n{order_}", state)
+        assert line in above or above == lines(state) if isinstance(above, str) else above is None and not re.search("[0-9a-f]{8}", order_), order_
+
+
+def test_a_question_mark_in_a_test_in_code_or_in_a_quotation_does_not_keep_a_task_from_being_stopped() -> None:
+    for order_ in (f"stop task {CODE}", "Stop it"):
+        for more in (', it prints "Continue?"', ", it prints `A?`", "\n> Continue?", "\n```\nA?\n```", f"\n{TESTS}"):
+            found = read(order_ + more, "works")
+            assert found == order("stop", "", CODE) and isinstance(found, goal_orders.Order), more
+            text, _ = goal_orders.answer(found, {"parts": [("say", ["It is stopped."])], "orders": [], "task": {"system": "SYSA"}}, "now")
+            assert text.startswith("**The tests in your message were not taken.**") is (TESTS in more) and f"`answer task {CODE}:`" in text or TESTS not in more
+    assert isinstance(read(f'stop task {CODE}, הדו"ח נכון? או דו"ח אחר', "works"), str), "a sign within a word begins no quotation"
+    for asks_ in (f"new task on SYSA\nWhy does it fail? {GOAL}", f"answer task {CODE}: which file?", f'answer task {CODE}: go on, it printed "Continue?"'):
+        assert isinstance(read(asks_, "works"), goal_orders.Order), "a goal and an answer may ask"
+    assert isinstance(read("new rexx program on SYSA\nWhy does it fail? Add the numbers.", "works"), program_orders.Draft)
 
 
 def test_of_two_stops_in_one_message_the_one_that_was_left_is_named() -> None:

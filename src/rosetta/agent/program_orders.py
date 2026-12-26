@@ -9,8 +9,10 @@ sent twice and does nothing twice.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any, Final, Literal
 
 from rosetta.agent import job_orders
@@ -55,6 +57,8 @@ _WORDS: Final[Mapping[Action, str]] = {
     "program-result": "result of program", "program-stop": "stop program", "program-delete": "delete program"}
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
+# What a user quotes or copies. The sign within a Hebrew abbreviation begins no quotation, and an apostrophe is none.
+_QUOTED: Final = re.compile(r"(?<!`)(`+)(?!`)[^`]+\1(?!`)|(?<!\w)([\"\N{HEBREW PUNCTUATION GERSHAYIM}])(?:(?!\2).)+\2(?!\w)|“[^“”]*”")
 _OFFERED: Final = re.compile(rf"(?:write|says to what): `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
 
 # proposed 2026-12-24, as every text below
@@ -71,6 +75,10 @@ NOT_OPEN: Final = (
 NOT_ALONE: Final = (
     "This looks like an order about a program, but the message holds more than that, so nothing was done. Write the order alone, for "
     "example: `{example}`"
+)
+TESTS_LEFT: Final = (  # proposed 2026-12-26
+    "**The tests in your message were not taken.** A proposal changes only as a whole: send its text again, with these tests under its line "
+    "`tests:`."
 )
 SAY_THE_CODE: Final = "Nothing was started. To agree, write the whole line, because its code says to what: `{line}`"
 NO_REQUEST: Final = (
@@ -127,6 +135,30 @@ class Draft:
             "action": "program-propose", "owner": self.owner, "language": self.language, "text": "\n".join(proposal.write(agreement)[1:])}, DRAFTED)
 
 
+@lru_cache(maxsize=4096)
+def _one_mark(char: str) -> str:
+    return "?" if char > "\x7f" and re.search("QUESTION|INTERROBANG", unicodedata.name(char, "")) else char
+
+
+def one_mark(text: str) -> str:
+    """With "?" in the place of the question marks of other scripts, so that an order is read alike before each."""
+    return "".join(map(_one_mark, text))
+
+
+def opening(line: str, question: bool = False) -> str:
+    """The words before the first sign of a line, and in a question before its "or": an order without a code is read from them alone."""
+    return re.split(r"\s*[^\w\s]| (?:OR|או)\b" if question else r"\s*[^\w\s]", job_orders.plain(one_mark(line)), maxsplit=1)[0]
+
+
+def asks(message: str, reads: Callable[[str], object]) -> bool:
+    """Whether a question mark of any script stands in the own words of a message, wherever that is. An order to agree, to stop, to delete or
+    to go on, for a task or for a program, is then none. A test under `tests:`, code and a quotation are not its user's own words. But where
+    `reads` finds an order in a line only with what is quoted there, all of that line counts."""
+    blocks = job_orders.code_blocks(message)
+    own = [line for line in proposal.beside_tests(one_mark("\n".join(blocks[1]) if blocks else message)) if not line.lstrip().startswith(">")]
+    return any("?" in (bare := _QUOTED.sub(" ", line)) or bool(reads(line) and not reads(bare)) for line in own if "?" in line)
+
+
 def order(message: str, before: Sequence[ChatMessage], systems: Systems, owner: str) -> job_orders.Call | Draft | str | None:
     """What the newest message orders for the user with the tag `owner`, who may have programs written on `systems`; what to answer
     where it lacks something; None when it is a question like any other."""
@@ -142,30 +174,34 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
         named, system, rest = (found["language"] or "").lower(), (found["system"] or "").upper(), found["rest"].strip(_AROUND)
         alone = not rest or system in systems or system and found["rest"].startswith(":")  # more than that begins another sentence
         # A question orders nothing. What stands behind a colon or below is its user's own text, whatever signs it holds.
-        asks = found["rest"].rstrip().endswith("?") and not found["rest"].startswith(":") and not job_orders.said(lines[first + 1:])
+        question = one_mark(found["rest"]).rstrip().endswith("?") and not found["rest"].startswith(":") and not job_orders.said(lines[first + 1:])
         # A word that is no language can belong to one too, as in "new batch program".
-        if alone and not asks and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
+        if alone and not question and (named in ("", *LANGUAGES, *(one for spoken in systems.values() for one in spoken)) or system in systems and not rest):
             return Order("program-propose", system, language=named, text="\n".join([rest, *lines[first + 1:]]))
-    blocks = job_orders.code_blocks(message)
-    if blocks is None or blocks[0]:
+    blocks, tests = job_orders.code_blocks(message), proposal.holds_tests(message)
+    if (blocks is None or blocks[0]) and not tests:
         return None
-    said = [job_orders.plain(line) for line in job_orders.said(blocks[1])]
-    orders = [one for line in said if (one := _read_line(line)) is not None]
+    question = asks(message, lambda line: _read_line(job_orders.plain(line)))
+    said = [job_orders.plain(one_mark(line)) for line in job_orders.said(blocks[1] if blocks else message.split("\n"))]
+    orders = [one for line in said if (one := _read_line(line, question)) is not None]
+    only = len(said) == 1 and not tests
     # A question changes nothing, and of two orders none is left out unsaid.
-    if len(said) == 1 and orders and (orders[0].action in _LOOKS or "?" not in message and len(_CODES.findall(said[0])) < 2):
+    if only and orders and _read_line(said[0]) and (orders[0].action in _LOOKS or not question and len(_CODES.findall(said[0])) < 2):
         return orders[0]
-    if len(said) == 1 and proposal.YES.fullmatch(said[0]):
+    if only and proposal.YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
         return SAY_THE_CODE.format(line=offered[1]) if offered else None
-    # The code is what no other message has.
-    named = next((one for one in orders if one.code), None)
-    return NOT_ALONE.format(example=named.written(named.system)) if named else None
+    # The code is what no other message has. A stop needs none, so a message that asks and begins with one gets the line too.
+    begun = _read_line(opening(said[0], question)) if said and question and systems else None
+    named = next((one for one in orders if one.code), begun if begun and begun.action == "program-stop" else None)
+    return "\n\n".join([NOT_ALONE.format(example=named.written(named.system)), *([TESTS_LEFT] if tests else [])]) if named else None
 
 
-def _read_line(line: str) -> Order | None:
+def _read_line(line: str, begins: bool = False) -> Order | None:
+    """The order that a line is, or with `begins` also the one that it begins with."""
     for action, form in _ORDERS:
-        if found := form.fullmatch(line):
+        if (found := form.match(line) if begins else form.fullmatch(line)) and not re.match(r"\w", line[found.end():]):
             named = found.groupdict()
             return Order(action, named["system"] or "", (named.get("code") or "").lower())
     return None

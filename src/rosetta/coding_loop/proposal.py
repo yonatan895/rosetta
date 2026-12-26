@@ -78,6 +78,14 @@ def holds_tests(text: str) -> bool:
     return any(_TEST_RE.fullmatch(line.strip()) or _HELD_BACK_RE.search(line) for line in _parts(text)[1] or ())
 
 
+def beside_tests(text: str) -> list[str]:
+    """The lines that are no part of a test: all down to the one that begins the tests, and below it each that `read` would refuse."""
+    before, tests = _parts(text)
+    begins = text.replace("\r\n", "\n").split("\n")[len(before):len(before) + 1]
+    forms = (_FENCE_RE, _TEST_RE, _LINES_RE, _ARGUMENT_RE, _CODE_RE, _STARTS_RE, _NOT_COMPARED_RE)
+    return before + begins + [line for line in tests or () if not line.lstrip().startswith("|") and not any(form.fullmatch(line.strip()) for form in forms)]
+
+
 def read_tests(text: str) -> tuple[AgreedTest, ...]:
     """The tests of a text that need not say where they begin."""
     before, tests = _parts(text)

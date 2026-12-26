@@ -43,10 +43,11 @@ _FORMS: Final[Mapping[Action, str]] = {
 _ORDERS: Final = tuple((action, re.compile(form)) for action, form in _FORMS.items())
 _LOOKS: Final = ("result", "list")  # these change nothing, so a question may ask for them
 # How each is written alone; a yes keeps its own words, which can name tests to leave out.
-_ALONE: Final[Mapping[Action, str]] = {"result": "result of task {code}", "stop": "stop task {code}", "delete": "delete task {code}"}
+_ALONE: Final[Mapping[Action, str]] = {"agree": "agree {code}", "result": "result of task {code}", "stop": "stop task {code}", "delete": "delete task {code}"}
 # These hold words of the user, so they are read as they were typed.
 _LEAD: Final = r"[\s#*_`\"']*(?:please )?"
-_AGREE: Final = re.compile(rf"{_LEAD}(?:i )?agreed?(?: to)?(?: task)? {_CODE}(?: without (?P<text>.+?))?[\s.!?`*]*", re.IGNORECASE)
+_AGREE_BEGINS: Final = re.compile(rf"{_LEAD}(?:i )?agreed?(?: to)?(?: task)? {_CODE}(?!\w)", re.IGNORECASE)
+_AGREE: Final = re.compile(rf"{_AGREE_BEGINS.pattern}(?: without (?P<text>.+?))?[\s.!?`*]*", re.IGNORECASE)
 _NEW: Final = re.compile(rf"{_LEAD}(?:(?:start|create) )?(?:a )?(?:new +task|משימה חדשה)(?:(?: +(?:on|in|for|על) +| +(?:על ה|[בל])(?:מערכת +| *[-־] *| +)?)"
                           rf"(?P<system>{ZOS_SYSTEM}))?(?![\w#$@])"
                           r"(?P<rest>.*)", re.IGNORECASE)
@@ -64,7 +65,7 @@ SHORT_CHARS: Final = 100
 # A stop in words alone. Other words behind it can belong to a question for the manuals, as in "cancel a job in JES3".
 _BARE_STOP: Final = re.compile(
     rf"{_STOP}(?: (?:IT|THIS|THAT|THEM|ALL|EVERYTHING|(?:RIGHT )?NOW|AT ONCE|IMMEDIATELY|PLEASE|{_TASK}|(?:THE |THIS |MY )?(?:GOAL|JOBS?|RUNS?|PROGRAMS?)"
-    r"|עכשיו|מיד|בבקשה|(?:את )?(?:זה|הכול|הכל|ה?משימה|התוכנית)))*(?:\s*[^\w\s?][^?]*)?")
+    r"|עכשיו|מיד|בבקשה|(?:את )?(?:זה|הכול|הכל|ה?משימה|התוכנית)))*")
 _BEGINS_STOP: Final = re.compile(rf"{_STOP}(?!\w).*")
 _GOES_ON: Final = re.compile(rf"{GOES_ON.upper()}|CONTINUE|RESUME|CARRY ON|המשך|המשיכי|ת?משיך|ת?משיכי")
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
@@ -85,6 +86,10 @@ MEANT: Final = (
 )
 A_PROGRAM: Final = {"agree": "**The program that was proposed for {system}:**", "stop program": "**The program at work on {system}:**"}
 LEFT: Final = "**Not done, because one message gives one order:** `{order}`. Send this alone."
+TESTS_LEFT: Final = (
+    "**The tests in your message were not taken.** To give them to the task, write `answer task {code}:`, under it a line `tests:`, and "
+    "under that the tests."
+)
 NO_ANSWER: Final = "The service that works on tasks gave no answer, so this may have been done or not. Look first: `{look}`"
 TOO_LONG: Final = "Nothing was done: this has {n:,} characters. A goal with its tests, or an answer, may have {most:,}."
 TASKS_ON: Final = f"**The tasks on {{system}}**, of everybody, the newest first, at most {LISTED}:"
@@ -107,7 +112,7 @@ class Order:
     system: str = ""
     code: str = ""
     text: str = ""
-    left: str = field(default="", compare=False)  # another stop in the same message, which the answer names
+    left: str = field(default="", compare=False)  # what the answer says of the rest of the message, which is not done
 
 
 @dataclass
@@ -148,21 +153,29 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
                     system=system, systems=", ".join(systems), example=f"new task on {systems[0]}")
             if text := f"{rest}\n{below}".strip():
                 return give("new", system, text=text)
-        if system in systems and "?" not in message:
+        if system in systems and "?" not in program_orders.one_mark(message):
             return "\n\n".join([NO_GOAL.format(system=system), _FORM])
-    if (found := _ANSWER.fullmatch(said[0])) and not found["rest"].lstrip().startswith("?"):
-        return give("answer", code=found["code"], text=f"{found['rest'].lstrip(' :,-')}\n{below}".strip())
+    question = program_orders.asks(message, _is_order)
+    if (found := _ANSWER.fullmatch(said[0])) and not program_orders.one_mark(found["rest"]).lstrip().startswith("?"):
+        text, code = f"{found['rest'].lstrip(' :,-')}\n{below}".strip(), found["code"].lower()
+        if question and _GOES_ON.fullmatch(program_orders.opening(text.partition("\n")[0], question)):
+            return "\n\n".join([NOT_ALONE.format(example=f"answer task {code}: {GOES_ON}"), *_tests_left(message, code)])
+        return give("answer", code=found["code"], text=text)
+    said = [program_orders.one_mark(line) for line in said]
     orders = [one for line in said if (one := _read_line(line)) is not None]
-    if orders and (orders[0][0] in _LOOKS or "?" not in message) and (len(said) == 1 or orders[0][0] == "stop" and _read_line(said[0])):
+    if orders and (orders[0][0] in _LOOKS or not question) and (len(said) == 1 or orders[0][0] == "stop" and _read_line(said[0])):
         action, named = orders[0]
         if action == "list" and named["system"] not in systems:
             return None  # a person may also ask so for the started tasks of a system
         given = give(action, named.get("system") or "", named.get("code") or "", named.get("text") or "")
         others = [code for code in _NAMES_ONE.findall(message.lower()) if code != (named.get("code") or "").lower()] if action == "stop" else []
-        return replace(given, left=f"stop {'task' if len(others[0]) == CODE_CHARS else 'program'} {others[0]}") if others and isinstance(given, Order) else given
+        left = [LEFT.format(order=f"stop {'task' if len(others[0]) == CODE_CHARS else 'program'} {others[0]}")] if others else []
+        return replace(given, left="\n\n".join([*left, *_tests_left(message, given.code)])) if isinstance(given, Order) else given
     for line in said:
-        if (one := _read_line(line)) and (code := one[1].get("code")):
-            return NOT_ALONE.format(example=_ALONE[one[0]].format(code=code.lower()) if one[0] in _ALONE else line.partition("?")[0].strip(_AROUND))
+        if (one := _read_line(line, question)) and (code := (one[1].get("code") or "").lower()):
+            alone = line.partition("?")[0].strip(_AROUND) if one[1].get("text") else _ALONE[one[0]].format(code=code)
+            of_task = next((shown.task for shown in _shown(before) if code in shown.codes), "" if one[0] == "agree" else code)
+            return "\n\n".join([NOT_ALONE.format(example=alone), *_tests_left(message, of_task)])
     if len(said) == 1 and proposal.YES.fullmatch(said[0]):  # else only the program in the answer right above would be told
         above, waits = _shown(before[-1:]), [one for one in _shown(before) if one.state in _WAITS]
         if len(waits) > 1 and not (above and above[0].task and above[0].state == STATES["asks"]):
@@ -180,17 +193,17 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
     if not said or not shown:
         return None
     # A held-back test may stand in a message that brings tests, whatever signs it holds, so no model reads it.
-    brings = proposal.holds_tests(message)
-    asked, first = "?" in message and not brings, job_orders.plain(said[0])
+    brings, asked = proposal.holds_tests(message), program_orders.asks(message, _is_order)
+    first = program_orders.opening(said[0], asked)
     alone = len(said) == 1 and not asked and len(said[0]) <= SHORT_CHARS
-    stops = not asked and _BARE_STOP.fullmatch(first) is not None
+    stops = _BARE_STOP.fullmatch(first) is not None
     newest, above = shown[0], _shown(before[-1:])  # of the whole chat, and of the answer right above
     if len(above) == 1 and above[0].task and above[0].state == STATES["asks"] and not asked and not stops:
         text = message.strip()
         return TOO_LONG.format(n=len(text), most=TEXT_CHARS_MAX) if len(text) > TEXT_CHARS_MAX else Order(
             "answer", owner, tuple(sorted(groups)), code=above[0].task, text=text)
-    if stops and newest.task and newest.state in _AT_WORK:
-        return Order("stop", owner, tuple(sorted(groups)), code=newest.task)
+    if stops and not asked and newest.task and newest.state in _AT_WORK:
+        return Order("stop", owner, tuple(sorted(groups)), code=newest.task, left="".join(_tests_left(message, newest.task)))
     if not any(one.task for one in shown):
         return None
     waits, at_work = ([one for one in shown if one.state in states] for states in (_WAITS, _AT_WORK))
@@ -199,11 +212,20 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
         found = at_work + waits
     if not found and (alone and any(one.state in _WAITS for one in above) or len(said) == 1 and proposal.YES.fullmatch(said[0])):
         found = waits
-    if not found and alone and newest.state == STATES["stopped"] and _GOES_ON.fullmatch(first):
-        found = [newest]
+    if not found and _GOES_ON.fullmatch(first):
+        found = above or [one for one in shown[:1] if len(said) == 1 and one.state == STATES["stopped"]]
     if not found and brings:
         found = waits or [one for one in shown if one.task][:1]
-    return _lines_of(found) if found else None
+    return "\n\n".join([_lines_of(found), *_tests_left(message, found[0].task if len(found) == 1 else "")]) if found else None
+
+
+def _tests_left(message: str, code: str) -> list[str]:
+    """What is said where a message brings tests that are not taken, for the task with this code, "" where it is not known."""
+    return [TESTS_LEFT.format(code=code or "CODE")] if proposal.holds_tests(message) else []
+
+
+def _is_order(line: str) -> bool:
+    return _read_line(line) is not None or _ANSWER.fullmatch(line) is not None or _BARE_STOP.fullmatch(program_orders.opening(line)) is not None
 
 
 def _lines_of(found: Sequence[_Shown]) -> str:
@@ -242,11 +264,13 @@ def _shown(before: Sequence[ChatMessage]) -> list[_Shown]:
     return list(found.values())
 
 
-def _read_line(line: str) -> tuple[Action, Mapping[str, str | None]] | None:
-    if found := _AGREE.fullmatch(line):
+def _read_line(line: str, begins: bool = False) -> tuple[Action, Mapping[str, str | None]] | None:
+    """The order that a line is, or with `begins` also the one that it begins with."""
+    if found := _AGREE.fullmatch(line) or (_AGREE_BEGINS.match(line) if begins else None):
         return "agree", found.groupdict()
     plain = job_orders.plain(line)
-    return next(((action, found.groupdict()) for action, form in _ORDERS if (found := form.fullmatch(plain))), None)
+    return next(((action, found.groupdict()) for action, form in _ORDERS if (found := form.match(plain) if begins else form.fullmatch(plain))
+                 and not re.match(r"\w", plain[found.end():])), None)
 
 
 async def ask(settings: Settings, order: Order) -> Mapping[str, Any] | None:
@@ -291,7 +315,7 @@ def answer(order: Order, reply: Mapping[str, Any] | None, at: str) -> tuple[str,
         rows = _rows(reply)
         return ("\n\n".join([TASKS_ON.format(system=order.system), my_tasks.table(rows, _HEADS)]) if rows
                 else NONE_ON.format(system=order.system)), []
-    parts = [LEFT.format(order=order.left)] if order.left else []
+    parts = [order.left] if order.left else []
     for kind, lines in reply["parts"]:
         shown = [neutralize_observation_lines(_directed(line) if kind in ("say", "model") else line) for line in lines]
         parts.append("\n".join(f"> {line}".rstrip() for line in shown) if kind == "model" else program_orders.block(kind, shown))
