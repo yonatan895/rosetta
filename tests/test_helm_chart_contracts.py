@@ -4872,6 +4872,40 @@ def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):
     assert len(patterns) > 80 and [guard for guard, pattern in patterns.items() if not any(re.fullmatch(pattern, message) for message in seen)] == []
 
 
+# What the chart ships empty, because only a site can know it: a refusal of a missing value holds only while the default stays so.
+SHIPPED_EMPTY = {
+    "models": "reasoning.baseUrl reasoning.model rerank.baseUrl",
+    "gateway": "apiKeySecretName apiKeySecretKey caConfigMapName",
+    "tracing": "endpoint deploymentEnvironment serviceName",
+    "openobserve": "runAsId",
+    "metrics": "collector.enabled serviceMonitor.enabled",
+    "route": "destinationCA",
+    "networkPolicy": "allowedNamespaces",
+    "feedback": "secretName",
+    "siteEval": "arms",
+    "openwebui": "secretName host ratings oidc.providerUrl oidc.clientId oidc.allowedRoles oidc.adminRoles oidc.caBundle idpEgress.cidrs",
+    "teamTools": "model.egress.cidrs splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs splunk.idpEgress.cidrs "
+                 "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs gitlab.idpEgress.cidrs",
+    "zosRead": "secretName bridgeToken.secretName pipeSecret.secretName auditKey.secretName securityProductDecides datasetAllowlist libraryAllowlist "
+               "jesJobnamePrefixes jesOwnerPrefixes ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
+               "defaultSystem nodeNames",
+    "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
+    "groupStatement": "secretName",
+    "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
+    "pullSecret": "name",
+}
+
+
+def test_the_chart_ships_empty_what_only_a_site_can_know():
+    def empty(node, *path):
+        if isinstance(node, dict) and node:
+            return {name for key, held in node.items() for name in empty(held, *path, key)}
+        return {".".join(path)} if node in ("", [], {}, None) else set()
+
+    shipped = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
+    assert empty(shipped) == {f"{part}.{name}" for part, names in SHIPPED_EMPTY.items() for name in names.split()}
+
+
 @pytest.mark.parametrize(("build", "gone", "start"), TAKEN_AWAY, ids=[gone[0] for _, gone, _ in TAKEN_AWAY])
 def test_a_null_that_takes_a_default_away_stops_the_render(build, gone, start):
     """A null port would open an egress rule to every TCP port. A list in the message names each key, in order."""
