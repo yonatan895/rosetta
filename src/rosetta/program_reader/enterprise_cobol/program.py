@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader.enterprise_cobol import disasm
@@ -99,7 +100,7 @@ class File:
     recfm: Any
     record: Any
     status: Any
-    depending: Any = None  # RECORD VARYING DEPENDING ON: (area, offset)
+    depending: Any = None  # RECORD VARYING DEPENDING ON: (area, offset, length)
 
 
 class Program:
@@ -110,11 +111,11 @@ class Program:
     sig: dict[int, int]
     using: dict[int, int]
     record: dict[int, tuple[File, int]]
+    blw: int
     bll0: int
     cgt: int
     code: int
     end: int
-    image: int
     init: int
     main: int
     pgt: Any
@@ -137,6 +138,7 @@ class Program:
         self.verbs: list[str]
         self.other: list[str]
         self.options, self.uses, self.verbs, self.other, self.n_data, self.n_proc = [], [], [], [], 0, 0
+        self.still: dict[int, tuple[int, int]] = {}  # without RENT: from where to where an area can stand in the module
         self.fault: Any = None  # why the program could not be opened
         self.limit = Limit()
 
@@ -191,7 +193,10 @@ def le_program(p: Program, b: int) -> None:
     p.main = p.word(b + 0x4C)
     p.init = p.word(b + 0x40)
     p.end = p.init
-    storage(p)
+    if ebc(t[p.init + 0x48 : p.init + 0x4C]) == "3TGT":
+        still(p)
+    else:
+        storage(p)
     p.pgt = p.cells[0xE8][1]
     if not b < p.pgt <= p.main < p.end < len(t):
         raise ValueError("order of the parts")
@@ -208,12 +213,11 @@ def tables(p: Program) -> None:
 
 def cells(p: Program) -> None:
     """What each address cell of the TGT leads to: WORKING-STORAGE, items of the LINKAGE SECTION, records of files, control blocks of files."""
-    p.ws = p.cells[0x12C][0]
-    p.special = p.cells[0x128][0]
-    c = 0x12C
-    while p.cells.get(c, (None,))[0] == p.ws and p.cells[c][1] == c - 0x12C << 10:
+    p.blw = c = 0x12C if p.cells.get(0x12C, (0, 1))[1] == 0 else 0x128  # one word earlier in COBOL for MVS & VM
+    p.ws, p.special = p.cells[c][0], p.cells[c - 4][0]
+    while p.cells.get(c, (None,))[0] == p.ws and p.cells[c][1] == c - p.blw << 10:
         c += 4
-    p.bll0 = c
+    p.bll0 = c + 0x12C - p.blw
     p.files, p.record, p.control = [], {}, {}
     for cell, (a, off) in sorted(p.cells.items()):
         if isinstance(a, int) and a and not off and p.words[a].get(0xA4, ("",))[0] == "M" and ebc(p.t[p.words[a][0xA4][1] :][:3]) == "FIB":
@@ -267,6 +271,31 @@ def file(p: Program, o: int) -> File:
     return f
 
 
+def still(p: Program) -> None:
+    """Without RENT the storage stands in the module behind the code, its addresses filled in: the TGT first, then what the cells of the TGT lead to."""
+    tgt, s = p.init, p.m.section_at(p.init)
+    end = s.start + s.length if s else 0
+    words = {o: p.word(o) for o in sorted(p.m.relocs) if tgt <= o < end and o not in p.m.names}
+    starts, last = set(), end
+    for o, w in words.items():
+        if tgt + 0x120 <= o < last and o < w < end:
+            last = min(last, w)
+            if words.get(o - 4, 0) + 4096 != w:  # else the next 4 K of the same area
+                starts.add(w)
+    begin = sorted(starts)
+
+    def place(w: int) -> tuple[Any, int]:
+        i = bisect.bisect_right(begin, w)
+        return (i, w - begin[i - 1]) if i else (0, w - tgt) if w >= tgt else ("M", w)
+
+    p.words = {i: {} for i in range(len(begin) + 1)}
+    for o, w in words.items():
+        area, off = place(o)
+        p.words[area][off] = place(w)
+    p.cells, p.word_of_length = p.words[0], last - tgt
+    p.still = {i + 1: (o, end) for i, o in enumerate(begin)}
+
+
 def storage(p: Program) -> None:
     """The block before the first entry: list of areas, first image of the TGT, routine that fills in the addresses.
 
@@ -276,7 +305,6 @@ def storage(p: Program) -> None:
     count = p.halfword(first + 4)
     p.word_of_length = p.word(first + 22)
     p.areas = [Area(i, t[first + 21 + 5 * i], u32(t, first + 22 + 5 * i)) for i in range(count)]
-    p.image = image
     reg = {i: ("?", i) for i in range(16)}
     reg[3] = ("M", image)
     reg[2] = ("LIST", 0)

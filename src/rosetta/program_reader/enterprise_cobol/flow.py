@@ -21,6 +21,15 @@ if TYPE_CHECKING:
     from rosetta.program_reader.enterprise_cobol.values import Expr
 
 
+STOP_RUN = 0x224  # place of this routine in the table of the runtime: it never comes back
+
+
+def stored(k: Ins) -> range:
+    """offsets in the work storage that an instruction writes to"""
+    b, d, x = (k.b2, k.d2, k.x) if k.fmt[:2] in ("RX", "RS", "SH") else (k.b1, k.d1, 0)
+    return range(d, d + (k.raw.length or k.l1 or 1)) if b == 13 and not x and d is not None else range(0)
+
+
 class Flow:
     def __init__(self, p: Program) -> None:
         self.p = p
@@ -38,10 +47,13 @@ class Flow:
         self.unknown: list[tuple[int, str]] = []
         p.using = {}  # parameter -> item of the LINKAGE SECTION
         self.decode()
+        spots = collections.Counter(d for k in self.ins.values() if "s" in k.facts for d in stored(k))
+        self.once = {k.d2 for k in self.ins.values() if k.op == "ST" and k.b2 == 13 and not k.x and all(spots[k.d2 + i] == 1 for i in range(4))}
+        self.fixed: dict[int, Expr] = {}  # offset in the work storage -> the address that the start of the program puts there for good
 
     def decode(self) -> None:
         p = self.p
-        o = p.code
+        o = min(p.code, p.main)
         while o < p.end:
             k = disasm.one(self.t, o)
             if k is None or o + k.size > p.end:
@@ -77,7 +89,7 @@ class Flow:
                 return ("p", "M", v) if a == "M" else ("p", "TGT", v) if a == 0 else ("p", ("A", a), v)
             if off in p.linkage:
                 return ("p", ("L", p.linkage[off]), 0)
-            return ("p", ("B", off), 0) if off >= 0x128 else ("cell", area, off)
+            return ("p", ("B", off), 0) if off >= p.blw - 4 else ("cell", area, off)
         if area == "LIB":
             return ("slot", off)
         if area == "PARM":
@@ -85,7 +97,7 @@ class Flow:
         if isinstance(area, tuple) and area[0] == "A" and off in p.words.get(area[1], {}):
             a, v = p.words[area[1]][off]
             return ("p", "M", v) if a == "M" else ("p", ("A", a), v)
-        return ("cell", area, off)
+        return self.fixed.get(off, ("cell", area, off)) if area == "DSA" else ("cell", area, off)
 
     def ea(self, regs: list[Any], b: int, d: int, x: int = 0) -> Expr | None:
         """Area and offset of an operand, or None."""
@@ -144,7 +156,9 @@ class Flow:
                         self.p.using[r[k.r1][1][1]] = self.p.linkage[e[1]]
                     r[k.r1] = ("p", ("L", self.p.linkage[e[1]]), 0)
                 elif e[0] in ("DSA", "TGT") and not (e[0] == "DSA" and e[1] in self.first):
-                    mine()[e] = r[k.r1]
+                    mine()[e] = w = r[k.r1]
+                    if e[0] == "DSA" and e[1] in self.once and self.p.main <= k.at < self.p.main + 0x100 and w and w[0] == "p":
+                        self.fixed[e[1]] = w
         elif op in ("STM", "LM"):
             e = self.ea(r, k.b2, k.d2)
             i, o = k.r1, e[1] if e else 0
@@ -235,6 +249,8 @@ class Flow:
             return [k.target], op == "BRCT" or k.r1 != 15
         if op == "BCR" and k.r1 and k.r2:
             return ["reg"], k.r1 != 15
+        if op in ("BALR", "BASR") and k.r2 and st["r"][k.r2] == ("slot", STOP_RUN):
+            return [], False
         return [], True
 
     def table(self, o: int, k: Ins, r: list[Any]) -> list[int] | None:
@@ -261,6 +277,7 @@ class Flow:
         self.tally: list[collections.Counter[Any]] | None = None
         self.open: list[tuple[int, int]] = []  # (number of the cell, place behind a PERFORM) not known to be reached
         self.nth: dict[int, int] = {}  # cells in their order
+        self.over: dict[int, list[Any]] = {}  # registers at the end of what stands in front of a place and does not go on there
         for o, regs in entries:
             r: list[Any] = [None] * 16
             for i, v in regs.items():
@@ -298,7 +315,10 @@ class Flow:
             self.drain(work)
 
     def common(self, at: int) -> list[Any]:
-        """registers that hold the same everywhere; for the base of the code the one that reaches this place"""
+        """Registers for a paragraph that nothing goes to. The compiler goes through the text once and still counts on what stands in front;
+        else those that hold the same everywhere, and for the base of the code the one that reaches this place."""
+        if at in self.over:
+            return [None if i in (0, 1, 14, 15) else w for i, w in enumerate(self.over[at])]
         out: list[Any] = [None] * 16
         if self.tally is None:  # counted once; join() keeps the numbers right
             seen = [st["r"] for o, st in self.states.items() if o > self.p.main]
@@ -378,6 +398,7 @@ class Flow:
                         self.targets[o] = q
                         self.join(q, st, work)
                 if not falls:
+                    self.over[nxt] = list(st["r"])
                     break
                 o = nxt
                 if to or o in self.states:

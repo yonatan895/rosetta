@@ -18,6 +18,7 @@ from rosetta.program_reader.enterprise_cobol.values import (
     binary,
     content,
     digits,
+    field_as,
     heavy,
     isnum,
     minus,
@@ -75,6 +76,7 @@ class Item:
     m: Expr
     n: Expr
     file: File
+    files: list[tuple[Any, Any]]
     key: None
     length: None
     own: None
@@ -587,7 +589,13 @@ class Lift:
 
     def eat_checks(self, it: Item, f: File, st: State) -> None:
         """branches behind the first store into the file's block and in front of the call: the length of the record is tested against its limits"""
-        start = st.mp.get((("A", f.area), 0xC9)) if f else None
+        start: Any = st.mp.get((("A", f.area), 0xC9)) if f else None
+        a = self.items[-2] if start and self.items[-2:-1] else None
+        if a and a.kind == "store" and a.at > max(start) and (a.area, a.off, len(a.cells)) == ("F:" + f.dd, -4, 4) and None not in a.cells:
+            e = v.read_binary(a.cells)  # the length in front of a record that varies
+            if e and len(refs(e)) == 1 and e == times(plus(refs(e)[0], num(4)), num(65536)):
+                f.depending = (*refs(e)[0][1:3], refs(e)[0][4])
+                it.prov |= self.items.pop(-2).prov
         while (
             start
             and self.items[-2:-1]
@@ -599,7 +607,7 @@ class Lift:
             a = self.items.pop(-2)
             it.prov |= a.prov
             e = (refs(a.cond) + [None])[0]
-            f.depending = e[1:3] if e else None
+            f.depending = (*e[1:3], e[4]) if e else None
 
     def eat_status(self, it: Item, f: Any) -> None:
         """the '00' that goes into FILE STATUS in front of every call for a file belongs to that call"""
@@ -784,7 +792,15 @@ class Lift:
         x, q = self.read_new(st, c, s[0].l1) if self.area(c) else (None, NONE)
         if x is None:
             x, q = self.read(st, c, s[0].l1)
-        self.write(st, s[0], a, list(x) * n[1], q | st.rp[s[2].r1] | st.rp[s[0].b1], "fill")
+        e, _kind = content(list(x))
+        w, prov = self.area(a), q | st.rp[s[2].r1] | st.rp[s[0].b1] | {k.at for k in s}
+        if e is None or e[0] == "s" and len(set(e[1])) == 1:
+            self.write(st, s[0], a, list(x) * n[1], prov, "fill")
+        else:  # the first element, made before, goes into all others
+            size = n[1] * s[0].l1
+            self.forget(st, w[0], w[1], size, a[3])
+            self.items.append(Item("long", b, prov, area=w[0], off=w[1], idx=a[3], n=num(size), src=e, m=num(0), fill=True, pad=None, block=self.block))
+            self.take(prov)
         self.swallow(b, s[2].at + 4)
         st.r[s[0].b1] = move(a, num(n[1] * s[0].l1 - s[0].d1))
         st.r[s[2].r1] = num(0)
@@ -820,14 +836,39 @@ class Lift:
                 self.unknown(k, f"the reader failed: {type(e).__name__}")
                 self.broken.append(o)
                 self.jumped = None
-                st.cc = None
+                self.damage(k, st)
                 for i in range(16):
                     if i in (k.r1, 0, 1, 14, 15):
                         r[i] = None
             return
         self.unknown(k, "instruction not known here")
+        self.damage(k, st)
         if k.fmt in ("RR", "RX", "RS", "RSM") and k.r1 is not None and k.r1 < 16:
             r[k.r1] = None
+
+    def damage(self, k: Ins, st: State) -> None:
+        """what an instruction that is not understood changes is not known behind it"""
+        st.cc = None
+        if "s" not in k.facts:
+            return
+        second = k.fmt[:2] in ("RX", "RS", "SH")
+        a = self.ea(st, k.b2 if second else k.b1, k.d2 if second else k.d1, k.x or 0 if second else 0)
+        n = k.raw.length or k.l1 or 0
+        if a is None or a[0] != "p" or a[3] or not n:
+            self.lost(st)
+        elif self.area(a):
+            area, off = self.area(a)
+            self.forget(st, area, off, n, a[3])
+        else:
+            for i in range(n):
+                st.m[a[1], a[2] + i] = None
+
+    def lost(self, st: State) -> None:
+        """something that is not understood may have written into every field and every work field"""
+        st.m, st.cc = dict.fromkeys(st.m), None
+        for i, e in enumerate(st.r):
+            if e is not None and refs(e):
+                st.r[i] = None
 
     def operands(self, k: Ins, st: State) -> list[tuple[bool, Expr | None]]:
         """(is it only written, what it is) for each operand in storage: a field, or what stands in the work storage"""
@@ -1459,9 +1500,14 @@ class Lift:
             e = ("tr", e, table)
         self.write(st, k, a, string(e, k.l1), prov | q)
 
-    def x_ED(self, k: Ins, st: State) -> None:
+    def x_ED(self, k: Ins, st: State, float_: tuple[bytes, int] | None = None) -> None:
         a, b, prov = self.two(k, st)
-        pat, q = self.read(st, a, k.l1) if a and a[0] == "p" else ([None], NONE)
+        w, last = self.area(a) if a and a[0] == "p" else None, self.items[-1] if self.items else None
+        if w and last and last.kind == "store" and (last.area, last.off, last.idx, len(last.cells)) == (*w, a[3], k.l1):
+            pat, q = last.cells, last.prov  # the picture was put into the field itself
+            self.items.pop()
+        else:
+            pat, q = self.read(st, a, k.l1) if a and a[0] == "p" else ([None], NONE)
         pat, _kind = content(pat)
         if pat is None or pat[0] != "s" or b is None or b[0] != "p":
             self.write(st, k, a, [None] * k.l1, prov | q)
@@ -1469,12 +1515,50 @@ class Lift:
         n = sum(x in (0x20, 0x21) for x in pat[1])
         size = (n + 2) // 2
         e, q2 = self.number(st, b, size, "P")
-        self.write(st, k, a, string(("edit", e, pat[1], k.l1), k.l1) if e is not None else [None] * k.l1, prov | q | q2)
-        self.sign(st, e, prov | q | q2 | {k.at})
+        prov = prov | q | q2
+        s = self.ops(self.next, (("TM",), ("BC",), ("MVI",)))
+        i = pat[1].find(0x21)
+        if s and i > 0 and (s[0].i, s[1].r1, s[2].i, self.f.targets.get(s[1].at)) == (0xF0, 1, pat[1][0], s[2].at + 4):
+            here = [("p", a[1], a[2] + i + n, a[3]) for n in (0, 1)]
+            if [self.ea(st, x.b1, x.d1) for x in (s[0], s[2])] == here:  # no comma where no digit stands in front of it
+                self.swallow(self.next, s[2].at + 4)
+                prov |= {x.at for x in s}
+                self.jumped = s[2].at + 4
+        x: Any = ("edit", e, pat[1], k.l1)
+        if float_ and e is not None:
+            self.swallow(self.next, float_[1])
+            prov |= {o for o in self.f.order if k.at < o < float_[1]}
+            self.jumped = float_[1]
+            x += float_[:1]
+        self.write(st, k, a, string(x, k.l1) if e is not None else [None] * k.l1, prov)
+        self.sign(st, e, prov | {k.at})
 
-    def x_EDMK(self, k: Any, st: Any) -> None:
-        self.x_ED(k, st)
+    def x_EDMK(self, k: Ins, st: State) -> None:
+        """as ED, then the sign or the currency sign in front of the first digit: BCTR 1,0; MVI 0(1),..., with a branch by the sign of the number"""
+        self.x_ED(k, st, self.floating(self.next))
         st.r[1] = None
+
+    def floating(self, at: int) -> tuple[bytes, int] | None:
+        """(what stands in front of the first digit of zero, of a number below and of one above zero; where the next statement goes on)"""
+        sign, ends = b"", set()
+        for cc in range(3):
+            o, off, put = at, 0, 0x40
+            for _ in range(10):
+                k = self.f.ins.get(o)
+                to = self.f.targets.get(o)
+                if k is not None and k.op == "BCTR" and (k.r1, k.r2) == (1, 0):
+                    off -= 1
+                elif k is not None and k.op == "MVI" and k.b1 == 1 and off + k.d1 == -1:
+                    put = k.i
+                elif k is not None and k.op == "BC" and isinstance(to, int) and o < to <= at + 32:
+                    o = to if k.r1 >> 3 - cc & 1 else o + 4
+                    continue
+                elif k is None or k.op != "L" or k.b2 != 12:
+                    break
+                o += k.size
+            sign += bytes([put])
+            ends.add(o)
+        return (sign, ends.pop()) if len(ends) == 1 and sign != b"\x40" * 3 else None
 
     # comparisons
     def drop(self, err: Any) -> bool:
@@ -1554,6 +1638,16 @@ class Lift:
         table: Any = self.t[b[2] : b[2] + 256] if b and b[0] == "p" and b[1] == "M" else None
         st.cc, st.cp = ("class", e, class_of(table)) if e is not None and table else None, prov | q | {k.at}
         st.r[1] = st.r[2] = None
+        s = self.ops(self.next, (("LR",), ("BC",), ("N",), ("BC",)))
+        if s and st.cc and s[0].r2 == 2 and s[1].r1 == 13 and s[2].r1 == s[0].r1:  # a packed number: digits first, then what the last byte says of the sign
+            no, signs, last = self.f.targets.get(s[1].at), self.arg(st, s[2], 4)[0], self.f.targets.get(s[3].at) if s[3].r1 == 7 else s[3].at + 4
+            digits = all((table[x] == 0) == (x >> 4 < 10 and x & 15 < 10) and (x & 15 < 10 or x >> 4 > 9 or table[x] == table[x & 15]) for x in range(256))
+            if digits and no == last and signs is not None and isnum(signs) and s[3].r1 in (7, 8):
+                good = {x for x in range(10, 16) if not table[x] & signs[1]}
+                st.cc = "class", field_as(e, "P"), "NUMERIC" if good and good <= {12, 13, 15} else None
+                self.swallow(self.next, s[3].at)
+                st.cp |= {x.at for x in s[:3]}
+                self.jumped = s[3].at
 
     def x_MVCL(self, k: Ins, st: State) -> None:
         to, n, fr, m = st.r[k.r1], st.r[k.r1 + 1], st.r[k.r2], st.r[k.r2 + 1]
@@ -1772,6 +1866,7 @@ class Lift:
 
         target = st.r[k.r2]
         self.used.add(o)
+        st.cc = None
         runtime.call(self, k, st, target)
         for i in (0, 1, 14, 15, k.r1):
             if st.r[i] is not None and not (i == 15 and st.r[15][0] == "fn") and not (i == 1 and st.r[1][0] == "record"):
@@ -1824,7 +1919,10 @@ def bounds(l: Lift) -> tuple[int, int, int]:
     f: Any = getattr(l, "f", l)
     order = [o for o in f.order if o >= p.main]
     flag = next((f.ins[o].d1 for o in order[:60] if f.ins[o].op == "TM" and f.ins[o].b1 == 9 and f.ins[o].i == 0x40), None)
-    begin = max([o + 4 for o in order[:200] if f.ins[o].op == "OI" and f.ins[o].b1 == 9 and f.ins[o].d1 == flag and f.ins[o].i == 0x40], default=p.main)
+    flags = [o + 4 for o in order[:200] if f.ins[o].op == "OI" and f.ins[o].b1 == 9 and f.ins[o].d1 == flag and f.ins[o].i == 0x40]
+    if flag is None:  # nothing to fill in: only the mark that the program runs
+        flags = [o + 4 for o in order[:60] if f.ins[o].op == "OI" and f.ins[o].b1 == 9 and f.ins[o].i == 0x40][:1]
+    begin = max(flags, default=p.main)
     count = next((f.ins[o].d2 for o in order[:60] if f.ins[o].op == "ICM" and f.ins[o].b2 == 9), None)
     way = p.end
     for a, b in itertools.pairwise(order):

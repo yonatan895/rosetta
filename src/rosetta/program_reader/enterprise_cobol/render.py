@@ -176,6 +176,8 @@ class Text:
         if k == "cut":
             if e[1][0] == "edit":
                 return self.expr(e[1][1], level)
+            if e[1][:2] == ("fn", "CURRENT-DATE"):
+                return f"FUNCTION CURRENT-DATE({e[2] + 1}:{e[3]})"
             t = self.piece(e)
             if t:
                 return t
@@ -198,7 +200,7 @@ class Text:
             return str(name)
         if name not in PROVEN:
             self.guess()
-        return "FUNCTION {}({})".format(name, ", ".join(self.expr(a) for a in args))
+        return f"FUNCTION {name}" + (f"({', '.join(self.expr(a) for a in args)})" if args else "")
 
     def piece(self, e: Expr) -> str | None:
         s, i, n = e[1:]
@@ -245,9 +247,6 @@ class Text:
         e, kind = content(it.cells)
         dst = ("f", it.area, it.off, kind, n, it.idx)
         shown = self.l.kinds.get((it.area, it.off, n), set())
-        c = content(it.cells[:16])[0] if 16 < n <= 21 else None
-        if c and c[0] == "cut" and c[1][:2] == ("fn", "service B5C") and c[2:] == (0, 16):
-            return f"MOVE FUNCTION CURRENT-DATE TO {self.field(dst)}"
         if e is None:
             self.guess()
             return f"MOVE ? TO {self.field(dst)}"
@@ -301,9 +300,9 @@ class Text:
             e = ("x10", e[1], e[2])
         d = self.field(dst)
         if e[0] == "cut" and e[1][0] == "edit":
-            return f"MOVE {self.expr(self.edited(e[1]))} TO {d} edited {self.picture(e[1][2], e[2], dst)}"
+            return f"MOVE {self.expr(self.edited(e[1]))} TO {d} edited {self.picture(e[1], e[2], dst)}"
         if e[0] == "edit":
-            return f"MOVE {self.expr(self.edited(e))} TO {d} edited {self.picture(e[2], 0, dst)}"
+            return f"MOVE {self.expr(self.edited(e))} TO {d} edited {self.picture(e, 0, dst)}"
         if e[0] == "cut" and self.piece(e):
             return f"ACCEPT {d} FROM {self.piece(e)}"
         if e[0] in "+-" and dst[3] != "X":
@@ -317,8 +316,11 @@ class Text:
             return f"COMPUTE {d}{rounded} = {self.expr(e)}"
         return f"MOVE {self.expr(e)} TO {d}"
 
-    def picture(self, pat: bytes, at: int, dst: Expr) -> str:
-        s = picture(pat)[at:]
+    def picture(self, e: Expr, at: int, dst: Expr) -> str:
+        whole = picture(e[2])
+        if len(e) > 4:
+            whole = floating(e[2], e[4], at, whole) or whole + "?"
+        s = whole[at:]
         if dst[4] and len(s) != dst[4]:
             self.guess()
         return s
@@ -369,10 +371,14 @@ class Text:
             return "DISPLAY {}{}".format(self.args(it.args), " UPON " + it.upon if it.upon else "")
         if k == "accept":
             return "ACCEPT {}{}".format(self.args(it.args), " FROM " + it.source if it.source else "")
-        if k == "open":
-            return "OPEN {} {}".format(it.mode or "?", self.file(it.file))
-        if k == "close":
-            return f"CLOSE {self.file(it.file)}"
+        if k in ("open", "close"):
+            words, last = [k.upper()], None if k == "close" else ""
+            for f, how in it.files:
+                if how != last:
+                    words.append(how or "?")
+                words.append(self.file(f))
+                last = how
+            return " ".join(words)
         if k == "stop":
             return "STOP RUN"
         if k == "call":
@@ -387,7 +393,7 @@ class Text:
                 return f"INSPECT {self.expr(it.args[0])} CONVERTING {self.expr(x)} TO {self.expr(y)}"
             return "INSPECT {} REPLACING {} {} BY {}".format(self.expr(it.args[0]), how or "?", self.expr(x), self.expr(y))
         if k == "string":
-            return "STRING {} INTO {}".format(" ".join(f"{self.args(o)} DELIMITED BY {self.expr(b)}" for o, b in it.parts), self.expr(it.into))
+            return "STRING {} INTO {}".format(" ".join(f"{self.args(o)} DELIMITED BY {self.expr(b) if b else 'SIZE'}" for o, b in it.parts), self.expr(it.into))
         if k == "cics":
             return self.cics(it)
         if k == "sql":
@@ -504,6 +510,18 @@ def picture(pat: bytes) -> str:
     return out
 
 
+def floating(pat: bytes, sign: bytes, at: int, whole: str) -> str | None:
+    """the picture of a field in which the sign or the currency sign moves up to the first digit"""
+    zero, minus, plus = sign
+    kind = "+" if (zero, minus, plus) == (0x4E, 0x60, 0x4E) else "-" if (zero, minus, plus) == (0x40, 0x60, 0x40) else None
+    if zero == minus == plus:
+        kind = ebc(bytes([zero]))
+    first = next((i for i, b in enumerate(pat) if b in (0x20, 0x21)), 0)
+    if kind is None or pat[0] != 0x40 or first <= at:
+        return None
+    return whole[: first - 1] + kind + whole[first:].replace("Z", kind)
+
+
 def listed(f: Flow, at: list[int]) -> str:
     return "instructions " + "; ".join(f"{o - f.p.base:04X} {f.ins[o].text()}" for o in at)
 
@@ -542,7 +560,7 @@ class Writer:
         first: Any = item.first if item is not None else at
         if first is not None:
             self.shown.add(self.shape.index(first))
-        mark = " ?" if (self.t.doubt or self.l.f.cut_short or self.l.p.optimized) and not text.rstrip().endswith("?") else ""
+        mark = " ?" if (self.t.doubt or self.l.f.cut_short) and not text.rstrip().endswith("?") else ""
         self.t.doubt = False
         self.out.append(Row(None if first is None else first - self.base, depth, text + mark, item, tuple(dict.fromkeys(self.t.now))))
         self.t.now = []

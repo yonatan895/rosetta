@@ -214,39 +214,43 @@ def last(a: Expr, n: int) -> Expr:
     return a if digits(a) <= n else ("r10", a, n)
 
 
+MOST = 10**70  # no number of a program comes near it
+
+
 def digits(e: Expr) -> int:
     """how many decimal digits a value can have"""
+    n = most(e)
+    return len(str(n)) if n else 0
+
+
+def most(e: Expr) -> int:
+    """the largest value that an expression can have, without its sign"""
     k = e[0]
+    n: int = 10**31 - 1
     if k == "n":
-        return len(str(abs(e[1]))) if e[1] else 0
-    if k == "f":
-        n = e[4]
-        if not n:
-            return 31
-        return n if e[3] == "Z" else 2 * n - 1 if e[3] == "P" else {1: 3, 2: 5, 4: 10, 8: 19}.get(n, 31) if e[3] == "B" else 31
-    if k in "+-":
-        return max(digits(e[1]), digits(e[2])) + 1
-    if k == "*":
-        return digits(e[1]) + digits(e[2])
-    if k == "/":
-        return digits(e[1])
-    if k == "rem":
-        return digits(e[2])
-    if k in ("neg", "abs"):
-        return digits(e[1])
-    if k == "x10":
-        return int(max(digits(e[1]) + e[2], 0))
-    if k == "rnd":
-        return int(max(digits(e[1]) + e[2], 0) + 1)
-    if k == "r10":
-        return int(min(e[2], digits(e[1])))
-    if k == "len":
-        return 10
-    if k in ("old", "copy"):
-        return digits(e[1])
-    if k == "fn":
-        return {"DATE-OF-INTEGER": 8}.get(e[1], 7) if "-OF-" in e[1] else 31
-    return 31
+        n = abs(e[1])
+    elif k == "f" and e[4]:
+        if e[3] in "ZP":
+            n = 10 ** min(e[4] if e[3] == "Z" else 2 * e[4] - 1, 70) - 1
+        elif e[3] == "B":
+            n = 256 ** min(e[4], 16) // (1 + (e[4] == 8)) - 1  # eight bytes always have a sign
+    elif k in "+-":
+        n = most(e[1]) + most(e[2])
+    elif k == "*":
+        n = most(e[1]) * most(e[2])
+    elif k in ("/", "neg", "abs", "old", "copy"):
+        n = most(e[1])
+    elif k == "rem":
+        n = min(most(e[1]), max(most(e[2]) - 1, 0))
+    elif k in ("x10", "rnd"):
+        n = most(e[1]) * 10 ** min(e[2], 70) if e[2] > 0 else most(e[1]) // 10 ** -e[2] + (k == "rnd")
+    elif k == "r10":
+        n = min(most(e[1]), 10 ** e[2] - 1)
+    elif k == "len":
+        n = 10**10 - 1
+    elif k == "fn" and "-OF-" in e[1]:
+        n = 10 ** (8 if e[1] == "DATE-OF-INTEGER" else 7) - 1
+    return min(n, MOST)
 
 
 def linear(e: Expr) -> tuple[Any, ...]:
@@ -367,6 +371,8 @@ def length(s: Expr) -> int:
         return int(s[3])
     if s[0] == "cut":
         return int(s[3])
+    if s[:2] == ("fn", "CURRENT-DATE"):
+        return 21
     if s[0] == "tr":
         return length(s[1])
     return 0

@@ -116,7 +116,7 @@ class Shape:
         self.begin, self.end, self.way = l.begin, l.end, l.way
         items = [i for i in l.items if self.begin <= i.at < self.end]
         items.sort(key=self.spot)
-        items = self.lengths(self.sorting(self.without_messages(self.clock(items))))
+        items = self.lengths(self.sorting(self.without_messages(self.doubles(items))))
         used = collections.Counter(o for i in items for o in i.prov)
         items = [i for i in items if i.kind != "service" or used[i.at] <= (i.at in i.prov)]
         items = merge(items)
@@ -290,18 +290,10 @@ class Shape:
             n += 1
         return out
 
-    def clock(self, items: list[Item]) -> list[Item]:
-        """FUNCTION CURRENT-DATE: two services, tests of the sign of the difference to GMT, and the store of all together"""
+    def doubles(self, items: list[Item]) -> list[Item]:
+        """a binary number of eight bytes that is stored in two halves, the upper one with zeros"""
         out: list[Item] = []
         for i in items:
-            c = content(i.cells[:16])[0] if i.kind == "store" and len(i.cells) == 21 else None
-            if c and c[0] == "cut" and c[1][:2] == ("fn", "service B5C"):
-                n = next((n for n in range(len(out) - 1, -1, -1) if out[n].kind == "service" and out[n].slot == 0xB5C), len(out))
-                if all(x.kind in ("service", "message") or x.kind == "jump" and isinstance(x.to, int) and out[n].at < x.to <= self.spot(i) for x in out[n:]):
-                    for x in out[n:]:
-                        if x.kind != "service":
-                            i.prov |= x.prov
-                    out[n:] = [x for x in out[n:] if x.kind == "service"]
             a = out[-1] if out else None
             if (
                 i.kind == "store"

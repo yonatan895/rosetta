@@ -34,7 +34,7 @@ LEGEND = (
 )
 SIMPLE = re.compile(r"MOVE (0|SPACES|ZEROS|LOW-VALUES|HIGH-VALUES) TO (\S+)$")
 WORK = re.compile(
-    r"(?:OPEN \S+ \S+|(?:CLOSE|READ|WRITE|REWRITE|DELETE|START|RETURN|RELEASE|SORT) \S+|PERFORM P-\w+(?: THRU P-\w+)?|CALL (?:'[^']*'|\S+)"
+    r"(?:OPEN(?: (?:INPUT|OUTPUT|I-O|EXTEND|F:\S+))+|CLOSE(?: F:\S+)+|(?:READ|WRITE|REWRITE|DELETE|START|RETURN|RELEASE|SORT) \S+|PERFORM P-\w+(?: THRU P-\w+)?|CALL (?:'[^']*'|\S+)"
     r"|EXEC CICS(?: (?!END-)[A-Z][A-Z-]*(?![A-Z(-]))+|EXEC SQL \S+|STOP RUN|GOBACK|ACCEPT \S+ FROM \S+(?: \S+)?|DISPLAY (?:'[^']{0,40}'?|\S+))"
 )
 WITH = re.compile(r"\b(?:DATASET|FILE|MAP|PROGRAM|TRANSID|QUEUE|QNAME)\(('[^']*'|[^()\s]+\([^()]*\))\)")
