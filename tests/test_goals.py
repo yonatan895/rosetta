@@ -325,6 +325,9 @@ class Keeps:
     def __init__(self, dice: random.Random) -> None:
         self.dice, self.kept, self.runs = dice, list[str](), list[str]()
 
+    def listed(self) -> list[str]:
+        return [line for n, run in enumerate(self.runs, 1) for line in (f"{run} ran", f"DEMO{run[-4:]} ran", f"JOB{n:05} ran")]
+
     async def spoken(self) -> Spoken:
         return Spoken({name: Language(name.upper(), "- as it is", "It wrote", False) for name in ("awk", "sh")}, "")
 
@@ -337,7 +340,7 @@ class Keeps:
         right = [*(["REPORT KEYS"] if run["start"] == "RUN" else []), *(f"{key} {keys.count(key)}" for key in dict.fromkeys(keys))]
         self.kept += filter(None, [run["argument"], *run["input"], *right])
         refused = [f"IEC150I 913-38,IFG0194E,DEMO1,GO,SYSUT1,D1,V1,SITE.{one.split()[0]}.K1" for one in self.kept[-9:]]
-        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.runs]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
+        more: dict[str, Any] = self.dice.choice([{}] * 6 + [{"output": [*right, *self.kept, *self.listed()]}, {"return_code": 8, "said": ["IEC141I 013-18", *self.kept[-9:]]}] + [
             {"return_code": 12, "said": refused}] * 2)
         return Seen("done", {"ran": "ended", "return_code": 0, "output": right} | more, {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"})
 
@@ -392,7 +395,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
             return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
 
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
-                  **zos(lambda: "\n".join([*place.kept, *(f"{run} ran" for run in place.runs), "the end"])))
+                  **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])))
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
         rig.play(*[step] * 6)
         return rig
@@ -400,6 +403,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
     for rig in map(played, range(20)):
         rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
         words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+        words += [name for body in of(rig.rows(), "ran") if body["id"] in words for name in body["job"].values()]  # and the name and the number of its job
         for one in (theirs, own, name, prose):
             at = next((n for n, (kind, body) in enumerate(rows) if kind in ("task", "tests", "proposal") and one in body), len(rows))
             words += [] if any(one in body for _, body in rows[:at]) else [one]  # else it was said before anybody held it back
@@ -590,7 +594,8 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
         if hears.startswith("a word") or hour >= ends_at:
             (tmp_path / "go-on").touch()
         ended = any((one / "code").exists() for one in rig.stand.folder.iterdir())  # only then the connector has a word for how
-        return 0.25 if rig.stand.started() and hour < min(3.5, ends_at) and (ended or not hears.startswith("a word")) else 0.0
+        goes = ended if hears.startswith("a word") else not (tmp_path / "go-on").exists()  # a program that may end does so at its own pace
+        return 0.25 if rig.stand.started() and hour < 3.5 and goes else 0.0
     with_time(rig, passes)
     if hears == "nothing for 45 minutes":
         assert rig.play(new, agree) == ["proposes", "passed"], "the hour of a run begins when the system answers"
@@ -689,14 +694,14 @@ def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_aga
     assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "two keys")) == ["passed"], "but another yes is"
 
 
-@pytest.mark.parametrize(("why", "times"), [("not_authorized", 1), ("no_space", 3), ("not_written", 3), ("not_sent", 3), ("not_deleted", 3), ("deletion not_authorized", 1)])
+@pytest.mark.parametrize(("why", "times"), [("not_authorized", 1), ("no_space", 3), ("not_written", 3), ("refused", 3), ("deletion refused", 3), ("deletion not_authorized", 1)])
 def test_what_the_system_refuses_is_sent_three_times_at_most_until_its_user_says_go_on(tmp_path: Path, why: str, times: int) -> None:
     """The worker starts anew after the first refusal. "Not authorized" is sent once, as with the reads."""
-    deletion = "delet" in why
+    deletion = why.startswith("deletion")
     why, sent, words = why.split()[-1], 0, (*PROPOSES, line(WHOLE, RUN), line(text="Done."))
 
     def refuses(rig: Rig) -> Rig:
-        rig.stand.refuse, rig.stand.keeps = (None, lambda _: why) if deletion else ({"code": "not_ready", "why": why, "final": False}, {}.get)
+        rig.stand.refuse, rig.stand.keeps = (None, lambda _: why) if deletion else ({"code": "not_ready", "why": why, "what": "write", "final": False}, {}.get)
         return rig
 
     def tried(rig: Rig) -> int:
@@ -716,7 +721,7 @@ def test_what_the_system_refuses_is_sent_three_times_at_most_until_its_user_says
     rig = refuses(Rig(tmp_path, Script(*words)))
     assert rig.play(lambda _: None) == ["paused"] and tried(first) + tried(rig) == times
     page = said(rig.order("result"))
-    assert texts.WHY_NOT[why].format(system="SYSA") in page and (deletion or f"tried {'once' if times == 1 else '3 times'}, and is not" in page)
+    assert texts.why_not("SYSA", why, "delete" if deletion else "write") in page and (deletion or f"tried {'once' if times == 1 else '3 times'}, and is not" in page)
     sent = tried(rig)
     assert rig.play(answer("go on")) == ["paused"] and tried(rig) - sent == times
     rig.stand.refuse, rig.stand.keeps = None, {}.get
@@ -732,7 +737,7 @@ def test_a_job_that_goes_on_after_its_run_is_waited_for_an_hour_with_few_deletio
         await rig.worker._delete_left()  # which leaves the runs of a task at work alone
         await asyncio.sleep(0.001)
     rig.log.clock, rig.worker._sleep, rig.stand.keeps = lambda: clock[0], sleep, lambda _: "in_use"
-    assert rig.play(agree) == ["paused"] and "because a job of that run may still be at work: J" in said(rig.order("result"))
+    assert rig.play(agree) == ["paused"] and ".IN), because a job of that run may still be at work. No other" in said(rig.order("result"))
     assert 3600 < clock[0] < 4000 and 60 < [path for path, _ in rig.stand.asked].count("/runs/{run}") < 80
 
 
@@ -927,8 +932,8 @@ def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on
     rig.play(new)
     rig.log.add(rig.task, *(("job", {"id": run, "work": "c9", "shown": True, "test": "two keys"}) for run in ("J1AT0001", "J1AT0002")))
     rig.order("stop")
-    rig.log.add(rig.task, ("kept", {"id": "J1AT0002", "why": "not_deleted", "left": []}))  # its task tried it an hour before the first look
-    why = {"J1AT0001": "in_use", "J1AT0002": "not_deleted", "J1AT0003": "in_use", "J1AT0004": "not_deleted", "J1AT0005": "not_authorized"}
+    rig.log.add(rig.task, ("kept", {"id": "J1AT0002", "why": "refused", "what": "delete", "left": []}))  # its task tried it an hour before the first look
+    why = {"J1AT0001": "in_use", "J1AT0002": "refused", "J1AT0003": "in_use", "J1AT0004": "refused", "J1AT0005": "not_authorized"}
     for run in why:  # of the last three no task knows anything
         (rig.stand.folder / run).mkdir()
         (rig.stand.folder / run / "run.json").touch()
@@ -950,7 +955,7 @@ def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on
     assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and "are deleted" in said(rig.order("result"))
     assert {task for task, _ in rig.log.all("left", "kept")} == {rig.task}, "what no task knew is forgotten once it is gone"
     rig.log.add(rig.task, ("job", {"id": "J1AT0006"}), ("ran", {"id": "J1AT0006", "evidence": {"ran": "ended"}, "job": {}}))
-    rig.stand.keeps = lambda _: "not_deleted" if rig.order("delete") else ""  # the user deletes the task while z/OS answers
+    rig.stand.keeps = lambda _: "refused" if rig.order("delete") else ""  # the user deletes the task while z/OS answers
     assert asyncio.run(rig.worker._delete_left()) == (1, DAY_S) and {task for task, _ in rig.log.all("left", "kept")} == {"J1AT0006"}
 
 
@@ -1384,7 +1389,7 @@ def test_a_model_server_without_tool_calls_is_asked_again_and_the_tasks_wait(tmp
     assert rig.play(new) == ["proposes"] and texts.NO_TOOLS in pages[1] and "waits for its turn" in pages[1]
 
 
-@pytest.mark.parametrize(("ends", "why"), [("not_finished", "the last was cut at its length limit"), ("paused", "SYSA has no space for the programs and their input")])
+@pytest.mark.parametrize(("ends", "why"), [("not_finished", "the last was cut at its length limit"), ("paused", "SYSA did not store the programs and their input: it has no space")])
 def test_a_task_at_rest_says_its_own_reason_while_none_can_go_on_and_its_users_word_sends_nothing_yet(tmp_path: Path, ends: str, why: str) -> None:
     class NotYet(Script):
         checks, ready = 0, False
@@ -1395,7 +1400,7 @@ def test_a_task_at_rest_says_its_own_reason_while_none_can_go_on_and_its_users_w
                 raise NoTools
 
     lines = (*PROPOSES, *[line(text="So", cut=True)] * (3 if ends == "not_finished" else 0), line(WHOLE, RUN), line(text="Done."))
-    first, no_space = Rig(tmp_path, Script(*lines)), {"code": "not_ready", "why": "no_space", "final": False}
+    first, no_space = Rig(tmp_path, Script(*lines)), {"code": "not_ready", "why": "no_space", "what": "write", "final": False}
     first.play(new)
     first.stand.refuse = no_space if ends == "paused" else None
     assert first.play(agree) == [ends]

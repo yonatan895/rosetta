@@ -32,6 +32,7 @@ from rosetta.mcp.bridge import _LogonBreakerOpen, current_call_deadline
 from rosetta.mcp.zosmf_backend import (
     _CSRF,
     _JSON,
+    Refusal,
     ZosmfService,
     ZosmfSession,
     _broken,
@@ -51,7 +52,9 @@ from rosetta.zos_jobs.connection import (
     NotSent,
     NotStored,
     ReplyLost,
+    Said,
     SpoolJob,
+    silent,
 )
 from rosetta.zos_jobs.joblog import JobLog, Step
 from rosetta.zos_jobs.reports import Reason, Refused
@@ -63,6 +66,15 @@ _SOURCE: Final = {"dsorg": "PS", "alcunit": "TRK", "primary": 5, "secondary": 0,
 # With these numbers z/OSMF says that the internal reader got no job: it is none, a header of ours does not fit the system's JES, or the user
 # may not submit (6, 12, 2).
 _NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4, 31), (6, 12, 2)})
+# The job is in, and only its status did not come in time.
+_SUBMITTED: Final = (6, 8, 1)
+# What the numbers of an error say, as far as the books have them (z/OSMF Programming Guide, "Error reporting categories"): the user may not read
+# an output, submit, or have a job deleted, or not use the data set service or a file; there is no such job, output, member or data set.
+_NOT_AUTHORIZED: Final = frozenset({(6, 12, 1), (6, 12, 2), (6, 12, 3), (3, 12, 1), (6, 8, 0x5B6F0002)})
+_NOTHING: Final = frozenset({(6, 4, 10), (6, 4, 12), (6, 8, 0x20C), (6, 8, 0x1708020A)})
+_WAIT_OVER: Final = (2, 4, 1)  # its own
+_NOT_NOW: Final = frozenset({429, 502, 503, 504})  # who answers is not z/OS, or it has no time
+_IN_USE_RE = re.compile(r"\bIN USE\b|\bALLOCATED TO ANOTHER\b|\bUSED EXCLUSIVELY\b")
 # Every status there is. The book writes null for one that "cannot be determined", and that is no sign that a job still runs.
 _STATUSES: Final = frozenset({"INPUT", "ACTIVE", "OUTPUT"})
 _JCL_MAX_BYTES: Final = 64 * 1024
@@ -148,6 +160,7 @@ class ZosmfJobSession(ZosmfSession):
         return _Answer(reply.status, _report(reply) if _is(_JSON, reply) else {}, reply.getheader("X-IBM-Txid"))
 
     def _change(self, method: str, path: str, headers: Mapping[str, str] | None = None, body: bytes | None = None) -> _Answer:
+        self.refusal = None
         while True:
             with self._connected() as conn:
                 try:
@@ -164,6 +177,7 @@ class ZosmfJobSession(ZosmfSession):
 
     def _not_done(self, what: str, answer: _Answer) -> None:
         category, rc, reason = answer.numbers
+        self.refusal = Refusal.of(answer.status, answer.document) if not 200 <= answer.status < 300 else None
         self._unclear(what, "z/OSMF did not confirm", status=answer.status, category=category, rc=rc, reason=reason, txid=answer.txid)
 
     # ---- data sets
@@ -361,9 +375,21 @@ class ZosmfJobSession(ZosmfSession):
         self._not_done("the deletion of a job's output", answer)
         return False
 
+    def said(self, exc: BaseException | None = None) -> Said | None:
+        found = self.refusal
+        if found is None or silent(exc) or found.status in _NOT_NOW or found.numbers == _WAIT_OVER:
+            return None
+        if found.numbers in _NOT_AUTHORIZED or re.search(r"\bAUTHORIZATION FAILED\b|\bNOT AUTHORIZED\b", found.details):
+            return Said.NOT_AUTHORIZED
+        if found.numbers in _NOTHING or found.status == 404 and found.numbers[0] == 6:
+            return Said.NOTHING
+        if _IN_USE_RE.search(found.details):
+            return Said.IN_USE
+        return None if found.numbers == _SUBMITTED and isinstance(exc, ReplyLost) else Said.REFUSED
+
     # ---- FTP needs these
 
-    jobs_refused = unauthorized = False
+    jobs_refused = False
 
     def back_to_data_sets(self) -> None:
         """No mode to leave."""

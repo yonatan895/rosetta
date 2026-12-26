@@ -218,7 +218,21 @@ CONNECTOR_SILENT: Final = ("Nothing was learned from {system} since {at}, becaus
                            "waits for you.")
 GONE_SILENT: Final = ("Nothing was learned from {system} for {minutes} minutes, because {why}. A test run that is there goes on, and it is looked at again "
                       "when you go on.")
-RUN_REFUSED: Final = "The next test run did not start, because {why}. It was tried {times}, and is not tried again before you go on."
+RUN_REFUSED: Final = "The task cannot go on, because {why}. It was tried {times}, and is not tried again before you go on."
+# What z/OS did not do, by the name of the operation in the connector (`JobConnection`); "" for one of a newer connector.
+DID_NOT: Final = {
+    "open": "did not take a setting of the connection",
+    "write": "did not store the programs and their input",
+    "read": "did not give back the programs and their input that it stored",
+    "each_line": "did not let the data sets of the test run be read",
+    "under": "did not list the data sets of the test runs",
+    "submit": "did not take the job of the test run",
+    "named": "did not list the jobs of the test run",
+    "spool_job": "did not show the job of the test run",
+    "each_spool_line": "did not let the output of the job be read",
+    "delete": "did not delete the data sets of the test run",
+    "delete_output": "did not delete the output of the job",
+    "": "refused a request of the test runs"}
 # Stands behind "because", by the word of the connector.
 WHY_NOT: Final = {
     "no_answer": "its connector gives no answer that Rosetta can read",
@@ -227,12 +241,18 @@ WHY_NOT: Final = {
     "fault": "its connector has a fault, which its log names",
     "logon": "{system} takes no logon of the user of the test runs until an operator acts",
     "not_taken": "the connector of {system} takes no test runs from this worker",
-    "not_authorized": "{system} says that the user of the test runs is not authorized",
-    "no_space": "{system} has no space for the programs and their input",
-    "not_written": "{system} did not store the programs and their input",
-    "not_sent": "{system} did not take the job",
-    "not_deleted": "{system} refused it",
-    "in_use": "a job of that run may still be at work"}
+    "not_authorized": "{system} {did_not}: it says that the user of the test runs is not authorized",
+    "no_space": "{system} {did_not}: it has no space",
+    "refused": "{system} {did_not}",
+    "not_written": "{system} did not store the programs and their input as they were sent",
+    "in_use": "a job of that run may still be at work",
+    "not_known": "something on {system} may still use them"}
+
+
+def why_not(system: str, why: str, what: str = "") -> str:
+    return WHY_NOT[why].format(system=system, did_not=DID_NOT.get(what, DID_NOT[""]))
+
+
 RIGHTS_GONE: Final = "Your groups may no longer have programs written for {system}."
 # proposed 2026-12-26, as WHICH_ACCOUNT
 ACCOUNT_GONE: Final = ("This task goes on with the z/OS account with which it began on {system}, or not at all: your groups may not use that one any more, "
@@ -356,7 +376,7 @@ WHY_ENDED: Final = {
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
-LEFT: Final = ("Data of a test run could not be deleted, because {why}: {names}. No other run starts until they are gone, because a held-back test could be "
+LEFT: Final = ("Data of a test run could not be deleted ({names}), because {why}. No other run starts until they are gone, because a held-back test could be "
                "read there. Delete them, or ask somebody who may.")
 NOT_THIS_ONE: Final = "The model server answers, but {n} times it gave no answer to what this task sent. Its operators must look into that."
 MODEL_REFUSED: Final = "The model server refused the request of this task (code {code}). Its operators must correct that."

@@ -18,7 +18,8 @@ from rosetta.goals import texts
 START_S, LOOK_S, DELETE_S, ABOUT_S = 180.0, 90.0, 90.0, 30.0
 WAIT_S = 20  # that a look stays for the end of a run, so that a long one takes few logons
 NOT_KNOWN: Mapping[str, Any] = {"ran": "not_known", "unknown": "no_end"}
-REFUSED = ("not_authorized", "no_space", "not_written", "not_sent", "not_deleted")  # z/OS answered, and asking again changes nothing by itself
+REFUSED = ("not_authorized", "no_space", "not_written", "refused")  # z/OS answered, and asking again changes nothing by itself
+COUNTED = (*REFUSED, "not_known")  # what a run left may be held, although its end is known
 
 
 class CannotRun(Exception):
@@ -30,12 +31,12 @@ class CannotRun(Exception):
 
 
 class NotReady(Exception):
-    """Nothing is concluded; ask again later, or, when it is final, a person must act first. `why` is a key of `texts.WHY_NOT`, and `left` what could
-    not be deleted."""
+    """Nothing is concluded; ask again later, or, when it is final, a person must act first. `why` is a key of `texts.WHY_NOT`, `what` a key of
+    `texts.DID_NOT` where z/OS refused something, and `left` what could not be deleted."""
 
-    def __init__(self, why: str, final: bool = False, left: Sequence[str] = ()) -> None:
+    def __init__(self, why: str, final: bool = False, left: Sequence[str] = (), what: str = "") -> None:
         super().__init__(why)
-        self.why, self.final, self.left = why, final, left
+        self.why, self.final, self.left, self.what = why, final, left, what
 
 
 class OtherRun(Exception):
@@ -47,7 +48,8 @@ class Kept:
     """What is still there of a run that was to be deleted."""
 
     names: Sequence[str]
-    why: str  # not_authorized, not_deleted, in_use, or not_known: a job that is not listed can hold it
+    why: str  # not_authorized, refused, in_use, or not_known: a job that is not listed can hold it
+    what: str = ""  # z/OS refused
 
     def refused(self, over: bool) -> bool:
         """Whether waiting brings nothing. `over`: the end of the run is known."""
@@ -81,8 +83,6 @@ class Spoken:
 class Place:
     def __init__(self, client: httpx2.AsyncClient, url: str, token: str, system: str) -> None:
         self._client, self._url, self.system = client, url.rstrip("/"), system
-        self.silent_since: float | None = None  # when it stopped to answer, and why, as far as it says
-        self.silent_why = ""
         self._headers = {"Authorization": f"Bearer {token}"}
 
     async def _ask[T](self, read: Callable[[Any], T], method: str, path: str, within_s: float, **sent: Any) -> T:
@@ -102,7 +102,7 @@ class Place:
             raise OtherRun(code)
         if reply.status_code in (401, 403) or code == "wrong_system":
             raise NotReady("not_taken", final=True)
-        raise NotReady(why if why in texts.WHY_NOT else "no_answer", final=bool(fault.get("final")))
+        raise NotReady(why if why in texts.WHY_NOT else "no_answer", final=bool(fault.get("final")), what=str(fault.get("what", "")))
 
     async def spoken(self) -> Spoken:
         def read(said: Any) -> Spoken:
@@ -124,7 +124,9 @@ class Place:
     async def delete(self, run_id: str, number: str | None) -> Kept | None:
         """None once all of it is gone and nothing of the run can start any more."""
         def read(said: Any) -> Kept | None:
-            return None if said["gone"] else Kept([str(name) for name in said["left"]] or ["something of the run"], str(said.get("why", "not_known")))
+            why = str(said.get("why"))
+            return None if said["gone"] else Kept([str(name) for name in said["left"]] or ["something of the run"],
+                                                  why if why in texts.WHY_NOT else "not_known", str(said.get("what", "")))
         return await self._ask(read, "DELETE", f"/{run_id}?system={self.system}" + (f"&number={number}" if number else ""), DELETE_S)
 
     async def left(self) -> tuple[list[str], bool]:

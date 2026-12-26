@@ -18,8 +18,9 @@ from fastapi.testclient import TestClient
 
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp.bridge import LogonBreaker, _LogonBreakerOpen, session_cap
-from rosetta.mcp.zosmf_backend import ZosmfService
+from rosetta.mcp.zosmf_backend import Refusal, ZosmfService
 from rosetta.zos_jobs import service as jobs
+from rosetta.zos_jobs.connection import Said
 from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_jobs.reports import Reason, State
 from rosetta.zos_jobs.service import JobService
@@ -379,6 +380,18 @@ def test_a_list_that_is_refused_or_cut_is_not_told_as_no_jobs(start, answer):
     system = service(zosmf)
     assert told_jobs(system.jobs(within_s=5)) == ["SYSA did not do a step that is needed. This request sent no job."]
     assert system.assemble(SOURCE, within_s=5).state is State.REFUSED and z.submitted == []
+
+
+@pytest.mark.parametrize("status, numbers, details, said", [
+    (500, (6, 12, 2), "", Said.NOT_AUTHORIZED), (500, (6, 12, 3), "", Said.NOT_AUTHORIZED), (403, (3, 12, 1), "", Said.NOT_AUTHORIZED),
+    (500, (4, 8, 0), "LMINIT ERROR\nNOT AUTHORIZED TO USE X", Said.NOT_AUTHORIZED), (400, (6, 4, 10), "", Said.NOTHING), (404, (6, 8, 7), "", Said.NOTHING),
+    (500, (4, 8, 0), "DATA SET X ALREADY IN USE, TRY LATER", Said.IN_USE), (500, (6, 8, 1), "", Said.REFUSED), (404, (None, None, None), "", Said.REFUSED),
+    (500, (2, 4, 1), "", None), (503, (None, None, None), "", None)])
+def test_the_numbers_of_an_answer_say_why_a_request_was_not_done(status, numbers, details, said):
+    """As the Programming Guide has them. What is not known is a refusal, and only a server that has no time is none."""
+    session = ZosmfJobSession.__new__(ZosmfJobSession)
+    session.refusal = Refusal(status, numbers, details)
+    assert session.said() is said
 
 
 def test_the_jobs_of_a_name_are_all_of_them_only_when_every_row_could_be_read(start):

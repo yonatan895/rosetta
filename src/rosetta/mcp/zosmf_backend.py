@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Final, NamedTuple, Self
 
 from rosetta import call_parts
@@ -247,6 +247,20 @@ class ZosmfService:
             raise LogonFailed("z/OSMF logon failed")
 
 
+class Refusal(NamedTuple):
+    """An answer with an error status."""
+
+    status: int
+    numbers: tuple[int | None, ...]  # category, return code and reason code of its report, each None where there is none
+    details: str  # in capitals
+
+    @classmethod
+    def of(cls, status: int, report: Mapping[str, Any]) -> Refusal:
+        details = report.get("details")
+        return cls(status, tuple(report[name] if type(report.get(name)) is int else None for name in ("category", "rc", "reason")),
+                   "\n".join(map(str, details)).upper() if isinstance(details, list) else "")
+
+
 class ZosmfSession:
     """The work of one call: one request at a time, each with a connection of its own."""
 
@@ -257,6 +271,7 @@ class ZosmfSession:
         self._names: dict[str, tuple[str, str]] = {}  # job number asked for -> its name and number as listed
         self._said: set[str] = set()
         self.fault: dict[str, int | str] = {}  # the numbers of the last answer with an error status, for the site check
+        self.refusal: Refusal | None = None  # the last answer, when it has an error status
 
     # ---- one request
 
@@ -287,6 +302,7 @@ class ZosmfSession:
         else is asked for twice."""
         expected = _EXPECTED[what]
         tried = False
+        self.refusal = None
         while True:
             wait = self._service.left(self._config.timeout_s if limit_s is None else limit_s)
             call_parts.enter("source")
@@ -323,12 +339,12 @@ class ZosmfSession:
         """An answer with an error status, by its numbers. "Not found" is said only where the report itself says
         that the name is not there, or that this user may not have it; anything else is a failed request."""
         report = _report(reply) if reply.status >= 400 and _is(_JSON, reply) else {}
-        category, rc, reason = key = tuple(report[name] if type(report.get(name)) is int else None for name in ("category", "rc", "reason"))
-        details = report.get("details")
+        self.refusal = Refusal.of(reply.status, report)
+        category, rc, reason = key = self.refusal.numbers
         self.fault = {name: value for name, value in (
             ("http_status", reply.status), ("category", category), ("rc", rc),
             ("reason_code", None if reason is None else f"{reason & 0xFFFFFFFF:08X}")) if value is not None}
-        denied = isinstance(details, list) and any("AUTHORIZATION FAILED" in str(line).upper() for line in details)
+        denied = "AUTHORIZATION FAILED" in self.refusal.details
         if what in ("jobs", "job", "job files", "job log"):
             if key in ((6, 4, 10), (6, 4, 12), (6, 12, 1)):  # no such job, no such file, not permitted
                 return SourceNotFound("no such job or file, or not permitted")

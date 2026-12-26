@@ -14,6 +14,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from http.client import HTTPException
 from typing import Protocol
 
 from rosetta.mcp.backend import DatasetRow, UpstreamError, ZosBackendError
@@ -39,6 +40,33 @@ class End(StrEnum):
     WHOLE = "whole"  # the data set's own end came, and the server confirmed the transfer
     CUT = "cut"  # by us: the reader wanted no more, or the size limit came
     NOT_READ = "not_read"  # the time was over first
+
+
+class Said(StrEnum):
+    """What the system answered when it did not do what it was asked for. No answer at all is no word of it."""
+
+    NOTHING = "nothing"  # nothing of that name is there
+    IN_USE = "in_use"  # not for the moment
+    NO_SPACE = "no_space"
+    NOT_AUTHORIZED = "not_authorized"  # these add up, and can suspend the user
+    REFUSED = "refused"  # any other answer: one that is not known counts as this, and never as silence
+
+
+def silent(exc: BaseException | None) -> bool:
+    """Whether a broken line or a time that was over is behind this error, so that no answer came."""
+    while exc is not None:
+        if isinstance(exc, (OSError, EOFError, UnicodeDecodeError, HTTPException)):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+class NotDone(UpstreamError):
+    """The system answered, and did not do `what`: an operation of `JobConnection`, or "open"."""
+
+    def __init__(self, what: str, said: Said) -> None:
+        super().__init__("the system did not do a step")
+        self.what, self.said = what, said
 
 
 class NotSent(Exception):
@@ -129,7 +157,8 @@ class JobConnection(Protocol):
         """Every data set under the prefix, or an error: never a part of them."""
 
     def under(self, path: str) -> tuple[Sequence[str], bool]:
-        """The data sets under a path, and whether these are all. After a part of them the session is over."""
+        """The data sets under a path, and whether these are all. After a part of them the session is over. FTP: a refused list looks like an empty
+        one, and only `said` tells them apart."""
 
     def delete(self, name: str) -> bool: ...
 
@@ -155,9 +184,9 @@ class JobConnection(Protocol):
     def jobs_refused(self) -> bool:
         """FTP: z/OS refused a command on a job here, so this session asks for no other job, and each reads as one that is not there."""
 
-    @property
-    def unauthorized(self) -> bool:
-        """FTP: z/OS answered a store or a deletion of this session with "not authorized", and the session sends no other one of its kind."""
+    def said(self, exc: BaseException | None = None) -> Said | None:
+        """What the system answered to the last request, after an operation that raised this or came back with None, False or an empty list. None
+        where no answer came, or a good one."""
 
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""

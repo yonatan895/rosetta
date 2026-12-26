@@ -126,10 +126,10 @@ class Stand:
         if (home / "begun").exists() and not (home / "code").exists():
             return {"gone": False, "left": [run], "why": "in_use"}
         if why := self.keeps(run):
-            return {"gone": False, "left": [f"{run}.IN"], "why": why}
+            return {"gone": False, "left": [f"{run}.IN"], "why": why, "what": "delete"}
         shutil.rmtree(home, ignore_errors=True)
         left = sorted(one.name for one in self.folder.iterdir() if not (one / "run.json").exists())
-        return {"gone": False, "left": left, "why": "not_deleted"} if left else {"gone": True, "left": []}
+        return {"gone": False, "left": left, "why": "refused", "what": "delete"} if left else {"gone": True, "left": []}
 
     async def left(self) -> Any:
         return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": self.whole}

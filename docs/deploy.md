@@ -2729,7 +2729,8 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 1. *One path for all data sets of the service,* such as `DEMO.WORK`; each is deleted after a day. A first part that is no user ID needs a catalog of its own, or z/OS
    refuses the first data set. Nothing below the path may ever be in a link list, an APF list or a procedure library.
 2. *Permissions of the entry's z/OS user,* or of one made only for jobs: create, read, write and delete under the path; read the macro libraries and the load libraries to disassemble;
-   submit on the test system only, as itself, for the job names of step 3; with `results: spool` also list, read and delete the output of its own jobs. [Over z/OSMF](#zosmf-jobs) it needs a little more. The ADR lists
+   submit on the test system only, as itself, for the job names of step 3; with `results: spool` also list, read and delete the output of its own jobs, and over FTP filter them by name
+   (`ISFCMD.FILTER.PREFIX`), unless their names begin with its id. [Over z/OSMF](#zosmf-jobs) it needs a little more. The ADR lists
    [what to refuse](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch.**
 3. *The JOB statement,* with the people who run the test system, from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments explain each value. `@JOB@` and `@ID@` stand where the job's
    name and id go. It holds no password: everybody who may read the connector's Deployment can read it.

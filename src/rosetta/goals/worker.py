@@ -40,6 +40,7 @@ from rosetta.goals.goal import (
     left_of,
     limits_of,
     proposal_of,
+    silence,
     told_of,
     with_users,
 )
@@ -60,7 +61,7 @@ from rosetta.goals.page import (
     state_of,
     when,
 )
-from rosetta.goals.place import NotReady, Place
+from rosetta.goals.place import REFUSED, NotReady, Place
 from rosetta.goals.reads import Reads, Sources
 from rosetta.goals.second import second_tests
 from rosetta.logs import error_type, json_log
@@ -95,7 +96,6 @@ class Worker:
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         self.log, self.sources, self.limits, self.model, self._place_of, self._sleep = log_, sources_, limits, model, place_of, sleep
         self._at_work: dict[str, asyncio.Task[None]] = {}
-        self._places: dict[str, Place] = {}  # of the tasks at work
         self._changed, self._left = asyncio.Event(), asyncio.Event()
         self._not_ready = ""  # why nothing can begin, and since when
 
@@ -149,9 +149,9 @@ class Worker:
         found = page(task, self._named_for(rows, order), self._sees(rows, order), owns, limits_of(rows, self.limits), self._waits(task, rows))
         said = said or (self._gone(rows, order.groups) if owns and not self._may(rows, order.groups) else "")
         if not said and found.task["state"] == "works":
-            place, at = self._places.get(task), self.model.silent_since
+            at, quiet, system = self.model.silent_since, silence(rows), bare(rows[0].body["system"])
             said = self._not_ready or (texts.MODEL_SILENT.format(at=when(at)) if at else texts.CONNECTOR_SILENT.format(
-                system=place.system, at=when(place.silent_since), minutes=f"{self.limits.run_minutes:g}", why=place.silent_why) if place and place.silent_since else "")
+                system=system, at=when(quiet[0]), minutes=f"{self.limits.run_minutes:g}", why=texts.why_not(system, quiet[2])) if quiet else "")
         if said:
             found.parts.insert(0, ("say", [said]))
         return found
@@ -345,7 +345,6 @@ class Worker:
     def _rests(self, task: str, work: asyncio.Task[None]) -> None:
         """It is at work no more. Not at the end of `_work`, which never begins when a stop comes before its first step."""
         del self._at_work[task]
-        self._places.pop(task, None)
         self._changed.set()
         if work.cancelled():
             self._left.set()
@@ -382,9 +381,9 @@ class Worker:
             return reply
 
         may()
-        place = self._places[task] = self._place_of(system)
+        place = self._place_of(system)
         reads = Reads(self.sources, self.log, task, system, limits)
-        spoken = await asked(place, place.spoken, lambda _: True, limits, self.log.clock, self._sleep, may)
+        spoken = await asked(self.log, task, place.system, place.spoken, lambda _: True, limits, self._sleep, may)
         if not spoken.languages:
             raise Stop("connector", texts.LACKS.format(system=place.system, said="Its connector names none."))
         goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep, may)
@@ -425,16 +424,26 @@ class Worker:
         and after how long to look again."""
         config, left, wait = self.sources.settings.several_systems(), 0, DAY_S
         for system in config.programs if config else ():
-            place, known = self._place_of(system), self._ended(system)
+            place, known, again = self._place_of(system), self._ended(system), 0.0
+            tried = [row.at + DAY_S - self.log.clock() for row in self.log.rows(system, "kept")]  # the list itself, when it was refused
+            if tried and tried[-1] > 0:
+                left, wait = left + 1, min(wait, tried[-1])
+                continue
             try:
                 there, whole = await place.left()
+                if tried:
+                    self.log.drop([system])
                 for run in dict.fromkeys([*known, *there]):
                     if run not in self._awaited() and (again := await self._cleared(system, place, run, known.get(run))):
                         left, wait = left + 1, min(wait, again)
-            except NotReady:
-                whole = False
-            if not whole:
-                left, wait = left + 1, min(wait, AGAIN_S)
+                again = 0.0 if whole else AGAIN_S
+            except NotReady as fault:
+                again = AGAIN_S
+                if fault.why in REFUSED:
+                    self.log.add(system, ("kept", {"id": system, "why": fault.why, "what": fault.what, "left": []}))
+                    again = DAY_S
+            if again:
+                left, wait = left + 1, min(wait, again)
         return left, wait
 
     async def _cleared(self, system: str, place: Place, run: str, known: _Ended | None) -> float:
@@ -452,7 +461,7 @@ class Worker:
                 self.log.add(run, ("left", {"system": system, "number": None}))
             if now < one.at + DAY_S and not kept.refused(one.over):
                 return AGAIN_S
-            self.log.add(one.task if has_task else run, ("kept", {"id": run, "why": kept.why, "left": list(kept.names)}))
+            self.log.add(one.task if has_task else run, ("kept", {"id": run, "why": kept.why, "what": kept.what, "left": list(kept.names)}))
             return DAY_S
         if has_task:
             self.log.add(one.task, ("cleared", {"id": run}))
