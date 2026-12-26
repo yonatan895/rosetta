@@ -8,8 +8,9 @@ pick among them. A system whose connector the user's groups do not permit is nev
 asks which system is meant, as it does when none is named. Which data sets may be read is the security
 product's to say and nothing here; a hint is text and refuses nothing.
 
-Several connectors may have one system, each with an account of its own. Rows and clients then name it
-`SYST as pay`, and so does a user who has it with several of them; any other user sees `SYST`."""
+Several connectors may have one system, each with an account of its own. Clients then name it
+`SYST as pay`, and so does a user who has it with several of them; any other user sees `SYST`. A stored
+row always says the account (`ZosSystems.kept`), because the file may give the system to more entries later."""
 
 from __future__ import annotations
 
@@ -145,11 +146,16 @@ class ZosSystems:
         """The names in the file of a system: itself, or one with each of its accounts; none where no connector has it."""
         return tuple(self._name(system, one) for one in self.connectors if system in one.systems)
 
-    def known(self, name: str, among: Collection[str] = ()) -> tuple[str, ...]:
-        """The names that the file has now for a system in a row that was written before: one, or, where other entries got the system
-        since and the row does not say an account, all `among` these that it could be; none where it is there no more."""
+    def kept(self, name: str) -> str:
+        """A system for a stored row, by its name in the file: with its account, also where one entry has it."""
         one = self.connector_of(name)
-        return (self._name(bare(name), one),) if one else tuple(place for place in among if bare(place) == name)
+        return f"{bare(name)}{AS}{one.id}" if one else name
+
+    def known(self, kept: str) -> tuple[str, ...]:
+        """The names that the file has now for the system of a stored row: one, or none where that account is there no more. A row of an earlier
+        release says no account. It is that of the only entry with the system; with several nobody knows which, and these are all of them."""
+        system, _, entry = kept.partition(AS)
+        return tuple(self._name(system, one) for one in self.connectors if system in one.systems and entry in ("", one.id))
 
     def permitted(self, groups: Collection[str]) -> Mapping[str, str]:
         """The systems a user in `groups` may ask about, in the file's order, as this user names them, each with
@@ -266,6 +272,10 @@ class TurnSystems:
     def place(self, system: str) -> str:
         """The name in the file of a system of the turn, by which its connector is found."""
         return self.permitted.get(self.names.get(system, system), system)
+
+    def several_accounts(self, system: str) -> bool:
+        """Whether several entries of the file have a system. A chat names a read `SYST:NAME`, which then does not say with which account it was made."""
+        return len(self.config.names_of(system)) > 1
 
     def lane(self, system: str) -> str:
         """The connector of a system, as a name for its reads in flight."""
