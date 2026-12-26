@@ -960,8 +960,9 @@ lost.
 
 ### Rollback / disposal
 
-Nothing old is deleted by itself. Every published generation, its `__completions` control collection
-and the snapshot taken before each switch stay until an operator removes them.
+Every published generation and its `__completions` control collection stay until an operator removes
+them. So does the snapshot taken before each switch, unless
+[`INGEST_DROP_OLD_SNAPSHOTS`](#drop-old-snapshots) is on.
 
 - **Going back:**
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>` is
@@ -981,9 +982,18 @@ peer, and for a build that was never published whether the next ingest finishes 
 `retiring`, `retired`, and for damage `inconsistent`, `data-missing`, `tombstone-invalid`. Qdrant
 reports no disk size of a collection, so none is shown.
 
-**`dispose-snapshots --build-id <uuid>`** deletes the data snapshots of a kept build. The build
-stays and can still be gone back to. The newest `--keep` kept builds are protected (default 1, never
-0), and snapshots of control collections are never deleted.
+**`dispose-snapshots --build-id <uuid>`** deletes the data snapshots of a kept build, those that
+somebody made by hand too: Qdrant stores nothing that tells them apart. The build stays and can still
+be gone back to. The newest `--keep` kept builds are protected (default 1, never 0), and snapshots of
+control collections are never deleted.
+
+<a id="drop-old-snapshots"></a>
+**[`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots)** lets each ingest do this as its last
+step, also one that found nothing to change. A switch reaches the peers one after the other, so the
+run first asks each of them, for at most a minute. It spares no kept build: a snapshot is
+no [restore point](deploy.md#distributed-recovery), which is why the switch then takes none. The
+deletes cannot be one step, since each peer holds its own files: what a stopped run leaves goes with
+the next, which reads what the peers list.
 
 <a id="unpublished-build"></a>
 **`dispose-unpublished --collection <name>`** (proposed) removes what a refused, stopped or
@@ -1145,8 +1155,9 @@ embedding endpoint is the limit. `dense_requests` counts its answers.
 | `receipt` | Seals the control records and writes the receipt | Documents |
 | `seal_verify` | Checks a seal again (serving generation, sealed build) | The same |
 | `index_wait` | The second wait for indexes | `INGEST_SWAP_INDEX_WAIT_S` |
-| `snapshot` | Snapshot of the old generation on its server | Its size on disk |
+| `snapshot` | Snapshot of the old generation on its server | Its size on disk; not with `INGEST_DROP_OLD_SNAPSHOTS` |
 | `swap` | Moves the alias | — |
+| `old_snapshots` | Deletes the [snapshots of older generations](#drop-old-snapshots) | A peer that does not answer; `INGEST_DROP_OLD_SNAPSHOTS` |
 
 <a id="identity-contract"></a>
 ## Identity contract and proof boundaries
@@ -1194,9 +1205,9 @@ stops the run and is kept, never deleted.
 **The order before the switch** is fixed, because each step relies on the one before: documents
 written and read back, contract committed, removals applied, indexes built, passages sealed with the
 [proof of what was carried](#carry-proof), shards and copies checked, every document and point
-verified, source catalog, receipt, then the optional hold, the snapshot of the old generation and
-the alias. One request moves the serving alias and creates the two fixed aliases
-`<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions`.
+verified, source catalog, receipt, then the optional hold, the snapshot of the old generation
+([if one is taken](#drop-old-snapshots)) and the alias. One request moves the serving alias and creates
+the two fixed aliases `<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions`.
 
 **Shards and copies.** The three values of the [collection policy](deploy.md#collection-policy) are
 used as given; a collection with others is refused, never changed. Before the switch every shard
@@ -1216,8 +1227,8 @@ on nothing writes to the build, not even `--reingest`; a rerun only checks it. T
 change, the loss of a whole document with its marker included. It does not stop an administrator who
 rewrites both.
 
-**Source catalog** (`catalog.py`). One entry per document revision lets `GET /v1/sources` and
-`sources_list` answer without reading every passage: ids, title, product, version, number of
+**Source catalog** (`catalog.py`). One entry per document revision lets `GET /v1/sources` answer
+without reading every passage: ids, title, product, version, number of
 passages, first and last page with their printed labels, pages that hold text. The fields lie under
 `entry`, because readers of the control collection take a `doc_id` at the top level for a completion
 marker. Writer and reader share `decode_catalog_point`. A document whose page numbers or labels it cannot

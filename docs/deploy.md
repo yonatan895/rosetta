@@ -758,6 +758,13 @@ last `snapshots/recover` request answered, take the key out, [remove the unfinis
 build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back to a release without
 this key before one of the two is done.
 
+<a id="drop-old-snapshots"></a>
+**`INGEST_DROP_OLD_SNAPSHOTS`** (default `false`): with `true` an ingest takes no snapshot when it switches, and ends by
+deleting the data snapshots of every other published index, those made by hand too: copy one that you need off the
+cluster first. After a way back that is also the newer index. The indexes stay; they are the way back. Nothing is deleted
+unless every Qdrant pod, each named in `QDRANT_PEER_URLS`, answers and serves the new index. The last `old_snapshots` log
+line says how many went, and what stopped the rest; the next ingest tries again.
+
 <a id="dense-quantization"></a>
 **`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. With
 made-up questions the search found as much; compare both on real questions in a test namespace first. The next ingest
@@ -871,7 +878,8 @@ decision](records/2026-10-03-qdrant-capacity-note.md).
   space before a rebuild.
 - **Snapshot volume (500Gi).** Every ingest that switches leaves a snapshot of the old index, about `S`:
   `retained * S` must fit the 500Gi claim, with `retained` the number you keep. A copy elsewhere frees nothing.
-  [`generations.sh list`](#generations-job) shows each with its size.
+  [`generations.sh list`](#generations-job) shows each with its size, and
+  [`INGEST_DROP_OLD_SNAPSHOTS`](#drop-old-snapshots) keeps none.
 - **In all,** the shipped volumes take 3120Gi, without the corpus and optional parts.
 - **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
   ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
@@ -1866,7 +1874,8 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 | Row of the probe | What to do |
 |---|---|
 | `zos.jes_interface_level2` `fail`, `jes_refused` | The z/OS user has no JES interface over FTP. Leave the tools off until the z/OS team enables it |
-| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26). In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| The same, and `settings` names `JESOWNER` | By job id, too, only the user's own jobs whose name begins with its id are found. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26) |
 | `zos.jes_spool_mapping` not `pass` | The job log does not stand where it should. Leave `jes_spool_read` off |
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most

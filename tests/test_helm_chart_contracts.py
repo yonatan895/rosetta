@@ -4494,7 +4494,7 @@ WRONG_VALUES = {
 RIGHT_VALUES = {
     "images.agent.pullPolicy": ["Always", "Never"], "models.rerank.endpointOrder": ["rerank_first"],
     "models.reasoning.reasoningEffortSimple": ["low", "high", "xhigh"], "models.reasoning.reasoningEffortComplex": ["low", "high"],
-    "models.reasoning.levels.low.effort": ["quick", "standard", "thorough"],
+    "models.reasoning.levels.low.effort": ["quick", "standard", "thorough"], "models.reasoning.levels.low.plan_steps": [30],
     "models.reasoning.extraBody": [{"top_k": 1}, {"chat_template_kwargs": {}}], "ingest.retireDocs": [["SA22"]],
     "zosRead.ftp.transportMode": ["ftps"], "zosRead.securityProductDecides": [["datasets", "jobs"]],
     "zosRead.connectors.0.connection": ["ftp", "zosmf"], "zosRead.connectors.0.jobs.results": ["data_sets", "spool"],

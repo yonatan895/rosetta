@@ -24,6 +24,7 @@ from tests.specs.publication import (
 EXPECTED = {
     "publish": (102, 19),
     "first-publish": (91, 19),
+    "publish-drop-snapshots": (220, 15),
     "two-publishers-one-lock": (177, 19),
     "two-progress-dirs": (5200, 20),
     "two-dirs-dispose": (29640, 34),
@@ -71,9 +72,11 @@ def test_every_property_is_checked_by_some_configuration() -> None:
 
 
 def test_every_writer_step_has_a_crash_successor() -> None:
-    publish = {step.label.split(" after ")[1] for state in _reachable(CONFIGS["publish"])
-               for step in publication.publisher(CONFIGS["publish"], state, 0) if step.kind == CRASH}
-    assert publish == {"recorded", "cloned", "staged", "checked", "sealed", "snapshotted", "swapped", "recertify"}
+    publish = {step.label.split(" after ")[1] for name in ("publish", "publish-drop-snapshots")
+               for state in _reachable(CONFIGS[name])
+               for step in publication.publisher(CONFIGS[name], state, 0) if step.kind == CRASH}
+    assert publish == {
+        "recorded", "cloned", "staged", "checked", "sealed", "snapshotted", "swapped", "recertify", "drop"}
     cfg = CONFIGS["dispose-publish"]
     dispose = {step.label.split(" before ")[1] for state in _reachable(cfg)
                for step in publication.operator(cfg, state) if step.kind == CRASH}

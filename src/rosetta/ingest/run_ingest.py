@@ -125,6 +125,7 @@ from rosetta.ingest.dense_reuse import Report as DenseReuseReport
 from rosetta.ingest.dense_reuse import Reuse as DenseReuse
 from rosetta.ingest.embed import build_embedder, embed_batch, waiting_when_busy, with_heading_words
 from rosetta.ingest.embed_text import chunk_embed_text
+from rosetta.ingest.generations import drop_old_snapshots
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
@@ -150,7 +151,7 @@ from rosetta.ingest.inventory import (
     refresh_lineage,
     should_skip,
 )
-from rosetta.ingest.page_workers import seal_readers
+from rosetta.ingest.page_workers import quiet_request_lines, seal_readers
 from rosetta.ingest.publish import (
     OPTIMIZERS_UNSET,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
@@ -953,17 +954,6 @@ def resolve_workers(requested: int | None, settings: Settings) -> int:
     return max(1, min(int(base), cap))
 
 
-# One INFO line per HTTP request: contextual ingest sends one per chunk, and the store's client
-# (httpx) several per document, so these stay out of the output of an ingest; the embed
-# diagnostics report requests by count and failure.
-_CLIENT_LOGGERS = ("httpx", "httpx2")
-
-
-def _quiet_request_lines(level: int) -> None:
-    for name in _CLIENT_LOGGERS:
-        logging.getLogger(name).setLevel(max(level, logging.WARNING))
-
-
 def _init_worker_logging(level: int) -> None:
     """Parse-pool initializer: a spawn worker, which starts with no logging set up, installs the
     parent's JSON handler on the stderr it inherits at the parent's root level (an int, so the
@@ -971,7 +961,7 @@ def _init_worker_logging(level: int) -> None:
     (docs/ingest.md section 9, logs)."""
     configure_logging()
     logging.getLogger().setLevel(level)
-    _quiet_request_lines(level)
+    quiet_request_lines(level)
 
 
 def _load_worker_settings() -> Settings:
@@ -3511,6 +3501,9 @@ def _recertify_live(
             }
         )
     )
+    if settings.ingest_drop_old_snapshots:
+        assert live is not None
+        drop_old_snapshots(settings, progress=progress, serving=live)
     return 0
 
 
@@ -3941,8 +3934,7 @@ def _build_and_cut_over(
     if settings.ingest_hold_before_switch:
         # Two-step publication: the sidecar and any approved removals stay recorded, so the
         # identical rerun without the hold resumes this sealed build (no parse, no embed),
-        # verifies it again, snapshots the live generation and switches. Nothing that serves
-        # was changed.
+        # verifies it again and switches. Nothing that serves was changed.
         log.info(json.dumps({"action": "publish_held", "alias": alias, "staging": staging, "live": live}))
         return 0
     if settings.ingest_swap_index_wait_s:
@@ -3986,6 +3978,8 @@ def _build_and_cut_over(
         "selected": settings.dense_quantization,
     }))
     log.info(json.dumps({"action": "publish", **{k: str(v) for k, v in summary.items()}}))
+    if settings.ingest_drop_old_snapshots:
+        drop_old_snapshots(settings, progress=progress, serving=staging)
     return 0
 
 
@@ -4101,7 +4095,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     configure_logging(args.log_level)
-    _quiet_request_lines(logging.getLogger().level)
+    quiet_request_lines(logging.getLogger().level)
     if changed := limits.startup_line("ingest", os.environ):
         log.info(changed)
     return run(

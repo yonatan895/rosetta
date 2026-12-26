@@ -727,9 +727,9 @@ def test_emitter_round_trip_byte_exact():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     tricky = "a|b /c &d \"q\" 's'\ttab\nnewline snowman"
-    lines = mod.emit_yaml({"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""})
-    read = yaml.safe_load("\n".join(lines))
-    assert read == {"k": tricky, "n": 6, "b": True, "l": [tricky], "e": ""}
+    keys = {"*": 7, "/": 7, "*>": "any", "no": "x", "7": "x", "a: b # c": {"*": ["x"]}}
+    sent = {"k": tricky, "count": 6, "b": True, "l": [tricky], "e": "", "keys": keys}
+    assert yaml.safe_load("\n".join(mod.emit_yaml(sent))) == sent
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
@@ -1609,6 +1609,7 @@ def test_openwebui_allow_list_proxy_image_is_rendered_with_its_verified_digest(m
     ({"OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,*"},
      "OPENWEBUI_OIDC_ADMIN_ROLES must not contain * or signed-in"),
     ({"OPENWEBUI_OIDC_GROUP_CLAIM": "group claim"}, "OPENWEBUI_OIDC_GROUP_CLAIM must be"),
+    ({"OPENWEBUI_OIDC_ROLES_CLAIM": "role claim"}, "OPENWEBUI_OIDC_ROLES_CLAIM must be"),
     ({"OPENWEBUI_OIDC_EMAIL_CLAIM": "e mail"}, "OPENWEBUI_OIDC_EMAIL_CLAIM must be"),
     ({"OPENWEBUI_OIDC_USERNAME_CLAIM": "a,b"}, "OPENWEBUI_OIDC_USERNAME_CLAIM must be"),
     ({"OPENWEBUI_OIDC_SCOPES": "email profile"}, "OPENWEBUI_OIDC_SCOPES must be"),

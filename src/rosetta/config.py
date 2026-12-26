@@ -875,6 +875,10 @@ class Settings(BaseSettings):
     # Seconds the alias switch may wait for the staging data collection to report green
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
     ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=172800)
+    # The alias switch takes no snapshot of the index it leaves, and the run ends by deleting those
+    # of every older published index, once each Qdrant peer names the new one
+    # (docs/ingest.md#drop-old-snapshots); false takes one at each switch and deletes none.
+    ingest_drop_old_snapshots: bool = False
     # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
     # shard from one peer's stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.

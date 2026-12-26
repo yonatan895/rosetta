@@ -109,8 +109,27 @@ class PublishFake(PointStore):
         self.collections[collection] = points
         return True
 
+    def list_snapshots(self, collection):
+        return [SimpleNamespace(name=name, size=100, creation_time=None, checksum=None)
+                for name in self.snapshots.get(collection, {})]
+
+    def delete_snapshot(self, collection, name, *, wait=True):
+        return self.snapshots[collection].pop(name, None) is not None
+
+    def get_collections(self):
+        return SimpleNamespace(collections=[SimpleNamespace(name=name) for name in self.collections])
+
     def alias_target_points(self, alias):
         return list(self.collections.get(self.aliases.get(alias, ""), []))
+
+
+def as_peer(fake):
+    """`fake` as the only node of a server, as the generations commands ask it."""
+    from rosetta.ports import QdrantGenerationAdmin
+
+    peer = SimpleNamespace(**{name: getattr(fake, name, pytest.fail) for name in QdrantGenerationAdmin.__protocol_attrs__})
+    peer.cluster_status = lambda: SimpleNamespace(status="disabled")
+    return peer
 
 
 def _publish_env(monkeypatch):
@@ -956,6 +975,36 @@ def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switc
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert builds == [staging] and fake.aliases[ALIAS] == staging
     assert sorted(fake.collections) == names
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_run_that_drops_old_snapshots_takes_none_and_cleans_after_its_result(tmp_path, monkeypatch, capsys, answers):
+    """INGEST_DROP_OLD_SNAPSHOTS: a server that no longer answers when the old index's snapshots should go costs
+    a line, not the run; the next run, which finds nothing to change, deletes them."""
+    from rosetta.ingest import generations
+    from rosetta.ingest.completion import acquire_publish_lock
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    old = fake.aliases[ALIAS]
+    fake.create_snapshot(old)  # by hand
+
+    def client(*_):
+        with pytest.raises(RuntimeError):
+            acquire_publish_lock(progress, ALIAS)
+        return as_peer(fake) if answers else 1 / 0
+
+    monkeypatch.setattr(generations, "_client", client)
+    monkeypatch.setenv("INGEST_DROP_OLD_SNAPSHOTS", "true")
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    said = [json.loads(line)["action"] for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    assert fake.aliases[ALIAS] != old and old in fake.collections
+    assert said.index("publish") < said.index("old_snapshots") and bool(fake.snapshots[old]) != answers
+    answers = True
+    fake.create_snapshot(old)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert not fake.snapshots[old] and fake._snap_counter == 2, "only the two made by hand"
 
 
 def _counting_builds(monkeypatch) -> list[str]:
@@ -5801,6 +5850,19 @@ def test_a_carried_passage_that_live_did_not_seal_is_never_published(
     assert _doc_points(fake, gen2, DOC_B) == _doc_points(fake, gen1, DOC_B)
     embedded = {m["doc_id"] for d in (DOC_A, DOC_B) for m in _doc_markers(fake, gen2, d) if m.get("carried_from") is None}
     assert embedded == ({DOC_A, DOC_B} if where == "live" else {DOC_A})
+
+
+def test_a_build_whose_live_loses_its_control_record_is_never_published_without_the_proof(tmp_path, monkeypatch):
+    """What the build carried can then be compared with nothing: the run ends and nothing is switched."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    _then(monkeypatch, run_ingest, "_run_impl", lambda: fake.collections.update({gen1 + "__completions": []}))
+    with pytest.raises(RuntimeError, match="live build controls"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1
 
 
 def test_a_refused_proof_embeds_again_exactly_the_documents_that_differ(tmp_path, monkeypatch, capsys):
@@ -10693,7 +10755,6 @@ def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_bui
     every chunk and publishes no reuse record."""
     from rosetta.ingest import generations
     from rosetta.ingest.publish import publish_state_path
-    from rosetta.ports import QdrantGenerationAdmin
 
     fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
     _use_embedder(monkeypatch)
@@ -10713,10 +10774,7 @@ def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_bui
     assert _receipt(fake, held)["dense_reuse"] == taken
 
     # The guide's abandon step, over the fake as the one peer.
-    peer = SimpleNamespace(**{name: getattr(fake, name, pytest.fail)
-                              for name in QdrantGenerationAdmin.__protocol_attrs__})
-    peer.cluster_status = lambda: SimpleNamespace(status="disabled")
-    peer.list_snapshots = lambda collection: []
+    peer = as_peer(fake)
     command = ["dispose-unpublished", "--progress", str(progress), "--collection", held]
     plan: list[str] = []
     assert generations.main(command, connect=lambda url: peer, out=plan.append) == 0

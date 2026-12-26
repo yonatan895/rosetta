@@ -581,6 +581,16 @@ def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tampe
     ) is False
     fake.collections[settings.qdrant_collection][0].payload["text"] = original_text
 
+    # The source catalog takes no document without a title: one that lost it on every passage is not complete.
+    stored = fake.collections[settings.qdrant_collection]
+    titles = [point.payload.pop("title") for point in stored]
+    untitled = prefetch_verification_state(fake, settings, text_budget_bytes=text_budget_bytes)
+    assert untitled.verify_doc(
+        fake, settings, "DOC1", sha256="a" * 64, rules_v=rules_v, source_labels="||", source_rev=rev,
+    ) is False
+    for point, title in zip(stored, titles, strict=True):
+        point.payload["title"] = title
+
     extra = fake.collections[settings.qdrant_collection][0].model_copy(update={"id": "extra-point"})
     fake.collections[settings.qdrant_collection].append(extra)
     surplus = prefetch_verification_state(fake, settings, text_budget_bytes=text_budget_bytes)

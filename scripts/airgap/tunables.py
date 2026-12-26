@@ -744,7 +744,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
             acts_with="STATE_OF_PLAY_ENABLED", lifecycle="switch"),
     # What the feedback store also keeps (ADR-0005, live and failed turns; replay of rated answers); the
-    # notice the chart shows Open WebUI's users names it from the switch. model_config.feedback_config
+    # notice the chart shows Open WebUI's users names it from the switch. model_config._store_is_on
     # refuses each without the store.
     Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "
@@ -1123,6 +1123,18 @@ TUNABLES: tuple[Tunable, ...] = (
             "waiting, as before (docs/ingest.md#swap-index-wait).",
             minimum=0, maximum=172800,
             lifecycle="capacity"),
+    # The snapshots of older published indexes, gone with the ingest (docs/ingest.md#drop-old-snapshots).
+    Tunable("INGEST_DROP_OLD_SNAPSHOTS", "bool", False, ("ingest",), "operational",
+            "The alias switch takes no safety snapshot, and the ingest ends by deleting the data "
+            "snapshots of every other published index, those made by hand too, once every Qdrant "
+            "pod names the new index. The indexes stay: they are the way back, a snapshot is "
+            "not. What cannot be deleted costs a log line, never the run, and the next ingest tries "
+            "again; false takes a snapshot at each switch and deletes none, as before "
+            "(docs/ingest.md#drop-old-snapshots).",
+            lifecycle="rollout",
+            exit_evidence="one site ingest with it on whose old_snapshots line says done, and the "
+                          "maintainer's default approval",
+            review_by="2027-02-01"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
             "While a publish run writes points into the new generation it builds (the staging "

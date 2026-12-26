@@ -849,27 +849,30 @@ def test_workers_refuse_a_time_limit_outside_its_range_before_any_start(workers_
     assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
 
 
-def _supervise(tmp_path, script, *limit):
+def _supervise(tmp_path, script, *limit, speed=20):
     worker = tmp_path / "worker.sh"
     worker.write_text("#!/bin/sh\n" + script)
     worker.chmod(0o755)
-    return subprocess.Popen([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
-                             *limit, "--", str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    # A second of its limit or grace takes 50 ms.
+    return subprocess.Popen([sys.executable, "-c", kit.fast_clock(speed), str(kit.WORKERS_BIN), "supervise", *limit, "--",
+                             str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 
 
 @pytest.mark.parametrize("code", [0, 3])
 def test_a_worker_that_ends_within_its_time_limit_keeps_its_exit_code(tmp_path, code):
-    proc = _supervise(tmp_path, f"echo working\nexit {code}\n", "--limit", "30")
+    proc = _supervise(tmp_path, f"echo working\nexit {code}\n", "--limit", "600")
     out, err = proc.communicate(timeout=30)
     assert (proc.returncode, out, err) == (code, "working\n", "")
 
 
 def test_a_worker_past_its_time_limit_gets_sigterm_and_the_supervisor_exits_124(tmp_path):
+    # Between two looks at the disk the limit alone can end the wait.
     began = time.monotonic()
-    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1")
+    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1", "--check-every", "3600", speed=1)
     _, err = proc.communicate(timeout=30)
-    assert proc.returncode == 124 and time.monotonic() - began < 10  # SIGTERM ended it, not the grace
+    assert proc.returncode == 124 and time.monotonic() - began < 10
+    # rc 143: SIGTERM ended it, not the kill after the grace.
     assert err == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 143)\n"
 
 
@@ -877,10 +880,10 @@ def test_a_worker_that_ignores_sigterm_is_killed_with_what_it_started_after_the_
     pids = tmp_path / "pids"
     # The worker and its background child ignore SIGTERM, as a hung job might.
     proc = _supervise(tmp_path, f"trap '' TERM\nsleep 300 &\necho $$ $! > {pids}\nsleep 300\n",
-                      "--limit", "1", "--grace", "1")
+                      "--limit", "10", "--grace", "1")
     _, err = proc.communicate(timeout=30)
     assert proc.returncode == 124
-    assert err.splitlines()[-1] == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 137)"
+    assert err.splitlines()[-1] == "mfr-agent-workers: worker stopped at its time limit of 10 s (worker rc 137)"
     worker, background = map(int, pids.read_text().split())
     assert _gone(worker) and _gone(background), "a process of the stopped worker survived the limit"
 
@@ -888,11 +891,13 @@ def test_a_worker_that_ignores_sigterm_is_killed_with_what_it_started_after_the_
 def test_a_signal_to_the_supervisor_reaches_the_worker_and_is_not_a_time_limit(tmp_path):
     ready = tmp_path / "ready"
     proc = _supervise(tmp_path, f"trap 'echo got-term; exit 143' TERM\n: > {ready}\nwhile :; do sleep 0.1; done\n",
-                      "--limit", "60")
-    for _ in range(100):
+                      "--limit", "600")
+    for _ in range(1000):
         if ready.exists():
             break
-        time.sleep(0.05)
+        time.sleep(0.005)
+    while not int(re.search(r"SigCgt:\s*(\w+)", Path(f"/proc/{proc.pid}/status").read_text())[1], 16) >> (signal.SIGTERM - 1) & 1:
+        time.sleep(0.005)
     proc.send_signal(signal.SIGTERM)  # what hc kill sends the terminal's program
     out, err = proc.communicate(timeout=30)
     assert (proc.returncode, out, err) == (143, "got-term\n", "")
@@ -1189,27 +1194,27 @@ exec "$REAL_GIT" "$@"
 """
 
 
-@pytest.mark.parametrize("fail", ["bundle-exit", "bundle-missing", "bundle-empty", "bundle-garbage", "diff-exit",
-                                  "ls-files-exit"])
-def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning, fail):
+def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning):
     ctx = pruning
     tree, briefs = ctx["worktrees"] / "w-ahead", ctx["briefs"]
     head = _git(tree, "rev-parse", "HEAD")
     shim = ctx["tmp"] / "git"
     shim.write_text(ARCHIVE_GIT)
     shim.chmod(0o755)
-    ctx["env"].update(GIT_FAIL=fail, REAL_GIT=shutil.which("git"))
+    ctx["env"].update(REAL_GIT=shutil.which("git"))
     evidence = {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))}
-    refused = _prune(ctx, "--force", "w-ahead")
-    assert refused.returncode == 1, refused.stdout + refused.stderr
-    assert "worker=w-ahead pruned=no reason=failed" in refused.stdout.splitlines()
-    assert refused.stderr == ("mfr-agent-workers: the archive of w-ahead does not hold what only its tree holds; "
-                              "nothing of it was removed\n")
-    # Everything is in place: the tree with its commit, the branch at it, the evidence, and no archive or record.
-    assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head
-    assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
-    assert {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))} == evidence
-    assert [p.name for p in (ctx["state"] / "archive").iterdir() if "w-ahead" in p.name] == []
+    for fail in ("bundle-exit", "bundle-missing", "bundle-empty", "bundle-garbage", "diff-exit", "ls-files-exit"):
+        ctx["env"]["GIT_FAIL"] = fail
+        refused = _prune(ctx, "--force", "w-ahead")
+        assert refused.returncode == 1, (fail, refused.stdout, refused.stderr)
+        assert "worker=w-ahead pruned=no reason=failed" in refused.stdout.splitlines(), fail
+        assert refused.stderr == ("mfr-agent-workers: the archive of w-ahead does not hold what only its tree holds; "
+                                  "nothing of it was removed\n"), fail
+        # Everything is in place: the tree with its commit, the branch at it, the evidence; no archive or record.
+        assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head, fail
+        assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head, fail
+        assert {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))} == evidence, fail
+        assert [p.name for p in (ctx["state"] / "archive").iterdir() if "w-ahead" in p.name] == [], fail
     # The cause gone, the next ordinary forced prune archives the commit and removes the worker.
     del ctx["env"]["GIT_FAIL"]
     done = _prune(ctx, "--force", "w-ahead")
@@ -1397,15 +1402,13 @@ def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning
     assert not (ctx["briefs"] / f"{name}.meta.json").exists()
 
 
-@pytest.mark.parametrize("damage", ["truncated", "corrupt", "wrong-pack"])
-def test_a_resumed_forced_prune_keeps_the_branch_when_its_bundle_is_truncated_or_corrupt(pruning, damage):
+def test_a_resumed_forced_prune_keeps_the_branch_when_its_bundle_is_truncated_or_corrupt(pruning):
     ctx = pruning
     repo = ctx["repo"]
     head = _git(ctx["worktrees"] / "w-ahead", "rev-parse", "HEAD")
     other_bundle = ctx["tmp"] / "other.bundle"
-    if damage == "wrong-pack":
-        _git(repo, "bundle", "create", "-q", str(other_bundle), "refs/heads/agents/w-done",
-             f"^{json.loads((ctx['briefs'] / 'w-done.meta.json').read_text())['base']}")
+    _git(repo, "bundle", "create", "-q", str(other_bundle), "refs/heads/agents/w-done",
+         f"^{json.loads((ctx['briefs'] / 'w-done.meta.json').read_text())['base']}")
     shim = ctx["tmp"] / "git"
     shim.write_text(KILL_AT_BRANCH_DELETE)
     shim.chmod(0o755)
@@ -1414,23 +1417,20 @@ def test_a_resumed_forced_prune_keeps_the_branch_when_its_bundle_is_truncated_or
     assert killed.returncode == -signal.SIGKILL
     del ctx["env"]["KILL_PRUNE"]
     first = _archive(ctx, "w-ahead")
-    bundle = first / "commits.bundle"
-    data = bundle.read_bytes()
-    if damage == "truncated":
-        bundle.write_bytes(data[:-40])
-    elif damage == "corrupt":
-        buf = bytearray(data)
-        buf[-10] ^= 0xFF
-        bundle.write_bytes(bytes(buf))
-    else:
-        header, _, _ = data.partition(b"\n\n")
-        _, _, other_pack = other_bundle.read_bytes().partition(b"\n\n")
-        bundle.write_bytes(header + b"\n\n" + other_pack)
-    resumed = _prune(ctx)
-    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
-    assert "worker=w-ahead pruned=no reason=archive-incomplete" in resumed.stdout.splitlines()
-    assert json.loads((first / "prune.json").read_text())["state"] == "abandoned-archive-incomplete"
-    assert _git(repo, "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+    record, data = (first / "prune.json").read_bytes(), (first / "commits.bundle").read_bytes()
+    flipped = bytearray(data)
+    flipped[-10] ^= 0xFF
+    header, _, _ = data.partition(b"\n\n")
+    _, _, other_pack = other_bundle.read_bytes().partition(b"\n\n")
+    for damage, held in (("truncated", data[:-40]), ("corrupt", bytes(flipped)),
+                         ("wrong-pack", header + b"\n\n" + other_pack)):
+        (first / "prune.json").write_bytes(record)  # as the killed prune left it
+        (first / "commits.bundle").write_bytes(held)
+        resumed = _prune(ctx)
+        assert resumed.returncode == 0, (damage, resumed.stdout, resumed.stderr)
+        assert "worker=w-ahead pruned=no reason=archive-incomplete" in resumed.stdout.splitlines(), damage
+        assert json.loads((first / "prune.json").read_text())["state"] == "abandoned-archive-incomplete", damage
+        assert _git(repo, "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head, damage
     # Once a person forces the tree-less branch, a fresh complete bundle archives the commits and frees the name.
     forced = _prune(ctx, "--force", "w-ahead")
     assert forced.returncode == 0, forced.stdout + forced.stderr
