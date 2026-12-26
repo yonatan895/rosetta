@@ -213,7 +213,7 @@ def text_of(data: bytes) -> str:
 
 
 @pytest.mark.parametrize("asked", [
-    {"path": "pay/PayRun.class"}, {"path": "/a/../PayRun.class"}, {"path": "//'PROD.LOAD'"}, {"path": "/a/*.class"}, {"path": "/a b.jar"},
+    {"path": "pay/PayRun.class"}, {"path": "/a/../PayRun.class"}, {"path": "//'PROD.LOAD'"}, {"path": "/a/*.class"}, {"path": "/a b.jar"}, {"path": "/ä.jar"},
     {"path": "/a.jar\r\nDELE x"}, {"path": "/a/"}, {"path": "/" + "a" * 1023}, {"class": "a..B"}, {"class": "A;B"}, {"method": "a b("}, {"line": -1},
     {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"},
 ], ids=lambda asked: "-".join(f"{name}={str(value)[:12]!r}" for name, value in asked.items()))
