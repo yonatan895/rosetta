@@ -225,6 +225,8 @@ def test_a_connection_that_breaks_at_any_request_is_no_finding(site):
     seen, told = collections.Counter(), 0
     for number, request in enumerate(requests, 1):
         kind = re.sub(r"[^. /']*(?:J\w{7}|JOB\d+)[^. /']*", "*", request)
+        if site.z:  # one file of the output and one data set stand for all of them: over FTP each has its turn, and what asks for them is the same
+            kind = re.sub(r"files/\d+|(?<=DELETE /zosmf/restfiles).*", "", kind)
         seen[kind] += 1
         if not (CHANGES.match(request) or re.match("LIST|RETR|GET", request)) or seen[kind] > (1 if site.z else 2):
             continue
