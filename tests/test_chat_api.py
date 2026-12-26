@@ -3806,6 +3806,8 @@ def test_the_gate_decides_every_request_at_every_deployment_as_the_rule_does(sea
         decided[cell] = (200, entry.tag is not None and (named or not entry.research), named,
                          "manuals_search" in entry.catalogue)
     assert [_matrix_id(cell) for cell in cells if decided[cell] != _matrix_rule(*cell)] == []
+    read_one = SimpleNamespace(live_read=True, sources_refused=("zos",))
+    assert not app_mod._permitted(read_one, frozenset({"other"}), "zos", None)
 
 
 # The turns that are sent: the ordinary read, a turn in the mode and an explicit false, each as admitted and

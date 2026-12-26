@@ -657,7 +657,7 @@ def test_job_status_exact_target_and_prefix_allowlist_guardrails() -> None:
     fake.jes_lines = list(JES_FIXTURE)
     for cfg, asked, code in (
         ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"),
-        ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
+        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
         ({"jes_jobname_prefixes": (), "jes_owner_prefixes": ()}, {"job_id": "JOB00123"}, "denied:"),
     ):
         refused = bridge.job_status(_jes(fake, **cfg), **asked)
@@ -1237,6 +1237,7 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
     assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
     for end in range(len(text)):  # the byte cap may cut anywhere
         assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
+    assert "QX" not in bridge._screen_part(b"//SYSIN DD *\nUSR\nQXJZ\n", "ascii", final=False)
     stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
     for start in range(len(stream)):  # and so may the start of a tail
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
@@ -2687,7 +2688,7 @@ async def test_a_calls_deadline_counts_its_wait_for_a_session_slot() -> None:
 # ------------------------------------------- D4 Point 2: bearer caller auth
 
 
-def test_http_bearer_caller_auth_and_healthz() -> None:
+def test_http_bearer_caller_auth_and_healthz(monkeypatch) -> None:
     client = TestClient(server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="top-secret-token\n"))
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     health = client.get("/healthz")  # reachable for kubelet probes without a token
@@ -2698,6 +2699,9 @@ def test_http_bearer_caller_auth_and_healthz() -> None:
         assert refused.json() == {"code": "unauthorized", "message": "a valid bridge token is required"}
     ok = client.post("/mcp", json=listed, headers={"Authorization": "Bearer top-secret-token"})  # without the line end
     assert ok.status_code == 200 and [t["name"] for t in ok.json()["result"]["tools"]] == ["dataset_read"]
+    monkeypatch.setattr(server, "handle_request", lambda *_a, **_k: {}["QTNAME"])
+    broken = client.post("/mcp", json=listed, headers={"Authorization": "Bearer top-secret-token"})
+    assert broken.json()["error"]["message"] == "internal error"
     with pytest.raises(RuntimeError, match="MCP_BRIDGE_AUTH_TOKEN"):
         server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="   ")
 
@@ -2886,7 +2890,7 @@ PROBE_LIST = [
     "         001 JES2              A JESJCL          100",
     "         002 JES2              A JESMSGLG        120",
     "         003 JES2              A JESYSMSG         80",
-    "3 spool files",
+    "3 spool files", "MRKJOBQ  JOB99999 MRKOWNQ  OUTPUT A        RC=0000",
 ]
 JOB_LOG = (
     b"1                    J E S 2  J O B  L O G  --  S Y S T E M  MRKSYSQ  --\r\n"
@@ -3930,7 +3934,8 @@ def test_without_a_list_every_cataloged_name_is_shown_and_a_list_without_an_answ
     assert ask("GUESS.**") == REFUSED
     assert ask("GUESS.*.LIB") == HELD == host.read("PAY.SECRET.DATA")
     # What is opened to the security product is one kind of data, not the other.
-    assert not bridge._matches_jes_prefixes(host.cfg, "PAYROLL", "READER")
+    for cfg in (host.cfg, _config(jes_owner_prefixes=("BRIDGE",))):
+        assert not bridge._matches_jes_prefixes(cfg, "PAYROLL", "READER")
     with pytest.raises(bridge._DeniedError):
         bridge._check_dataset_policy(_config(**_OPEN_JOBS), "PAY.SECRET.DATA")
 

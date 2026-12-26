@@ -60,7 +60,7 @@ def test_an_unreadable_document_still_fills_its_folder(tmp_path):
     assert access_labels.read(tmp_path, [], unread=[path]).by_sha == {}
 
 
-def test_the_store_questions_hold_on_the_clients_own_filters():
+def test_the_store_questions_hold_on_the_clients_own_filters(monkeypatch):
     """A chunk without the field differs from every label and is set like any other; a
     generation written before the field holds no labels, so a missing file is accepted over it."""
     client = QdrantClient(":memory:")
@@ -80,3 +80,6 @@ def test_the_store_questions_hold_on_the_clients_own_filters():
         {"sha256": "b" * 64, "text": "t2", "access_label": "everyone"}]
     with pytest.raises(AccessLabelsError, match="is missing"):
         access_labels.require_file(client, "c", absent)
+    monkeypatch.setattr(client, "set_payload", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match="did not read back"):
+        access_labels.apply(client, "c", AccessLabels(True, {"a" * 64: "two"}))
