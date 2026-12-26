@@ -194,7 +194,9 @@ def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, t
         times = times if what != "logon" else 0  # the connector sends no other one before an operator acts
     if state != "passed":
         goal.says(lambda rig: rig.order("stop"))
-    for refusing.ended in (False, False, True):
+    # What is deleted and listed is what a day of tidying asks for: there the next day counts anew. A connector that stopped logons asks for nothing.
+    days = (False,) if what == "logon" else (False, False, True) if what in ("delete", "delete_output", "under", "named") else (False, True)
+    for refusing.ended in days:
         page = goal.tidies_for_a_day()
         sent, logons = refusing.since()
         assert max(sent.values(), default=0) <= 1 and logons <= 5
@@ -203,8 +205,8 @@ def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, t
 
 
 def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_often_the_worker_starts_anew(site, tmp_path, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("rosetta.goals.goal.SILENT_S", 300.0)
-    goal = Goal(site, tmp_path / "goal", look_s=300.0)
+    monkeypatch.setattr("rosetta.goals.goal.SILENT_S", 600.0)
+    goal = Goal(site, tmp_path / "goal", look_s=600.0)
     goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))
     for step in (agree, lambda rig: rig.order("answer", text="go on")):
         if site.z:
@@ -214,7 +216,7 @@ def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_of
         began, goal.pages = run_service.time.passed, []
         state, page = goal.says(step)
         assert state == "paused" and "Nothing was learned from SYSA for 60 minutes, because its connector has no working connection to it." in page
-        assert 3600 < run_service.time.passed - began < 4500
+        assert 3600 < run_service.time.passed - began < 4900
         assert len({found for one in goal.pages if (found := one.partition("Nothing was learned from SYSA since ")[2][:20])}) == 1, "the same hour for each"
     site.zos.replies.clear()
     if site.z:
