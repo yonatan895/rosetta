@@ -5270,9 +5270,9 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
 
     # Bounded scroll counts across commit, seal, and verify_all_complete with build_source_catalog:
     # No N+1 per-document scrolls.
-    # Beside the page scans, the access label step asks one question of one point per label.
+    # Beside the page scans, the access label step and the last check each ask one question of one point per label.
     label_question = [c for c in fake.scroll_calls if c[0] == published and c[2] == 1]
-    assert len(label_question) == 1, label_question
+    assert len(label_question) == 2, label_question
     data_scrolls = [c for c in fake.scroll_calls if c[0] == published and c[2] != 1]
     assert len(data_scrolls) <= 3, f"expected <=3 data scrolls, got {len(data_scrolls)}: {data_scrolls}"
     assert all(c[2] == 500 for c in data_scrolls), f"expected page_size=500, got {[c[2] for c in data_scrolls]}"
@@ -9637,6 +9637,33 @@ def test_a_listed_folder_whose_documents_moved_away_refuses_before_any_write(tmp
         with pytest.raises(RuntimeError, match="line 2: folder first holds no document"):
             _run_main(monkeypatch, corpus, progress, *extra)
     assert writes == [] and fake.aliases[ALIAS] == live
+
+
+@pytest.mark.parametrize("after", ["the label step", "the seal"])
+def test_a_label_that_breaks_after_it_was_set_is_not_published(tmp_path, monkeypatch, after):
+    """One passage of a restricted document falls back to `everyone`. The run ends without a switch, and the
+    same command sets the label, embeds nothing and publishes."""
+    from rosetta.ingest import access_labels, run_ingest
+
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[everyone]\nfirst\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    parsed = _capture_parses(monkeypatch)
+
+    def fall_back():
+        stored = fake.collections[_recorded(progress)["staging"]]
+        next(p for p in stored if p.payload["doc_id"] == DOC_A).payload["access_label"] = "everyone"
+
+    with monkeypatch.context() as broken:
+        _then(broken, *((access_labels, "apply") if after == "the label step" else (run_ingest, "data_seal")), fall_back)
+        with pytest.raises(RuntimeError, match="an access label did not read back from .*; run again"):
+            _run_main(broken, corpus, progress)
+    assert fake.aliases[ALIAS] == gen1
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == []
+    assert _labels(fake, gen2) == {DOC_A: "team-b", DOC_B: "team-b", DOC_C: "everyone"}
 
 
 def test_a_rerun_that_only_finishes_a_switch_says_its_labels_are_outdated(tmp_path, monkeypatch, capsys):

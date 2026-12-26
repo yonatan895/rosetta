@@ -562,6 +562,9 @@ under none has `everyone`.
   because the seal covers it.
 - One writer: `payload.point_payload` stores `everyone`, and the stage `access_labels` sets every
   other label after the last document and before the seal.
+- Read back after the seal, before the switch: a passage without its document's label ends the run
+  with `an access label did not read back from …; run again`. The same command sets it and embeds
+  nothing.
 - A point without the field is older than the field, never open to all. A later filter must refuse
   it.
 - The run refuses (`access_labels_refused`) where documents would become `everyone` unnoticed: a

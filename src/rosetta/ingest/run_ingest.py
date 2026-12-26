@@ -3822,6 +3822,8 @@ def _build_and_cut_over(
                 f"staging {staging!r} incomplete for {len(problems)} path(s) "
                 f"(e.g. {problems[0]!r}) — alias untouched, {live!r} still live."
             )
+        if not sealed and access_labels.differ(client, staging, res.access):
+            raise RuntimeError(f"an access label did not read back from {staging!r}; run again")
     # Stale-candidate guard (issue #405 R2): the alias must still resolve to
     # the live generation observed before the build. A publisher that another
     # writer (different lock path or host) overtook refuses instead of

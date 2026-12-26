@@ -4617,3 +4617,12 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 An access label that breaks in a new index is found before the switch (proposed 2026-12-26)
+
+- If a stored access label broke after the ingest had set it, the index went live with the wrong label. Now the ingest ends with
+  `an access label did not read back from …; run again`, and the same command sets the label and embeds nothing. No search looks at labels yet.
+- What to do after `stored build content does not match its seal` stands in the [table of last log lines](install_and_ops.md#refusals-and-recovery).
+- You do nothing.
+
+Nothing is removed from the extension surface.
