@@ -130,7 +130,7 @@ P-0268:  performed at 0236
 0268 MOVE 'DONE  ' TO W+028(X6)
 END P-0268
 
-Fields in these lines, with the value they have at first; constant = no statement of this program changes it:
+Fields in these lines, with the value they have at first; it can be another one by then:
  W+010(P4)
  W+010(X*)
  W+020(X8)
@@ -144,7 +144,7 @@ Fields in these lines, with the value they have at first; constant = no statemen
              "Calls: 'QTSTSUB' at 0248", "P-0222, 6 lines: PERFORM P-0268; CALL 'QTSTSUB'; GOBACK", "P-0268, 1 line, performed at 0236:")),
     (1, {"show": "place", "offset": "236"}, (
         ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
-        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement of this program sets it or its address\n",
+        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement that sets it was found, nor one that sets its address\n",
         "\nIt stands in P-0222, with which the program begins.\n")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
@@ -239,20 +239,14 @@ def test_an_item_that_stands_in_the_module_is_named_and_not_told_by_its_first_va
 """ in text and "\n W+010(X8) VALUE 'NOT RUN '\n" in text and text.count("NOT RUN") == 1, text
 
 
-@pytest.mark.parametrize(("still", "called", "code", "line"), [
-    (0x80, "", "D20780188010", " W+010(X8) VALUE 'NOT RUN ' constant\n"),
-    # LA and ST of its address; CALL with the pointer.
-    (0x80, "QTSTSUB", "41208010 50208020" + cobol_call("41208020") + "D20780188010", " W+010(X8) VALUE 'NOT RUN '\n"),
-    # MOVE to an entry, by number, of a table that begins 36 K in front of the item, and of one that begins behind it.
-    (0x9080, "", "48308028 4C30A00E 41508028 1A53 D20750008018 58609150 D20780186010", " W+9010(X8) VALUE 'NOT RUN '\n"),
-    (0x80, "", "48308028 4C30A00E 41508020 1A53 D20750008018 D20780188010", " W+010(X8) VALUE 'NOT RUN '\n"),
-    # A command to CICS and a statement of SQL whose blocks tell nothing.
-    (0x80, "DFHEI1", cobol_call("41208018", "41208028") + "D20780188010", " W+010(X8) VALUE 'NOT RUN '\n"),
-    (0x80, "DSNHLI", cobol_call("41208018") + "D20780188010", " W+010(X8) VALUE 'NOT RUN '\n"),
-], ids=["nothing-writes-it", "a-pointer-to-it-is-given-away", "a-table-in-front-is-filled", "a-table-behind-is-filled", "beside-an-unread-command", "beside-unread-sql"])
-def test_a_first_value_is_constant_only_if_no_statement_can_change_it(still: int, called: str, code: str, line: str) -> None:
-    text, _, _ = _call(enterprise_cobol(still=still, code=code, constants="0008", called=called), show="part")
-    assert line in text, text
+@pytest.mark.parametrize(("called", "code"), [
+    ("", ""),
+    # CALL 'QTSTSUB' USING BY CONTENT ADDRESS OF the item: the program that is called can change it.
+    ("QTSTSUB", "41208010 5020D1D0" + cobol_call("4120D1D0")),
+], ids=["nothing-writes-it", "its-address-is-passed-on"])
+def test_a_first_value_is_never_called_constant(called: str, code: str) -> None:
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=code + "D20780188010", constants="0008", called=called), show="part")
+    assert " W+010(X8) VALUE 'NOT RUN '\n" in text and "with the value they have at first; it can be another one by then:" in text and "constant" not in text, text
 
 
 CICS_LINE = "F0F0F3F0F6F04040"  # the number of the line, behind the code of a command
@@ -260,12 +254,12 @@ CICS_LINE = "F0F0F3F0F6F04040"  # the number of the line, behind the code of a c
 
 @pytest.mark.parametrize(("called", "code", "constants", "said"), [
     # AP
-    ("", "FA3280107001", "", " W+010(P4)\n    no other statement of this program sets it\n"),
+    ("", "FA3280107001", "", " W+010(P4)\n    no other statement that sets it was found\n"),
     # SET ADDRESS OF, by L and ST; MOVE from the item.
     ("", "58208010 50209134 58709134 D20780207000", "", " L1+000(X8)\n    0222 SET ADDRESS OF L1 TO W+010(B4)\n"),
     ("DFHEI1", "D2108000A00E" + cobol_call("41208000", "41208018", "41209134") + "58709134 D20780207000", "0602F0000701000000" + CICS_LINE,
      " L1+000(X8)\n    0222 EXEC CICS READ DATASET(W+018(X8)) SET(ADDRESS OF L1) END-EXEC ?\n"),
-    ("DSNHLI", cobol_call("41208018") + "D20780208010", "", " W+010(X8)\n    no statement that was read sets it\n"),
+    ("DSNHLI", cobol_call("41208018") + "D20780208010", "", " W+010(X8)\n    no statement that sets it was found\n"),
 ], ids=["the-statement-itself", "set-address-of", "cics-set-address-of", "beside-unread-sql"])
 def test_what_can_set_an_item_of_a_cobol_program_is_told_or_left_open(called: str, code: str, constants: str, said: str) -> None:
     text, _, _ = _call(enterprise_cobol(code=code, constants=constants, called=called), show="place", offset=f"{0x222 + len(bytes.fromhex(code)):X}")

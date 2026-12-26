@@ -276,8 +276,8 @@ def fields(x: Any) -> list[Expr]:
 REACH = 1 << 31  # of a write whose length is not known: all that stands behind its beginning
 
 
-def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item | None, str, int, int, tuple[Any, ...]]]:
-    """(statement, area, offset, length, subscripts) for all that a statement writes or gives away; no statement: what the runtime sets"""
+def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item, str, int, int, tuple[Any, ...]]]:
+    """(statement, area, offset, length, subscripts) for all that a statement writes or gives away"""
     for i in items:
         if i.kind == "store":
             yield i, i.area, i.off, len(i.cells), i.idx
@@ -297,23 +297,16 @@ def writes(l: Lift, items: list[Item]) -> Iterator[tuple[Item | None, str, int, 
                     yield i, w[0], w[1], 0, ()
             for f in fields([vars(i), i.sql.given + i.sql.used if i.kind == "sql" and i.sql.ok else ()]):
                 yield i, f[1], f[2], f[4], f[5]
-            if i.kind == "io" and i.verb in ("READ", "RETURN") and i.file is not None:
+            if i.kind == "io" and i.verb == "READ" and i.file is not None:
                 yield i, "F:" + i.file.dd, 0, 0, ()
+            for area in l.sorts if i.kind == "io" and i.verb == "RETURN" else ():
+                yield i, area, 0, 0, ()
             for file in [f for f, _ in i.files] if i.kind in ("open", "close") else [i.file] if i.kind == "io" else []:
                 w = file is not None and file.status and spot(l, *file.status)
                 if w:
                     yield i, w[0], w[1], 2, ()
             if i.kind == "sql" and i.sql.ok and i.sql.sqlca:
                 yield i, i.sql.sqlca[1], i.sql.sqlca[2], 136, ()
-    for file in l.p.files:
-        w = file.status and spot(l, *file.status)
-        if w:
-            yield None, w[0], w[1], 2, ()
-        if file.depending:
-            yield None, file.depending[0], file.depending[1], 4, ()
-    for s in l.sorts.values():
-        for f in fields(s.length):
-            yield None, f[1], f[2], f[4], f[5]
 
 
 def meets(o: int, size: int, idx: tuple[Any, ...], off: int, n: int, reach: int) -> bool:
@@ -324,34 +317,6 @@ def meets(o: int, size: int, idx: tuple[Any, ...], off: int, n: int, reach: int)
     if not step:
         return off + n > o and off < o + size
     return off + n > o and off < o + reach and ((off - o) % step < size or (o - off) % step < n)
-
-
-def understood(l: Lift, body: list[str]) -> bool:
-    """Is every store of the program known? Not with one doubtful line or remark, a program inside this one, or a field that a file names for a use not known here."""
-    p = l.p
-    return not (
-        any(x.endswith("?") for x in body)
-        or any(x.startswith("?") for x in program(p)[2:] + counts(p, body) + broken(l))
-        or not {"nested program", "EXTERNAL"}.isdisjoint(p.other)
-        or "VSAM relative" in p.uses
-        or any(f.more for f in p.files)
-    )
-
-
-class Written:
-    """Where the program's statements can write, and what they give away. Only what nothing of all this can reach is told as constant: a number of
-    an entry can be wrong when the program runs, so that a store with a subscript reaches all of its area."""
-
-    def __init__(self, l: Lift, items: list[Item], sure: bool) -> None:
-        self.places: dict[str, list[tuple[int, int, Item | None]]]
-        self.sure, self.places = sure, {}
-        for i, area, off, n, idx in writes(l, items) if sure else ():
-            low = -REACH if any(x[0][0] != "len" for x in idx) else off
-            self.places.setdefault(area, []).append((low, off + n if n and not idx else REACH, i))
-
-    def reached(self, area: str, off: int, n: int, but: Item | None = None) -> bool:
-        """Can a statement, other than but, change one of the n bytes at off? True also where that is not known."""
-        return not self.sure or any(a < off + (n or 1) and off < b and (i is not but or i is None) for a, b, i in self.places.get(area, ()))
 
 
 def pressed(l: Lift, items: list[Item], known: Known) -> dict[Expr, str]:
@@ -379,7 +344,7 @@ def spot(l: Lift, cell: int, off: int) -> Any:
     return l.area(("p", w[1], w[2] + off, ())) if w and w[0] == "p" else None
 
 
-def data(l: Lift, t: Text, items: list[Item], writes: Written) -> dict[Expr, str]:
+def data(l: Lift, t: Text, items: list[Item]) -> dict[Expr, str]:
     """every field that a statement names, and every field that has a first value"""
     known, rows, every = Known(l), {}, {}
     keys = pressed(l, items, known)
@@ -426,8 +391,6 @@ def data(l: Lift, t: Text, items: list[Item], writes: Written) -> dict[Expr, str
         if b is not None:
             group = n > 24 and rows[r] == "X" and len(set(b)) > 1 and not printable(b) and parts(place)
             s += " VALUE " + ("in its parts below" if group else value(t, b, rows[r]))
-            if n and not writes.reached(area, off, n):
-                s += " constant"
             if n == 1 and (area, off) in keys:
                 s += f" (key {keys[area, off]})"
         if r in every:

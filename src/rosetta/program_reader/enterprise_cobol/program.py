@@ -95,7 +95,6 @@ class File:
     keys: Any
     kind: Any
     longest: Any
-    more: bool  # it names a field whose use is not known here: a relative key, a second status
     name: Any
     number: Any
     recfm: Any
@@ -280,7 +279,6 @@ def file(p: Program, o: int) -> File:
     if o + 0x3C in p.m.relocs:
         c, off, _kind = locator(p, p.word(o + 0x3C))
         f.status = (c, off)
-    f.more = any(o + d in p.m.relocs for d in range(0x40, 0xA0, 4) if d != 0x50)
     return f
 
 

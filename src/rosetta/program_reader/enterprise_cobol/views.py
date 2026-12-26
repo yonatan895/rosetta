@@ -99,8 +99,7 @@ class View:
         self.t = w.t
         clock.phase(1)
         self.files = head.files(self.l, self.t, self.s.items)
-        self.writes = head.Written(self.l, self.s.items, head.understood(self.l, [str(r) for r in self.rows]))
-        self.data = head.data(self.l, self.t, self.s.items, self.writes)
+        self.data = head.data(self.l, self.t, self.s.items)
         self.keys: list[int] = []  # for each line the smallest offset from there on
         low = p.end - p.base
         for r in reversed(self.rows):
@@ -171,7 +170,7 @@ class View:
             if what.startswith("CALL "):
                 said = self.data.get(r.fields[0], "") if r.fields and not what.startswith("CALL '") else ""
                 value = re.search(r" VALUE ('[^']*')", said)
-                to = what[5:] + (f" = {value.group(1)}{'' if said.endswith('constant') else ' at first'}" if value else "")
+                to = what[5:] + (f" = {value.group(1)} at first" if value else "")
                 calls.setdefault(brief(r, to), []).append(r.at)
             elif what.startswith("EXEC CICS"):
                 cics.setdefault(brief(r, what[10:] + self.operand(r) or "?"), []).append(r.at)
@@ -182,13 +181,13 @@ class View:
                 yield title, found
 
     def operand(self, r: Row) -> str:
-        """the file, map or program of a command, by its name where a constant holds that"""
+        """the file, map or program of a command, by the name that its field holds at first"""
         m = WITH.search(r.text)
         if m is None:
             return ""
         said = next((x for x in (self.data.get(k, "") for k in r.fields) if x.startswith(m.group(1) + " ")), "")
-        value = re.search(r" VALUE ('[^']*')( constant)?$", said)
-        return " " + (value.group(1) + ("" if value.group(2) else " at first") if value else m.group(1))
+        value = re.search(r" VALUE ('[^']*')$", said)
+        return " " + (value.group(1) + " at first" if value else m.group(1))
 
     def paragraphs(self) -> list[tuple[int, str]]:
         """(offset, what leads there and what it does), one line for each"""
@@ -265,7 +264,7 @@ class View:
     def named(self, fields: dict[Any, None], room: int) -> list[str]:
         """the lines of the data for the fields of a part"""
         said = [self.data[k] for k in sorted((k for k in fields if k in self.data), key=lambda k: ("WSLF".find(k[0][0]), k[0], k[1], -k[2]))]
-        out = ["", "Fields in these lines, with the value they have at first; constant = no statement of this program changes it:"]
+        out = ["", "Fields in these lines, with the value they have at first; it can be another one by then:"]
         room -= len(out[1]) + 40
         for n, line in enumerate(said):
             room -= len(line) + 2
@@ -410,11 +409,10 @@ class View:
             if len(found) > SETTERS:
                 out.append(f"    and {len(found) - SETTERS} more, at " + listed([place_of(r) for _, r in found[SETTERS:]], 30))
             if not found:
-                known = not self.writes.reached(*key, self.rows[n].item)
-                who = f"no {'other ' * (n in setters)}statement {'of this program' if known else 'that was read'} sets it"
+                who = f"no {'other ' * (n in setters)}statement that sets it was found"
                 if key[0][0] == "L":
                     given = int(key[0][1:]) in getattr(self.p, "using", {}).values()
-                    who += "; the program that calls this one gives it" if given else " or its address"
+                    who += "; the program that calls this one gives it" if given else ", nor one that sets its address"
                 out.append(f"    {who}")
         names = [r.text[2:-1] for r in self.rows[: n + 1] if r.at is None and r.text.startswith("P-")]
         if names:
@@ -427,6 +425,7 @@ class View:
     def setters(self, key: Expr, reach: int) -> list[int]:
         """the lines whose statements write any byte of a field, the nearest in front of the others"""
         area, off, n = key
+        area, off = next(((a, off + s.front) for a, s in self.l.sorts.items() if "F:" + s.dd == area), (area, off))  # the record of a sort is shown under its file
         items = {id(i) for i, a, o, size, idx in head.writes(self.l, self.s.items) if a == area and head.meets(o, size, idx, off, n or 1, reach)}
         return [m for m, r in enumerate(self.rows) if r.item is not None and id(r.item) in items]
 
