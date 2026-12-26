@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
-from rosetta.program_reader import cobol, flow, instructions, statements
+from rosetta.program_reader import cobol, enterprise_cobol, flow, instructions, statements
 from rosetta.program_reader.load_module import Module, Section, ebcdic
 from rosetta.program_reader.statements import OPENED, SERVICES
 
@@ -30,6 +30,9 @@ LINE_MAX = 160
 LINES_MAX = 200  # of one part
 NOT_SET = "set by nothing seen here"
 GOES_ON_ROOM = 120  # characters kept for the line that says where a part goes on
+COBOL_ROOM = 6000  # characters of the overview of one COBOL program
+COBOLS_ROOM = 30_000  # of all of them together
+NOT_UNDERSTOOD = "A COBOL compiler made it, but the reader for COBOL does not understand this program: it is told as instructions."
 FOLLOW_MAX = 320_000  # bytes of sections that one overview looks through
 SHOWN_MAX = 60  # sections and names of one list
 LIST_MAX, TEXTS_MAX = 40, 25  # kinds of calls and statements; texts
@@ -58,14 +61,22 @@ def _places(found: Mapping[str, Sequence[str]]) -> list[str]:
 class Text:
     """The sections of one module, each followed when it is first asked for."""
 
-    def __init__(self, m: Module) -> None:
-        self.m = m
+    def __init__(self, m: Module, until: float | None = None) -> None:
+        """`until`: the time after which a COBOL program is told as far as it was read."""
+        self.m, self.until = m, until
         self.cells = {r.at: r for r in m.constants}
         self.entries = {at: name for name, at in m.labels.values()} | {s.at: s.name for s in m.sections.values() if s.name and s.length}
         self.dcbs = set(flow.file_blocks(m.text))
         self.flow = functools.cache(self._flow)
         self.returns = functools.cache(self._returns)
         self.cobol = functools.cache(self._cobol)
+        self.as_cobol = functools.cache(self._as_cobol)
+
+    def _as_cobol(self, number: int) -> tuple[list[str], int]:
+        """The overview of a section that is told as COBOL, and the bytes of its instructions; nothing for all others."""
+        mine = [s.number for s in self.m.sections.values() if enterprise_cobol.is_yours(self.m, s)]
+        told = enterprise_cobol.told(self.m, self.m.sections[number], None, self.until) if number in mine else None
+        return (told.overview(min(COBOL_ROOM, COBOLS_ROOM // len(mine))), told.followed) if told else ([], 0)
 
     def _flow(self, number: int) -> flow.Flow:
         return flow.follow(self.m, self.m.sections[number])
@@ -397,18 +408,26 @@ class Text:
         out.append("Entry: it stands only in the library's directory, which a transfer leaves out; "
                    f"taken for it: the start of {sections[0].name or 'the first section'}.")
         out += self.section_lines(sections)
+        looked, left = self.look(sections, until)
+        told = [s for s in looked if self.as_cobol(s.number)[0]]
         for section in sections:
+            if section in told:
+                out += self.as_cobol(section.number)[0]
+                continue
             for at in m.entries(section):
                 out += cobol.described(m.text, at)
-        looked, left = self.look(sections, until)
+            if section in looked and enterprise_cobol.is_yours(m, section):
+                out.append(NOT_UNDERSTOOD)
+        looked = [s for s in looked if s not in told]
         cobols = [s for s in looked if self.flow(s.number).frames]
         # Of the sections of the run-time library that the binder adds to a COBOL program nothing more is said.
-        quiet = [s for s in looked if cobols and s.at > cobols[0].at and s.name[:3] in ("CEE", "IGZ", "EDC", "DFH") and s not in cobols]
+        made = [s.at for s in told + cobols]
+        quiet = [s for s in looked if made and s.at > min(made) and s.name[:3] in ("CEE", "IGZ", "EDC", "DFH") and s not in cobols]
         for section in cobols:
             out += self.statements(section)
         names = sorted(set(m.externals.values()))
         out.append("Names it needs from outside: " + (first(names, SHOWN_MAX) or "none"))
-        if files := [d for d in sorted(self.dcbs) if not any(s.holds(d) for s in cobols)]:
+        if files := [d for d in sorted(self.dcbs) if not any(s.holds(d) for s in told + cobols)]:
             out.append("Files: " + "; ".join(self.dcb(d) for d in files))
         calls, services = self.found([s for s in looked if s not in quiet])
         out += (["Calls:", *_places(calls)] if calls else []) + (["System services:", *_places(services)] if services else [])
@@ -417,9 +436,10 @@ class Text:
         if left:
             out.append("Not looked through, because together they are too long for one overview; ask for them one by one: "
                        + first([f"{s.name or f'{s.at:06X}'} ({s.length} bytes)" for s in left], LIST_MAX))
-        texts = sorted(self.texts({s.number for s in left}), key=lambda one: -len(one[1]))
+        texts = sorted(self.texts({s.number for s in left + told}), key=lambda one: -len(one[1]))
         out.append(f"Texts in it ({len(texts)}, the longest first): " + first([f"{at:06X} '{text[:70]}'" for at, text in texts], TEXTS_MAX, "; "))
         code = [(at in f.sure, i.size) for s in looked for f in [self.flow(s.number)] for at, i in f.code.items()]
+        code += [(True, self.as_cobol(s.number)[1]) for s in told]
         if code or left:
             out.append(f"Read as instructions: {sum(size for _, size in code)} of {len(m.text)} bytes; {sum(size for sure, size in code if sure)} of them "
                        "by following the program from its entries, the rest because it looks like code.")
@@ -450,7 +470,8 @@ class Text:
                 left.append(section)
                 continue
             room -= section.length
-            self.flow(section.number)
+            if not self.as_cobol(section.number)[0]:
+                self.flow(section.number)
             looked.append(section)
         return looked, left
 
@@ -537,6 +558,10 @@ class Text:
             return meant, True
         s, start = meant
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
+        if enterprise_cobol.is_yours(self.m, s):
+            if told := enterprise_cobol.told(self.m, s, None, self.until):
+                return told.part(start, head, LINES_MAX, room)
+            head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
         if f.code and not f.frames:
             return statements.part(self, s, start, head, LINES_MAX, room)
@@ -555,12 +580,16 @@ class Text:
         if isinstance(meant, str):
             return meant
         s, at = meant[0], meant[0].at + meant[1]
-        f = self.flow(s.number)
         out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
         if there and self.m.text[at:at + len(there)] == there:
             out.append("The bytes given stand at this place.")
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
+        if enterprise_cobol.is_yours(self.m, s):
+            if told := enterprise_cobol.told(self.m, s, at - s.at, self.until):
+                return "\n".join([*out, *told.place(at - s.at)])
+            out.append(NOT_UNDERSTOOD)
+        f = self.flow(s.number)
         failed = next((i for back in (2, 4, 6) if (i := f.code.get(at - back)) and i.end == at), None)
         if at not in f.code and failed is None:
             out.append("No instruction is known there: the program may have branched into data, or this place was not recognised as code.")

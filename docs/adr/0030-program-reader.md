@@ -24,6 +24,10 @@
    A part of an assembler program is told in statements, conditions and loops; an instruction whose meaning is not certain stands as it is.
 7. **Values behind a key word** such as `PASSWORD=` are replaced in the program before a line is made of it, since a line can end between the two. A password that
    stands alone cannot be recognised and is shown.
+8. **A COBOL program is told as COBOL,** if a compiler from COBOL/370 to Enterprise COBOL 4 made it: paragraphs, conditions, files by DD name, fields by offset and type, CICS
+   commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`.
+   A program that this reader cannot open is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
+   something is missing.
 
 *Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
@@ -31,5 +35,7 @@ enough); the bytes for the model; the names of the sections alone (they do not l
 ## Consequences
 
 - The table of instructions comes from LLVM and is recorded with [its licence](../../licenses/vendored/llvm/LICENSE).
+- How the COBOL compilers make their code was learned from public programs with their source. What none of them shows comes from IBM's public *CICS Transaction Server User
+  Exit Reference* and from the compiler listings of `bec-denmark/becut` (MIT); the text marks such a statement. Only facts were taken, nothing of these programs or texts.
 - The text is no source: names of fields are missing, those of z/OS's own blocks too (block and offset stand there), and a program that was changed while it ran looks different.
 - Program objects stay closed. A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.
