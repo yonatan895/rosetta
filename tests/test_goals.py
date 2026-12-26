@@ -214,7 +214,9 @@ def test_the_runs_of_the_last_check_are_kept_and_no_run_is_made_beyond_the_limit
 
 
 def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> None:
-    lines = [*PROPOSES, line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=9000), line(WHOLE), line(text="Done.")]
+    whole = {**PROPOSAL, "to_decide": [{"point": "An empty key", "proposed": "it is counted"}]}
+    lines = [PROPOSES[0], line(call("propose", whole)), PROPOSES[2], line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=9000), line(WHOLE),
+             line(text="Done.")]
 
     class Counting(Script):
         def said(self, messages: Sequence[Any]) -> int:  # the new conversation begins where the old one ended
@@ -224,7 +226,7 @@ def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> Non
     assert rig.play(new, agree) == ["proposes", "passed"]
     start = of(rig.rows(), "start")[-1][1]["content"]
     assert GOAL in start and "print o[i] \"=\"" in start and "names of reports" in start and "the user agreed to it" in start
-    assert "Held back from you: 1." in start and SECRET not in "".join(rig.model.sent)
+    assert "An empty key - proposed: it is counted" in start and "Held back from you: 1." in start and SECRET not in "".join(rig.model.sent)
 
 
 def test_a_run_whose_place_had_a_fault_is_made_once_more_and_never_passes(tmp_path: Path) -> None:
