@@ -64,9 +64,17 @@ from rosetta.mcp.backend import (
 )
 from rosetta.mcp.directory import LISTING_MAX_LINES
 from rosetta.mcp.logon_screen import (
+    A_VALUE,
+    CARD_END,
+    JOIN,
+    KEY_WORDS,
+    MARK,
+    OVER_LINES,
     PASSWORD_WORDS,
+    QUOTED,
     VALUE_CARDS,
-    open_at_line_end,
+    hidden_to,
+    mask,
     redact_logons,
     redact_operands,
 )
@@ -246,41 +254,35 @@ _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-# Key words of the key-value form (shared with `_KEY_WORD_END_RE`).
+# Key words of the key-value form.
 _KV_KEY_WORDS = (
     rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
     r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
 )
-_KV_SECRET_RE = re.compile(
-    rf"(?i)\b({_KV_KEY_WORDS})"
-    r"(\s*[=:]\s*)"
-    # Closing ) or quote optional: the byte cap or a record end can cut it off.
-    r"(?:\([^)\n]*\)?|'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+)"
-)
+# Between a key and its value, over the line ends that a mark continues.
+_GAP = rf"(?:\s++|{MARK}{A_VALUE})"
+_VALUE = rf"(?:{QUOTED}|(?:{JOIN}|[^\s,;])++)"
+_KV_SECRET_RE = re.compile(rf"(?i)\b({_KV_KEY_WORDS})({_GAP}*[=:]{_GAP}*)(?:\((?:{MARK}|[^)\n])*+\)?|{_VALUE})")
 _SPACE_PASSWORD_RE = re.compile(
-    r"(?i)\b(password|passwd|passphrase)(\s+)"
+    rf"(?i)\b(password|passwd|passphrase)((?:\s++{MARK}|{MARK}(?=[ \t])){A_VALUE}(?!\s*[^\s,;]+,)\s*+|\s++)"
     r"(?!(?:is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|"
     r"changed|required|invalid|failed|error|length|rules?|policy)\b)"
-    r"(?:'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+)"
+    rf"{_VALUE}"
 )
-_AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}")
+_TOKEN_CHAR = "[A-Za-z0-9._~+/=-]"
+_AUTH_SCHEME_RE = re.compile(rf"(?i)\b(Bearer|Basic)((?:\s|{MARK}(?=[ \t])){_GAP}*)(?={_TOKEN_CHAR}{{8}})(?:{JOIN}|{_TOKEN_CHAR})++")
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
-# Every key a single-line pattern can carry across a line end to its value, matched where
-# the text before a candidate tail start ends; all are far shorter than _KEY_SEARCH_CHARS.
-_KEY_WORD_END_RE = re.compile(rf"(?i)(?:{_KV_KEY_WORDS}|logon|bearer|basic)\Z")
-_KEY_SEARCH_CHARS = 64
-# The word run at a tail ring's start, which may be the end of a key cut by the
-# receive (U+FFFD: a multibyte character split there).
-_LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
-
-# Lines from a tail ring's start that a comma or a continuation mark leaves open, or that a JCL
-# card continues in column 16, as it does a quoted value. The ring may start behind the mark, in
-# the blanks or in the number of the card.
-_OPEN_LIST_RE = re.compile(
-    r"[ \t]{0,80}(?:\d{1,8}[ \t]{0,8})?\n?"
-    r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
-    rf"{{1,{VALUE_CARDS}}}"
+# A key up to where its value may start, and the rules that can run on from it over a line end.
+_TO_VALUE = r"(?:[\s=:(+\\-]++|\d{8}(?=\s))*+"
+_KEY_RE = re.compile(rf"(?i)(?:{_KV_KEY_WORDS}|{KEY_WORDS}){_TO_VALUE}")
+_OVER_LINES = (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE, *OVER_LINES)
+# The cut start of a tail ring, whose keyword may be lost: a line of two words at most, and the lines
+# that a continuation mark or a comma leaves open or that a JCL card continues in column 16, as it
+# does a quoted value.
+_CUT_START_RE = re.compile(
+    rf"(?:[ \t]*+(?:\S++[ \t]*+){{0,2}}\n)?(?:[^\n]*\\{CARD_END})*+"
+    rf"(?:[^\n]*[-+,]{CARD_END}|[^\n]*\n(?=// {{13}}\S)){{0,{VALUE_CARDS}}}{_TO_VALUE}"
 )
 
 
@@ -999,9 +1001,8 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
     cleaned = redact_operands(cleaned, leading=leading, cut=cut)
-    cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    for rule in (_KV_SECRET_RE, _SPACE_PASSWORD_RE, _AUTH_SCHEME_RE):
+        cleaned = rule.sub(mask, cleaned)
     return redact_logons(cleaned, leading=leading, cut=cut)
 
 
@@ -1175,44 +1176,22 @@ def _keep_last_lines(text: str, budget: int) -> str:
     return "".join(reversed(kept))
 
 
-def _may_carry_a_key(text: str, end: int, lead_run: int) -> bool:
-    """Whether the text ending at `end` is a key plus at most one of `=:(-+` and whitespace,
-    so a redaction match could span the next line start; `lead_run` may be a cut key too."""
-    if open_at_line_end(text, end):
-        return True
-    if end > 0 and text[end - 1] in "=:(-+":
-        end -= 1
-        while end > 0 and text[end - 1].isspace():
-            end -= 1
-    if end <= lead_run:
-        return True
-    return _KEY_WORD_END_RE.search(text, max(0, end - _KEY_SEARCH_CHARS), end) is not None
-
-
 def _tail_start(text: str) -> int:
     """The first line start after the ring's first line end that no redaction match can span
     (`len(text)` if none), so screening from there pairs keys and values as whole-file does."""
-    lead = _LEAD_RUN_RE.match(text)
-    lead_run = lead.end() if lead else 0
-    end = 0
-    unsafe: bool | None = None
-    line_start = 0
-    # The first line is cut: an operand list it leaves open, or a last word or two on it, may
-    # have lost the keyword that makes the next line a secret.
-    open_list = _OPEN_LIST_RE.match(text)
-    listed = open_list.end() if open_list else 0
-    first_end = text.find("\n") + 1
-    if len(text[:first_end].split(None, 2)) <= 2:
-        listed = max(listed, first_end)
-    while (line_end := text.find("\n", line_start)) >= 0:
-        content = len(text[line_start:line_end].rstrip())
-        if content:
-            end, unsafe = line_start + content, None
-        line_start = line_end + 1
-        if unsafe is None:
-            unsafe = _may_carry_a_key(text, end, lead_run)
-        if not unsafe and line_start > listed:
-            return line_start
+    cut = _CUT_START_RE.match(text)
+    reach, pos = cut.end() if cut else 0, 0
+    hidden = dict.fromkeys(_OVER_LINES, 0)
+    while start := text.find("\n", reach) + 1:
+        while key := _KEY_RE.search(text, pos, start):
+            pos = key.start() + 1
+            for rule, done in hidden.items():
+                if done < pos:
+                    hidden[rule] = hidden_to(rule, text, key.start())
+            opened = _KEY_RE.match(text, key.start())
+            reach = max(reach, opened.end() if opened else 0, *hidden.values())
+        if reach < start:
+            return start
     return len(text)
 
 

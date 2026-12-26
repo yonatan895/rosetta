@@ -1184,6 +1184,7 @@ def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
     ("RDEFINE PTKTDATA APPL1 SSIGNON(KEYMASKED(0123456789ABCDEF))", ["0123456789ABCDEF"], ["RDEFINE PTKTDATA APPL1"]),
     ("LOGON IBMUSER/TSOPW1/TSONEW2 SIZE(4096)", ["TSOPW1", "TSONEW2"], ["LOGON IBMUSER", "SIZE(4096)"]),
     ("ALU IBMUSER NOPASSWORD NOPHRASE", [], ["ALU IBMUSER NOPASSWORD NOPHRASE"]),
+    ("HDR Bearer\\\n  abcdefgh\\\n  ijkl1234 X", [], ["HDR Bearer\\\n  [REDACTED]\n  [REDACTED] X"]),
     # The end of a record, or the byte cap, cut the closing quote or parenthesis off.
     ("//J JOB PASSWORD='correct horse", ["horse"], []), ("PASSWD=(OLD123,NEW4", ["NEW4"], []), ('password "two words', ["words"], []),
     ("password 'cut here\nCREDENTIAL=CREDVAL1", ["here", "CREDVAL1"], []),
@@ -1215,7 +1216,7 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
     ("machine h login BOB password is,QXJZ1 account QXJZ2\nmachine i", ["machine h login BOB password", "machine i"]),
     ("SUBMIT PROC=P SNODEID=(BOB,QXJZ1,'QXJZ)2') X=Y", ["PROC=P SNODEID=(BOB,", ") X=Y"]),
     (".LOGON production1/BOB, QXJZ1;\nSELECT 1;", ["production1/BOB", "SELECT 1;"]),
-    ("CONNECT TO D USER BOB USING 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+    ("CONNECT TO D USER BOB USING 'QXJZ''QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("CONNECT TO D USER BOB USING".ljust(72) + "00010000\n 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
     ("machine h login BOB account".ljust(72) + "00010000\n = (QXJZ1 QXJZ2)\nmachine i", ["machine h login BOB account", "\nmachine i"]),
     ("get https://BOB:QX@JZ1@h.example.test/x", ["https://BOB:[REDACTED]@h.example.test/x"]),
@@ -1240,7 +1241,8 @@ def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) 
         "LOOP     EQU   *\n         GET   INDCB,AREA\n         MVC   OUT(80),AREA\n         PUT   OUTDCB,OUT\n         B     LOOP",
         " EXEC SQL CONNECT TO :LOC USER :UID USING :PWD END-EXEC.\n THE USER GUIDE USING THE PANELS",
         "Values of the nightly copy\nUSER = BOB\nPROMPT = X\nUSER NAME FIELD\nof the first panel\nPUT X INTO IT",
-        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\nldapsearch -w ? -b o=x",
+        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\ncurl -w X h | ldapsearch -w ? -b o=x",
+        "THE BASIC -\n RULES OF A USER -\n GUIDE\nUSE TOKEN +\n AND USERID -\n AS KEYS",
     ],
 )
 def test_d6_leaves_ordinary_text_alone(text: str) -> None:
@@ -1263,7 +1265,26 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    *props.VALUES_OVER_CARDS, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD [REDACTED]\n ([REDACTED])")])
+    *props.VALUES_OVER_CARDS, ("ALU BOB PASSWORD -\n (QXJZ1)", "ALU BOB PASSWORD [REDACTED]\n ([REDACTED])"),
+    # Every other rule, over a line that goes on: the value, its parts and the words before it.
+    ("SET PW = +\n QXJZ1\nX", "SET PW = +\n [REDACTED]\nX"), ("TOKEN=QXJZ1+\n  QXJZ2 X", "TOKEN=[REDACTED]\n  [REDACTED] X"),
+    ("PW='QXJZ1 -          00000100\n QXJZ2' X", "PW=[REDACTED]\n [REDACTED] X"), ('PW="QXJZ1 \\\n QXJZ2" X', "PW=[REDACTED]\n [REDACTED] X"),
+    ("TOKEN=(QXJZ1 -\n QXJZ2) X", "TOKEN=[REDACTED]\n [REDACTED] X"), ("PW= +\n (QXJZ1 -\n QXJZ2) X", "PW= [REDACTED]\n ([REDACTED]\n [REDACTED]) X"),
+    ("my.password=\\\n  QXJZ1\\\n  QXJZ2", "my.password=\\\n  [REDACTED]\n  [REDACTED]"),
+    ("PASSWORD -          00000100\n  QXJZ1", "PASSWORD -          00000100\n  [REDACTED]"), ("PASSWORD-\n QXJZ1", "PASSWORD-\n [REDACTED]"),
+    ("LOGON +\n BOB/QXJZ1/+\nQXJZ2", "LOGON +\n BOB/[REDACTED]\n[REDACTED]"),
+    (".LOGON -\n BOB, -\n QXJZ1", ".LOGON -\n BOB, -\n [REDACTED]"),
+    ("SIGNON USERID=( +\n BOB +\n , +\n QXJZ1)", "SIGNON USERID=( +\n BOB +\n ,[REDACTED]\n [REDACTED])"),
+    ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n [REDACTED]\n [REDACTED]"),
+    ("QUOTE +\n PASS +\n QXJZ1", "QUOTE +\n PASS +\n [REDACTED]"), ('curl -u \\\n "BOB:QXJZ1 \\\n QXJZ2" h', 'curl -u \\\n "BOB:[REDACTED]\n [REDACTED]" h'),
+    ("curl -u 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u 'BOB:[REDACTED]\n [REDACTED]' h"),
+    ("sshpass -p \\\n QXJZ1 ssh h", "sshpass -p \\\n [REDACTED] ssh h"), ("ldapadd -w \\\n QXJZ1 -v", "ldapadd -w \\\n [REDACTED] -v"),
+    # No value: another operand, a symbol, an option, a JCL line, a message, a sentence, a label, a literal, a comment.
+    *((f"PASSWORD {mark}\n{line}", f"PASSWORD [REDACTED]\n{line}") for mark, line in (
+        ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
+        ("-", "ask the help desk for it"), ("-", "HOST NAME: X"), ("-", " =C'X'"), ("+", " R1,AREA"), ("+", " NAME=BOB"), ("-", "\n NAME(X)"))),
+    ("PW=QXJZ1-\n RESUME", "PW=[REDACTED]\n RESUME"), ("PW=QXJZ1+\n USER(BOB)", "PW=[REDACTED]\n USER(BOB)"), ("PW: ----\nX Y", "PW: [REDACTED]\nX Y"),
+    ("ALU BOB PASSWORD\n PASSWORD(QXJZ1 -\n QXJZ2)", "ALU BOB PASSWORD\n [REDACTED]\n [REDACTED])")])
 def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
     shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
     assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
@@ -1311,7 +1332,7 @@ def test_d6_redacts_a_private_key_whose_begin_is_not_in_the_text() -> None:
         "//T EXEC PGM=FTP\n//INPUT DD DSN=A.B\n//  DD *\nQXJZQXJZ\nTYPE E\nMODE S\nSTRUCT F\n/*",
         "CONNECT TO DB1\n  USER BOB USING\n  'QXJZQXJZ';",
         " SIGNON USERID=( -\n  BOB, -\n  QXJZQXJZ, -\n  QXJZQXJZ) CASE=YES",
-        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\n",
+        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\nmachine i login BOB account\n QXJZ,QXJZ",
         "ftp h.example.test <<EOF\nBOB\nQXJZQXJZ\nput a b\nEOF\necho one\necho two\necho three",
     ],
 )
@@ -1473,6 +1494,7 @@ _B1_PAIRS: dict[str, bytes] = {
     "node_id_next_line": b"SIGNON USERID=(BOB, -\n  HUNTER2XYZ)",
     "sql_using": b"CONNECT TO DB1 USER BOB\n  USING HUNTER2XYZ",
     "command_line": b"curl -s \\\n  -u BOB:HUNTER2XYZ x",
+    "marked_lines": b"SET PASSWORD = +\n  -\n  HUNTER2XYZ",
 }
 
 
