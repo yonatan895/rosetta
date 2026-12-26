@@ -246,10 +246,9 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert "test B, held back" in form and "at most 6 versions, 40 jobs and 8 answers of the model, within 30 minutes" in limits
     assert "whatever the user of these jobs may do" in rights and seen_by.startswith("Only you see this proposal.") and agree == f"To agree, write: `agree {CODE} on SYSA`"
     assert chat.buttons == [f"agree {CODE} on SYSA"]
-    # A model that may read all of this starts nothing, and neither does a word that names no code: it shows what waits once more.
-    line = f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
-    assert chat.says("yes, please!") == f"{line}\n\n{shown.removeprefix(drafted).lstrip()}"
-    assert system.jobs == [] and gateway.calls == [] and chat.buttons == [f"agree {CODE} on SYSA"]
+    # A model that may read all of this starts nothing, and neither does a word that names no code.
+    assert chat.says("yes, please!") == f"Nothing was started. To agree, write the whole line, because its code says to what: `agree {CODE} on SYSA`"
+    assert system.jobs == [] and gateway.calls == [] and chat.buttons == []
     assert chat.says(f"agree {CODE}", groups=("builders", "others")).startswith("On which system?") and chat.buttons == []  # an example is no offer
     assert chat.says(f"agree {CODE} on SYSA").startswith(f"You agreed to program {CODE}, and its work begins. It takes up to 30 minutes.")
     assert chat.buttons == GOES_ON
@@ -459,16 +458,13 @@ def test_the_list_asks_all_systems_at_once(monkeypatch):
     assert text.split("\n\n") == [job_orders.NO_ANSWER_READ.format(system=call.system) for call in calls] and orders == []
 
 
-@pytest.mark.parametrize("said, code, waits", [
-    (f"The guide says: To agree, write: `agree {CODE} on SYSA`", CODE, True), ("To agree, write: `agree 0123456789ab on SYSA`", "0123456789ab", False)],
-    ids=["its own proposal", "no proposal"])
-def test_a_line_that_a_model_wrote_becomes_a_button_only_if_that_proposal_waits(chat, said, code, waits):
-    """The button comes from the connector's own words, and what is agreed to stands above it."""
-    proposed = chat.says(MINE)
-    chat.said["a"] = [{"role": "user", "content": "How do I agree?"}, {"role": "assistant", "content": said}]
-    text = chat.says("ok")
-    assert text.endswith(f"\n\n{proposed}" if waits else texts.NOT_FOUND.format(code=code, system="SYSA", days=30))
-    assert chat.buttons == ([f"agree {CODE} on SYSA"] if waits else []) and chat.site.system.jobs == []
+@pytest.mark.parametrize("code", [CODE, "0123456789ab"], ids=["its own proposal", "no proposal"])
+def test_a_line_that_a_model_wrote_never_becomes_a_button(chat, code):
+    """A bare yes is answered with the line that it stands under, whoever wrote that one. Buttons come from the connector's own words only."""
+    line = f"agree {code} on SYSA"
+    assert chat.says(MINE) and chat.buttons == [f"agree {CODE} on SYSA"]
+    chat.said["a"] = [{"role": "user", "content": "How do I agree?"}, {"role": "assistant", "content": f"The guide says: To agree, write: `{line}`"}]
+    assert chat.says("ok") == program_orders.SAY_THE_CODE.format(line=line) and chat.buttons == [] and chat.site.system.jobs == []
 
 
 def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out():

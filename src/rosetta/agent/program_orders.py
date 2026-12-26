@@ -53,7 +53,7 @@ _WORDS: Final[Mapping[Action, str]] = {
 _NEW: Final = re.compile(rf"[\s#*_`\"']*new (?:(?P<language>\w+) )?program(?: on (?P<system>{ZOS_SYSTEM}))?(?![\w#$@])(?P<rest>.*)", re.IGNORECASE)
 _AROUND: Final = " .:,-`*\"'"
 _YES: Final = re.compile(r"(?:YES|I AGREE|AGREED?|OK|OKAY|GO(?: AHEAD)?|START(?: IT)?|DO IT)")
-_OFFERED: Final = re.compile(rf"write: `(?P<line>agree (?P<code>[0-9a-f]{{{CODE_CHARS}}}) on (?P<system>{ZOS_SYSTEM}))`")
+_OFFERED: Final = re.compile(rf"write: `(agree [0-9a-f]{{{CODE_CHARS}}} on {ZOS_SYSTEM})`")
 
 # proposed 2026-12-24, as every text below
 WHICH: Final = "On which system? Nothing was done. Write it again and name one, for example: `{example}`. You may use: {systems}."
@@ -96,8 +96,8 @@ class Order:
     action: Action
     system: str = ""
     code: str = ""
-    language: str = ""  # of a proposal
-    text: str = ""  # of a proposal; or what to say above one that still waits
+    language: str = ""  # of a proposal, as is the text
+    text: str = ""
 
     def written(self, system: str) -> str:
         """The whole line, as its user has to write it."""
@@ -152,8 +152,7 @@ def read(message: str, before: Sequence[ChatMessage], systems: Systems) -> Order
     if len(said) == 1 and _YES.fullmatch(said[0]):
         last = next((one.content for one in reversed(before) if one.role == "assistant"), "")
         offered = _OFFERED.search(last)
-        # A model may have written that line, so the connector is asked whether the code is one that waits for this user's yes.
-        return Order("program-result", offered["system"], offered["code"], text=SAY_THE_CODE.format(line=offered["line"])) if offered else None
+        return SAY_THE_CODE.format(line=offered[1]) if offered else None
     # The code is what no other message has.
     named = next((one for one in orders if one.code), None)
     return NOT_ALONE.format(example=named.written(named.system)) if named else None
@@ -180,7 +179,7 @@ def prepare(found: Order, systems: Systems, owner: str) -> job_orders.Call | Dra
     if system not in systems:
         return NOT_THERE.format(system=system, systems=", ".join(systems))
     if found.action != "program-propose":
-        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {}), found.text)
+        return job_orders.Call(system, {"action": found.action, "owner": owner} | ({"id": found.code} if found.code else {}))
     if found.language not in (spoken := systems[system]):
         return WHICH_LANGUAGE.format(system=system, languages=", ".join(spoken), example=replace(found, language=spoken[0]).written(system))
     try:
@@ -213,7 +212,7 @@ def answer(call: job_orders.Call, reply: Mapping[str, Any]) -> str:
     parts = []
     if at := reply.get("at"):
         parts.append(job_orders.READ_MARK.format(marker=ZOS_OBSERVATION_MARKER, system=call.system, what="programs", at=at))
-    if call.ordered and _OFFERED.search(sentences(reply)):  # only above a proposal that waits
+    if call.ordered and any(kind == "form" for kind, _ in given):
         parts.append(call.ordered)
     for kind, lines in given:
         shown = [neutralize_observation_lines(line) for line in lines]
