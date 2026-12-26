@@ -867,7 +867,8 @@ def test_a_worker_that_ends_within_its_time_limit_keeps_its_exit_code(tmp_path, 
 
 
 def test_a_worker_past_its_time_limit_gets_sigterm_and_the_supervisor_exits_124(tmp_path):
-    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1")
+    # Between two looks at the disk the limit alone can end the wait.
+    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1", "--check-every", "3600")
     _, err = proc.communicate(timeout=30)
     assert proc.returncode == 124
     # rc 143: SIGTERM ended it, not the kill after the grace.
