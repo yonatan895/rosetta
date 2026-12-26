@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socketserver
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,6 +21,10 @@ from qdrant_client import models
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT))
+
+from tests.helpers_refusals import ends_where_it_refuses
+
+subprocess.run = ends_where_it_refuses(subprocess.run)
 
 
 def _connect_again_at_once() -> None:
