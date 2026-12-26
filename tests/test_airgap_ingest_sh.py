@@ -432,6 +432,7 @@ def test_production_preset_is_the_owner_decision():
 # -------------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize(("extra_env", "message"), [
+    pytest.param({"EMBED_MODE": "hash"}, "EMBED_MODE=hash is CI/dev only", id="ingest_hash_embeddings_fail_closed"),
     pytest.param({"EMBED_MODEL_REVISION": "  "}, "EMBED_MODEL_REVISION must be a non-blank",
                  id="ingest_whitespace_embed_revision_fails_closed"),
     pytest.param({"INGEST_RETIRE_DOCS": "SA22-0000-00@"}, "empty side of '@'",
