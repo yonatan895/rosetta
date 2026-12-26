@@ -175,9 +175,9 @@
       Whether two versions had the same fault is decided from the whole fault, which is never told.
 13. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
     like any other. The prompt gives hints.
-14. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
-    blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
-    12, 16 and 20.
+14. **Compared are the return code and every record of OUT,** without blanks at its end. One of more than 133 characters is cut there and
+    ends with `…`, so it never passes. Columns that the user named as not compared are blanked on both sides, and the test shows them. What
+    is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8, 12, 16 and 20.
 15. **A proposal is its owner's, and from the yes on the task is the group's,** as a job is (ADR-0027, decision 11): who may order programs
     on a system sees every task there with its result, and may stop or delete it. The proposal says so.
     - Only the owner agrees, and the limit of a day is each owner's: a task that was deleted still counts.
