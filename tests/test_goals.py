@@ -38,6 +38,7 @@ from rosetta.goals.place import Language, Seen, Spoken, evidence_of
 from rosetta.goals.reads import first_look
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import read_texts, with_source
+from rosetta.goals.worker import AGAIN_S, DAY_S
 from tests.helpers_goals import (
     GOAL,
     OTHER,
@@ -339,8 +340,8 @@ class Keeps:
             {"return_code": 12, "said": refused}] * 2)
         return Seen("done", {"ran": "ended", "return_code": 0, "output": right} | more, {"name": f"DEMO{run['id'][-4:]}", "number": f"JOB{len(self.runs):05}"})
 
-    async def delete(self, run: str, number: str | None) -> list[str]:
-        return []
+    async def delete(self, run: str, number: str | None) -> None:
+        pass
 
 
 def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever_adds_a_text(tmp_path: Path) -> None:
@@ -559,11 +560,11 @@ def test_a_connector_that_gives_no_answer_is_asked_again_and_one_that_can_run_no
             pages.append(said(rig.order("result", owner=OTHER)))
         return 1.0
     with_time(rig, passes)
-    silent = texts.GONE_SILENT.format(system="SYSA", minutes="60")  # else three such goals would hold up all others
+    silent = "Nothing was learned from SYSA for 60 minutes, because its connector gives no answer that Rosetta can read."  # else three hold up all others
     for status, says, told in ((502, None, silent), (200, {"languages": [], "together": ""}, "SYSA can run no program")):
         rig.client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request, says=says, status=status: httpx2.Response(status, json=says)))
         assert rig.play(answer("go on") if rig.task else new) == ["paused"] and told in said(rig.order("result"))
-    assert "The connector of SYSA gives no answer that Rosetta can read since 1970-01-01 01:00 UTC. It is asked again" in pages[0]
+    assert "Nothing was learned from SYSA since 1970-01-01 01:00 UTC, because its connector gives no answer that Rosetta can read. It is asked" in pages[0]
     calls = iter([older, older])
 
     def later(request: httpx2.Request) -> httpx2.Response:
@@ -583,7 +584,7 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
     silent_until, ends_at = {"nothing": (3, 3), "nothing for 45 minutes": (1.75, 2.5)}.get(hears, (0, 9))
 
     def passes(hour: float) -> float:
-        rig.stand.refuse = {"code": "not_read", "message": "z/OS gives no answer."} if rig.stand.started() and hour < silent_until else None
+        rig.stand.refuse = {"code": "not_read", "why": "no_connection"} if rig.stand.started() and hour < silent_until else None
         rig.stand.word = "cancelled" if hears.startswith("a word") and hour < 3 else ""
         if hears.startswith("a word") or hour >= ends_at:
             (tmp_path / "go-on").touch()
@@ -597,10 +598,11 @@ def test_a_run_of_which_nothing_is_heard_for_hours_is_not_lost_and_not_made_agai
     run, = rig.stand.started()
     if hears == "at work":
         assert f"DEMO{run[-4:]} JOB" in (page := said(rig.order("result"))) and "has not ended on SYSA after 60 minutes" in page
-        assert asyncio.run(rig.worker._delete_left()) == 0 and [one.name for one in rig.stand.folder.iterdir()] == [run], "it is still waited for"
+        assert not asyncio.run(rig.worker._delete_left())[0] and [one.name for one in rig.stand.folder.iterdir()] == [run], "it is still waited for"
         (tmp_path / "go-on").touch()
     else:
-        assert texts.GONE_SILENT.format(system="SYSA", minutes="60") in said(rig.order("result"))
+        why = "no working connection to it" if hears == "nothing" else "no answer that Rosetta can read"
+        assert "Nothing was learned from SYSA for 60 minutes, because its connector " in (page := said(rig.order("result"))) and why in page
     assert rig.play(answer("Go on")) == ["passed"]
     assert len(rig.stand.started()) == 4 and tool_texts(rig)[-1] == "Test all together passed." and "o on" not in rig.model.sent[-1].partition("agreed to")[2]
 
@@ -672,9 +674,9 @@ def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_aga
     assert rig.play(answer("go on"), answer("go on")) == ["paused"] * 2 and len(rig.sources.clients.zowe.asked) == 3  # type: ignore[union-attr]
     rig = Rig(tmp_path / "run", Script(*PROPOSES, line(WHOLE, RUN), line(text="Done.")))
     rig.play(new)
-    rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True, "message": "The logon was refused."}
+    rig.stand.refuse = {"code": "not_ready", "why": "logon", "final": True}
     assert rig.play(agree) == ["paused"] and rig.stand.refused == 1
-    assert "says: The logon was refused. Somebody must correct that first." in said(rig.order("result"))
+    assert "because SYSA takes no logon of the user of the test runs until an operator acts. Somebody must" in said(rig.order("result"))
     assert rig.play(agree) == ["paused"] and rig.stand.refused == 1, "the same yes once more is no such word"
     rig.stand.refuse = None
     assert rig.play(answer("go on")) == ["passed"] and len(of(rig.rows(), "hand_in")) == 1, "in the middle of the check, which goes on"
@@ -684,6 +686,52 @@ def test_a_refused_logon_lets_the_task_wait_and_only_its_users_word_tries_it_aga
     assert rig.play(agree) == ["paused"]
     rig.stand.lacks = ""
     assert rig.play(lambda rig: rig.order("agree", rig.proposed(), "two keys")) == ["passed"], "but another yes is"
+
+
+@pytest.mark.parametrize(("why", "times"), [("not_authorized", 1), ("no_space", 3), ("not_written", 3), ("not_sent", 3), ("not_deleted", 3), ("deletion not_authorized", 1)])
+def test_what_the_system_refuses_is_sent_three_times_at_most_until_its_user_says_go_on(tmp_path: Path, why: str, times: int) -> None:
+    """The worker starts anew after the first refusal. "Not authorized" is sent once, as with the reads."""
+    deletion = "delet" in why
+    why, sent, words = why.split()[-1], 0, (*PROPOSES, line(WHOLE, RUN), line(text="Done."))
+
+    def refuses(rig: Rig) -> Rig:
+        rig.stand.refuse, rig.stand.keeps = (None, lambda _: why) if deletion else ({"code": "not_ready", "why": why, "final": False}, {}.get)
+        return rig
+
+    def tried(rig: Rig) -> int:
+        return [path for path, _ in rig.stand.asked].count("/runs/{run}") if deletion else rig.stand.refused
+
+    first = Rig(tmp_path, Script(*words))
+    first.play(new)
+    refuses(first).worker._sleep = lambda _: asyncio.Event().wait() if tried(first) else asyncio.sleep(0.002)
+
+    async def until_refused() -> None:
+        async with first.working(), asyncio.timeout(5):
+            agree(first)
+            while not tried(first):
+                await asyncio.sleep(0.002)
+    asyncio.run(until_refused())
+    first.log.close()
+    rig = refuses(Rig(tmp_path, Script(*words)))
+    assert rig.play(lambda _: None) == ["paused"] and tried(first) + tried(rig) == times
+    page = said(rig.order("result"))
+    assert texts.WHY_NOT[why].format(system="SYSA") in page and (deletion or f"tried {'once' if times == 1 else '3 times'}, and is not" in page)
+    sent = tried(rig)
+    assert rig.play(answer("go on")) == ["paused"] and tried(rig) - sent == times
+    rig.stand.refuse, rig.stand.keeps = None, {}.get
+    assert rig.play(answer("go on")) == ["passed"] and len(set(rig.stand.started())) == len(rig.stand.started())
+
+
+def test_a_job_that_goes_on_after_its_run_is_waited_for_an_hour_with_few_deletions(tmp_path: Path) -> None:
+    rig, clock = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."))), [0.0]
+    rig.play(new)
+
+    async def sleep(seconds: float) -> None:
+        clock[0] += seconds
+        await asyncio.sleep(0.001)
+    rig.log.clock, rig.worker._sleep, rig.stand.keeps = lambda: clock[0], sleep, lambda _: "in_use"
+    assert rig.play(agree) == ["paused"] and "because a job of that run may still be at work: J" in said(rig.order("result"))
+    assert 3600 < clock[0] < 4000 and 60 < [path for path, _ in rig.stand.asked].count("/runs/{run}") < 80
 
 
 def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_path: Path) -> None:
@@ -759,19 +807,45 @@ def test_tidying_deletes_what_runs_left_but_not_a_run_that_is_waited_for(tmp_pat
     for run in ("J1AT0001", "J1AT0002"):
         (rig.stand.folder / run).mkdir()
         (rig.stand.folder / run / "run.json").touch()
-    assert asyncio.run(rig.worker._delete_left()) == 0
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S)
     assert [one.name for one in rig.stand.folder.iterdir()] == ["J1AT0001"]
-    rig.stand.refuse = {"code": "not_ready", "message": "x"}
-    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("stop")) and asyncio.run(rig.worker._delete_left()) == 1
+    rig.stand.refuse = {"code": "not_ready", "why": "no_connection"}
+    assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("stop")) and asyncio.run(rig.worker._delete_left()) == (1, AGAIN_S)
     assert "Not deleted there yet: the data of J1AT0001." in said(rig.order("result")), "the page says what is true now"
     rig.stand.refuse = None
-    assert asyncio.run(rig.worker._delete_left()) == 0 and not list(rig.stand.folder.iterdir())
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and not list(rig.stand.folder.iterdir())
     assert "The data of its test runs on SYSA are deleted." in said(rig.order("result"))
     assert rig.order("answer", text="go on")["task"]["state"] == "works", "a stop by its user can be taken back"
     rig.log.add(rig.task, ("job", {**waits, "id": "J1AT0003"}))
     rig.order("stop")
-    assert "is deleted" in said(rig.order("delete")) and asyncio.run(rig.worker._delete_left()) == 0
+    assert "is deleted" in said(rig.order("delete")) and asyncio.run(rig.worker._delete_left()) == (0, DAY_S)
     assert ("/runs/{run}", "J1AT0003") in rig.stand.asked and not rig.log.all("left"), "its job was on its way, so z/OS did not list it"
+
+
+def test_what_is_not_deleted_is_tried_again_once_a_day_and_while_its_job_goes_on_every_few_minutes_of_the_first(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PROPOSES))
+    hours = with_time(rig, lambda _: 0.0)
+    rig.play(new)
+    rig.log.add(rig.task, ("job", {"id": "J1AT0001", "work": "c9", "shown": True, "test": "two keys"}))
+    rig.order("stop")
+    why = {"J1AT0001": "in_use", "J1AT0002": "in_use", "J1AT0003": "not_deleted", "J1AT0004": "not_authorized"}  # no task knows the last three
+    for run in why:
+        (rig.stand.folder / run).mkdir()
+        (rig.stand.folder / run / "run.json").touch()
+    rig.stand.keeps, tries = why.get, [Counter[str]() for _ in range(3)]
+    while (day := int((hours[0] - 1) // 24)) < 3:
+        rig.stand.asked.clear()
+        left, wait = asyncio.run(rig.worker._delete_left())
+        tries[day].update(why[run] for _, run in rig.stand.asked)
+        assert left == 4
+        hours[0] += wait / 3600
+    assert tries == [{"in_use": 2 * 144, "not_deleted": 1, "not_authorized": 1}] + [{"in_use": 2, "not_deleted": 1, "not_authorized": 1}] * 2
+    assert "or once a day where SYSA refuses it" in said(rig.order("result"))
+    rig.stand.keeps, rig.stand.whole = {}.get, False
+    assert asyncio.run(rig.worker._delete_left()) == (1, AGAIN_S), "all are gone, but the list does not show that these were all"
+    rig.stand.whole = True
+    assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and "are deleted" in said(rig.order("result"))
+    assert {task for task, _ in rig.log.all("left", "kept")} == {rig.task}, "what no task knew is forgotten once it is gone"
 
 
 def test_what_the_run_of_a_stopped_task_left_is_deleted_at_once_and_not_a_day_later(tmp_path: Path) -> None:

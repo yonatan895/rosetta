@@ -6,17 +6,19 @@ one id is one run. Once a run began to be deleted its id is never sent again.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx2
 
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
+from rosetta.goals import texts
 
 START_S, LOOK_S, DELETE_S, ABOUT_S = 180.0, 90.0, 90.0, 30.0
 WAIT_S = 20  # that a look stays for the end of a run, so that a long one takes few logons
 NOT_KNOWN: Mapping[str, Any] = {"ran": "not_known", "unknown": "no_end"}
+REFUSED = ("not_authorized", "no_space", "not_written", "not_sent", "not_deleted")  # z/OS answered, and asking again changes nothing by itself
 
 
 class CannotRun(Exception):
@@ -28,15 +30,28 @@ class CannotRun(Exception):
 
 
 class NotReady(Exception):
-    """Nothing is concluded; ask again later, or, when it is final, a person must act first."""
+    """Nothing is concluded; ask again later, or, when it is final, a person must act first. `why` is a key of `texts.WHY_NOT`, and `left` what could
+    not be deleted."""
 
-    def __init__(self, text: str, final: bool = False) -> None:
-        super().__init__(text)
-        self.text, self.final = text, final
+    def __init__(self, why: str, final: bool = False, left: Sequence[str] = ()) -> None:
+        super().__init__(why)
+        self.why, self.final, self.left = why, final, left
 
 
 class OtherRun(Exception):
     """This id is on z/OS with another run, or was deleted."""
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """What is still there of a run that was to be deleted."""
+
+    names: Sequence[str]
+    why: str  # not_authorized, not_deleted, in_use, or not_known: a job that is not listed can hold it
+
+    def refused(self, over: bool) -> bool:
+        """Whether waiting brings nothing. `over`: the end of the run is known."""
+        return self.why in REFUSED or over and self.why != "in_use"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +81,8 @@ class Spoken:
 class Place:
     def __init__(self, client: httpx2.AsyncClient, url: str, token: str, system: str) -> None:
         self._client, self._url, self.system = client, url.rstrip("/"), system
-        self.silent_since: float | None = None  # when it stopped to answer
+        self.silent_since: float | None = None  # when it stopped to answer, and why, as far as it says
+        self.silent_why = ""
         self._headers = {"Authorization": f"Bearer {token}"}
 
     async def _ask[T](self, read: Callable[[Any], T], method: str, path: str, within_s: float, **sent: Any) -> T:
@@ -77,16 +93,16 @@ class Place:
             if reply.status_code < 300:
                 return read(said)
         except (httpx2.HTTPError, ValueError, KeyError, TypeError):
-            raise NotReady("the connector gave no answer that Rosetta can read") from None
+            raise NotReady("no_answer") from None
         fault: Mapping[str, Any] = said if isinstance(said, dict) else {}
-        words, code = str(fault.get("message", "")), fault.get("code")
+        code, why = fault.get("code"), str(fault.get("why"))
         if code == "cannot_run":
-            raise CannotRun(str(fault.get("file") or ""), words)
+            raise CannotRun(str(fault.get("file") or ""), str(fault.get("message", "")))
         if code in ("other_run", "deleted"):
-            raise OtherRun(words)
+            raise OtherRun(code)
         if reply.status_code in (401, 403) or code == "wrong_system":
-            raise NotReady("the connector does not take runs from this worker for this system", final=True)
-        raise NotReady(words or "the connector gave no answer", final=bool(fault.get("final")))
+            raise NotReady("not_taken", final=True)
+        raise NotReady(why if why in texts.WHY_NOT else "no_answer", final=bool(fault.get("final")))
 
     async def spoken(self) -> Spoken:
         def read(said: Any) -> Spoken:
@@ -105,13 +121,15 @@ class Place:
             return Seen(said["state"], evidence, said["job"])
         return await self._ask(read, "POST", "/look", LOOK_S, json={**run, "wait_s": WAIT_S})
 
-    async def delete(self, run_id: str, number: str | None) -> list[str]:
-        """The names of what is still there; none once all of it is gone and nothing of the run can start any more."""
-        return await self._ask(lambda said: [] if said["gone"] else [str(name) for name in said["left"]] or ["something of the run"],
-                               "DELETE", f"/{run_id}?system={self.system}" + (f"&number={number}" if number else ""), DELETE_S)
+    async def delete(self, run_id: str, number: str | None) -> Kept | None:
+        """None once all of it is gone and nothing of the run can start any more."""
+        def read(said: Any) -> Kept | None:
+            return None if said["gone"] else Kept([str(name) for name in said["left"]] or ["something of the run"], str(said.get("why", "not_known")))
+        return await self._ask(read, "DELETE", f"/{run_id}?system={self.system}" + (f"&number={number}" if number else ""), DELETE_S)
 
-    async def left(self) -> list[str]:
-        return await self._ask(lambda said: [str(one) for one in said["ids"]], "GET", f"/left?system={self.system}", DELETE_S)
+    async def left(self) -> tuple[list[str], bool]:
+        """The runs of which something is there, and whether these are all."""
+        return await self._ask(lambda said: ([str(one) for one in said["ids"]], bool(said["whole"])), "GET", f"/left?system={self.system}", DELETE_S)
 
 
 def evidence_of(said: Mapping[str, Any]) -> Evidence:

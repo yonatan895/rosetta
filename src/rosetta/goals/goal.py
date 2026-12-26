@@ -43,7 +43,9 @@ from rosetta.goals.log import TURN, Log, Row, newest, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, args_of, calls_of, fit
 from rosetta.goals.place import (
     NOT_KNOWN,
+    REFUSED,
     CannotRun,
+    Kept,
     NotReady,
     OtherRun,
     Place,
@@ -61,6 +63,7 @@ NO_ACCESS_RUNS = 3  # from this one on the model is told to ask its user, becaus
 _NO_ACCESS_RE = re.compile(r"\bIEC150I 913-|\bICH408I\b|\bTSS7\d{3}E\b")  # of an open, and of two security products
 _DATA_SET_RE = re.compile(r"\b[A-Z][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7})+")
 SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
+REFUSALS = 3  # of one step by z/OS, after which the task waits for its user
 _TEXT: Mapping[str, Any] = {"type": "string"}
 type Second = Callable[[str, str, Callable[[Sequence[AgreedTest]], Proposal]], Awaitable[Proposal]]
 type Explain = Callable[[Sequence[str], str, Sequence[Statement]], Awaitable[str]]
@@ -119,10 +122,11 @@ def _late(rows: Sequence[Row]) -> bool:
     return any(body["reason"] == "run" for body in of(since(list(rows), "job"), "stopped"))
 
 
-def left_of(rows: Sequence[Row]) -> dict[str, str | None]:
-    """The runs whose data may still be on z/OS, each with the number of its job where that is known."""
-    gone, numbers = {body["id"] for body in of(rows, "cleared")}, {body["id"]: body["job"].get("number") for body in of(rows, "ran")}
-    return {body["id"]: numbers.get(body["id"]) for body in of(rows, "job") if body["id"] not in gone}
+def left_of(rows: Sequence[Row]) -> dict[str, tuple[str | None, bool]]:
+    """The runs whose data may still be on z/OS, each with the number of its job where that is known, and whether its end is."""
+    gone = {body["id"] for body in of(rows, "cleared")}
+    ran = {body["id"]: (body["job"].get("number"), body["evidence"]["ran"] != Ran.NOT_KNOWN) for body in of(rows, "ran")}
+    return {body["id"]: ran.get(body["id"], (None, False)) for body in of(rows, "job") if body["id"] not in gone}
 
 
 def proposal_of(rows: Sequence[Row]) -> Proposal | None:
@@ -509,7 +513,7 @@ class Goal:
             where = seen.job
             return seen
         try:
-            seen = await self._until(look, lambda seen: seen.state not in ("waiting", "running"))
+            seen = await self._until("refused", job["id"], look, lambda seen: seen.state not in ("waiting", "running"))
             if seen.state in ("waiting", "running"):
                 raise Stop("run", texts.RUN_LONG.format(system=self.place.system, minutes=f"{self.limits.run_minutes:g}",
                                                          job=" ".join(filter(None, (where.get("name"), where.get("number")))) or job["id"]))
@@ -525,13 +529,44 @@ class Goal:
 
     async def _clear(self, rows: Sequence[Row]) -> None:
         """Delete what ended runs left, so that no later run can read a held-back test there; `Stop` when something of it stays."""
-        for run_id, number in left_of(rows).items():
-            if left := await self._until(partial(self.place.delete, run_id, number), lambda left: not left):
-                raise Stop("left", texts.LEFT.format(names=", ".join(left)))
+        for run_id, (number, over) in left_of(rows).items():
+            if kept := await self._until("kept", run_id, partial(self._delete, run_id, number, over), lambda kept: kept is None):
+                raise self._stop("kept", kept.names, "in_use")
             self.log.add(self.task, ("cleared", {"id": run_id}))
 
-    async def _until[T](self, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool]) -> T:
-        return await asked(self.place, ask, ended, self.limits, self.log.clock, self._sleep, self._may)
+    async def _delete(self, run_id: str, number: str | None, over: bool) -> Kept | None:
+        """What a job of the run still holds. `NotReady` for what z/OS refused to delete."""
+        kept = await self.place.delete(run_id, number)
+        if kept and kept.refused(over):
+            raise NotReady(kept.why if kept.why in REFUSED else "not_deleted", left=kept.names)
+        return kept
+
+    async def _until[T](self, kind: str, run_id: str, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool]) -> T:
+        """`asked`, for a run. What z/OS refuses is a row of this `kind`, and it is sent no more than REFUSALS times until its user writes again,
+        also by a worker that starts anew. After "not authorized" it is not sent again at all, as a read is not: refusals add up, and can suspend
+        the user of the jobs."""
+        def may_send() -> None:
+            told = [body for body in of(since(self.rows(), *TURN), kind) if body["id"] == run_id]
+            if told and (len(told) >= REFUSALS or told[-1]["why"] == "not_authorized"):
+                raise self._stop(kind, told[-1]["left"], told[-1]["why"], len(told))
+
+        async def once() -> T:
+            may_send()
+            try:
+                return await ask()
+            except NotReady as fault:
+                if fault.why in REFUSED:
+                    self.log.add(self.task, (kind, {"id": run_id, "why": fault.why, "left": list(fault.left)}))
+                    may_send()
+                raise
+        return await asked(self.place, once, ended, self.limits, self.log.clock, self._sleep, self._may, slower=kind == "kept")
+
+    def _stop(self, kind: str, names: Sequence[str], why: str, n: int = 0) -> Stop:
+        """The task waits for its user, because a run was `refused` or its data were `kept`."""
+        why = texts.WHY_NOT[why].format(system=self.place.system)
+        if kind == "kept":
+            return Stop("left", texts.LEFT.format(names=", ".join(names), why=why))
+        return Stop("refused", texts.RUN_REFUSED.format(why=why, times="once" if n == 1 else f"{n} times"))
 
     async def gate(self, may: bool) -> str | None:
         """The model says that it is done: what is missing, or None when its turn ends. Its files are handed in when all are written and no check
@@ -601,23 +636,25 @@ class Goal:
 
 
 async def asked[T](place: Place, ask: Callable[[], Awaitable[T]], ended: Callable[[T], bool], limits: Limits, clock: Callable[[], float],
-                   sleep: Callable[[float], Awaitable[None]], may: Callable[[], None]) -> T:
+                   sleep: Callable[[float], Awaitable[None]], may: Callable[[], None], slower: bool = False) -> T:
     """The connector's answer, asked again until it has `ended` or the time is over: the last one then. The time begins anew after a call that
-    got no answer, since nothing is known then; `Stop` when none came for that long, or when the worker `may` not act for its user any more."""
+    got no answer, since nothing is known then; `Stop` when none came for that long, or when the worker `may` not act for its user any more. The
+    pauses grow while there is none, and while it does not end if it is to be asked `slower` and slower."""
     until, wait = clock() + limits.run_minutes * 60, limits.look_s
     while True:
         may()
         try:
             last = await ask()
         except NotReady as fault:
+            place.silent_why = why = texts.WHY_NOT[fault.why].format(system=place.system)
             if fault.final:
-                raise Stop("connector", texts.CONNECTOR.format(system=place.system, text=fault.text.rstrip("."))) from None
-            place.silent_since = place.silent_since or clock()
-            if clock() - place.silent_since > limits.run_minutes * 60:  # it would keep its place at work from goals on other systems
-                raise Stop("silent", texts.GONE_SILENT.format(system=place.system, minutes=f"{limits.run_minutes:g}")) from None
+                raise Stop("connector", texts.CONNECTOR.format(why=why)) from None
+            place.silent_since = None if fault.why in REFUSED else place.silent_since or clock()
+            if place.silent_since and clock() - place.silent_since > limits.run_minutes * 60:  # it would keep its place at work from goals on other systems
+                raise Stop("silent", texts.GONE_SILENT.format(system=place.system, minutes=f"{limits.run_minutes:g}", why=why)) from None
             until, wait = clock() + limits.run_minutes * 60, min(2 * wait, SILENT_S)
         else:
-            place.silent_since, wait = None, limits.look_s
+            place.silent_since, wait = None, min(2 * wait, SILENT_S) if slower else limits.look_s
             if ended(last) or clock() > until:
                 return last
         await sleep(wait)

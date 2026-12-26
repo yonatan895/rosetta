@@ -19,6 +19,7 @@ from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.coding_loop.run_service import RunService, _Answer
 from rosetta.coding_loop.runs import RunSession
+from rosetta.goals.texts import WHY_NOT
 from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs.form import LANGUAGES
 from rosetta.zos_jobs.session import JobSession
@@ -304,7 +305,7 @@ def test_a_call_ends_before_its_worker_gives_up(ftp):
 def test_a_run_that_is_deleted_while_it_waits_starts_nothing_any_more(ftp):
     queue, asked, service = Queue(ftp.zos), order(("REPORT", "rexx", "SUM")), ftp.service()
     job = service.start(asked, now())["job"]
-    assert service.delete(asked["id"], None, now()) == {"gone": False, "left": [f"{job['name']} {job['number']}"]}
+    assert service.delete(asked["id"], None, now()) == {"gone": False, "left": [f"{job['name']} {job['number']}"], "why": "in_use"}
     assert refused(service.start, asked) == (409, "deleted")  # it was on its way for long
     queue.run()
     assert ftp.zos.ran == [] and ftp.names != set()
@@ -488,10 +489,11 @@ def test_a_list_that_was_cut_does_not_show_that_nothing_is_left(ftp, monkeypatch
     if cut == "under":
         assert refused(ftp.service().look, asked) == (503, "not_read")
         said, kept = ftp.service().delete(asked["id"], None, now()), sorted(ftp.zos.data.keys() - {OTHERS})
-        assert said == {"gone": False, "left": [*kept, ftp.path(asked)]} and kept and not any(re.search(r"\.(SRC|IN)$", name) for name in kept)
+        assert said == {"gone": False, "left": [*kept, ftp.path(asked)], "why": "in_use"} and kept
+        assert not any(re.search(r"\.(SRC|IN)$", name) for name in kept)
         return
     left = [job["name"]] if ftp.way == "spool" else []
-    assert ftp.service().delete(asked["id"], None, now()) == {"gone": not left, "left": left}
+    assert ftp.service().delete(asked["id"], None, now()) == ({"gone": False, "left": left, "why": "in_use"} if left else {"gone": True, "left": []})
     assert ftp.service().delete(asked["id"], job["number"], now()) == {"gone": True, "left": []}  # by its number a job is found without a list
 
 
@@ -501,9 +503,9 @@ def test_an_output_that_is_still_there_is_not_gone(site):
     left = [] if site.way == "data_sets" else [f"{job['name']} {job['number']}"]
     if site.z:
         site.z.purge_looks = 6
-    else:
-        site.zos.replies[f"DELE {job['number']}"] = "550 not authorized"
-    assert service.delete(asked["id"], job["number"], now()) == {"gone": not left, "left": left}
+    for reply, why in (("", "in_use"),) if site.z else (("550 not authorized", "not_authorized"), ("550 not now", "not_deleted")):
+        site.zos.replies[f"DELE {job['number']}"] = reply
+        assert service.delete(asked["id"], job["number"], now()) == ({"gone": False, "left": left, "why": why} if left else {"gone": True, "left": []})
     if site.z:  # there it goes a little later
         assert any(service.delete(asked["id"], None, now())["gone"] for _ in range(5)) and site.names == set()
         asked, site.z.purge_looks = order(("REPORT", "rexx", "SUM")), 1
@@ -529,6 +531,29 @@ def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
             call(*args, now())
         assert (said.value.status, said.value.body["why"], said.value.body["final"]) == (503, "logon", True)
     assert ftp.zos.logons == 1
+
+
+@pytest.mark.parametrize(("verb", "reply", "why"), [
+    ("STOR", "550 STOR fails: X. User not authorized.", "not_authorized"), ("STOR", "452 X: no space available on the volume", "no_space"),
+    ("STOR", "550 not now", "not_written"), (STOR_JOB, "550 not now", "not_sent"),
+    ("DELE", "550 DELE fails: X. User not authorized.", "not_authorized"), ("DELE", "550 not now", "not_deleted")])
+def test_what_the_system_refuses_is_said_with_its_reason_and_sent_once_in_a_call(ftp, verb, reply, why):
+    """The worker counts these answers, so none of them may stand for several tries."""
+    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    if verb == "DELE":
+        service.start(asked, now())
+    ftp.zos.replies[verb] = reply
+    ftp.zos.commands.clear()
+    if verb == "DELE":
+        said = service.delete(asked["id"], None, now())
+        assert not said["gone"] and said["left"] and said["why"] == why
+    else:
+        with pytest.raises(_Answer) as answer:
+            service.start(asked, now())
+        assert (answer.value.status, answer.value.body["code"], answer.value.body["why"], answer.value.body["final"]) == (503, "not_ready", why, False)
+    sent = [one for one in ftp.zos.commands if one.startswith(verb)]
+    assert sent and len(set(sent)) == len(sent) and (why != "not_authorized" or len(sent) == (2 if verb == "DELE" and ftp.way == "spool" else 1)), sent
+    assert {why, "no_connection", "logon", "busy", "fault", "in_use"} <= WHY_NOT.keys(), "the worker has words for each"
 
 
 @pytest.mark.parametrize("hides", ["file", "row"])

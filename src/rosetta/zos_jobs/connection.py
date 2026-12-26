@@ -155,6 +155,10 @@ class JobConnection(Protocol):
     def jobs_refused(self) -> bool:
         """FTP: z/OS refused a command on a job here, so this session asks for no other job, and each reads as one that is not there."""
 
+    @property
+    def unauthorized(self) -> bool:
+        """FTP: z/OS answered a store or a deletion of this session with "not authorized", and the session sends no other one of its kind."""
+
     def back_to_data_sets(self) -> None:
         """FTP: leave the mode in which every read of a data set would submit it."""
 

@@ -356,9 +356,15 @@ class RunSession:
             self._at().under(self._jobs.prefix)  # an error here is the connection's: then all of it is looked at again
             return ["(this file could not be read)"]
 
-    def delete_output(self, job: SpoolJob) -> None:
+    def delete_output(self, job: SpoolJob) -> bool:
+        """False: the system refused it."""
         with contextlib.suppress(DeletionAsked):  # nothing here waits for it
-            self._at().delete_output(job)
+            return self._at().delete_output(job)
+        return True
+
+    @property
+    def unauthorized(self) -> bool:
+        return self._open is not None and self._open.unauthorized
 
 
 def _all(read: Callable[[Callable[[str], bool]], End]) -> tuple[list[str], bool]:

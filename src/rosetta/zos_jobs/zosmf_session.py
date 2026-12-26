@@ -363,7 +363,7 @@ class ZosmfJobSession(ZosmfSession):
 
     # ---- FTP needs these
 
-    jobs_refused = False
+    jobs_refused = unauthorized = False
 
     def back_to_data_sets(self) -> None:
         """No mode to leave."""

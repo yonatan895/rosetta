@@ -2156,14 +2156,14 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 |---|---|
 | `POST /runs` | runs an order: `system`, `id`, `mark`, `files` (each `name`, `language`, `text`), `start`, `argument`, `input`. 202 with the job's name, and its number once the system confirmed it |
 | `POST /runs/look` | the same order: `state` is `waiting`, `running`, `done` or `not_known`, the last two with `evidence`. With `wait_s`, 40 at most, it stays for the end |
-| `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program |
+| `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program; else `left` names it, and `why` is `in_use` while a job may hold it, or `not_deleted`, `not_authorized` or `not_known`: refused, the last where JES does not list every job |
 | `GET /runs?system=…` | the languages of now and how files start each other, in words for a model, and the limits |
 | `GET /runs/left?system=…` | the ids of which data sets are still there |
 
 - **One id is one run.** After a lost answer or a restart send the same order again: its program runs once. While the number is null only `POST /runs` sends a job that is not there. From the first `DELETE` on the id is over.
 - **`id` and `mark`** come from `new_run()` in `run_ids.py`. No model may see the mark, because the proof of a job's end is made of it.
 - **400 `cannot_run`:** these files cannot be run as they stand, in words for whoever wrote them. **409:** nothing will be known under this id, take a new one; `wrong_system` is a matter of the address.
-- **503:** nothing was learned, ask again; with `final` a person must act first. **`not_known`** is final too and never a finding on the program; `unknown` has the reason.
+- **503:** nothing was learned, ask again; with `final` a person must act first. `why` is `no_connection`, `busy`, `fault` or `logon`, or what z/OS refused: `not_authorized` and `no_space` (known over FTP only), `not_written`, `not_sent`. **`not_known`** is final too and never a finding on the program; `unknown` has the reason.
 
 <a id="task-buttons"></a>
 ### Buttons and one list for every kind of task
@@ -2227,6 +2227,8 @@ letters of every alphabet; and a record of `OUT` with more than 133 characters f
   sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
 - **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
   same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when; after an hour a silent system lets its tasks wait too.
+- **What z/OS refuses,** to start a run or to delete one, is sent three times at most, however often the worker starts, and once after "not authorized", as with [reads](deploy.md#zos-no-lists): refusals add up and can suspend the user of the test runs. Then the
+  task waits with the reason on its page, and `go on` allows as many again. What was not deleted is tried again once a day, and every ten minutes of the first day while a job may hold it. Over z/OSMF "not authorized" is not known and counts as another refusal.
 - **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing or are cut at the length limit, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
   answered from what is there, without another run. It hands in with a reply without a call, once every file is written and one has changed since the last check.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
