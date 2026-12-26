@@ -23,11 +23,13 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.airgap import models_file
+    from scripts.airgap import key_values, models_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import key_values  # type: ignore[no-redef]
     import models_file  # type: ignore[no-redef]
+    import tunables  # type: ignore[no-redef]
 
 # The table alone, as a plain module: the bastion has the file and not the package's dependencies.
 _TABLE = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "limits.py"
@@ -167,8 +169,7 @@ def _gateway_fields(values: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _number(raw: str) -> float | None:
-    """An operator key's text as a rule compares it: a switch as 0 or 1, a size in bytes, the name of a
-    file as 1. None for what the key's own check refuses."""
+    """An operator key's text as a rule compares it: a switch as 0 or 1, a size in bytes, the name of a file as 1."""
     if raw in ("true", "false"):
         return float(raw == "true")
     with contextlib.suppress(ValueError):
@@ -179,14 +180,14 @@ def _number(raw: str) -> float | None:
 def _broken(values: Mapping[str, str], *, warns: bool) -> list[str]:
     resolved = _resolved(values)
     changed = resolved["limits"]
-    fields = _gateway_fields(values) if changed and warns else {}
+    fields, keys = _gateway_fields(values) if changed and warns else {}, key_values.Keys(values)
 
     def held(name: str) -> Any:
         if name in table.BY_NAME:
             return table.amount(changed[name]["value"]) if name in changed else None
         if name in table.GATEWAY_FIELDS:
             return fields.get(name)
-        return _number(values[name]) if values.get(name) else None
+        return _number(values[name]) if keys.given(name) and any(keys.readable(name)) else None
 
     return [(f"{resolved['file']} line {changed[name]['line']}: {name}: " if name in changed else "") + said
             for name, said in table.broken(held, warns=warns)]
@@ -195,8 +196,9 @@ def _broken(values: Mapping[str, str], *, warns: bool) -> list[str]:
 def require_limits_fit(values: Mapping[str, str]) -> None:
     """The rules between limits, and between them and the operator's keys, as the pods judge them at
     start. Of several models each has its own `values`. Call it after the owners of those keys."""
-    for said in _broken(values, warns=False):
-        raise ValueError(said)
+    said = _broken(values, warns=False)
+    if said:
+        raise tunables.Refusals(said)
 
 
 def notices(values: Mapping[str, str]) -> list[str]:

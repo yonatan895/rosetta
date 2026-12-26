@@ -1,6 +1,7 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
 - **Status:** accepted 2026-12-09, last amended 2026-12-25. Reads are off until a site turns them on by the steps of D8.
+  On 2026-12-19 the maintainer confirmed how the build reads D3 (d) and (e), D6 and G2.
   A part marked (proposed) is built and waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** what the agent does with a read: [agent.md](../agent.md#source-observations). Settings and the site's
   procedure: [deploy.md](../deploy.md#zos-read-deploy). Reads that a model chooses:
@@ -20,8 +21,8 @@ Why the pilot exists, and why it began with FTP.
 
 ## Decision
 
-Rosetta only reads z/OS: exact names that the site permits, through one small bridge with one read-only z/OS user, for
-signed-in people who may read the same with their own user.
+The operations of this record only read z/OS: exact names that the site permits, through one small bridge with one
+read-only z/OS user, for signed-in people who may read the same with their own user.
 
 ### D1. A closed set of read-only operations, and who names the target
 
@@ -52,9 +53,11 @@ Which names reach z/OS (last changed 2026-12-25).
    nothing is sent to z/OS.
 2. **Form.** A wildcard, a relative generation, a quote or a symbol in a read is refused before the first command.
 3. **How a name is written** differs between FTP servers. With `auto` the bridge finds the form itself (2026-12-16); the
-   maintainer: "I want it. It's read only, so why not?", "With limited exploration of course". Each known form is tried
+   maintainer: "I want it. It's read only, so why not?", "With limited exploration of course, tunable in the site (relevant to all tool calls
+   exploration)". Each known form is tried
    once, for the same permitted name and in the same session, until one has worked ([name
-   forms](../deploy.md#zos-name-forms)).
+   forms](../deploy.md#zos-name-forms)). The next one is tried only after z/OS has refused the name itself for good; a 53x
+   reply (logon, account, security), a temporary refusal, a timeout or a broken connection ends the attempts.
 4. **Hebrew written onto a name** (proposed), as in `ב-PROD.X.JCL(ABC)`, is no part of the name, whether it touches the
    name or a hyphen or a maqaf stands between ([the rule](../retrieval.md#names-in-hebrew)). The name must still stand
    there whole: Hebrew inside it, or behind a path, a value's sign or a system's colon, is not cut, and that word is
@@ -72,13 +75,38 @@ rule](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted
 
 | What a missing list opens | What bounds it |
 |---|---|
-| A model, or a text in a manual, proposes a name | It must stand in the question or in a text read in this turn. For a data set the list of earlier reads that the planner was shown counts too |
+| A model, or a text in a manual, proposes a name | It must stand in the question or in a text read in this turn. For a data set the list of earlier reads that the planner was shown counts too, but only on the system that the earlier read names |
 | Repeated refusals suspend the shared user | A refused name is not sent again for 10 minutes. After 4 refused names of one person, or 12 of all, in 15 minutes no new name is sent. Names read lately keep working |
-| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable` |
+| The reply tells whether a data set exists | "Absent" and "not permitted" are one answer, `not_readable`. Where `dataset_list` may be used, `not_cataloged` says that the catalog shows the user no such data set; a hidden name gets it too (proposed 2026-12-26) |
 | A load library or an archived data set is read | The bridge always looks at the data set's entry first, whatever `ZOS_READ_DATASET_ATTRIBUTES` says |
 
 A restart clears the counts, and the numbers were chosen without knowing a site's own limit. Where that is lower, the
 site lowers them in the [limits file](../deploy.md#limits-file) or keeps the lists.
+
+Both may be 0, which is no limit (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or
+job. Where each FTP logon is such a session, a count over many reads protects from nothing that they do; the vendor does
+not say that it is, so the site's security team confirms it first. z/OSMF can serve many reads in one session, so there
+the limits are kept. A refused name is not sent again for 10 minutes in any case.
+
+An FTP session sends no other command of a kind that z/OS has refused in it (proposed 2026-12-26). z/OS says "not
+authorized" when it refuses an access, in its first reply or its last, and has other words for a name that is not there.
+The next command of that kind gets the same reply from the bridge. The job filters are one kind; `RETR`, `LIST`, `STOR`
+and `DELE` are one each for data sets and for jobs.
+
+*That reply says nothing of the next name.* So the coding loop cleans each run in a session of its own
+([ADR-0028](0028-coding-loop.md)), and the cleaning of jobs keeps the numbers of those that it did not ask for
+([ADR-0027](0027-jobs-on-a-test-system.md)).
+
+*Known and left,* where z/OS refuses only one: after one refused file of a job its other files read as missing; after one refused job filter a job that is asked for by its number can read as "not known"; where only the first
+look at an own job is refused, an order ends without its result, which the next question gets, and a run of the coding
+loop on the spool is "not known" when its time is over. The self-test of the jobs fails there too.
+
+*Not bounded by that:* a `dataset_list` (one command, many catalogs), a catalog that may not be searched ("no data sets
+found"), an open that fails after the check of the FTP server (abend 913, other words), the program that a job runs, and
+z/OSMF, where one logon serves all calls.
+
+*Refused for it:* a new logon after each refusal, which sends the password again; to leave out `SITE JESSTATUS=ALL`, one
+command for three permissions: where z/OS then says only "not found", a job that waits would be called absent.
 
 *Refused:* an empty list that means "no list" (a lost line would widen); one limit for the whole bridge (one person's
 typing errors would stop everybody); a separate switch (one more key that can contradict the list).
@@ -125,7 +153,8 @@ A user who asks for a member of "our PARMLIB" gives no whole name, and the names
 3. Lines, time and size are bounded, and a list that was cut says so. A first qualifier that owns many thousands of data
    sets is also much work for z/OS; a narrower pattern is the remedy.
 4. Where the security product decides, a list that z/OS refuses counts as one refused name, because the reply may mean
-   "not permitted".
+   "not permitted". Once a list under a first qualifier has brought names, further patterns under it do not count until
+   three in a row were refused.
 
 | Who decides | Names shown | What else can be learned |
 |---|---|---|
@@ -170,7 +199,8 @@ beyond the call and could show an old state).
 One text, "not found, or may not be read", stood for cases that z/OS had told apart. The model then asked for other
 names, and an investigation ended early. Now (2026-12-25) a library that was named without a member, and a job that is
 not in JES's list, each get an answer of their own. The second says no more than "most likely", because JES may leave
-out a job that the user may not see. A missing and an unreadable data set stay one answer.
+out a job that the user may not see. A log that a listed job does not have is `not_found` too and no refused name: JES
+showed the job with all of its files, and nothing more was sent. A missing and an unreadable data set stay one answer.
 
 ### D3. One read-only z/OS user, for people who may read the same themselves
 
@@ -181,8 +211,8 @@ their own user ID, all that this z/OS user can. So nobody gets what they could n
 rule. The repository cannot check this. Before a wider group reads, or something is permitted that one of them may not
 read, a new decision is needed.
 
-- **(a) Review.** The site checks the premise again, and records it, whenever the groups, the lists, the job prefixes or
-  the z/OS user's permissions change. A person who leaves the team is also demoted or deleted in Open WebUI.
+- **(a) Review.** The site checks the premise again, and records it, whenever the groups, the people in them, the lists,
+  the job prefixes or the z/OS user's permissions change. A person who leaves the team is also demoted or deleted in Open WebUI.
 - **(b) Groups.** Only members of `ZOS_TOOL_GROUPS` cause a read, and every admin role must be in that key (proposed,
   ADR-0017 G11). With a systems file the groups stand in each entry instead, and E3 must hold for each z/OS user. It
   replaces the rule that every role that may sign in must be approved for z/OS.
@@ -207,8 +237,8 @@ the request's ID alone; admitting the console or other namespaces during the pil
 
 Where the control lies, and how the bridge is reached (last changed 2026-12-25).
 
-- **z/OS decides.** The site gives the user read access to what the groups may read and nothing wider, and no right to
-  submit a job or to write over FTP. It records that before the pilot. The bridge's fixed set of commands and its lists
+- **z/OS decides.** The site gives the user read access to the listed data sets and nothing wider, or, where the security
+  product decides alone, to what the groups may read; and no right to submit a job or to write over FTP. It records that before the pilot. The bridge's fixed set of commands and its lists
   are a second line of defence, not the control.
 - **One exception:** the user of a connector with a `jobs` block (ADR-0027) may submit, and write under one path. That
   its read tools use neither rests on the bridge's code alone.
@@ -233,8 +263,10 @@ stays recommended ([both side by side](../deploy.md#zos-source-address)).
 
 - **What it gives up:** the address no longer identifies the bridge. A captured password can be used from every workload
   on a permitted node, and each of them can try a logon at the z/OS FTP ports with any user. Where a range is permitted,
-  a node added later is admitted without a record or a new acceptance.
-- **Who accepts it:** the site's security owner, in writing and with the addresses, before the first live read.
+  a node added later is admitted without a record here and without a new acceptance.
+- **Who accepts it:** the site's security owner, in writing and with the addresses, before the first live read. For a
+  range the acceptance also names the range and who reviews nodes that are added. The platform owner confirms the
+  addresses, and records them again when a node is added, replaced or gets another address.
 
 *Refused:* one address for the namespace (it needs the same allocation); a pod on the host's network (a change of
 privilege).
@@ -246,7 +278,8 @@ A site with several systems has a user for each, and `SYS1.PARMLIB` is another d
 say where it read is then wrong without looking so (2026-12-25; off without `ZOS_SYSTEMS_FILE`).
 
 1. **One connector for each z/OS user:** the bridge again, with its own workload, network rule, Secret and bearer. No
-   password is held by two processes, and one leaked bearer opens one connector.
+   password is held by two processes, except for the moment in which an entry is renamed or a site moves between the
+   single keys and the file; and one leaked bearer opens one connector.
 2. **Only the security product's profile of that user decides what is read,** never a list of this product, so that the
    two cannot conflict. A hint of the site changes what the model is told and refuses nothing. The product still decides
    which groups may use a connector.
@@ -293,7 +326,8 @@ answers the same questions over HTTPS on one port. An entry of the systems file 
 2. TLS always, with authority and name checked. There is no plain mode and no switch for one, and a redirect is not
    followed.
 3. One logon serves all calls of the process. The password goes to the logon address and into no other request, log or
-   error. Every answer without a token, except 503, stops further logons, and D9 counts both connections together.
+   error. Every answer without a token, except 503, stops further logons, and D9 counts both connections together. A token that is refused right
+   after its logon brings no second logon in that call.
 4. Nothing is recalled from migration.
 5. An answer counts only when it proves itself, by its status, kind of content and documented shape. Doubt is a failed
    request, never "not found". A text whose end is not proven is shown as cut.
@@ -315,15 +349,16 @@ What happens to a text of z/OS (last changed 2026-12-23).
   where a log was cut.
 - **Framed** as data that nobody vouches for, with a mark of its own. It never supports a citation of a manual. Every
   outcome other than a complete read is stated in the answer.
-- **Where it may live:** in the prompt, and in the user's Open WebUI chat until that chat is purged, by default 30 days
-  after its last change (ADR-0007 S1 to S4). Never in Qdrant, logs, traces or the feedback store, and nothing is cached
-  across requests.
+- **Where it may live:** in the prompt, and in the user's Open WebUI chat until that chat is purged, 30 days after
+  its last change (ADR-0007 S1 to S4; another time is only proposed there). Never in Qdrant, logs, traces or the feedback
+  store, and nothing is cached across requests.
 - **What people do with it.** The rule binds what product code writes. A person may take a [state-of-play
   draft](../agent.md#state-of-play) to the site's repository, and it may quote an earlier answer (2026-12-10). The mode
   refuses a chat that holds a read, unless `STATE_OF_PLAY_ZOS_STRIP_ENABLED` is on. Its condition: every reader of that
   repository may read the permitted libraries.
 - **Ratings.** A turn that read z/OS, or whose chat holds a read, writes no answer record and shows no answer reference.
-  All other turns keep both. For the turns without a record, improvement rests on telemetry without content and on cases
+  All other turns keep both. One limit: while reads are off or the Pipe's secret is being changed, a later turn of such a
+  chat gets no mark; once the marked turns have left the request, its answer can reach the feedback store. For the turns without a record, improvement rests on telemetry without content and on cases
   that people write from their chats.
 - **With `FEEDBACK_LIVE_AND_FAILED_ENABLED`** (off, 2026-12-23) such a turn does write a record with its answer, and an
   answer can quote what was read. The reading itself still never enters the store. The default export, the only one for
@@ -348,10 +383,12 @@ What a site does before anybody reads (last changed 2026-12-25). The steps are i
   platform team gives the address, the security team binds the user to it, and the firewall is opened.
 - **(c) Order:** the probe that does not log on, the site check, a dry run that plans and reads nothing, then one live
   read of a permitted member on a test system. Only IDs, outcome and size are recorded.
-- **(d) The site check** logs on at most once in each run and never tries again by itself, because every refused logon
+- **(d) The site check** logs on at most once in each run (the maintainer, 2026-11-22) and never tries again by itself, because every refused logon
   counts towards a suspension of the user. Run it again only after the cause is fixed. It writes nothing on z/OS, and
   its receipt holds no text, name or address. Exit code 0: no check failed; 1: one failed; 2: refused to start; 3:
   stopped by an unexpected error, with the finished checks kept.
+  With a data set, a library and a job in one run z/OS can refuse four commands in the one session, so the steps ask for
+  the job in a run of its own (proposed 2026-12-26).
 
 | Check | What it shows |
 |---|---|
@@ -394,7 +431,8 @@ somebody acted, and that person can start the logons); a digest of the password,
 itself (a short password can be found from its digest).
 
 An investigation (ADR-0017 S50) ends at the first refused logon, for all its sources, and after two refused names in
-libraries that it had not read (2026-12-24). With several connectors only the refusal of the last one ends it.
+libraries that it had not read (2026-12-24). With several connectors only the refusal of the last one ends it
+(proposed).
 
 ## Guarantees
 

@@ -1,13 +1,17 @@
 """Server-side copy of the serving generation into a new staging generation (site key
 INGEST_COPY_SERVER_SIDE, off by default; docs/ingest.md#server-side-copy).
 
-Each Qdrant peer recovers each of its staging shards from its own stream of the live shard
+Each Qdrant peer recovers each of its staging shards from a stream of the live shard
 (`PUT /collections/<staging>/shards/<n>/snapshots/recover`, priority `no_sync`), so no
-point passes through the ingest process. Only the layout this was proven on is copied this
-way: two or more direct peer endpoints over plain HTTP, a healthy cluster of exactly those
-peers, every peer holding an Active replica of every shard of live and of the staging the
-product's own create calls made, and a staging configured exactly as live. Anything else is
-copied through the points API as before, with one `server_copy` line naming the reason.
+point passes through the ingest process. All peers take a shard from one and the same peer
+(`_stream`), so the new replicas are equal even where live's differ. Only the layout this was
+proven on is copied this way: two or more direct peer endpoints over plain HTTP, a healthy
+cluster of exactly those peers, at least as many shards as peers, every peer holding an Active
+replica of every shard of live and of the staging the product's own create calls made, a staging
+configured exactly as live, and peers that have shown that they can fetch a shard from each
+other (`NO_CHECKSUM`: requests that change nothing, before the mark). Anything else, and a run
+that retires documents (copied files keep deleted text), is copied through the points API as
+before, with one `server_copy` line naming the reason.
 
 A recover call can leave a replica Active and empty (the Job or a peer killed part way), and
 replica states and the entry URL do not show it. So nothing here trusts them: the copy is
@@ -32,11 +36,12 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.placement import evaluate_cluster
-from rosetta.ports import QdrantPoints, QdrantReader, QdrantShardRecovery
+from rosetta.ports import QdrantPeer, QdrantPoints, QdrantReader, QdrantShardRecovery
 from rosetta.qdrant_clients import new_qdrant_client
 
 log = logging.getLogger("ingest")
@@ -50,6 +55,9 @@ ROUND_PAUSE_S = 5.0
 # the ingest Qdrant timeout and one hour; a call that outlives it is sent again in a later
 # round, where the server runs it after the first one has finished.
 RECOVER_TIMEOUT_S = 3600
+# No snapshot has this checksum: a peer asked to recover with it fetches the stream, compares, and
+# refuses before it touches its replica.
+NO_CHECKSUM = "0" * 64
 
 _ACTIVE = "ACTIVE"
 Pair = tuple[str, int]  # (direct peer endpoint, shard id)
@@ -60,7 +68,7 @@ class Peer:
     """One direct peer endpoint: `reads` with the ingest timeout, `recovers` with the long one."""
 
     endpoint: str
-    reads: QdrantReader
+    reads: QdrantPeer
     recovers: QdrantShardRecovery
 
 
@@ -139,16 +147,23 @@ def _members(peers: list[Peer]) -> frozenset[int] | None:
     return frozenset(cluster.member_ids) if cluster.state == "healthy" else None
 
 
+def _stream(peers: list[Peer], collection: str, shard: int) -> str:
+    """Where every peer fetches this shard: one peer's replica, another peer's for the next shard."""
+    source = peers[shard % len(peers)].endpoint.rstrip("/")
+    return f"{source}/collections/{collection}/shards/{shard}/snapshot"
+
+
 def _shards_when_whole(peers: list[Peer], collection: str, members: frozenset[int] | None) -> int | None:
     """The shard count when every listed peer holds the whole collection (`_whole`) among
-    `members`; None otherwise, without members, or when a peer does not answer."""
+    `members`, with as many points in each shard as the others; None otherwise, without
+    members, or when a peer does not answer."""
     if members is None:
         return None
     try:
         views = [_view(peer, collection) for peer in peers]
     except Exception:  # noqa: BLE001 - an unreadable peer is a layout this was not proven on
         return None
-    if not all(_whole(view, members) for view in views) or len({v.shard_count for v in views}) != 1:
+    if not all(_whole(view, members) and view.local == views[0].local for view in views):
         return None
     return views[0].shard_count
 
@@ -188,31 +203,51 @@ def _fallback(reason: str, live: str, staging: str) -> None:
     stage_timing.count(server_copy_fallbacks=1)
 
 
-def _recover_peer(peer: Peer, live: str, staging: str, shards: list[int], api_key: str | None) -> set[Pair]:
-    """One peer's recover calls, one shard after another; the pairs answered. It stops at the
-    first call that is not answered with success: the rest wait for the next round."""
+def _recover_peer(
+    peers: list[Peer], peer: Peer, live: str, staging: str, shards: list[int], api_key: str | None,
+    checksum: str | None,
+) -> set[Pair]:
+    """One peer's recover calls, one shard after another; the pairs answered as they should be:
+    with success or, when `checksum` is `NO_CHECKSUM`, with the refusal for it. It stops at the
+    first other answer: the rest wait for the next round."""
     answered: set[Pair] = set()
     for shard in shards:
-        location = f"{peer.endpoint.rstrip('/')}/collections/{live}/shards/{shard}/snapshot"
+        source = _stream(peers, live, shard)
+        answer: object
         try:
-            ok = peer.recovers.recover_shard_snapshot(
-                staging, shard, location, api_key=api_key, priority=models.SnapshotPriority.NO_SYNC, wait=True)
-        except Exception as exc:  # noqa: BLE001 - unanswered: sent again next round; type only, never its text
+            # A question waits one ingest timeout; a copy, which restores a whole shard, the long one.
+            answer = (peer.recovers if checksum is None else peer.reads).recover_shard_snapshot(
+                staging, shard, source, api_key=api_key, checksum=checksum,
+                priority=models.SnapshotPriority.NO_SYNC, wait=True)
+            good = answer is True and checksum is None
+        except UnexpectedResponse as exc:
+            answer = exc.status_code
+            good = checksum is not None and answer == 400 and b"checksum mismatch" in exc.content
+        except Exception as exc:  # noqa: BLE001 - unanswered; type only, never its text
+            answer, good = type(exc).__name__, False
+        if not good:
             log.info(json.dumps({"action": "server_copy", "result": "call_failed", "peer": peer.endpoint,
-                                 "shard": shard, "error": type(exc).__name__}))
-            break
-        if ok is not True:
+                                 "source": source, "answer": answer}))
             break
         answered.add((peer.endpoint, shard))
     return answered
 
 
-def _recover(peers: list[Peer], live: str, staging: str, pending: set[Pair], api_key: str | None) -> set[Pair]:
-    """The pending recover calls, the peers side by side; the pairs answered with success."""
-    work = [(peer, sorted(shard for endpoint, shard in pending if endpoint == peer.endpoint)) for peer in peers]
-    work = [(peer, shards) for peer, shards in work if shards]
+def _recover(
+    peers: list[Peer], live: str, staging: str, pending: set[Pair], api_key: str | None,
+    checksum: str | None = None,
+) -> set[Pair]:
+    """The pending recover calls, the peers side by side; the pairs answered as they should be
+    (`_recover_peer`). A peer streams one shard to one asker at a time (the server locks it), so
+    each peer begins at another source, and at no step do two of them ask for the same shard."""
+    work = []
+    for at, peer in enumerate(peers):
+        turns = sorted(((shard + at) % len(peers), shard) for endpoint, shard in pending if endpoint == peer.endpoint)
+        if turns:
+            work.append((peer, [shard for _, shard in turns]))
     with ThreadPoolExecutor(max_workers=len(work)) as pool:
-        futures = [pool.submit(_recover_peer, peer, live, staging, shards, api_key) for peer, shards in work]
+        futures = [pool.submit(_recover_peer, peers, peer, live, staging, shards, api_key, checksum)
+                   for peer, shards in work]
         return set().union(*(future.result() for future in futures))
 
 
@@ -310,15 +345,15 @@ def _copy(
 
 def clone(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str,
-    *, mark: Callable[[bool], None], needed: Callable[[], bool] | None = None,
+    *, mark: Callable[[bool], None], needed: Callable[[], bool] | None = None, retires: bool = False,
 ) -> bool:
     """With the key on, the data copy `publish.ensure_staging` would make for a staging that
     does not exist yet: staging created by `qdrant_io.create_copy_target`, then filled by the
-    peers and proven, or by the points API when a precondition read before the first recover
-    call fails (one `fallback` line, `server_copy_fallbacks` in the open stage). False,
-    after one existence read, when staging already exists: the caller's ordinary path decides;
-    also False, with nothing created, when `needed` (publish.RebuildCopy.needed, asked after
-    that read) says this build copies no point of live.
+    peers and proven, or by the points API when the run `retires` documents or a precondition
+    asked before the first recover call fails (one `fallback` line, `server_copy_fallbacks` in
+    the open stage). False, after one existence read, when staging already exists: the caller's
+    ordinary path decides; also False, with nothing created, when `needed`
+    (publish.RebuildCopy.needed, asked after that read) says this build copies no point of live.
     `mark(True)` precedes the first recover call and `mark(False)` follows the proof."""
     from rosetta.ingest.qdrant_io import clone_collection, create_copy_target, fill_copy_target
 
@@ -329,10 +364,17 @@ def clone(
         return False
     stage_timing.count(server_copy_fallbacks=0)
     with peer_clients(settings) as peers:
-        reason, _ = _unproven_layout(peers, live)
+        reason, shards = ("retires", 0) if retires else _unproven_layout(peers, live)
+        if reason is None and shards < len(peers):
+            reason = "layout"  # some peers would wait for the same shard (`_recover`): no faster
         if reason is None:
             create_copy_target(client, settings, live, staging, quantization=settings.dense_quantization)
             reason = _staging_differs(client, peers, live, staging)
+            # One shard of every source, taken from the still empty staging: nothing is changed, and
+            # no backup or copy that streams a serving shard holds the answer up.
+            asked = {(peer.endpoint, shard) for peer in peers for shard in range(len(peers))}
+            if reason is None and _recover(peers, staging, staging, asked, settings.qdrant_api_key, NO_CHECKSUM) != asked:
+                reason = "fetch"
             if reason is None:
                 _copy(client, settings, peers, live, staging, mark, resumed=False)
             else:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from itertools import permutations
+from dataclasses import replace
+from itertools import count, permutations
 
 import pytest
 
-from tests.specs.conformance import Disagreement, recording
+from tests.specs.conformance import CONFIG, Disagreement, recording
 from tests.test_ingest_publish import ALIAS, PublishFake, _parse_in_threads  # noqa: F401  (autouse)
 
 STEPS = ("step_tombstone", "step_alias", "step_snapshots", "step_collection", "step_retired")
@@ -20,6 +21,32 @@ def test_publication_lifecycle_traces_conform_to_the_model(tmp_path, monkeypatch
     client = PublishFake()
     with recording(monkeypatch, client, ALIAS, tmp_path / "trace.jsonl") as conformance:
         exercise_publication_trace(tmp_path, monkeypatch, client, operations, fault, ALIAS)
+    print("\n".join(conformance.trace))
+
+
+@pytest.mark.parametrize("fault", ["before", "after"])
+def test_a_lifecycle_that_drops_old_snapshots_conforms_to_the_model(tmp_path, monkeypatch, fault):
+    """Before two of the runs an operator snapshots the serving index by hand; after a run no other index has one."""
+    from rosetta.ingest import generations, run_ingest
+    from tests.helpers_publication_lifecycle import exercise_publication_trace
+    from tests.test_ingest_publish import as_peer
+
+    client = PublishFake()
+    monkeypatch.setenv("INGEST_DROP_OLD_SNAPSHOTS", "true")
+    monkeypatch.setattr(generations, "_client", lambda *_: as_peer(client))
+    dropping = replace(CONFIG, drop_snapshots=True)
+    with recording(monkeypatch, client, ALIAS, tmp_path / "trace.jsonl", cfg=dropping) as conformance:
+        run, runs = run_ingest.main, count()
+
+        def main(argv):
+            if next(runs) in (1, 5):  # an index that has one hides another: the other runs show that none is taken
+                client.create_snapshot(client.aliases[ALIAS])
+            assert run(argv) == 0
+            assert {name for name, files in client.snapshots.items() if files} <= {client.aliases[ALIAS]}
+            return 0
+
+        monkeypatch.setattr(run_ingest, "main", main)
+        exercise_publication_trace(tmp_path, monkeypatch, client, ("change", "repair", "retire"), fault, ALIAS)
     print("\n".join(conformance.trace))
 
 

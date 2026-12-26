@@ -85,6 +85,8 @@ It brings an installed namespace to its settings: validate, show, ask, deploy, p
 - **To go back,** `git revert` the settings, or put back your copy of `airgap.env`, and run it again. Files outside
   the settings project keep their new content. For an earlier release follow [going
   back](install_and_ops.md#going-back).
+- **It loads no image and never starts an ingest.** For a new release run `airgap:load` in the new folder first. When
+  the release needs the index built again, use `airgap:pipeline` in its place.
 
 <a id="change-lock"></a>
 **One change at a time.** Every command that changes the release or the index takes the ConfigMap
@@ -485,7 +487,8 @@ Qdrant has two keys in the Secret `<release>-apikey`: `api-key` may change data 
 
 **New keys,** whoever made the old ones: in a maintenance window run
 `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints: restart Qdrant,
-restart the agent, smoke. Searches fail between the two restarts; the data stays.
+restart the agent, smoke. Searches fail between the two restarts; the data stays. Then probe an old key: it must get
+401.
 
 Never apply the output of `helm template`: without the cluster it makes new keys each time. Never create this Secret
 by hand without its third key, `local.yaml`: Qdrant then starts without any password.
@@ -499,7 +502,6 @@ makes no key. Once set, leave it set: it belongs to the namespace. The Secret al
 |---|---|
 | A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`; where Qdrant runs already, the restarts it prints; then set the line in `airgap.env` and deploy |
 | To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the line, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
-
 | Another tool to write the Secret | It must keep the name, the three keys and the annotation `helm.sh/resource-policy: keep` |
 
 `airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401,
@@ -562,8 +564,9 @@ file outside every workspace and bundle, on the bastion in `/work/anchors/`:
 - `SNEAKERNET_TRUSTED_PUB`: the key of the project's releases (`origin: upstream`).
 - `SNEAKERNET_GAP_TRUSTED_PUB`: the key of releases packed at your site (`origin: gap`). It must be another key.
 
-Every command compares the bundle's key with yours and checks the signature again; `bootstrap.sh` compares only when
-you exported the variable in the shell, so do that first. `signed: ephemeral` in the MANIFEST means a throwaway key:
+Every command compares the bundle's key with yours and checks the signature again. When they differ, keep your key file and
+do not use the bundle: never replace the file with a key that came with it. `bootstrap.sh` compares only when you exported
+the variable in the shell, so do that first. `signed: ephemeral` in the MANIFEST means a throwaway key:
 never carry such a bundle to a site. `signed: true` is only a label.
 
 **For the maintainer.** The private key exists only as the secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment
@@ -738,15 +741,29 @@ unfinished build](install_and_ops.md#remove-an-unpublished-build), then run agai
 
 <a id="server-side-copy"></a>
 **`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among themselves,
-and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS` and all data
-on every pod; otherwise the run copies as usual, and a `server_copy` line gives the reason. Each pod must also reach
-its own address, which the run cannot check: if one does not, three attempts fail, and this ingest and every later one
-stop, also without the key.
+and the run proves the copy on every pod. It needs two or more plain HTTP addresses in `QDRANT_PEER_URLS`, all data on
+every pod and at least as many shards as pods, and each pod must reach the others at these addresses: the run asks each
+one first, which changes nothing.
 
-Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its
+Take this and not more `INGEST_COPY_STREAMS`: the pods pass on whole shards with their finished search index, so nothing
+is built again, and the run and every pod have less to do. More streams are for pods that cannot copy among themselves.
+
+Otherwise, and when it retires documents, the run copies as usual, and a `server_copy` line gives the reason. With the
+reason `fetch` the line before it names the pod, the source and the answer: `500` the pod does not reach the source,
+`400` the source refused the key, `403` this Qdrant may not fetch from addresses, an error name: no answer in time.
+
+A copy that has begun and cannot be finished in three attempts stops this ingest and every later one, also without the
+key. Then remove the cause and run the ingest again. Or give the copy up: wait until the log of every Qdrant pod shows its
 last `snapshots/recover` request answered, take the key out, [remove the unfinished
 build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back to a release without
 this key before one of the two is done.
+
+<a id="drop-old-snapshots"></a>
+**`INGEST_DROP_OLD_SNAPSHOTS`** (default `false`): with `true` an ingest takes no snapshot when it switches, and ends by
+deleting the data snapshots of every older index, those made by hand too: copy one that you need off the cluster first.
+The older indexes stay; they are the way back. Nothing is deleted unless every Qdrant pod, each named in
+`QDRANT_PEER_URLS`, answers and serves the new index. The last `old_snapshots` log line says what is left and why; the
+next ingest tries again.
 
 <a id="dense-quantization"></a>
 **`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. With
@@ -861,7 +878,8 @@ decision](records/2026-10-03-qdrant-capacity-note.md).
   space before a rebuild.
 - **Snapshot volume (500Gi).** Every ingest that switches leaves a snapshot of the old index, about `S`:
   `retained * S` must fit the 500Gi claim, with `retained` the number you keep. A copy elsewhere frees nothing.
-  [`generations.sh list`](#generations-job) shows each with its size.
+  [`generations.sh list`](#generations-job) shows each with its size, and
+  [`INGEST_DROP_OLD_SNAPSHOTS`](#drop-old-snapshots) keeps none.
 - **In all,** the shipped volumes take 3120Gi, without the corpus and optional parts.
 - **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
   ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
@@ -1856,7 +1874,7 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
 | Row of the probe | What to do |
 |---|---|
 | `zos.jes_interface_level2` `fail`, `jes_refused` | The z/OS user has no JES interface over FTP. Leave the tools off until the z/OS team enables it |
-| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
+| `zos.jes_filters` `fail`, `not_confirmed` | A question by job name may show too few jobs: ask by job id. After one refused filter the others are not asked for, and are named too (proposed 2026-12-26). In RACF the user lacks READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX` and `ISFCMD.DSP.*` in class `SDSF` |
 | `zos.jes_spool_mapping` not `pass` | The job log does not stand where it should. Leave `jes_spool_read` off |
 
 `job_id_form` and `completion_form` say how the server writes a job's row. One list holds at most
@@ -1870,7 +1888,9 @@ with `--job-id <JOBnnnnn>` of one such job, act on the table, and add them as ab
   `sh scripts/airgap/qualify_tools.sh --tools dataset_read,member_list,dataset_list`.
 - *Users see* the names that your [lists](#zos-read-deploy) permit and the number of others. Where [the security
   product decides](#zos-no-lists) they see **every cataloged name that fits, also of data sets that the z/OS
-  user may not read**. Leave the tool off when names say too much.
+  user may not read**. Leave the tool off when names say too much. `ZOS_READ_ENABLED_TOOLS` decides it: with
+  `dataset_list` there, every read also says when the catalog shows no such data set, even if
+  `TOOL_RESEARCH_TOOLS` leaves the tool out (proposed 2026-12-26).
 - *z/OS* only searches the catalog: nothing is recalled or mounted. When the bridge logs
   `mcp bridge: SITE <setting> unconfirmed` no list was asked for; the z/OS team knows why the FTP server refuses
   that setting. Where the security product decides, an empty list counts as one [refused name](#zos-no-lists).
@@ -2080,8 +2100,8 @@ To keep them, run
 after each `airgap:deploy`. The pod restarts, and a prompt that came due meanwhile runs at once.
 
 **Patch policy.** The maintainer brings in a new Open WebUI release about monthly
-([ADR-0007](adr/0007-open-webui-docs-front-end.md), P1). When a published High or Critical advisory for the
-running version has no fixed release after 14 days, switch the pages off as below until one is deployed.
+([ADR-0007](adr/0007-open-webui-docs-front-end.md), P1). When a published High or Critical advisory affects the
+running version and no qualified import has fixed it after 14 days, switch the pages off as below until one is deployed.
 
 **Rollback (K1).** `OPENWEBUI_ENABLED=false` and `airgap:deploy` remove the pages. The claim
 `rag-openwebui-data` stays, and nothing purges it meanwhile. To retire the pages for good delete it:
@@ -2451,7 +2471,7 @@ reasons are in [ADR-0012](adr/0012-zos-dataset-read-pilot.md).
 
 `ZOS_READ_ENABLED=true` deploys one pod, `rag-mcp-ftp`, on the agent image, so it needs no further image. Only agent
 pods reach it (Service `rag-mcp-ftp`, port 8081, no Route); it reaches only DNS and `ZOS_FTP_HOST_IP`. It contacts
-z/OS only when a question needs a read, never at start; with [jobs](#zos-jobs) also every 6 hours, to delete old results. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
+z/OS only when a question needs a read, never at start; with [jobs](#zos-jobs) also 10 minutes after it (proposed 2026-12-26) and then every 6 hours, to delete old results. Who may read is [`ZOS_TOOL_GROUPS`](#tool-groups). For
 several z/OS systems, use the [systems file](#systems-file).
 
 | Key in `airgap.env` | Default | What it does |
@@ -2484,7 +2504,7 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
 
 1. *Approvals.* Everybody in `ZOS_TOOL_GROUPS` reads with this one z/OS user. So the source owner and the security owner
    approve in writing the transport, and that everybody in these groups may read all that the user can read. Review
-   it again when the groups, the name lists or the user's permissions change.
+   it again when the groups, the people in them, the name lists or the user's permissions change.
 2. *Address.* Choose how z/OS recognizes the bridge ([source address](#zos-source-address)) and have the firewall admit it
    to the z/OS system on port 21 and the passive ports.
 3. *Secrets*, never written into `airgap.env` or git:
@@ -2503,7 +2523,8 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
    oc -n "$NAMESPACE" exec deploy/rag-mcp-ftp -- python3 -m rosetta.mcp --site-probe --dataset 'LIBRARY(MEMBER)' --receipt /tmp/receipt.jsonl
    ```
 
-   Add `--library LIBRARY` when `member_list` is on, and `--job-id JOBnnnnn` with a job tool. `--probe` exits 0 when ftps or plain FTP
+   Add `--library LIBRARY` when `member_list` is on. With a job tool run it again with `--job-id JOBnnnnn` alone (proposed 2026-12-26): each run is one
+   session, in which z/OS refuses two commands at most while permissions are missing. `--probe` exits 0 when ftps or plain FTP
    works. The site probe marks each check `pass`, `fail` or `inconclusive` and exits 0 when none failed, 1 when one did, 2 on a configuration
    error, 3 on an unexpected one. Keep its receipt: it holds codes and counts, no names.
 
@@ -2593,8 +2614,19 @@ no new name is sent until the 15 minutes are over. Names read since the bridge s
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
-[limits file](#limits-file), or use lists of names that the user may read, and set the [name forms](#zos-name-forms): `auto` can send one refused name four times. When the security
+[limits file](#limits-file), or use lists of names that the user may read. When the security
 team corrects a permission, `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp` makes the bridge forget the refused names.
+
+*No limit* (proposed 2026-12-26). Top Secret and ACF2 count refused accesses for each session or job, not over many. Where the security team
+confirms that each FTP logon counts by itself, set both limits to 0, which is none. A refused name is then still not sent again for 10 minutes.
+`TSS MODIFY(STATUS)` does not answer that: it shows how many Top Secret allows, in the lines VTHRESH for refused accesses and PTHRESH for wrong
+passwords. Over z/OSMF keep the limits: one logon there serves everybody for hours.
+
+*In one FTP session* (proposed 2026-12-26) the bridge sends no other command of a kind that z/OS answered with "not authorized": reads, lists, writes and
+deletions, each apart for data sets and jobs, and job filters. One command of `dataset_list` can still be refused in every catalog below its pattern.
+
+*Test the words* by hand over FTP, with the bridge's user: read a data set that it may not read, and one that does not exist. Only the first
+may be answered with "not authorized", at once or after a line "125". With other words that rule does nothing.
 
 <a id="zos-session-cap"></a>
 ### Sessions, time and name forms
@@ -2614,7 +2646,7 @@ exists, run the site probe: if another form reads, it prints the line for `airga
 put `//` first or the member after the closing quote.
 
 With a fixed form each read sends a name once. With `auto` the bridge tries the forms until one reads and keeps it until it restarts; until then a
-refused data set costs two attempts, a refused member four.
+missing data set costs two attempts and a missing member four. One that z/OS answers with "not authorized" costs one.
 
 *In the log:* `mcp bridge: ftp session wait limit=N open=N waiting=K` when a read waits for a session, and with `auto` `mcp bridge: name forms … commands=N` for each read.
 
@@ -2654,7 +2686,7 @@ or stopped stops no other.
 
 A permitted user writes "assemble this on SYST" with a source, or "disassemble member X of library Y on SYST", and gets the result
 ([what users write and read](agent.md#zos-jobs)). It is off unless an entry of the [systems file](#systems-file) has a `jobs` block. The decision is
-[ADR-0027](adr/0027-jobs-on-a-test-system.md). Steps 1 to 4 send nothing to z/OS. From the deploy in step 5 on, the group can order jobs, and the connector logs on every 6 hours to delete old results.
+[ADR-0027](adr/0027-jobs-on-a-test-system.md). Steps 1 to 4 send nothing to z/OS. From the deploy in step 5 on, the group can order jobs, and the connector logs on 10 minutes after each start (proposed 2026-12-26) and then every 6 hours, to delete old results.
 
 1. *One path for all data sets of the service,* such as `DEMO.WORK`; each is deleted after a day. A first part that is no user ID needs a catalog of its own, or z/OS
    refuses the first data set. Nothing below the path may ever be in a link list, an APF list or a procedure library.
@@ -2679,7 +2711,7 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 | `system` | the entry's only system | With several systems, the one that `ftp.host` or `zosmf.host` reaches |
 | `results` | `data_sets` | Or `spool`: the output stays in the job's output class, which the connection must be able to read. Choose it [over z/OSMF](#zosmf-jobs) |
 | `max_kept` | 20; with `spool` 60 | Jobs kept at once, up to 200. In data sets an assembly takes up to 56 tracks of the work volume for a day, a disassembly 97 |
-| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where the assembler and disassembler are, if not in the link list |
+| `macro_libraries`, `step_libraries` | `SYS1.MACLIB` and `SYS1.MODGEN`; none | For orders that name no macro library; where assembler, disassembler and COBOL compiler are, if not in the link list |
 | `code_page`, `volume_hints` | `IBM-1047`; none | Of source and results; what the report says when a source lands on a certain volume |
 
 - **When `max_kept` jobs are kept,** no order is taken until somebody deletes one in the chat ("jobs on SYST", then "delete" and its id) or the oldest are a day old.
@@ -2700,18 +2732,21 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    Its profile is the only fence: [what to check](adr/0028-coding-loop.md#what-rests-on-the-sites-profile-alone).
 3. **Choose where their data sets go.** Without `prefix` that is the jobs' prefix and `.RUNS`, which needs no further right. A path of its own, with create, read,
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
-4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
-   line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
-   With `results: spool` it must say `MSGLEVEL=(1,1)`: the return codes are read from the job's log.
+4. **Write `//*MAIN SYSTEM=SYST,FAILURE=CANCEL` behind the JOB statement in `job_card`,** with the name in `sysname`. A job that comes to another system starts no program. No program may run
+   twice, and JES3 starts a job without `FAILURE=CANCEL` again after a system failure. JES2 does not go by the line: name the system [on the JOB statement](../src/rosetta/zos_jobs/templates/job-statement.example) and choose a job class that is not restarted.
+   With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
+   With `jcl` in `languages` let it say `TIME` too: the steps of such a program have no limit of their own.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
-   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language.
+   it also writes to their store, asks the model for one word and runs a program that copies two lines, one in each language, and for some one with
+   a fault, which must be seen.
 
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`. A release that knows another one does not add it |
+| `languages` | none, must be set | in which programs may be written here: a list of `rexx`, `clist`, `hlasm`, `cobol`, `jcl`, `java` and [your own](#site-languages). `hlasm` and `cobol` use the libraries of the jobs, `jcl` needs `results: spool`. A release that knows another language does not add it |
+| `java_sdk`, `java_directory` | none, must be set with `java` | paths in z/OS UNIX: the SDK, for example `/usr/lpp/java/J8.0_64`, and a directory in which the user of the jobs may make others |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
@@ -2719,11 +2754,21 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | `tasks_a_day` | 10 | for each user. One task asks the model for a program 8 times at most |
 | `keep_days` | 30 | how long a task is kept with its programs and results |
 
+- **`cobol`** (proposed 2026-12-25) needs Enterprise COBOL and Language Environment. What is not in the link list must be in `step_libraries`, `SCEERUN` and `SCEERUN2` included, else the
+  self-test says that its job ended without the copy, and the job's log has code S806. From release 5 on the compiler needs a region of 200 MB, so let the job class allow it.
+  The binder looks in `CEE.SCEELKEX` and `CEE.SCEELKED`. If yours have other names, give `cobol` `steps` with them, as follows.
+- <a id="site-languages"></a>**A language of your own** (proposed 2026-12-26) stands in the systems file under `languages`, as
+  `docs/systems.example.yaml` shows. [COBOL's file](../src/rosetta/coding_loop/languages/cobol.yaml) explains each field. Of one of ours write only what is to
+  differ: it replaces our field in later releases too. Nobody gets a program in it before the self-test has passed with exactly these fields,
+  yours and ours. Run it after each release: a change of our code, or of a field that you replaced, does not close the language again.
 - **A gateway that is a Service of the same cluster** needs [a policy of the site's own](#qdrant-networkpolicy) too, because OpenShift matches a rule against the Service's pods. The self-test shows a
   blocked way as `failed: ConnectTimeout`.
 - **It runs in the connector's own pod,** the only process with that user's password: one task at a time, beside reads and jobs. The pod gets a claim of 1 GiB with the
   connector's name, and does not start without it. Replaced in the middle of a task, it goes on where it was and sends no run twice.
-- **Over FTP only.** An entry with `connection: zosmf` is refused while its `programs` are enabled.
+- **Java** needs more of the jobs' user: a UID that is not 0, a default group with a GID, and `java_directory` for it alone, best a small file system. The 64-bit SDK needs a
+  MEMLIMIT of about 1200 MB. The self-test says whether access, directory or SDK is missing. Tried so far: the shell commands with a Java 8 for Linux (OpenJ9), and the REXX
+  with stand-ins; not z/OS UNIX, IBM's SDK or its `com.ibm` classes.
+- **Over [z/OSMF](#zosmf-jobs) too,** and there as untried as the jobs are.
 - **Sessions.** A run keeps one FTP session until its job has ended, 30 minutes at most. If you set `ftp.max_sessions`, add one; 1 is refused.
 - **Who sees what.** Everybody in the block's groups sees, stops and deletes every program; before the yes only its owner sees it. The claim holds every request, input, program
   and output, for whoever may open the pod. While a run lasts, its data sets can be read with the read tools of the same entry.
@@ -2778,12 +2823,12 @@ first read after a pause can be slow. Messages and log lines say "z/OS" instead 
 To go back, write `connection: ftp` or take the line out, and deploy.
 
 <a id="zosmf-jobs"></a>
-**Jobs over z/OSMF (proposed).** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
+**Jobs over z/OSMF.** With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs, and those of its [programs](#zos-programs), over z/OSMF too ([why so](adr/0027-jobs-on-a-test-system.md#amendment-accepted-2026-12-25-jobs-over-zosmf)). **This has never run against a real z/OSMF.**
 - Set `results: spool`: z/OSMF then says how each step ended, so a JCL error is told at once.
 - To delete output, the user also needs ALTER for `CANCEL.node.user.job` (class JESJOBS) and the CIM server with its jobs provider. Without them the output stays, and the person who asked is told.
 
 *In the first hour,* on a test system, after the site check. Where it goes otherwise, send the maintainer the log lines that begin with `mcp bridge:`; they hold no name.
-1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class.
+1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class, and with programs for each language.
 2. Assemble a source with `[ ] ^ # @ $` in a comment, and look on z/OS that the stored bytes are those of `code_page`: a wrong page reads back the same.
 3. The return codes in a report are those of the job's log.
 4. Cancel a job that waits and one that runs: neither is told as still running.
@@ -2933,11 +2978,12 @@ stays, unused.
 <a id="key-birth-rule"></a>
 ### For people who add a key
 
-`scripts/airgap/operator_keys.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
+`scripts/airgap/key_table.py` owns every key, `scripts/airgap/tunables.py` the tunables. First say why no existing
 key, derived value or fixed rule does the job.
 
-1. Add one entry with its `lifecycle`. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`)
-   and its review date (`review_by`). An ended key goes to `RETIRED_KEYS`.
+1. Add one entry with its `lifecycle`. Its type (or `form`, `key_forms.py`) and its `helm_path` are all that the checks
+   and the chart's values need. A temporary one (`rollout`, `compat`) also names what ends it (`exit_evidence`) and its
+   review date (`review_by`). An ended key goes to `RETIRED_KEYS`.
 2. Run `python3 -I scripts/airgap/operator_keys.py --write` and
    `.venv/bin/python scripts/extension_surface.py --write`.
 3. `python3 -I scripts/airgap/operator_keys.py --check` names every place where the key is still missing. The
@@ -2964,7 +3010,7 @@ To go back, remove the limit and deploy; to end all, remove `LIMITS_FILE` too an
 
 Python on the bastion needs PyYAML. An editor can check the file with `scripts/airgap/limits.schema.json`. A wrong
 name or value is refused before any change. Where the table says "not measured", raise the limit in steps. What
-protects the z/OS account can only be lowered.
+protects the z/OS account cannot be raised.
 
 <!-- limits.yaml: generated by operator_keys.py --write, do not edit -->
 
@@ -2996,12 +3042,12 @@ protects the z/OS account can only be lowered.
 | `splunk.max_result_bytes` | 65536 | 65536 to 1048576 | Bytes of one Splunk result that the agent keeps. | The answer says that rows were left out. | 1000 rows of 1000 bytes are 1 MiB. Without a large model window a higher value changes nothing. | limits.max_result_bytes of the Splunk gateway file; reads.window_share. | rag-agent |
 | `splunk.max_rows` | 200 | 50 to 1000 | Rows of one Splunk result that the agent keeps. | The answer says that rows were left out. | The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows. | backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes. | rag-agent |
 | `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every planning call names every offered template: those that fit the question best in whole, the others shortened. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
-| `tracing.sample_ratio` | 1 | 0 to 1, can only be lowered | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
+| `tracing.sample_ratio` | 1 | 0 to 1, cannot be raised | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
 | `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name. | The model is told that the bridge stopped reading after this many lines, so members or names may be missing. The answer says that only part of the list was used. | 50000 lines are about 4 MB in the bridge, about 70 MB over z/OSMF. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
 | `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end, and of one data set that dataset_lines looks through. | Of a longer log only the start is shown; of a longer data set the lines after that are not looked at. The answer says so. | The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher value alone changes nothing. Every byte is read from z/OS each time. | `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time. | rag-mcp-ftp |
 | `zos.max_read_bytes` | 262144 | 65536 to 950000 | Bytes of one z/OS member, data set or job log that is read. | The answer says that only part of the text was read; the rest can be asked for only with dataset_lines. | The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a higher value changes nothing. | reads.window_share. | rag-agent and rag-mcp-ftp |
-| `zos.max_refused_names` | 12 | 1 to 12, can only be lowered | Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. | "too many names were refused": z/OS reads stop for up to 15 minutes, for everybody. | It protects the shared z/OS user from being suspended, so it can only be lowered. Keep it below the number of violations at which your security product acts. | zos.max_refused_names_per_person must not be higher. | rag-mcp-ftp |
-| `zos.max_refused_names_per_person` | 4 | 1 to 4, can only be lowered | The same for one user. | "too many names were refused", for that user only. | It protects the shared z/OS user from being suspended, so it can only be lowered. | zos.max_refused_names. | rag-mcp-ftp |
+| `zos.max_refused_names` | 12 | 0 to 12, cannot be raised | Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. 0 is no limit; docs/deploy.md#zos-no-lists says when to set it. | "too many names were refused": z/OS reads stop for up to 15 minutes, for everybody. | It protects the shared z/OS user from being suspended. Keep it below the number of violations at which your security product acts. | zos.max_refused_names_per_person must not be higher, so for no limit both are 0. | rag-mcp-ftp |
+| `zos.max_refused_names_per_person` | 4 | 0 to 4, cannot be raised | The same for one user. 0 is no limit. | "too many names were refused", for that user only. | It protects the shared z/OS user from being suspended. | zos.max_refused_names. | rag-mcp-ftp |
 
 <!-- end of limits.yaml -->
 

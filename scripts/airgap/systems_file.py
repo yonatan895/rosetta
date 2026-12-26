@@ -40,8 +40,10 @@ _RULES = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "zos_jobs" / 
 sys.path.append(str(_RULES.parent))
 import form as job_form
 import jobstatement
+import language_form
 
 sys.path.remove(str(_RULES.parent))
+_OURS = _RULES.parents[1] / "coding_loop" / "languages"
 
 SELECT_KEY = "ZOS_SYSTEMS_FILE"
 # What common.sh exports of the file for the stages of one run.
@@ -94,11 +96,12 @@ _JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
 _JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
 _JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
 # The fields of the programs block in it (ADR-0028) besides enabled and the two lists; `prefix` is that of the jobs with one qualifier
-# more where none is set.
-_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int]] = {
+# more where none is set. The paths that a language needs have no default, and are there only where they are set.
+_PROGRAMS: dict[str, tuple[Mapping[str, object], str | int | None]] = {
     "key_secret": (_TEXT, ""), "sysname": (_TEXT, ""), "prefix": (_TEXT, ""),
     "tasks_a_day": ({"type": "integer", "minimum": 1, "maximum": job_form.TASKS_A_DAY_MAX}, 10),
-    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30)}
+    "keep_days": ({"type": "integer", "minimum": 1, "maximum": job_form.KEEP_DAYS_MAX}, 30),
+    **dict.fromkeys(job_form.PATHS, (_TEXT, None))}
 _RUNS, _GATEWAY_IPS_MAX = ".RUNS", 4
 _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
@@ -137,11 +140,40 @@ def _groups(node: models_file.Node, where: str) -> list[str]:
     return groups
 
 
-def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> dict[str, Any]:
+def _languages(node: models_file.Node) -> dict[str, dict[str, Any]]:
+    """The languages of programs that the site describes itself (docs/deploy.md#site-languages), judged by the rules of the service, also where no
+    connector names them. Of one of ours only what differs is written."""
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, "languages must map names to descriptions")
+    held = {}
+    for key, value in models_file.fields(node, "languages"):
+        name, where = key.text, f"languages.{key.text}"
+        if name in job_form.LANGUAGES and not ours(name):
+            raise models_file.Refused(key.line, f"{where} cannot be described here: programs in it need code of Rosetta's own")
+        held[name] = {**ours(name), **_described(value, where)}
+        try:
+            language_form.check(name, held[name])
+        except language_form.Mistake as exc:
+            raise models_file.Refused(_line_of(value, exc.place, exc.line), f"{where}{'.' if exc.place else ' '}{exc}") from None
+    return held
+
+
+def _line_of(node: models_file.Node, place: Sequence[str | int], line: int) -> int:
+    """The file's line of a place in a description, and there of a line in its text. That of the description, for a field that it does not write."""
+    for step in place:
+        inner = node.items[step - 1:step] if isinstance(step, int) else [value for key, value in node.pairs if key.text == step]
+        if not inner:
+            return node.line
+        node = inner[0]
+    return node.line + line  # the first line of a block text stands under its field
+
+
+def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any], described: Sequence[str]) -> dict[str, Any]:
     """A programs block (docs/deploy.md#zos-programs), judged by the rules of the service that runs them, also while it is off."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
-    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items()} | {"languages": [], "gateway_ip": []}
+    held: dict[str, Any] = {name: default for name, (_, default) in _PROGRAMS.items() if default is not None} | {
+        "languages": [], "gateway_ip": []}
     lines = {}
     for key, value in models_file.fields(node, where):
         name, place = key.text, f"{where}.{key.text}"
@@ -163,10 +195,22 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any]) -> di
             raise models_file.Refused(node.line, f"{where} must set {needed}")
     held["prefix"] = held["prefix"] or jobs["prefix"] + _RUNS
     try:
-        job_form.check_programs(results=jobs["results"], **{
-            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")})
+        job_form.check_programs(results=jobs["results"], described=described, **{
+            name: held[name] for name in ("prefix", "sysname", "languages", "tasks_a_day", "keep_days")},
+            paths={name: held[name] for name in job_form.PATHS if name in held})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
+    return held
+
+
+def ours(language: str) -> dict[str, Any]:
+    """The description of a language that this release has as a file; {} for any other."""
+    file = _OURS / f"{language}.yaml"
+    return _described(models_file.tree(file.read_text(encoding="utf-8")), file.name) if file.is_file() else {}
+
+
+def _described(node: models_file.Node, where: str) -> dict[str, Any]:
+    held: dict[str, Any] = json.loads(models_file.leaf(node, {"type": "object"}, where))
     return held
 
 
@@ -178,7 +222,7 @@ def _address(node: models_file.Node, where: str) -> str:
                                              f"{_GATEWAY_IPS_MAX}") from None
 
 
-def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str) -> dict[str, Any]:
+def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str, described: Sequence[str]) -> dict[str, Any]:
     """A jobs block (docs/deploy.md#zos-jobs), judged by the rules of the service that runs the jobs. A block that is off
     is judged too, so that switching it on shows nothing new."""
     if node.kind != "mapping":
@@ -228,22 +272,22 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str)
     held["max_kept"] = held["max_kept"] or job_form.KEPT_DEFAULT.get(held["results"], 1)
     try:
         job_form.check(**{name: held[name] for name in (
-            "prefix", "volume", "job_prefix", "code_page", "results", "macro_libraries", "step_libraries", "max_kept")})
+            "prefix", "volume", "job_prefix", "code_page", "results", *_JOBS_LISTS, "max_kept")})
     except job_form.FormError as exc:
         raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
     if programs is not None:
-        held["programs"] = _programs(programs, f"{where}.programs", held)
+        held["programs"] = _programs(programs, f"{where}.programs", held, described)
     try:
         statement = jobstatement.JobStatement.parse(held["job_card"])
         if programs is not None and held["programs"]["enabled"]:
-            statement.require_one_run()
+            statement.require_one_run(spool=held["results"] == "spool")
     except jobstatement.JobStatementError as exc:
         # The first line of a block text stands under its field.
         raise models_file.Refused(lines["job_card"] + exc.line, f"{where}.job_card: {exc}") from None
     return held
 
 
-def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
+def _connector(node: models_file.Node, where: str, described: Sequence[str]) -> dict[str, Any]:
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
     settings: dict[str, str] = {}
@@ -287,11 +331,8 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
             raise models_file.Refused(node.line, f"{where} must set {needed}")
     settings.update(DECIDED)
     if jobs is not None:
-        found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"], host)
-        if programs_of(found) and settings.get("connection") == "zosmf":
-            raise models_file.Refused(jobs.line, f"{where}.jobs.programs runs over FTP only: take connection: zosmf out, or set "
-                                                 "enabled: false in the programs block")
-        if programs_of(found) and settings.get(FIELDS["ftp.max_sessions"][0]) == "1":
+        found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"], host, described)
+        if programs_of(found) and settings.get("connection") != "zosmf" and settings.get(FIELDS["ftp.max_sessions"][0]) == "1":
             raise models_file.Refused(jobs.line, f"{where}.jobs.programs needs ftp.max_sessions of 2 or more, or none: a program that "
                                                  "runs keeps one session until its end, up to 30 minutes")
     return found
@@ -301,8 +342,9 @@ def load(text: str) -> dict[str, Any]:
     """The file as `default` and `connectors`, checked for what only the whole file shows."""
     root = models_file.tree(text)
     blocks = {key.text: value for key, value in models_file.fields(root, "the file")} if root.kind == "mapping" else {}
-    if "connectors" not in blocks or not set(blocks) <= {"connectors", "default_system"}:
-        raise models_file.Refused(root.line, "the file must hold connectors and may hold default_system, and nothing else")
+    if "connectors" not in blocks or not set(blocks) <= {"connectors", "default_system", "languages"}:
+        raise models_file.Refused(root.line, "the file must hold connectors and may hold default_system and languages, and nothing else")
+    own = _languages(blocks["languages"]) if "languages" in blocks else {}
     body = blocks["connectors"]
     if body.kind != "mapping" or not 0 < len(body.pairs) <= CONNECTORS_MAX:
         raise models_file.Refused(body.line, f"connectors must map 1 to {CONNECTORS_MAX} names to their settings")
@@ -313,7 +355,7 @@ def load(text: str) -> dict[str, Any]:
         if _ID.fullmatch(key.text) is None:
             raise models_file.Refused(key.line, "a connector's name must be 1 to 16 of a-z 0-9 and -, starting with a "
                                                 "letter and ending with a letter or digit")
-        entry = {"id": key.text, **_connector(value, f"connectors.{key.text}")}
+        entry = {"id": key.text, **_connector(value, f"connectors.{key.text}", [*own])}
         for system in entry["systems"]:
             if system_of.setdefault(system, key.text) != key.text or entry["systems"].count(system) > 1:
                 raise models_file.Refused(key.line, f"connectors.{key.text}.systems names a system that is named "
@@ -336,7 +378,10 @@ def load(text: str) -> dict[str, Any]:
     if not any(entry["enabled"] for entry in connectors):
         raise models_file.Refused(body.line, "every connector has enabled: false; to turn z/OS reads off, set "
                                              "ZOS_READ_ENABLED=false in the operator file")
-    return {"default": default, "connectors": connectors}
+    # Once for all connectors, because one string of the environment holds all that the stages of a run get.
+    named = dict.fromkeys(name for entry in connectors if (programs := programs_of(entry)) for name in programs["languages"])
+    return {"default": default, "connectors": connectors, "own": [name for name in named if name in own],
+            "described": {name: held for name in named if (held := own.get(name) or ours(name))}}
 
 
 def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: Sequence[str]) -> str:
@@ -415,16 +460,26 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+            card = jobstatement.JobStatement.parse(jobs["job_card"])
+            where = jobs["system"]
             if programs := jobs.get("programs"):
                 on = jobs["enabled"] and programs["enabled"]
+                where = programs["sysname"] if on else where
                 lines.append("    programs that a model writes: " + (
                     f"ON in {', '.join(programs['languages'])} for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
                     f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
-                    f"{programs['key_secret']}" if on else "off (enabled: false)"))
-                if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
+                    f"{programs['key_secret']}{''.join(f'; {name} {programs[name]}' for name in job_form.PATHS if name in programs)}"
+                    if on else "off (enabled: false)"))
+                if on and (own := [name for name in programs["languages"] if name in held["own"]]):
+                    lines.append(f"    NOTE: this file describes {', '.join(own)}. No program is written in them before the self-test has passed "
+                                 "with these descriptions")
+                if on and not card.names_system:
                     lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "
                                  "no program there and the user's task ends. Name it with SYSTEM=, SYSAFF= or SCHENV= on the JOB "
                                  "statement, or with //*MAIN SYSTEM=")
+            if jobs["enabled"] and card.systems and where not in card.systems:
+                lines.append(f"    NOTE: SYSTEM= in job_card says {', '.join(card.systems)}, and these jobs are for {where}. If that is not the "
+                             "same system, they run on the wrong one")
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):

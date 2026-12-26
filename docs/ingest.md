@@ -562,6 +562,9 @@ under none has `everyone`.
   because the seal covers it.
 - One writer: `payload.point_payload` stores `everyone`, and the stage `access_labels` sets every
   other label after the last document and before the seal.
+- Read back after the seal, before the switch: a passage without its document's label ends the run
+  with `an access label did not read back from …; run again`. The same command sets it and embeds
+  nothing.
 - A point without the field is older than the field, never open to all. A later filter must refuse
   it.
 - The run refuses (`access_labels_refused`) where documents would become `everyone` unnoticed: a
@@ -579,7 +582,7 @@ passages are stored (`completion.py`). It also holds the representation contract
 receipt with the content seal, the source catalog and a tombstone.
 
 - Written last: after every batch is acknowledged and the stored points are read back (number, ids,
-  text digests, `sha256`, `rules_v`).
+  text digests, `sha256`, `rules_v`, page numbers and labels).
 - Deleted first: a refresh removes the markers of every revision it will delete, and then the
   points. A stop in between leaves a document to be ingested again, never a marker over half of it.
 - Bound to one collection, document, revision and generation. A marker copied into a new generation
@@ -594,9 +597,10 @@ each does, what it costs and how to go back. A change to the code must keep the 
 <a id="page-workers"></a>
 **`INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`:** worker processes read or copy pages. The ingest
 process alone lists the ids, keeps their order and checks them, so the seal does not depend on the
-workers. One failed page fails the whole pass, and a lost worker (`PageWorkerLost`) stops the run;
-it must never read as a changed seal. Each pass logs `action` `seal_read` or `copy` with `workers`,
-`points`, `seconds`.
+workers. A worker holds one page at a time: the client lets go of each answer, and of what was sent,
+as soon as it is read (`qdrant_clients.py`). One failed page fails the whole pass, and a lost worker
+(`PageWorkerLost`) stops the run; it must never read as a changed seal. Each pass logs `action`
+`seal_read` or `copy` with `workers`, `points`, `seconds`.
 
 <a id="seal-schema"></a>
 **`INGEST_SEAL_SCHEMA`:** a new seal hashes vectors as JSON text (1) or as 32-bit values (2). A
@@ -636,16 +640,26 @@ for every request of the ingest process and its page workers, not for the peers'
 the generations command.
 
 <a id="server-side-copy"></a>
-**`INGEST_COPY_SERVER_SIDE`** lets each peer fill its shards from its own stream of the serving
-shard (`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_copy.py`).
+**`INGEST_COPY_SERVER_SIDE`** lets each peer fill its shards from a stream of the serving shard
+(`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_copy.py`).
 
+- **One source per shard.** All peers take a shard from the same peer, and the next shard from
+  another. So the new copies are equal to each other, as after a copy through the points API, also
+  where one peer of the serving generation held something else.
 - **Proof before use.** A stopped request can leave a replica active and empty. So the copy counts
   only when each peer, asked itself, shows a healthy cluster of exactly the listed peers, every
   shard active, and the counts and ids of the serving generation.
 - **Only the proven layout:** at least two plain `http://` endpoints in `QDRANT_PEER_URLS`, every
-  peer with every shard, equal collection settings. Else the points API copies
+  peer with every shard and as many points in it as the others, equal collection settings, and at
+  least as many shards as peers: a peer streams a shard to one peer at a time, so with fewer some
+  would only wait. Else the points API copies
   (`action: server_copy`, `result: fallback`, `reason` `peers`, `scheme`, `cluster`, `layout` or
   `config`).
+- **The question before.** Each peer is asked to recover a shard of the new, still empty generation
+  from each source, with a checksum that no snapshot has. A peer that reaches the source fetches the
+  shard, refuses it for the checksum and changes nothing. After any other answer (`result:
+  call_failed`, `peer`, `source`, `answer`: a status or the name of an error) the points API copies
+  (`reason: fetch`).
 - **The mark.** Before the first request the state file gets `"server_copy": "started"`, and only a
   passed proof removes it. A run that finds it sends every request again, whatever the key says: the
   server finishes a request whose sender is gone, and only the answer to a later one shows that it
@@ -655,8 +669,9 @@ shard (`PUT /collections/<new>/shards/<n>/snapshots/recover?wait=true`; `server_
   So does every later run until the cause is gone or the build is given up
   ([how](deploy.md#server-side-copy)). An earlier release does not know the mark: finish or remove
   the build first.
-- **Deleted text comes along,** because files are copied. A build that must be free of retired text
-  is made without the key.
+- **Deleted text comes along,** because files are copied. A run that retires documents therefore
+  copies points (`reason: retires`); a build that must be free of text retired before is made without
+  the key.
 - The writer key travels in the request body, to the peer that already receives it, and is never
   logged.
 
@@ -692,8 +707,9 @@ the bytes of `regexes.py` and of `ibm_pdf.py`, `chrome.py`, `chunk.py`, `entries
 ### Skip, carry or embed
 
 The plan gives each document one of three outcomes. None rests on the inventory alone: a completion
-marker and the stored points (number, ids, text digests) must agree with it, so a wiped, restored or
-half written collection is ingested again.
+marker and the stored points (number, ids, text digests) must agree with it, and the source catalog
+must be able to take the points (page numbers, labels). So a wiped, restored, damaged or half written
+collection is ingested again.
 
 | Outcome | When | What happens |
 |---|---|---|
@@ -701,16 +717,33 @@ half written collection is ingested again.
 | carry | The same, but the marker belongs to the serving generation that this one was copied from | The copied points stay; a new marker names the old generation in `carried_from` |
 | embed | Anything else | Parse, embed, delete the old points, write, read back, then write the marker |
 
-A carried document keeps vectors that this run did not compute. So carry needs proof for the whole
-copy first:
+A carried document keeps vectors that this run did not compute. A run carries only when:
 
 - no attempt of this build ran with `--reingest` (the publish state remembers it);
-- the copied data equals what the content seal of the serving generation covers, vectors included;
+- the serving generation has a content seal, and the copy as many points as the seal covers;
 - the representation contract is committed and equal to this run's; a changed query prefix alone
   already prevents carrying.
 
 When the second or third fails, the log says `action: carry`, `result: disabled` with `reason`
 `seal` or `contract`, and every document is embedded.
+
+<a id="carry-proof"></a>
+**The new seal is made only when what was carried is proven,** by the same read of the new
+generation (`seal.py`, `Carried`). The carried passages, vectors included, and every other passage of
+the serving generation, read there, must together be exactly what the seal of the serving generation
+covers. An [access label](#access-labels) that this build changed is put back for the comparison. The
+checks that read the passages come after this read, so what they accept is what the seal covers.
+
+If they are not, the run reads the whole serving generation once more. While that one is what its seal
+covers, each passage that differs in the new generation names its document. The run removes the markers
+of these documents (`action: carry_revoked`), logs `action: carry`, `result: refused` and goes through
+the build once more: it embeds them, keeps the rest and publishes. When the serving generation has
+changed itself or its copies disagree, nothing says who is right: then it embeds every document that it
+had carried.
+
+A second refusal in one run, which only a stop in the middle of a marker or new damage can leave
+behind, ends it with `the passages taken from the serving generation are not the ones it sealed`; the
+next run publishes.
 
 <a id="carry-batch"></a>
 [`INGEST_CARRY_BATCH`](deploy.md#carry-batch) writes the markers of that many carried documents in
@@ -799,8 +832,9 @@ the new generation: no ingest marker there, and every id one of the serving gene
 says `action: interrupted_copy` with `result`:
 
 - `finished`;
-- `kept` with `reason` `ingest_write`, `foreign_points` or `ids_differ`: left as found, and every
-  document is embedded;
+- `kept` with `reason` `ingest_write`, `foreign_points` or `ids_differ`: left as found; with another
+  number of points than the serving seal covers every document is embedded, else the
+  [proof](#carry-proof) decides;
 - `failed`: the run ends with
   `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`.
 
@@ -823,11 +857,13 @@ publishers of an alias must use the same directory: the lock works only there.
 | `snapshot-disposal-<alias>.jsonl`, `data-disposal-<alias>.jsonl` | Who removed what, and when |
 
 <a id="publish-state-version"></a>
-The state file has version 2, and version 3 while it holds a field that an earlier release must not
-ignore: `uncopied` ([above](#rebuild-copy)) or `deferred_optimizers`
-([below](#deferred-optimizers)). An earlier release refuses version 3 (`unrecognized publish state`)
-before any write. The field leaves the file as soon as its danger is over. A new field of this kind
-must do the same.
+The state file has version 2, and a higher one while it holds a field that an earlier release must
+not ignore: 3 with `uncopied` ([above](#rebuild-copy)) or `deferred_optimizers`
+([below](#deferred-optimizers)), 4 with `unproven_carry`, from before the first document is carried
+until the [proof](#carry-proof) has passed: an earlier release takes every carried document as
+proven. A release refuses a version it does not know (`unrecognized publish state`) before any
+write, but not a field, so a new field of this kind takes a new version. The field leaves the file
+as soon as its danger is over.
 
 **A run that stopped after the switch** is finished by the next one over the same files and settings:
 it checks the serving build without writing to it, records the approved retirements in the inventory
@@ -924,8 +960,9 @@ lost.
 
 ### Rollback / disposal
 
-Nothing old is deleted by itself. Every published generation, its `__completions` control collection
-and the snapshot taken before each switch stay until an operator removes them.
+Every published generation and its `__completions` control collection stay until an operator removes
+them. So does the snapshot taken before each switch, unless
+[`INGEST_DROP_OLD_SNAPSHOTS`](#drop-old-snapshots) is on.
 
 - **Going back:**
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>` is
@@ -945,9 +982,18 @@ peer, and for a build that was never published whether the next ingest finishes 
 `retiring`, `retired`, and for damage `inconsistent`, `data-missing`, `tombstone-invalid`. Qdrant
 reports no disk size of a collection, so none is shown.
 
-**`dispose-snapshots --build-id <uuid>`** deletes the data snapshots of a kept build. The build
-stays and can still be gone back to. The newest `--keep` kept builds are protected (default 1, never
-0), and snapshots of control collections are never deleted.
+**`dispose-snapshots --build-id <uuid>`** deletes the data snapshots of a kept build, those that
+somebody made by hand too: Qdrant stores nothing that tells them apart. The build stays and can still
+be gone back to. The newest `--keep` kept builds are protected (default 1, never 0), and snapshots of
+control collections are never deleted.
+
+<a id="drop-old-snapshots"></a>
+**[`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots)** lets each ingest do this as its last
+step, also one that found nothing to change. A switch reaches the peers one after the other, so the
+run first asks each of them, for at most a minute. It spares no kept build: a snapshot is
+no [restore point](deploy.md#distributed-recovery), which is why the switch then takes none. The
+deletes cannot be one step, since each peer holds its own files: what a stopped run leaves goes with
+the next, which reads what the peers list.
 
 <a id="unpublished-build"></a>
 **`dispose-unpublished --collection <name>`** (proposed) removes what a refused, stopped or
@@ -1093,7 +1139,7 @@ embedding endpoint is the limit. `dense_requests` counts its answers.
 | `resolve` | Lock, serving generation, state file, removals, early refusal | Files opened for the early refusal |
 | `dense_reuse` | A new reuse build: the two start checks | Endpoint speed; `INGEST_DENSE_REUSE` |
 | `copy` | Prepares the new generation. `mode`, also in the line `publish_stage`: `cloned`, `uncopied`, `fresh` (nothing served before), `reused` (a recorded build), `repaired` (an interrupted copy) or `sealed` | Points × vector size; `INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`, `INGEST_COPY_SERVER_SIDE`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS` |
-| `carry_seal` | Compares the copy with the serving seal; decides carry | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
+| `carry_seal` | Reads the serving seal and the number of points copied; decides carry | — |
 | `preflight` | Collections, rules and representation checks | — |
 | `plan` | Skip, carry or embed, per document | Documents, one payload pass |
 | `carry_markers` | Writes the markers of carried documents | Carried documents; `INGEST_CARRY_BATCH` |
@@ -1102,14 +1148,16 @@ embedding endpoint is the limit. `dense_requests` counts its answers.
 | `retire` | Applies removals | Points removed |
 | `access_labels` | Sets changed [access labels](#access-labels) | Points of those documents |
 | `index_build` | Turns optimizers on and waits for the indexes | Points per shard; `INGEST_DEFER_OPTIMIZERS` |
+| `seal` | Seals the passages and [proves what was carried](#carry-proof) (`carried_points`; `live_points`: read from the serving generation) | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA`, `INGEST_UNCOMPRESSED_READS` |
 | `gates` | Checks shards, copies and peers | — |
 | `verify` | Verifies every walked document | Points, without vectors |
 | `catalog` | Writes the source catalog and reads it back | Documents |
-| `seal` | Seals all content, writes the receipt | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA` |
+| `receipt` | Seals the control records and writes the receipt | Documents |
 | `seal_verify` | Checks a seal again (serving generation, sealed build) | The same |
 | `index_wait` | The second wait for indexes | `INGEST_SWAP_INDEX_WAIT_S` |
-| `snapshot` | Snapshot of the old generation on its server | Its size on disk |
+| `snapshot` | Snapshot of the old generation on its server | Its size on disk; not with `INGEST_DROP_OLD_SNAPSHOTS` |
 | `swap` | Moves the alias | — |
+| `old_snapshots` | Deletes the [snapshots of older generations](#drop-old-snapshots) | A peer that does not answer; `INGEST_DROP_OLD_SNAPSHOTS` |
 
 <a id="identity-contract"></a>
 ## Identity contract and proof boundaries
@@ -1155,10 +1203,11 @@ when all points are read. So the run reads them all before the switch. A point t
 stops the run and is kept, never deleted.
 
 **The order before the switch** is fixed, because each step relies on the one before: documents
-written and read back, contract committed, removals applied, indexes built, shards and copies
-checked, every document and point verified, source catalog, content seal and receipt, then the
-optional hold, the snapshot of the old generation and the alias. One request moves the serving alias
-and creates the two fixed aliases `<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions`.
+written and read back, contract committed, removals applied, indexes built, passages sealed with the
+[proof of what was carried](#carry-proof), shards and copies checked, every document and point
+verified, source catalog, receipt, then the optional hold, the snapshot of the old generation
+([if one is taken](#drop-old-snapshots)) and the alias. One request moves the serving alias and creates
+the two fixed aliases `<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions`.
 
 **Shards and copies.** The three values of the [collection policy](deploy.md#collection-policy) are
 used as given; a collection with others is refused, never changed. Before the switch every shard
@@ -1182,7 +1231,9 @@ rewrites both.
 `sources_list` answer without reading every passage: ids, title, product, version, number of
 passages, first and last page with their printed labels, pages that hold text. The fields lie under
 `entry`, because readers of the control collection take a `doc_id` at the top level for a completion
-marker. Writer and reader share `decode_catalog_point`.
+marker. Writer and reader share `decode_catalog_point`. A document whose page numbers or labels it cannot
+take counts as not complete: the run ends with the name of its file, and the same command embeds it
+again.
 
 **A published generation is never changed,** repaired or reused. The one it replaces keeps its data,
 its own contract and its aliases, so that readers and a step back find it whole, until somebody

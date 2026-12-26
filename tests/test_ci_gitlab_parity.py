@@ -1688,6 +1688,7 @@ WITNESS_REPORTS = {
         lambda names: [*names[:-1], names[-1] + '[/v1/answer]', names[-1] + '[/v1/chat]'], True),
     'another probe in place of a named one': (lambda names: [*names[:-1], 'test_other'], False),
     'a named probe twice': (lambda names: [*names, names[0]], False),
+    'a named probe plain and with a parameter': (lambda names: [*names, names[0] + '[a]'], False),
     'a parametrized case twice': (lambda names: [*names[:-1], names[-1] + '[a]', names[-1] + '[a]'], False),
 }
 
@@ -1714,6 +1715,7 @@ def test_the_named_witnesses_have_one_owner_and_exist_in_the_probe_suite(capsys)
         text = (ROOT / path).read_text()
         assert sum(text.count(name) for name in PROBE_WITNESSES) == (5 if path.endswith('evidence.py') else 0)
     assert "require_witnesses(producer.lane, files['tests.xml'])" in (ROOT / 'scripts/acceptance_evidence.py').read_text()
+    assert [producer.job_key for producer in PRODUCERS if producer.lane == 'packaging'] == ['build', 'airgap-dryrun']
     # A lane with no named witnesses cannot be asked for them: a usage error, before any report is read.
     with pytest.raises(SystemExit) as usage:
         check_junit_clean.main(['--witnesses=load', os.devnull])
@@ -1795,7 +1797,7 @@ def test_every_job_is_interruptible_and_nothing_cancels_a_tag_pipeline():
         if 'trigger' in job:  # default keywords are not relied on for a trigger job
             assert GITLAB[name]['interruptible'] is True
     assert pipeline(GITLAB, TAG)['auto_cancel'] == {'on_new_commit': 'none'}
-    assert not keys_anywhere(GITLAB, 'allow_failure')
+    assert not keys_anywhere([GITLAB, child_config(['test'])], 'allow_failure')
 
 
 @pytest.mark.parametrize('variables', [MR, DRAFT_MR, BRANCH, CHILD],
@@ -1908,6 +1910,7 @@ def test_the_probe_selector_paths_are_read_from_the_github_workflow(tmp_path):
     ({'required_lanes': ['context_check', 'packaging'], 'changed_paths': ['charts/x.yaml']}, {'hygiene'}),
     ({'required_lanes': ['context_check', 'new_lane'], 'changed_paths': ['a.py']}, REQUIRED_JOBS),
     ({'required_lanes': [], 'changed_paths': ['scripts/check_junit_clean.py']}, REQUIRED_JOBS),
+    ({'required_lanes': [], 'changed_paths': ['scripts/gitlab_setup.sh']}, REQUIRED_JOBS),
     ({'required_lanes': ['eval_retrieval'], 'changed_paths': ['a.py']}, {'hygiene', 'gate-l1'}),
     ({'required_lanes': ['load', 'agent_probes', 'ha'], 'changed_paths': ['a.py']},
      {'hygiene', 'load', 'agent-probes'}),
@@ -2112,6 +2115,10 @@ def test_four_shards_are_a_disjoint_complete_partition_collected_with_only_the_g
     assert sorted(node for shard in shards for node in shard) == sorted(full)  # disjoint and complete
     for index, shard in enumerate(shards, start=1):  # the layout GitHub's producer computes for 4
         assert sorted(shard) == select_nodes(full, index, UNIT_SHARDS, (ROOT / durations).read_text(encoding='utf-8'))
+    given = {}
+    ci_shard.pytest_addoption(SimpleNamespace(addoption=lambda name, **how: given.update({name: how})))
+    with pytest.raises(ValueError):  # a job whose number did not come runs no shard
+        given['--unit-shard']['type']('')
 
 
 def test_a_plugin_the_unit_job_gains_or_loses_is_seen_and_autoloading_ends_it(tmp_path):
@@ -2259,6 +2266,7 @@ def test_a_complete_set_up_passes_on_a_branch_and_on_a_protected_tag(tmp_path, s
         proc = run_setup(tmp_path, shell, {**env, **extra})
         assert proc.returncode == 0 and 'nothing to fix' in proc.stdout, proc.stderr
         assert 'owners checked' in proc.stdout  # with its note that GitLab may not enforce the file
+    assert run_setup(tmp_path, shell, env, 'sh scripts/gitlab_setup.sh chekc').returncode == 2
 
 
 # Every fault, in as few runs as faults of one variable or file need: a run lists each fault it has.

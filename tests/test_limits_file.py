@@ -40,6 +40,7 @@ from rosetta.ports import ChatMessage
 from rosetta.retrieve import rerank
 from rosetta.retrieve.query import SearchHit
 from tests.helpers_airgap import REPO, make_bin_tree, system_path
+from tests.helpers_helm import parsed
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 SUPPLIED = "supplied-text-never-shown"
@@ -87,8 +88,8 @@ def test_every_default_is_what_the_release_holds() -> None:
             bounds = {type(item).__name__: item for item in Settings.model_fields[owner.partition("Settings.")[2]].metadata}
             assert "Ge" not in bounds or bounds["Ge"].ge <= entry.minimum, entry.name
             assert "Le" not in bounds or entry.maximum <= bounds["Le"].le, entry.name
-    # What protects the shared z/OS user only goes down.
-    assert {entry.name for entry in limits.LIMITS if entry.only_lowered} == {
+    # What protects the shared z/OS user is never raised.
+    assert {entry.name for entry in limits.LIMITS if entry.not_raised} == {
         "zos.max_refused_names", "zos.max_refused_names_per_person", "tracing.sample_ratio"}
     # A rule and a notice judge an unset key at the value a deploy gives it (0: a key without a default).
     registry = operator_keys.OPERATOR_KEYS_BY_NAME
@@ -143,7 +144,7 @@ def _show(tmp_path: Path, text: str | bytes | None, operator: str = "LIMITS_FILE
     ("openobserve:\n  storage_size: 10GB\n", ("line 2: openobserve.storage_size must be a size from 5Gi to 10Ti, "
                                                "written as a whole number and Mi, Gi or Ti")),
     ("zos:\n  max_refused_names: 13\n",
-     "line 2: zos.max_refused_names must be a whole number from 1 to 12, can only be lowered, in digits without quotes"),
+     "line 2: zos.max_refused_names must be a whole number from 0 to 12, cannot be raised, in digits without quotes"),
     ("splunk:\n  max_templates: 40\n  max_templates: 41\n", "line 3: a field of splunk is written twice"),
     ("splunk:\n# max_templates: 40\n", "line 1: splunk must hold its limits, indented below it"),
     ("splunk: &a {max_templates: 40}\n", "line 1: an anchor or alias, which this file does not take: write the value out"),
@@ -196,7 +197,7 @@ def _resolved(tmp_path: Path) -> dict[str, str]:
 
 def _changed(entry: limits.Limit) -> limits.Value:
     """The end of the range that is not the default: the most, or the least of what only goes down."""
-    return entry.minimum if entry.only_lowered else entry.maximum
+    return entry.minimum if entry.not_raised else entry.maximum
 
 
 def _site_with_every_reader() -> dict[str, str]:
@@ -243,7 +244,7 @@ def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, 
         assert mapped.returncode == 0, mapped.stderr
         shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
         assert shown.returncode == 0, shown.stderr
-        seen.append({(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc})
+        seen.append(parsed(shown.stdout))
     before, after = seen
     assert before.keys() == after.keys()
     for pod in limits.INGEST_PODS[:1] if ingest else ("agent", "openwebui", "splunkGateway", "gitlabGateway", "zosBridge"):
@@ -291,7 +292,7 @@ def test_every_process_holds_the_value_of_its_variable(tmp_path: Path) -> None:
                          env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src"), "LIMIT_ZOS_MAX_REFUSED_NAMES": "13"},
                          capture_output=True, text=True, check=False)
     assert bad.returncode == 1 and bad.stderr.endswith(
-        "ValueError: zos.max_refused_names (limits.yaml) must be a whole number from 1 to 12, can only be lowered\n")
+        "ValueError: zos.max_refused_names (limits.yaml) must be a whole number from 0 to 12, cannot be raised\n")
 
 
 def _framed(source: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -363,7 +364,10 @@ def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.Monkey
     ("search: {qdrant_timeout_s: 60}\n", {"REQUEST_DEADLINE_S": "60", "TOOL_RESEARCH_ENABLED": "false"},
      "search.qdrant_timeout_s: it must be below REQUEST_DEADLINE_S, the time of one whole answer"),
     ("zos: {max_refused_names: 3}\n", {},
-     "zos.max_refused_names: zos.max_refused_names_per_person must not be higher than zos.max_refused_names"),
+     "zos.max_refused_names: zos.max_refused_names_per_person must not be higher than zos.max_refused_names, where 0 is no limit"),
+    ("zos: {max_refused_names_per_person: 0}\n", {},
+     "zos.max_refused_names_per_person: zos.max_refused_names_per_person must not be higher than zos.max_refused_names, where 0 is no limit"),
+    ("zos: {max_refused_names: 0}\n", {}, ""),
     ("ingest: {index_build_wait_s: 86400}\n", {}, ("ingest.index_build_wait_s: ingest.index_build_wait_s must be below "
      "ingest.job_deadline_s: the cluster would stop the Job while it waits")),
     # An operator key raised above what the limit leaves is refused also without a file.

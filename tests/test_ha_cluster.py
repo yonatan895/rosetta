@@ -875,6 +875,11 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
             assert [names(i, old) for i in range(3)] == [[], [], []]
             for i in range(3):
                 assert names(i, mid) == before[(i, mid)] and names(i, live) == before[(i, live)]
+
+            # The last step of an ingest spares only the serving one.
+            generations.drop_old_snapshots(settings, progress=progress, serving=live)
+            for i in range(3):
+                assert names(i, mid) == [] and names(i, live) == before[(i, live)]
         finally:
             for pair in pairs:
                 for collection in (pair.corpus, pair.control):

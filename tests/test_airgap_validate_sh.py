@@ -809,9 +809,10 @@ def _release_checkout(tmp_path_factory):
 
 @pytest.fixture
 def approved(tmp_path, _release_checkout):
-    shutil.copytree(_release_checkout, tmp_path, symlinks=True, dirs_exist_ok=True)
-    _git(tmp_path, "update-index", "-q", "--refresh")  # as in a checkout: the index knows the files on disk
-    return tmp_path
+    checkout = tmp_path / "release"  # what a test puts beside it stays its own
+    shutil.copytree(_release_checkout, checkout, symlinks=True)
+    _git(checkout, "update-index", "-q", "--refresh")  # as in a checkout: the index knows the files on disk
+    return checkout
 
 
 def _approved_run(tree):
@@ -1192,6 +1193,8 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     (ws / "dist").rmdir()
     ok = _guard_run(ws, "../MANIFEST.txt")
     assert ok.returncode == 0, ok.stderr
+    own = _guard_run(ws, "../MANIFEST.txt", {_UP: str(bundle / "sneakernet-signing.pub")})
+    assert (own.returncode, own.stderr) == (1, _inside(_UP))
     (bundle / "MANIFEST.txt").write_text((bundle / "MANIFEST.txt").read_text() + "x: y\n")
     bad = _guard_run(ws, "../MANIFEST.txt")
     assert bad.returncode != 0
@@ -1746,9 +1749,9 @@ def test_validate_invalid_boolean_from_env_file_then_corrected(tree):
 
 
 def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
-    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "nfs-client"})
+    r = _run(tree, {"SNAPSHOT_STORAGE_CLASS": "managed-nfs"})
     assert r.returncode != 0
-    assert "SNAPSHOT_STORAGE_CLASS='nfs-client' looks like NFS" in r.stderr
+    assert "SNAPSHOT_STORAGE_CLASS='managed-nfs' looks like NFS" in r.stderr
     ok = _stage(tree, {"SNAPSHOT_STORAGE_CLASS": "gp3-block"}, first="refuse_nfs_storage\n")
     assert ok.returncode == 0, ok.stderr
 

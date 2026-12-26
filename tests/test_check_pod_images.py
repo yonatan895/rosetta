@@ -196,7 +196,9 @@ def test_completed_init_container_still_requires_verified_image():
          "state": {"terminated": {"exitCode": 0}}}]
     assert check(document) == []
     pod["status"]["initContainerStatuses"][0]["imageID"] = f"{REPO_Q}@{OTHER}"
-    assert "ensure-dir-ownership" in " ".join(check(document))
+    for name in ("ensure-dir-ownership", "prepare"):
+        init["name"] = pod["status"]["initContainerStatuses"][0]["name"] = name
+        assert name in " ".join(check(document))
 
 
 def test_cli_exit_codes_and_fixed_refusals():

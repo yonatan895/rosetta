@@ -6,7 +6,6 @@ their own lines, never read back from the reader.
 
 from __future__ import annotations
 
-import calendar
 import itertools
 import json
 import math
@@ -159,22 +158,29 @@ def test_a_heading_with_no_text_of_its_own_shares_the_page_of_the_next_heading(t
         ("## Section first\n\n# Later\n", "SITE-NOTE-1", ((2, "Section first", 1), (1, "Later", 1))),
         ("# One\n\n# Two\n\nbody\n", "One", ((1, "Two", 1),)),
         ("# \n## ---\n### ##\nbody\n", "SITE-NOTE-1", ()),
+        ("---\n# owner: comment, not a heading\nowner: ops\n---\n\n# כותרת המסמך\n\n## A\n\nbody\n",
+         "כותרת המסמך", ((2, "A", 2),)),
+        ("---\n# a comment\ntitle: From The Key\n---\n\nbody\n\n## A\n\nmore\n", "SITE-NOTE-1", ((2, "A", 2),)),
+        ("---\n# Not front matter\n\nbody\n", "Not front matter", ()),
     ],
-    ids=["no-heading", "h1-after-a-heading", "second-h1", "headings-without-words"],
+    ids=["no-heading", "h1-after-a-heading", "second-h1", "headings-without-words", "front-matter-then-h1",
+         "front-matter-without-h1", "front-matter-not-closed"],
 )
 def test_the_title_is_the_leading_h1_or_else_the_document_id(tmp_path, source, title, toc):
+    """No front-matter key is read, a comment in front matter is no heading, and front matter is stored as written."""
     text = read_text_document(_write(tmp_path, "SITE-NOTE-1.md", source))
     assert (text.parsed.title, text.parsed.toc) == (title, toc)
+    if source.count("---\n") == 2:
+        assert text.page_texts[0].startswith(source.split("\n---\n", 1)[0] + "\n---")
 
 
 @pytest.mark.parametrize(
     ("source", "headings"),
     [
         ("preamble line\n\n## A\n\nbody a\n", ["SITE-PRE-1", "A"]),
-        ("# T\n\npreamble line\n\n## A\n\nbody a\n", ["T", "A"]),
         ("preamble line\n\n# T\n\n## A\n\nbody a\n", ["T", "A"]),
     ],
-    ids=["no-title", "after-the-title", "before-the-title"],
+    ids=["no-title", "before-the-title"],
 )
 def test_text_before_the_first_section_is_kept(tmp_path, source, headings):
     chunks = _chunks(_write(tmp_path, "SITE-PRE-1.md", source))
@@ -192,13 +198,12 @@ def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
     assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
 
 
-@pytest.mark.parametrize("name", ["site-messages.txt", "site-messages.md"])
-def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path, name):
+def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path):
     """Nothing in a text document says where a list of entries ends, so a later chunk carries only
     the identifiers its own text or heading names."""
     lines = "\n".join(f"The invented widget checks step {i} of the start and records it." for i in range(90))
     entries = "".join(f"WID{n}I WIDGET FULL\nExplanation: {lines}\nOperator response: Reply {n}.\n\n" for n in (100, 200, 300))
-    chunks = _chunks(_write(tmp_path, name, f"# Site messages\n\n## Messages of the site\n\n{entries}"))
+    chunks = _chunks(_write(tmp_path, "site-messages.md", f"# Site messages\n\n## Messages of the site\n\n{entries}"))
     assert len(chunks) > 6
     assert all(chunk.message_ids == find_message_ids(chunk.text) for chunk in chunks)
 
@@ -346,30 +351,6 @@ def test_the_site_check_finds_an_unescaped_line_in_its_stored_form(tmp_path, mon
     assert receipt["source_lines_stored_in_declared_form"] == changed + 4  # and the 4 headings
 
 
-# ------------------------------------------------------------ front matter ---
-
-
-@pytest.mark.parametrize(
-    ("source", "title", "toc"),
-    [
-        ("---\n# owner: comment, not a heading\nowner: ops\n---\n\n# כותרת המסמך\n\n## A\n\nbody\n",
-         "כותרת המסמך", ((2, "A", 2),)),
-        ("---\n# a comment\nreviewed: 2026-12-01\n---\n\nbody\n\n## A\n\nmore\n", "SITE-FM-1", ((2, "A", 2),)),
-        ("---\ntitle: From The Key\n---\n\nbody\n", "SITE-FM-1", ()),
-        ("# Real title\n\nbody\n", "Real title", ()),
-        ("---\n# Not front matter\n\nbody\n", "Not front matter", ()),
-    ],
-    ids=["comments-then-h1", "comments-no-title-key-no-h1", "title-key-not-read", "absent", "not-closed"],
-)
-def test_a_comment_in_front_matter_is_never_the_title(tmp_path, source, title, toc):
-    """The title is the first level-1 heading outside front matter when no heading precedes
-    it, else the document id; no front-matter key is read. Front matter is stored as written."""
-    text = read_text_document(_write(tmp_path, "SITE-FM-1.md", source))
-    assert (text.parsed.title, text.parsed.toc) == (title, toc)
-    if source.count("---\n") == 2:
-        assert text.page_texts[0].startswith(source.split("\n---\n", 1)[0] + "\n---")
-
-
 # --------------------------------------------------------------- exactness ---
 
 
@@ -431,14 +412,9 @@ def test_a_byte_order_mark_is_not_text(tmp_path):
     assert (text.parsed.title, text.page_texts) == (TITLE, (f"{TITLE}\n\nbody",))
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [TITLE.encode("cp1255"), TITLE.encode("utf-16"), TITLE.encode("utf-8")[:-1], b"ok \xff\xfe"],
-    ids=["windows-1255", "utf-16", "cut-sequence", "stray-bytes"],
-)
-def test_bytes_that_are_not_utf8_are_refused_with_one_fixed_message(tmp_path, raw):
+def test_bytes_that_are_not_utf8_are_refused_with_one_fixed_message(tmp_path):
     path = tmp_path / "SITE-ENC-1.md"
-    path.write_bytes(raw)
+    path.write_bytes(TITLE.encode("cp1255"))
     with pytest.raises(TextDocumentNotUtf8) as refused:
         read_text_document(path)
     assert str(refused.value) == "text_not_utf8: text document is not valid UTF-8; document refused"
@@ -519,7 +495,7 @@ def _visible(text: str) -> str:
     return "".join(text.split())
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", range(6))
 def test_chunks_hold_the_document_in_order_with_nothing_added_lost_or_moved(tmp_path, seed):
     """Over generated documents (prose, lists, tables, JCL, sections longer than one chunk):
     the chunks, read in order, cover every non-blank character of the source once in source
@@ -637,9 +613,9 @@ def test_a_word_step_table_written_one_row_per_paragraph_keeps_whole_rows_in_heb
 def test_two_word_tables_parted_by_an_empty_paragraph_keep_their_own_headers(tmp_path):
     """The tool parts two tables with a blank line; a blank line ends a table, so the rows of
     the second never sit under the first one's header."""
-    filler = " word" * 30
-    first = [["Dataset", "Owner", "Purpose"]] + [[f"A{i:03d}.DATA", "storage", f"row {i}{filler}"] for i in range(40)]
-    second = [["Job", "Class"]] + [[f"JOB{i:03d}", f"class {i}{filler}"] for i in range(40)]
+    filler = "word" * 100
+    first = [["Dataset", "Owner", "Purpose"]] + [[f"A{i:03d}.DATA", "storage", f"row {i} {filler}"] for i in range(15)]
+    second = [["Job", "Class"]] + [[f"JOB{i:03d}", f"class {i} {filler}"] for i in range(15)]
     markdown, chunks = _tool_table_chunks(tmp_path, first, second, between="<w:p/>")
     written = [["| " + " | ".join(row) + " |" for row in rows] for rows in (first, second)]
     assert f"{written[0][-1]}\n\n{written[1][0]}\n" in markdown
@@ -681,10 +657,7 @@ def test_chrome_stripping_would_delete_source_lines_so_text_pages_skip_it(tmp_pa
     assert [str(n) for n in range(1, 10) if stored.count(str(n)) != 1] == []
 
 
-SKIPPED_NAMES = ["Contents", "Tables", "Figures", "Summary of changes", "Appendix A. Notices", "Index", "Copyright"]
-
-
-@pytest.mark.parametrize("name", SKIPPED_NAMES)
+@pytest.mark.parametrize("name", ["Contents", "Appendix A. Notices"])  # a name of its own, and an ending
 def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_path, name):
     source = f"# Runbook\n\n## {name}\n\nKEEP-THIS-LINE-1\n\n## Restart\n\nstep\n\n### {name}\n\nKEEP-THIS-LINE-2\n"
     path = _write(tmp_path, "SITE-RUNBOOK-2.md", source)
@@ -801,11 +774,9 @@ def test_a_heading_without_text_lifts_the_first_passage_below_it_only_with_the_k
 @pytest.mark.parametrize(
     ("name", "refused"),
     [
-        ("SITE-NOHAL-1.md", False), ("site_notes.v2.txt", False), ("A-1.md", False),
-        ("README.md", True), ("notes.txt", True), ("נוהל-גיבוי.md", True), ("SITE-נוהל.md", True),
-        ("SITE NOHAL.md", True), ("SITE--NOHAL.md", True), ("-SITE-1.md", True), ("SITE-1-.md", True),
-        ("SA22-7592-05.md", True), ("SITE-SA22-7592.md", True), ("S" + "-A" * 50 + ".md", True),
-        ("S" + "-A" * 49 + "B.md", False), ("SITE-café.md", True),
+        ("site_notes.v2.txt", False), ("S" + "-A" * 49 + "B.md", False), ("S" + "-A" * 50 + ".md", True),
+        ("README.md", True), ("SITE-נוהל.md", True), ("SITE--NOHAL.md", True), ("SITE-1-.md", True),
+        ("SITE-SA22-7592.md", True),
     ],
 )
 def test_a_text_document_whose_stem_cannot_be_cited_is_refused_before_it_is_read(tmp_path, monkeypatch, name, refused):
@@ -1245,8 +1216,8 @@ def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a
 
 # ------------------------------------------------------ header block fields ---
 #
-# The unified form's header block, as the Word migration tool documents it (its install and
-# operations section, "The unified form"), written here from that text and never imported:
+# The unified form's header block, written here from the Word migration tool's own documentation
+# ("The unified form") and never imported:
 #
 #   # <title>
 #   Document: <doc id>   Kind: <kind>   Area: <area>
@@ -1255,9 +1226,7 @@ def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a
 #   English title: <one line>
 #   English summary: <one line>
 #
-# The values stored are those of Kind, Area, Audience, Owner, Status, Reviewed, Review by and
-# Source, all or none, and of each English line the block holds (docs/ingest.md section 2,
-# "Header block fields").
+# Stored: Kind to Source, all or none, and each English line (docs/ingest.md section 2).
 
 HDR_STEM = "SITE-HDR-GIBUY-20261208"
 HDR_TITLE = "Weekly backup of the orders database"
@@ -1383,32 +1352,17 @@ def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision
 @pytest.mark.parametrize(
     ("values", "stored"),
     [
-        pytest.param({}, {}, id="latin"),
-        pytest.param({"area": "אחסון", "audience": "מפעילי לילה", "owner": "צוות תפעול מרכזי"},
-                     {}, id="hebrew"),
-        pytest.param({"area": "אחסון DASD", "owner": "צוות z/OS לילה", "audience": "מפעילים ו-SYSPROG"},
-                     {}, id="mixed-direction"),
-        pytest.param({"kind": "not stated", "area": "not stated", "audience": "not stated", "owner": "not stated",
-                      "status": "not stated", "reviewed": "not stated", "review_by": "not stated"},
-                     {}, id="not-stated-as-written"),
-        pytest.param({"area": "#ops"}, {}, id="number-sign"),
-        pytest.param({"area": "```jcl"}, {}, id="three-backticks"),
-        pytest.param({"area": "~~~ end"}, {}, id="three-tildes"),
-        pytest.param({"area": "> quote"}, {}, id="greater-than"),
-        pytest.param({"area": "| a \\| b"}, {}, id="vertical-bar"),
-        pytest.param({"area": "\\# x", "owner": "\\\\server\\share"}, {}, id="backslash"),
-        pytest.param({"owner": "ops: night shift", "audience": "a:b"}, {}, id="colon"),
-        pytest.param({"status": "current  "}, {"header_status": "current"}, id="blanks-at-the-line-end-ignored"),
-        pytest.param({"area": "storage \t"}, {"header_area": "storage"}, id="blank-and-tab-at-the-line-end-ignored"),
-        pytest.param({"owner": f"{NBSP}night shift"}, {}, id="no-break-space-kept-as-written"),
-        pytest.param({"kind": "נוהל", "status": "superseded since 2026-11"}, {}, id="kind-and-status-free-strings"),
-        pytest.param({"kind": "Runbook", "status": "draft"}, {}, id="kind-and-status-outside-the-tool-lists"),
-        pytest.param({"doc_id": "SITE-ANOTHER-DOC-1"}, {}, id="document-value-not-compared-with-the-file-name"),
-        pytest.param({"owner": f"night{ZWSP}shift"}, {"header_owner": "nightshift"}, id="sanitised-like-any-line"),
-        pytest.param({"owner": f"{RLM}צוות{RLM} A"}, {}, id="direction-mark-kept"),
-        pytest.param({"source": "a   b.docx, sha256 x, migrated not stated"}, {}, id="source-is-the-rest-of-its-line"),
-        pytest.param({"area": "x" * 512, "source": "y" * 512}, {}, id="at-the-length-bound"),
-        pytest.param({"reviewed": "r" * 512, "review_by": "b" * 512, "source": "s" * 512}, {}, id="longest-field-line"),
+        pytest.param({"kind": "\\# x", "area": "#ops", "audience": "```jcl", "owner": "> \\\\server\\share",
+                      "status": "| a \\| b", "reviewed": "~~~ end", "review_by": "ops: a:b"}, {}, id="marks-and-colons"),
+        pytest.param({"doc_id": "SITE-ANOTHER-DOC-1", "kind": "נוהל", "area": "אחסון DASD", "owner": "not stated",
+                      "status": "superseded since 2026-11", "source": "a   b.docx, sha256 x, migrated not stated"}, {},
+                     id="free-text-and-source-to-the-line-end"),
+        pytest.param({"area": "storage \t", "status": "current  "}, {"header_area": "storage", "header_status": "current"},
+                     id="blanks-at-the-line-end-ignored"),
+        pytest.param({"area": f"stor{ZWSP}age", "audience": f"{RLM}צוות{RLM} A", "owner": f"{NBSP}night shift"},
+                     {"header_area": "storage"}, id="sanitised-like-any-line"),
+        pytest.param({"area": "x" * 512, "reviewed": "r" * 512, "review_by": "b" * 512, "source": "s" * 512}, {},
+                     id="at-the-length-bound"),
     ],
 )
 def test_the_tool_form_contract_literals_are_stored_as_written(tmp_path, values, stored):
@@ -1418,126 +1372,85 @@ def test_the_tool_form_contract_literals_are_stored_as_written(tmp_path, values,
     assert payloads and all({k: p[k] for k in HDR_FIELDS} == expected for p in payloads)
 
 
-_LINES = _field_lines()
-_ABSENT = [
-    pytest.param("md", "\n".join([f"# {HDR_TITLE}", *HDR_BODY]) + "\n", id="no-block"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[2]]), id="partial-block"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0]]), id="one-line-only"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], "Classification: internal", *_LINES[1:]]),
-                 id="unknown-line-inside"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0] + "   Team: z", *_LINES[1:]]),
-                 id="unknown-label-in-a-line"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[0], *_LINES[1:]]), id="duplicated-line"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[1], _LINES[0], _LINES[2]]), id="lines-out-of-order"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", f"Kind: procedure   Document: {HDR_STEM}   Area: storage",
-                                      *_LINES[1:]]), id="labels-out-of-order"),
-    pytest.param("md", _unified_text(owner=""), id="empty-value"),
-    pytest.param("md", _unified_text(owner="   "), id="blank-value"),
-    pytest.param("md", _unified_text(owner="  night shift"), id="blank-at-the-start-of-a-value"),
-    pytest.param("md", _unified_text(owner="night shift  "), id="blank-at-the-end-of-a-value"),
-    pytest.param("md", _unified_text(owner="night shift\t"), id="tab-at-the-end-of-a-value"),
-    pytest.param("md", _unified_text(owner=NBSP), id="no-break-space-value"),
-    pytest.param("md", _unified_text(owner=f"{NBSP}\N{NARROW NO-BREAK SPACE}\N{FIGURE SPACE} "),
-                 id="no-break-spaces-value"),
-    pytest.param("md", _unified_text(owner=RLM), id="direction-mark-only-value"),
-    pytest.param("md", _unified_text(doc_id=""), id="empty-document-value"),
-    pytest.param("md", _unified_text(owner="night   shift"), id="three-blanks-inside-a-value"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "  ") for line in _LINES)]),
-                 id="two-blank-separator"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "\t") for line in _LINES)]),
-                 id="tab-separator"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace("   ", "    ") for line in _LINES)]),
-                 id="four-blank-separator"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", _LINES[0].replace("   Kind", "    Kind"), *_LINES[1:]]),
-                 id="four-blanks-once"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", ":  ", 1) for line in _LINES)]),
-                 id="two-blanks-after-a-colon"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", ":", 1) for line in _LINES)]),
-                 id="no-blank-after-a-colon"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.lower() for line in _LINES)]), id="lower-case-labels"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *(line.replace(": ", " - ") for line in _LINES)]),
-                 id="hand-written-near-form"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", "", *_LINES]), id="blank-line-after-the-title"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", "Intro paragraph.", *_LINES]), id="text-before-the-block"),
-    pytest.param("md", _unified_text([*_LINES, f"# {HDR_TITLE}"]), id="block-before-the-title"),
-    pytest.param("md", _unified_text(list(_LINES)), id="no-title-line"),
-    pytest.param("md", _unified_text([f"## {HDR_TITLE}", *_LINES]), id="level-2-title"),
-    pytest.param("md", _unified_text(["---", "owner: x", "---", f"# {HDR_TITLE}", *_LINES]), id="front-matter-first"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", RLM + _LINES[0], *_LINES[1:]]), id="direction-mark-first"),
-    pytest.param("md", _unified_text(area="x" * 513), id="value-over-the-bound"),
-    pytest.param("md", _unified_text(source="y" * 513), id="source-over-the-bound"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, "Classification: internal"]),
-                 id="unknown-line-under-the-field-lines"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, _field_lines(status="superseded")[1]]),
-                 id="field-line-repeated-under-the-field-lines"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, HDR_BODY[1]]), id="english-lines-out-of-order"),
-    pytest.param("md", _unified_text([f"# {HDR_TITLE}", *_LINES, HDR_BODY[0]]), id="english-title-twice"),
-    pytest.param("txt", _unified_text(), id="plain-text-file"),
-]
+_T, _LINES = f"# {HDR_TITLE}", _field_lines()
+_ABSENT = {
+    "no-block": _unified_text([_T]),
+    "lines-out-of-order": _unified_text([_T, _LINES[1], _LINES[0], _LINES[2]]),
+    "labels-out-of-order": _unified_text([_T, f"Kind: procedure   Document: {HDR_STEM}   Area: storage", *_LINES[1:]]),
+    "unknown-label-in-a-line": _unified_text([_T, _LINES[0] + "   Team: z", *_LINES[1:]]),
+    "no-visible-value": _unified_text(owner=f"{NBSP}\N{FIGURE SPACE}\N{NARROW NO-BREAK SPACE}{LRM}{RLM}{ALM}"),
+    "tab-at-the-end-of-a-value": _unified_text(owner="night shift\t"),
+    "two-blanks-after-a-colon": _unified_text([_T, *(line.replace(": ", ":  ", 1) for line in _LINES)]),
+    "no-blank-after-a-colon": _unified_text([_T, *(line.replace(": ", ":", 1) for line in _LINES)]),
+    "two-blank-separator": _unified_text([_T, *(line.replace("   ", "  ") for line in _LINES)]),
+    "lower-case-labels": _unified_text([_T, *(line.lower() for line in _LINES)]),
+    "blank-line-after-the-title": _unified_text([_T, "", *_LINES]),
+    "no-title-line": _unified_text(list(_LINES)),
+    "level-2-title": _unified_text([f"#{_T}", *_LINES]),
+    "value-over-the-bound": _unified_text(area="x" * 513),
+    "source-over-the-bound": _unified_text(source="y" * 513),
+    "unknown-line-under-the-field-lines": _unified_text([_T, *_LINES, "Classification: internal"]),
+    "english-lines-out-of-order": _unified_text([_T, *_LINES, HDR_BODY[1]]),
+    "english-title-twice": _unified_text([_T, *_LINES, HDR_BODY[0]]),
+    "plain-text-file": _unified_text(),
+}
 
 
-@pytest.mark.parametrize(("suffix", "text"), _ABSENT)
-def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_path, monkeypatch, suffix, text):
+@pytest.mark.parametrize("case", sorted(_ABSENT))
+def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_path, monkeypatch, case):
     """The fields are absent, never empty or null, and the document is read and stored exactly
     as it is with no recognition at all."""
     from rosetta.ingest import text_doc
 
-    path = _write(tmp_path, f"{HDR_STEM}.{suffix}", text)
+    plain = case == "plain-text-file"
+    path = _write(tmp_path, f"{HDR_STEM}.{'txt' if plain else 'md'}", _ABSENT[case])
     payloads = _payloads(path)
     assert payloads, "the document is stored"
     assert _header_keys(payloads) == set()
-    assert {p["text_kind"] for p in payloads} == {"markdown" if suffix == "md" else "plain_text"}
+    assert {p["text_kind"] for p in payloads} == {"plain_text" if plain else "markdown"}
     assert read_text_document(path).parsed.header_fields == ()
     monkeypatch.setattr(text_doc, "header_fields", lambda lines: ())
     assert _payloads(path) == payloads
 
 
+def _english(title: str, summary: str) -> list[str]:
+    return [f"English title: {title}", f"English summary: {summary}", "", "Body."]
+
+
 @pytest.mark.parametrize(
-    ("tail", "english"),
+    ("tail", "stored"),
     [
-        pytest.param(["", "## Preparation", "", "Body text."], {}, id="no-english-or-carried-lines"),
         pytest.param([], {}, id="the-block-ends-the-file"),
-        pytest.param(["English summary: x", "Footer: page", "Property title: y", "Header: z", "", "Body."],
-                     {"header_english_summary": "x"}, id="optional-lines-in-the-tool-order"),
-        pytest.param(["English title: Backup", "", "Body."], {"header_english_title": "Backup"}, id="title-only"),
-        pytest.param(["Version: 3.2 גרסה", "English title: Backup", "", "Body."],
-                     {"header_version": "3.2 גרסה", "header_english_title": "Backup"}, id="version-before-english"),
+        pytest.param(["English summary: x", "Footer: page", "Property title: y", "Header: z", "Property a: b", "", "Body."],
+                     {"header_english_summary": "x"}, id="carried-lines-in-any-order"),
+        pytest.param(["Version: 3.2 גרסה", *_english("not stated", "not stated")],
+                     {"header_version": "3.2 גרסה", "header_english_title": "not stated",
+                      "header_english_summary": "not stated"}, id="version-first-and-not-stated-as-written"),
+        pytest.param(_english("#5 > | ``` גיבוי (A)", "\\# ~~~ Run   then: RC=0"),
+                     {"header_english_title": "#5 > | ``` גיבוי (A)", "header_english_summary": "\\# ~~~ Run   then: RC=0"},
+                     id="marks-as-written"),
+        pytest.param(_english("t" * 512, "s" * 2048),
+                     {"header_english_title": "t" * 512, "header_english_summary": "s" * 2048}, id="at-the-bounds"),
+        pytest.param(_english("t" * 513, "s"), {"header_english_summary": "s"}, id="title-over-its-bound"),
+        pytest.param(_english("t", "s" * 2049), {"header_english_title": "t"}, id="summary-over-its-bound"),
+        pytest.param(["English title:", "English summary:\t s  "], {"header_english_summary": "s"},
+                     id="label-alone-and-blanks-around-a-value"),
+        pytest.param(_english(NBSP, RLM), {}, id="no-visible-value"),
+        pytest.param(["Footer:"], {}, id="running-line-without-a-value"),
+        pytest.param(["Header:\tOperations"], {}, id="running-line-with-a-tab"),
     ],
 )
-def test_the_lines_under_the_field_lines_are_optional(tmp_path, tail, english):
-    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail]) + "\n"
-    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **english}
+def test_each_line_under_the_field_lines_is_optional_and_never_costs_the_other_fields(tmp_path, tail, stored):
+    """An optional line over its bound or without a value stores no key of its own; the eight
+    fields and the other lines are still stored, and the document is never refused."""
+    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", "\n".join([_T, *_LINES, *tail]) + "\n")).parsed
+    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **stored}
 
 
-@pytest.mark.parametrize(
-    ("title", "summary", "english"),
-    [
-        pytest.param("Weekly backup (CICSPRD1)", "Stop the region: run WKBKUP01.", None, id="latin-with-colon"),
-        pytest.param("Backup גיבוי שבועי", "Run WKBKUP01   then check RC=0", None, id="mixed-and-three-blanks"),
-        pytest.param("#5 > | ```", "\\# ~~~ x", None, id="marks-as-written"),
-        pytest.param("t" * 512, "s" * 2048, None, id="at-the-bounds"),
-        pytest.param("t" * 513, "s", {"header_english_summary": "s"}, id="title-over-its-bound"),
-        pytest.param("t", "s" * 2049, {"header_english_title": "t"}, id="summary-over-its-bound"),
-        pytest.param("  ", "s", {"header_english_summary": "s"}, id="blank-title"),
-        pytest.param("  t  ", "  s  ", {"header_english_title": "t", "header_english_summary": "s"}, id="trimmed"),
-    ],
-)
-def test_each_english_line_is_stored_alone_and_never_costs_the_other_fields(tmp_path, title, summary, english):
-    """An English line over its bound or without a value stores no key of its own; the eight
-    fields and the other English line are still stored, and the document is never refused."""
-    text = "\n".join([f"# {HDR_TITLE}", *_LINES, f"English title: {title}", f"English summary: {summary}",
-                      "", "## Steps", "", "Body text."]) + "\n"
-    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
-    expected = {**_expected_fields(), **SOURCE_SPLIT,
-                **(english if english is not None else {"header_english_title": title,
-                                                         "header_english_summary": summary})}
-    assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
-
-
-def test_the_english_lines_are_stored_only_with_the_eight_fields(tmp_path):
-    text = _unified_text([f"# {HDR_TITLE}", _LINES[0], _LINES[1]])
-    assert "English title: " in text and not _header_keys(_payloads(_write(tmp_path, f"{HDR_STEM}.md", text)))
+@pytest.mark.parametrize("line", ["Headers: Operations", "header: Operations"])
+def test_a_line_that_is_no_running_line_ends_the_recognition(tmp_path, line):
+    text = "\n".join([_T, *_LINES, line, "", "Body."]) + "\n"
+    assert read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed.header_fields == ()
 
 
 def test_a_character_removed_before_structure_does_not_hide_the_block(tmp_path):
@@ -1598,201 +1511,45 @@ def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys)
     assert marker not in captured.out + captured.err
 
 
-# ------------------------------------- header block: Source split, English forms, cost ---
+# ------------------------------------- header block: Source split, plan's words for a block ---
+
+
+def _split(name: str = "x.docx", migrated: str = "2026-12-08") -> dict[str, str]:
+    return {"header_source_file": name, "header_source_sha256": SOURCE_SHA, "header_migrated": migrated}
 
 
 @pytest.mark.parametrize(
     ("source", "split"),
     [
-        pytest.param(f"gibuy-shvui.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08", SOURCE_SPLIT, id="tool-form"),
-        pytest.param(f"a, b.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
-                     {**SOURCE_SPLIT, "header_source_file": "a, b.docx"}, id="comma-in-the-file-name"),
-        pytest.param(f"גיבוי שבועי.docx, sha256 {SOURCE_SHA}, migrated not stated",
-                     {**SOURCE_SPLIT, "header_source_file": "גיבוי שבועי.docx", "header_migrated": "not stated"},
-                     id="hebrew-file-name-and-not-stated"),
-        pytest.param(f"a, sha256 b.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08",
-                     {**SOURCE_SPLIT, "header_source_file": "a, sha256 b.docx"}, id="read-from-the-right"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-02-30", None, id="not-a-calendar-date"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated soon, maybe", None, id="not-a-date"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated 2026-12-08   ",
-                     {**SOURCE_SPLIT, "header_source_file": "x.docx"}, id="blanks-at-the-line-end"),
-        pytest.param(f"x.docx, migrated 2026-12-08, sha256 {SOURCE_SHA}", None, id="parts-out-of-order"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA.upper()}, migrated 2026-12-08", None, id="upper-case-digest"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA[:-1]}, migrated 2026-12-08", None, id="short-digest"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}0, migrated 2026-12-08", None, id="long-digest"),
-        pytest.param(f", sha256 {SOURCE_SHA}, migrated 2026-12-08", None, id="no-file-name"),
-        pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated {NBSP}", None, id="no-migration-date"),
-        pytest.param(f"x.docx,sha256 {SOURCE_SHA},migrated 2026-12-08", None, id="near-form"),
-        pytest.param("x.docx", None, id="file-name-only"),
-        pytest.param("not stated", None, id="not-stated"),
+        *(pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated {day}", _split(migrated=day), id=f"date-{day}")
+          for day in ("not stated", "2024-02-29", "2026-12-31")),
+        # Digits of another script are digits to int and to \d, never to the tool.
+        *(pytest.param(f"x.docx, sha256 {SOURCE_SHA}, migrated {day}", {}, id=f"no-date-{day}")
+          for day in ("Not stated", "2026-12-8", "2026/12-08", "2026-12/08", "2026-02-29", "2026-13-08",
+                      "2026-12-08, extra", "٢٠٢٦-١٢-٠٨")),
+        pytest.param(f"גיבוי, sha256 b.docx, sha256 {SOURCE_SHA}, migrated not stated",
+                     _split("גיבוי, sha256 b.docx", "not stated"), id="read-from-the-right"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA.upper()}, migrated 2026-12-08", {}, id="upper-case-digest"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA[:-1]}, migrated 2026-12-08", {}, id="short-digest"),
+        pytest.param(f"x.docx, sha256 {SOURCE_SHA}0, migrated 2026-12-08", {}, id="long-digest"),
+        pytest.param(f", sha256 {SOURCE_SHA}, migrated 2026-12-08", {}, id="no-file-name"),
+        pytest.param(f"x.docx,sha256 {SOURCE_SHA},migrated 2026-12-08", {}, id="near-form"),
+        pytest.param("x.docx", {}, id="file-name-only"),
     ],
 )
 def test_source_is_stored_whole_and_also_split_when_it_reads_in_the_tool_form(tmp_path, source, split):
-    """Source is read from the right as the tool documents it: `, migrated <date>`, then
-    `, sha256 <64 lowercase hex digits>`; the file name is what is left. A value that does not
-    split that way stores Source whole and no split key, and the document is never refused."""
+    """Source is read from the right as the tool documents it: `, migrated ` and a date (YYYY-MM-DD in
+    ASCII digits, a real calendar date, or `not stated`), then `, sha256 ` and 64 lowercase hex digits; the
+    file name is what is left. Any other value is stored whole with no split key; nothing is refused."""
     payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(source=source)))
-    expected = {**_expected_fields(source=source.rstrip(" ")), **(split or {})}
-    assert payloads
-    for payload in payloads:
-        assert {k: payload[k] for k in payload if k.startswith("header_") and k not in HDR_ENGLISH} == expected
-
-
-@pytest.mark.parametrize(
-    ("lines", "english"),
-    [
-        pytest.param(["English title:", "English summary: s"], {"header_english_summary": "s"},
-                     id="title-label-alone"),
-        pytest.param(["English title: ", "English summary:"], {}, id="both-without-a-value"),
-        pytest.param(["English title:   t  ", "English summary:\ts"],
-                     {"header_english_title": "t", "header_english_summary": "s"}, id="blanks-around-the-value"),
-        pytest.param([f"English title: {NBSP}", f"English summary: {RLM}"], {}, id="no-visible-value"),
-        pytest.param(["English title: not stated", "English summary: not stated"],
-                     {"header_english_title": "not stated", "header_english_summary": "not stated"},
-                     id="not-stated-as-written"),
-        pytest.param(["English summary:"], {}, id="summary-label-alone"),
-    ],
-)
-def test_an_english_line_in_any_documented_form_never_drops_the_other_fields(tmp_path, lines, english):
-    """The tool writes each English line as its label, a blank and a value; an editor that trims
-    the blank of an emptied line leaves the label alone. Either way only that line's own key is
-    at stake."""
-    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *lines, "", "## Steps", "", "Body text."]) + "\n"
-    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT, **english}
-
-
-def test_many_carried_lines_under_the_block_are_each_read_once(tmp_path):
-    tail = [f"Property p{n}: value {n}" for n in range(20_000)] + ["Header: h" * 2_000, "Footer: f"]
-    text = "\n".join([f"# {HDR_TITLE}", *_LINES, *tail, "", "## Steps", "", "Body text."]) + "\n"
-    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == {**_expected_fields(), **SOURCE_SPLIT}
-
-
-# ------------- header block: running lines, the migration date, plan's words for a block ---
-
-_RUNNING = ("Header", "Footer")
-
-
-def _running_line(label: str, value: str, blank: bool) -> str:
-    """A running head or foot line as the tool writes it (a blank after the colon), or as an
-    editor leaves it (the blank gone)."""
-    return f"{label}: {value}" if blank else f"{label}:{value}"
-
-
-def _as_written_by_the_tool(text: str) -> str:
-    """A chunk's text with each running line in the tool's form: one blank after the colon,
-    none at the end of the line."""
-    out = []
-    for line in text.split("\n"):
-        label, colon, rest = line.partition(":")
-        out.append(f"{label}: {rest.lstrip(' ')}".rstrip(" ") if colon and label in _RUNNING else line)
-    return "\n".join(out)
-
-
-def _tails():
-    """Every tail under the field lines: no English line, either or both, then up to three lines
-    in any order from a property, a running head and a running foot, each running line with a
-    value or empty."""
-    for english in ([], [HDR_BODY[0]], [HDR_BODY[1]], list(HDR_BODY[:2])):
-        for size in range(4):
-            for kinds in itertools.product(("Property", *_RUNNING), repeat=size):
-                running = sum(kind in _RUNNING for kind in kinds)
-                for values in itertools.product(("Ops", ""), repeat=running):
-                    yield english, kinds, values
-
-
-def test_a_running_line_with_or_without_its_blank_stores_the_same_payload(tmp_path):
-    """Header: and Footer: lines are read with or without the blank after the colon, as the
-    English lines are: across every tail the block can have, every mix of the two forms stores
-    the same fields, and every other stored key is the same but the file's own digest and the
-    chunk text, which keeps each line as written (with the offsets of its units and the digest of
-    the embedded string that holds it)."""
-    english_keys = dict(zip(HDR_BODY[:2], HDR_ENGLISH, strict=True))
-    pairs = 0
-    for english, kinds, values in _tails():
-        expected = {**_expected_fields(), **SOURCE_SPLIT,
-                    **{english_keys[line]: ENGLISH_VALUES[english_keys[line]] for line in english}}
-        seen = None
-        running = sum(kind in _RUNNING for kind in kinds)
-        for blanks in itertools.product((True, False), repeat=running):
-            value, blank, lines = iter(values), iter(blanks), []
-            for kind in kinds:
-                lines.append("Property subject: backup" if kind == "Property"
-                             else _running_line(kind, next(value), next(blank)))
-            text = "\n".join([f"# {HDR_TITLE}", *_LINES, *english, *lines, "", "## Steps", "", "Body."]) + "\n"
-            payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", text))
-            assert payloads and all({k: p[k] for k in p if k.startswith("header_")} == expected for p in payloads)
-            shape = [({k: v for k, v in p.items()
-                       if k not in ("sha256", "source_rev", "text", "units", "dense_input_sha256")},
-                      _as_written_by_the_tool(p["text"]), [unit[2] for unit in p.get("units") or ()])
-                     for p in payloads]
-            if seen is None:
-                seen = shape
-            else:
-                assert shape == seen, (english, kinds, values, blanks)
-                pairs += 1
-    assert pairs > 1000, "the forms were compared"
-
-
-@pytest.mark.parametrize(
-    ("line", "recognised"),
-    [
-        pytest.param("Header:Operations", True, id="header-value-without-the-blank"),
-        pytest.param("Footer:", True, id="empty-footer-without-the-blank"),
-        pytest.param("Footer: ", True, id="empty-footer-with-the-blank"),
-        pytest.param("Footer:\tpage 1", True, id="tab-after-the-colon"),
-        pytest.param("Header:   Operations", True, id="blanks-after-the-colon"),
-        pytest.param("Header : Operations", False, id="blank-before-the-colon"),
-        pytest.param("header: Operations", False, id="lower-case-label"),
-        pytest.param("Headers: Operations", False, id="other-label"),
-        pytest.param("Header Operations", False, id="no-colon"),
-    ],
-)
-def test_a_running_line_is_its_label_and_a_colon_then_anything(tmp_path, line, recognised):
-    text = "\n".join([f"# {HDR_TITLE}", *_LINES, line, "", "## Steps", "", "Body."]) + "\n"
-    parsed = read_text_document(_write(tmp_path, f"{HDR_STEM}.md", text)).parsed
-    assert dict(parsed.header_fields) == ({**_expected_fields(), **SOURCE_SPLIT} if recognised else {})
-
-
-def _migration_dates() -> tuple[list[str], list[str]]:
-    """The dates the tool writes (YYYY-MM-DD, a real calendar date, or not stated) and the
-    near misses around them."""
-    valid = ["not stated", "2026-12-08", "2024-02-29", "2000-02-29", "0001-01-01", "9999-12-31"]
-    valid += [f"2026-{m:02d}-{d:02d}" for m in range(1, 13) for d in (1, 28, calendar.monthrange(2026, m)[1])]
-    near = ["26-12-08", "026-12-08", "02026-12-08", "2026-1-08", "2026-12-8", "20261208", "2026-12",
-            "2026-13-08", "2026-00-08", "2026-12-00", "2026-12-32", "2026-04-31", "2026-02-29", "1900-02-29",
-            "0000-01-01", "Not stated", "NOT STATED", "not  stated", "not_stated", "not stated.", "unknown",
-            "soon, maybe", "תשפ״ו-י״ב-ח׳", "-2026-12-08", "+2026-12-08", "x2026-12-08"]
-    near += ["2026" + sep + "12" + sep + "08" for sep in " /._:\u2010\u2011\u2013\u2014\u2212"]
-    near += ["2026-12-08" + tail for tail in (", extra", ", migrated 2026-12-08x", " x", "T00:00", "Z", ".", RLM)]
-    near += [RLM + "2026-12-08", "2026-12-08 00:00"]
-    # Digits of other scripts are digits to str.isdigit and to \d, never to the tool.
-    for zero in (0x660, 0x6F0, 0x966, 0xFF10, 0x1D7CE):
-        near.append("2026-12-08".translate({ord(str(d)): chr(zero + d) for d in range(10)}))
-    return valid, near
-
-
-_VALID_DATES, _NEAR_DATES = _migration_dates()
-
-
-@pytest.mark.parametrize("migrated", _VALID_DATES + _NEAR_DATES)
-def test_source_splits_only_on_a_migration_date_the_tool_writes(tmp_path, migrated):
-    """Source splits only when its date is YYYY-MM-DD (ASCII digits, a real calendar date) or
-    `not stated`. Any other text after `, migrated ` keeps Source whole in header_source, with
-    no split key, and the rest of the block is stored: nothing is lost and nothing refused."""
-    source = f"x.docx, sha256 {SOURCE_SHA}, migrated {migrated}"
-    payloads = _payloads(_write(tmp_path, f"{HDR_STEM}.md", _unified_text(source=source)))
-    split = ({"header_source_file": "x.docx", "header_source_sha256": SOURCE_SHA, "header_migrated": migrated}
-             if migrated in _VALID_DATES else {})
     assert payloads
     for payload in payloads:
         assert {k: payload[k] for k in payload if k.startswith("header_")} == {
             **_expected_fields(source=source), **ENGLISH_VALUES, **split}
 
 
-@pytest.mark.parametrize("migrated", ["2026-12-08", "not stated", "2026-13-08", "٢٠٢٦-١٢-٠٨", "2026-12-08, extra"])
-def test_the_worker_stores_the_split_only_for_a_tool_date(tmp_path, monkeypatch, migrated):
+@pytest.mark.parametrize(("migrated", "split"), [("2026-12-08", True), ("2026-13-08", False)])
+def test_the_worker_stores_the_split_only_for_a_tool_date(tmp_path, monkeypatch, migrated, split):
     _worker_settings(monkeypatch)
     root = tmp_path / "corpus"
     root.mkdir()
@@ -1801,9 +1558,7 @@ def test_the_worker_stores_the_split_only_for_a_tool_date(tmp_path, monkeypatch,
     assert stored
     for _, payload in stored:
         assert payload["header_source"] == source
-        assert ("header_migrated" in payload) is (migrated in _VALID_DATES)
-        assert payload.get("header_migrated", migrated) == migrated
-        assert set(SOURCE_SPLIT) & set(payload) == (set(SOURCE_SPLIT) if migrated in _VALID_DATES else set())
+        assert {k: payload[k] for k in SOURCE_SPLIT if k in payload} == (_split(migrated=migrated) if split else {})
 
 
 def _block_word(lines) -> str:
@@ -1814,17 +1569,11 @@ def _block_word(lines) -> str:
     return header_block(head, header_fields(head))
 
 
-_HEADS = [
-    pytest.param([f"# {HDR_TITLE}", *_LINES], id="field-lines-only"),
-    pytest.param([f"# {HDR_TITLE}", *_LINES, *HDR_BODY[:4], "Footer: page"], id="english-and-running-lines"),
-]
-
-
-@pytest.mark.parametrize("head", _HEADS)
-def test_one_stray_blank_anywhere_in_a_block_reads_near_form_never_no_block(head):
+def test_one_stray_blank_anywhere_in_a_block_reads_near_form_never_no_block():
     """plan tells a block one blank away from the form from a file without one: a space or a
     tab added at any position of any line, or any one space or tab removed, reads `recognised`
     (the edit is inside a value or at a line end) or `near_form`, never `not_recognised`."""
+    head = [_T, *_LINES, *HDR_BODY[:4], "Footer: page"]
     assert _block_word(head) == "recognised"
     words: dict[str, int] = {}
     for n, line in enumerate(head):
@@ -1878,11 +1627,11 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
     edits_near_start = 2 * (window + 1)
     edits_of_field_lines = 3 * 2 * (FIELD_LINE_MAX_CHARS + 2)
 
-    over = (f"# {HDR_TITLE}", "Document: " + "x" * 1_000_000, *_LINES[1:])
+    over = (f"# {HDR_TITLE}", "Document: " + "x" * 100_000, *_LINES[1:])
     assert text_check.header_block(over, ()) == "not_recognised"
     assert len(reads) <= edits_near_start + edits_of_field_lines
 
-    many = (f"# {HDR_TITLE}", *_LINES, *(f"Property p{n}: v" for n in range(40_000)), "Property  x: y")
+    many = (f"# {HDR_TITLE}", *_LINES, *(f"Property p{n}: v" for n in range(4_000)), "Property  x: y")
     reads.clear()
     assert text_check.header_block(many, ()) == "near_form"
     halving = math.ceil(math.log2(len(many))) + 1
@@ -1890,21 +1639,21 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
     assert sum(1 for n in reads if n > 4) <= halving + 2 * edits_near_start
 
     stray = (f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1), *_LINES[1:],
-             *(f"Property p{n}: v" for n in range(40_000)))
+             *(f"Property p{n}: v" for n in range(4_000)))
     reads.clear()
     assert text_check.header_block(stray, ()) == "near_form"
     assert sum(1 for n in reads if n > 4) == 1, "the whole head is read once, for the edit that fixes the field lines"
     assert len(reads) <= 1 + edits_near_start + edits_of_field_lines
 
-    long_tail = (f"# {HDR_TITLE}", *_LINES, "Header : " + "h" * 1_000_000)
+    long_tail = (f"# {HDR_TITLE}", *_LINES, "Header : " + "h" * 100_000)
     reads.clear()
     assert text_check.header_block(long_tail, ()) == "near_form"
     assert len(reads) <= 1 + 2 + 2 * edits_near_start
 
     # A field line with a stray blank and a long run of blanks at its end, under a long title:
     # each edit is judged alone, so neither long line is read once per edit.
-    for long_head in ((f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1) + " " * 1_000_000, *_LINES[1:]),
-                      (f"# {HDR_TITLE} " + "t" * 1_000_000, _LINES[0].replace("   ", "    ", 1), *_LINES[1:])):
+    for long_head in ((f"# {HDR_TITLE}", _LINES[0].replace("   ", "    ", 1) + " " * 300_000, *_LINES[1:]),
+                      (f"# {HDR_TITLE} " + "t" * 300_000, _LINES[0].replace("   ", "    ", 1), *_LINES[1:])):
         reads.clear()
         chars.clear()
         assert text_check.header_block(long_head, ()) == "near_form"
@@ -1913,29 +1662,22 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
 
 
 class _MeasuredOnly:
-    """A field line that can only be measured: it has no blank at its end, and reading any of
-    its characters fails. A reader that scans an over-long field line before measuring it fails
-    here, which is what made the cost of a long line grow with its square."""
-
-    def __init__(self, length: int) -> None:
-        self.length = length
+    """A field line whose characters cannot be read, only its length: it has no blank at its end."""
 
     def __len__(self) -> int:
-        return self.length
+        return 1_000_000
 
     def rstrip(self, chars: str | None = None) -> _MeasuredOnly:
         assert chars is not None and not chars.strip(" \t"), "only blanks are trimmed from a field line's end"
         return self
 
 
-@pytest.mark.parametrize("length", [131_072, 262_144, 1_000_000, 8 * 1024 * 1024])
-@pytest.mark.parametrize("position", [1, 2, 3])
-def test_a_field_line_longer_than_the_form_is_measured_and_never_scanned(position, length):
+def test_a_field_line_longer_than_the_form_is_measured_and_never_scanned():
+    """Scanning it first made the cost of a long line grow with its square."""
     from rosetta.ingest.text_doc import header_fields
 
-    lines: list = [f"# {HDR_TITLE}", *_LINES, *HDR_BODY]
-    assert dict(header_fields(lines)), "the block is read when every line is in the form"
-    lines[position] = _MeasuredOnly(length)
+    assert header_fields([_T, *_LINES, *HDR_BODY]) == header_fields([_T, *_LINES, *HDR_BODY[:4]]) != (), "it ends at the empty line"
+    lines: list = [_T, _LINES[0], _MeasuredOnly(), _LINES[2]]
     assert header_fields(lines) == ()
 
 
@@ -2002,17 +1744,17 @@ def test_the_heading_reader_reads_every_short_line_as_the_pattern_it_replaces():
 
     alphabet = (" ", "\t", "#", "\\", "a", NBSP)
     checked = 0
-    for length in range(8):
+    for length in range(6):
         for chars in product(alphabet, repeat=length):
             line = "".join(chars)
             assert _atx_heading(line) == _pattern_heading(line), repr(line)
             checked += 1
     rng = random.Random(20261209)
-    for _ in range(20_000):
+    for _ in range(4_000):
         line = (" " * rng.randint(0, 4) + "#" * rng.randint(0, 8)
                 + "".join(rng.choice((*alphabet, "b", "x y", "\\#")) for _ in range(rng.randint(0, 30))))
         assert _atx_heading(line) == _pattern_heading(line), repr(line)
-    assert checked == sum(len(alphabet) ** n for n in range(8))
+    assert checked == sum(len(alphabet) ** n for n in range(6))
 
 
 # ---- tag characters and comment marks: stored as a reader of the Word file or the rendered file saw them

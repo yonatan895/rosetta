@@ -25,7 +25,7 @@ from rosetta.zos_jobs.reports import Reason, State
 from rosetta.zos_jobs.service import JobService
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import told, told_delete, told_jobs
-from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
+from rosetta.zos_jobs.zosmf_session import ZosmfJobSession, _ListedJob
 from tests.fake_zosmf import (
     LOGON,
     NEVER,
@@ -191,14 +191,24 @@ _DONE = "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
     ((False, 500, "<html>Internal error</html>"), None, _UNKNOWN),
     ((True, 500, _FAILED_LOOK), lambda _z, job: job.jcl.__setitem__(slice(None), ["//DEMO JOB (1),'ANOTHER ONE'"]), _UNKNOWN),
     ((False, 400, {"category": 6, "rc": 4, "reason": 13}), None, _NOT_TAKEN),
+    ((False, 500, {"category": 6, "rc": 12, "reason": 2}), None, _NOT_TAKEN),
     ((False, 401, None), None, _NOT_TAKEN),
-], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "no job card", "token is spent"])
+], ids=["error, and the job is there", "no number", "error, and no job is seen", "a job of the same name", "no job card", "the user may not submit",
+        "token is spent"])
 def test_an_answer_that_confirms_no_job_is_settled_by_looking_and_never_by_sending_again(start, answer, run, sentence):
     z, zosmf = start()
     z.instead["PUT restjobs"], z.run, z.unseen = answer, run or z.run, 2
     report = service(zosmf).assemble(SOURCE, within_s=5 if sentence is _DONE else 0.6)
     assert told(report) == sentence.format(report.job_id)
     assert asked(z, "PUT", "restjobs") == 1
+
+
+def test_a_job_of_another_owner_is_none_of_ours_whatever_its_number_and_name(start):
+    z, zosmf = start()
+    ran = leaves(spooled(LISTED))
+    z.run = lambda _z, job: (ran(_z, job), setattr(job, "owner", "ANOTHER"))
+    report = service(zosmf).assemble(SOURCE, within_s=2)
+    assert told(report) == f"What stands on the spool of SYSA under the job's number does not name {report.job_id}, so it is not shown."
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["before a job", "after the submit"])
@@ -326,6 +336,7 @@ def test_a_status_that_z_osmf_cannot_tell_is_no_job_that_still_runs(start):
     assert told(report) == f"The job was sent to SYSA, job JOB04711. This request could not see whether it ended. Ask: result of {report.job_id}."
     assert told_delete(system.delete(report.job_id, within_s=5)) == "SYSA did not do a step that is needed. This request sent no job."
     assert asked(z, "DELETE", "restjobs") == asked(z, "DELETE", "restfiles") == 0
+    assert not ZosmfJobSession.delete_output(None, _ListedJob("JOB04711", "ACTIVE", None, {}))  # the request would cancel it
 
 
 def test_a_job_that_is_waited_for_leaves_the_places_to_others(start):

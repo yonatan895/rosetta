@@ -383,9 +383,9 @@ def test_a_renamed_chart_value_needs_its_refusal_in_the_mapper(tree):
 
 # An accepted ADR may retire an item with no successor (ADR-0009 §9). A retired task fails
 # when invoked; a retired input keeps an executable fixed refusal that a test names.
-def _retiring_adr(root: Path, names: str) -> None:
+def _retiring_adr(root: Path, names: str, status: str = "accepted") -> None:
     (root / surface.ADR_DIR / "9001-fixture-retirement.md").write_text(
-        f"# ADR-9001: Fixture retirement\n\n- **Status:** accepted\n- **Decision:** retire {names}.\n",
+        f"# ADR-9001: Fixture retirement\n\n- **Status:** {status}\n- **Decision:** retire {names}.\n",
         encoding="utf-8")
 
 
@@ -404,13 +404,14 @@ def test_a_task_retired_by_an_accepted_adr_passes_with_no_refusal(tree):
 
 
 @pytest.mark.parametrize("line", [
+    "- removed `task_names:airgap:pipeline`; retired by ADR-9001",
     "- removed `task_names:airgap:pipeline`; retired by ADR-9999",
     "- removed `task_names:airgap:pipeline`; retired by ADR-0016",
     "- removed `task_names:airgap:pipeline`; retired by ADR-0001",
     "- removed `task_names:airgap:pipeline`; retired by ADR-9001; replaced by `airgap:run`",
-], ids=["no such ADR", "ADR not accepted", "accepted ADR that does not name the item", "malformed note"])
+], ids=["ADR to be accepted", "no such ADR", "ADR not accepted", "accepted ADR that does not name the item", "malformed note"])
 def test_a_retirement_without_an_accepted_adr_naming_the_item_fails(tree, line):
-    _retiring_adr(tree, "`airgap:pipeline`")
+    _retiring_adr(tree, "`airgap:pipeline`", "proposed, to be accepted" if line.endswith("9001") else "accepted")
     _rename_pipeline_task(tree)
     note(tree, line)
 

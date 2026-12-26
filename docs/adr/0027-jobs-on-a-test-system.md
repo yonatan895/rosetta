@@ -3,7 +3,7 @@
 - **Status:** accepted by the maintainer 2026-12-25, with every text that a person reads. The tests by hand
   on a z/OS system are still to come. Built and off: without a `jobs` block in the
   systems file nothing loads `src/rosetta/zos_jobs/`, and every rendered object, prompt and answer is as before.
-  [Jobs over z/OSMF](#amendment-proposed-2026-12-25-jobs-over-zosmf) are proposed, not accepted yet.
+  [Jobs over z/OSMF](#amendment-accepted-2026-12-25-jobs-over-zosmf) were accepted on the same day.
   Amended since the first draft: the JOB statement is the site's text, results can be read from the spool, a
   disassembled source needs a proof that it is whole (decisions 6 to 10); the order in the chat (decisions 11 to 15). Decided by the
   maintainer on 2026-12-25: whoever may order jobs on a system sees the results of everybody there.
@@ -63,13 +63,17 @@
    job on the wrong system would be a real job there. Two blocks with one prefix are named at validation: on systems that share disks each would list and delete the
    other's jobs, and the file cannot show whether they do.
 6. **The JOB statement is the site's own text,** one for each block, with a place for the job's name (`@JOB@`) and one for the id
-   (`@ID@`). Behind it may stand the JES3 statements that say something of the job as a whole: `MAIN`, `FORMAT`, `NET`, `NETACCT`
-   and `OPERATOR`. Checked is only the form: one JOB statement, both places once and in it, a `MSGCLASS`, which no JES3 statement
-   can name, columns and continuation; an error names the line. Values are not judged, also not one that stands in both places.
-   Refused are steps and other JCL, JES2 statements, operator commands, and the JES3 statements that bring data (`DATASET`),
-   replace the job's processing (`PROCESS`) or need a second job (`ROUTE`). The model neither sees nor sets any of it.
-   `templates/job-statement.example` says what is recommended and why. The site sets one to four characters of the job's name and the rest comes from the
-   id, because JES lets jobs of one name wait for each other: with one name for all, one job that hangs would stop everybody.
+   (`@ID@`).
+   - Behind it may stand the JES3 statements that say something of the job as a whole: `MAIN`, `FORMAT`, `NET`,
+     `NETACCT` and `OPERATOR`.
+   - Checked is only the form: one JOB statement, both places once and in it, a `MSGCLASS`, which no JES3 statement can
+     name, columns and continuation; an error names the line. Values are not judged, also not one that stands in both
+     places.
+   - Refused are steps and other JCL, JES2 statements, operator commands, and the JES3 statements that bring data
+     (`DATASET`), replace the job's processing (`PROCESS`) or need a second job (`ROUTE`).
+   - The model neither sees nor sets any of it. `templates/job-statement.example` says what is recommended and why.
+   - The site sets one to four characters of the job's name and the rest comes from the id, because JES lets jobs of one
+     name wait for each other: with one name for all, one job that hangs would stop everybody.
 7. **Results come from data sets, or, chosen for a system, from the spool.** On the spool:
    - Every `SYSOUT` is `*`, so `MSGCLASS` of the JOB statement is the one place for the output class.
    - The job is asked for by the number of the submit's reply only. That number is kept as the last qualifier of a small data set, so
@@ -84,29 +88,43 @@
    - Output is deleted after a day or by an explicit order, as data sets are, and never because one person has read it: the others may
      still want it. It is only ever deleted for a job that ended: for one that has not, the same command is a cancel. A refused
      delete is said once and stops nothing.
+   - (Proposed 2026-12-26) After a refusal a session sends no more commands of that kind
+     ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)). So a cleaning takes the old jobs in another
+     order each time, and after a refused job it keeps the numbers of the others for the next one, for two days at most: one that may not be deleted does
+     not keep the others.
+   - (Proposed 2026-12-26) An order deletes old data sets before its own work but leaves the old output on the spool to the cleaning, 10 minutes after the
+     connector starts and then every 6 hours: its number can be another user's job by now, and after that refusal the order could not look for its own.
 8. **A disassembled source counts as whole only after return code 0 of the disassembler:** in data sets a step that runs only then
    leaves a mark, on the spool the log says it. Without it the report says that the source may be incomplete.
 9. **A job that the system starts again after a failure ends as one that ran once.** Its data sets exist by then, so its first step
    deletes them. Of two outputs with one name on the spool, and of two messages about one step, the later one counts.
-10. **Two calls for the operator:** the finished JCL without sending anything, and a self-test. It creates, reads and
-    deletes one data set under the prefix, then sends a job which copies one line, and reports each stage by itself: so a right that
-    is missing under the prefix shows before any job is sent. How the server refuses a name whose first qualifier has no catalog of
-    its own is not in the manuals at hand; the test names that as a possible cause. Every data set that the service or its jobs create
-    or delete lies under the prefix, which may have several qualifiers; one such path is all that the service's user needs to write to.
-    It also remarks on two values of the JOB statement that are the site's to choose and cost something here: a job log without return
-    codes, and `COND=`, which can end a job before its last step.
-11. **Who.** A block names groups of its own. Being permitted to read on a system permits no job, and an entry without groups for jobs is refused. The agent
-    checks the signed statement of the user's groups at every order and every reading. Somebody who has it nowhere is told so only when ordering a job: a message with an id is a
-    question like any other. **Whoever holds the permission reads the result, listing, log
-    and source of every job that this service sent to that system,** and may delete it. That holds across groups: two groups in one block see each other's jobs. An id is
-    no secret and gives nobody a right. One way round it stays: source and results in data sets lie under the prefix, where the read tools of the same connector
-    can read them for a user who may only read there. No list of ours closes that; a site that minds gives jobs an entry with a z/OS user of its own. The list of jobs shows id, kind, time and state, not who sent them. To show that, the Pipe would have to
-    send a name and the service to store it on z/OS, which is a decision on personal data of its own.
+10. **Two calls for the operator:** the finished JCL without sending anything, and a self-test.
+    - It creates, reads and deletes one data set under the prefix, then sends a job which copies one line, and reports
+      each stage by itself: so a right that is missing under the prefix shows before any job is sent.
+    - How the server refuses a name whose first qualifier has no catalog of its own is not in the manuals at hand; the
+      test names that as a possible cause.
+    - Every data set that the service or its jobs create or delete lies under the prefix, which may have several
+      qualifiers; one such path is all that the service's user needs to write to.
+    - It also remarks on two values of the JOB statement that are the site's to choose and cost something here: a job
+      log without return codes, and `COND=`, which can end a job before its last step.
+11. **Who.** A block names groups of its own. Being permitted to read on a system permits no job, and an entry without groups for jobs is refused.
+    - The agent checks the signed statement of the user's groups at every order and every reading. Somebody who has it
+      nowhere is told so only when ordering a job: a message with an id is a question like any other.
+    - **Whoever holds the permission reads the result, listing, log and source of every job that this service sent to
+      that system,** and may delete it. That holds across groups: two groups in one block see each other's jobs. An id
+      is no secret and gives nobody a right.
+    - One way round it stays: source and results in data sets lie under the prefix, where the read tools of the same
+      connector can read them for a user who may only read there. No list of ours closes that; a site that minds gives
+      jobs an entry with a z/OS user of its own.
+    - The list of jobs shows id, kind, time and state, not who sent them. To show that, the Pipe would have to send a
+      name and the service to store it on z/OS, which is a decision on personal data of its own.
 12. **Only the user's newest message orders a job,** and only when it is the order and nothing else beside a code block: a greeting beside it is refused too, and
-    a source without a code block is none. Code reads it, by a fixed grammar, and no model does. So no planner, investigation, replay, data set, manual, answer or earlier message can start one. "Assemble that"
-    takes the one code block of the last answer byte for byte; with several the user is asked. Where one line of backticks or tildes is not for certain the first or
-    last line of a complete block, nothing is sent: paired wrongly once, the text between two blocks would be the source. "That job" is the last id of this chat, never the
-    newest job of the system, and a delete needs the id written out. No second yes is asked: the answer says what was sent, where and as which id.
+    a source without a code block is none. Code reads it, by a fixed grammar, and no model does. So no planner, investigation, replay, data set, manual, answer or earlier message can start one.
+    - "Assemble that" takes the one code block of the last answer byte for byte; with several the user is asked.
+    - Where one line of backticks or tildes is not for certain the first or last line of a complete block, nothing is
+      sent: paired wrongly once, the text between two blocks would be the source.
+    - "That job" is the last id of this chat, never the newest job of the system, and a delete needs the id written out.
+    - No second yes is asked: the answer says what was sent, where and as which id.
 13. **An order is sent once.** Each place that could repeat it does not:
 
     | Place | What holds |
@@ -122,12 +140,16 @@
     live data hold: not in the feedback store, an age in later questions, a carried line in a summary.
 15. **The service does not know FTP.** It talks to a protocol (`connection.py`): store a source, submit and get a job number, find a job of its own with its
     state, read a data set or one output, delete either, list its own names, with errors that say "not sent", "perhaps sent", "no space",
-    "refused logon" and "not visible". FTP (`session.py`) is the one implementation. The rules that hold with any connection stay above it:
-    one submit, kind and id checked before showing or deleting, no end told without a proof, limits, the site's JOB statement. What exists
-    only because of FTP is named so there: the job number kept in a data set's name, and return codes read from the job's log. A connection that reports state and
-    return code itself, such as z/OSMF's job interface, would need neither. The steps in the templates that leave a mark serve results in data
-    sets and would stay for those. Not built: any such client, or a switch for one. Reads have the same seam in `mcp/backend.py`.
-    ([Amended](#amendment-proposed-2026-12-25-jobs-over-zosmf), proposed 2026-12-25: z/OSMF is the second one.)
+    "refused logon" and "not visible". FTP (`session.py`) is the one implementation.
+    - The rules that hold with any connection stay above it: one submit, kind and id checked before showing or deleting,
+      no end told without a proof, limits, the site's JOB statement.
+    - What exists only because of FTP is named so there: the job number kept in a data set's name, and return codes read
+      from the job's log. A connection that reports state and return code itself, such as z/OSMF's job interface, would
+      need neither. The steps in the templates that leave a mark serve results in data sets and would stay for those.
+    - Not built: any such client, or a switch for one.
+    - Reads have the same seam in `mcp/backend.py`.
+
+    ([Amended](#amendment-accepted-2026-12-25-jobs-over-zosmf), accepted 2026-12-25: z/OSMF is the second one.)
 
 ## What rests on the site's profile alone
 
@@ -155,13 +177,19 @@ For the person who writes the profile, each line to be tested by hand until the 
 
 ## What only a z/OS system can show
 
-The tests run against a stand-in FTP server written from the documented replies. Not shown by them: that JES accepts the
-templates; the wording of a submit's reply, of a full disk and of a data set in use; that the server confirms every setting
-that is required; that the server's translation puts the right EBCDIC code points on disk (a wrong page reads back the same);
-whether storage rules keep the volume; whether `ASMA435I` stands in a listing with carriage control as the guide prints it;
-and what a job does that ends abnormally. With results from the spool also: whether the server shows a job of its own output
-class at all (JCL Reference, DD statement, `HOLD`, note 3: JES3 does not let FTP select held output), how it answers for a job
-it does not show, and the exact form of the messages in the log. The self-test is there to find the first two.
+The tests run against a stand-in FTP server written from the documented replies. Not shown by them:
+
+- that JES accepts the templates;
+- the wording of a submit's reply, of a full disk and of a data set in use;
+- that the server confirms every setting that is required;
+- that the server's translation puts the right EBCDIC code points on disk (a wrong page reads back the same);
+- whether storage rules keep the volume;
+- whether `ASMA435I` stands in a listing with carriage control as the guide prints it; and
+- what a job does that ends abnormally.
+
+With results from the spool also: whether the server shows a job of its own output class at all (JCL Reference, DD
+statement, `HOLD`, note 3: JES3 does not let FTP select held output), how it answers for a job it does not show, and the
+exact form of the messages in the log. The self-test is there to find the first two.
 
 ## Rejected
 
@@ -176,9 +204,9 @@ it does not show, and the exact form of the messages in the log. The self-test i
 - **Lists of permitted libraries here.** Two places that decide would conflict; decision 1.
 - **C as a third template.** It needs records of variable length and a rule for `#include`: more than a template.
 
-## Amendment (proposed 2026-12-25): jobs over z/OSMF
+## Amendment (accepted 2026-12-25): jobs over z/OSMF
 
-- **Status:** proposed, pending the maintainer. Built and off: it needs `connection: zosmf` and an enabled `jobs` block in one entry, which were refused together before. It has never run against a real z/OSMF, only
+- **Status:** accepted by the maintainer 2026-12-25. Built and off: it needs `connection: zosmf` and an enabled `jobs` block in one entry, which were refused together before. It has never run against a real z/OSMF, only
   against a stand-in written from IBM's books.
 - **Decision.**
   1. **A second implementation of the connection,** with the client, the token and the count of refused logons of the [reads](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-reading-over-zosmf): one refused logon stops both.

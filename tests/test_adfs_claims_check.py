@@ -1,18 +1,23 @@
-"""scripts/openwebui/adfs_claims_check.py against a fake AD FS (TLS http.server, openssl CA).
+"""scripts/openwebui/adfs_claims_check.py against a fake AD FS (TLS http.server, a certificate of openssl).
 
-Tests needing the fake skip without openssl. The script runs as ``python3 -I`` as on the
-bastion; the test plays the browser.
+Tests needing the fake skip without openssl. The test plays the browser. Each way to sign in runs once
+as ``python3 -I`` as on the bastion, else in the test's process.
 """
 
 from __future__ import annotations
 
 import ast
 import base64
+import contextlib
+import functools
 import hashlib
 import importlib.util
+import io
 import json
+import queue
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -21,12 +26,16 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
+from tests.helpers_agent_local import write_certificate
 from tests.helpers_eval_local import free_port
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "openwebui" / "adfs_claims_check.py"
@@ -182,68 +191,6 @@ needs_openssl = pytest.mark.skipif(
 )
 
 
-def _openssl(*args: str, cwd: Path) -> None:
-    subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)
-
-
-def make_ca(d: Path, name: str) -> None:
-    _openssl(
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        f"{name}-ca.key",
-        "-out",
-        f"{name}-ca.pem",
-        "-days",
-        "2",
-        "-subj",
-        f"/CN=test-{name}-ca",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign",
-        cwd=d,
-    )
-
-
-def make_server_cert(d: Path) -> None:
-    (d / "ext.cnf").write_text("subjectAltName=IP:127.0.0.1,DNS:localhost\n")
-    _openssl(
-        "req",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        "srv.key",
-        "-out",
-        "srv.csr",
-        "-subj",
-        "/CN=localhost",
-        cwd=d,
-    )
-    _openssl(
-        "x509",
-        "-req",
-        "-in",
-        "srv.csr",
-        "-CA",
-        "good-ca.pem",
-        "-CAkey",
-        "good-ca.key",
-        "-CAcreateserial",
-        "-out",
-        "srv.pem",
-        "-days",
-        "2",
-        "-extfile",
-        "ext.cnf",
-        cwd=d,
-    )
-
-
 class FakeAdfs:
     def __init__(self, d: Path) -> None:
         self.discovery_sleep = 0.0
@@ -344,89 +291,107 @@ class FakeAdfs:
                 )
 
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(d / "srv.pem", d / "srv.key")
+        ctx.load_cert_chain(write_certificate(d, "localhost"), d / "tls.key")
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
-        self.issuer = f"https://127.0.0.1:{self.httpd.server_address[1]}/adfs"
+        self.issuer = f"https://localhost:{self.httpd.server_address[1]}/adfs"
+        self.dir = d
         threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
 
 @pytest.fixture
 def adfs(tmp_path: Path):
-    make_ca(tmp_path, "good")
-    make_ca(tmp_path, "other")
-    make_server_cert(tmp_path)
     fake = FakeAdfs(tmp_path)
-    fake.dir = tmp_path
     yield fake
     fake.httpd.shutdown()
     fake.httpd.server_close()
 
 
-def run_check(adfs: FakeAdfs, *extra: str, ca: str = "good-ca.pem", browse: bool = True):
-    """Run the script as `python3 -I`, act as the browser, return (rc, output)."""
-    secret = adfs.dir / "secret.txt"
-    secret.write_text(SECRET + "\n")
-    port = free_port()
-    cmd = [
-        sys.executable,
-        "-I",
-        str(SCRIPT),
-        "--issuer",
-        adfs.issuer,
-        "--client-id",
-        CLIENT_ID,
-        "--client-secret-file",
-        str(secret),
-        "--ca-bundle",
-        str(adfs.dir / ca),
-        "--baseline-role",
-        BASELINE,
-        "--email-claim",
-        "upn",
-        "--port",
-        str(port),
-        "--redirect-host",
-        "127.0.0.1",
-        "--timeout",
-        "20",
-        *extra,
-    ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    out_lines: list[str] = []
+class Terminal(io.StringIO):
+    """Screen and keyboard of a run in this process: as soon as an address is on the screen the user opens it,
+    beside the run, and then types what `visit` returns."""
+
+    def __init__(self, beside: ThreadPoolExecutor, visit: Callable[[str], str]) -> None:
+        super().__init__()
+        self.open, self.typed = functools.partial(beside.submit, visit), None
+
+    def write(self, text: str) -> int:
+        written = super().write(text)
+        if self.typed is None and (url := re.search(r"(?m)^(https://\S+)\n", self.getvalue())):
+            self.typed = self.open(url[1])
+        return written
+
+    def readline(self) -> str:  # type: ignore[override]
+        return self.typed.result(10)
+
+
+def here(argv: list[str], visit: Callable[[str], str]) -> tuple[int, str]:
+    """The run in this process: a start of Python takes longer than all that a run does."""
+    alarm = signal.getsignal(signal.SIGALRM)
+    with ThreadPoolExecutor(1) as beside:
+        screen = Terminal(beside, visit)
+        with (mock.patch.object(sys, "stdin", screen), contextlib.redirect_stdout(screen),
+              contextlib.redirect_stderr(screen)):
+            try:
+                rc = chk.main(argv)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, alarm)
+        if screen.typed:
+            screen.readline()  # raises what went wrong at the browser
+    return rc, screen.getvalue()
+
+
+def started(argv: list[str], visit: Callable[[str], str]) -> tuple[int, str]:
+    """The run as `python3 -I`, as on the bastion."""
+    proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), *argv], text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    seen, typed = "", ""
     try:
-        if browse:
-            ctx = ssl.create_default_context(cafile=str(adfs.dir / "good-ca.pem"))
-            assert proc.stdout
-            for line in proc.stdout:
-                out_lines.append(line)
-                if line.startswith("https://"):
-                    browser_visit(line.strip(), ctx, port)
-                    break
-        rest, _ = proc.communicate(timeout=30)
-    except Exception:
+        for line in proc.stdout:
+            seen += line
+            if line.startswith("https://"):
+                typed = visit(line.strip())
+                break
+        rest, _ = proc.communicate(typed, timeout=30)
+    finally:
         proc.kill()
-        raise
-    return proc.returncode, "".join(out_lines) + rest
+    return proc.returncode, seen + rest
 
 
-def browser_visit(url: str, ctx: ssl.SSLContext, port: int) -> None:
+def _run(how: Any, visit: Callable[[str], str], adfs: FakeAdfs, *argv: str) -> tuple[int, str]:
+    (adfs.dir / "secret.txt").write_text(SECRET + "\n")
+    return how(["--issuer", adfs.issuer, "--client-id", CLIENT_ID, "--client-secret-file", str(adfs.dir / "secret.txt"),
+                "--ca-bundle", str(adfs.dir / "tls.crt"), "--email-claim", "upn", "--total-timeout", "15", *argv], visit)
+
+
+def run_check(adfs: FakeAdfs, *extra: str, how: Any = here, visit: Any = None) -> tuple[int, str]:
+    """Run the script, act as the browser, return (rc, output)."""
+    port = free_port()
+    return _run(how, visit or (lambda url: browser_visit(redirect_of(adfs, url))), adfs, "--baseline-role", BASELINE,
+                "--port", str(port), "--redirect-host", "127.0.0.1", "--timeout", "20", *extra)
+
+
+def redirect_of(adfs: FakeAdfs, url: str) -> str:
+    """Where AD FS sends the browser after the sign-in."""
     class NoRedir(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a: Any, **k: Any) -> None:  # type: ignore[override]
             return None
 
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), NoRedir)
-    try:
-        opener.open(url, timeout=10)
-    except urllib.error.HTTPError as e:
-        assert e.code == 302
-        loc = e.headers["Location"]
-    for _ in range(50):
+    https = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(adfs.dir / "tls.crt")))
+    with pytest.raises(urllib.error.HTTPError) as sent:
+        urllib.request.build_opener(https, NoRedir).open(url, timeout=10)
+    assert sent.value.code == 302
+    return sent.value.headers["Location"]
+
+
+def browser_visit(loc: str) -> str:
+    for _ in range(1000):
         try:
             urllib.request.urlopen(loc, timeout=5).read()
-            return
+            return ""
         except urllib.error.URLError:
-            time.sleep(0.1)
+            time.sleep(0.01)
     raise AssertionError("callback listener never came up")
 
 
@@ -463,7 +428,7 @@ def test_leak_check_flags_a_jwt_but_not_random_url_parameters():
 
 @needs_openssl
 def test_happy_path(adfs):
-    rc, out = run_check(adfs)
+    rc, out = run_check(adfs, how=started)
     assert rc == 0, out
     assert "discovery: ok" in out and "callback: state ok" in out
     for check in ("iss", "aud", "nonce", "exp"):
@@ -502,7 +467,8 @@ def test_baseline_only_fails_unless_expected(adfs):
 
 @needs_openssl
 def test_tls_failure_with_wrong_ca(adfs):
-    rc, out = run_check(adfs, ca="other-ca.pem", browse=False)
+    (adfs.dir / "other").mkdir()
+    rc, out = run_check(adfs, "--ca-bundle", str(write_certificate(adfs.dir / "other", "localhost")))
     assert rc == 3
     assert out.strip().splitlines()[-1] == "FAIL: CA bundle does not validate the AD FS certificate"
     assert_no_leak(out)
@@ -536,10 +502,8 @@ def test_wrong_secret_is_a_fixed_token_error(adfs):
     assert "invalid_grant" not in out
 
 
-@needs_openssl
-def test_secret_never_on_argv_and_callback_listens_on_loopback_only(adfs):
+def test_secret_never_on_argv():
     src = SCRIPT.read_text()
-    assert '("127.0.0.1", port)' in src
     assert "--client-secret " not in src and '"--client-secret"' not in src
 
 
@@ -601,7 +565,7 @@ def test_internal_error_prints_a_fixed_line_without_exception_text(monkeypatch, 
 @needs_openssl
 def test_bad_status_line_is_a_fixed_error_without_server_text(adfs):
     adfs.garbage_discovery = True
-    rc, out = run_check(adfs, browse=False)
+    rc, out = run_check(adfs)
     assert rc == 4 and "Traceback" not in out and "CANARY" not in out
     assert out.strip().splitlines()[-1] == "FAIL: discovery request failed (network or TLS)"
 
@@ -609,110 +573,48 @@ def test_bad_status_line_is_a_fixed_error_without_server_text(adfs):
 @needs_openssl
 def test_slow_discovery_hits_the_overall_time_limit(adfs):
     adfs.discovery_sleep = 8
-    started = time.monotonic()
-    rc, out = run_check(adfs, "--http-timeout", "60", "--total-timeout", "2", browse=False)
+    begun = time.monotonic()
+    rc, out = run_check(adfs, "--http-timeout", "60", "--total-timeout", "0.3")
     assert rc == 4 and "FAIL: the run exceeded the overall time limit" in out
-    assert time.monotonic() - started < 7
+    assert time.monotonic() - begun < 7
 
 
 @needs_openssl
-def test_idle_connection_does_not_outlive_the_callback_timeout(adfs):
-    secret = adfs.dir / "secret.txt"
-    secret.write_text(SECRET)
-    port = free_port()
-    cmd = [
-        sys.executable,
-        "-I",
-        str(SCRIPT),
-        "--issuer",
-        adfs.issuer,
-        "--client-id",
-        CLIENT_ID,
-        "--client-secret-file",
-        str(secret),
-        "--ca-bundle",
-        str(adfs.dir / "good-ca.pem"),
-        "--port",
-        str(port),
-        "--timeout",
-        "4",
-    ]
-    started = time.monotonic()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    assert proc.stdout
-    for line in proc.stdout:
-        if line.startswith("Waiting"):
-            break
-    idle = None
-    for _ in range(50):
-        try:
-            idle = socket.create_connection(("127.0.0.1", port), timeout=5)
-            break
-        except OSError:
-            time.sleep(0.1)
-    assert idle is not None
-    try:
-        rest, _ = proc.communicate(timeout=20)
-    finally:
-        idle.close()
-        proc.kill()
-    assert proc.returncode == 5 and "no callback arrived before the timeout" in rest
-    assert time.monotonic() - started < 12 and "Traceback" not in rest
+def test_idle_connection_to_the_loopback_listener_does_not_outlive_the_callback_timeout(adfs, monkeypatch):
+    connections = queue.SimpleQueue()
+
+    class Listener(HTTPServer):
+        def server_activate(self) -> None:
+            super().server_activate()
+            connections.put((self.server_address[0], socket.create_connection(self.server_address, timeout=5)))
+
+    def stay(_url: str) -> str:
+        address, idle = connections.get(timeout=10)
+        with idle:
+            assert address == "127.0.0.1"
+            assert idle.recv(1) == b""  # the listener let it go
+        return ""
+
+    assert chk.SOCKET_TIMEOUT < 10
+    monkeypatch.setattr(chk, "SOCKET_TIMEOUT", 0.1)
+    monkeypatch.setattr(chk.http.server, "HTTPServer", Listener)
+    rc, out = run_check(adfs, "--timeout", "0.3", visit=stay)
+    assert rc == 5 and "no callback arrived before the timeout" in out and "Traceback" not in out
 
 
 REG_URI = "https://openwebui.example.test/oauth/oidc/callback"
 
 
-def run_paste(adfs: FakeAdfs, mutate=lambda loc: loc, *extra: str):
+def run_paste(adfs: FakeAdfs, mutate=lambda loc: loc, *extra: str, how: Any = here):
     """Run in --paste mode; the test plays the browser and pastes `mutate(redirect)`."""
-    secret = adfs.dir / "secret.txt"
-    secret.write_text(SECRET)
-    cmd = [
-        sys.executable,
-        "-I",
-        str(SCRIPT),
-        "--issuer",
-        adfs.issuer,
-        "--client-id",
-        CLIENT_ID,
-        "--client-secret-file",
-        str(secret),
-        "--ca-bundle",
-        str(adfs.dir / "good-ca.pem"),
-        "--paste",
-        "--redirect-uri",
-        REG_URI,
-        "--email-claim",
-        "upn",
-        "--total-timeout",
-        "30",
-        *extra,
-    ]
-    proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-    )
-    assert proc.stdin and proc.stdout
-    seen: list[str] = []
-    pasted = ""
-    ctx = ssl.create_default_context(cafile=str(adfs.dir / "good-ca.pem"))
-    for line in proc.stdout:
-        seen.append(line)
-        if line.startswith("https://"):
+    pasted = []
 
-            class NoRedir(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self, *a: Any, **k: Any) -> None:  # type: ignore[override]
-                    return None
+    def visit(url: str) -> str:
+        pasted.append(mutate(redirect_of(adfs, url)))
+        return pasted[0] + "\n"
 
-            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), NoRedir)
-            try:
-                opener.open(line.strip(), timeout=10)
-            except urllib.error.HTTPError as e:
-                pasted = mutate(e.headers["Location"])
-            break
-    proc.stdin.write(pasted + "\n")
-    proc.stdin.close()
-    rest, _ = proc.communicate(timeout=30)
-    return proc.returncode, "".join(seen) + rest, pasted
+    rc, out = _run(how, visit, adfs, "--paste", "--redirect-uri", REG_URI, *extra)
+    return rc, out, pasted[0]
 
 
 def assert_paste_no_leak(out: str, pasted: str) -> None:
@@ -725,7 +627,7 @@ def assert_paste_no_leak(out: str, pasted: str) -> None:
 
 @needs_openssl
 def test_paste_happy_path_with_extra_params_and_no_listener(adfs):
-    rc, out, pasted = run_paste(adfs, lambda loc: loc + "&session_state=X&client-request-id=Y")
+    rc, out, pasted = run_paste(adfs, lambda loc: loc + "&session_state=X&client-request-id=Y", how=started)
     assert rc == 0, out
     assert pasted.startswith(REG_URI + "?code=")
     assert "callback: state ok" in out and "Waiting up to" not in out

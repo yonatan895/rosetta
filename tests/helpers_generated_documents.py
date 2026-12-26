@@ -52,7 +52,7 @@ def _write_pdf(path: Path, pages: list[str], toc: list[list]) -> Path:
         page.insert_textbox(pymupdf.Rect(60, 60, w - 60, h - 60), text, fontsize=9)
     doc.set_toc(toc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(path)
+    doc.save(path, no_new_id=True)
     doc.close()
     return path
 
@@ -126,7 +126,7 @@ def _lines_pdf(path: Path, pages: list[list[str]], toc: list[list] | None) -> Pa
     if toc:
         doc.set_toc(toc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(path)
+    doc.save(path, no_new_id=True)
     doc.close()
     return path
 
@@ -191,8 +191,18 @@ def _text_chunks(path: Path) -> tuple[ParsedDoc, list[Chunk]]:
     return text.parsed, make_chunks(text.parsed, list(text.page_texts), None)
 
 
+_BUILT: dict[str, tuple[ParsedDoc, list[Chunk]]] = {}
+
+
 def generated_documents(directory: Path) -> dict[str, tuple[ParsedDoc, list[Chunk]]]:
-    """Each generated document by kind, as ingest parses and chunks it."""
+    """Each generated document by kind, as ingest parses and chunks it. Built once per process, in
+    the first caller's directory: read only, and the files may be gone."""
+    if not _BUILT:
+        _BUILT.update(_build(directory))
+    return _BUILT
+
+
+def _build(directory: Path) -> dict[str, tuple[ParsedDoc, list[Chunk]]]:
     library = member_library(directory / "library")
     markdown = directory / "text" / f"{HEBREW_STEM}.md"
     markdown.parent.mkdir(parents=True)

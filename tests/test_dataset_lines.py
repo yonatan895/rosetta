@@ -18,8 +18,8 @@ from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.mock import MockZosBackend
 from rosetta.ports import ChatMessage
+from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import Reads, ScriptedModel, _prompts, _run, _settings
 from tests.test_mcp_ftp_bridge import _MiniFTPSServer, certs  # noqa: F401  (fixture)
 
@@ -119,15 +119,19 @@ def test_lines_after_a_private_key_keep_their_numbers_and_the_key_stays_hidden(s
     assert _parts(_asked(source, from_line=9001))[1][9001] == (":", "[REDACTED]")
 
 
-def test_a_line_whose_keyword_is_already_forgotten_is_hidden(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("secret", [["PASSWORD =", "QTSECRET"], [
+    "//LOG EXEC QTSPROC", "//SYSIN DD *", "QTH", "QTU", "QTSECRET", "PUT A B", "QUIT", "/*"]], ids=["forgotten", "to-come"])
+def test_a_line_whose_keyword_is_already_forgotten_is_hidden(secret: list, monkeypatch: Any) -> None:
     monkeypatch.setattr(dataset_lines, "BLOCK_CHARS", 715)  # the first block ends between the two lines
     monkeypatch.setattr(dataset_lines, "MARGIN_CHARS", 0)
-    source = ["FILLER"] * 20 + ["PASSWORD =", "QTSECRET"] * 400
+    source = ["FILLER"] * 20 + secret * (800 // len(secret))
     result = _asked("\n".join(source), _config(max_bytes=900_000), chunk=50, from_line=1)
     assert result["structuredContent"]["shown"] == 820 and "QTSECRET" not in result["content"][0]["text"]
 
 
 def test_a_hidden_value_cannot_be_guessed_by_searching_for_it() -> None:
+    asked = _asked("REDACTED COPY\nUSER QTST PASSWORD(QTSECRET)\n", find=["redacted"])
+    assert asked["structuredContent"]["matched"] == 1
     right, wrong = (_asked("USER QTST PASSWORD(QTSECRET)\n", find=[guess]) for guess in ("QTSECRET", "QTWRONGS"))
     assert right["content"][0]["text"].replace("QTSECRET", "QTWRONGS") == wrong["content"][0]["text"]
     assert "None" not in "\n".join(_parts(right)[0]) and right["structuredContent"] == wrong["structuredContent"]

@@ -15,9 +15,10 @@ from rosetta.ingest.access_labels import AccessLabels, AccessLabelsError
 def _corpus(root: Path) -> list[tuple[str, str]]:
     (root / "First" / "inner").mkdir(parents=True)
     (root / "empty" / "below").mkdir(parents=True)
+    (root / "Second").mkdir()
     (root / "linked").symlink_to(root / "First", target_is_directory=True)
     return [(str(root / "First" / "a.pdf"), "a" * 64), (str(root / "First" / "inner" / "b.pdf"), "b" * 64),
-            (str(root / "c.pdf"), "a" * 64)]
+            (str(root / "c.pdf"), "a" * 64), (str(root / "Second" / "a.pdf"), "a" * 64)]
 
 
 @pytest.mark.parametrize(("text", "reason"), [
@@ -34,8 +35,9 @@ def _corpus(root: Path) -> list[tuple[str, str]]:
      "line 3: folder empty holds no document: remove the line or correct the folder"),
     (b"[one]\nF\xefrst\n", "cannot be read as UTF-8"),
     (b"[one]\nFirst\n", "identical files under two labels: First/a.pdf and c.pdf"),
+    (b"[one]\nSecond\n", "identical files under two labels: First/a.pdf and Second/a.pdf"),
 ], ids=["unknown", "other-case", "link", "absolute", "parent", "label-form", "no-label", "label-twice",
-        "folder-twice", "no-document", "encoding", "copies"])
+        "folder-twice", "no-document", "encoding", "copies", "copies-the-first-without-a-line"])
 def test_a_labels_file_that_could_mislabel_is_refused(tmp_path, text, reason):
     entries = _corpus(tmp_path)
     (tmp_path / access_labels.FILE_NAME).write_bytes(text)
@@ -58,7 +60,7 @@ def test_an_unreadable_document_still_fills_its_folder(tmp_path):
     assert access_labels.read(tmp_path, [], unread=[path]).by_sha == {}
 
 
-def test_the_store_questions_hold_on_the_clients_own_filters():
+def test_the_store_questions_hold_on_the_clients_own_filters(monkeypatch):
     """A chunk without the field differs from every label and is set like any other; a
     generation written before the field holds no labels, so a missing file is accepted over it."""
     client = QdrantClient(":memory:")
@@ -78,3 +80,6 @@ def test_the_store_questions_hold_on_the_clients_own_filters():
         {"sha256": "b" * 64, "text": "t2", "access_label": "everyone"}]
     with pytest.raises(AccessLabelsError, match="is missing"):
         access_labels.require_file(client, "c", absent)
+    monkeypatch.setattr(client, "set_payload", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match="did not read back"):
+        access_labels.apply(client, "c", AccessLabels(True, {"a" * 64: "two"}))

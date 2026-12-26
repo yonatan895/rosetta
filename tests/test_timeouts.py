@@ -5,12 +5,14 @@ No live Qdrant/vLLM: clients dial only in-process loopback recorders.
 
 import asyncio
 import contextlib
+import gc
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx  # the library of the Qdrant client
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -530,6 +532,28 @@ def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host, idle):
     assert (within == first) is (host != "127.0.0.1")  # loopback: no keep-alive at all
 
 
+def test_a_dropped_answer_of_qdrant_leaves_memory_at_once():
+    """Without waiting until Python looks for cycles: a process that only moves pages makes few objects, so
+    that comes late, and until then it holds every page that it has read or written."""
+    from rosetta.qdrant_clients import new_qdrant_client
+
+    def held():
+        return sum(type(each) in (httpx.Request, httpx.Response) for each in gc.get_objects())
+
+    with _qdrant_on() as (url, asked):
+        client = new_qdrant_client(_settings(qdrant_timeout_s=5), url=url)
+        gc.collect()
+        gc.disable()
+        try:
+            before = held()
+            for _ in range(3):
+                client.get_collections()
+            assert held() == before and len(asked) == 3
+        finally:
+            gc.enable()
+            client.close()
+
+
 def test_a_blocking_qdrant_client_takes_its_arguments_from_settings(monkeypatch):
     """Without the library's version check, whose thread can abort a command that ends; the placement
     gate's client goes to its own peer, with the ingest timeout."""
@@ -537,7 +561,7 @@ def test_a_blocking_qdrant_client_takes_its_arguments_from_settings(monkeypatch)
     from rosetta.qdrant_clients import new_qdrant_client
 
     built: list[dict] = []
-    monkeypatch.setattr("qdrant_client.QdrantClient", lambda **arguments: built.append(arguments))
+    monkeypatch.setattr("qdrant_client.QdrantClient", lambda event_hooks, **arguments: built.append(arguments))
     settings = Settings(_env_file=None, qdrant_url="http://qdrant:6333", qdrant_api_key="k", qdrant_timeout_s=7,
                         qdrant_ingest_timeout_s=42, qdrant_shard_number=6, qdrant_replication_factor=3,
                         qdrant_write_consistency_factor=2, qdrant_peer_urls="http://qdrant-1:6333")

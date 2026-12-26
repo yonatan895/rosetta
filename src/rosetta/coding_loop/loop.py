@@ -19,7 +19,7 @@ from rosetta.coding_loop.answer import NoProgram, block_of, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
-from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession, Trial
+from rosetta.coding_loop.runs import NotReady, NotShown, RunJobs, RunSession, Trial
 from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
@@ -83,14 +83,13 @@ class Loop:
 
     def _look_after(self, *, all_of_them: bool, within_s: float) -> bool:
         """Clean up what runs of ended tasks left. No task at work is touched, and whatever fails here ends none. Whether each of these
-        runs could be looked at."""
+        runs could be looked at. Each has a session of its own: after a refusal a session sends nothing of that kind any more (ADR-0012),
+        and the next run can be another user's."""
         runs = self._work.to_look_after(all_of_them=all_of_them)
-        if not runs:
-            return True
-        failed = 0
+        until, failed = time.monotonic() + within_s, 0
         try:
-            with self._runs.session(within_s) as at:
-                for run in runs:
+            for run in runs:
+                with self._runs.session(until - time.monotonic()) as at:
                     self._work.looked(run.id)
                     try:
                         self._clean(at, run)
@@ -113,11 +112,12 @@ class Loop:
             self._work.over(run.id)
             run = replace(run, over=True)
         names, whole = at.clear(run)
-        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
-            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
-        # The output of a job that the user is told to look for, or whose log can say why, stays.
+        # The output of a job that the user is told to look for, or whose log can say why, stays. Any other goes before the store says that
+        # nothing is there any more: nobody comes back for it then.
         if run.over and run.evidence and (run.evidence.ran not in (Ran.NOT_KNOWN, Ran.NOT_STARTED) or run.evidence.unknown is Unknown.STOPPED):
             at.drop(run)
+        for one in self._work.leave(run.id, names, whole=whole, tried=run.over):
+            log(f"coding run={one.run} job={one.number} left on the system: {one.name}")
 
     # One step
 
@@ -125,8 +125,15 @@ class Loop:
         started = task.started if task.started is not None else self._work.now()
         return started + task.agreement.minutes * 60 - self._work.now()
 
+    def _speaks(self, task: Task) -> bool:
+        """Whether this system has the language of the task, and one of the site's own as its self-test has passed with it."""
+        spoken = self._runs.languages.get(task.agreement.language)
+        return spoken is not None and self._work.proven(spoken.name, spoken.own)
+
     def _step(self, task: Task) -> None:
         if (run := task.open_run) is not None:
+            if not self._speaks(task):  # what its job leaves can be read in its language only
+                return self._work.abandon(task.id, Why.OTHER_AGREEMENT)
             return self._await(task, run)
         # What the stored runs tell comes before a stop, a limit or another reason to end.
         last = task.versions[-1] if task.versions else None
@@ -144,7 +151,7 @@ class Loop:
             return self._work.end(task.id, End.STOPPED, _NOT_RUN[evidence.ran])
         if task.started is None:
             return self._work.start(task.id)
-        if task.agreement.system != self._runs.system.name or task.agreement.language not in self._runs.languages:
+        if task.agreement.system != self._runs.system.name or not self._speaks(task):
             return self._work.end(task.id, End.STOPPED, Why.OTHER_AGREEMENT)
         if last and found and found.place is not None:
             if (fault := language(task.agreement.language).fault(last.program.split("\n"))) is not None:
@@ -164,14 +171,15 @@ class Loop:
         except Exception as exc:  # noqa: BLE001 - whatever the function fails with, no answer came
             log(f"coding task={task.id} call={call} error={what_failed(exc)}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
+        spoken = language(task.agreement.language)
         try:
-            program = records(block_of(answer))
+            program = records("\n".join(spoken.repair(block_of(answer).split("\n"))))
         except NoProgram as fault:
             return self._work.call_failed(task.id, call, str(fault))
         text = "\n".join(program)
         if any(version.program == text for version in task.versions):
             return self._work.end(task.id, End.STOPPED, Why.SAME_PROGRAM)
-        return self._work.add_version(task.id, call, text, language(task.agreement.language).start(program))
+        return self._work.add_version(task.id, call, text, spoken.start(program))
 
     # A run
 
@@ -186,6 +194,8 @@ class Loop:
         trial = _trial(task, version, place)
         try:
             with self._runs.session(self._left(task)) as at:
+                if (fault := at.fault(trial)) is not None:
+                    return self._work.judge(task.id, version.n, fault, 0)
                 # Only what this task's own runs left is touched here: what others left costs it no time and cannot fail it. This program
                 # could read an input that is held back in this task and write it, so while one may be there, the model is told
                 # nothing that the program wrote.
@@ -225,11 +235,14 @@ class Loop:
         that, also when the worker comes back much later: what the job left may be there."""
         trial = _trial(task, task.version(run.version), run.test)
         evidence: Evidence | None = None
-        tries = 0
+        tries = hidden = 0
         while evidence is None:
             over = self._over(task)
             try:
                 with self._runs.session(max(self._left(task), _LOOK_S)) as at:
+                    if run.number is None and (number := at.find(run)) is not None:
+                        self._work.number(run.id, number)
+                        run = replace(run, number=number)
                     evidence = self._look(task, at, run, trial)
             except NotReady:
                 evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.LOGON)
@@ -237,8 +250,9 @@ class Loop:
                 log(f"coding task={task.id} run={run.id} not read yet: error={type(exc).__name__}")
                 self._failed += 1
                 tries += over is not None
-                if tries >= TRIES:
-                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NOT_REACHED)
+                hidden = hidden + 1 if isinstance(exc, NotShown) else 0  # in a row: no later look will see it either
+                if TRIES in (tries, hidden):
+                    evidence = Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_OUTPUT if hidden else Unknown.NOT_REACHED)
                 else:
                     self._pause()
         self._work.evidence(run.id, evidence)

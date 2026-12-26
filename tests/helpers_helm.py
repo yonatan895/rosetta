@@ -50,11 +50,11 @@ def merge_values(dst: dict, src: dict) -> dict:
     return dst
 
 def set_path(values: dict, path: str, value) -> dict:
-    """Assign a dotted path in a values mapping, creating parents as needed."""
+    """Assign a dotted path in a values mapping, creating parents as needed; a number is a place in a list."""
     *parents, leaf = path.split(".")
     node = values
     for part in parents:
-        node = node.setdefault(part, {})
+        node = node[int(part)] if isinstance(node, list) else node.setdefault(part, {})
     node[leaf] = value
     return values
 
@@ -190,9 +190,9 @@ def _helm_template_with_values(values: dict, namespace: str = "ns", *, job_only:
     return helm("template", "test", chart, "--namespace", namespace,
                 *(("--show-only", "templates/ingest-job.yaml") if job_only else ()), values=values)
 
-def refusals(values: dict, chart: Path = CHART) -> set[str]:
+def refusals(values: dict, chart: Path = CHART, *flags: str) -> set[str]:
     """Every message with which the chart's templates refuse these values. A render stops at the first one; lint goes
     on and logs each, once for every place that asks. The schema speaks before them, and then alone."""
-    done = helm("lint", chart, "--namespace", "ns", values=values)
+    done = helm("lint", chart, "--namespace", "ns", *flags, values=values)
     assert "values.yaml" not in done.stdout, done.stdout
     return {json.loads(text) for text in re.findall(r'message=("(?:[^"\\]|\\.)*")', done.stderr)}

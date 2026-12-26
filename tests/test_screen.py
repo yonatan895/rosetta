@@ -254,16 +254,21 @@ def _settings_position(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int | None
     return None
 
 
-def _screen_chain(trees: dict[Path, ast.Module]) -> dict[str, set[int]]:
+def _screen_chain(src: Path) -> tuple[dict[str, set[int]], list[tuple[Path, ast.AST]]]:
     """screen_query and every function that reaches it and takes optional `settings`, with the
-    positions a call may pass them at."""
+    positions a call may pass them at; and the syntax nodes of every file that writes one of the
+    names, the only ones that can call them."""
     chain: dict[str, set[int]] = {"screen_query": {1}}
-    defs = [n for tree in trees.values() for n in ast.walk(tree)
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    texts = {path: path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.py"))}
+    nodes: list[tuple[Path, ast.AST]] = []
     grew = True
     while grew:
         grew = False
-        for fn in defs:
+        for path in [path for path, text in texts.items() if any(name in text for name in chain)]:
+            nodes += [(path, node) for node in ast.walk(ast.parse(texts.pop(path)))]
+        for _, fn in nodes:
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
             position = _settings_position(fn)
             # The sync wrapper of async_search shares its name with every pattern's search.
             if fn.name == "search" or position is None or position in chain.get(fn.name, set()):
@@ -271,7 +276,7 @@ def _screen_chain(trees: dict[Path, ast.Module]) -> dict[str, set[int]]:
             if {_called(n) for n in ast.walk(fn) if isinstance(n, ast.Call)} & chain.keys():
                 chain.setdefault(fn.name, set()).add(position)
                 grew = True
-    return chain
+    return chain, nodes
 
 
 def _passes_settings(call: ast.Call, positions: set[int]) -> bool:
@@ -295,13 +300,12 @@ def test_every_source_call_of_the_screen_passes_the_callers_settings() -> None:
     """The key is read from the settings each caller holds, not from a process-wide switch, so
     a call that drops them would screen with the Hebrew shapes off whatever the key says."""
     src = Path(__file__).resolve().parents[1] / "src" / "rosetta"
-    trees = {path: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(src.rglob("*.py"))}
-    chain = _screen_chain(trees)
+    chain, nodes = _screen_chain(src)
     assert {"screen_query", "split_query", "bypass_reason", "async_search",
             "classify_live_need", "docs_question_target"} <= chain.keys()
     missing = [
         f"{path.relative_to(src)}:{node.lineno} {_called(node)}"
-        for path, tree in trees.items() for node in ast.walk(tree)
+        for path, node in nodes
         if isinstance(node, ast.Call) and _called(node) in chain
         and not _passes_settings(node, chain[str(_called(node))])
     ]

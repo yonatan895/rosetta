@@ -103,7 +103,7 @@ def gateway_check(tmp_path, resident_kubectl, monkeypatch, capsys):
 
 
 def test_the_pipelines_renders_pass_the_gateway_check_also_after_a_local_patch(tmp_path, resident_kubectl, capsys):
-    context_model = "context alias | :/v2"
+    context_model = "context alias | : /v2"  # only quotes keep it one text, in the shell and in YAML
     make_bin_tree(tmp_path, ["common.sh", "validate.sh", "deploy.sh", "ingest.sh",
                             "smoke.sh", "pipeline.sh", "map_values.py"])
     copy_chart(tmp_path)

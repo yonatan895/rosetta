@@ -8,7 +8,8 @@
     `git show 8934baf5:scripts/airgap/argocd_application.py`. The way back to Helm is in `docs/deploy.md` of that
     release ("argo-cd").
   - **Reopen it when all three hold:** a site has made three deployments with `apply.sh` without a repair by hand, its
-    platform controls who may point an Application elsewhere, and the Helm path can then be deleted everywhere.
+    platform controls what an Application may deploy, with an enforced check of its source (signature or integrity), and
+    the Helm path can then be deleted everywhere.
 - **Context:**
   - `airgap:deploy` installs two Helm releases in each namespace, the vendored Qdrant chart and our own, from the
     bastion (the pod from which an operator deploys). Nothing shows at one place which release and which settings each
@@ -60,11 +61,14 @@ The platform's Argo CD applies both charts in every namespace, from the commit t
 - **D6, pinned to the signed commit.** Both Applications name the full sha of the signed MANIFEST, never a branch or a
   tag, so the release is first imported into the fork. Their manifests are settings of the site without secrets:
   reviewed and merged under `gap/config/<cluster>/<namespace>/`, and applied by the bastion only when they equal, byte
-  for byte, what it makes again from the verified bundle.
+  for byte, what it makes again from the verified bundle. The maintainer accepted for the pilot that this gate is weaker
+  than today's (decision 2), with two measures: rights in the namespace limit who may edit Applications, and a step after
+  the sync checks that they still name the signed commit.
 - **D7, no Secret in git or in Argo CD.** Operators make every Secret, and the charts name it.
 - **D8, later work stays with the operator:** ingest, publication, removal of old data, snapshots, restore, copies of
   Open WebUI, provisioning. It gets on with Argo CD because its objects carry no mark and nothing syncs by itself. Such
-  a task never edits an object that Argo CD manages. A rollback is the same flow from the previous release's workspace.
+  a task never edits an object that Argo CD manages. A rollback is the same flow from the previous release's workspace. Argo
+  CD's own rollback is not used, because it leaves out the steps that prepare and verify.
 - **D9, one bastion for each cluster,** in a namespace for tools that holds no deployment. Each gets the same tarball,
   and its trust anchor by another way, never from the other bastion or from GitLab. The records of both must name the
   same release and the same image digests.

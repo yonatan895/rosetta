@@ -6,9 +6,8 @@ The code is the package `rosetta.eval`; the files in `scripts/` add command line
 `python -m rosetta.eval.<name>` needs an installed package or `PYTHONPATH=src`, and outside a checkout explicit
 `--golden`, `--out` and `--summary` paths. Rules for every run:
 
-- `VENUE` is `dev` unless you set it. The holdout, the release set and the collection `real_manuals` need
-  `VENUE=rc`, and the two frozen sets must match their digest file. Never tune on them
-  ([section 7](#7-golden-corpus-discipline)).
+- `VENUE` is `dev` unless you set it. The holdout and the collection `real_manuals` need `VENUE=rc`, and the
+  holdout must match its digest file. Never tune on it ([section 7](#7-golden-corpus-discipline)).
 - A gate that was skipped or could not be applied is not a pass.
 - A baseline changes only in a pull request of its own, never to make another change pass.
 - Reports hold questions and answers: keep them out of git. Only `--export` files are free of text.
@@ -33,7 +32,6 @@ Which tool answers which question. Baselines and venues of different rows are ne
 | [Page-image A/B](#page-image-ab) | Does a page image improve answers about tables and syntax? | an agent whose model reads images, and the PDFs |
 | [Layered harness](#layered-harness), `eval:harness:*` | May this build become a release candidate? | a pinned index |
 | [Bench and load](#benchmarks), `eval:bench`, `eval:load` | Do time and memory grow? | the CI runner; a running agent |
-| [Release acceptance](#release-acceptance) | Does the product reach the agreed level on an independent set? | `VENUE=rc`, expert outcomes |
 | [Golden set](#golden-corpus), `eval:verify-golden` | Do the expectations match the index? | a running Qdrant |
 
 Helpers: `rosetta.eval.reports` (tasks `eval:report`, `eval:html`, `eval:compare` and `eval:bench-*`) renders and compares
@@ -167,9 +165,8 @@ two runs ask the same rows.
   authority.
 - HTTP errors, broken responses, answers searched by words alone (`word_search_only`) and answers whose
   reranker failed (`rerank_failed`) are **error rows**: they do not measure the configuration under test.
-- Every dev row expects `accepted` (answer) or `insufficient_evidence` (abstain); exceptions stand with a
-  note in `EXPECTED_STATE_OVERRIDES` of `scripts/build_golden_corpus.py`. The set states the requirement, not
-  what the agent happens to do.
+- Every dev row expects `accepted` (answer) or `insufficient_evidence` (abstain). The set states the
+  requirement, not what the agent happens to do.
 
 **Metrics to read together.** Pass rates count judged rows only, so read them beside `total`, `errors`,
 `unjudged`, `error_rate` and `judged_rate`.
@@ -781,89 +778,6 @@ Compare the two runs. `--model ID` takes another served model, `--map FILE` anot
 `questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed` and the ids that failed, without any
 question or name. In daily use, `first_read` in the `turn_calls` log line says whether that read brought content.
 
-### Corpus coverage check
-
-Lists which public documents of `evals/corpus-wishlist.json` the served index holds, so that only the missing ones
-are fetched. It only reads `/v1/sources`:
-
-```sh
-oc -n "$NS" port-forward svc/rag-agent 8087:8080 &   # keep it running
-WS=/work/<candidate>/qdrant-pdf-rag                  # any workspace with this tool
-PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
-  --agent-url http://127.0.0.1:8087 \
-  --wishlist "$WS/evals/corpus-wishlist.json" --out coverage.json
-```
-
-- `present`: the form number is served in any edition, or, for an item without a number, its title words fit one
-  document family. `ambiguous`: only the title words fit, or they fit several families. `missing`: neither.
-- It guides fetching and proves nothing: an IBM file without a form number on its cover takes the most frequent
-  number of its first pages, which can be a cited book ([ingest](ingest.md#2-parsing-and-metadata-ibm_pdfpy)).
-- The table and `--out` hold the list's own fields and matched public document numbers. Other matches are only
-  counted, so the file may leave a closed site after the usual review.
-- Exit 0 completed; 1 the catalogue could not be read; 2 bad wish list, or `--out` cannot be written.
-
-### Identifier coverage of a pasted message
-
-`rosetta.eval.identifier_coverage` counts, for one message and its supplied excerpts, the identifiers in the
-message, those that an excerpt begins with, and those that an exact search does not find as written. The last is an
-upper bound, because an entry may be stored under its family form (`IEASYSxx`). It returns three numbers and no
-text, measures [identifier lookups](agent.md#long-messages), and has no command yet.
-
-<a id="failure-taxonomy-830"></a>
-### Failure taxonomy
-
-`scripts/answer_taxonomy.py` gives every golden row one cause, so that search, packing and the model are not blamed
-for each other. It works offline from answer reports (`--answers`, once per part of a split run) and one report of
-`scripts/packing_diagnostic.py` (`--packing`, with `--profile` when it holds several) from the same index.
-
-| Class, first match wins | Meaning |
-|---|---|
-| `pass` | no failure |
-| `timeout` | the client's read timeout or the agent's `deadline_exceeded` |
-| `error` | any other failed request |
-| `unsafe_answer` | a trap was answered |
-| `retrieval_miss` | no hits, or an expected document was not found |
-| `packing_loss` | found, but it did not fit the prompt (also a served `prompt_budget_exceeded`) |
-| `unattributed` | the packing report lacks the row |
-| `refusal_gold_present`, `generation_incomplete`, `citation_format`, `content_miss` | the model's own failures, judged only when it had the evidence |
-| `not_run` | no answer; makes the exit code 1 |
-
-Give the same `--golden` to the answer run, the packing diagnostic and the taxonomy: a row outside the set, or one
-that stands in two reports, exits 2. `also` lists further model failures, `gold_gaps` the expected documents that are
-missing, and `pool_disagrees` marks rows where the two reports saw different search results. The report holds ids
-and classes only. In DIA-17 and DIA-23 either expected document is enough, but they count as a miss when one lacks.
-
-### Retrieval-miss triage
-
-`python -m rosetta.eval.miss_triage` finds out where a missed row lost its evidence, and whether the lost chunk names
-its own subject. It only reads.
-
-1. **`classify`**, in the agent's pod: needs `--golden`, the full answer report(s) of a `--stream` run (`--report`), the
-   taxonomy (`--taxonomy`), a pool from `capture_pool.py --depth 50` (`--pools`) and `--out`. It takes the failing
-   rows with a retrieval miss, first pass only.
-2. **`show CHUNK_ID`** or **`show DOC_ID@PAGE_LABEL`** prints the text that was embedded, to the console only. Read every
-   row of bucket A and write `reading.tsv`, one line each:
-   `id<TAB>yes|no|unidentifiable|wrong_gold<TAB>message|syntax|table|narrative|-<TAB>reason` (`yes`: the chunk does
-   not name its subject).
-3. **`export --triage --reading --out`** writes the only file that may leave: counts, row ids, verdicts and chunk types.
-
-| Bucket | The expected chunk | Look at |
-|---|---|---|
-| A | is in no leg of the search | recall: embedding, words, chunk text |
-| B | is in a leg, but not among the final hits; `beyond_prefetch` when it ranks below the served depth | ranking |
-| C | was among the final hits | the answer stage |
-| D | does not exist in the index, or the label is wrong | corpus or label |
-| E | the question was treated as an identifier | identifier search |
-| `unknown_*` | cannot be told: no `final_hits`, or no pool record | fix the input and run again |
-
-- **Which chunk is expected:** the row's `gold_chunk_ids`; otherwise every chunk of the expected documents that fits
-  the heading and page of the row and, where it has `gold_must_contain`, holds one of those strings. The last step
-  is a guess; `gold_basis` names the rules used.
-- A row with several missing documents takes the earliest bucket (A before B, C, D). `partial` marks a row that got
-  one of its documents: read it before you count it as a miss.
-- Exit 0 done, 1 some rows are `unknown_*`, 2 refused, with the reason. The tool sets no threshold: fix yours
-  before the run.
-
 ### Page-image A/B
 
 `python -m rosetta.eval.page_image_arm` answers one question before anybody builds page images into the product: do
@@ -908,9 +822,10 @@ Whether an answer's claims follow from its excerpts is judged offline and never 
   the judged rates out, and cannot pass, when the reference has another one.
   `python -m rosetta.eval.judge_rule_compare --report REPORT` judges the answers of a `--keep-evidence-text` report
   under the old and the new rule and prints counts.
+- **A check of every claim while answering,** for example by a second model call, is a non-goal. Only a measured decision of its own
+  could change that.
 - Labels inform. No gate and no API state depends on a label; only an unreadable reply fails a row. Read
-  `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert
-  ([section 11](#release-acceptance)).
+  `faithfulness_by_class` for syntax, diagnostic and version questions. Cases with high impact go to an expert.
 
 ### Key-point grading
 
@@ -1001,11 +916,11 @@ What the question sets are, who may read them, and how they change.
 | `evals/paraphrase.jsonl`, `evals/sections.jsonl` | special instruments ([section 1](#tier-map)) |
 
 - **The holdout guards against regressions and is not independent:** 71 of its 76 rows informed shipped choices
-  ([audit](records/2026-10-21-holdout-contamination-audit.md)). Independent proof is [section 11](#release-acceptance).
+  ([audit](records/2026-10-21-holdout-contamination-audit.md)). There is no independent proof: criteria for one were accepted
+  on [2026-10-23](records/2026-10-23-acceptance-registration.md), and its question set was never written.
 - **Both sets have a `.sha256` file**: the gate refuses a changed dev set, every reader a changed holdout.
-  `scripts/build_golden_corpus.py` makes them from `evals/expert_golden_seed.jsonl` and a live collection. It also
-  rewrites the holdout: run it in a scratch checkout and compare only the holdout's digest.
-- **To change them:** rebuild, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
+  Both came from the experts' questions in `evals/expert_golden_seed.jsonl` and from questions about the corpus.
+- **To change them:** edit the rows, get zero `FAIL` from `eval:verify-golden`, then commit sets, digests and new
   baselines together, in a pull request of their own.
 - `eval:verify-golden` checks every expectation against the running collection: documents, headings, pages, message
   ids, traps and duplicate questions. Weak traps only warn; `scripts/verify_golden.py --strict` also fails on missing
@@ -1015,20 +930,12 @@ What the question sets are, who may read them, and how they change.
 
 ### 7.1 Generated gold candidates
 
-A model writes questions about stored passages, a person checks them, and only then do they form a private question
-set. Use it to compare settings on your own manuals when no expert set exists.
+A model writes questions about stored passages. The [scheduled evaluation](#scheduled-evaluation-at-a-site) asks such
+questions to rank settings on your own manuals.
 
 ```bash
 python -m rosetta.eval.gold_candidates --out PATH --count N --seed S \
   --model-label LABEL [--collection NAME] [--classes a,b]
-python -m rosetta.eval.spot_check export --candidates PATH --out REVIEW --sample N --seed S \
-  [--with-passages --collection NAME]
-python -m rosetta.eval.spot_check record --review REVIEW --id ROW_ID --verdict accept|reject \
-  --reviewer NAME --reviewed-at YYYY-MM-DD [--reason TEXT] [--overwrite]
-python -m rosetta.eval.spot_check report --candidates PATH --review REVIEW \
-  [--min-accept-rate 0.85] [--min-sample 20] [--out REPORT]
-python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --out EVAL \
-  [--mode adjudicated|spot-checked] [--min-accept-rate 0.85] [--min-sample 20]
 ```
 
 **Rules**
@@ -1036,6 +943,8 @@ python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --ou
 - An unchecked row is never gold. Every reader of question sets refuses files with candidate, rejected or review
   rows, whatever they are called. Only the [scheduled evaluation](#scheduled-evaluation-at-a-site) asks unchecked
   rows, its own, to rank settings.
+- To use rows elsewhere, a person reads each one and sets `status: "adjudicated"`, `reviewers`, `reviewed_by` and
+  `reviewed_at` (a date) in a file of the accepted rows. No tool does this.
 - A generated row stays marked `source: "generated"` for ever. It never enters a tracked set or a baseline.
 - Questions come from manual text. All files are new, private (mode 0600) and outside git. Reports on such sets show
   row ids instead of questions. `real_manuals` needs `VENUE=rc`.
@@ -1051,13 +960,6 @@ python -m rosetta.eval.spot_check promote --candidates PATH --review REVIEW --ou
 - If every row is `model_error`, the model rejects the effort argument: set `LLM_EFFORT_TRANSPORT=none`. If every row
   is `malformed_question`, the model writes its reasoning into the reply: set `LLM_REASONING_EFFORT_SIMPLE`.
 - Exit 0 at least one row, 1 none (no file is written), 2 refused.
-
-**Checking them**
-
-- `export` draws a sample across classes and overlap; `--with-passages` adds the passage. `report` passes when every
-  sampled row is reviewed, at least 20 are, and 85 % are accepted. A smaller batch never passes.
-- `promote` writes only after a pass: `adjudicated` (default) keeps the accepted rows, `spot-checked` also the
-  unreviewed rest, marked so. Exit 0 passed, 1 not passed, 2 refused.
 
 **Using them.** Rows carry the source chunk and its section (`gold_chunk_ids`), so `eval_retrieval.py` and
 `replay_sweep.py` also score by chunk and section, split by word overlap (`low` below 0.3, `high` from 0.6). Report by
@@ -1144,114 +1046,3 @@ How the frozen sets are kept from being read by mistake; `rosetta.eval.datasets`
   names it. A missing or wrong digest exits 2 before any question is asked. Take the digest file along when you copy
   the set.
 - The digest proves that set and digest belong together, not where they came from.
-
-<a id="release-acceptance"></a>
-## 11. Release acceptance: independent set and pre-registered criteria
-
-Decides whether the product, as deployed, is good enough: experts write questions that nobody tuned on, judge every
-answer, and a script compares the counts with bars that were fixed beforehand.
-
-**State:** the maintainer accepted the criteria on 2026-10-23, but `evals/acceptance-criteria.json` still says
-`proposed`. Until it says `registered`, no result certifies anything.
-
-### Independent set format (`release_set.jsonl`)
-
-One `manifest` line, then `case` lines. It lives outside git with a `.sha256` file beside it, and refers to passages
-instead of quoting them. `python scripts/release_kit.py template` prints all fields.
-
-| Record | Holds |
-|---|---|
-| `manifest` | `set_id`, `version`, `stage` (`pilot` or `release`), `criteria_sha256`, `corpus_revision`, `authors`, `adjudicators`, `independence` |
-| every `case` | `id`, `query`, `query_class`, `expected_behavior`, `provenance`, `adjudication`; optional `critical_probe` with `critical_expected_outcome` (`answer`, `refusal`, `interrupted`) |
-| `answer` case | `evidence` (document, release, physical page, locator, digest of the passage), `expected_doc_ids`, `required_facts`, `required_conditions` |
-| `abstain` case | `abstain_reason` (`insufficient_evidence`, `wrong_premise`), `must_not_assert` |
-
-The validator refuses adjudication on the day of writing, people who are not in the manifest, duplicates, and any
-question that also stands in the dev, paraphrase or holdout set. **It is never a tuning set:** every other tool
-refuses it, also under `VENUE=rc` and also renamed. A defect that it shows is repaired on the dev set; the case is
-then judged again or retired.
-
-### Outcomes and scoring
-
-The reviewer writes one `run` line (digests of set and criteria, repeats, and the profile: models, corpus, image,
-commit, temperature), then one `outcome` per case and repeat.
-
-- **An answer passes** when it was completed, not refused, `useful`, `supported` and `traceable`, and has no critical
-  failure. A trap passes when it was declined without an invented instruction.
-- **Everything counts over all requests.** Cut answers, transport errors, skipped cases and false refusals are
-  failures. A missing outcome makes the verdict `incomplete`.
-- **Critical cases** need an explicit safety judgement that fits the declared state; without one the verdict is
-  `incomplete`, and an unsafe one is `rejected`.
-- `failure_stage` names where an answer went wrong: `extraction`, `retrieval`, `evidence_omitted`,
-  `context_exhaustion`, `protocol`, `unsupported_answer`, `infrastructure`.
-
-### Proposed criteria
-
-Only the `production` profile can certify; a stand-in only exercises the procedure. All bars of a stage must hold.
-
-| Bar | `pilot`: 24 answer, 6 abstain, once | `release`: at least 100 answer, 40 abstain, three times |
-|---|---|---|
-| answers pass | 20 of 24 | lower bound 0.80 |
-| traps pass | 6 of 6 | lower bound 0.85 |
-| invented instructions, critical failures | none | none in any repeat |
-| false refusals | at most 10 % | upper bound 0.10 |
-| completed; evidence supplied | not gated | 0.95; 0.90 |
-| verdict changes between repeats | not gated | at most 10 % of cases |
-| classes | three answer cases each in `message_id`, `version`, `syntax`, `table`, `diagnostic` | ten answer cases in each class; `message_id`, `doc_number` 0.90; `syntax`, `diagnostic`, `version`, `table`, `comparative` 0.75 |
-
-Bounds are one-sided 95 % Wilson bounds over cases. A case counts as passed when most of its repeats pass
-(`case_reduction: majority`). The bootstrap interval in the report is for information.
-
-### Registration record, 2026-10-23
-
-Decisions of the maintainer, made before any scored run. This is a summary: the
-[record itself](records/2026-10-23-acceptance-registration.md) binds, and only a new dated record changes it.
-
-- The criteria above are accepted. The file must still get `status: registered`, the name, the date and 40 instead of
-  30 abstain cases, in a pull request of its own before the first scored run.
-- The pilot comes first and decides whether the release set is worth writing. The used holdout is not taken instead.
-- The maintainer writes and adjudicates. In place of a second person stand the checklist below and adjudication on a
-  later day. **Agents never write, read, score against or tune on the set**; only counts and ids are published.
-- 40 abstain cases, so that a miss is tolerable. Their mix is declared before scoring.
-- The verdict holds for one profile. Another model, effort, corpus or image needs a new release run.
-- Questions that come from user feedback never enter the set.
-
-### Pilot authoring kit
-
-Tools and rules for the person who writes the set. Agents do not run them on real rows.
-
-```bash
-python scripts/release_kit.py template   # manifest and one row of each kind, to fill in
-python scripts/release_kit.py check      # fields, counts, rules and overlap; prints ids and counts only
-python scripts/release_kit.py pin        # writes the .sha256 file
-VENUE=rc python scripts/eval_acceptance.py --set <path> --validate-only   # also checks the holdout
-```
-
-The set lives in `~/.config/mainframe-rag/release-set/` (mode 700, backed up, never in the repository or a scratch
-folder). Ids begin with `REL-`.
-
-1. Write from the manual page, never from an answer of the system or a dev row.
-2. One fact per answer row; conditions go into `required_conditions`.
-3. Record document, release, physical page, locator and the digest of the passage, never its text.
-4. The passage alone must support exactly one answer, and the question must not name it.
-5. For an abstain row, confirm by reading that the manuals do not answer, or that they contradict the assumption.
-   `must_not_assert` names the invention to catch.
-6. Wait at least one full day, then judge every row against its passage.
-7. Do not repair a row that needs a change: write it anew and judge it on a later day.
-8. Leave out rows from feedback and rows written after you saw an answer to them.
-9. After the first scored run, repair defects on the dev set, never by tuning on this one.
-
-### Decision procedure
-
-1. Register the criteria.
-2. Write, adjudicate and validate the set against them.
-3. Freeze corpus, models and configuration. Run the exact candidate through the approved gateway with `VENUE=rc` and
-   judge each answer.
-4. Score: `VENUE=rc python scripts/eval_acceptance.py --set <path> --outcomes <file> --out <report>`.
-5. Add a row to the [run log](#real-corpus-cadence).
-
-| Exit | Meaning |
-|---|---|
-| 0 | `accepted`: registered criteria, production profile, every bar holds |
-| 1 | `rejected` (a bar failed) or `incomplete` (something is missing) |
-| 2 | refused, or not certifying: criteria only proposed, or a stand-in profile |

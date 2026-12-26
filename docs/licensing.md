@@ -117,7 +117,7 @@ record](records/2026-10-02-licence-owner-decisions.md#pymupdf-decision-record).
 - **It is withdrawn** when the legal owner refuses, or when PyMuPDF is modified, passed on outside the organisation or can be
   reached over a network. A release then needs a new decision or the Artifex licence.
 - **So no serving process may load it.** The package lies in the agent image, but the agent, the feedback service, the
-  gateways and the MCP adapters do not import it. A serving process that does, or a page renderer that can be reached over the
+  gateways and the z/OS bridge do not import it. A serving process that does, or a page renderer that can be reached over the
   network, needs a new decision first.
 
 | Option | What it takes |

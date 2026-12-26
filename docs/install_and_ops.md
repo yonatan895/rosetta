@@ -1337,8 +1337,11 @@ done
 sha256sum "$G"*-peer*.snapshot > SNAPSHOTS.sha256   # keep with the commit of the bundle and the aliases
 ```
 
-Copy the six files off the cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup.
-They contain the text of the manuals, so store them like the corpus and never in git.
+Copy the six files off the cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup. Do it
+before the next ingest: with [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) on, that one deletes the data snapshots
+in the cluster. The files contain the text of the manuals, so store them like the corpus and never in git. That a whole index can
+be restored from them is not proven here ([recovery boundary](deploy.md#distributed-recovery)): the sure way back is a new index
+from the documents.
 
 **2. Prove that a copy can be restored,** once before you rely on it and never over the source. On a scratch Qdrant, restore
 both files of one peer into new collection names. Compare the number of points, some exact searches, some texts and vectors,
@@ -1409,9 +1412,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
 - **The build** ends with `HELD before the switch`. A answers meanwhile, for as long as you like. Running it again embeds nothing.
 - **Until the switch** change nothing under the corpus and run no ingest from A's workspace. A message of A's ingest suggests
   removing the publish state file: do not, it throws the build away.
-- **The short step** embeds nothing. It reads the corpus and the new index once, takes a snapshot of A's index, moves the alias
-  and deploys B. From the switch until B's first agent pod is Ready, users read "The documentation index is not available right
-  now. Retry later."
+- **The short step** embeds nothing. It reads the corpus and the new index once, moves the alias and deploys B. From the switch
+  until B's first agent pod is Ready, users read "The documentation index is not available right now. Retry later."
 - **In one run:** without `INGEST_HOLD_BEFORE_SWITCH` the first pipeline builds, switches and deploys. When its deploy fails,
   nobody gets an answer until someone acts: use it only for a short build with you at the console.
 - **Fewer embeddings:** `INGEST_DENSE_REUSE=reuse` (off by default) keeps the stored vector of every chunk whose text did not
@@ -1435,8 +1437,9 @@ Afterwards, with B serving:
    line `tool_research_catalogue` must have `tools` equal to `listed`.
 4. Never run A's ingest again. It copies B's index before it refuses, and blocks B's next ingest until you
    [remove the copy](#remove-an-unpublished-build).
-5. A's index and one snapshot of it for each run that reached the switch stay: they are the way back. They can go when a later
-   index has replaced B's ([retire and delete](#retire-and-delete)).
+5. A's index stays: it alone is the way back. A snapshot of it for each run that reached the switch stays too, unless
+   [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) is on, but nothing needs it. Both can go when a later index has
+   replaced B's ([retire and delete](#retire-and-delete)).
 
 <a id="going-back"></a>**Going back to A.** The alias moves first, because A's agent refuses B's index and would never become Ready.
 
@@ -1621,8 +1624,8 @@ is still served. To go on, remove only the hold key and run again. To give up, [
 put the file back and run an ordinary ingest. After the switch: put the file back and run an ordinary ingest. Never use
 `retire_legacy.sh --rollback` for this: it serves the document again, and every later ingest refuses.
 
-**What stays stored:** the index before and its snapshot, the text in the files of the new index ([path 5](#path-5-gone-from-storage-too)),
-and the id, title and checksum of the document in the control records.
+**What stays stored:** the index before and any snapshot of it, the text in the files of the new index
+([path 5](#path-5-gone-from-storage-too)), and the id, title and checksum of the document in the control records.
 
 #### Path 2: stop serving one revision
 
@@ -1660,6 +1663,7 @@ A refusal fails the ingest Job with one last log line; search keeps the index it
 | `has no approved history` | The id is wrong or already retired, or the key was left in. Look with Check S and remove the key |
 | `still present in the walked corpus` | The file is still in the folder, perhaps under another name. Move it out |
 | `exists from an unrecorded unfinished build` | [Remove the build](#remove-an-unpublished-build) and run again |
+| `stored build content does not match its seal` | Something changed in the stored index after it was finished. A build that is not published yet: [remove it](#remove-an-unpublished-build) and ingest again. The serving index: search goes on, and the next ingest with a changed document repairs it |
 
 After a run that was killed, run the same ingest again: it goes on where it stopped.
 
@@ -1696,11 +1700,13 @@ the pod, and begin at 1.
 
 #### Path 4: free the storage of old generations
 
-Every ingest that switches keeps the index before it and a snapshot of that index. Delete them one by one, when no ingest runs.
+Every ingest that switches keeps the index before it and, unless [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) is
+on, a snapshot of that index. Delete them one by one, when no ingest runs.
 
 1. In Check G choose a `RETAINED` line that ends with `disposable`. The newest `RETAINED` one is always protected (`KEEP_N`).
-2. Only its snapshots, without an outage: `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>` prints the plan; add
-   `--execute` to do it. The index stays as a way back.
+2. Only its snapshots, those made by hand too, without an outage:
+   `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>` prints the plan; add `--execute` to do it. The index
+   stays as a way back.
 3. The whole index: `sh scripts/airgap/generations.sh dispose --build-id <uuid>` prints the plan and `PLAN DIGEST <digest>`. Run it
    again with `--execute --plan-digest <digest> --recovery-ref <ticket>`. **Outage:** the agent is stopped while this runs and
    started again after it ([how](deploy.md#data-disposal-launcher)). The last line begins with `DONE build <uuid> is retired`.

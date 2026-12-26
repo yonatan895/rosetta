@@ -123,16 +123,12 @@ def test_configure_logging_is_idempotent(monkeypatch):
 _MCP_CANARY = "SECRET-CANARY-588 manual excerpt text"
 
 
-@pytest.mark.parametrize("service", ["ftp", "knowledge"])
-def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
-    service, monkeypatch, tmp_path, capsys
-):
+def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(monkeypatch, tmp_path, capsys):
     # Seeding uvicorn's default plain-text handler makes the counterexample real: a log
     # config installed after ours, or none adopted, prints the rendered traceback.
     import traceback
 
     from rosetta.mcp import __main__ as ftp_main
-    from rosetta.mcp import knowledge as knowledge_main
 
     plain = logging.StreamHandler()
     plain.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
@@ -155,19 +151,12 @@ def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
         self.started = True
 
     monkeypatch.setattr(uvicorn.Server, "run", fake_run)
-    if service == "ftp":
-        status = ftp_main.main(["--transport", "http", "--mock", str(tmp_path)])
-    else:
-        monkeypatch.setenv("KNOWLEDGE_API_BASE_URL", "http://127.0.0.1:1")
-        status = knowledge_main.main(["--transport", "http"])
-    assert status == 0
+    assert ftp_main.main(["--transport", "http", "--mock", str(tmp_path)]) == 0
     captured = capsys.readouterr().err
     assert _MCP_CANARY not in captured and 'raise RuntimeError("' not in captured
     lines = [line for line in captured.splitlines() if line.strip()]
-    if service == "ftp":
-        assert lines[0].startswith("mcp bridge: MOCK MODE")
-        lines = lines[1:]
-    payloads = [json.loads(line) for line in lines]
+    assert lines[0].startswith("mcp bridge: MOCK MODE")
+    payloads = [json.loads(line) for line in lines[1:]]
     crashes = [p for p in payloads if p.get("logger") == "uvicorn.error"]
     assert [p["error_type"] for p in crashes] == ["RuntimeError"]
     assert crashes[0]["message"] == "rendered traceback withheld" and crashes[0]["trace"]

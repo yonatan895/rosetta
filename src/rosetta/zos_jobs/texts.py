@@ -8,6 +8,7 @@ submit was not confirmed is never told as one that did not run.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 from rosetta.zos_jobs.reports import (
@@ -222,6 +223,13 @@ def told_part(report: PartReport, system: str, job_id: str, part: Part, number: 
 
 
 _ENDS = {"ended": "ended", "waiting": "no sign of its end yet", "no_end": "no sign of its end after 30 minutes"}
+_KINDS = {"assemble": "assembly", "disassemble": "disassembly", None: "self-test"}
+
+
+def rows_of(jobs: JobList) -> list[dict[str, Any]] | None:
+    """The jobs for a list that holds those of other systems too; None when they could not be read."""
+    return None if jobs.reason is not None else [
+        {"at": row.sent.timestamp(), "what": _KINDS[row.kind], "state": _ENDS[row.state], "id": row.job_id} for row in jobs.rows]
 
 
 def told_jobs(jobs: JobList) -> list[str]:
@@ -230,9 +238,8 @@ def told_jobs(jobs: JobList) -> list[str]:
         return [_REFUSED.get(jobs.reason, _REFUSED[Reason.FTP_FAILED]).format(system=jobs.system)]
     if not jobs.rows:
         return [f"This service keeps no job on {jobs.system}."]
-    kinds = {"assemble": "assembly", "disassemble": "disassembly", None: "self-test"}
     return [f"Jobs of this service kept on {jobs.system}: {len(jobs.rows)} of at most {jobs.most}. Each goes after a day."] + [
-        f"{row.job_id}: {kinds[row.kind]}, sent {row.sent:%Y-%m-%d %H:%M} UTC, {_ENDS[row.state]}{f', job {row.job}' if row.job else ''}"
+        f"{row.job_id}: {_KINDS[row.kind]}, sent {row.sent:%Y-%m-%d %H:%M} UTC, {_ENDS[row.state]}{f', job {row.job}' if row.job else ''}"
         for row in jobs.rows]
 
 

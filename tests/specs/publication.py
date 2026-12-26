@@ -18,10 +18,13 @@ Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
   recheck       the pre-swap `resolve_live_collection` recheck
   seal          `write_source_catalog`, `write_publication_metadata`, `verify_publication_receipt`
   snapshot      `swap_alias_to`: immutable-alias guard, `snapshot_collection` of the predecessor
+                (with INGEST_DROP_OLD_SNAPSHOTS, `Config.drop_snapshots`, the guard alone)
   swap          `swap_alias_to`: alias re-read, then one `update_collection_aliases`. One
                 step: the read-to-call gap is not compare-and-swap; the lock is the control.
   finish        `commit_retired_inventory`, `clear_publish_state`, unlock
   recertify     `_certify_live`, `clear_publish_state`, unlock
+  drop          with that key, between the cleared sidecar and the unlock of both:
+                `generations.drop_old_snapshots`, which any fault ends early without a refusal
 Operator `D` (`ingest.generations` CLI):
   dispose       `disposal.dispose_data`: `require_bound_inventory`, `_publish_lock`, S0
                 (`read_registry`, `assess`, `keep_guard`, `E_RETIRING_PENDING`, resume gate),
@@ -133,6 +136,7 @@ class Config:
     data_snapshots: bool = False  # operator data snapshots (trace conformance)
     hand_alias_moves: bool = False
     s1_window: bool = False  # S1's alias re-read and its write as two steps (not compare-and-swap)
+    drop_snapshots: bool = False  # INGEST_DROP_OLD_SNAPSHOTS
     crashes: bool = True
     keep: int = 1
     broken: frozenset[str] = frozenset()
@@ -274,6 +278,8 @@ def publisher(cfg: Config, s: State, i: int, *, unbounded: bool = False) -> Iter
     elif p.pc == "sealed":
         if b.dalias or b.calias:
             yield refuse("immutable build alias already exists")
+        elif cfg.drop_snapshots:
+            yield Step(f"{me}: no safety snapshot of {prev}", go(s, "snapshotted"))
         elif prev is not None and not s.builds[prev].data:
             yield refuse("predecessor snapshot failed")
         else:
@@ -291,7 +297,15 @@ def publisher(cfg: Config, s: State, i: int, *, unbounded: bool = False) -> Iter
     elif p.pc in ("swapped", "recertify"):
         state = s._replace(sidecars=_put(s.sidecars, d, None))
         what = "commit inventory, clear sidecar" if p.pc == "swapped" else "re-certify live, clear sidecar"
-        yield Step(f"{me}: {what}; unlock", end(state))
+        if cfg.drop_snapshots:
+            yield Step(f"{me}: {what}", go(state, "drop"))
+        else:
+            yield Step(f"{me}: {what}; unlock", end(state))
+    elif p.pc == "drop":
+        for t, old in enumerate(s.builds):
+            if old.dsnap and _retained(s, t):
+                yield Step(f"{me}: data snapshots of {t} deleted", go(_build(s, t, dsnap=False), "drop"))
+        yield Step(f"{me}: nothing left to delete, or a peer in the way; unlock", end(s))
     if cfg.crashes:
         yield Step(f"{me}: crash after {p.pc}", end(s), CRASH)
 
@@ -551,6 +565,10 @@ TRANSITIONS = {
     or _content(s.builds[s.serving]) == _content(st.target.builds[s.serving]),
     "TombstoneMonotonic": lambda s, st: s.builds is st.target.builds or all(
         (a.tomb, b.tomb) in _TOMB_MOVES for a, b in zip(s.builds, st.target.builds, strict=False)),
+    # The index stays as the way back when its snapshots go.
+    "SnapshotDeletedOnlyFromAnOldIndex": lambda s, st: s.builds is st.target.builds or all(
+        not (a.dsnap and not b.dsnap) or (b.published and b.data and i != s.serving)
+        for i, (a, b) in enumerate(zip(s.builds, st.target.builds, strict=False))),
     # Old point ids must never read new data under a reused name.
     "RetiredNameNeverRefilled": lambda s, st: s.builds is st.target.builds or all(
         not (a.published and not a.data and b.data) for a, b in zip(s.builds, st.target.builds, strict=False)),
@@ -563,6 +581,8 @@ def recoverable(cfg: Config) -> dict:
         "NextPublishSucceeds": lambda s: quiescent(s) and publish_succeeds(cfg, s),
         "RetiringConverges": lambda s: all(b.tomb != RETIRING for b in s.builds),
         "RetiredAuditConverges": lambda s: all(b.tomb != RETIRED or b.audit == 1 for b in s.builds),
+        "OldSnapshotsGo": lambda s: not cfg.drop_snapshots or not any(
+            b.dsnap and _retained(s, i) for i, b in enumerate(s.builds)),
     }
 
 
@@ -602,6 +622,10 @@ CONFIGS = {
                                  "steady-rerun")),
     "first-publish": Config("first-publish", retained=0, max_builds=2, serving=False,
                             witnesses=("first-publication", "steady-rerun")),
+    # An operator snapshots any published index by hand; the ingest takes none and deletes the old ones.
+    "publish-drop-snapshots": Config("publish-drop-snapshots", retained=1, max_builds=3, drop_snapshots=True,
+                                     data_snapshots=True,
+                                     witnesses=("sidecar-left-by-crash", "swapped-not-cleared", "steady-rerun")),
     "two-publishers-one-lock": Config("two-publishers-one-lock", retained=0, max_builds=3, publishers=2,
                                       witnesses=("second-publisher-resumes", "sidecar-left-by-crash")),
     # Unsupported but must fail closed. Skipped: two locks by construction, and an

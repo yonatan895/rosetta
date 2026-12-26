@@ -11,15 +11,21 @@ rules, all in this process (the bridge runs one replica; a restart clears them):
 - a library or data set that was read since the start keeps working through both limits, until
   `GOOD_REFUSALS_MAX` refusals in a row say that this has changed.
 
+A name that is still on its way counts as refused, so that calls at the same time cannot pass a
+limit together. Where only such names reach a limit, the next one waits for their answers.
+
+A limit of 0 is none (docs/deploy.md#zos-no-lists says when).
+
 The server gives one reply for a name that does not exist and a name the user may not read, so both
-count. The caller is the agent's keyed audit tag; it is compared and never logged."""
+count, and so does a name that the catalog does not show: it may be hidden from the user. The caller
+is the agent's keyed audit tag; it is compared and never logged."""
 
 from __future__ import annotations
 
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -31,8 +37,9 @@ CALLER_MAX: Final = limits.held("zos.max_refused_names_per_person", 4)
 BRIDGE_MAX: Final = limits.held("zos.max_refused_names", 12)
 GOOD_MAX: Final = 1000
 GOOD_REFUSALS_MAX: Final = 3
+ANSWER_S: Final = 10.0  # the longest that a new name waits for the answers to others
 
-Verdict = Literal["sent", "repeated", "held"]
+Verdict = Literal["sent", "repeated", "not_cataloged", "held"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,40 +51,62 @@ class AskedName:
     source: str
 
 
+@dataclass(slots=True, eq=False)
+class Charge:
+    """A new name of one caller. It is given back when it was answered and not refused."""
+
+    at: float
+    caller: str
+    refused: bool = False
+
+
 class RefusedNames:
-    """Thread-safe. A new name is charged before it is sent and given back unless it was refused,
-    so calls at the same time cannot pass a limit together."""
+    """Thread-safe."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._lock = threading.Lock()
-        self._until: dict[str, float] = {}
-        self._charged: deque[tuple[float, str]] = deque()
+        self._answered = threading.Condition()
+        self._until: dict[str, tuple[float, Verdict]] = {}  # until when, and what a repeat is told
+        self._charged: deque[Charge] = deque()
         self._good: OrderedDict[str, int] = OrderedDict()  # source -> refusals in a row since read
 
-    def ask(self, name: AskedName, caller: str) -> tuple[Verdict, tuple[float, str] | None]:
+    def ask(self, name: AskedName, caller: str) -> tuple[Verdict, Charge | None]:
         """The verdict, and the charge `settle` takes (None for a name in a source known to read)."""
-        with self._lock:
-            now = self._clock()
-            self._until = {exact: until for exact, until in self._until.items() if until > now}
-            while self._charged and self._charged[0][0] <= now - WINDOW_S:
-                self._charged.popleft()
-            if name.exact is not None and name.exact in self._until:
-                return "repeated", None
-            if name.source in self._good:
-                return "sent", None
-            mine = sum(1 for _, who in self._charged if who == caller)
-            if mine >= CALLER_MAX or len(self._charged) >= BRIDGE_MAX:
-                return "held", None
-            charge = (now, caller)
+        with self._answered:
+            self._answered.wait_for(lambda: self._verdict(name, caller) != "wait", ANSWER_S)
+            verdict = self._verdict(name, caller)
+            if verdict != "new":
+                return ("held" if verdict == "wait" else verdict), None
+            charge = Charge(self._clock(), caller)
             self._charged.append(charge)
             return "sent", charge
 
-    def settle(self, name: AskedName, charge: tuple[float, str] | None, *, refused: bool, read: bool) -> None:
-        with self._lock:
+    def _verdict(self, name: AskedName, caller: str) -> Verdict | Literal["new", "wait"]:
+        now = self._clock()
+        self._until = {exact: kept for exact, kept in self._until.items() if kept[0] > now}
+        while self._charged and self._charged[0].at <= now - WINDOW_S:
+            self._charged.popleft()
+        if name.exact is not None and name.exact in self._until:
+            return self._until[name.exact][1]
+        if name.source in self._good:
+            return "sent"
+
+        def reached(charged: Sequence[Charge]) -> bool:
+            return 0 < CALLER_MAX <= sum(one.caller == caller for one in charged) or 0 < BRIDGE_MAX <= len(charged)
+        if not reached(list(self._charged)):
+            return "new"
+        return "held" if reached([one for one in self._charged if one.refused]) else "wait"
+
+    def settle(self, name: AskedName, charge: Charge | None, *, refused: bool, read: bool,
+               not_cataloged: bool = False) -> None:
+        with self._answered:
+            self._answered.notify_all()
             if refused:
+                if charge is not None:
+                    charge.refused = True
                 if name.exact is not None:
-                    self._until[name.exact] = self._clock() + REPEAT_S
+                    self._until[name.exact] = (
+                        self._clock() + REPEAT_S, "not_cataloged" if not_cataloged else "repeated")
                 if name.source in self._good:
                     self._good[name.source] += 1
                     if self._good[name.source] >= GOOD_REFUSALS_MAX:

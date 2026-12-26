@@ -330,7 +330,8 @@ def test_a_complete_bundle_imports_cleanly_without_gap_patches(world):
                         "airgap.env.example": "INTERNAL_REGISTRY=example\nNEW_SITE_KEY=\n",
                         "docs/release-notes.md": "# Release notes\n\n- added NEW_SITE_KEY\n"}, "Release 2", complete=True)
 
-    result = world.run(r2)
+    # Nothing of the shell it is started from counts: a hook's repository, a site's airgap.env, a preview switch.
+    result = world.run(r2, extra={"GIT_DIR": str(world.up / ".git"), "AIRGAP_ENV": "absent.env", "AIRGAP_DRYRUN": "?"})
 
     tip = assert_ready(world, result, r2)
     assert world.drift(r2, tip) == set()
@@ -533,14 +534,14 @@ def test_an_unledgered_change_on_top_of_a_patch_stops_the_set_aside_and_only_a_m
 
 def test_a_stray_change_outside_the_site_layer_is_caught_by_step_7(world):
     world.patch(31, {"src/app.py": with_line(world.read("src/app.py"), 7, "gap 31")}, "GL#31\n\nGap-Patch: GL#31\n")
-    world.stray({"src/stray.py": "unledgered\n"})
+    world.stray({"src/stray.py": "unledgered\n", ".gitlab-ci.yml": "unledgered\n"})
     r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
 
     result = world.run(r2)
 
     assert_one_stop(result, "STOP: upstream-owned paths differ from the ledger (above: < ledgered only, "
                              "> changed only); ledger the change or revert it on main through an MR, then rerun")
-    assert "> src/stray.py\n" in result.stdout
+    assert "> src/stray.py\n" in result.stdout and "> .gitlab-ci.yml\n" in result.stdout
     assert "\n< " not in result.stdout
 
 
@@ -573,7 +574,8 @@ REFUSALS = {
     "older": IMPORTED,
     "not-descendant": "STOP: {sha} does not descend from the last import {prev}; import the releases in order, "
                       "or ask the gap maintainer",
-    "tracks-gap": "STOP: the release tracks gap/ or .gitlab/; do not import it: report it upstream",
+    **dict.fromkeys(("tracks-gap", "tracks-gitlab"),
+                    "STOP: the release tracks gap/ or .gitlab/; do not import it: report it upstream"),
     "ledger-duplicate": "STOP: gap/patches.md lists gap patch {dup} twice" + LEDGER,
     "ledger-merge": "STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit" + LEDGER,
     "ledger-unknown": "STOP: gap/patches.md names {dup}, which is not a commit on origin/main" + LEDGER,
@@ -583,11 +585,19 @@ REFUSALS = {
                    "finish or abort it (git status shows which), then rerun",
     "backslash": "STOP: R must not contain a backslash (the release bootstrap cannot handle one); use another path "
                  "and rerun",
-    "r-inside-fork": "STOP: R must be outside FORK; choose R outside the clone and rerun",
+    **dict.fromkeys(("r-inside-fork", "r-through-a-link"), "STOP: R must be outside FORK; choose R outside the clone and rerun"),
+    "r-relative": "STOP: R must be an absolute path; fix it and rerun",
     "r-not-sha": "STOP: R must end in /{sha} (R=/abs/path/releases/{sha}), because the reset deletes R; "
                  "fix R and rerun",
-    "r-holds-fork": "STOP: FORK, BUNDLE and SNEAKERNET_TRUSTED_PUB must be outside R, because the reset deletes R; "
-                    "move them or choose another R, then rerun",
+    **dict.fromkeys(("r-holds-fork", "r-holds-anchor", "r-holds-bundle"),
+                    "STOP: FORK, BUNDLE and SNEAKERNET_TRUSTED_PUB must be outside R, because the reset deletes R; "
+                    "move them or choose another R, then rerun"),
+    "fork-below-its-top": "STOP: FORK is not the top of a git clone; set FORK to the GitLab fork clone and rerun",
+    **dict.fromkeys(("sha-short", "sha-capitals"), "STOP: SHA must be the 40-hex release sha from the tarball name "
+                                                   "qdrant-pdf-rag-<SHA>.tar; fix SHA and rerun"),
+    "other-bundle": "STOP: BUNDLE must be the file qdrant-pdf-rag-{sha}.tar; fix BUNDLE or SHA and rerun",
+    **dict.fromkeys(("checksum-of-another-file", "tarball-damaged"),
+                    "STOP: the tarball does not match {bundle}.sha256; copy the tarball again and rerun"),
 }
 TAMPERED = ("bad-signature", "corrupt-member", "list-member-twice", "manifest-sha-two-spaces",
             "manifest-value-carriage-return", "bootstrap-refuses")
@@ -623,10 +633,18 @@ def test_refusals_change_nothing(patched, tmp_path, case):
     world = patched.copy(tmp_path / "w")
     extra: dict[str, str | None] = {}
     sha, prev, dup, ledger = world.r2, world.r1, "", world.read("gap/patches.md")
+    bundle, other = (world.bundles / f"qdrant-pdf-rag-{name}.tar" for name in (sha, prev))
     if case in TAMPERED:
         world.bundle(sha, tamper=_tamper(case))
     elif case == "other-key":
         world.bundle(sha, signer="gap")
+    elif case in ("sha-short", "sha-capitals"):  # File name, MANIFEST and R agree with it.
+        sha = sha[:39] if case == "sha-short" else sha.upper()
+        world.bundle(sha)
+    elif case == "checksum-of-another-file":
+        shutil.copy(f"{other}.sha256", f"{bundle}.sha256")
+    elif case == "tarball-damaged":  # tar still reads it.
+        bundle.write_bytes(bundle.read_bytes() + bytes(512))
     elif case in ("no-anchor", "missing-anchor-file"):
         extra["SNEAKERNET_TRUSTED_PUB"] = None if case == "no-anchor" else str(world.root / "trust" / "absent.pub")
     elif case == "head-differs":
@@ -643,8 +661,8 @@ def test_refusals_change_nothing(patched, tmp_path, case):
         world.git(world.up, "switch", "-q", "--orphan", "side")
         copy_repo_files(world.up, *SHIPPED)
         sha = world.release({"README.md": "side\n"}, "Unrelated release")
-    elif case == "tracks-gap":
-        sha = world.release({"gap/README.md": "upstream must not\n"}, "Release 3")
+    elif case in ("tracks-gap", "tracks-gitlab"):
+        sha = world.release({f"{case.replace('tracks-', '').replace('gitlab', '.gitlab')}/README.md": "no\n"}, "Release 3")
     elif case == "ledger-heading":
         world.stray({"gap/patches.md": TITLE + "## Notes\n"})
     elif case == "ledger-path-first":
@@ -672,15 +690,25 @@ def test_refusals_change_nothing(patched, tmp_path, case):
     elif case == "r-holds-fork":
         world.git(world.root, "clone", "-q", str(world.bare), str(world.releases / sha / "fork"))
         extra["FORK"] = str(world.releases / sha / "fork")
+    elif case in ("r-holds-anchor", "r-holds-bundle"):
+        name, kept = ("SNEAKERNET_TRUSTED_PUB", world.anchor) if case == "r-holds-anchor" else ("BUNDLE", bundle)
+        extra[name] = str(world.releases / sha / kept.name)
+        (world.releases / sha).mkdir(parents=True)
+        shutil.copy(kept, extra[name] or "")
     else:
-        extra["R"] = str({"backslash": world.root / "back\\slash" / sha, "r-inside-fork": world.fork / "releases" / sha,
-                          "r-not-sha": world.releases / "current"}[case])
+        (world.root / "link").symlink_to(world.fork)
+        name, value = {
+            "backslash": ("R", world.root / "back\\slash" / sha), "r-inside-fork": ("R", world.fork / "releases" / sha),
+            "r-not-sha": ("R", world.releases / "current"), "r-through-a-link": ("R", world.root / "link" / sha),
+            "r-relative": ("R", Path(world.releases.name, sha)), "fork-below-its-top": ("FORK", world.fork / "src"),
+            "other-bundle": ("BUNDLE", other)}[case]
+        extra[name] = str(value)
     fork_refs, bare_refs = world.refs(world.fork), world.refs(world.bare)
     status = world.git(world.fork, "status", "--porcelain")
 
     result = world.run(sha, extra=extra)
 
-    assert_one_stop(result, REFUSALS[case].format(sha=sha, prev=prev, dup=dup))
+    assert_one_stop(result, REFUSALS[case].format(sha=sha, prev=prev, dup=dup, bundle=bundle))
     assert world.refs(world.fork) == fork_refs
     assert world.git(world.fork, "status", "--porcelain") == status
     assert world.refs(world.bare) == bare_refs

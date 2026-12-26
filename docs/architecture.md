@@ -156,7 +156,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `retrieve/` | search | [retrieval](retrieval.md) |
 | `agent/` | HTTP service, answer core, tool research, evidence reads | [agent](agent.md) |
 | `feedback/` | ratings, export, report | [agent](agent.md#answer-feedback) |
-| `mcp/` | z/OS bridge (FTP, z/OSMF, test stand-in) and the knowledge adapter | [agent](agent.md#source-observations), [evidence](evidence-contract.md#mcp-adapter) |
+| `mcp/` | z/OS bridge (FTP, z/OSMF, test stand-in) | [agent](agent.md#source-observations) |
 | `gateways/` | Splunk and GitLab gateways | [team tools](team-tools.md) |
 | `zos_jobs/` | assemble and disassemble on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md) |
 | `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |
