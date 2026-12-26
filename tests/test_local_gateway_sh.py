@@ -288,6 +288,7 @@ case "$*" in
 "network ls --no-trunc --filter id="*" --format {{.ID}}") ! network "${5#id=}" || echo "$net_id" ;;
 "network rm "*)
     network "$3" && [ "$FAKE_SCENARIO" != rm-fails ] || exit 1
+    [ "$FAKE_SCENARIO" != rm-fails-once ] || [ -e tried ] || { : > tried; exit 1; }
     # The runtime keeps a network that a container is on.
     ! cat containers/* 2>/dev/null | grep -q " $net_id " || exit 1
     rm "$net" ;;
@@ -652,7 +653,8 @@ def test_a_launch_without_reasoning_checks_two_keys_on_a_network_of_its_own(lab)
 
 
 def test_a_gateway_that_accepts_a_wrong_key_is_stopped_and_never_handed_over(lab):
-    refused = lab.run("serve", FAKE_WRONG_KEY="200")
+    """And the reason is told, although the runtime refuses the first removal."""
+    refused = lab.run("serve", FAKE_WRONG_KEY="200", FAKE_SCENARIO="rm-fails-once")
     assert refused.returncode == 1 and "wrong key was accepted" in refused.stderr, refused.stderr
     assert not (lab.root / "gateway.env").exists() and (lab.networks, lab.containers) == (BRIDGE, {})
 
