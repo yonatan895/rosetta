@@ -2231,7 +2231,9 @@ more than 133 characters fails its test, where its end was cut off before and no
   book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
-  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. A task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one; on another system it reads with the account that the user named, or asks, and it does not go on once its user has that system only with a different one. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+  next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+- **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
+  the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
