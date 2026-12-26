@@ -17,7 +17,7 @@
 3. **A cut transfer is never read.** A load module says how long each record is and which is the last. If one is missing or runs over the end, nothing is shown.
 4. **The library's entry decides first.** Only a library with undefined record format on disk is read. A program object, which a PDSE holds, is refused: only z/OS's own
    programs know its layout. An overlay program and an object deck are refused too.
-5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text, one at a time. When it
+5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text; as many at once as the pod has memory for, four at most. When it
    fails or takes too long, the answer is a refusal.
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
    there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.

@@ -1903,6 +1903,8 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
+A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
+and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the

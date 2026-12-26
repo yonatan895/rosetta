@@ -25,7 +25,23 @@ MARGIN_S: Final = 1.0  # of the call's deadline, for what follows the reading
 # The part of its time after which an overview begins with no further section of the program.
 BEGIN_SHARE: Final = 0.4
 _CHILD: Final = Path(request.__file__).with_name("child.py")
-_ONE_AT_A_TIME = threading.Lock()
+# Programs read beside each other: as many as the pod's memory holds, each its process (child.py MEMORY_MAX) and its bytes.
+AT_ONCE_MAX: Final = 4
+_EACH: Final = 320 << 20
+_CONNECTOR: Final = 192 << 20
+_POD_MEMORY: Final = Path("/sys/fs/cgroup/memory.max")
+
+
+def at_once(pod_memory: Path = _POD_MEMORY) -> int:
+    """512Mi: 1, 1Gi: 2, 2Gi and more: 4. One where the pod's limit is not known."""
+    try:
+        room = int(pod_memory.read_text(encoding="ascii")) - _CONNECTOR
+    except (OSError, ValueError):
+        return 1
+    return min(AT_ONCE_MAX, max(1, room // _EACH))
+
+
+READERS = threading.BoundedSemaphore(at_once())
 
 # What the bridge answers of a member that is not read (PROPOSED 2026-12-26). The agent has its own words for each code.
 MESSAGES: Final[Mapping[bridge.ProgramErrorCode, str]] = {
@@ -66,7 +82,7 @@ def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """The text that `args` ask for of one permitted member. The library's own entry is looked at first, so that no
-    text, no program object and nothing that would be recalled is transferred. One program at a time."""
+    text, no program object and nothing that would be recalled is transferred. At most `at_once` programs at a time, Java files included."""
     try:
         dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
         wanted = request.asked(args)
@@ -84,8 +100,8 @@ def program_text(
         def left() -> float:
             return READ_MAX_S if call is None else call.remaining() - MARGIN_S
 
-        if not _ONE_AT_A_TIME.acquire(timeout=max(0.0, left())):
-            raise TimeoutError("another program is being read")
+        if not READERS.acquire(timeout=max(0.0, left())):
+            raise TimeoutError("other programs are being read")
         try:
             data = bytearray()
 
@@ -105,7 +121,7 @@ def program_text(
             answer = read_apart(bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
                                               "offset": wanted.offset, "there": wanted.there, "room": body_room // 2}, within_s)
         finally:
-            _ONE_AT_A_TIME.release()
+            READERS.release()
         if "code" in answer:
             return refused(answer["code"])
         target = bridge.canonical_dataset_name(dsn, member)

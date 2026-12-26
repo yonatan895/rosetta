@@ -4,6 +4,8 @@ What a finding means for the model stands with the other tools (test_answer_tool
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -278,6 +280,38 @@ def test_a_member_longer_than_the_limit_is_not_taken_in(monkeypatch) -> None:
     monkeypatch.setattr(program_text, "MEMBER_MAX_BYTES", 100)
     text, result, _ = _call(failing_program())
     assert result["isError"] and text.startswith("program_too_large: ")
+
+
+@pytest.mark.parametrize(("limit", "programs"), [
+    (str(512 << 20), 1), (str(1 << 30), 2), (str(2 << 30), 4), (str(64 << 30), 4), (str(64 << 20), 1), ("max", 1), (None, 1),
+], ids=["512Mi", "1Gi", "2Gi", "64Gi", "64Mi", "no-limit", "no-file"])
+def test_the_pods_memory_says_how_many_programs_are_read_at_once(limit: str | None, programs: int, tmp_path) -> None:
+    if limit is not None:
+        (tmp_path / "memory.max").write_text(limit + "\n")
+    assert program_text.at_once(tmp_path / "memory.max") == programs
+
+
+@pytest.mark.parametrize("programs", [1, 2])
+def test_programs_are_read_beside_each_other_up_to_that_number_and_never_mixed(programs: int, monkeypatch) -> None:
+    here, most, turn, met = 0, 0, threading.Lock(), threading.Event()
+
+    def read_apart(data: bytes, *_: Any, **__: Any) -> dict[str, Any]:
+        nonlocal here, most
+        with turn:
+            here += 1
+            most = max(most, here)
+            if here == 2:
+                met.set()
+        met.wait(0.3)
+        with turn:
+            here -= 1
+        return {"text": f"program {data.decode()}", "whole": True}
+
+    monkeypatch.setattr(program_text, "READERS", threading.BoundedSemaphore(programs))
+    monkeypatch.setattr(program_text, "read_apart", read_apart)
+    with ThreadPoolExecutor(3) as pool:
+        said = [text for text, _, _ in pool.map(_call, [b"ONE", b"TWO", b"THREE"])]
+    assert most == programs and ["program ONE" in said[0], "program TWO" in said[1], "program THREE" in said[2]] == [True] * 3
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------

@@ -28,7 +28,7 @@ MESSAGES: Final[Mapping[bridge.JavaErrorCode, str]] = {
 def java_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    """The text that these arguments ask for of one file. One file or program at a time."""
+    """The text that these arguments ask for of one file. It counts with the programs that are read (`program_text.at_once`)."""
     try:
         wanted = request.asked(args)
         if wanted is None:
@@ -38,8 +38,8 @@ def java_text(
         def left() -> float:
             return program_text.READ_MAX_S if call is None else call.remaining() - program_text.MARGIN_S
 
-        if not program_text._ONE_AT_A_TIME.acquire(timeout=max(0.0, left())):
-            raise TimeoutError("another program is being read")
+        if not program_text.READERS.acquire(timeout=max(0.0, left())):
+            raise TimeoutError("other programs are being read")
         try:
             data = bytearray()
 
@@ -58,7 +58,7 @@ def java_text(
                      "room": bridge._spool_budget(config.max_bytes)[0] // 2}
             answer = program_text.read_apart(bytes(data), order, within_s, child=_CHILD, codes=MESSAGES, too_large="java_too_large")
         finally:
-            program_text._ONE_AT_A_TIME.release()
+            program_text.READERS.release()
         if "code" in answer:
             code: bridge.JavaErrorCode = answer["code"]
             return bridge._tool_error(code, MESSAGES[code])
