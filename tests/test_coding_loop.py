@@ -1737,10 +1737,10 @@ def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path
 
 @pytest.mark.parametrize("tells, name, ran, code, unknown", [
     (True, "SAYS 0, ENDS 8", Ran.ENDED, 8, None), (True, "SAYS 8, ENDS 0", Ran.ENDED, 0, None), (False, "SAYS 0, ENDS 8", Ran.NOT_KNOWN, None, Unknown.NO_CODES),
-    (False, "ABEND", Ran.ABNORMAL, None, None), (True, "FILLS THE LOG", Ran.NOT_KNOWN, None, Unknown.TOO_LONG)])
-def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, tells, name, ran, code, unknown):
+    (False, "ABEND", Ran.ABNORMAL, None, None), (False, "REFUSED", Ran.REFUSED, None, None), (True, "FILLS THE LOG", Ran.NOT_KNOWN, None, Unknown.TOO_LONG)])
+def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_path, zos, made, tells, name, ran, code, unknown):
     zos.tells = tells
-    done, _ = World(tmp_path / "w", zos, "spool").play(name)
+    done, _ = World(tmp_path / "w", zos, "spool", language="made" if name == "REFUSED" else "rexx").play(name)
     first = done.runs[0].evidence
     assert (first.ran, first.return_code, first.unknown) == (ran, code, unknown)
     if unknown:
@@ -2041,8 +2041,8 @@ def test_every_language_fits_into_a_run_of_nine_files_with_the_longest_names(tmp
             others = [name for name in (*LANGUAGES, "site4") if library_of(language(name))]
             files = [(f"FILE{n}ABC", (*others, *others)[n] if n < 8 else spoken, ("public class Any {}",)) for n in range(9)]
             jcl = runs.jcl("J00A0000", "0" * 16, replace(together(*files), argument="X" * 40))
-            assert max(map(len, jcl)) <= 71
             job = re.sub(r",\n// +", ",", "\n".join(jcl))
+            assert max(map(len, jcl)) <= 71 and (spoken == "jcl" or re.search(rf"//GO +EXEC PGM=\w+,REGION={language(spoken).region},", job))
             names, made = re.findall(r"(?m)^//(\S+) +EXEC ", job), re.findall(r"DSN=(\S+?),DISP=\(NEW", job)
             made = [name for name in made if name != f"{run}.RC"]  # one of several steps makes it
             assert len(set(names)) == len(names) > 15 < len(made) == len(set(made)) and set(re.findall(r"DSN=\*\.(\w+)\.", job)) <= set(names)

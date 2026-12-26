@@ -282,7 +282,8 @@ class SpoolMarks:
         kinds = at.kinds(run)
         left = _Files(at, run, trial, layout, kinds, of_log, own, printed)
         if not begun and not ran and len(where) <= 1:
-            if "OUT" in kinds and ours.get("OUT0", _NOT_RUN).code is None:  # another job of this run made it, and z/OS refused this one
+            # Another job of this run made it, and z/OS refused this one. A log without any code says nothing on that.
+            if "OUT" in kinds and ours.get("OUT0", _NOT_RUN).code is None and any(step.code is not None for step in log.steps):
                 return _NO_END
             return left.not_started()
         # Also two of them, of a job that the system started again, and two steps with one name of the frame: one can be the program's.
