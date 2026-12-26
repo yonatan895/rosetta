@@ -4741,11 +4741,15 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
       "of these jobs\n")),
     ({"ZOS_READ_PROGRAM_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read"},
      (" ZOS_READ_LIBRARY_ALLOWLIST. PROGRAMS: everybody in the groups zos-readers,docs-admins can read as text, with the constants in them, "
-      "the load modules that this connection may read\n")),
+      "the load modules that this connection may read, once tool research is on with at least one tool in TOOL_RESEARCH_TOOLS\n")),
     ({"ZOS_READ_JAVA_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read"},
      (" ZOS_READ_LIBRARY_ALLOWLIST. JAVA CLASSES: everybody in the groups zos-readers,docs-admins can read as text, with the constants in them, "
-      "the Java classes and jars in z/OS UNIX that the z/OS user may read\n")),
-], ids=["datasets", "jobs", "output", "programs", "java"])
+      "the Java classes and jars in z/OS UNIX that the z/OS user may read, once tool research is on with at least one tool in "
+      "TOOL_RESEARCH_TOOLS\n")),
+    ({"ZOS_READ_JAVA_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read", "TOOL_RESEARCH_ENABLED": "true",
+      "TOOL_RESEARCH_TOOLS": "dataset_read", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"},
+     " the Java classes and jars in z/OS UNIX that the z/OS user may read\n"),
+], ids=["datasets", "jobs", "output", "programs", "java-unlisted", "java"])
 def test_a_zos_deploy_says_for_data_sets_and_for_jobs_whether_a_list_is_in_force(tree, env, shown):
     r = _zos_deploy(tree, **{"ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", **env})
     assert r.returncode == 0, r.stderr
