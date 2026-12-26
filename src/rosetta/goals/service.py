@@ -132,7 +132,7 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
             return Place(client, connector.url, tokens[connector.id], system)
 
         async with reading(settings, client) as sources:
-            rows = Log(settings.goals_store)
+            rows = Log(settings.goals_store_path)
             try:
                 yield Worker(rows, sources, limits, GoalModel(settings, client), place)
             finally:

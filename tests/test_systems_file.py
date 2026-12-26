@@ -391,7 +391,7 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
         check_app_ownership.check(found[key], found[key]["metadata"]["namespace"])  # else the next deploy is refused
     # The process starts with this environment, and offers what the agent's live tools offer.
     given = {name.lower(): value.replace("$$", "$") for name, value in env.items() if isinstance(value, str) and name.lower() in Settings.model_fields}
-    settings = Settings(_env_file=None, **given, llm_api_key="k", goals_token="t" * 32, goals_store=str(tmp_path / "goals.db"))
+    settings = Settings(_env_file=None, **given, llm_api_key="k", goals_token="t" * 32, goals_store_path=str(tmp_path / "goals.db"))
     for name in ("ZOWE_MCP_AUTH_TOKEN_PROD", "ZOWE_MCP_AUTH_TOKEN_TEST"):
         monkeypatch.setenv(name, "t" * 32)
     apps = service.create_app(lambda: service.working(settings), settings.goals_token)

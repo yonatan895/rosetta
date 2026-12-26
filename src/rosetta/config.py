@@ -1322,7 +1322,7 @@ class Settings(BaseSettings):
     # there are none. The other two are read by the worker only: its log, and the agent's address for the search of the manuals.
     goals_url: str = ""
     goals_token: str | None = None
-    goals_store: str = "/data/goals.sqlite3"
+    goals_store_path: str = "/data/goals.sqlite3"
     goals_search_url: str = ""
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.

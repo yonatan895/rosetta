@@ -589,7 +589,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "zos_systems": "",
     "goals_url": "",
     "goals_token": None,
-    "goals_store": "/data/goals.sqlite3",
+    "goals_store_path": "/data/goals.sqlite3",
     "goals_search_url": "",
     "evidence_max_bytes": 65536,
     "evidence_timeout_s": 10.0,
