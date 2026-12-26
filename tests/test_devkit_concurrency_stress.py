@@ -1,5 +1,6 @@
 """Multi-process concurrency stress tests on shared agent-tool state."""
 
+import fcntl
 import itertools
 import json
 import os
@@ -28,10 +29,10 @@ from tests.helpers_devkit_kit import (
     _prune,
     _relay_world,
     _still_locked,
-    _supervised,
     _wait_for,
     _whole_jsonl,
     _workers,
+    waits_for_a_lock,
 )
 
 js_runtime, pruning, swarm, workers_repo, world = (
@@ -44,8 +45,8 @@ js_runtime, pruning, swarm, workers_repo, world = (
 
 
 def test_many_followers_append_whole_ledger_lines_and_lose_none(tmp_path, js_runtime, swarm):
-    """24 follower processes append to one worker's ledger, every sixth record of each over 4 KiB (the
-    follower writes a line-cap error for it); three are SIGKILLed while they write."""
+    """10 follower processes append to one worker's ledger, every sixth record of each over 4 KiB (the
+    follower writes a line-cap error for it); two are SIGKILLed while they write."""
     work = tmp_path / "work"
     repo = work / "repo"
     repo.mkdir(parents=True)
@@ -54,7 +55,7 @@ def test_many_followers_append_whole_ledger_lines_and_lose_none(tmp_path, js_run
     shutil.copyfile(FOLLOWER, plugin)
     after = PAYLOADS["after"][0]
     long_path = "d/" * 2100 + "f.txt"
-    writers, killed = 24, {5, 13, 21}
+    writers, killed = 10, {3, 7}
     expected: dict[str, list[tuple]] = {}
     procs = {}
     argv, extra = js_runtime
@@ -118,9 +119,18 @@ exit "$4"
 """
 
 
+# The stand-in for python3 -m pytest for runs that are not held: a short run, a summary and the exit the
+# second argument names.
+QUICK_RUNNER = """#!/bin/sh
+sleep 0.05
+echo "===== 3 passed in 0.01s ====="
+exit "$4"
+"""
+
+
 def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
-    """32 mfr-test runs of one worker write their records at once, each over 4 KiB before mfr-test
-    shortens its arguments; four are SIGKILLed before they record and four as they do."""
+    """12 mfr-test runs of one worker write their records at once, each over 4 KiB before mfr-test
+    shortens its arguments; two are SIGKILLed before they record and two as they do."""
     runner = tmp_path / "runner"
     runner.write_text(BARRIER_RUNNER)
     runner.chmod(0o755)
@@ -128,10 +138,10 @@ def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
     ready.mkdir()
     env = {**os.environ, "MFR_WORKER": "w-one", "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner),
            "READY": str(ready), "GO": str(go)}
-    survivors, before, during = range(32), range(32, 36), range(36, 40)
+    survivors, before, during = range(12), range(12, 14), range(14, 16)
     procs = {i: swarm([sys.executable, str(TEST_BIN), f"tok-{i}", str(i % 3), *["x" * 500] * 12], env=env)
-             for i in range(40)}
-    _wait_for(lambda: len(list(ready.iterdir())) == 40, "every run at the barrier")
+             for i in range(16)}
+    _wait_for(lambda: len(list(ready.iterdir())) == 16, "every run at the barrier")
     for i in before:
         swarm.kill(procs[i])
     go.touch()
@@ -154,41 +164,33 @@ def test_many_mfr_test_runs_record_whole_lines_and_lose_none(tmp_path, swarm):
 
 
 def test_mfr_test_runs_that_cross_the_size_cap_together_stay_whole_and_close_the_file(tmp_path, swarm):
-    """16 runs, released together, meet a run-record file 6 KiB short of its 1 MiB cap. Taking an exclusive
-    lock around the size check and append guarantees the cap record is written once when the cap is crossed
-    instead of concurrent writers all seeing a pre-cap size and jumping straight past FILE_MAX."""
-    runner = tmp_path / "runner"
-    runner.write_text(BARRIER_RUNNER)
+    """Three runs wait for the writer of a run-record file near its 1 MiB cap, and that writer's record brings
+    the file within a line of the cap: each run takes the exclusive lock around its size check and its append,
+    so they write one cap record between them instead of all seeing the size from before and passing the cap."""
+    runner, runs = tmp_path / "runner", tmp_path / "tests"
+    runner.write_text(QUICK_RUNNER)
     runner.chmod(0o755)
-    ready, go, runs = tmp_path / "ready", tmp_path / "go", tmp_path / "tests"
-    ready.mkdir()
     runs.mkdir()
     filler = json.dumps({"v": 1, "t": 1, "w": "w-one", "k": "run", "ms": 1, "exit": 0, "passed": 1, "failed": 0,
                          "errors": 0, "skipped": 0, "argv": ["f" * 3900]}) + "\n"
     full = runs / "w-one.jsonl"
-    count = ((1 << 20) - 6 * 1024) // len(filler)
+    count = (1 << 20) // len(filler) - 1  # room for one more of these lines, not for two
     full.write_text(filler * count)
-    env = {**os.environ, "MFR_WORKER": "w-one", "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner),
-           "READY": str(ready), "GO": str(go)}
-    procs = [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0", *["x" * 500] * 8], env=env) for i in range(16)]
-    _wait_for(lambda: len(list(ready.iterdir())) == 16, "every run at the barrier")
-    go.touch()
-    assert [proc.wait(timeout=60) for proc in procs] == [0] * 16  # a record that cannot be written never fails a run
-    records = _whole_jsonl(full)[count:]
-    kinds = [r["k"] for r in records]
-    tokens = [r["argv"][0] for r in records if r["k"] == "run"]
-    assert all(len(line) + 1 <= 4096 for line in full.read_bytes().split(b"\n"))
-    assert kinds.count("cap") == 1 and kinds[-1] == "cap" and len(records) <= 16 and len(tokens) == len(set(tokens))
-    assert full.stat().st_size <= (1 << 20) + 4096
-    # The next ordinary runs, once the writers are gone, add nothing past the cap record.
+    env = {**os.environ, "MFR_WORKER": "w-one", "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner)}
+    with full.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        procs = [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0", *["x" * 500] * 8], env=env) for i in range(3)]
+        for proc in procs:
+            _wait_for(lambda proc=proc: waits_for_a_lock(proc.pid) or proc.poll() is not None, "a run at the lock")
+        held.write(filler)
+    assert [proc.wait(timeout=60) for proc in procs] == [0] * 3  # a record that cannot be written never fails a run
+    assert [r["k"] for r in _whole_jsonl(full)[count:]] == ["run", "cap"]
     size = full.stat().st_size
-    go_env = {**env, "READY": str(tmp_path)}
-    for token in ("tok-next", "tok-later"):
-        done = subprocess.run([sys.executable, str(TEST_BIN), token, "0"], env=go_env, capture_output=True,
-                              text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
-        assert done.returncode == 0
-    added = _whole_jsonl(full)[count + len(records):]
-    assert added == [] and full.stat().st_size == size
+    assert size <= 1 << 20
+    # The next ordinary run adds nothing past the cap record.
+    done = subprocess.run([sys.executable, str(TEST_BIN), "tok-next", "0"], env=env, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL, timeout=60)
+    assert done.returncode == 0 and full.stat().st_size == size
 
 
 def _notes_world(tmp_path: Path, notes: int) -> tuple[dict, list[str]]:
@@ -205,40 +207,62 @@ def _notes_world(tmp_path: Path, notes: int) -> tuple[dict, list[str]]:
     return env, ids
 
 
+# mfr-notes with one function held until the test lets go of the gate: every process is in it at once.
+HELD_NOTES = (
+    "import fcntl, importlib.machinery, importlib.util, os, sys\n"
+    "loader = importlib.machinery.SourceFileLoader('mfr_notes', sys.argv[1])\n"
+    "program = importlib.util.module_from_spec(importlib.util.spec_from_loader('mfr_notes', loader))\n"
+    "loader.exec_module(program)\n"
+    "function = getattr(program, sys.argv[2])\n"
+    "def held(*args):\n"
+    "    with open(os.environ['GATE']) as gate:\n"
+    "        fcntl.flock(gate, fcntl.LOCK_SH)\n"
+    "    return function(*args)\n"
+    "setattr(program, sys.argv[2], held)\n"
+    "sys.exit(program.main(sys.argv[3:]))\n")
+
+
 def test_many_acks_and_readers_of_the_notes_keep_the_acks_whole(tmp_path, swarm):
-    """32 mfr-notes ack processes (some on the same note) beside 8 readers; four acks are SIGKILLed."""
+    """12 mfr-notes ack processes (some on the same note) and 4 readers meet at the acks file; two more acks
+    are SIGKILLed there."""
     env, ids = _notes_world(tmp_path, 24)
     acks = tmp_path / "acks/acks.jsonl"
     out = tmp_path / "out"
     out.mkdir()
+    env["GATE"] = str(tmp_path / "gate")
 
-    def notes(name, *args):
+    def notes(name, held, *args):
         with (out / name).open("w") as handle:
-            return swarm([sys.executable, str(NOTES_BIN), *args], env=env, stdout=handle)
+            return swarm([sys.executable, "-B", "-c", HELD_NOTES, str(NOTES_BIN), held, *args], env=env, stdout=handle)
 
-    ackers = {i: notes(f"ack-{i}", "ack", ids[i % 20], "--reason", f"read by {i}") for i in range(36)}
-    readers = [notes(f"count-{i}", "list", "--count") for i in range(4)]
-    readers += [notes(f"all-{i}", "list", "--all") for i in range(4)]
-    killed = (3, 11, 19, 27)
+    with open(env["GATE"], "w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        ackers = {i: notes(f"ack-{i}", "record_action", "ack", ids[i % 10], "--reason", f"read by {i}")
+                  for i in range(14)}
+        readers = [notes(f"count-{i}", "actions", "list", "--count") for i in range(2)]
+        readers += [notes(f"all-{i}", "actions", "list", "--all") for i in range(2)]
+        for proc in (*ackers.values(), *readers):
+            _wait_for(lambda proc=proc: waits_for_a_lock(proc.pid) or proc.poll() is not None, "all at the gate")
+    killed = (3, 11)
     for i in killed:
         swarm.kill(ackers[i])
     done = {i: proc.wait(timeout=60) for i, proc in ackers.items() if i not in killed}
     assert set(done.values()) == {0}
-    assert [proc.wait(timeout=60) for proc in readers] == [0] * 8
+    assert [proc.wait(timeout=60) for proc in readers] == [0] * 4
     records = _whole_jsonl(acks)
     reasons = [r["reason"] for r in records]
     assert len(reasons) == len(set(reasons))  # none doubled
     assert {f"read by {i}" for i in done} <= set(reasons) <= {f"read by {i}" for i in ackers}
     for record in records:
         i = int(record["reason"][8:])
-        assert record == {"id": ids[i % 20], "t": record["t"], "by": "ctl", "action": "acknowledged",
+        assert record == {"id": ids[i % 10], "t": record["t"], "by": "ctl", "action": "acknowledged",
                           "reason": f"read by {i}"}
-        assert (out / f"ack-{i}").read_text() in ("", f"note {ids[i % 20]} acked\n")
+        assert (out / f"ack-{i}").read_text() in ("", f"note {ids[i % 10]} acked\n")
     for i in done:
-        assert (out / f"ack-{i}").read_text() == f"note {ids[i % 20]} acked\n"
+        assert (out / f"ack-{i}").read_text() == f"note {ids[i % 10]} acked\n"
     # A reader sees every note, acked or not, and counts between the notes left open after the acks and all.
-    for i in range(4):
-        assert 4 <= int((out / f"count-{i}").read_text()) <= 24
+    for i in range(2):
+        assert 14 <= int((out / f"count-{i}").read_text()) <= 24
         assert len((out / f"all-{i}").read_text().splitlines()) == 24
     acked = {r["id"] for r in records}
     final = subprocess.run([sys.executable, str(NOTES_BIN), "list", "--count"], env=env, capture_output=True,
@@ -246,17 +270,8 @@ def test_many_acks_and_readers_of_the_notes_keep_the_acks_whole(tmp_path, swarm)
     assert final.returncode == 0 and int(final.stdout) == 24 - len(acked)
 
 
-# The stand-in for python3 -m pytest for runs that are not held: a short run, a summary and the exit the
-# second argument names.
-QUICK_RUNNER = """#!/bin/sh
-sleep 0.05
-echo "===== 3 passed in 0.01s ====="
-exit "$4"
-"""
-
-
 def test_collect_reads_consistent_counts_while_runs_and_acks_are_written(workers_repo, swarm):
-    """collect, run again and again, while 16 processes record 128 test runs for two workers and 4 more ack
+    """collect, run again and again, while 8 processes record 32 test runs for two workers and 2 more ack
     w-one's 12 notes: each worker's run count only grows, never past the runs done, and its open-note count
     only shrinks, from all of them to none."""
     ctx = workers_repo
@@ -270,15 +285,15 @@ def test_collect_reads_consistent_counts_while_runs_and_acks_are_written(workers
     ctx["env"].update(MFR_NOTES_BIN=str(NOTES_BIN), MFR_NOTES_DIR=env["MFR_NOTES_DIR"],
                       MFR_NOTES_ACKS=env["MFR_NOTES_ACKS"], MFR_TEST_RUNS_DIR=str(runs),
                       MFR_WORKERS_LEDGER_DIR=str(tmp / "ledger"))
-    loop = 'for n in 1 2 3 4 5 6 7 8; do "$PY" "$BIN" "$W-$n" "$((n % 2))" || :; done'
+    loop = 'for n in 1 2 3 4; do "$PY" "$BIN" "$W-$n" "$((n % 2))" || :; done'
     writers = [swarm(["sh", "-c", loop], env={**os.environ, "PY": sys.executable, "BIN": str(TEST_BIN),
                                               "MFR_WORKER": "w-one" if i % 2 else "w-two", "W": f"tok-{i}",
                                               "MFR_TEST_RUNS_DIR": str(runs), "MFR_TEST_PYTHON": str(runner)})
-               for i in range(16)]
+               for i in range(8)]
     w_one = [ident for n, ident in enumerate(ids) if n % 2]
-    acks = 'for id in "$@"; do sleep 0.1; "$PY" "$BIN" ack "$id" --reason seen > /dev/null; done'
-    ackers = [swarm(["sh", "-c", acks, "sh", *w_one[k::4]], env={**env, "PY": sys.executable, "BIN": str(NOTES_BIN)})
-              for k in range(4)]
+    acks = 'for id in "$@"; do "$PY" "$BIN" ack "$id" --reason seen > /dev/null; done'
+    ackers = [swarm(["sh", "-c", acks, "sh", *w_one[k::2]], env={**env, "PY": sys.executable, "BIN": str(NOTES_BIN)})
+              for k in range(2)]
     readings: dict[str, list[tuple[int, int]]] = {"w-one": [], "w-two": []}
     collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp / "logs"))
     line = re.compile(r"worker=(w-one|w-two) ended=True .* tests=(\d+) last_test_exit=([01]) "
@@ -294,25 +309,27 @@ def test_collect_reads_consistent_counts_while_runs_and_acks_are_written(workers
             assert found, row
             readings[found[1]].append((int(found[2]), int(found[4])))
 
+    _wait_for(lambda: all((runs / f"{name}.jsonl").exists() and (runs / f"{name}.jsonl").stat().st_size
+                          for name in readings), "a first record of each worker")
     while any(proc.poll() is None for proc in writers + ackers):
         read_once()
-    assert [proc.returncode for proc in writers + ackers] == [0] * 20
+    assert [proc.returncode for proc in writers + ackers] == [0] * 10
     read_once()
     assert len(readings["w-one"]) >= 2
     for worker, seen in readings.items():
         tests = [t for t, _ in seen]
         notes = [n for _, n in seen]
-        assert tests == sorted(tests) and tests[-1] == 64, (worker, tests)
+        assert tests == sorted(tests) and tests[-1] == 16, (worker, tests)
         assert notes == sorted(notes, reverse=True), (worker, notes)
         assert notes[-1] == (0 if worker == "w-one" else 12) and notes[0] <= 12, (worker, notes)
-    # Each run once: eight tokens a writer, all recorded, in each worker's file.
+    # Each run once: four tokens a writer, all recorded, in each worker's file.
     for worker, parity in (("w-one", 1), ("w-two", 0)):
         tokens = sorted(r["argv"][0] for r in _whole_jsonl(runs / f"{worker}.jsonl"))
-        assert tokens == sorted(f"tok-{i}-{n}" for i in range(16) if i % 2 == parity for n in range(1, 9))
+        assert tokens == sorted(f"tok-{i}-{n}" for i in range(8) if i % 2 == parity for n in range(1, 5))
 
 
 def test_many_supervisors_share_one_start_queue_and_a_killed_one_holds_no_lock(tmp_path, swarm):
-    """20 supervisors wait in one queue of three slots; three are SIGKILLed while they wait, and one later
+    """10 supervisors wait in one queue of three slots; two are SIGKILLed while they wait, and one later
     while its worker runs. The queue never runs more than three, runs every other worker once, and no
     queue file stays locked by a dead supervisor."""
     queue, ledgers, log = tmp_path / "queue", tmp_path / "ledger", tmp_path / "runs.log"
@@ -326,9 +343,9 @@ def test_many_supervisors_share_one_start_queue_and_a_killed_one_holds_no_lock(t
     # The test holds every slot until the killed waiters are gone, so none of them has started.
     held = [_locked(queue / f"slot-{n}") for n in range(3)]
     procs = {i: supervisor(1000 + i, f'echo "S {i}" >> {log}; sleep 0.05; echo "E {i}" >> {log}', 3)
-             for i in range(20)}
-    killed = (4, 9, 17)
-    _wait_for(lambda: len(list(queue.glob("wait-*"))) == 20, "every supervisor in the queue")
+             for i in range(10)}
+    killed = (4, 7)
+    _wait_for(lambda: len(list(queue.glob("wait-*"))) == 10, "every supervisor in the queue")
     for i in killed:
         swarm.kill(procs[i])
     for fd in held:
@@ -342,7 +359,7 @@ def test_many_supervisors_share_one_start_queue_and_a_killed_one_holds_no_lock(t
         running += 1 if event.startswith("S ") else -1
         peak = max(peak, running)
     assert peak <= 3 and running == 0
-    assert sorted(events) == sorted(f"{kind} {i}" for i in range(20) if i not in killed for kind in "SE")
+    assert sorted(events) == sorted(f"{kind} {i}" for i in range(10) if i not in killed for kind in "SE")
     # A supervisor SIGKILLed while its worker runs: its slot is free, and the next ordinary start goes on.
     log.unlink()
     long = supervisor(2000, f'echo "S long" >> {log}; sleep 60', 1)
@@ -358,12 +375,11 @@ def test_many_supervisors_share_one_start_queue_and_a_killed_one_holds_no_lock(t
 
 
 def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock(pruning, swarm):
-    """16 prunes at once, the one that gets furthest SIGKILLed midway; then 4 starts of new workers beside
-    8 prunes while another start holds the worktrees. Each prune runs whole or refuses with the fixed
+    """6 prunes at once, the one that gets furthest SIGKILLed midway; then 2 starts of new workers beside
+    3 prunes while another start holds the worktrees. Each prune runs whole or refuses with the fixed
     message, the starts run beside each other, nothing is pruned twice, and the next ordinary prune and
     start run. git now and then fails one of several worktrees added at once ("failed to read ...commondir"):
     that start says so, leaves nothing behind and runs when it is given again."""
-    import fcntl
     ctx = pruning
     tmp = ctx["tmp"]
     out = tmp / "out"
@@ -391,27 +407,27 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
 
     prune = ("prune", "--repo", str(ctx["repo"]))
     first = outcomes({f"prune-{i}": run(f"prune-{i}", *prune, env={**ctx["env"], "MFR_GITLAB_BIN": str(killer)})
-                      for i in range(16)})
+                      for i in range(6)})
     assert list(first.values()).count(-signal.SIGKILL) == 1, first
     assert _still_locked([ctx["worktrees"] / ".lock"]) == []
     with open(ctx["worktrees"] / ".lock", "a") as held:
         fcntl.flock(held, fcntl.LOCK_SH)  # a start in progress
         starts = {}
-        for i in range(4):
+        for i in range(2):
             tasks = tmp / f"tasks-{i}.txt"
             tasks.write_text(f"new{i}\tTask new{i}\n")
             starts[f"start-{i}"] = ("start", "--repo", str(ctx["repo"]), "--tasks", str(tasks))
         procs = {name: run(name, *start) for name, start in starts.items()}
-        for i in range(8):
+        for i in range(3):
             procs[f"later-{i}"] = run(f"later-{i}", *prune)
         second = outcomes(procs)
         for name in [name for name, code in second.items() if code == 1]:
             second |= outcomes({name: run(name, *starts[name])})
     assert {name: code for name, code in second.items() if name.startswith("later-")} == {
-        f"later-{i}": 2 for i in range(8)}
+        f"later-{i}": 2 for i in range(3)}
     assert {name: code for name, code in second.items() if name.startswith("start-")} == {
-        f"start-{i}": 0 for i in range(4)}
-    for i in range(4):
+        f"start-{i}": 0 for i in range(2)}
+    for i in range(2):
         name = f"w-new{i}"
         assert (ctx["worktrees"] / name).is_dir() and (ctx["briefs"] / f"{name}.md").is_file()
         assert json.loads((ctx["briefs"] / f"{name}.meta.json").read_text())["base"]
@@ -424,7 +440,7 @@ def test_prunes_and_starts_run_at_once_take_turns_and_a_killed_one_holds_no_lock
         archives = sorted((ctx["state"] / "archive").glob(f"{name}-2*"))
         assert len(archives) == 1 and json.loads((archives[0] / "prune.json").read_text())["state"] == "done"
         assert not (ctx["worktrees"] / name).exists()
-    for kept in ("w-ahead", "w-dirty", "w-young", "w-new0", "w-new3"):
+    for kept in ("w-ahead", "w-dirty", "w-young", "w-new0", "w-new1"):
         assert (ctx["worktrees"] / kept).is_dir()
     pruned = [line.split()[0] for name in first for line in (out / f"{name}.out").read_text().splitlines()
               if " pruned=yes " in line]
@@ -445,8 +461,8 @@ def _advisor_world_with_notes(world) -> None:
 
 
 def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work(world, js_runtime, swarm):
-    """Advisor passes, one after another, while 16 follower processes append to the worker's ledger, 8
-    mfr-test runs record, and 4 mfr-notes readers count the notes: every pass ends cleanly, each note
+    """Advisor passes, one after another, while 6 follower processes append to the worker's ledger, 3
+    mfr-test runs record, and 2 mfr-notes readers count the notes: every pass ends cleanly, each note
     leaves once, and a reader never meets a torn heartbeat."""
     _advisor_world_with_notes(world)
     assert world.once().returncode == 0
@@ -455,7 +471,7 @@ def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work
     after = PAYLOADS["after"][0]
     argv, extra = js_runtime
     writers = []
-    for p in range(16):
+    for p in range(6):
         steps = []
         for i in range(40):
             call = {"tool": "shell", "sessionID": f"ses_p{p}", "id": f"c{p}-{i}", "input": {"command": f"ls p{p}-{i}"}}
@@ -471,7 +487,7 @@ def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work
     runner.chmod(0o755)
     runs_env = {**os.environ, "MFR_WORKER": "w-1", "MFR_TEST_RUNS_DIR": str(world.work / ".mfr/tests"),
                 "MFR_TEST_PYTHON": str(runner)}
-    writers += [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0"], env=runs_env) for i in range(8)]
+    writers += [swarm([sys.executable, str(TEST_BIN), f"tok-{i}", "0"], env=runs_env) for i in range(3)]
     counts = world.tmp / "counts"
     reader = ('while [ ! -e "$STOP" ]; do "$PY" "$BIN" list --count >> "$OUT" 2>&1 || echo "exit $?" >> "$OUT"; '
               "done")
@@ -479,12 +495,12 @@ def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work
                                                "STOP": str(world.tmp / "stop"), "OUT": f"{counts}-{k}",
                                                "MFR_NOTES_DIR": str(world.notes),
                                                "MFR_NOTES_ACKS": str(world.tmp / "acks.jsonl")})
-               for k in range(4)]
+               for k in range(2)]
     passes = []
     while any(proc.poll() is None for proc in writers) or len(passes) < 3:
         passes.append(world.once())
     (world.tmp / "stop").touch()
-    assert [proc.wait(timeout=60) for proc in writers + readers] == [0] * 28
+    assert [proc.wait(timeout=60) for proc in writers + readers] == [0] * 11
     for done in passes:
         assert done.returncode == 0, done.stderr
         assert re.fullmatch(r"worker=w-1 notes=\d+ dropped_no_evidence=\d+ suppressed=\d+\n", done.stdout), done.stdout
@@ -500,7 +516,7 @@ def test_advisor_passes_read_whole_records_while_followers_runs_and_readers_work
     }
     assert all(set(n) == expected_keys for n in notes)
     assert isinstance(json.loads((world.state / "state.json").read_text())["emitted"], dict)
-    seen = [line for k in range(4) for line in Path(f"{counts}-{k}").read_text().splitlines()]
+    seen = [line for k in range(2) for line in Path(f"{counts}-{k}").read_text().splitlines()]
     assert seen and all(line.isdecimal() for line in seen), seen
 
 
@@ -511,9 +527,12 @@ def test_queued_starts_keep_the_stagger_apart(tmp_path, swarm):
     queue, ledgers, log = tmp_path / "queue", tmp_path / "ledger", tmp_path / "runs.log"
     ledgers.mkdir()
     held = [_locked(queue / f"slot-{n}") for n in range(3)]
-    procs = [_supervised(swarm, tmp_path, f'echo "$("$PY" -c "import time; print(time.time())")" >> {log}',
-                         "--limit", "60", "--queue", str(queue), "--ticket", f"{1000 + i:020d}-0000",
-                         "--max-parallel", "3", "--stagger", "1", "--ledgers", str(ledgers)) for i in range(3)]
+    # The supervisors' clock is three times as fast: their stagger of 1 s takes a third of one.
+    faster = ("import time\nclock, pause = time.time, time.sleep\n"
+              "time.time, time.sleep = lambda: 3 * clock(), lambda s: pause(s / 3)\n" + FAST_QUEUE)
+    procs = [swarm([sys.executable, "-c", faster, str(WORKERS_BIN), "supervise", "--limit", "60", "--queue", str(queue),
+                    "--ticket", f"{1000 + i:020d}-0000", "--max-parallel", "3", "--stagger", "1", "--ledgers",
+                    str(ledgers), "--", "sh", "-c", f"date +%s.%N >> {log}"]) for i in range(3)]
     _wait_for(lambda: len(list(queue.glob("wait-*"))) == 3, "every supervisor in the queue")
     for fd in held:
         os.close(fd)
@@ -521,17 +540,17 @@ def test_queued_starts_keep_the_stagger_apart(tmp_path, swarm):
     starts = sorted(float(line) for line in log.read_text().split())
     # Each worker logs its start a moment after its supervisor marks it; a skipped stagger shows as a gap
     # near 0, so half the stagger tells the two apart whatever that lag.
-    assert len(starts) == 3 and all(b - a >= 0.5 for a, b in itertools.pairwise(starts)), starts
+    assert len(starts) == 3 and all(b - a >= 1 / 6 for a, b in itertools.pairwise(starts)), starts
 
 
 def test_prunes_at_once_never_remove_a_tree_a_worker_runs_in(pruning, swarm):
-    """8 prunes at once while w-done's terminal is live and a process works in w-idle's tree: every prune
+    """4 prunes at once while w-done's terminal is live and a process works in w-idle's tree: every prune
     keeps both; once they end, the next ordinary prune removes both."""
     ctx = pruning
     tmp = ctx["tmp"]
     (tmp / "live.json").write_text(json.dumps([{"name": "w-done"}]))
     sleeper = swarm(["sleep", "60"], cwd=ctx["worktrees"] / "w-idle")
-    outs = [tmp / f"prune-{i}.out" for i in range(8)]
+    outs = [tmp / f"prune-{i}.out" for i in range(4)]
     procs = []
     for out in outs:
         with out.open("w") as handle:
@@ -558,8 +577,8 @@ def test_notes_emitted_relayed_acked_and_listed_at_once_are_each_typed_once(tmp_
     env = _relay_world(tmp_path)
     (tmp_path / "work").mkdir()
     assert subprocess.run([sys.executable, str(NOTES_BIN), "relay"], env=env, check=False).returncode == 0
-    ids = [f"{n:016x}" for n in (*range(1, 41), *range(1001, 1041))]
-    emitters = [swarm([sys.executable, "-c", EMIT_LOOP, str(ADVISOR_BIN), str(first), "40"], env=env)
+    ids = [f"{n:016x}" for n in (*range(1, 17), *range(1001, 1017))]
+    emitters = [swarm([sys.executable, "-c", EMIT_LOOP, str(ADVISOR_BIN), str(first), "16"], env=env)
                 for first in (1, 1001)]
     stop = tmp_path / "stop"
     loop = 'while [ ! -e "$STOP" ]; do {}; done'

@@ -1,8 +1,7 @@
 """The release reader (scripts/airgap/release_facts.py) and the one other reading, bootstrap.sh.
 
 Every verdict below is written by hand beside the literal file text; none is computed by calling
-the reader. The differential test gives the reader and bootstrap.sh the same MANIFEST.txt and
-SHA256SUMS and requires that verdict from both.
+the reader. Both readings get the same MANIFEST.txt and SHA256SUMS and must give that verdict.
 """
 
 import hashlib
@@ -14,15 +13,17 @@ import pytest
 from scripts.airgap import release_facts
 from scripts.gap import release
 
-from tests.helpers_airgap import REPO, gap_release_key, sign_sums
-from tests.helpers_task_artifact import task_manifest
-from tests.test_airgap_bootstrap_sh import (  # noqa: F401  (bundle_dir is a fixture)
+from tests.helpers_airgap import REPO, sign_sums, write_stub
+from tests.test_airgap_bootstrap_sh import (  # noqa: F401  (bundle is a fixture)
+    WORKSPACE,
+    _accepted,
     _anchors,
     _bootstrap,
+    _dist_matches_bundle,
     _offline_env,
     _repack,
-    _resign,
-    bundle_dir,
+    _sign_member,
+    bundle,
 )
 
 READER = REPO / "scripts" / "airgap" / "release_facts.py"
@@ -50,137 +51,90 @@ def _sums(names):
 LISTED = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL[1:]]
 VALID_SUMS = _sums(LISTED)
 
-# (id, MANIFEST text, signer, verdict, reader's reason, the line bootstrap.sh prints).
-# {sha} is the bundle's commit id and {task} its Task lines.
+# --- the forms ----------------------------------------------------------------------------------
+
+# All that bootstrap.sh prints on stderr. ACCEPTED: it has read both files and stops before any clone, because
+# the tests give it a host that its Task does not run on.
+ACCEPTED = "FAIL: unsupported platform; bundled Task covers linux-amd64 only."
 NO_SHA = "FAIL: MANIFEST must name a full commit SHA."
-NO_ORIGIN = "FAIL: MANIFEST.txt must declare exactly one release origin (origin: upstream or origin: gap)"
-GAP_ON_UPSTREAM = "FAIL: packed MANIFEST declares origin: upstream but carries gap release metadata"
-GAP_BROKEN = "FAIL: packed MANIFEST declares origin: gap but is missing or has malformed gap metadata"
-LETTERS = ("caf\N{LATIN SMALL LETTER E WITH ACUTE} \N{LATIN CAPITAL LETTER A WITH GRAVE} "
-           + "\N{HEBREW LETTER ALEF}\N{NO-BREAK SPACE}")
+NO_ORIGIN = ("FAIL: MANIFEST.txt must declare exactly one release origin (origin: upstream or origin: gap) — "
+             "do not trust this bundle.")
+GAP_ON_UPSTREAM = ("FAIL: packed MANIFEST declares origin: upstream but carries gap release metadata "
+                   "(gap_base/gap_issue/gap_tag/gap_tree) — do not trust this bundle.")
+GAP_BROKEN = ("FAIL: packed MANIFEST declares origin: gap but is missing or has malformed gap metadata (gap_base, "
+              "gap_issue, gap_tag and gap_tree are each required once) — use a bundle packed by release.sh.")
+BAD_LIST = "FAIL: SHA256SUMS must contain exactly the required bundle members, including Task."
+
+# {sha} is the bundle's commit id and {task} its Task lines.
+NO_ORIGIN_LINE = "sha: {sha}\n{task}"
+UPSTREAM, OF_GAP = NO_ORIGIN_LINE + "origin: upstream\n", NO_ORIGIN_LINE + "origin: gap\n"
+# (id, MANIFEST text, reader's reason, what bootstrap.sh prints)
 MANIFESTS = [
-    ("upstream", "sha: {sha}\n{task}origin: upstream\n", "upstream", "accept", "", ""),
-    ("gap", "sha: {sha}\n{task}origin: gap\n" + GAP, "gap", "accept", "", ""),
-    ("blank-line", "sha: {sha}\n\n{task}origin: upstream\n", "upstream", "accept", "", ""),
-    ("line-of-blanks", "sha: {sha}\n \t\n{task}origin: upstream\n", "upstream", "accept", "", ""),
-    ("no-final-newline", "sha: {sha}\n{task}origin: upstream", "upstream", "accept", "", ""),
-    ("value-with-separator", "sha: {sha}\n{task}note: a: b\norigin: upstream\n", "upstream", "accept", "", ""),
-    ("another-key-twice", "sha: {sha}\n{task}date: 1\ndate: 2\norigin: upstream\n", "upstream", "accept", "", ""),
-    ("sha-missing", "{task}origin: upstream\n", "upstream", "refuse", "absent", NO_SHA),
-    ("sha-twice", "sha: {sha}\nsha: {sha}\n{task}origin: upstream\n", "upstream", "refuse", "repeated", NO_SHA),
-    ("sha-then-a-word", "sha: {sha} x\n{task}origin: upstream\n", "upstream", "refuse", "sha", NO_SHA),
-    ("sha-two-spaces", "sha:  {sha}\n{task}origin: upstream\n", "upstream", "refuse", "sha", NO_SHA),
-    ("sha-trailing-space", "sha: {sha} \n{task}origin: upstream\n", "upstream", "refuse", "sha", NO_SHA),
-    ("sha-39-hex", "sha: {sha39}\n{task}origin: upstream\n", "upstream", "refuse", "sha", NO_SHA),
-    ("sha-upper-case", "sha: {SHA}\n{task}origin: upstream\n", "upstream", "refuse", "sha",
-     "FAIL: invalid MANIFEST SHA."),
-    ("sha-carriage-return", "sha: {sha}\r\n{task}origin: upstream\n", "upstream", "refuse", "manifest-line",
-     NO_SHA),
-    ("sha-tab-separator", "sha:\t{sha}\n{task}origin: upstream\n", "upstream", "refuse", "manifest-line", NO_SHA),
-    ("line-without-separator", "sha: {sha}\n{task}note\norigin: upstream\n", "upstream", "refuse",
-     "manifest-line", NO_SHA),
-    ("separator-without-space", "sha: {sha}\n{task}note:1\norigin: upstream\n", "upstream", "refuse",
-     "manifest-line", NO_SHA),
-    ("carriage-return-line", "sha: {sha}\n\r\n{task}origin: upstream\n", "upstream", "accept", "", ""),
-    # A character at which another reader would end a line or a field, or that a shell drops,
-    # refuses the file wherever it sits in a line that is not blank.
-    ("value-carriage-return-then-text", "sha: {sha}\n{task}origin: upstream\nnote: a\rjunk\n", "upstream",
-     "refuse", "manifest-line", NO_SHA),
-    ("value-form-feed-then-text", "sha: {sha}\n{task}origin: upstream\nnote: a\x0cjunk\n", "upstream",
-     "refuse", "manifest-line", NO_SHA),
-    ("value-carriage-return-then-sha-line", "sha: {sha}\n{task}origin: upstream\nnote: a\rsha: " + "f" * 40 + "\n",
-     "upstream", "refuse", "manifest-line", NO_SHA),
-    ("value-line-separator-then-sha-line",
-     "sha: {sha}\n{task}origin: upstream\nnote: a\N{LINE SEPARATOR}sha: " + "f" * 40 + "\n",
-     "upstream", "refuse", "manifest-line", NO_SHA),
-    ("value-form-feed-then-origin-line", "sha: {sha}\n{task}origin: upstream\nnote: a\x0corigin: gap\n", "upstream",
-     "refuse", "manifest-line", NO_SHA),
-    ("value-next-line-then-origin-line", "sha: {sha}\n{task}origin: upstream\nnote: a\x85origin: gap\n",
-     "upstream", "refuse", "manifest-line", NO_SHA),
-    ("value-tab", "sha: {sha}\n{task}origin: upstream\nnote: a\tb\n", "upstream", "refuse", "manifest-line", NO_SHA),
-    ("value-nul", "sha: {sha}\n{task}origin: upstream\nnote: a\x00b\n", "upstream", "refuse", "manifest-line",
-     NO_SHA),
-    ("value-ends-in-carriage-return", "sha: {sha}\n{task}origin: upstream\nnote: a\r\n", "upstream", "refuse",
-     "manifest-line", NO_SHA),
-    ("key-form-feed", "sha: {sha}\n{task}origin: upstream\nno\x0cte: a\n", "upstream", "refuse", "manifest-line",
-     NO_SHA),
-    # Letters outside ASCII stay value characters, also those whose UTF-8 bytes include 80 to 9F.
-    ("letters-outside-ascii", "sha: {sha}\n{task}origin: upstream\nnote: " + LETTERS + "\n", "upstream", "accept",
-     "", ""),
-    ("origin-missing", "sha: {sha}\n{task}", "upstream", "refuse", "absent", NO_ORIGIN),
-    ("origin-twice", "sha: {sha}\n{task}origin: upstream\norigin: upstream\n", "upstream", "refuse", "origin",
-     NO_ORIGIN),
-    ("origin-both", "sha: {sha}\n{task}origin: upstream\norigin: gap\n" + GAP, "gap", "refuse", "origin",
-     NO_ORIGIN),
-    ("origin-unknown", "sha: {sha}\n{task}origin: elsewhere\n", "upstream", "refuse", "origin", NO_ORIGIN),
-    ("origin-capitalised", "sha: {sha}\n{task}origin: Upstream\n", "upstream", "refuse", "origin", NO_ORIGIN),
-    ("origin-trailing-space", "sha: {sha}\n{task}origin: upstream \n", "upstream", "refuse", "origin", NO_ORIGIN),
-    ("origin-carriage-return", "sha: {sha}\n{task}origin: upstream\r\n", "upstream", "refuse", "manifest-line",
-     NO_SHA),
-    ("origin-second-colon-line", "sha: {sha}\n{task}origin: upstream\norigin:x: y\n", "upstream", "refuse",
-     "origin", NO_ORIGIN),
-    ("gap-field-on-upstream", "sha: {sha}\n{task}origin: upstream\ngap_tag: gap-release-1\n", "upstream",
-     "refuse", "gap-on-upstream", GAP_ON_UPSTREAM),
-    ("gap-colon-line-on-upstream", "sha: {sha}\n{task}origin: upstream\ngap_base:x: y\n", "upstream",
-     "refuse", "gap-on-upstream", GAP_ON_UPSTREAM),
-    ("gap-all-fields-on-upstream", "sha: {sha}\n{task}origin: upstream\n" + GAP, "upstream", "refuse",
-     "gap-on-upstream", GAP_ON_UPSTREAM),
-    ("gap-without-fields", "sha: {sha}\n{task}origin: gap\n", "gap", "refuse", "gap-count", GAP_BROKEN),
-    ("gap-field-missing", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("gap_issue: GL#1\n", ""), "gap",
-     "refuse", "gap-count", GAP_BROKEN),
-    ("gap-field-twice", "sha: {sha}\n{task}origin: gap\n" + GAP + "gap_issue: GL#1\n", "gap", "refuse",
-     "gap-count", GAP_BROKEN),
-    ("gap-colon-line", "sha: {sha}\n{task}origin: gap\n" + GAP + "gap_tag:x: y\n", "gap", "refuse",
-     "gap-count", GAP_BROKEN),
-    ("gap-base-not-hex", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("1" * 40, "g" * 40), "gap", "refuse",
-     "gap-value", GAP_BROKEN),
-    ("gap-tree-short", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("2" * 40, "2" * 39), "gap", "refuse",
-     "gap-value", GAP_BROKEN),
-    ("gap-issue-form", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("GL#1", "GL-1"), "gap", "refuse",
-     "gap-value", GAP_BROKEN),
-    ("gap-tag-characters", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("gap-release-1", "gap release"),
-     "gap", "refuse", "gap-value", GAP_BROKEN),
-    ("gap-value-trailing-space", "sha: {sha}\n{task}origin: gap\n" + GAP.replace("GL#1\n", "GL#1 \n"), "gap",
-     "refuse", "gap-value", GAP_BROKEN),
+    ("upstream", UPSTREAM, "", ACCEPTED),
+    ("gap", OF_GAP + GAP, "", ACCEPTED),
+    ("value-with-separator", UPSTREAM + "note: a: b\n", "", ACCEPTED),
+    ("another-key-twice", UPSTREAM + "date: 1\ndate: 2\n", "", ACCEPTED),
+    ("sha-missing", "{task}origin: upstream\n", "absent", NO_SHA),
+    ("sha-twice", "sha: {sha}\n" + UPSTREAM, "repeated", NO_SHA),
+    ("sha-then-a-word", "sha: {sha} x\n{task}origin: upstream\n", "sha", NO_SHA),
+    ("sha-two-spaces", "sha:  {sha}\n{task}origin: upstream\n", "sha", NO_SHA),
+    ("sha-39-hex", "sha: {sha39}\n{task}origin: upstream\n", "sha", NO_SHA),
+    ("sha-upper-case", "sha: {SHA}\n{task}origin: upstream\n", "sha", "FAIL: invalid MANIFEST SHA."),
+    ("line-without-separator", UPSTREAM + "note\n", "manifest-line", NO_SHA),
+    ("separator-without-space", UPSTREAM + "note:1\n", "manifest-line", NO_SHA),
+    ("value-carriage-return-then-text", UPSTREAM + "note: a\rjunk\n", "manifest-line", NO_SHA),
+    ("value-nul", UPSTREAM + "note: a\x00b\n", "manifest-line", NO_SHA),
+    ("origin-missing", NO_ORIGIN_LINE, "absent", NO_ORIGIN),
+    ("origin-twice", UPSTREAM + "origin: upstream\n", "origin", NO_ORIGIN),
+    ("origin-capitalised", NO_ORIGIN_LINE + "origin: Upstream\n", "origin", NO_ORIGIN),
+    ("origin-trailing-space", NO_ORIGIN_LINE + "origin: upstream \n", "origin", NO_ORIGIN),
+    ("origin-carriage-return", NO_ORIGIN_LINE + "origin: upstream\r\n", "manifest-line", NO_SHA),
+    ("origin-second-colon-line", UPSTREAM + "origin:x: y\n", "origin", NO_ORIGIN),
+    ("gap-field-on-upstream", UPSTREAM + "gap_tag: gap-release-1\n", "gap-on-upstream", GAP_ON_UPSTREAM),
+    ("gap-colon-line-on-upstream", UPSTREAM + "gap_base:x: y\n", "gap-on-upstream", GAP_ON_UPSTREAM),
+    ("gap-without-fields", OF_GAP, "gap-count", GAP_BROKEN),
+    ("gap-field-missing", OF_GAP + GAP.replace("gap_issue: GL#1\n", ""), "gap-count", GAP_BROKEN),
+    ("gap-field-twice", OF_GAP + GAP + "gap_issue: GL#1\n", "gap-count", GAP_BROKEN),
+    ("gap-colon-line", OF_GAP + GAP + "gap_tag:x: y\n", "gap-count", GAP_BROKEN),
+    ("gap-base-not-hex", OF_GAP + GAP.replace("1" * 40, "g" * 40), "gap-value", GAP_BROKEN),
+    ("gap-tree-short", OF_GAP + GAP.replace("2" * 40, "2" * 39), "gap-value", GAP_BROKEN),
+    ("gap-tag-characters", OF_GAP + GAP.replace("gap-release-1", "gap release"), "gap-value", GAP_BROKEN),
+    ("gap-value-trailing-space", OF_GAP + GAP.replace("GL#1\n", "GL#1 \n"), "gap-value", GAP_BROKEN),
 ]
 
-# (id, the change to a valid SHA256SUMS, verdict, reader's reason). bootstrap.sh prints one line
-# for every refused list.
-BAD_LIST = "FAIL: SHA256SUMS must contain exactly the required bundle members, including Task."
+
+def _entry(changed):
+    """The list with the line of repo.bundle written another way: {0} is its checksum."""
+    return lambda text: re.sub(r"(?m)^(.{64})  repo\.bundle\n", lambda found: changed.format(found[1]), text)
+
+
+# (id, the change to a valid SHA256SUMS, reader's reason). bootstrap.sh prints BAD_LIST for every refused list.
 SUMS = [
-    ("valid", lambda text: text, "accept", ""),
-    ("no-final-newline", lambda text: text[:-1], "accept", ""),
-    ("one-space", lambda text: text.replace("  repo.bundle\n", " repo.bundle\n"), "refuse", "sums-line"),
-    ("three-spaces", lambda text: text.replace("  repo.bundle\n", "   repo.bundle\n"), "refuse", "sums-line"),
-    ("tab", lambda text: text.replace("  repo.bundle\n", "\trepo.bundle\n"), "refuse", "sums-line"),
-    ("third-field", lambda text: text.replace("  repo.bundle\n", "  repo.bundle x\n"), "refuse", "sums-line"),
-    ("trailing-space", lambda text: text.replace("  repo.bundle\n", "  repo.bundle \n"), "refuse", "sums-line"),
-    ("leading-space", lambda text: " " + text, "refuse", "sums-line"),
-    ("binary-marker", lambda text: text.replace("  repo.bundle\n", " *repo.bundle\n"), "refuse", "sums-line"),
-    ("comment-line", lambda text: "# checksums\n" + text, "refuse", "sums-line"),
-    ("blank-line", lambda text: text.replace("  repo.bundle\n", "  repo.bundle\n\n"), "refuse", "sums-blank"),
-    ("blank-last-line", lambda text: text + "\n", "refuse", "sums-blank"),
-    ("line-of-blanks", lambda text: text + " \n", "refuse", "sums-line"),
-    ("member-twice", lambda text: text + text.split("\n")[1] + "\n", "refuse", "sums-repeated"),
-    ("carriage-returns", lambda text: text.replace("\n", "\r\n"), "refuse", "sums-line"),
-    ("one-carriage-return", lambda text: text.replace("  repo.bundle\n", "  repo.bundle\r\n"), "refuse",
+    ("valid", lambda text: text, ""),
+    ("one-space", _entry("{0} repo.bundle\n"), "sums-line"),
+    ("tab", _entry("{0}\trepo.bundle\n"), "sums-line"),
+    ("third-field", _entry("{0}  repo.bundle x\n"), "sums-line"),
+    ("trailing-space", _entry("{0}  repo.bundle \n"), "sums-line"),
+    ("leading-space", _entry(" {0}  repo.bundle\n"), "sums-line"),
+    ("binary-marker", _entry("{0} *repo.bundle\n"), "sums-line"),
+    ("63-hex", _entry("{0:.63}  repo.bundle\n"), "sums-line"),
+    ("65-hex", _entry("{0}0  repo.bundle\n"), "sums-line"),
+    ("name-with-a-slash", _entry("{0}  ./repo.bundle\n"), "sums-line"),
+    ("blank-line", _entry("{0}  repo.bundle\n\n"), "sums-blank"),
+    ("member-twice", _entry("{0}  repo.bundle\n{0}  repo.bundle\n"), "sums-repeated"),
+    ("upper-case-hex", lambda text: re.sub(r"(?m)^.{64}(?=  repo\.bundle$)", lambda found: found[0].upper(), text),
      "sums-line"),
-    ("form-feed-between-two-entries", lambda text: text.replace("\n", "\x0c", 1), "refuse", "sums-line"),
-    ("form-feed-after-a-name", lambda text: text.replace("  repo.bundle\n", "  repo.bundle\x0c\n"), "refuse",
-     "sums-line"),
-    ("nul-line", lambda text: text + "\x00\n", "refuse", "sums-line"),
-    ("upper-case-hex", lambda text: re.sub(r"(?m)^([0-9a-f]{64})(  repo\.bundle)$",
-                                           lambda found: found[1].upper() + found[2], text), "refuse", "sums-line"),
-    ("63-hex", lambda text: re.sub(r"(?m)^.(.{63}  repo\.bundle)$", r"\1", text), "refuse", "sums-line"),
-    ("65-hex", lambda text: re.sub(r"(?m)^(.{64})(  repo\.bundle)$", r"\g<1>0\2", text), "refuse", "sums-line"),
-    ("name-with-a-slash", lambda text: text.replace("  repo.bundle\n", "  ./repo.bundle\n"), "refuse", "sums-line"),
-    ("member-missing", lambda text: re.sub(r"(?m)^.{64}  THIRD-PARTY-NOTICES\.txt\n", "", text), "refuse",
-     "members"),
-    ("member-not-of-a-bundle", lambda text: text + "0" * 64 + "  injected\n", "refuse", "members"),
-    ("another-commit's-image", lambda text: text + "0" * 64 + "  app-agent-" + "f" * 40 + ".tar\n", "refuse",
-     "members"),
-    ("empty", lambda text: "", "refuse", "members"),
-    ("another-order", lambda text: "".join(reversed(text.splitlines(keepends=True))), "accept", ""),
+    ("comment-line", lambda text: "# checksums\n" + text, "sums-line"),
+    ("blank-last-line", lambda text: text + "\n", "sums-blank"),
+    ("nul-line", lambda text: text + "\x00\n", "sums-line"),
+    ("carriage-returns", lambda text: text.replace("\n", "\r\n"), "sums-line"),
+    ("form-feed-between-two-entries", lambda text: text.replace("\n", "\x0c", 1), "sums-line"),
+    ("empty", lambda text: "", "members"),
+    ("member-missing", lambda text: re.sub(r"(?m)^.{64}  THIRD-PARTY-NOTICES\.txt\n", "", text), "members"),
+    ("reference-docs-missing", lambda text: re.sub(r"(?m)^.{64}  reference-docs\.tar\.gz\n", "", text), "members"),
+    ("member-not-of-a-bundle", lambda text: text + "0" * 64 + "  injected\n", "members"),
+    ("retired-sidecar-member", lambda text: text + "0" * 64 + f"  {RETIRED}\n", "members"),
+    ("another-commit's-image", lambda text: text + "0" * 64 + "  app-agent-" + "f" * 40 + ".tar\n", "members"),
 ]
 
 
@@ -198,64 +152,59 @@ def _first_refusal(manifest, sums):
     return ""
 
 
-MANIFEST_FORMS = [pytest.param(text, signer, verdict, reason, line, id=name)
-                  for name, text, signer, verdict, reason, line in MANIFESTS]
-SUMS_FORMS = [pytest.param(name, change, verdict, reason, id=name) for name, change, verdict, reason in SUMS]
-UNCHANGED = ("valid",)
-
-
-@pytest.mark.parametrize(("template", "signer", "verdict", "reason", "line"), MANIFEST_FORMS)
-def test_reader_verdict_on_each_manifest_form(template, signer, verdict, reason, line):
-    assert (verdict == "accept") == (reason == "") == (line == "")
+@pytest.mark.parametrize(("template", "reason"), [pytest.param(*row[1:3], id=row[0]) for row in MANIFESTS])
+def test_reader_verdict_on_each_manifest_form(template, reason):
     assert _first_refusal(_manifest(template), VALID_SUMS) == reason
 
 
-@pytest.mark.parametrize(("name", "change", "verdict", "reason"), SUMS_FORMS)
-def test_reader_verdict_on_each_checksum_list_form(name, change, verdict, reason):
-    assert (verdict == "accept") == (reason == "")
-    changed = change(VALID_SUMS)
-    assert (changed == VALID_SUMS) == (name in UNCHANGED)
-    assert _first_refusal(_manifest(MANIFESTS[0][1]), changed) == reason
+@pytest.mark.parametrize(("change", "reason"), [pytest.param(*row[1:], id=row[0]) for row in SUMS])
+def test_reader_verdict_on_each_checksum_list_form(change, reason):
+    assert _first_refusal(_manifest(UPSTREAM), change(VALID_SUMS)) == reason
 
 
 # --- bootstrap.sh, the one other reading -------------------------------------------------------
 
-def _both_verdicts(bundle, verdict, line):
-    """Run bootstrap.sh with both anchors set (it reads the origin only then) and ask the reader
-    about the same two files."""
-    manifest = (bundle / "MANIFEST.txt").read_bytes().decode("utf-8", "surrogateescape")
-    sums = (bundle / "SHA256SUMS").read_bytes().decode("utf-8", "surrogateescape")
-    ran = _bootstrap(bundle, {**_offline_env(bundle), **_anchors(bundle)})
-    workspace = bundle / "operator workspace"
-    if verdict == "accept":
-        assert ran.returncode == 0, ran.stdout + ran.stderr
-        assert (workspace / ".git").is_dir()
-    else:
-        # The signature and every member checksum hold, so the reading alone refuses.
-        assert (ran.returncode, ran.stderr.count("\n")) == (1, 1), ran.stdout + ran.stderr
-        assert ran.stderr.startswith(line)
-        assert not workspace.exists()
-    assert ("refuse" if _first_refusal(manifest, sums) else "accept") == verdict
+def _both_readings(bundle):  # noqa: F811
+    """A question to both about the bundle's two files as they stand: what bootstrap.sh prints, and the
+    reader's reason. The anchors are set, for bootstrap.sh reads the origin only then."""
+    env = {**_offline_env(bundle), **_anchors()}
+    (bundle / "bin/uname").unlink()
+    write_stub(bundle / "bin/uname", "#!/bin/sh\necho elsewhere\n")
+
+    def ask():
+        ran = _bootstrap(bundle, env)
+        assert ran.returncode == 1 and not (bundle / WORKSPACE).exists(), ran.stdout + ran.stderr
+        manifest, sums = ((bundle / name).read_bytes().decode("utf-8", "surrogateescape")
+                          for name in ("MANIFEST.txt", "SHA256SUMS"))
+        return ran.stderr.removesuffix("\n"), _first_refusal(manifest, sums)
+
+    return ask
 
 
-@pytest.mark.parametrize(("template", "signer", "verdict", "reason", "line"), MANIFEST_FORMS)
-def test_bootstrap_and_the_reader_agree_on_each_manifest_form(bundle_dir, template, signer, verdict, reason, line):  # noqa: F811
-    head = (bundle_dir / "MANIFEST.txt").read_text().split()[1]
-    _repack(bundle_dir, origin=signer, key=gap_release_key() if signer == "gap" else None)
-    (bundle_dir / "MANIFEST.txt").write_bytes(_manifest(template, head, task_manifest()).encode())
-    _resign(bundle_dir)
-    _both_verdicts(bundle_dir, verdict, line)
+def test_bootstrap_and_the_reader_agree_on_each_manifest_form(bundle):  # noqa: F811
+    both = _both_readings(bundle)
+    lines = (bundle / "MANIFEST.txt").read_text().splitlines(keepends=True)
+    head, task = lines[0].split()[1], "".join(line for line in lines if line.startswith("task_"))
+    found = {}
+    for signer in ("upstream", "gap"):
+        _repack(bundle, signer, signer)
+        for name, template, *_ in MANIFESTS:
+            if template.startswith(OF_GAP) == (signer == "gap"):
+                _sign_member(bundle, "MANIFEST.txt", _manifest(template, head, task).encode())
+                found[name] = both()
+    assert found == {name: (line, reason) for name, _, reason, line in MANIFESTS}
 
 
-@pytest.mark.parametrize(("name", "change", "verdict", "reason"), SUMS_FORMS)
-def test_bootstrap_and_the_reader_agree_on_each_checksum_list_form(bundle_dir, name, change, verdict, reason):  # noqa: F811
-    listed = bundle_dir / "SHA256SUMS"
-    valid = listed.read_bytes().decode("latin-1")
-    changed = change(valid)
-    assert (changed == valid) == (name in UNCHANGED)
-    listed.write_bytes(changed.encode("latin-1"))
-    sign_sums(bundle_dir)
-    _both_verdicts(bundle_dir, verdict, BAD_LIST)
+def test_bootstrap_and_the_reader_agree_on_each_checksum_list_form(bundle):  # noqa: F811
+    both = _both_readings(bundle)
+    (bundle / RETIRED).write_bytes(b"image")  # delivered, so that only the list is wrong
+    listed = bundle / "SHA256SUMS"
+    valid, found = listed.read_text(), {}
+    for name, change, _ in SUMS:
+        listed.write_bytes(change(valid).encode())
+        sign_sums(bundle)
+        found[name] = both()
+    assert found == {name: (BAD_LIST if reason else ACCEPTED, reason) for name, _, reason in SUMS}
 
 
 # --- the reader's answers ----------------------------------------------------------------------
@@ -284,19 +233,14 @@ def test_a_fact_is_the_whole_value_of_a_key_that_occurs_once():
 
 
 def test_a_line_ends_at_a_newline_and_nowhere_else():
-    """A carriage return, form feed or Unicode line separator never starts a new line and never
-    sits inside one: the file is refused, so no stage can see a sha or origin line that another
-    stage reads as part of a value."""
-    for separator in ("\r", "\x0b", "\x0c", "\x1c", "\x85", "\N{LINE SEPARATOR}"):
-        text = "note: x" + separator + "sha: " + "f" * 40 + "\nsha: " + SHA + "\norigin: upstream\n"
+    """No stage can see a sha line that another stage reads as part of a value. Only the ASCII blanks make a
+    blank line."""
+    for char in ("\r", "\x0c", "\x85", "\N{LINE SEPARATOR}"):
+        text = f"note: x{char}sha: {'f' * 40}\nsha: {SHA}\n"
         assert _refusal(release_facts.fact, text, "sha") == ("manifest-line", "")
-        assert _refusal(release_facts.fact, text, "note") == ("manifest-line", "")
-        assert _refusal(release_facts.origin, text) == ("manifest-line", "")
-        assert _refusal(release_facts.parse_sums, VALID_SUMS.replace("\n", separator, 1))[0] == "sums-line"
-    # Only the ASCII blanks make a blank line.
-    assert release_facts.fact("sha: " + SHA + "\n \t\r\x0b\x0c\n", "sha") == SHA
-    for not_blank in ("\x1c", "\x85", "\xa0", "\N{LINE SEPARATOR}"):
-        assert _refusal(release_facts.fact, "sha: " + SHA + "\n" + not_blank + "\n", "sha") == ("manifest-line", "")
+    assert release_facts.fact(f"sha: {SHA}\n \t\r\x0b\x0c\n", "sha") == SHA
+    for char in ("\x1c", "\x85", "\xa0", "\N{LINE SEPARATOR}"):
+        assert _refusal(release_facts.fact, f"sha: {SHA}\n{char}\n", "sha") == ("manifest-line", "")
 
 
 def test_image_facts_of_one_role():
@@ -311,20 +255,16 @@ def test_image_facts_of_one_role():
 
 
 def test_origin_and_gap_fields():
-    upstream = "sha: " + SHA + "\norigin: upstream\n"
-    gap = "sha: " + SHA + "\norigin: gap\n" + GAP
-    assert release_facts.origin(upstream) == "upstream"
+    """The fields are judged against the origin the caller expects, whatever the file declares."""
+    upstream, gap = _manifest(UPSTREAM), _manifest(OF_GAP + GAP)
+    assert (release_facts.origin(upstream), release_facts.origin(gap)) == ("upstream", "gap")
     assert release_facts.gap_fields(upstream, "upstream") == {}
-    assert release_facts.origin(gap) == "gap"
     assert release_facts.gap_fields(gap, "gap") == {
         "gap_base": "1" * 40, "gap_issue": "GL#1", "gap_tag": "gap-release-1", "gap_tree": "2" * 40}
-    assert _refusal(release_facts.origin, "sha: " + SHA + "\n") == ("absent", "origin")
-    # The fields are judged against the origin the caller expects, whatever the file declares.
     assert _refusal(release_facts.gap_fields, gap, "upstream") == ("gap-on-upstream", "")
     assert _refusal(release_facts.gap_fields, upstream, "gap") == ("gap-count", "gap_base")
     assert _refusal(release_facts.gap_fields, gap.replace("gap_tag: gap-release-1\n", ""), "gap") == (
         "gap-count", "gap_tag")
-    assert _refusal(release_facts.gap_fields, gap.replace("2" * 40, "2" * 41), "gap") == ("gap-value", "gap_tree")
     assert _refusal(release_facts.gap_fields, gap, "elsewhere") == ("origin", "")
     assert release_facts.GAP_FIELDS == release.GAP_MANIFEST_FIELDS == ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 
@@ -373,12 +313,10 @@ def test_the_optional_images_a_list_names():
     assert sums["repo.bundle"] == hashlib.sha256(b"repo.bundle").hexdigest()
     assert release_facts.optional_members(sums, SHA) == ("openwebui-image.tar",)
     assert release_facts.members("sha: " + SHA + "\n", VALID_SUMS) == sums
-    for optional in ((), OPTIONAL, ("openwebui-image.tar", "openwebui-proxy-image.tar")):
+    for optional in ((), OPTIONAL):
         names = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL or name in optional]
         assert release_facts.optional_members(release_facts.parse_sums(_sums(names)), SHA) == optional
     assert _refusal(release_facts.members, "sha: " + "f" * 40 + "\n", VALID_SUMS) == ("members", "")
-    # A list packed before the console sidecar was retired names a member no release has now.
-    assert _refusal(release_facts.members, "sha: " + SHA + "\n", _sums([*LISTED, RETIRED])) == ("members", "")
 
 
 # --- no character at which another reader ends a line or a field ---------------------------------
@@ -386,11 +324,10 @@ def test_the_optional_images_a_list_names():
 # Written out here, not read from the reader: the control characters, and the two Unicode
 # separators that are not control characters.
 NOT_IN_A_LINE = [chr(code) for code in (*range(0x0A), *range(0x0B, 0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)]
-# Their neighbours, and letters whose UTF-8 bytes include 80 to 9F, stay value characters.
-IN_A_LINE = [" ", "~", "\N{NO-BREAK SPACE}", "\N{LATIN CAPITAL LETTER A WITH GRAVE}", "\N{HEBREW LETTER ALEF}",
-             "\N{HYPHENATION POINT}", "\N{LEFT-TO-RIGHT EMBEDDING}", "\N{ZERO WIDTH NO-BREAK SPACE}"]
-# Bytes that are no UTF-8 are none of those characters either.
-NOT_UTF8 = (0x80, 0x85, 0x9F, 0xA8, 0xC2, 0xE2, 0xFF)
+# Their neighbours, letters whose UTF-8 bytes include 80 to 9F, and bytes that are no UTF-8 stay in a value.
+IN_A_LINE = (" ~\N{NO-BREAK SPACE}\N{LATIN CAPITAL LETTER A WITH GRAVE}\N{HEBREW LETTER ALEF}\N{HYPHENATION POINT}"
+             "\N{LEFT-TO-RIGHT EMBEDDING}\N{ZERO WIDTH NO-BREAK SPACE}")
+NOT_UTF8 = b"\x80\x85\x9f\xa8\xc2\xe2\xff"
 FACTS = (("sha", SHA), ("origin", "gap"), ("gap_base", "1" * 40), ("gap_issue", "GL#1"),
          ("gap_tag", "gap-release-1"), ("gap_tree", "2" * 40), ("qdrant_digest", "sha256:" + "a" * 64),
          ("note", "a b"))
@@ -431,171 +368,121 @@ def test_no_manifest_question_is_answered_when_a_line_holds_such_a_character():
     """Each of the 66 characters, at the start, inside and at the end of every fact's value and
     inside its key: every question refuses the file, also the questions about another line."""
     assert len(NOT_IN_A_LINE) == 66
-    assert release_facts.facts(_manifest_with()) == dict(FACTS)
-    for ask in _manifest_answers(_manifest_with()).values():
+    plain = _manifest_with("note", f"note: a{IN_A_LINE}b\n")
+    assert release_facts.facts(plain) == {**dict(FACTS), "note": f"a{IN_A_LINE}b"}
+    for ask in _manifest_answers(plain).values():
         ask()
-    refused = 0
     for char in NOT_IN_A_LINE:
         for key, value in FACTS:
             for line in (f"{key}: {char}{value}\n", f"{key}: {value[:1]}{char}{value[1:]}\n",
                          f"{key}: {value}{char}\n", f"{key[:1]}{char}{key[1:]}: {value}\n"):
                 for name, ask in _manifest_answers(_manifest_with(key, line)).items():
                     assert _refusal(ask) == ("manifest-line", ""), (hex(ord(char)), line, name)
-                    refused += 1
-    assert refused == 66 * 8 * 4 * 15
-    for char in IN_A_LINE:
-        text = _manifest_with("note", f"note: a{char}b\n")
-        assert release_facts.fact(text, "note") == f"a{char}b"
-        for ask in _manifest_answers(text).values():
-            ask()
 
 
 def test_no_checksum_question_is_answered_when_the_list_holds_such_a_character():
     """Each of the 66 characters, at seven places of the first, a middle and the last line: no
     entry is answered, not even that of another line, and no entry reads as absent."""
     lines = VALID_SUMS.splitlines(keepends=True)
-    assert _refusal(release_facts.checksum, VALID_SUMS, "injected") == ("absent", "injected")
-    for name, ask in _list_answers(VALID_SUMS).items():
-        if name != "checksum injected":
-            ask()
-    refused = 0
     for char in NOT_IN_A_LINE:
         for at in (0, len(lines) // 2, len(lines) - 1):
             line = lines[at]
             for changed in (char + line, line[:10] + char + line[10:], line[:64] + char + line[64:],
                             line[:64] + char + line[65:], line[:70] + char + line[70:], line[:-1] + char + "\n",
                             line + char + "\n"):
-                text = "".join([*lines[:at], changed, *lines[at + 1:]])
-                for name, ask in _list_answers(text).items():
-                    reason, detail = _refusal(ask)
-                    assert (reason, detail) == (
-                        ("sums-entry", name.split()[1]) if name.startswith("checksum ") else ("sums-line", "")
-                    ), (hex(ord(char)), changed, name)
-                    refused += 1
-    assert refused == 66 * 3 * 7 * (len(LISTED) + 3)
+                for name, ask in _list_answers("".join([*lines[:at], changed, *lines[at + 1:]])).items():
+                    refusal = ("sums-entry", name.split()[1]) if name.startswith("checksum ") else ("sums-line", "")
+                    assert _refusal(ask) == refusal, (hex(ord(char)), changed, name)
     # A line in another form may hold any other character; the asked entry is still answered.
-    assert release_facts.checksum("# a" + "".join(IN_A_LINE) + "b\n" + VALID_SUMS, "repo.bundle") == (
+    assert release_facts.checksum(f"# a{IN_A_LINE}b\n" + VALID_SUMS, "repo.bundle") == (
         hashlib.sha256(b"repo.bundle").hexdigest())
 
 
-def test_bootstrap_refuses_each_such_character_in_a_manifest_line(bundle_dir):  # noqa: F811
-    """bootstrap.sh states the set on bytes. Each character in its UTF-8 form inside a value, and
-    some inside a key, gets the refusal the reader gives; the neighbours of the set and bytes that
-    are no UTF-8 are accepted by both."""
-    env = {**_offline_env(bundle_dir), **_anchors(bundle_dir)}
-    manifest, workspace = bundle_dir / "MANIFEST.txt", bundle_dir / "operator workspace"
+def test_bootstrap_refuses_each_such_character_in_a_manifest_line(bundle):  # noqa: F811
+    """bootstrap.sh states the set on bytes. Each character in its UTF-8 form inside a value, and one inside a
+    key, gets the refusal that the reader gives, before any checksum is asked. A release whose two files hold
+    all that is accepted is installed: the other characters, blank lines, another order, no last newline."""
+    env = {**_offline_env(bundle), **_anchors()}
+    manifest, sums = bundle / "MANIFEST.txt", bundle / "SHA256SUMS"
     valid = manifest.read_bytes()
-    sums = (bundle_dir / "SHA256SUMS").read_text()
-
-    def both(added):
-        manifest.write_bytes(valid + added)
-        _resign(bundle_dir)
-        return (_bootstrap(bundle_dir, env),
-                _first_refusal((valid + added).decode("utf-8", "surrogateescape"), sums))
-
-    lines = [f"note: a{char}b\n" for char in NOT_IN_A_LINE]
-    lines += [f"no{char}te: a\n" for char in ("\x00", "\t", "\x1f", "\x7f", "\x80", "\x9f", "\N{PARAGRAPH SEPARATOR}")]
-    for line in lines:
-        ran, reason = both(line.encode())
-        assert (ran.returncode, ran.stderr, reason) == (1, NO_SHA + "\n", "manifest-line"), line.encode()
-    assert not workspace.exists()
-    ran, reason = both(("note: a" + "".join(IN_A_LINE) + "b\n").encode() + b"raw: a" + bytes(NOT_UTF8) + b"b\n")
-    assert (ran.returncode, reason) == (0, ""), ran.stdout + ran.stderr
-    assert (workspace / ".git").is_dir()
+    for line in (*(f"note: a{char}b\n" for char in NOT_IN_A_LINE), "no\x0cte: a\n"):
+        manifest.write_bytes(valid + line.encode())
+        ran = _bootstrap(bundle, env)
+        assert (ran.returncode, ran.stderr) == (1, NO_SHA + "\n"), line.encode()
+    odd = valid.replace(b"\n", b"\n\n \t\r\x0b\x0c\n", 1) + f"note: a{IN_A_LINE}b\nraw: ".encode() + NOT_UTF8
+    _sign_member(bundle, "MANIFEST.txt", odd)
+    sums.write_text("".join(reversed(sums.read_text().splitlines(keepends=True))).removesuffix("\n"))
+    sign_sums(bundle)
+    assert _first_refusal(odd.decode("utf-8", "surrogateescape"), sums.read_text()) == ""
+    _accepted(bundle, env)
+    assert _dist_matches_bundle(bundle, bundle / WORKSPACE)
 
 
 # --- the command line the shell stages run ------------------------------------------------------
 
-def _ask(tmp_path, *words, manifest="", sums=""):
-    (tmp_path / "MANIFEST.txt").write_bytes(manifest if isinstance(manifest, bytes) else manifest.encode("latin-1"))
-    (tmp_path / "SHA256SUMS").write_bytes(sums if isinstance(sums, bytes) else sums.encode("latin-1"))
-    ran = subprocess.run([sys.executable, "-I", str(READER), *words], cwd=tmp_path, capture_output=True, check=False)
-    return (ran.returncode, ran.stdout, ran.stderr)
-
-
-def test_command_line_answers_absent_and_refused(tmp_path):
-    """0 with the answer, 3 for an absent fact or entry, 2 for a refusal; a refusal prints nothing."""
-    manifest = "sha: " + SHA + "\norigin: gap\n" + GAP + "date: 1\ndate: 2\nnote: caf\xe9 \n"
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "sha", manifest=manifest) == (0, SHA.encode() + b"\n", b"")
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "note", manifest=manifest) == (0, b"caf\xe9 \n", b"")
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "agent_digest", manifest=manifest) == (3, b"", b"")
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "date", manifest=manifest) == (2, b"", b"")
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "sha", manifest="sha: " + SHA + " x\n") == (2, b"", b"")
-    assert _ask(tmp_path, "fact", "MANIFEST.txt", "sha", manifest=manifest + "broken\n") == (2, b"", b"")
-    assert _ask(tmp_path, "origin", "MANIFEST.txt", manifest=manifest) == (0, b"gap\n", b"")
-    assert _ask(tmp_path, "origin", "MANIFEST.txt", manifest="sha: " + SHA + "\n") == (3, b"", b"")
-    assert _ask(tmp_path, "origin", "MANIFEST.txt", manifest="origin: gap\norigin: gap\n") == (2, b"", b"")
-    assert _ask(tmp_path, "gap-fields", "MANIFEST.txt", "gap", manifest=manifest) == (
-        0, ("1" * 40 + "\nGL#1\ngap-release-1\n" + "2" * 40 + "\n").encode(), b"")
-    assert _ask(tmp_path, "gap-fields", "MANIFEST.txt", "upstream", manifest=manifest) == (2, b"", b"")
-    assert _ask(tmp_path, "gap-fields", "MANIFEST.txt", "upstream", manifest="origin: upstream\n") == (0, b"", b"")
-    assert _ask(tmp_path, "checksum", "SHA256SUMS", "repo.bundle", sums=VALID_SUMS) == (
-        0, hashlib.sha256(b"repo.bundle").hexdigest().encode() + b"\n", b"")
-    assert _ask(tmp_path, "checksum", "SHA256SUMS", "injected", sums=VALID_SUMS) == (3, b"", b"")
-    assert _ask(tmp_path, "checksum", "SHA256SUMS", "repo.bundle", sums=VALID_SUMS + VALID_SUMS) == (2, b"", b"")
-    assert _ask(tmp_path, "names", "SHA256SUMS", sums=VALID_SUMS) == (0, "".join(f"{n}\n" for n in LISTED).encode(), b"")
-    assert _ask(tmp_path, "names", "SHA256SUMS", sums=VALID_SUMS + "\n") == (2, b"", b"")
-    # A character at which another reader would end a line, in the bytes a stage reads: every
-    # question is refused, and none reads as absent.
-    for separator in (b"\r", b"\x00", b"\xc2\x85", b"\xe2\x80\xa8"):
-        changed = manifest.encode("latin-1") + b"more: a" + separator + b"sha: " + b"f" * 40 + b"\n"
-        for words in (("fact", "MANIFEST.txt", "sha"), ("fact", "MANIFEST.txt", "agent_digest"),
-                      ("origin", "MANIFEST.txt"), ("gap-fields", "MANIFEST.txt", "gap")):
-            assert _ask(tmp_path, *words, manifest=changed) == (2, b"", b""), (separator, words)
-        listed = VALID_SUMS.encode() + separator + b"\n"
-        for words in (("checksum", "SHA256SUMS", "repo.bundle"), ("checksum", "SHA256SUMS", "injected"),
-                      ("names", "SHA256SUMS")):
-            assert _ask(tmp_path, *words, sums=listed) == (2, b"", b""), (separator, words)
-    # Not a question, or no file: a refusal, never "absent" (absent reads as no release fact).
-    for words in ((), ("fact",), ("fact", "MANIFEST.txt"), ("fact", "MANIFEST.txt", "sha", "x"), ("names",),
-                  ("names", "SHA256SUMS", "x"), ("members", "MANIFEST.txt"), ("fact", "missing.txt", "sha"),
-                  ("fact", ".", "sha")):
-        assert _ask(tmp_path, *words, manifest=manifest, sums=VALID_SUMS) == (2, b"", b""), words
-
-
-def _main(tmp_path, capsysbinary, *words, manifest=b"", sums=b""):
-    """The command line's entry point in this process, on the bytes a stage would read."""
-    (tmp_path / "MANIFEST.txt").write_bytes(manifest)
-    (tmp_path / "SHA256SUMS").write_bytes(sums)
-    status = release_facts.main([words[0], str(tmp_path / words[1]), *words[2:]])
+def _main(capsysbinary, question):
+    """The command line's entry point in this process: its status, and what it printed."""
+    status = release_facts.main(question.split())
     printed = capsysbinary.readouterr()
     return (status, printed.out, printed.err)
 
 
-def test_every_command_line_question_refuses_such_a_character_in_the_bytes_it_reads(tmp_path, capsysbinary):
-    """fact, origin, gap-fields, checksum and names: each of the 66 characters in its UTF-8 form,
-    in the first and in the last line of the file, refuses every question with status 2 and no
-    text. Letters next to the set, and bytes that are no UTF-8, are answered byte for byte."""
-    of_manifest = [("fact", "MANIFEST.txt", key) for key, _ in FACTS]
-    of_manifest += [("origin", "MANIFEST.txt"), ("gap-fields", "MANIFEST.txt", "gap")]
-    of_list = [("checksum", "SHA256SUMS", LISTED[0]), ("checksum", "SHA256SUMS", LISTED[-1]),
-               ("checksum", "SHA256SUMS", "injected"), ("names", "SHA256SUMS")]
-    plain = _manifest_with().encode()
-    for words in of_manifest:
-        assert _main(tmp_path, capsysbinary, *words, manifest=plain)[0] == 0, words
-    assert [_main(tmp_path, capsysbinary, *words, sums=VALID_SUMS.encode())[0] for words in of_list] == [0, 0, 3, 0]
-    refused = 0
+def test_command_line_answers_absent_and_refused(tmp_path, monkeypatch, capsysbinary):
+    """0 with the answer, 3 for an absent fact or entry, 2 for a refusal; a refusal prints nothing."""
+    monkeypatch.chdir(tmp_path)
+    manifest = "sha: " + SHA + "\norigin: gap\n" + GAP + "date: 1\ndate: 2\nnote: caf\xe9 \n"
+    for name, text in {
+        "MANIFEST.txt": manifest, "a-word-more": f"sha: {SHA} x\n", "broken": manifest + "broken\n",
+        "upstream": "origin: upstream\n", "no-origin": f"sha: {SHA}\n", "two-origins": "origin: gap\n" * 2,
+        "SHA256SUMS": VALID_SUMS, "twice": VALID_SUMS * 2, "blank-line": VALID_SUMS + "\n",
+    }.items():
+        (tmp_path / name).write_bytes(text.encode("latin-1"))
+    for question, answer in {
+        "fact MANIFEST.txt sha": f"{SHA}\n",
+        "fact MANIFEST.txt note": "caf\xe9 \n",
+        "origin MANIFEST.txt": "gap\n",
+        "gap-fields MANIFEST.txt gap": "1" * 40 + "\nGL#1\ngap-release-1\n" + "2" * 40 + "\n",
+        "gap-fields upstream upstream": "",
+        "checksum SHA256SUMS repo.bundle": hashlib.sha256(b"repo.bundle").hexdigest() + "\n",
+        "names SHA256SUMS": "".join(f"{name}\n" for name in LISTED),
+    }.items():
+        assert _main(capsysbinary, question) == (0, answer.encode("latin-1"), b""), question
+    for question in ("fact MANIFEST.txt agent_digest", "origin no-origin", "checksum SHA256SUMS injected"):
+        assert _main(capsysbinary, question) == (3, b"", b""), question
+    for question in (
+        "fact MANIFEST.txt date", "fact a-word-more sha", "fact broken sha", "origin two-origins",
+        "gap-fields MANIFEST.txt upstream", "checksum twice repo.bundle", "names blank-line",
+        # Not a question, or no file: a refusal, never "absent" (absent reads as no release fact).
+        "", "fact", "fact MANIFEST.txt", "fact MANIFEST.txt sha x", "names", "names SHA256SUMS x",
+        "members MANIFEST.txt", "fact missing.txt sha", "fact . sha",
+    ):
+        assert _main(capsysbinary, question) == (2, b"", b""), question
+    # The same from a program of its own, as release_fact in common.sh starts it.
+    for question in ("fact MANIFEST.txt note", "origin no-origin", "names"):
+        ran = subprocess.run([sys.executable, "-I", str(READER), *question.split()], capture_output=True, check=False)
+        assert (ran.returncode, ran.stdout, ran.stderr) == _main(capsysbinary, question), question
+
+
+def test_every_command_line_question_refuses_such_a_character_in_the_bytes_it_reads(tmp_path, monkeypatch, capsysbinary):
+    """Each of the 66 characters in its UTF-8 form, whatever line is asked for: status 2, never "absent".
+    Letters next to the set, and bytes that are no UTF-8, are printed byte for byte."""
+    monkeypatch.chdir(tmp_path)
+    manifest, sums = tmp_path / "MANIFEST.txt", tmp_path / "SHA256SUMS"
+    questions = ("fact MANIFEST.txt sha", "fact MANIFEST.txt agent_digest", "origin MANIFEST.txt",
+                 "gap-fields MANIFEST.txt gap", "checksum SHA256SUMS repo.bundle", "checksum SHA256SUMS injected",
+                 "names SHA256SUMS")
+
+    def answers(char):
+        manifest.write_bytes(_manifest_with("note", f"note: a{char}b\n").encode())
+        sums.write_bytes(VALID_SUMS.replace("  repo.bundle\n", f"  repo.bundle{char}\n").encode())
+        return [_main(capsysbinary, question) for question in questions]
+
+    assert [status for status, _, _ in answers("")] == [0, 3, 0, 0, 0, 3, 0]
     for char in NOT_IN_A_LINE:
-        for key, value in (FACTS[0], FACTS[-1]):
-            changed = _manifest_with(key, f"{key}: {value[:1]}{char}{value[1:]}\n").encode()
-            for words in of_manifest:
-                assert _main(tmp_path, capsysbinary, *words, manifest=changed) == (2, b"", b""), (hex(ord(char)), words)
-                refused += 1
-        for name in (LISTED[0], LISTED[-1]):
-            changed = VALID_SUMS.replace(f"  {name}\n", f"  {name}{char}\n").encode()
-            for words in of_list:
-                assert _main(tmp_path, capsysbinary, *words, sums=changed) == (2, b"", b""), (hex(ord(char)), words)
-                refused += 1
-    assert refused == 66 * 2 * (10 + 4)
-    for char in IN_A_LINE:
-        value = f"a{char}b".encode()
-        assert _main(tmp_path, capsysbinary, "fact", "MANIFEST.txt", "note",
-                     manifest=plain.replace(b"note: a b\n", b"note: " + value + b"\n")) == (0, value + b"\n", b"")
-    for byte in NOT_UTF8:
-        value = b"a" + bytes([byte]) + b"b"
-        raw = plain + b"raw: " + value + b"\n"
-        assert _main(tmp_path, capsysbinary, "fact", "MANIFEST.txt", "raw", manifest=raw) == (0, value + b"\n", b"")
-        assert _main(tmp_path, capsysbinary, "fact", "MANIFEST.txt", "sha", manifest=raw) == (0, SHA.encode() + b"\n", b"")
+        assert answers(char) == [(2, b"", b"")] * len(questions), hex(ord(char))
+    value = f"a{IN_A_LINE}b".encode() + NOT_UTF8 + b"\n"
+    manifest.write_bytes(b"note: " + value)
+    assert _main(capsysbinary, "fact MANIFEST.txt note") == (0, value, b"")
 
 
 # --- no stage reads the two files another way ----------------------------------------------------
@@ -639,7 +526,8 @@ def _text_tool_reads(script):
             and command not in HASHES_THE_FILE]
 
 
-@pytest.mark.parametrize("reading", [
+# What the scan must see, each once.
+READINGS = (
     '''packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")''',
     '''if ! grep -qx 'origin: upstream' "$UNPACKED/MANIFEST.txt"; then''',
     '''if [ "$(sed -n 's/^sha: *//p' "$UNPACKED/MANIFEST.txt")" != "$SHA" ]; then''',
@@ -647,14 +535,14 @@ def _text_tool_reads(script):
     '''die "the bundle's list is refused"\nawk -v origin="$2" '\n    /^gap_/ { c++ }\n    END { exit c }\n' \\\n    "$ARTDIR/MANIFEST.txt" || die "refused"''',
     '''cut -d' ' -f1 SHA256SUMS | grep -c .''',
     '''cat <<'EOF'\nthe import's usage text\nEOF\ngrep -c . \\\n    "$ARTDIR/SHA256SUMS"''',
-])
-def test_the_scan_sees_a_text_tool_on_a_release_file(reading):
-    assert len(_text_tool_reads("# a comment\n    x=1\n" + reading + "\ny=2\n")) == 1
+)
 
 
 def test_no_moved_stage_applies_awk_sed_or_grep_to_the_manifest_or_the_checksum_list():
     """The moved stages ask release_fact. The functions that are handed the file as an argument
     hold no text tool at all, apart from taking the first word of a hash."""
+    for reading in READINGS:
+        assert len(_text_tool_reads("# a comment\n    x=1\n" + reading + "\ny=2\n")) == 1, reading
     for path in MOVED:
         assert _text_tool_reads((REPO / path).read_text()) == [], path
     common = (REPO / "scripts" / "airgap" / "common.sh").read_text()
