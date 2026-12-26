@@ -5,6 +5,7 @@ the system is the stand-in of test_coding_loop.py. The worker is played here: it
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import re
 import socket
@@ -17,7 +18,9 @@ from rosetta.coding_loop import run_service, service
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.run_ids import new_run
 from rosetta.coding_loop.run_service import RunService, _Answer
+from rosetta.mcp.backend import UpstreamError
 from rosetta.zos_jobs.form import LANGUAGES
+from rosetta.zos_jobs.session import JobSession
 from tests.test_coding_loop import (  # noqa: F401  (fixtures)
     OTHERS,
     PREFIX,
@@ -135,6 +138,8 @@ class Worker:
             if self.killed and len(self.site.requests) >= self.killed:
                 self.killed, self.service = 0, self.site.service()
                 self.site.breaks()
+                if call == "look":  # a worker that does not know where it stood begins with the order
+                    self.service.start(self.asked, now())
                 continue
             assert code in (None, "not_ready", "not_read") and not answer.get("final"), answer
             self.answers.append(answer)
@@ -211,24 +216,24 @@ def test_a_run_goes_from_its_order_to_its_evidence_and_nothing_is_left(site):
     assert site.names == set()
 
 
-def test_a_connection_that_breaks_at_any_answer_is_no_finding(site):
+def test_a_connection_that_breaks_at_any_request_is_no_finding(site):
     """The same process goes on, and what it could not read it does not take for something that is not there."""
     asked = order(("REPORT", "rexx", "SUM"))
     site.reset()
     requests, evidence = requests_of(site, asked)
-    seen, reads = set(), 0
+    seen, told = collections.Counter(), 0
     for number, request in enumerate(requests, 1):
         kind = re.sub(r"[^. /']*(?:J\w{7}|JOB\d+)[^. /']*", "*", request)
-        if not re.match("LIST|RETR|GET", request) or site.z and kind in seen:  # each request over z/OSMF has a connection of its own, and that takes time
+        seen[kind] += 1
+        if not (CHANGES.match(request) or re.match("LIST|RETR|GET", request)) or seen[kind] > (1 if site.z else 2):
             continue
-        seen.add(kind)
-        for where in ("during",) if site.z else ("during", "after"):
+        for where in (("after",) if site.z else ("before", "after")) if CHANGES.match(request) else ("during",):
             site.reset()
             site.breaks(number, where)
             worker = Worker(site, asked)
             assert (worker.works(), len(site.zos.ran), site.names) == (evidence, 1, set()), (request, where, worker.answers)
-            reads += len(worker.answers) > 3
-    assert reads > 6
+            told += any("code" in one for one in worker.answers)
+    assert told > 6
 
 
 class Queue:
@@ -260,6 +265,7 @@ def test_a_run_is_waited_for_and_its_order_can_come_again_at_any_time(ftp):
     for process in (service, ftp.service()):  # also one that remembers nothing
         assert process.start(asked, now()) == sent
         assert process.look(asked, now()) == sent | {"state": "waiting", "evidence": None}
+    assert refused(service.start, asked | {"input": ["9"]}) == (409, "other_run")  # as long as the job waits, only this process knows
     ftp.zos.start(*queue.waits[0])  # and holds its data sets now
     assert ftp.service().start(asked, now()) == sent
     assert service.look(asked | {"wait_s": 20}, now()) == sent | {"state": "running", "evidence": None}
@@ -269,6 +275,26 @@ def test_a_run_is_waited_for_and_its_order_can_come_again_at_any_time(ftp):
     assert (len(ftp.zos.jobs), len(ftp.zos.ran)) == (1, 0)
     queue.run()
     assert service.delete(asked["id"], None, now()) == {"gone": True, "left": []} and ftp.names == set()
+
+
+def test_a_look_can_stay_for_the_end_and_misses_none_that_comes_between_two_reads(ftp, monkeypatch):
+    queue, asked, service, pauses = Queue(ftp.zos), order(("REPORT", "rexx", "SUM")), ftp.service(), []
+    service.start(asked, now())
+    monkeypatch.setattr(run_service.time, "sleep", pauses.append)
+    monkeypatch.setattr(run_service.time, "monotonic", lambda: time.monotonic() + sum(pauses))
+    assert service.look(asked | {"wait_s": 7}, now())["state"] == "waiting" and len(pauses) == 3
+    ftp.zos.on[f"LIST '{ftp.path(asked)}.**'"] = queue.run  # just now it begins, and ends
+    assert service.look(asked, now())["state"] == "done"
+
+
+def test_a_call_ends_before_its_worker_gives_up(ftp):
+    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    ftp.zos.on[f"RETR '{ftp.path(asked)}.IN'"] = lambda: run_service.time.sleep(run_service.START_S)
+    assert refused(service.start, asked) == (503, "not_ready") and ftp.zos.jobs == []  # later it would send nothing any more
+    with service._known[asked["id"]].calls, pytest.raises(_Answer) as said:
+        service.look(asked, now() - run_service.LOOK_S)
+    assert (said.value.status, said.value.body["code"], said.value.body["why"]) == (503, "not_read", "busy")
+    assert service.start(asked, now())["job"]["number"] and len(ftp.zos.jobs) == 1
 
 
 def test_a_run_that_is_deleted_while_it_waits_starts_nothing_any_more(ftp):
@@ -299,6 +325,24 @@ def test_a_second_job_of_a_run_starts_nothing_and_says_nothing(ftp):
     assert found == ftp.service().look(asked, now()) and (found["state"], found["evidence"]["output"], found["job"]["number"]) == ("done", ("6",), first)
     assert len(ftp.zos.ran) == 1 and first != second
     assert ftp.service().delete(asked["id"], None, now())["gone"] and ftp.names == set()
+
+
+def test_a_job_that_did_not_start_the_program_hides_no_other_job_of_the_run(ftp):
+    """The second one overtook the first, and came to another system. With data sets that uses up the run, and on the spool the first still counts."""
+    queue, asked = Queue(ftp.zos), order(("REPORT", "rexx", "SUM"))
+    queue.late, ftp.zos.replies[STOR_JOB] = True, "+426 aborted"
+    for _ in range(2):
+        ftp.service().start(asked, now())
+    queue.late, ftp.zos.system = False, "SYSB"
+    queue.waits.reverse()
+    queue.run()
+    ftp.zos.system, seen = "SYSA", ftp.service().look(asked, now())
+    queue.run()
+    after = ftp.service().look(asked, now())
+    if ftp.way == "data_sets":
+        assert (seen["evidence"]["ran"], seen["evidence"]["system"], after["evidence"], ftp.zos.ran) == ("elsewhere", "SYSB", seen["evidence"], [])
+    else:
+        assert (seen["state"], after["evidence"]["ran"], after["job"]["number"], len(ftp.zos.ran)) == ("waiting", "ended", "JOB00001", 1)
 
 
 def test_two_orders_of_one_run_at_the_same_time_send_one_job(ftp):
@@ -374,8 +418,9 @@ def test_a_run_of_which_nothing_is_left_has_no_end_and_is_not_sent_again(ftp):
     """The program deleted all that is there of its run, and JES has no output of its job any more."""
     asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
     sent = service.start(asked, now())
-    ftp.zos.data = {OTHERS: ftp.zos.data[OTHERS]}
     ftp.zos.spool.clear()
+    assert ftp.service().start(asked, now())["job"]["number"] is None and len(ftp.zos.jobs) == 1  # what it made still stands there
+    ftp.zos.data = {OTHERS: ftp.zos.data[OTHERS]}
     assert service.start(asked, now()) == sent and len(ftp.zos.jobs) == 1
     seen = service.look(asked, now())
     assert (seen["state"], seen["evidence"]["ran"], seen["evidence"]["unknown"]) == ("not_known", "not_known", "no_end")
@@ -388,6 +433,67 @@ def test_a_job_that_went_without_a_trace_is_sent_again_and_not_for_ever(ftp):
         run_service.time.sleep(run_service.LISTED_S)
         assert service.look(asked, now()) == {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": None}, "state": "waiting", "evidence": None}
     assert len(ftp.zos.jobs) == run_service.TRIES
+
+
+def test_where_the_system_lists_no_jobs_the_data_sets_tell_the_end(ftp, monkeypatch):
+    def refuses(*args):
+        raise UpstreamError("not authorized")
+    asked, service = order(("REPORT", "rexx", "SUM")), ftp.service()
+    for name in ("named", "spool_job"):
+        monkeypatch.setattr(JobSession, name, refuses)
+    if ftp.way == "spool":  # there is no other way to the end, so nothing is begun
+        assert refused(service.start, asked) == (503, "not_ready") and ftp.zos.jobs == []
+        return
+    ftp.zos.lost = True
+    for seconds, jobs in ((0, 1), (run_service.LISTED_S, 1), (run_service.SEND_AGAIN_S, 2)):  # it can only wait for it
+        run_service.time.sleep(seconds)
+        service.start(asked, now())
+        assert service.look(asked, now())["state"] == "waiting" and len(ftp.zos.jobs) == jobs
+    ftp.zos.execute(ftp.zos.jobs[0], "JOB00001")
+    assert service.look(asked, now())["state"] == "done" and service.delete(asked["id"], None, now())["gone"]
+
+
+@pytest.mark.parametrize("cut", ["under", "named"])
+def test_a_list_that_was_cut_does_not_show_that_nothing_is_left(ftp, monkeypatch, cut):
+    asked, whole = order(("REPORT", "rexx", "SUM")), getattr(JobSession, cut)
+    job = ftp.service().start(asked, now())["job"]
+    monkeypatch.setattr(JobSession, cut, lambda session, name: (whole(session, name)[0], False))
+    if cut == "under":
+        assert refused(ftp.service().look, asked) == (503, "not_read")
+        said, kept = ftp.service().delete(asked["id"], None, now()), sorted(ftp.zos.data.keys() - {OTHERS})
+        assert said == {"gone": False, "left": [*kept, ftp.path(asked)]} and kept and not any(re.search(r"\.(SRC|IN)$", name) for name in kept)
+        return
+    left = [job["name"]] if ftp.way == "spool" else []
+    assert ftp.service().delete(asked["id"], None, now()) == {"gone": not left, "left": left}
+    assert ftp.service().delete(asked["id"], job["number"], now()) == {"gone": True, "left": []}  # by its number a job is found without a list
+
+
+@pytest.mark.parametrize("site", ["zosmf"], indirect=True)
+def test_an_output_that_zosmf_still_lists_is_not_gone(site):
+    asked, service, site.z.purge_looks = order(("REPORT", "rexx", "SUM")), site.service(), 6
+    job = service.start(asked, now())["job"]
+    assert service.delete(asked["id"], job["number"], now()) == {"gone": False, "left": [f"{job['name']} {job['number']}"]}
+    assert any(service.delete(asked["id"], None, now())["gone"] for _ in range(5)) and site.names == set()
+
+
+def test_deleting_a_run_touches_nothing_of_another(ftp):
+    """Their jobs can have one name: it holds only the end of an id."""
+    (first, second), service = (order(("REPORT", "rexx", "SUM"), id=one) for one in ("J0AG9XYZ", "J1BG9XYZ")), ftp.service()
+    numbers = [service.start(one, now())["job"]["number"] for one in (first, second)]
+    ftp.zos.data[f"{PREFIX}.J00R0000.OUT"] = ("WORK01", [])  # of the other loop of this connector
+    assert service.left(now()) == {"ids": [first["id"], second["id"]], "whole": True}
+    for number in (numbers[1], None):
+        assert service.delete(first["id"], number, now()) == {"gone": True, "left": []}
+    assert service.look(second, now())["state"] == "done" and service.left(now())["ids"] == [second["id"]]
+
+
+def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
+    asked, service, ftp.zos.replies["PASS"] = order(("REPORT", "rexx", "SUM")), ftp.service(), "530 not accepted"
+    for call, *args in ((service.start, asked), (service.look, asked), (service.delete, asked["id"], None), (service.left,)):
+        with pytest.raises(_Answer) as said:
+            call(*args, now())
+        assert (said.value.status, said.value.body["why"], said.value.body["final"]) == (503, "logon", True)
+    assert ftp.zos.logons == 1
 
 
 def test_an_output_that_the_system_lists_and_does_not_show_is_a_finding_of_its_own(ftp):
@@ -476,7 +582,7 @@ def test_the_model_is_told_how_each_file_runs_and_how_they_start_each_other(tmp_
     assert ([one["name"] for one in service.about(now())["languages"]], service.about(now())["together"]) == (["jcl"], "")
 
 
-def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tmp_path, zos, monkeypatch):  # noqa: F811
+def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tmp_path, zos, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setattr(run_service, "time", Clock())
     monkeypatch.setattr(service.Programs, "start", lambda programs: monkeypatch.setattr(service, "started", programs, raising=False))
     for name in ("LLM_BASE_URL", "LLM_MODEL_REASONING", "LLM_API_KEY"):
@@ -503,6 +609,10 @@ def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tm
         "ran": "ended", "return_code": 0, "output": ["6"], "whole": True, "said": [], "code": None, "file": None, "unknown": None, "system": None, "steps": []}}
     assert client.get("/runs/left", params=on).json() == {"ids": [asked["id"]], "whole": True}
     assert client.delete(f"/runs/{asked['id']}", params=on | {"number": zos.number()}).json() == {"gone": True, "left": []}
+    with monkeypatch.context() as patched:
+        patched.setattr(run_service.RunService, "left", lambda service, came: {}["TEXT OF AN ORDER"])
+        said = client.get("/runs/left", params=on)
+    assert (said.status_code, said.json()["why"]) == (503, "fault") and "TEXT" not in said.text + capsys.readouterr().err
     zos.close()
     said = client.post("/runs", json=asked | {"id": "J5ZG9A1B"})
     assert (said.status_code, said.json()) == (503, {
