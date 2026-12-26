@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from rosetta.coding_loop.agreement import AgreedTest
-    from rosetta.zos_jobs.joblog import Step
 
 OUTPUT_LINES_MAX = 2000
 # One more line than an agreed output can have tells that there are more.
@@ -56,7 +55,6 @@ class Evidence:
     unknown: Unknown | None = None
     system: str | None = None  # the other system's own name, where it was `ELSEWHERE`
     file: str | None = None  # of a run with several files, the one that was `REFUSED`
-    steps: tuple[Step, ...] = field(default=(), compare=False)  # how those of the program ended, where the job's log is read
 
     @property
     def text(self) -> str:

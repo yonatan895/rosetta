@@ -113,7 +113,7 @@ class Stand:
             "ran": self.word or kind, "return_code": code if kind == "ended" and code in (0, 4, 8, 12, 16, 20) else -1 if kind == "ended" else None,
             "output": [] if kind == "refused" else (home / "out").read_text().splitlines(), "whole": True, "said": said,
             "code": f"S{code - 128:03X}" if kind == "abnormal" else None, "file": run["start"] if kind == "refused" else None,
-            "unknown": None, "system": None, "steps": []}}
+            "unknown": None, "system": None}}
 
     async def delete(self, run: str) -> Any:
         """Also names what a run left outside its own folder, as the connector names data sets of a run under other names."""
@@ -135,4 +135,4 @@ class Stand:
         return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": self.whole}
 
     async def about(self) -> Any:
-        return {"languages": [*LANGUAGES, NOT_HERE], "together": TOGETHER, "limits": {}}
+        return {"languages": [*LANGUAGES, NOT_HERE], "together": TOGETHER}

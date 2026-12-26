@@ -209,10 +209,9 @@ def test_a_run_goes_from_its_order_to_its_evidence_and_nothing_is_left(site):
     assert sent == {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": number}} and number
     assert service.start(asked, now()) == sent and len(site.zos.jobs) == 1
     seen = service.look(asked, now())
-    steps = [] if site.way == "data_sets" else [{"step": "GO", "code": 0, "abend": None}]
     assert seen == sent | {"state": "done", "evidence": {
         "ran": "ended", "return_code": 0, "output": ("6",), "whole": True, "said": ("HERE IS SUMUP",), "code": None, "file": None,
-        "unknown": None, "system": None, "steps": steps}}
+        "unknown": None, "system": None}}
     assert service.delete(asked["id"], number, now()) == {"gone": True, "left": []}
     assert site.names == set()
 
@@ -676,15 +675,14 @@ def test_the_routes_are_there_with_a_programs_block_only_and_behind_the_token(tm
         assert (said.status_code, said.json()["code"]) == (status, code), wrong
     assert client.post("/runs", content=b"no json").status_code == client.delete("/runs/J0RUN000", params=on).status_code == 400
     assert client.get("/runs/left").status_code == 400 and zos.commands == []
-    assert client.get("/runs", params=on).json() == {
-        "languages": [], "together": "", "limits": {"files": 9, "lines": 3400, "line": 80, "argument": 40, "output": 2000}}
+    assert client.get("/runs", params=on).json() == {"languages": [], "together": ""}
     service.started._opened().prove("rexx", language("rexx").own)  # its self-test has passed
     assert [one["name"] for one in client.get("/runs", params=on).json()["languages"]] == ["rexx"]
     sent = client.post("/runs", json=asked)
     job = {"id": asked["id"], "job": {"name": f"DEMO{asked['id'][-4:]}", "number": zos.number()}}
     assert (sent.status_code, sent.json()) == (202, job)
     assert client.post("/runs/look", json=asked).json() == job | {"state": "done", "evidence": {
-        "ran": "ended", "return_code": 0, "output": ["6"], "whole": True, "said": [], "code": None, "file": None, "unknown": None, "system": None, "steps": []}}
+        "ran": "ended", "return_code": 0, "output": ["6"], "whole": True, "said": [], "code": None, "file": None, "unknown": None, "system": None}}
     assert client.get("/runs/left", params=on).json() == {"ids": [asked["id"]], "whole": True}
     assert client.delete(f"/runs/{asked['id']}", params=on | {"number": zos.number()}).json() == {"gone": True, "left": []}
     with monkeypatch.context() as patched:

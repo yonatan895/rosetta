@@ -27,7 +27,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from rosetta.coding_loop.agreement import (
-    ARGUMENT_CHARS_MAX,
     argument_fault,
     lines_fault,
 )
@@ -276,8 +275,7 @@ class RunService:
         """What can be run here now, in words for the model that writes the programs."""
         spoken = [one for name, one in self._runs.languages.items() if self._offers(name)]
         return {"languages": [{"name": one.name, "title": one.title, "about": one.about, "wrote": one.wrote, "only_started": library_of(one) is None,
-                               "use": one.use + one.use_beside} for one in spoken], "together": _together(spoken),
-                "limits": {"files": FILES_MAX, "lines": SOURCE_LINES_MAX, "line": RECORD_CHARS, "argument": ARGUMENT_CHARS_MAX, "output": OUTPUT_LINES_MAX}}
+                               "use": one.use + one.use_beside} for one in spoken], "together": _together(spoken)}
 
     def left(self, came: float) -> dict[str, Any]:
         """The ids of which something stands on the system."""
@@ -466,8 +464,7 @@ def _told(evidence: Evidence) -> dict[str, Any]:
     return {
         "ran": evidence.ran, "return_code": evidence.return_code, "output": evidence.output[:OUTPUT_LINES_MAX],
         "whole": len(evidence.output) <= OUTPUT_LINES_MAX, "said": evidence.said, "code": evidence.code, "file": evidence.file,
-        "unknown": evidence.unknown, "system": evidence.system,
-        "steps": [{"step": step.label, "code": step.code, "abend": step.abend} for step in evidence.steps]}
+        "unknown": evidence.unknown, "system": evidence.system}
 
 
 def mount(app: FastAPI, service: RunService) -> None:

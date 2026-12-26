@@ -2157,7 +2157,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 | `POST /runs` | runs an order: `system`, `id`, `mark`, `files` (each `name`, `language`, `text`), `start`, `argument`, `input`. 202 with the job's name, and its number once the system confirmed it |
 | `POST /runs/look` | the same order: `state` is `waiting`, `running`, `done` or `not_known`, the last two with `evidence`. With `wait_s`, 40 at most, it stays for the end |
 | `DELETE /runs/ID?system=…&number=…` | deletes what the run left. `gone` is true when nothing is left and no job of it can start its program; else `left` names it, and `why` is `in_use` while a job may hold it, or `not_deleted`, `not_authorized` or `not_known`: refused, the last where JES does not list every job |
-| `GET /runs?system=…` | the languages of now and how files start each other, in words for a model, and the limits |
+| `GET /runs?system=…` | the languages of now and how files start each other, in words for a model |
 | `GET /runs/left?system=…` | the ids of which data sets are still there |
 
 - **One id is one run.** After a lost answer or a restart send the same order again: its program runs once. While the number is null only `POST /runs` sends a job that is not there. From the first `DELETE` on the id is over.

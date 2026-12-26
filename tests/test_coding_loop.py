@@ -2081,7 +2081,6 @@ def test_files_in_several_languages_start_each_other_in_one_run(world, zos):
 def test_steps_find_the_other_files_of_their_run(tmp_path, zos):
     found = seen(World(tmp_path / "w", zos, "spool"), together(ADD, SUMUP, ("REPORT", "clist", "STARTS SUMUP"), ("DAILY", "jcl", STARTS_ALL)))
     assert (found.ran, found.return_code, found.output, len(zos.ran)) == (Ran.ENDED, 0, ("6",), 2)
-    assert [(step.name, step.code) for step in found.steps] == [("ONE", 0), ("TWO", 0)]
     assert found.said[:2] == ("DAILY:", "  Every step ended with 0.") and "HERE IS SUMUP" in found.said
 
 

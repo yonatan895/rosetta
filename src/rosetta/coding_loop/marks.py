@@ -313,7 +313,7 @@ class SpoolMarks:
         if all(step.code is None for step in log.steps):
             return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_CODES)
         if ran and (not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial)):
-            return Evidence(Ran.CHANGED, steps=tuple(ran))
+            return Evidence(Ran.CHANGED)
         # No step runs after a cancel, nor after a step that took all the time of the job. Of the two only the second is the program's doing.
         whole = all(step in ours and ours[step].code == 0 for step in ("BEGUN", "OUTC", "SAIDC"))
         if not own or not whole and abend in (None, *CANCELLED):
@@ -322,10 +322,10 @@ class SpoolMarks:
         output, wrote = ([line for lines in written(step) for line in lines] for step in ("OUTC", "SAIDC"))
         code = None if abend else max(step.code or 0 for step in own)
         if code is not None and (refused := left.refused_part(code)):
-            return replace(refused, steps=tuple(ran))
+            return refused
         said = [*left.ended(code), *wrote, *left.said_apart()]
         said += _printed(at, job, [step for step in own if step.name not in layout.around], SAID_LINES_KEPT - len(said))
-        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend, steps=tuple(ran))
+        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend)
 
     def drop(self, at: RunSession, run: Run) -> None:
         if (job := self._job(at, run)) is not None:
