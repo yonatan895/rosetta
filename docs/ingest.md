@@ -594,9 +594,10 @@ each does, what it costs and how to go back. A change to the code must keep the 
 <a id="page-workers"></a>
 **`INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`:** worker processes read or copy pages. The ingest
 process alone lists the ids, keeps their order and checks them, so the seal does not depend on the
-workers. One failed page fails the whole pass, and a lost worker (`PageWorkerLost`) stops the run;
-it must never read as a changed seal. Each pass logs `action` `seal_read` or `copy` with `workers`,
-`points`, `seconds`.
+workers. A worker holds one page at a time: the client lets go of each answer, and of what was sent,
+as soon as it is read (`qdrant_clients.py`). One failed page fails the whole pass, and a lost worker
+(`PageWorkerLost`) stops the run; it must never read as a changed seal. Each pass logs `action`
+`seal_read` or `copy` with `workers`, `points`, `seconds`.
 
 <a id="seal-schema"></a>
 **`INGEST_SEAL_SCHEMA`:** a new seal hashes vectors as JSON text (1) or as 32-bit values (2). A

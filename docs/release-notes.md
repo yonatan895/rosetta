@@ -4609,3 +4609,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-26 The extra processes of an ingest need less memory (proposed 2026-12-26)
+
+- With `INGEST_SEAL_READERS` or `INGEST_COPY_STREAMS` above 1, each of these processes kept pages in memory that it was done with, several
+  times what it needs. The ingest pod could be stopped for want of memory. Now a process lets go of each page at once.
+- You do nothing.
+
+Nothing is removed from the extension surface.
