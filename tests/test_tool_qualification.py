@@ -1484,6 +1484,8 @@ def test_with_no_excerpt_an_empty_gitlab_file_asks_for_no_answer(held):
         turn = tq.ask(started, row)
     assert model.prompt == "" and turn.served == ["file=ci/qbmpay31.yml"]
     assert turn.text.startswith(LEDGER_HEADER) and tq.model_part(turn.text) == empty_hits_answer(row.question)
+    not_made = "Requests by the model that were not carried out: 1. Reasons: the limit on live reads was reached (1)."
+    assert tq.model_part(f"{not_made}\n\nX is 1.") == "X is 1."
     assert turn.final["verification_state"] == "insufficient_evidence" and not turn.cites
 
 

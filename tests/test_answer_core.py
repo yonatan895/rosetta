@@ -4578,3 +4578,21 @@ _NO_FINDING = script_findings.check_answer(_script_answer(_GOOD_JCL)[0]).section
 ], ids=["findings", "nothing-found", "person", "model"])
 def test_a_later_prompt_holds_the_findings_as_a_short_note(role, sent, held):
     assert client_history([ChatMessage(role=role, content=sent)])[0].content == (sent if held is None else held)
+
+
+_NOT_MADE = ("Requests by the model that were not carried out: 2. Reasons: the model asked for a read it had already made "
+             "(1); a reason of another release (1).")
+_READS = "Live reads for this answer:\n1. A read."
+_ENDED = "The investigation ended early: the step limit was reached."
+
+
+@pytest.mark.parametrize(("role", "sent", "held"), [
+    ("assistant", f"{_READS}\n{_NOT_MADE}\n\nX is 1.", f"{_READS}\n\nX is 1."),
+    ("assistant", f"{_READS}\r\n{_NOT_MADE}\r\n{_ENDED}\r\n\r\nX is 1.", f"{_READS}\r\n{_ENDED}\r\n\r\nX is 1."),
+    ("assistant", f"{_NOT_MADE}\n\nX is 1.", "X is 1."),
+    ("assistant", f"A notice.\n\n{_NOT_MADE}\n{_ENDED}\n\nX is 1.", f"A notice.\n\n{_ENDED}\n\nX is 1."),
+    ("user", f"What is this?\n{_NOT_MADE}", None),
+], ids=["after-the-reads", "before-the-stop-line", "alone", "after-a-notice", "person"])
+def test_a_later_prompt_holds_the_list_of_reads_without_the_requests_not_carried_out(role, sent, held):
+    """Each reader of an earlier answer's list of reads gets it as it was before that line was written."""
+    assert client_history([ChatMessage(role=role, content=sent)])[0].content == (sent if held is None else held)
