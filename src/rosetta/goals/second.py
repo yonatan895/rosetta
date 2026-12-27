@@ -20,7 +20,7 @@ Ask = Callable[[Sequence[Message]], Awaitable[Reply]]  # one call of the model w
 
 
 async def second_tests(ask: Ask, title: str, request: str, fit: Callable[[Sequence[AgreedTest]], Proposal]) -> Proposal:
-    """The proposal with the tests that it wrote. `NotUsable` when no try gave tests that can be used; its text never goes to the model."""
+    """The plan with the tests that it wrote. `NotUsable` when no try gave tests that can be used; its text never goes to the model."""
     last, reason = "", ""
     for _ in range(TRIES):
         prompt = for_tests(title, request, last, reason)

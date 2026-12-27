@@ -53,7 +53,7 @@ output:
 |REPORT KEYS
 |{SECRET} 2
 ```"""
-PROPOSAL = {
+PLAN = {
     "goal": "Count the lines of each key, after the line REPORT KEYS. Empty lines are left out.", "start": "RUN",
     "files": [{"name": "COUNT", "language": "awk", "does": "counts"}, {"name": "RUN", "language": "sh", "does": "the title, then COUNT"}],
     "tests": [{"name": "two keys", "start": "COUNT", "input": "A 1\nB 1\nA 2\n", "output": "A 2\nB 1"},
@@ -69,9 +69,9 @@ def count(show: str, only: str = "") -> dict[str, Any]:
 RUN = call("write_file", {"name": "RUN", "text": "echo REPORT KEYS\nawk -f COUNT\n"})
 WRONG, RIGHT = count('print o[i] "=" n[o[i]]'), count("print o[i], n[o[i]]")  # RIGHT but for empty lines
 WHOLE = count("print o[i], n[o[i]]", only="NF ")
-PROPOSES = (line(call("manuals_search", {"query": "names of reports"})), line(call("propose", PROPOSAL)), line(text="I propose this."))
+PLANS = (line(call("manuals_search", {"query": "names of reports"})), line(call("plan", PLAN)))
 # Wrong at first, then wrong only where nothing shows it, then right.
-WAY = (*PROPOSES, line(WRONG, RUN), line(call("run_test", {"test": "two keys"})), line(RIGHT), line(call("run_test", {"test": "all together"})),
+WAY = (*PLANS, line(WRONG, RUN), line(call("run_test", {"test": "two keys"})), line(RIGHT), line(call("run_test", {"test": "all together"})),
        line(text="Done."), line(WHOLE), line(text="Done now."))
 
 
@@ -165,8 +165,11 @@ class Rig:
         finally:
             await self.worker.end([running])
 
-    def order(self, action: str, code: str = "", text: str = "", owner: str = OWNER, groups: Sequence[str] = ("ops",), system: str = "") -> dict[str, Any]:
-        found = self.worker.order(Order(action=action, owner=owner, groups=tuple(groups), system=system, code=code or (self.task if action != "new" else ""), text=text))
+    def order(self, action: str, code: str = "", text: str = "", owner: str = OWNER, groups: Sequence[str] = ("ops",), system: str = "",
+              among: Sequence[str] | None = None) -> dict[str, Any]:
+        """`among` are the tasks that the chat shows, in place of the code of one."""
+        code = code or (self.task if action != "new" and among is None else "")
+        found = self.worker.order(Order(action=action, owner=owner, groups=tuple(groups), system=system, code=code, text=text, among=tuple(among or ())))
         if action == "new":
             self.task = found["task"].get("code", "")
         return found
@@ -181,11 +184,11 @@ class Rig:
     def rows(self) -> list[Row]:
         return self.log.rows(self.task)
 
-    def proposed(self) -> str:
-        """The code of the newest proposal."""
-        proposal = proposal_of(self.rows())
-        assert proposal is not None
-        return proposal.code
+    def names(self) -> list[str]:
+        """The tests of the newest plan."""
+        plan = proposal_of(self.rows())
+        assert plan is not None
+        return [case.test.name for case in plan.cases]
 
     def play(self, *steps: Callable[[Rig], object]) -> list[str]:
         """Give each order and wait until the task rests; the state after each."""
@@ -203,8 +206,12 @@ def new(rig: Rig) -> object:
     return rig.order("new", text=GOAL, system="SYSA")
 
 
-def agree(rig: Rig) -> object:
-    return rig.order("agree", rig.proposed())
+def steer(text: str) -> Callable[[Rig], object]:
+    return lambda rig: rig.order("steer", text=text)
+
+
+def resume(rig: Rig) -> object:
+    return rig.order("resume")
 
 
 def said(found: Mapping[str, Any], kind: str = "") -> str:

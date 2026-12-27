@@ -1,6 +1,6 @@
-"""What a user says yes to: the goal, the files, the tests with their results, the test system and the limits (ADR-0029).
+"""What the model sets out to write: the goal, the files, the tests with their results and what may change (ADR-0029).
 
-The yes names the checksum of all of it, so it counts for exactly what was shown, and nothing of it changes without another yes.
+Nobody agrees to it first. Its code is the checksum of all of it, so a check counts for exactly the tests with which it was made.
 """
 
 from __future__ import annotations
@@ -29,11 +29,11 @@ from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.goals.place import Language
 from rosetta.goals.texts import FIELDS, LISTS, TEST_LINES_MAX
 
-CODE_CHARS = 8
+CODE_CHARS = 8  # also of a task
 NAME_CHARS = 40  # of a test
 PIECES_MAX = 2  # of what was read, for one test or point
 ALL_TESTS_MAX = 30  # with those of the user and of the second writer; every check runs all of them
-_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *:(?!\d))")  # "2: no, 3: as you say", and no numbered list of wishes
+_ANSWERED_RE = re.compile(r"(?m)(?:^|(?<=[,;.])) *(\d{1,2})(?= *:(?!\d))")  # "2: no, 3: yes", and no numbered list of wishes
 _NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,7}")
 _NOT_IN_A_NAME_RE = re.compile(r" *[^\w -]+ *")
 
@@ -55,15 +55,17 @@ class Case:
 
 @dataclass(frozen=True, slots=True)
 class Rests:
-    """What the model named as the source of a test or a point."""
+    """What the model named as the source of a test or of a report."""
 
-    name: str  # of the test, or "point N"
+    name: str  # of the test, "" for a report
     text: str  # the lines that hold the words which it copied, or these words where they stand nowhere
     source: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Proposal:
+    """The plan of the model. A newer one takes its place at any time; one without tests is only for finding something out."""
+
     system: str
     goal: str
     files: tuple[File, ...]
@@ -71,21 +73,18 @@ class Proposal:
     cases: tuple[Case, ...]
     may_touch: str
     not_tested: str
-    limits: tuple[tuple[str, int], ...]
-    to_decide: tuple[str, ...] = ()  # each with what is proposed for it
     assumed: tuple[str, ...] = ()
-    task: str = ""  # so that a code names one proposal of one task, also when another task proposes the same
     rests: tuple[Rests, ...] = ()
-    kept: str = field(default="", compare=False)  # its code as the user saw it: a release that adds a field here voids no yes
+    kept: str = field(default="", compare=False)  # its code as it was written down: a release that adds a field here voids no check
 
     @property
     def points(self) -> list[str]:
-        """What its user can answer by a number: first what is to be decided, then what is assumed."""
-        return [f"{n}. {one}" for n, one in enumerate((*self.to_decide, *self.assumed), 1)]
+        """What is assumed, each with the number by which its user can answer it."""
+        return [f"{n}. {one}" for n, one in enumerate(self.assumed, 1)]
 
     def quoted(self, words: str) -> str:
         """An answer with the point behind each number, for a reader who does not see the points."""
-        points = (*self.to_decide, *self.assumed)
+        points = self.assumed
         return _ANSWERED_RE.sub(lambda found: f'{found[0]} ("{points[n - 1]}")' if 0 < (n := int(found[1])) <= len(points) else found[0], words)
 
     @property
@@ -94,7 +93,7 @@ class Proposal:
 
     @property
     def code(self) -> str:
-        """What a user writes to agree."""
+        """Names it, with all of its tests, in every check of its files."""
         return self.kept or checksum(self.text)[:CODE_CHARS]
 
     @property
@@ -109,13 +108,12 @@ class Proposal:
         return next(one.language for one in self.files if one.name == name)
 
     def without(self, names: Collection[str]) -> Proposal:
-        """What counts after a yes that leaves tests out by their names. It has a code of its own, so no check under another yes counts for it."""
+        """The same without these tests. It has a code of its own, so no earlier check counts for it."""
         left = tuple(case for case in self.cases if case.test.name not in names)
-        return self if left == self.cases else replace(self, cases=left, rests=tuple(one for one in self.rests if one.name not in names), kept=checksum(
-            "\n".join((self.code, *(case.test.name for case in left))))[:CODE_CHARS])
+        return self if left == self.cases else replace(self, cases=left, rests=tuple(one for one in self.rests if one.name not in names), kept="")
 
     def also(self, tests: Sequence[AgreedTest], at: int) -> Proposal:
-        """The same with `tests` that its user brings later, behind the first `at` cases. It has another code, so it needs a yes of its own."""
+        """The same with `tests` that its user brings later, behind the first `at` cases."""
         names = {case.test.name.lower() for case in self.cases}
         more = (Case(self.start, _named_apart(test, names)) for test in tests)
         return replace(self, cases=(*self.cases[:at], *more, *self.cases[at:]), kept="")
@@ -161,7 +159,7 @@ test_of = TypeAdapter(AgreedTest).validate_python
 
 def plain(name: str) -> str:
     """The name of a test in the signs that every page and order takes: another sign becomes a hyphen. Tests are shown as "test NAME", so that
-    word before a name is no part of it. A number alone names a point of the proposal, and never a test."""
+    word before a name is no part of it. A number alone names an assumption, and never a test."""
     name = re.sub("^[Tt]est ", "", _NOT_IN_A_NAME_RE.sub(" - ", name).strip(" -_"))
     name = (name if len(name) <= NAME_CHARS else name[:NAME_CHARS + 1].rpartition(" ")[0] or name[:NAME_CHARS]).strip(" -_")
     return f"case {name}" if name.isdigit() else name
@@ -188,10 +186,9 @@ def _named_apart(test: AgreedTest, names: set[str]) -> AgreedTest:
     return replace(test, name=name)
 
 
-def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Language], limits: Mapping[str, int],
-            brought: Sequence[AgreedTest] = ()) -> Proposal:
-    """What the model proposes. It needs no test of its own where its user `brought` some that it sees. `NotUsable` says in words for the
-    model what is wrong."""
+def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Language], brought: Sequence[AgreedTest] = ()) -> Proposal:
+    """What the model plans. It needs no test of its own where its user `brought` some that it sees, or where nothing is to be handed in.
+    `NotUsable` says in words for the model what is wrong."""
     long: list[str] = []
 
     def short(name: str, value: object) -> str:
@@ -213,14 +210,12 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
         return [Rests(name, str(piece)) for piece in (value if isinstance(value, list) else [value])[:PIECES_MAX] if str(piece).strip()]
 
     goal, touch = short("goal", args.get("goal")), short("may_touch", args.get("may_touch"))
-    to_decide = tuple(f"{short('point', one.get('point')).rstrip('.')} - proposed: {short('proposed', one.get('proposed'))}"
-                      for one in entries("to_decide"))
-    rests = [piece for n, one in enumerate(entries("to_decide"), 1) for piece in pieces(f"point {n}", one)]
+    rests: list[Rests] = []
     assumed, not_tested = (tuple(short(name, one) for one in entries(name, str)) for name in ("assumed", "not_tested"))
     files = tuple(File(str(one.get("name", "")).strip().upper(), str(one.get("language", "")).strip().lower(), short("does", one.get("does")))
                   for one in entries("files"))
     if long:
-        raise NotUsable(f"the user must read every word of it before the yes, and {', '.join(long)}")
+        raise NotUsable(f"the user is to read every word of it, and {', '.join(long)}")
     if len({one.name for one in files}) != len(files) or not all(_NAME_RE.fullmatch(one.name) for one in files):
         raise NotUsable("each file needs a name of its own: 1 to 8 letters and digits, a letter first")
     if unknown := sorted({one.language for one in files} - set(languages)):
@@ -240,14 +235,13 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     if len(cases) > (most := LISTS["tests"][0]):
         raise NotUsable(f"there may be {most} tests besides those of the user, and these are {len(cases)}")
     if (n := sum(len(case.test.input) + len(case.test.output) for case in cases)) > TEST_LINES_MAX:
-        raise NotUsable(f"the user must check every line of the tests, and these have {n} together; {TEST_LINES_MAX} are possible")
+        raise NotUsable(f"the user is to read every line of the tests, and these have {n} together; {TEST_LINES_MAX} are possible")
     started = {start, *(case.start for case in cases)}
     if alone := next((title.title for one in files if (title := languages[one.language]).only_started and one.name not in started), None):
         raise NotUsable(f"no other file can start one in {alone}, so the user or a test must start it")
-    if not enough and not any(case.start == start and any(case.test.output) for case in cases):
+    if cases and not enough and not any(case.start == start and any(case.test.output) for case in cases):
         raise NotUsable(f"at least one test must start {start}, the file that the user will start, and expect an output")
-    return Proposal(system, goal, files, start, tuple(cases), touch, "\n".join(f"- {one}" for one in not_tested), tuple(sorted(limits.items())),
-                    to_decide, assumed, rests=tuple(rests))
+    return Proposal(system, goal, files, start, tuple(cases), touch, "\n".join(f"- {one}" for one in not_tested), assumed, tuple(rests))
 
 
 def _test(one: Mapping[str, Any], number: int) -> AgreedTest:

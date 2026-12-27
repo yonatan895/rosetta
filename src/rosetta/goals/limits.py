@@ -10,7 +10,7 @@ class Limits:
     """Work is counted, not time: a task may wait for a job, for the model or for its user. The first four count for the whole goal."""
 
     calls: int = 300  # reads, runs and all other calls of tools, over the whole goal
-    # Every check takes one for each agreed test (8 to 16 of them, seen so far), and as many are kept for the last check. A model made 25 to 35
+    # Every check takes one for each test (8 to 16 of them, seen so far), and as many are kept for the last check. A model made 25 to 35
     # tries before the first check, and once 94 with one check in between.
     jobs: int = 200
     hand_ins: int = 6  # of files that changed, between two words of its user
@@ -32,7 +32,3 @@ class Limits:
         """Tokens after which a new one begins. The longest answer (3/20 of the window), the results of one step (2/15) and the note for the
         new one with its own answer still fit behind it."""
         return self.window * 11 // 20
-
-    def agreed(self) -> dict[str, int]:
-        """What a proposal names, so that its user agrees to it; a change here reaches only later proposals."""
-        return {"calls": self.calls, "jobs": self.jobs}

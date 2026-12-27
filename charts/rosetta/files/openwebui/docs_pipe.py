@@ -145,7 +145,7 @@ TASK_ANSWERED = "Answered by the service for tasks"
 # The buttons under an answer about a task (docs/agent.md#task-buttons): the orders that the agent says fit next, in the row that Open
 # WebUI has for follow-ups. A press sends the text as its user's next message, so only a whole order of these forms is one.
 ORDERS_MAX = 5
-_ORDER = re.compile(r"(?:(?:agree|(?:result of|stop) task) [0-9a-f]{8}|(?:agree|(?:result of|stop) program) [0-9a-f]{12}"
+_ORDER = re.compile(r"/(?:progress|resume|stop)(?: [0-9a-f]{8})?|(?:(?:agree|(?:result of|stop) program) [0-9a-f]{12}"
                     r"|result of J[0-9][0-9A-Z][ADT][0-9A-Z]{4})(?: on [A-Z0-9#$@]{1,8})?")
 # Whatever the agent could read as an exact data set name in a question holds this.
 _NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
@@ -1136,7 +1136,7 @@ def _offered(final: dict[str, Any]) -> list[str]:
     """The orders for the buttons, a stop last: Open WebUI writes the first one into the empty field when somebody presses Tab."""
     orders = final.get("orders")
     found = [one for one in orders if isinstance(one, str) and _ORDER.fullmatch(one)] if isinstance(orders, list) else []
-    return sorted(found[:ORDERS_MAX], key=lambda one: one.startswith("stop"))
+    return sorted(found[:ORDERS_MAX], key=lambda one: one.startswith(("stop", "/stop")))
 
 
 async def _store_offered(orders: list[str], metadata: object) -> None:
