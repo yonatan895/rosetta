@@ -7,7 +7,7 @@
 #   sh scripts/openwebui/acceptance.sh images     before the egress boundary closes
 #   ... deploy      test IdP, router stand-in, chart objects
 #   ... run         port-forwards, provision, the checks
-#   ... team-tools  after run: Splunk gateway vs a fake Splunk, ADR-0010 T4 (kind-splunk.yaml)
+#   ... team-tools  after run: the agent alone reaches the Splunk gateway, vs a fake Splunk (kind-splunk.yaml)
 #   ... zos-read    after run: the z/OS FTP bridge in mock mode, ADR-0012 checks (kind-zos.yaml)
 #
 # Operator-deploy lane: chart objects come from the operator's airgap:pipeline/airgap:deploy;
@@ -153,8 +153,8 @@ group_statement_secret() {
 }
 
 # ------------------------------------------------------------------ team tools
-# After deploy and run: the chart's Splunk gateway (bearer mode, ADR-0015 exception B2) against a
-# fake Splunk pod, then acceptance.py team-tools. Site procedure: docs/deploy.md#splunk-gateway-deploy.
+# After deploy and run: the chart's Splunk gateway against a fake Splunk pod, then acceptance.py
+# team-tools. Open WebUI stays as deployed. Site procedure: docs/deploy.md#splunk-gateway-deploy.
 TEAM_GROUP=internal-team  # team-user's IdP group (client.py USERS)
 
 team_pki() {  # team_pki DIR: the fake Splunk's serving certificate from the run's CA (it admits .svc names)
@@ -170,27 +170,13 @@ team_pki() {  # team_pki DIR: the fake Splunk's serving certificate from the run
     chmod 600 "$1/fake-splunk.key"
 }
 
-team_inputs() {  # team_inputs DIR: the Secret values (files, mode 600, never argv) and Open WebUI's complete CA bundle
-    ( umask 077
-      $PY -I -c 'import secrets; print(secrets.token_hex(24), end="")' > "$1/splunk-mcp-token"
-      $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$1/bearer-secret"
-      k -n "$APP_NS" get secret test-gateway-keys -o 'jsonpath={.data.llm-api-key}' | base64 -d > "$1/openwebui-llm-api-key"
-      # Stands in for a shared GATEWAY_API_KEY_SECRET_KEY: not a LiteLLM key, so a Team model reading it fails.
-      printf 'sk-lane-shared-key-not-a-litellm-key' > "$1/api-key"
-      k -n "$APP_NS" get configmap test-gateway-ca -o 'jsonpath={.data.ca-bundle\.crt}' > "$1/ca-bundle.crt" )
-    [ -s "$1/openwebui-llm-api-key" ] || die "Secret test-gateway-keys has no llm-api-key"
-    grep -q 'BEGIN CERTIFICATE' "$1/ca-bundle.crt" || die "ConfigMap test-gateway-ca has no ca-bundle.crt"
-    printf '\n' >> "$1/ca-bundle.crt"
-    cat "$STATE/pki/ca.crt" >> "$1/ca-bundle.crt"
-}
-
 team_values() {  # team_values DIR AGENT_IMAGE GROUP: the Splunk gateway's values (JSON is YAML) on top of values.yaml
     "$PY" -I - "$1" "$2" "$3" "$POD_CIDR" "$REPO/deploy/gateways/splunk-gateway.example.json" "$STATE/pki/ca.crt" <<'PY'
 import json, sys
 team, image, group, pod_cidr, example, ca = sys.argv[1:7]
 with open(example, encoding="utf-8") as fh:
     config = json.load(fh)
-config.pop("auth")  # bearer mode (B2): the gateway sees one caller, service:openwebui
+config.pop("auth")
 config["backend"]["base_url"] = "https://fake-splunk.owui-splunk.svc:8089"
 if "@" in image:
     repo, digest = image.split("@", 1)
@@ -204,62 +190,41 @@ with open(ca, encoding="utf-8") as fh:
 print(json.dumps({
     "images": {"agent": agent},
     "models": {"reasoning": {"baseUrl": "https://test-gateway:4000/v1", "model": "mock-reasoning"}},
-    "gateway": {"apiKeySecretName": "rag-owui-team-llm", "apiKeySecretKey": "api-key",
-                "caConfigMapName": "rag-owui-team-ca"},
-    # The team group's name and the admin role (values.yaml's openwebui.oidc adminRoles); the sign-in
-    # roles are wider. tool_grants.py turns the names into grants when Open WebUI starts.
+    "gateway": {"apiKeySecretName": "unused-gateway-keys"},
+    # What the chart asks of a site that lists splunk_search; the agent is not rendered here.
+    "requestDeadlineSeconds": 301, "route": {"timeoutSeconds": 600},
     "tunables": {"agent": {"SPLUNK_TOOL_GROUPS": f"{group},owui-admins"}},
     "groupStatement": {"secretName": "rag-group-statement"},
+    "toolResearch": {"enabled": True, "tools": ["splunk_search"], "pipeSecret": {"secretName": "rag-tools-pipe"},
+                     "auditKey": {"secretName": "rag-tools-audit"},
+                     "splunk": {"secretName": "rag-tools-splunk", "pacedCheck": True}},
     "teamTools": {
-        # NetworkPolicy matches the pod address and port after Service translation.
-        "model": {"egress": {"cidrs": [pod_cidr], "port": 4000}},
         "splunk": {"enabled": True, "authMode": "bearer", "secretName": "rag-splunk-gateway",
                    "config": json.dumps(config, indent=1), "caBundle": ca_pem,
+                   # NetworkPolicy matches the pod address and port after Service translation.
                    "splunkEgress": {"cidrs": [pod_cidr], "port": 8089}},
     },
 }, indent=1))
 PY
 }
 
-check_team_render() {  # check_team_render RENDER_DIR TEAM_DIR AGENT_IMAGE
+check_team_render() {  # check_team_render RENDER TEAM_DIR AGENT_IMAGE
     "$PY" -I - "$1" "$2" "$3" <<'PY'
-import json, sys, yaml
-d, team, image = sys.argv[1:4]
-with open(f"{d}/openwebui.yaml", encoding="utf-8") as fh:
+import sys, yaml
+render, team, image = sys.argv[1:4]
+with open(render, encoding="utf-8") as fh:
     text = fh.read()
 docs = [x for x in yaml.safe_load_all(text) if x]
-kinds = sorted(f"{x['kind']}/{x['metadata']['name']}" for x in docs)
-want = sorted(["ConfigMap/rag-openwebui-pipe", "ConfigMap/rag-openwebui-proxy", "Deployment/rag-openwebui",
-               "NetworkPolicy/rag-openwebui", "PersistentVolumeClaim/rag-openwebui-data", "Service/rag-openwebui",
-               "ConfigMap/rag-splunk-gateway", "Deployment/rag-splunk-gateway", "NetworkPolicy/rag-splunk-gateway",
-               "Service/rag-splunk-gateway"])
-assert kinds == want, kinds
-for name in ("splunk-mcp-token", "bearer-secret", "openwebui-llm-api-key"):
+kinds = sorted(x["kind"] for x in docs)
+assert kinds == ["ConfigMap", "Deployment", "NetworkPolicy", "Service"], kinds
+assert {x["metadata"]["name"] for x in docs} == {"rag-splunk-gateway"}
+for name in ("splunk-mcp-token", "agent-secret"):
     with open(f"{team}/{name}", encoding="utf-8") as fh:
         assert fh.read().strip() not in text, f"the {name} value is in the render"
-def deployment(name):
-    return next(x for x in docs if x["kind"] == "Deployment" and x["metadata"]["name"] == name)["spec"]["template"]["spec"]
-owui = deployment("rag-openwebui")
-env = {e["name"]: e for e in owui["containers"][0]["env"]}
-assert "ca-trust" not in [c["name"] for c in owui.get("initContainers") or []]
-assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
-assert env["OPENAI_API_KEYS"]["valueFrom"]["secretKeyRef"] == {"name": "rag-owui-team-llm", "key": "openwebui-llm-api-key"}
-(conn,) = json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])
-assert conn["auth_type"] == "bearer" and conn["key"] == "$(ROSETTA_SPLUNK_GATEWAY_KEY)", "tool server entry"
-assert deployment("rag-splunk-gateway")["containers"][0]["image"] == image
-print(f"team render: {len(docs)} objects ({', '.join(kinds)}); the gateway runs the lane's agent image; "
-      "Open WebUI reads openwebui-llm-api-key beside a shared api-key; no secret value in the render")
+pod = next(x for x in docs if x["kind"] == "Deployment")["spec"]["template"]["spec"]
+assert pod["containers"][0]["image"] == image
+print(f"team render: {len(docs)} objects of rag-splunk-gateway on the lane's agent image; no secret value in the render")
 PY
-}
-
-team_grant() {  # the running Open WebUI grants the Splunk tool server to the team group
-    # The team group's own line decides, not the exit code.
-    k -n "$APP_NS" exec deploy/rag-openwebui -c openwebui -- \
-        python3 /opt/rosetta/openwebui/tool_grants.py --check > "$STATE/logs/tool-grants.log" 2>&1 || true
-    grep -qxF "splunk: $TEAM_GROUP: one group, granted" "$STATE/logs/tool-grants.log" || {
-        cat "$STATE/logs/tool-grants.log" >&2
-        die "tool_grants.py --check does not say that the Splunk tool server is granted to $TEAM_GROUP"
-    }
 }
 
 team_tools() {
@@ -270,7 +235,11 @@ team_tools() {
     AGENT_IMAGE=$(k -n "$APP_NS" get deploy rag-agent -o 'jsonpath={.spec.template.spec.containers[0].image}')
     [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
     team_pki "$team_dir"
-    team_inputs "$team_dir"
+    # The Secret values: files, mode 600, never argv.
+    ( umask 077
+      for name in splunk-mcp-token bearer-secret agent-secret; do
+          $PY -I -c 'import secrets; print(secrets.token_hex(24), end="")' > "$team_dir/$name"
+      done )
     set -- $(kind_net)
     sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
         -e "s#@FAKE_UID@#$(uid_for fake-splunk)#g" -e "s#@INTRUDER_UID@#$(uid_for intruder)#g" \
@@ -282,27 +251,23 @@ team_tools() {
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n owui-splunk create configmap fake-splunk-code --from-file="$REPO/tests/fake_splunk_mcp.py" \
         --from-file="$REPO/scripts/ci/fake_splunk_mcp_server.py" --dry-run=client -o yaml | k apply -f - >/dev/null
-    # Site procedure step 4: the gateway Secret, and Open WebUI's own LiteLLM key beside a shared one.
+    # The site procedure's two Secrets: the gateway's own, and the one it shares with the agent.
     k -n "$APP_NS" create secret generic rag-splunk-gateway --from-file="$team_dir/splunk-mcp-token" \
         --from-file="$team_dir/bearer-secret" --dry-run=client -o yaml | k apply -f - >/dev/null
-    k -n "$APP_NS" create secret generic rag-owui-team-llm --from-file="$team_dir/openwebui-llm-api-key" \
-        --from-file="$team_dir/api-key" --dry-run=client -o yaml | k apply -f - >/dev/null
-    k -n "$APP_NS" create configmap rag-owui-team-ca --from-file="$team_dir/ca-bundle.crt" \
+    k -n "$APP_NS" create secret generic rag-tools-splunk --from-file="$team_dir/agent-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
-    group_statement_secret
     k -n owui-splunk rollout status deploy/fake-splunk --timeout=300s
     k -n "$APP_NS" wait --for=condition=Ready pod/team-tools-intruder --timeout=300s >/dev/null
+    render_values "$team_dir/values.yaml"
     team_values "$team_dir" "$AGENT_IMAGE" "$TEAM_GROUP" > "$team_dir/values.json"
-    TEAM_VALUES="$team_dir/values.json" render_chart "$STATE/render-team"
-    check_team_render "$STATE/render-team" "$team_dir" "$AGENT_IMAGE"
-    # Site procedure step 7 (enable), as the chart renders it.
-    k apply -f "$STATE/render-team/openwebui.yaml" > "$STATE/logs/apply-team.log"
-    k -n "$APP_NS" rollout status deploy/rag-openwebui --timeout=900s
+    "$HELM" template rag "$REPO/charts/rosetta" --namespace "$APP_NS" -f "$team_dir/values.yaml" -f "$team_dir/values.json" \
+        --show-only templates/team-gateways.yaml > "$team_dir/gateway.yaml"
+    check_team_render "$team_dir/gateway.yaml" "$team_dir" "$AGENT_IMAGE"
+    k apply -f "$team_dir/gateway.yaml" > "$STATE/logs/apply-team.log"
     if ! k -n "$APP_NS" rollout status deploy/rag-splunk-gateway --timeout=330s; then
         k -n "$APP_NS" logs deploy/rag-splunk-gateway --tail=20 >&2 || true
         die "the Splunk gateway is not Ready against the fake Splunk (its splunk_gateway_start line is above)"
     fi
-    team_grant
     start_forwards
     phase team-tools
 }

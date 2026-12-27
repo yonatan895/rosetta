@@ -55,18 +55,21 @@
           }
         },
         "max_window_s": 86400,
-        "default_earliest": "-1h"
+        "default_earliest": "-1h",
+        "offer_to_agent": true,
+        "example": {
+          "host": "web-01",
+          "level": "WARN"
+        }
       },
       {
         "name": "job_runs",
         "description": "Recent runs of one batch job, newest first.",
-        "index_param": "index",
+        "indexes": [
+          "batch_test"
+        ],
         "search": "job=\"{job}\" | where duration_s > {min_duration_s} | sort - _time | table _time job status duration_s",
         "params": {
-          "index": {
-            "type": "index",
-            "description": "Which index to search"
-          },
           "job": {
             "type": "identifier",
             "description": "Batch job name"
@@ -79,7 +82,13 @@
           }
         },
         "default_earliest": "-24h",
-        "default_rows": 50
+        "default_rows": 50,
+        "offer_to_agent": true,
+        "example": {
+          "job": "NIGHTLY",
+          "earliest": "-24h",
+          "latest": "now"
+        }
       }
     ]
   }
