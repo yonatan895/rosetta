@@ -262,7 +262,7 @@ from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
 from rosetta.retrieve.query import async_search as retrieve_search
 from rosetta.retrieve.rerank import build_reranker, probe_reranker
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.tracing import (
     bind_module_tracer,
     parent_context,
@@ -1403,7 +1403,7 @@ async def _attach_tool_research(
     systems, _ = await asyncio.to_thread(_turn_systems, owner, core_input, facts, core_input.query) \
         if any(SOURCE_TOOLS[name] == "zos" for name in catalogue) else (None, "")
     if systems is not None:
-        nowhere = {name for name, there in ((PROGRAM_TOOL, systems.programs), (JAVA_TOOL, systems.java)) if not there}
+        nowhere = {name for name, there in ((PROGRAM_TOOL, systems.programs), (JAVA_TOOL, systems.java), (MAP_TOOL, systems.maps)) if not there}
         catalogue = tuple(name for name in catalogue if name not in nowhere)
     if facts.level is not None and facts.level.plan_steps is not None:
         deps = replace(deps, settings=deps.settings.model_copy(update={

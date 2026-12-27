@@ -4752,3 +4752,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 One read gives the call map of a program (proposed 2026-12-27)
+
+- New key `ZOS_READ_PROGRAM_MAP`, or `program_map` in the systems file, off by default and without effect without the program reader: [which programs one calls](deploy.md#program-map).
+- A second question about an unchanged program is answered faster: z/OS still sends it, and the connector no longer reads it anew for ten minutes.
+- You do nothing.
+
+Nothing is removed from the extension surface.

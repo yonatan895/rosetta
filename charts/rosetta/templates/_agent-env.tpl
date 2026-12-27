@@ -176,6 +176,9 @@
 {{- if .javaReader }}
 {{- $_ := set $entry "java_reader" true }}
 {{- end }}
+{{- if .programMap }}
+{{- $_ := set $entry "program_map" true }}
+{{- end }}
 {{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
   valueFrom:
@@ -203,6 +206,10 @@
 {{- end }}
 {{- if .Values.zosRead.javaReader }}
 - name: ZOWE_MCP_JAVA_READER
+  value: "true"
+{{- end }}
+{{- if .Values.zosRead.programMap }}
+- name: ZOWE_MCP_PROGRAM_MAP
   value: "true"
 {{- end }}
 {{- end }}

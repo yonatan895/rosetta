@@ -23,6 +23,7 @@ SECONDS_MAX: Final = 60  # of the processor; the connector ends the process earl
 def answer(data: bytes, name: str, show: str, section: str, offset: int, there: str, seconds: float, room: int) -> dict[str, Any]:
     """`seconds`: after which an overview looks through no further section; after twice as many a COBOL program is told
     as far as it was read. `room`: characters of the answer."""
+    from rosetta.program_reader import links
     from rosetta.program_reader.load_module import Refused, read
     from rosetta.program_reader.text import Text
 
@@ -31,6 +32,8 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         program = Text(read(data), now + 2 * seconds)
         if show == "overview":
             text, whole = program.overview(name, now + seconds)
+        elif show == "links":  # for the call map, never a request's own word
+            text, whole = links.told(program, now + seconds)
         elif show == "place":
             text, whole = program.place(section, offset, bytes.fromhex(there)), True
         else:

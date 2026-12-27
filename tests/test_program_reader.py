@@ -14,11 +14,20 @@ import pytest
 
 from rosetta import zos_systems
 from rosetta.agent import live_state
+from rosetta.agent.answer_tools import datasets_named
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
-from rosetta.mcp import bridge, program_text, server
-from rosetta.mcp.backend import DatasetAttributes, LogonFailed, SourceNotFound
+from rosetta.mcp import bridge, program_map, program_text, server
+from rosetta.mcp.backend import (
+    DatasetAttributes,
+    LogonFailed,
+    MemberListing,
+    MemberRow,
+    SourceNotFound,
+    StreamEnd,
+)
+from rosetta.mcp.refused_names import CALLER_MAX
 from rosetta.program_reader import child
 from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
 from rosetta.program_reader.enterprise_cobol import limit, views
@@ -743,6 +752,182 @@ def test_a_text_is_used_again_only_after_z_os_sent_the_same_program_to_the_same_
     assert said in text and len(began) == readings and [call[0] for call in backend.calls].count("stream_dataset") == 1
 
 
+# --- the call map (ADR-0033) ------------------------------------------------------------------------------------
+
+MAP = "zos_program_map"
+OTHER = "QTST.OTHER"
+
+
+def _caller(*names: str, dd: str = "", inside: bool = False) -> bytes:
+    """An assembler program that calls each of these by a V-type constant, and, with `inside`, its own second section by an address."""
+    count = len(names) + inside
+    at = (6 + 6 * count + 6 + 3) // 4 * 4
+    code = "90ECD00C 05C0" + "".join(f"58F0C{at - 6 + 4 * n:03X} 05EF" for n in range(count)) + "98ECD00C 07FE"
+    body = bytes.fromhex(code).ljust(at, b"\0") + bytes(4 * len(names)) + ((at + 4 * count).to_bytes(4, "big") if inside else b"")
+    sections = {"MAIN": body, **({"INNER": bytes.fromhex("90ECD00C 07FE 0000")} if inside else {}), **({"FILES": _file_block(dd)} if dd else {})}
+    return load_module(sections, {at + 4 * n: name for n, name in enumerate(names)}, (at + 4 * len(names),) if inside else ())
+
+
+def _linker(name: str) -> bytes:
+    """LA 15,parameters; SVC 6; LM, BR 14; the parameters begin with the address of the name."""
+    body = bytes.fromhex("90ECD00C 05C0 41F0C00E 0A06 98ECD00C 07FE 0000 0000001C 00000000") + ebcdic(name.ljust(8))
+    return load_module({"MAIN": body}, addresses=(0x14,))
+
+
+class _Directories(MockZosBackend):
+    """A list of the names that begin with a prefix is whole, also where that of the library is cut."""
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+        listing = super().list_members(library, prefix)
+        rows = tuple(MemberRow(name[len(library) + 1:-1]) for name in self._datasets if prefix and name.startswith(f"{library}({prefix}"))
+        return MemberListing("load", rows, len(rows), 0, False) if prefix else listing
+
+    def stream_dataset(self, dataset: str, member: str | None, *how: Any, **more: Any) -> StreamEnd:
+        if isinstance(fault := self._datasets.get(f"{dataset}({member})"), Exception):
+            raise fault
+        return super().stream_dataset(dataset, member, *how, **more)
+
+
+def _map(programs: dict[str, bytes | Exception], caller: str = "", listings: dict[str, MemberListing] | None = None, attributes: dict[str, DatasetAttributes] | None = None,
+         config: bridge.FTPConfig | None = None, over: dict[str, Any] | None = None, member: str = "QTSTA", **asked: Any) -> tuple[str, dict[str, Any], MockZosBackend]:
+    """The connector's answer over these members, `LIBRARY(MEMBER)` or a name in LIBRARY, each library with its directory."""
+    whole = {name if "(" in name else f"{LIBRARY}({name})": data for name, data in programs.items()}
+    held: dict[str, list[MemberRow]] = {LIBRARY: [], OTHER: []}
+    for name in whole:
+        held[name.partition("(")[0]].append(MemberRow(name.partition("(")[2][:-1]))
+    backend = _Directories(datasets=whole, attributes={LIBRARY: LOAD, OTHER: LOAD, **(attributes or {})},
+                             listings={**{name: MemberListing("load", tuple(rows), len(rows), 0, False) for name, rows in held.items()}, **(listings or {})})
+    cfg = config or bridge.FTPConfig(**{"host": "h", "user": "u", "password": "p", "library_allowlist": (LIBRARY, OTHER), "program_reader": True, "program_map": True, **(over or {})})
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": MAP, "arguments": {"library": LIBRARY, "member": member, **asked}, **({"_meta": {"rosetta/audit-tag": caller}} if caller else {})}}, cfg, lambda _: backend)
+    assert reply is not None
+    return reply["result"]["content"][0]["text"], reply["result"], backend
+
+
+def _read_of(backend: MockZosBackend) -> list[str]:
+    return [f"{call[1]}({call[2]})" for call in backend.calls if call[0] == "stream_dataset"]
+
+
+def test_a_map_says_who_calls_whom_and_what_it_could_not_follow() -> None:
+    cics = enterprise_cobol(code="D20D8000A00ED2078018A000" + cobol_call("41208000", "41208018"), constants="0E0280000700000000F0F0F3F0F6F04040", called="DFHEI1")
+    sql = enterprise_cobol(code="D2278000A00E" + cobol_call("41208000", "4120A000", "41208028"), called="DSNHLI",
+                           constants="00280000001E" + ebcdic("QTSTDB2 ").hex() + 8 * "01" + "0001" + 24 * "0" + "0059 0003")
+    text, result, backend = _map({"QTSTA": enterprise_cobol(still=200), f"{OTHER}(QTSTSUB)": _caller("QTSTEND", "NOWHERE", dd="PAYIN", inside=True),
+                                  f"{OTHER}(QTSTEND)": _caller("QTSTA", "QTSTCICS", "QTSTSQL"), "QTSTCICS": cics, "QTSTSQL": sql}, libraries=[OTHER])
+    assert text[text.index("Call map"):text.index("\n--- END")] == """\
+Call map of QTST.LOAD(QTSTA). Programs read: 5. Libraries searched for the programs that are called, in this order: QTST.LOAD, QTST.OTHER.
+It shows what stands in the load modules, not what ran. A number behind -> is the program below with that number. ? marks what is not certain: of a call by a field, only the names are told that the program itself puts there. 'Called by' counts the programs of this map only; no other program was searched for callers.
+1. QTSTA in QTST.LOAD, called by 3. Sections: QTSTCOBL
+   CALL QTSTSUB at QTSTCOBL+0248 -> 2
+   Files of QTSTCOBL by DD name: QTSTIN (INPUT1, sequential, record 80, not used)
+   Names it needs from outside, with no call seen: QTSTINIT
+2. QTSTSUB in QTST.OTHER, called by 1. Sections: MAIN, INNER, FILES
+   CALL QTSTEND at MAIN+000A -> 3
+   CALL NOWHERE at MAIN+0010 -> not followed: not in the libraries searched
+   CALL INNER at MAIN+0016 -> in this program
+   Files of FILES by DD name: PAYIN (GET RECFM=FB LRECL=80 BLKSIZE=800)
+3. QTSTEND in QTST.OTHER, called by 2. Sections: MAIN
+   CALL QTSTA at MAIN+000A -> 1
+   CALL QTSTCICS at MAIN+0010 -> 4
+   CALL QTSTSQL at MAIN+0016 -> 5
+4. QTSTCICS in QTST.LOAD, called by 3. Sections: QTSTCOBL
+   CICS LINK REPORT01 by W+018(X8), moved there at 0222 at QTSTCOBL+022E ? -> not followed: not in the libraries searched
+   Names it needs from outside, with no call seen: QTSTINIT
+   Run-time library, CICS or DB2, not followed: DFHEI1
+5. QTSTSQL in QTST.LOAD, called by 3. Sections: QTSTCOBL
+   DB2: DBRM QTSTDB2, OPEN at QTSTCOBL+0222 ?; the tables stand in the DBRM and in DB2, not in the program
+   Names it needs from outside, with no call seen: QTSTINIT
+   Run-time library, CICS or DB2, not followed: DSNHLI"""
+    assert not result["isError"] and result["structuredContent"] == {"truncated": False}
+    assert _read_of(backend) == [f"{LIBRARY}(QTSTA)", f"{OTHER}(QTSTSUB)", f"{OTHER}(QTSTEND)", f"{LIBRARY}(QTSTCICS)", f"{LIBRARY}(QTSTSQL)"]
+    assert [call for call in backend.calls if call[0] == "list_members"] == [("list_members", LIBRARY, None), ("list_members", OTHER, None)]
+
+
+@pytest.fixture
+def _in_this_process(monkeypatch) -> list[str]:
+    """Programs are read without a process of their own; the names in the order in which they are."""
+    read: list[str] = []
+
+    def read_apart(data: bytes, order: dict[str, Any], within_s: float, **_: Any) -> dict[str, Any]:
+        read.append(order["name"])
+        return child.answer(data, **order, seconds=within_s)
+
+    monkeypatch.setattr(program_text, "read_apart", read_apart)
+    return read
+
+
+_CUT = MemberListing("load", (MemberRow("AAA"),), 1, 0, True)
+_NO_ANSWER = "z/OS did not give it: it does not exist, or the z/OS user may not read it"
+
+
+@pytest.mark.parametrize(("programs", "how", "said", "read"), [
+    # Two that call each other, and one that calls itself: each is read once.
+    ({"QTSTA": _caller("QTSTB", "QTSTB"), "QTSTB": _caller("QTSTA", "QTSTB")}, {},
+     ("1. QTSTA in QTST.LOAD, called by 2.", "2. QTSTB in QTST.LOAD, called by 1, 2.", "CALL QTSTB at MAIN+000A, MAIN+0010 -> 2"), ["QTSTA", "QTSTB"]),
+    # The first library in the order given has it.
+    ({"QTSTA": _caller("QTSTB"), "QTSTB": _caller(), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER, LIBRARY]}, ("2. QTSTB in QTST.OTHER",), ["QTSTA", "QTSTB"]),
+    ({"QTSTA": _caller("QTSTB", "CEEDAYS", "bad name")}, {}, ("CALL QTSTB at MAIN+000A -> not followed: not in the libraries searched",
+                                                             "not followed: CEEDAYS", "CALL bad name at MAIN+0016 -> not followed: this is no name of a member"), ["QTSTA"]),
+    # A directory that was cut proves no absence: the name is looked for by itself.
+    ({"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}, {"listings": {LIBRARY: _CUT}}, ("CALL QTSTB at MAIN+000A -> 2",), ["QTSTA", "QTSTB"]),
+    # Listed, and refused when it is read; no other name of that library is tried then.
+    ({"QTSTA": _caller("QTSTB", "QTSTC")}, {"listings": {LIBRARY: MemberListing("load", (MemberRow("QTSTB"), MemberRow("QTSTC")), 2, 0, False)}},
+     (f"CALL QTSTB at MAIN+000A -> not followed: {_NO_ANSWER}", f"CALL QTSTC at MAIN+0010 -> not followed: {_NO_ANSWER}"), ["QTSTA"]),
+    ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "over": {"library_allowlist": (LIBRARY,)}},
+     ("Not searched: QTST.OTHER, the lists of this connector do not permit it.", "not in the libraries searched"), ["QTSTA"]),
+    ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "attributes": {OTHER: dataclasses.replace(LOAD, dsorg="PO-E")}},
+     ("CALL QTSTB at MAIN+000A -> not followed: it is a program object",), ["QTSTA"]),
+    ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "attributes": {OTHER: DatasetAttributes("migrated")}},
+     ("Not searched: QTST.OTHER, it is not on disk.",), ["QTSTA"]),
+    ({"QTSTA": _caller("QTSTB", "QTSTC"), "QTSTB": b"NO PROGRAM", "QTSTC": _caller()}, {},
+     ("CALL QTSTB at MAIN+000A -> not followed: it is no load module", "CALL QTSTC at MAIN+0010 -> 2"), ["QTSTA", "QTSTB", "QTSTC"]),
+    # A program longer than the limit is taken to its end: the one behind it is still read.
+    ({"QTSTA": _caller("QTSTB", "QTSTC"), "QTSTB": bytes(3000), "QTSTC": _caller()}, {}, ("not followed: it is too large", "CALL QTSTC at MAIN+0010 -> 2"), ["QTSTA", "QTSTC"]),
+    ({"QTSTA": _caller("QTSTB", "QTSTC"), "QTSTB": _caller("QTSTA"), "QTSTC": _caller()}, {"most": 2},
+     ("CALL QTSTC at MAIN+0010 -> not followed: the limit of 2 programs was reached", "CALL QTSTA at MAIN+000A -> 1"), ["QTSTA", "QTSTB"]),
+    ({"QTSTA": _linker("QTSTB"), "QTSTB": _caller()}, {}, ("LINK QTSTB by a name in the program at MAIN+000A ? -> 2",), ["QTSTA", "QTSTB"]),
+    # A session that broke is not asked again, neither for a program nor for a name in a list.
+    ({"QTSTA": _caller("QTSTB", "QTSTC", "QTSTD"), "QTSTB": OSError("gone"), "QTSTC": _caller(), f"{OTHER}(QTSTD)": _caller()}, {"libraries": [OTHER], "listings": {LIBRARY: _CUT}, "unasked": "QTSTC"},
+     ("CALL QTSTB at MAIN+000A -> not followed: ", "CALL QTSTC at MAIN+0010 -> not followed: ", "CALL QTSTD at MAIN+0016 -> not followed: "), ["QTSTA"]),
+    ({"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}, {"seconds": 0.5}, ("CALL QTSTB at MAIN+000A -> not followed: no time was left",), ["QTSTA"]),
+], ids=["loop", "order", "not-there", "cut-directory", "refused-now", "not-permitted", "program-object", "not-on-disk", "no-program", "too-large", "limit", "link", "broken-session", "no-time"])
+def test_a_map_reads_each_program_once_and_says_why_it_stops(programs: dict[str, bytes | Exception], how: dict[str, Any], said: tuple[str, ...], read: list[str], monkeypatch, _in_this_process) -> None:
+    monkeypatch.setattr(program_text, "MEMBER_MAX_BYTES", 2000)
+    monkeypatch.setattr(program_map, "PROGRAMS_MAX", how.get("most", 20))
+    monkeypatch.setattr(program_text, "READ_MAX_S", how.get("seconds", 60.0))
+    text, result, backend = _map(programs, **{key: value for key, value in how.items() if key not in ("most", "seconds", "unasked")})
+    assert "unasked" not in how or not [call for call in backend.calls if how["unasked"] in call]
+    assert len(_read_of(backend)) <= len(read) + 1  # one refusal ends the asking in that library
+    assert result["structuredContent"] == {"truncated": bool({"most", "seconds", "unasked"} & set(how))} and [one for one in said if one not in text] == [] and _in_this_process == read, text
+
+
+def test_every_program_of_a_map_counts_for_the_one_who_asks(_in_this_process) -> None:
+    config = bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, program_map=True, security_product_decides=("datasets",))
+    for number in range(6):  # the directory names a program that z/OS then refuses
+        name, held = f"QTSTB{number}", number >= CALLER_MAX
+        text, _, backend = _map({"QTSTA": _caller(name)}, config=config, caller="a" * 64, libraries=[OTHER],
+                                listings={OTHER: MemberListing("load", (MemberRow(name),), 1, 0, False)})
+        assert ("not followed: too many names were refused a short time ago" in text) is held and (f"{OTHER}({name})" in _read_of(backend)) is not held, text
+
+
+@pytest.mark.parametrize("asked", [
+    {"libraries": ["QTST.LOAD(X)"]}, {"libraries": ["QTST.*"]}, {"libraries": "QTST.OTHER"}, {"libraries": [OTHER, OTHER]}, {"libraries": [f"QTST.L{n}" for n in range(9)]},
+    {"show": "links"}, {"member": "QTST*"}], ids=["a-member", "a-pattern", "no-list", "twice", "too-many", "another-argument", "member-pattern"])
+def test_a_map_asked_for_in_another_form_reaches_no_server(asked: dict[str, Any]) -> None:
+    text, result, backend = _map({"QTSTA": _caller()}, **asked)
+    assert result["isError"] and text.startswith(("invalid_params: ", "denied: ")) and backend.calls == []
+
+
+def test_a_first_program_that_is_not_read_is_an_error_and_a_second_map_starts_no_process(_in_this_process) -> None:
+    assert _map({}, member="QTSTX")[0].startswith("not_found: ")
+    text, _, backend = _map({"QTSTA": _caller()}, attributes={LIBRARY: dataclasses.replace(LOAD, dsorg="PO-E")})
+    assert text.startswith("program_object: ") and _read_of(backend) == []
+    assert _map({"QTSTA": b"NO PROGRAM"})[0].startswith("not_a_program: ") and _in_this_process == ["QTSTA"]
+    programs = {"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}
+    first, second = _map(programs), _map(programs)
+    assert first[0] == second[0] and _in_this_process == ["QTSTA", "QTSTA", "QTSTB"] and _read_of(second[2]) == [f"{LIBRARY}(QTSTA)", f"{LIBRARY}(QTSTB)"]
+
+
 # --- the agent's side: one z/OS read of tool research -------------------------------------------
 
 _AT = "2026-12-26T10:00:00Z"
@@ -821,3 +1006,45 @@ def test_of_two_accounts_on_one_system_only_the_one_with_the_key_has_programs_re
     with pytest.raises(ZoweMCPError) as refused:
         client.call_tool(TOOL, asked, system=turns["pay"].place("SYST"))
     assert refused.value.code == "programs_not_read"
+
+
+@pytest.mark.parametrize(("given", "offered"), [
+    ({}, False), ({"zowe_mcp_program_map": True}, False), ({"zowe_mcp_program_reader": True}, False),
+    ({"zowe_mcp_program_reader": True, "zowe_mcp_program_map": True}, True)], ids=["off", "map-alone", "reader-alone", "both"])
+def test_the_call_map_is_there_only_while_programs_are_read(given: dict[str, bool], offered: bool) -> None:
+    assert (MAP in _settings(**given).tool_research_tool_names()) is offered
+    switched = {name.removeprefix("zowe_mcp_"): value for name, value in given.items()}
+    assert (MAP in bridge.FTPConfig(host="h", user="u", password="p", enabled_tools=("dataset_read", MAP), **switched).enabled_tools) is offered
+    config = zos_systems.load(json.dumps({"default": "", "connectors": [
+        {"id": "prod", "url": "http://prod", "systems": ["SYSA"], "groups": ["admins"], "hints": [], "program_reader": True, "program_map": True},
+        {"id": "test", "url": "http://test", "systems": ["SYST"], "groups": ["admins"], "hints": [], **switched}]}))
+    both = zos_systems.choose(config, None, ("admins",), ("SYSA and SYST",))
+    assert tools_for(_settings(), both)[MAP].line == TOOLS[MAP].line + ("" if offered else " Call maps can be read on SYSA only.")
+    assert both.take({"library": f"SYST:{LIBRARY}", "member": "X", "libraries": [f"SYST:{OTHER}"]}) == ({"library": LIBRARY, "member": "X", "libraries": [OTHER]}, "SYST")
+    assert both.take({"library": f"SYST:{LIBRARY}", "member": "X", "libraries": [f"SYSA:{OTHER}"]}) is None  # of two systems
+    client = SystemsZoweMCP(config, {name: _Connector(failing_program()) for name in ("prod", "test")})  # type: ignore[dict-item]
+    assert MAP in client.list_tools()
+    if not offered:
+        with pytest.raises(ZoweMCPError) as refused:
+            client.call_tool(MAP, {}, system="SYST")
+        assert refused.value.code == "no_program_map"
+
+
+@pytest.mark.parametrize(("member", "line", "outcome"), [
+    ("QTSTA", f"[z/OS observation] {LIBRARY}(QTSTA): program map read from z/OS, acquired_at {_AT}, outcome: complete.", "complete"),
+    ("QTSTX", f"z/OS read of program map of {LIBRARY}(QTSTX) not used, acquired_at {_AT}, outcome: not_found", "not_found")])
+def test_a_map_is_one_read_that_the_answer_cites(member: str, line: str, outcome: str, monkeypatch, _in_this_process) -> None:
+    monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
+
+    class Connector(_Connector):
+        def call_tool(self, _name: str, arguments: dict[str, Any], *_: Any, **__: Any) -> dict[str, Any]:
+            text, result, _ = _map({"QTSTA": _caller()}, **{key: value for key, value in arguments.items() if key != "library"})
+            if result["isError"]:
+                raise ZoweMCPError(*_classify_tool_error([{"type": "text", "text": text}]))
+            return result
+
+    asked = TOOLS[MAP].check({"library": LIBRARY, "member": member, "libraries": [OTHER]}, (), {})
+    assert asked is not None and datasets_named(asked, [f"{LIBRARY} and {OTHER}"]) and not datasets_named(asked, [LIBRARY])
+    seen = live_state.read_named(_settings(zowe_mcp_program_reader=True, zowe_mcp_program_map=True), Connector(), "r", TOOLS[MAP].kind, asked, "tag", step=1)  # type: ignore[arg-type, type-var]
+    said = seen.ledger_line()
+    assert said.startswith(line) and parse_line(said) == EarlierRead("zos", MAP, f"{LIBRARY}({member})", outcome, _AT)

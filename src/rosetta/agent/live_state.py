@@ -40,10 +40,10 @@ from rosetta.agent.source_result import (
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
-from rosetta.program_reader.asked import asked
+from rosetta.program_reader.asked import asked, map_asked
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.tracing import bind_module_tracer
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import lines_wanted
@@ -192,6 +192,8 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "java_damaged": ("unavailable", "the file is damaged or did not arrive whole, so nothing of it is shown"),
     "java_too_large": ("unavailable", "the file is too large or takes too long to be read"),
     "java_not_read": ("denied", "Java classes of this system are not read"),
+    # Only of the call map (ADR-0033; proposed 2026-12-27).
+    "no_program_map": ("denied", "call maps of programs of this system are not made"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
     "no_target": ("no_target", "no exact target was named"),
@@ -946,6 +948,16 @@ def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead(PROGRAM_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": library, "member": member, **given}, name)
 
 
+def map_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The call map of one program, and the libraries in which those that it calls are searched (`program_reader.asked`)."""
+    wanted = map_asked(args)
+    if wanted is None or not all(map(exact_dataset_name, (f"{wanted.library}({wanted.member})", *wanted.libraries))) \
+            or any("(" in library for library in wanted.libraries):
+        return None
+    name, given = f"{wanted.library}({wanted.member})", {"libraries": args["libraries"]} if args.get("libraries") else {}
+    return SourceRead(MAP_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": wanted.library, "member": wanted.member, **given}, name)
+
+
 def java_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The text of one Java class, named by the z/OS UNIX path of its file and, of a jar, by its own name
     (`program_reader.java.asked`)."""
@@ -1218,6 +1230,18 @@ class ZosProgram(ZosObservation):
     @property
     def _read_words(self) -> str:
         return f"{self.words} read from z/OS"
+
+
+@dataclass(frozen=True, slots=True)
+class ZosProgramMap(ZosObservation):
+    """One zos_program_map call of tool research (ADR-0033): who calls whom, from the program that `target` names."""
+
+    tool: ClassVar[str] = MAP_TOOL
+    _ASKED_WORDS: ClassVar[str] = "program map of "
+
+    @property
+    def _read_words(self) -> str:
+        return "program map read from z/OS"
 
 
 @dataclass(frozen=True, slots=True)

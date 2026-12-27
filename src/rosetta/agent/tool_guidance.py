@@ -131,6 +131,8 @@ PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "read here."
     ),
     "programs_not_read": "programs of this system are not read; asking again does not change that.",
+    # Of the call map (ADR-0033), PROPOSED 2026-12-27, PENDING THE MAINTAINER.
+    "no_program_map": "call maps of programs of this system are not made; asking again does not change that.",
 })
 # Of the reader of Java classes (ADR-0031), PROPOSED 2026-12-26, PENDING THE MAINTAINER. Its other codes have the texts of READ_TEXTS.
 JAVA_TEXTS: Final[Mapping[str, str]] = MappingProxyType({

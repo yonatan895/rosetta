@@ -31,8 +31,10 @@ from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.mcp.java_text import java_text
 from rosetta.mcp.job_output import job_output
+from rosetta.mcp.program_map import PROGRAMS_MAX, program_map
+from rosetta.program_reader.asked import LIBRARIES_MAX
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 
 if TYPE_CHECKING:
     from rosetta.mcp.zosmf_backend import ZosmfService
@@ -129,7 +131,7 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if dataset is None or set(args) - {"dataset", "find", "from_line"}:
             raise ValueError("dataset (required) is a string, beside it find and from_line; nothing else")
         return {"dataset": dataset, "find": args.get("find"), "from_line": args.get("from_line")}
-    if name == PROGRAM_TOOL:
+    if name in (PROGRAM_TOOL, MAP_TOOL):
         if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
             raise ValueError("library and member (required) are strings")
         return dict(args)
@@ -201,10 +203,12 @@ def _run_tool(
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
         return policy_error
+    asked = bridge.asked_name(name, parsed_args, config)
+    if name == MAP_TOOL:  # it sends each of its names through the caller's limits itself
+        parsed_args = {"asked": parsed_args, "caller": caller}
     send = functools.partial(
         _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
     )
-    asked = bridge.asked_name(name, parsed_args, config)
     return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send)
 
 
@@ -344,6 +348,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         return program_text.program_text(backend, config, parsed_args)
     if name == JAVA_TOOL:
         return java_text(backend, config, parsed_args)
+    if name == MAP_TOOL:
+        return program_map(backend, config, parsed_args["asked"], parsed_args["caller"])
     raise KeyError(name)
 
 
@@ -469,6 +475,23 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "section": {"type": "string", "description": "A section of the program, for place and part"},
                 "offset": {"type": "string", "description": "Hexadecimal, in the section named, else in the program"},
                 "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
+            },
+            "required": ["library", "member"],
+            "additionalProperties": False,
+        },
+    },
+    MAP_TOOL: {
+        "description": "Start at one load module of a load library and return its call map: which programs it calls and those call, "
+        f"up to {PROGRAMS_MAX}, the files, DBRMs and CICS commands of each, and what was not followed. Nothing of them runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "library": {"type": "string", "description": "Exact load library name, no member"},
+                "member": {"type": "string", "description": "Program name"},
+                "libraries": {
+                    "type": "array", "items": {"type": "string"}, "maxItems": LIBRARIES_MAX,
+                    "description": "Exact load libraries in which the programs called are searched, in this order; library when omitted",
+                },
             },
             "required": ["library", "member"],
             "additionalProperties": False,

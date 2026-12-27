@@ -761,6 +761,11 @@ def dataset_named(name: str, held: Sequence[str]) -> bool:
     return any(re.search(pattern, names_apart(text), re.IGNORECASE | re.ASCII) for text in held)
 
 
+def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
+    """`dataset_named` for every name that a read gives: a call map names several libraries."""
+    return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
+
+
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
     """Whether a turn of `catalogue` is investigated and answered when the manuals give it no
     usable excerpt (ADR-0017 D1 as proposed 2026-12-16): TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on
@@ -1700,7 +1705,7 @@ async def run_tool_research(
                     tool, source = checked.tool, SOURCE_TOOLS[checked.tool]
                     before = [name for on, name in map(split_system, earlier_names if listed_earlier else ()) if on == system]
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
-                        unlisted and tool in DATASET_TOOLS and not dataset_named(checked.shown, [*naming, *before]))
+                        unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
                     checked = checked.on(system)
                     if unnamed:
                         refusal = "invalid_arguments"

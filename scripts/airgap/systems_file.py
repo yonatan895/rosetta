@@ -62,6 +62,7 @@ FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
     "spool_dds": ("ZOS_READ_SPOOL_DDS", {"type": "array", "minItems": 1, "items": _TEXT}),
     "program_reader": ("ZOS_READ_PROGRAM_READER", {"type": "boolean"}),
     "java_reader": ("ZOS_READ_JAVA_READER", {"type": "boolean"}),
+    "program_map": ("ZOS_READ_PROGRAM_MAP", {"type": "boolean"}),
     "ftp.host": ("ZOS_FTP_HOST", _TEXT),
     "ftp.host_ip": ("ZOS_FTP_HOST_IP", _TEXT),
     "ftp.port": ("ZOS_FTP_PORT", _PORT),

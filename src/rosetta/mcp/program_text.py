@@ -76,8 +76,7 @@ class Kept:
         with self._turn:
             self._held.pop(key, None)
             self._drop_old(len(answer["text"]))
-            if len(answer["text"]) <= self._room:
-                self._held[key] = self.clock() + KEPT_S, answer
+            self._held[key] = self.clock() + KEPT_S, answer
 
     def clear(self) -> None:
         with self._turn:
@@ -135,6 +134,16 @@ def told(config: bridge.FTPConfig, target: str, data: bytes, order: Mapping[str,
     return answer
 
 
+def no_load_library(backend: ZosBackend, dsn: str) -> dict[str, Any] | None:
+    """Why no member of a library is transferred, by the library's own entry; None for a load library on disk."""
+    entry = bridge._attributes_for_read(backend, dsn)
+    if entry["location"] != "online":
+        return bridge._tool_error(bridge.NOT_ONLINE, bridge.NOT_ONLINE_MESSAGE)
+    if entry["recfm"] not in bridge.UNDEFINED_RECFM or entry["dsorg"] not in bridge.LIBRARY_DSORGS:
+        return refused("not_a_program")
+    return refused("program_object") if entry["dsorg"] == "PO-E" else None
+
+
 def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -146,13 +155,8 @@ def program_text(
         wanted = request.asked(args)
         if wanted is None or member is None:
             raise bridge._InvalidParamsError("no text of a program is asked for")
-        entry = bridge._attributes_for_read(backend, dsn)
-        if entry["location"] != "online":
-            return bridge._tool_error(bridge.NOT_ONLINE, bridge.NOT_ONLINE_MESSAGE)
-        if entry["recfm"] not in bridge.UNDEFINED_RECFM or entry["dsorg"] not in bridge.LIBRARY_DSORGS:
-            return refused("not_a_program")
-        if entry["dsorg"] == "PO-E":
-            return refused("program_object")
+        if (refusal := no_load_library(backend, dsn)) is not None:
+            return refusal
         target = bridge.canonical_dataset_name(dsn, member)
         call = bridge.current_call_deadline()
 
