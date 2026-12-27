@@ -74,7 +74,7 @@ NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
 # `service:openwebui`, so per-caller limits are instance-wide.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
-# The agent as a second caller (ADR-0017 D4): its own secret, nine of the tools with exact
+# The agent as a second caller (ADR-0017 D4): its own secret, thirteen of the tools with exact
 # arguments only, and for itself the bearer-mode sizing; the gateway-wide caps count both callers.
 AGENT_SECRET_ENV: Final = "GITLAB_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
@@ -84,6 +84,7 @@ AGENT_TOOLS: Final = (
     "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
     # Proposed 2026-12-27 in the same places, with handlers of their own (`agent_tools`).
     "list_issues", "get_issue", "list_issue_notes",
+    "list_commits", "list_merge_requests", "get_merge_request", "get_merge_request_diffs",
 )
 # Arguments of these tools that are not the agent's: how much of a log's end is read, a list of
 # a whole tree instead of one directory, the size of a page of comments, and system notes.
@@ -575,6 +576,8 @@ def _comment_for_all(note: object) -> bool:
         isinstance(note, Mapping) and any(note.get(key) not in (None, False) for key in ("internal", "confidential")))
 
 
+# A time as GitLab writes it in a list, so that one copied from there fits.
+_TIME_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})"
 def _agents_row(item: object, keys: Sequence[str]) -> dict[str, Any]:
     row = _pick(item, keys)
     return {key: _without_addresses(value) if key in _SCREENS and isinstance(value, str) else value
@@ -1023,6 +1026,48 @@ class GitLabTools:
         await self._open_issue(ctx, path)
         return found
 
+    async def agents_commits(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+        """`list_commits` for the agent: also within two times, and without the names of people."""
+        project_id, _ = await self._project(ctx, args["project"])
+        names = {"ref": "ref_name", "path": "path", "since": "since", "until": "until"}
+        return await self._list(
+            ctx, args, tool="list_commits", noun="commits", path=f"/projects/{project_id}/repository/commits",
+            params={upstream: args[name] for name, upstream in names.items() if args.get(name)},
+            keys=("short_id", "title", "created_at"), pick=_agents_row)
+
+    async def agents_merge_requests(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+        """`list_merge_requests` for the agent: in every state unless one is asked for, newest first, or those
+        that a commit came by, which GitLab filters by nothing else."""
+        if args.get("commit") and set(args) - {"project", "commit", "start"}:
+            raise GatewayError("invalid_arguments")
+        project_id, _ = await self._project(ctx, args["project"])
+        params: dict[str, str | int] = {} if args.get("commit") else {
+            "state": args.get("state", "all"), "order_by": args.get("order_by", "created_at"), "sort": "desc",
+            **{key: args[key] for key in ("search", "target_branch") if args.get(key)}}
+        by = f"repository/commits/{args['commit']}/" if args.get("commit") else ""
+        return await self._list(
+            ctx, args, tool="list_merge_requests", noun="merge requests", path=f"/projects/{project_id}/{by}merge_requests",
+            params=params, keys=_MR_KEYS, pick=_agents_row)
+
+    async def agents_merge_request(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+        project_id, _ = await self._project(ctx, args["project"])
+        doc = await self.client.get_json(ctx.principal, f"/projects/{project_id}/merge_requests/{args['iid']}")
+        return ToolOutput(rows=[_agents_row(doc, (*_MR_KEYS, "description", "labels", "merge_commit_sha"))])
+
+    async def agents_diffs(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+        """`get_merge_request_diffs` for the agent: each file says whether GitLab or the gateway cut it."""
+
+        def file(item: object, keys: Sequence[str]) -> dict[str, Any]:
+            row = _pick(item, keys)
+            left_out = isinstance(item, Mapping) and any(item.get(key) is True for key in ("too_large", "collapsed"))
+            return {**row, "cut": left_out or len(str(row.get("diff") or "")) > ctx.limits.max_field_chars}
+
+        project_id, _ = await self._project(ctx, args["project"])
+        return await self._list(
+            ctx, args, tool="get_merge_request_diffs", noun="file diffs",
+            path=f"/projects/{project_id}/merge_requests/{args['iid']}/diffs", params={},
+            keys=("old_path", "new_path", "new_file", "deleted_file", "renamed_file", "diff"), pick=file, numbered=True)
+
     async def read_job_log(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         """The end of a job log, streamed: only the last `tail_bytes` stay in memory;
         reading stops at `max_job_log_read_bytes` or `max_job_log_read_s` and what was
@@ -1242,11 +1287,18 @@ class Gateway:
 def agent_tools(served: GitLabTools) -> list[Tool]:
     """The agent's tools as listed but for the arguments it is not given (`_NOT_THE_AGENTS`: the
     gateway's default applies), so the listed schema is the agent's exact-argument contract. Its
-    issue tools leave out what not every reader of a project may see, and its list has an order."""
+    issue tools leave out what not every reader of a project may see, and its lists can be asked for by
+    more than the Team model's."""
     order = {"type": "string", "enum": ["created_at", "updated_at"], "description": "Which date, newest first"}
     own: dict[str, tuple[Handler, dict[str, Any]]] = {
         "list_issues": (served.agents_issues, {"order_by": order}),
-        "get_issue": (served.agents_issue, {}), "list_issue_notes": (served.agents_issue_notes, {})}
+        "get_issue": (served.agents_issue, {}), "list_issue_notes": (served.agents_issue_notes, {}),
+        "list_commits": (served.agents_commits, {
+            name: _string(f"Only commits {words} this time", _TIME_PATTERN, 40) for name, words in (("since", "from"), ("until", "up to"))}),
+        "list_merge_requests": (served.agents_merge_requests, {
+            "target_branch": _string("Branch it merges into", _REF_PATTERN, 255), "order_by": order,
+            "commit": _string("Only those this commit came by", r"[0-9a-f]{7,64}", 64)}),
+        "get_merge_request": (served.agents_merge_request, {}), "get_merge_request_diffs": (served.agents_diffs, {})}
     chosen = []
     for tool in served.tools():
         if tool.name in AGENT_TOOLS:

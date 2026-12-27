@@ -1790,8 +1790,8 @@ _TEAM_SCHEMAS_SHA256 = "6210852692627029"
 def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either_mode(
     tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture,
 ):
-    """Kills: the agent offered another of the team's tools (projects, merge requests, diffs, their notes,
-    commits), read_job_log's tail, a list of a whole tree or system notes left to the model, the team's
+    """Kills: the agent offered another of the team's tools (projects), read_job_log's tail, a list
+    of a whole tree or system notes left to the model, the team's
     schemas changed with the agent's, or the agent's secret replacing the caller mode."""
     fake = FakeGitLab()
     gateway = _agent_gateway(tmp_path, fake, mode)
@@ -1806,6 +1806,10 @@ def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either
         "list_issues": {"project", "search", "state", "labels", "order_by", "start"},
         "get_issue": {"project", "iid"},
         "list_issue_notes": {"project", "iid", "sort", "start"},
+        "list_commits": {"project", "ref", "path", "since", "until", "start"},
+        "list_merge_requests": {"project", "search", "state", "target_branch", "commit", "order_by", "start"},
+        "get_merge_request": {"project", "iid"},
+        "get_merge_request_diffs": {"project", "iid", "start"},
     }
     team = {"Authorization": f"Bearer {BEARER if mode == 'bearer' else _user_token()}"}
     teams = _tools(gateway.app, team)
@@ -1889,3 +1893,33 @@ def test_the_agent_is_given_no_confidential_issue_no_internal_comment_and_no_add
     listed, whole, comments = (json.dumps(_body(_run(team, name, project="team/app", **args), name)) for name, args in (
         ("list_issues", {}), ("get_issue", {"iid": 11}), ("list_issue_notes", {"iid": 11})))
     assert '"iid": 11' in listed and UPSTREAM_CANARY in whole and "said 3 by c@example.test" in comments
+
+
+def test_the_agent_finds_what_changed_before_a_time_and_each_cut_file_of_a_merge_request_says_so(tmp_path: Path):
+    """Kills: a time, a path, a branch or a commit that does not reach GitLab, a filter that GitLab would pass over
+    in silence, an address of a person, and a file whose lines GitLab or the gateway cut without a word."""
+    fake, merges = FakeGitLab(), "/api/v4/projects/7/merge_requests"
+    fake.routes["/api/v4/projects/7/repository/commits/abc1234/merge_requests"] = fake.routes[merges]
+    fake.routes[f"{merges}/3"] = httpx2.Response(200, json={
+        "iid": 3, "title": "MR", "description": f"{SECRET_LINE}\nAsk bob@example.test", "merge_commit_sha": "abc1234"})
+    fake.routes[f"{merges}/3/diffs"] = httpx2.Response(200, json=[
+        {"old_path": "a", "new_path": "a", "diff": diff, **more} for diff, more in (
+            ("@@ -1 +1 @@\n-x\n+y\n", {}), ("", {"too_large": True}), ("", {"collapsed": True}))])
+    fake.routes[f"{merges}/4/diffs"] = httpx2.Response(200, json=[{"old_path": "a", "new_path": "a", "diff": "+y\n" * 12000}])
+    gateway = _agent_gateway(tmp_path, fake)
+    times = {"since": "2026-12-01T00:00:00Z", "until": "2026-12-09T08:00:00.000+02:00"}
+    (commit,) = _body(_agents(gateway, "list_commits", ref="main", path="src", **times), "list_commits")["rows"]  # type: ignore[misc]
+    assert commit == {"short_id": "abc1234", "title": "t", "created_at": "2026-11-01T00:00:00Z"}
+    assert dict(fake.requests[-1].url.params) == {"ref_name": "main", "path": "src", **times, "per_page": "20", "page": "1"}
+    assert _error(_agents(gateway, "list_commits", since="yesterday"))["code"] == "invalid_arguments"
+    _agents(gateway, "list_merge_requests", search="Load", target_branch="main")
+    assert dict(fake.requests[-1].url.params) == {
+        "search": "Load", "target_branch": "main", "state": "all", "order_by": "created_at", "sort": "desc", "per_page": "20", "page": "1"}
+    (merge,) = _body(_agents(gateway, "list_merge_requests", commit="abc1234"), "list_merge_requests")["rows"]  # type: ignore[misc]
+    assert (merge["iid"], merge["author"]) == (3, "ann")
+    assert _error(_agents(gateway, "list_merge_requests", commit="abc1234", state="merged"))["code"] == "invalid_arguments"
+    (whole,) = _body(_agents(gateway, "get_merge_request", iid=3), "get_merge_request")["rows"]  # type: ignore[misc]
+    assert whole["description"].endswith("\nAsk [e-mail address]") and SECRET_LINE not in whole["description"]
+    files = [(one["at"], one["cut"]) for iid in (3, 4) for one in _body(  # type: ignore[index,attr-defined]
+        _agents(gateway, "get_merge_request_diffs", iid=iid), "get_merge_request_diffs")["rows"]]
+    assert files == [(0, False), (1, True), (2, True), (0, True)]
