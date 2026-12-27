@@ -19,12 +19,12 @@ import httpx2
 
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.goals import texts
+from rosetta.goals.limits import ANSWER_TOKENS
 from rosetta.goals.loop import Message, Reply, Stop
 from rosetta.logs import error_type, json_log
 from rosetta.model_args import chat_request_body
 
 log = logging.getLogger("goals")
-ANSWER_TOKENS = 32_000  # about 3,000 lines of a program, besides what the model needs to think
 WAITS_S = (5.0, 15.0, 60.0, 180.0, 600.0)  # the last one again and again
 ASK_ASIDE = 10  # tries, over about an hour: then the server is asked something small, to see whether it answers at all
 _LATER = {402, 408, 425, 429}
@@ -100,12 +100,12 @@ class GoalModel:
         self._url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
         self._name, self._args = settings.llm_model_reasoning, settings.model_request_args()
         self.silent_since: float | None = None  # when the gateway stopped to answer
-        self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, settings.llm_max_model_len * 3 // 20)
+        self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, (settings.goals_window_tokens or settings.llm_max_model_len) * 3 // 20)
 
-    async def once(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
+    async def once(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
         settings = self._settings
         body = chat_request_body(self._name, [dict(one) for one in messages], settings.llm_reasoning_effort_complex, settings.llm_temperature,
-                                 stream=True, max_tokens=self._answer, args=self._args) | _call_form(tools, may_call)
+                                 stream=True, max_tokens=min(self._answer, most or self._answer), args=self._args) | _call_form(tools, may_call)
 
         async def chunks(reply: httpx2.Response) -> AsyncIterator[Mapping[str, Any]]:
             heard = time.monotonic()
@@ -128,12 +128,13 @@ class GoalModel:
             except (AttributeError, TypeError) as fault:
                 raise ValueError("a part of the answer has another form") from fault
 
-    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
-        """The answer, however long the gateway cannot give one; `Stop` when a person must act first."""
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
+        """The answer, in at most so many tokens where `most` names them, however long the gateway cannot give one; `Stop` when a person must act
+        first."""
         tries = 0
         while True:
             try:
-                reply = await self.once(messages, tools, may_call)
+                reply = await self.once(messages, tools, may_call, most)
                 self.silent_since = None
                 return reply
             except httpx2.HTTPStatusError as fault:

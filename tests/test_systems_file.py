@@ -557,7 +557,7 @@ def test_a_goals_block_may_keep_reads_and_use_more_of_a_larger_window(tmp_path, 
             return worker.limits
 
     now, large = (asyncio.run(limits(env)) for env in (plain, found))
-    assert now.window == 262_144 and large.window == 1_000_000 and large.conversation == 550_000
+    assert now.window == 262_144 and large.window == 1_000_000 and large.conversation == 1_000_000 - 41_000 - 31_456 - 17_000 - 1_000
     assert large.one_result == now.one_result == 39_321 and large.first_view == now.first_view
     assert asyncio.run(limits(plain, llm_max_model_len=100_000)).window == 100_000
 

@@ -38,7 +38,7 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    once all others passed. It hands in only complete files, and none that were checked since its user's last words. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which.
 5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model, whoever brings it: a read, a program that kept what it was
-   given, or the summary and the note that begin a new conversation. Every request is made of rows that passed this door, so a text that is added later passes it too. Data sets
+   given, or the facts and the summary with which a compacted conversation goes on. Every request is made of rows that passed this door, so a text that is added later passes it too. Data sets
    and jobs of runs are refused, and before a run the data of the last one are deleted.
 
    *What the door takes out:* each line that names a held-back run, speaks of such a test by its name, or holds words of it that the model did not know before: an input or
@@ -61,6 +61,13 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 11. **What was read of a file stays with its task** (proposed 2026-12-27, off by default). Another look would take another transfer, and in the conversation the text is paid for with every request. So it goes into the log, and the
     model looks things up in it. *Who may look:* each look passes the checks of a read, with the groups of the newest order. *How old:* each look says when the file was read. After a run no copy of z/OS counts but the log of an ended
     job, and none after a failed read. *The price:* what others change, or a right taken away at the source itself, is seen only when the file is read anew.
+
+12. **A long conversation is compacted once it must be** (proposed 2026-12-27): when the longest answer, the results of one step and the request for a summary would no longer fit behind the next request. Then the newest steps stay word for word,
+    up to 40,000 tokens. Before them stands what code reads from the rows, and the model's summary, marked as unchecked. Behind them stand what may be changed and all that the user said, because models break rules that stand far back.
+    *Never more than three quarters:* each part has a bound, so there is room for the next steps. *No other trimming,* because it would cost the prompt cache at every step.
+
+    *When what the model needs at once does not fit,* it would read, forget and read again for ever. So a turn ends when through two compactions nothing was done but reads that had been made before. *When the task meets a smaller window,*
+    the summary is made from the beginning and the newest steps that fit, and the page says so.
 
 ## What is promised, and what is not
 

@@ -177,10 +177,31 @@ LAST: Final = ("No more calls are possible now: {why}. Write for the user what i
         "finishing is allowed.")
 CUT: Final = "Your last reply was cut at the length limit, so nothing of it was taken. Write it again, shorter, with one file in a reply."
 EMPTY: Final = "Your last reply held neither a call nor words for the user. Call a tool, or write to the user."
-HANDOVER: Final = ("This conversation is nearly full. A new one begins with the agreement, the files as they are, the last findings and the list "
-            "of what was read. Write what a colleague who sees only that must know besides it: what is shown, and by which read; what is "
-            "ruled out; what is only suspected; what to do next. Do not turn a suspicion into a fact.")
-GO_ON: Final = "Go on with this work.\n\n{state}\n\nWhat you wrote before the new conversation (your words, not checked by anyone):\n{note}"
+
+# Of a compaction (proposed 2026-12-27)
+
+SUM_UP: Final = """\
+This conversation is nearly full, and you go on in a shorter one. Code puts into it by itself the user's words, the agreement, the files as they are,
+the last findings, the list of what was read and your newest steps. Write what a colleague needs besides that, without a call, in at most 600 words,
+under these headings:
+Where the work stands.
+Shown: each point with the read or the run that shows it.
+Ruled out: each with what rules it out.
+Only suspected: what would settle it.
+Open questions.
+Next step.
+What is open or suspected stays that: never write it as a finding, and never write that something was read, run, agreed or passed when it was not.
+Copy names, numbers and messages as they stand. Of an earlier summary take over only what still holds."""
+GO_ON: Final = "Go on with this work. This is known by code:\n\n{state}\n\n{note}"
+SUMMARY: Final = ("What you wrote yourself when the conversation became too long. Nobody checked it: where it says something else than the rest, the rest "
+                  "is right, and before you build on a point, look at what shows it:\n{note}")
+NO_SUMMARY: Final = "You wrote no summary when the conversation became too long. What was read and tried stands above."
+FROM_HERE: Final = "This counts from here on, and code wrote it down:\n- {may}\n- What the user said, in this order. The newest counts most:\n{words}"
+ONLY_THIS: Final = "The programs run on {system} and nowhere else, and may change only this: {may_touch}"
+MAY_NOT_RUN: Final = "Nothing runs on {system} before the user agrees to the newest proposal."
+OLDER_READS: Final = "- (older reads that are not listed: {n}; the same call brings each again)"
+TOO_MUCH_AT_ONCE: Final = ("this conversation was made shorter twice, and in between you only read again what you had read before, so what you need at "
+                           "once does not fit")
 
 # For the user, about an order
 
@@ -375,7 +396,11 @@ WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
     "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
     "circles": "It ended because the model went in circles: it asked for the very same again and again, and nothing had changed.",
+    "together": ("It ended because what the model needed at the same time did not fit: twice it had to make room, and each time it only read again what it had "
+                 "read before. Name the lines or the files that matter, or give a smaller goal."),
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
+IN_PARTS: Final = ("The task went on with a model that can hold less at once, so a part of what the model had read and tried before is only in the list of its steps. "
+                   "Proposals, files and test runs are all there.")
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
 LEFT: Final = ("Data of a test run could not be deleted ({names}), because {why}. No other run starts until they are gone, because a held-back test could be "

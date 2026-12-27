@@ -145,6 +145,8 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         _result(out, rows, proposal, told)
     if state in ("not_finished", "paused", "stopped"):
         _so_far(out, rows, proposal, (newest(now, "cannot") or {}).get("why", ""), told)
+    if of(rows, "in_parts"):
+        out.say(texts.IN_PARTS)
     used = _used(rows)
     used_up = [name for name, took in used.items() if took >= getattr(limits, name)] if state in ENDED else []
     if used_up or agreed(rows) and state in (*ENDED, "paused"):

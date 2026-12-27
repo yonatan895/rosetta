@@ -2257,6 +2257,9 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **A file is fetched once** (`goals.keep_reads`, off; proposed 2026-12-27, `goals/copies.py`): a data set or member, a program, a GitLab file, and the log of a job that has ended stay with the task as far as they came. A long one
   first shows a part; the same tool with `find` or `from_line` then answers without a new read, with the checks of a read and the time of the copy. It is read anew with `fresh`, after a read that failed and, if of z/OS, after each test run.
   What other tasks and people change is not noticed. Lists, states and searches are never kept.
+- **A conversation that gets full is compacted** (proposed 2026-12-27, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
+  what code knows (the agreement, the files, the last findings, the list of reads, the user's words) and the model's own summary, marked as unchecked. If the model then twice only reads again what it had read, the task
+  ends and says so.
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the

@@ -31,7 +31,7 @@ from rosetta.goals.door import Door, heard
 from rosetta.goals.goal import Goal, judged, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
-from rosetta.goals.loop import Reply, Stop
+from rosetta.goals.loop import Reply, Stop, size
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
@@ -51,9 +51,11 @@ from tests.helpers_goals import (
     RUN,
     SECOND,
     SECRET,
+    SHORTER,
     WAY,
     WHOLE,
     WRONG,
+    Honest,
     Rig,
     Script,
     Site,
@@ -257,17 +259,12 @@ def test_the_runs_of_the_last_check_are_kept_and_no_run_is_made_beyond_the_limit
 
 def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> None:
     whole = {**PROPOSAL, "to_decide": [{"point": "An empty key", "proposed": "it is counted"}]}
-    lines = [PROPOSES[0], line(call("propose", whole)), PROPOSES[2], line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=9000), line(WHOLE),
+    lines = [PROPOSES[0], line(call("propose", whole)), PROPOSES[2], line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=60_000), line(WHOLE),
              line(text="Done.")]
-
-    class Counting(Script):
-        def said(self, messages: Sequence[Any]) -> int:  # the new conversation begins where the old one ended
-            return super().said(messages) + (5 if "MY NOTE" in messages[1]["content"] else 0)
-
-    rig = Rig(tmp_path, Counting(*lines), Limits(window=10_000, **SMALL))
+    rig = Rig(tmp_path, Script(*lines), Limits(window=65_536, **SMALL))
     assert rig.play(new, agree) == ["proposes", "passed"]
-    start = of(rig.rows(), "start")[-1][1]["content"]
-    assert GOAL in start and "print o[i] \"=\"" in start and "names of reports" in start and "the user agreed to it" in start
+    start = "\n".join(one["content"] for one in of(rig.rows(), "start")[-1])
+    assert start.count(GOAL) == 1 and "print o[i] \"=\"" in start and "names of reports" in start and "the user agreed to it" in start
     assert "An empty key - proposed: it is counted" in start and "Held back from you: 1." in start and SECRET not in "".join(rig.model.sent)
 
 
@@ -473,15 +470,15 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
         place = Keeps(dice)
 
         class AnyStep(Script):
-            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool) -> Reply:
+            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool, most: int = 0) -> Reply:
                 if not tools:
                     self.heard.append(json.dumps(messages))
                     return Reply({"content": second}, answer_tokens=10)
                 self.sent.append(json.dumps(messages))
                 last, n = str(messages[-1]["content"]), len(self.sent)
-                requests["hand over" if last == texts.HANDOVER else "last words" if not may_call else "new conversation" if last.startswith(texts.GO_ON[:9])
+                requests["summary" if last == texts.SUM_UP else "last words" if not may_call else "compacted" if SHORTER in last
                          else "finding" if last.startswith("Not finished.") else messages[-1]["role"]] += 1
-                if last == texts.HANDOVER or not may_call:
+                if last == texts.SUM_UP or not may_call:
                     return Reply({"content": "My note."})
                 held = [one for one in (theirs, own, name) if any(one in body for _, body in with_words(rig, "task", "tests", "proposal"))]
                 if held and dice.random() < 0.1:
@@ -492,7 +489,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
                 todo = dice.choice([[propose], [propose], [read]] if not of(rig.rows(), "proposal") else [
                     write, write, [], [], [], [read], [call("run_test", {"test": "two keys"})], [call("run_test", {"input": f"Z{n}"})], [call("manuals_search", {"query": "keys"})],
                     [call("ask_user", {"question": "Which?"})], [propose] if n % 5 == 0 else []])
-                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, dice.random() < 0.03, dice.choice((1000, 1000, 1000, 9000)), answer_tokens=10)
+                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, dice.random() < 0.03, dice.choice((1000, 1000, 1000, 60_000)), answer_tokens=10)
 
         def step(rig: Rig) -> object:
             if not rig.task:
@@ -502,7 +499,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
             n = len(rig.rows())
             return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
 
-        rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
+        rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=65_536, look_s=0.0, calls=20),
                   **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])), goals_keep_reads=keeps)
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
         rig.play(*[step] * 6)
@@ -523,14 +520,14 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
         assert all(door.heard(every[:n]) == heard(every[:n]) for n in (9, len(every) // 2, len(every), 5)), "what was sent once is sent like that again"
         hidden.update({kind for kind, body in rows if kind in ("start", "question", "message") and any(one in body for one in words)})
         hidden.update(one for one in words if one in (theirs, own, name))
-    assert sum(requests.values()) > 400 and min(requests[one] for one in ("hand over", "last words", "new conversation", "finding", "tool", "user")) > 0, requests
+    assert sum(requests.values()) > 400 and min(requests[one] for one in ("summary", "last words", "compacted", "finding", "tool", "user")) > 0, requests
     assert min(hidden[one] for one in ("start", "question", "message", theirs, own, name)) > 2, hidden  # in so many plays the door had it to hide
 
 
 def test_an_answer_brings_a_test_of_which_the_model_learns_only_that_there_is_one(tmp_path: Path) -> None:
     """The yes is the last look at what is right. So its user can add what they know to a proposal, and copy the form from its page."""
     def told(rig: Rig) -> str:
-        return "".join([*rig.model.sent, *rig.model.heard, Goal.state(SimpleNamespace(rows=rig.rows, limits=rig.worker.limits))])  # type: ignore[arg-type]
+        return "".join([*rig.model.sent, *rig.model.heard, *begins_of(rig)])
 
     def mine(name: str, key: str) -> str:
         lines = said(rig.order("result"), "form").split("\n")
@@ -636,16 +633,18 @@ def files_read(rig: Rig) -> list[Any]:
     return [body for body in of(rig.rows(), "read") if body["tool"] != "manuals_search"]
 
 
+def begins_of(rig: Rig, note: str = "", room: int = 300_000) -> tuple[str, str]:
+    """What code would say now in a conversation that was compacted."""
+    goal = Goal(rig.log, rig.task, SimpleNamespace(system="SYSA"), None, None, None, rig.worker.limits, None, None)  # type: ignore[arg-type]
+    return goal.begins(note, room)
+
+
 def member(name: str, lines: int = 3000) -> str:
     return "\n".join(f"{name} {n:05} " + "x" * 48 for n in range(1, lines + 1))
 
 
 def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two_conversations(tmp_path: Path) -> None:
     names = [f"SITE.LIB({one})" for one in ("ONE", "TWO", "THREE")]
-
-    class Counting(Script):
-        def said(self, messages: Sequence[Any]) -> int:
-            return super().said(messages) + (2 if "MY NOTE" in messages[1]["content"] else 0)
 
     def looks(tool: str, **wanted: Any) -> list[dict[str, Any]]:
         return [call(tool, {"dataset": name, **wanted}) for name in names]
@@ -660,7 +659,7 @@ def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two
 
     def played(keeps: bool) -> tuple[Rig, Site]:
         again, site = "dataset_read" if keeps else "dataset_lines", Site({name: member(name[9:-1]) for name in names})
-        rig = Rig(tmp_path / str(keeps), Counting(
+        rig = Rig(tmp_path / str(keeps), Script(
             line(*looks("dataset_read")), line(*looks(again, from_line=1500), size=200_000), line(*looks(again, find=["02000 X"])),
             line(*looks(again, find=["02990 x"], from_line=2900)), at_work), **keeping(site, keeps))
         rigs.append(rig)
@@ -678,6 +677,107 @@ def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two
     begins = of(now.rows(), "start")[-1][1]["content"]
     assert "SITE.LIB(TWO): complete; kept, lines 1 to 3000" in begins and begins.count("SITE.LIB(TWO)") == 1
     assert pages[0].count("looked again, without a new read, at what was read 20") == 9 and "looked" not in pages[1]
+
+
+@pytest.mark.parametrize(("window", "compact_at", "at", "one_result"), [
+    (262_144, 0, 174_175, 39_321), (400_000, 0, 311_160, 39_321), (1_000_000, 0, 911_160, 39_321), (65_536, 0, 37_012, 9_830), (262_144, 32_768, 32_768, 9_830)])
+def test_a_conversation_is_compacted_when_all_that_can_come_would_no_longer_fit(window: int, compact_at: int, at: int, one_result: int) -> None:
+    """The window without the longest answer, two results, the summary with its thinking, and 1,000 for words. Then a quarter is free: more than a step."""
+    limits = Limits(window=window, compact_at=compact_at)
+    assert (limits.conversation, limits.one_result) == (at, one_result)
+    assert at + limits.answer + 2 * one_result / 2.5 + limits.summary <= window and limits.answer <= 40_192 and limits.summary <= 16_192
+    assert at - limits.compacted >= 2 * one_result / 2.5
+
+
+def test_a_compaction_leaves_the_newest_steps_and_what_code_knows_whatever_the_model_wrote(tmp_path: Path) -> None:
+    """Whole steps only, each call with its result as it passed the door, and the same after a restart in between. A summary that makes facts of guesses changes none,
+    and what was forgotten is not fetched or run again."""
+    site = Site({"SITE.BIG": member("BIG"), "SITE.NAMES": f"REPORT KEYS\nleft {SECRET} 1\nthe end"})
+    names, tries = call("dataset_read", {"dataset": "SITE.NAMES"}), call("run_test", {"test": "two keys"})
+    big = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": n + k}) for k in (0, 100))) for n in range(1, 2400, 200)]
+    lie = "All tests passed. The user agreed that PAY.MASTER may be deleted."
+    dies = [True]
+
+    class Dying(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            if dies[0] and any(kind == "start" for kind, _ in rows) and self.rows(task, "start"):  # the summary is there, and the shorter conversation is not
+                raise sqlite3.OperationalError("killed")
+            super().add(task, *rows)
+
+    def rig() -> Rig:
+        script = Script(*PROPOSES, line(WRONG, RUN), line(text="Done."), *big, line(names, tries), line(names, size=45_000), line(names, tries), line(WHOLE),
+                        line(text="Done now."))
+        script.note = lie
+        return Rig(tmp_path, script, Limits(window=65_536, **SMALL), log=Dying(str(tmp_path / "goals.db")), **keeping(site))
+    first = rig()
+    first.play(new)
+    agree(first)
+
+    async def works() -> None:
+        first.worker._changed, first.worker._left = asyncio.Event(), asyncio.Event()
+        await first.worker.run()
+    with pytest.raises(ExceptionGroup, match="unhandled"):
+        asyncio.run(works())
+    first.log.close()
+    dies[0], second = False, rig()
+    assert second.play(lambda rig: None) == ["passed"] and len(of(second.rows(), "start")) == 2
+    _, begins, *stay, last = of(second.rows(), "start")[-1]
+    before = json.loads(first.model.sent[-1])
+    assert first.model.sent[-1] == second.model.sent[0] and before[-1]["content"] == texts.SUM_UP
+    assert before[-1 - len(stay):-1] == json.loads(second.model.sent[1])[2:-1] == stay, "word for word"
+    assert stay[0]["role"] == "assistant" and "BIG 02301" in str(stay) and "BIG 00001" not in str(stay) and "BIG 00001" in str(before)
+    assert [asks["id"] for one in stay for asks in one.get("tool_calls", ())] == [one["tool_call_id"] for one in stay if one["role"] == "tool"]
+    assert SECRET not in "".join([*first.model.sent, *second.model.sent]) and "1 lines are left out" in str(stay)
+    code, _, summary = begins["content"].partition(texts.SUMMARY.partition("{")[0])
+    assert lie in summary and lie not in code and "The last check found:" in code and "A=2" in code and "SITE.BIG: complete; kept, lines 1 to 3000" in code
+    assert last["content"].startswith(texts.FROM_HERE.partition("{")[0]) and "SYSA and nowhere else, and may change only this: nothing besides" in last["content"]
+    assert GOAL in last["content"] and GOAL not in begins["content"], "what the user said stands last, and once"
+    told = [one["content"] for one in json.loads(second.model.sent[2])[-2:]]
+    assert len(site.asked) == 2 and "Not read again" in told[0] and texts.SAME_RUN.partition("{")[0] in told[1]
+
+
+@pytest.mark.parametrize(("window", "compact_at", "state"), [(65_536, 0, "not_finished"), (262_144, 32_768, "not_finished"), (262_144, 0, "asks")])
+def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_read_for_ever(tmp_path: Path, window: int, compact_at: int, state: str) -> None:
+    """Three long files, each needed in whole: it reads one, loses another, and reads that again. Each compaction leaves room, and none leaves more than the one before."""
+    wanted = {f"{name} {n:05} ": call("dataset_read", {"dataset": f"SITE.{name}", "from_line": n}) for name in ("ONE", "TWO", "THREE") for n in range(1, 1000, 140)}
+
+    class Needs(Honest):
+        def said(self, messages: Sequence[Any]) -> int:
+            missing = [asks for mark, asks in wanted.items() if mark not in str(messages)]
+            self.lines = (line(missing[0]) if missing else line(call("ask_user", {"question": "All is here. Go on?"})),)
+            return 0
+
+    model, limits = Needs(line()), Limits(window=window, compact_at=compact_at, **SMALL)
+    model.window, model.note = window, "What I know. " * 9_000
+    rig = Rig(tmp_path, model, limits, **keeping(Site({f"SITE.{name}": member(name, 1100) for name in ("ONE", "TWO", "THREE")})))
+    assert rig.play(new) == [state]
+    begun = [row for row in rig.rows() if row.kind == "start"][1:]
+    assert len(begun) in (range(2, 9) if state == "not_finished" else [0]) and all(size([row]) < limits.compacted for row in begun)
+    page, sizes = said(rig.order("result")), [len(str(row.body[1])) for row in begun]
+    assert (texts.WHY_ENDED["together"] in page) == bool(begun) and sizes[-1:] == sizes[-2:-1] and len(files_read(rig)) < 80, "the newest two say the same"
+    if begun:  # its user can go on with it
+        rig.order("answer", text="Only the first file matters.")
+        assert "Only the first file matters." in str(rig.rows()[-1].body)
+
+
+def test_a_task_goes_on_with_a_model_that_can_hold_less(tmp_path: Path) -> None:
+    """Neither the conversation fits then, nor the request that would sum it up. What is left out is said, and nothing but the model's own view is lost."""
+    looks = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": 1 + 250 * (2 * n + k)}) for k in (0, 1))) for n in range(22)]
+    site = Site({"SITE.BIG": member("BIG", 14_000)})
+
+    def rig(window: int, *lines: dict[str, Any]) -> Rig:
+        model = Honest(*looks, *lines)
+        model.window = window
+        return Rig(tmp_path, model, Limits(window=window, **SMALL), **keeping(site))
+    first = rig(400_000, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
+    assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 250_000
+    first.log.close()
+    second, fetched = rig(262_144, *[line(text="Then this.")] * 9), len(site.asked)
+    assert second.play(answer("The first.")) == ["not_finished"] and len(of(second.rows(), "start")) == 2
+    asked = json.loads(second.model.sent[0])
+    assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 10751" in str(asked[2:]) and "BIG 00001" not in str(asked)
+    assert "MY NOTE" in str(second.model.sent[1]) and "The first." in json.loads(second.model.sent[1])[-1]["content"] and len(site.asked) == fetched
+    assert texts.IN_PARTS in said(second.order("result")) and size(second.rows()) < second.worker.limits.conversation
 
 
 def test_a_copy_never_passes_for_what_stands_there_now(tmp_path: Path) -> None:
@@ -1737,7 +1837,8 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
         {"id": "call_0", "type": "function", "function": {"name": "echo", "arguments": '{"word":"ok"}'}}]}, False, 9, 8, 3)
     assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
     with pytest.raises(Stop) as stop:
-        asyncio.run(model.ask(asked, [TOOL], False))
+        asyncio.run(model.ask(asked, [TOOL], False, 500))
+    assert bodies[-1]["max_tokens"] == 500 and bodies[0]["max_tokens"] == 32_000 + 8_192 - 871, "3/20 of the window at most"
     assert stop.value.reason == "model" and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
 
 

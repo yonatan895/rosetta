@@ -64,6 +64,8 @@ NAMES_SHOWN = 10
 NO_ACCESS_RUNS = 3  # from this one on the model is told to ask its user, because refusals that add up can suspend the user of the jobs
 _NO_ACCESS_RE = re.compile(r"\bIEC150I 913-|\bICH408I\b|\bTSS7\d{3}E\b")  # of an open, and of two security products
 _DATA_SET_RE = re.compile(r"\b[A-Z][A-Z0-9@#$-]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$-]{0,7})+")
+# After a compaction, in characters: what is known always has so many, one part of it at most a share, a list or the summary less, and all files together.
+ROOM_MIN, SHARE_CHARS, LIST_CHARS, FILES_CHARS = 8_000, 40_000, 20_000, 131_072
 SILENT_S = 60.0  # between two calls, at most, while the system gives no answer
 REFUSALS = 3  # of one step by z/OS, after which the task waits for its user
 _TEXT: Mapping[str, Any] = {"type": "string"}
@@ -615,29 +617,55 @@ class Goal:
             results.append({"test": name, "shown": shown, "passed": ok, "why": why, "more": more})
         return {"tree": tree(proposal, stored), "agreed": proposal.code, "results": results}
 
-    def state(self) -> str:
-        """What a new conversation begins with, from the rows: what the user said, the agreement, the files as they are, the last findings
-        and what was read."""
-        rows = self.rows()
-        parts = ["What the user said, in this order:", *(f"- {body['content']}" for body in of(rows, "question"))]
-        if proposal := agreed(rows) or proposal_of(rows):
-            stands = "agreed" if may_run(rows) else "passed" if agreed(rows) else "waits"
-            parts.append(texts.AGREEMENT.format(code=proposal.code, stands=texts.STANDS[stands]))
-            parts += [f"Goal: {proposal.goal}", "Decided and assumed:", *proposal.points, f"The user will start: {proposal.start}",
-                      f"It may change: {proposal.may_touch}", "Not tested:", proposal.not_tested, "The tests that you may see:",
-                      *(tests_text([case.test], case.start) for case in proposal.shown), f"Held back from you: {len(proposal.held)}."]
-            stored = files(rows, proposal)
-            room = self.limits.window // 2 // max(1, len(stored))  # characters, so about a fifth of the window for all of them
-            for one in proposal.files:
-                text = f"\n```\n{fit(stored[one.name], room)}\n```" if one.name in stored else " not written yet"
-                parts.append(f"{one.name} ({one.language}): {one.does}.{text}")
-            if (found := verdict(rows, proposal)) and (faults := faults_of(found)):
-                parts += ["The last check found:", *faults]
+    def begins(self, note: str, room: int) -> tuple[str, str]:
+        """What a conversation holds after a compaction besides its newest steps, from the rows and in at most so many characters: before these what
+        was agreed, the files as they are, the last findings, what was read and the model's own `note`; behind them what may be changed and what the
+        user said, because a rule that stands far back is forgotten. Each has a bound of its own, so none grows from one compaction to the next."""
+        rows, room = self.rows(), max(room, ROOM_MIN)
+        share = min(room // 8, SHARE_CHARS)
+        proposal, asked = agreed(rows) or proposal_of(rows), [str(body["content"]) for body in of(rows, "question")]
+        goal, _, looked = "\n".join(asked[:1]).partition(f"\n\n{texts.FIRST_LOOK}\n")
+        may = (texts.ONLY_THIS.format(system=self.place.system, may_touch=proposal.may_touch) if proposal and may_run(rows)
+               else texts.MAY_NOT_RUN.format(system=self.place.system))
+        behind = texts.FROM_HERE.format(may=may, words=fit("\n".join(f"- {one}" for one in (goal, *asked[1:])), share))
+        about = [fit("\n".join(self._agreement(rows, proposal)), 2 * share)] if proposal else []
+        reads = self._reads_listed(rows, min(share, LIST_CHARS))
+        brought = [f"{texts.FIRST_LOOK}\n{fit(looked, share)}"] if looked else []
+        note = texts.SUMMARY.format(note=fit(note, min(share, LIST_CHARS))) if note.strip() else texts.NO_SUMMARY
+        stored = files(rows, proposal) if proposal else {}
+        left = room - sum(map(len, (behind, note, *about, *reads, *brought)))
+        each = min(left // 2, FILES_CHARS) // max(1, len(stored))
+        written = [f"{one.name} ({one.language}): {one.does}." + (f"\n```\n{fit(stored[one.name], each)}\n```" if one.name in stored else " not written yet")
+                   for one in proposal.files] if proposal else []
+        return texts.GO_ON.format(state="\n".join([*about, *written, *brought, *reads]), note=note), behind
+
+    def _agreement(self, rows: list[Row], proposal: Proposal) -> list[str]:
+        """What was agreed or is proposed, and what the last check found."""
+        stands = "agreed" if may_run(rows) else "passed" if agreed(rows) else "waits"
+        faults = faults_of(found) if (found := verdict(rows, proposal)) else []
+        return [texts.AGREEMENT.format(code=proposal.code, stands=texts.STANDS[stands]), f"Goal: {proposal.goal}", "Decided and assumed:", *proposal.points,
+                f"The user will start: {proposal.start}", f"It may change: {proposal.may_touch}", "Not tested:", proposal.not_tested,
+                "The tests that you may see:", *(tests_text([case.test], case.start) for case in proposal.shown),
+                f"Held back from you: {len(proposal.held)}.", *(["The last check found:", *faults] if faults else [])]
+
+    def _reads_listed(self, rows: list[Row], most: int) -> list[str]:
+        """What was read, each thing once and as it was last read, and where its text is kept. The newest are listed, up to so many characters."""
         copies = [one for reads in standing(rows).values() for one in reads]
-        reads = [f"- {body['at']} {bare(body['source'])}, {body['tool']} {body['what']}: {'; '.join(body['came'])}"
-                 + (copy_texts.IS_KEPT.format(first=(kept := body["kept"])["first"], last=kept["first"] + kept["lines"] - 1) if body in copies else "")
-                 for body in of(rows, "read") if "copy" not in body]
-        return "\n".join(parts + (["What was read:", *reads] if reads else []))
+        last: dict[tuple[str, ...], Mapping[str, Any]] = {}
+        for body in of(rows, "read"):
+            if "copy" not in body:
+                last.pop(of_what := (body["source"], body["tool"], body["what"]), None)
+                last[of_what] = body  # so the newest stands last
+        lines: list[str] = []
+        for body in reversed(last.values()):
+            line = f"- {body['at']} {bare(body['source'])}, {body['tool']} {body['what']}: {'; '.join(body['came'])}" + (
+                copy_texts.IS_KEPT.format(first=(kept := body["kept"])["first"], last=kept["first"] + kept["lines"] - 1) if body in copies else "")
+            most -= len(line) + 1
+            if most < 0:
+                break
+            lines.append(line)
+        older = [texts.OLDER_READS.format(n=len(last) - len(lines))] if len(lines) < len(last) else []
+        return ["What was read:", *older, *reversed(lines)] if last else []
 
 
 def silence(rows: Sequence[Row]) -> tuple[float, str, str] | None:
