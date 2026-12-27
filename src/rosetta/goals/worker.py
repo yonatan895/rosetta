@@ -305,7 +305,11 @@ class Worker:
             return _said(texts.NO_TASK.format(code=task, days=self.limits.keep_days))
         state = state_of(rows)
         if order.action in ("steer", "resume"):
-            return self._page(task, order, (self._steered if order.action == "steer" else self._resumed)(task, rows, order))
+            said = (self._steered if order.action == "steer" else self._resumed)(task, rows, order)
+            found = self._page(task, order, said)
+            if order.action == "steer" and not said:
+                found.parts.insert(0, ("say", [texts.HEARD]))
+            return found
         if order.action == "delete" and task in self._at_work:
             return self._page(task, order, texts.AT_WORK)
         if order.action == "delete":

@@ -99,7 +99,7 @@ def test_a_goal_ends_in_programs_that_passed_every_test(tmp_path: Path, caplog: 
     assert all(one in page for one in ("**Tested.**", "8 of 200 test runs.", "Kept until ")), "a late stop takes nothing back"
     assert "was asked for" not in said(rig.order("result")) and rig.play(steer("Sort the keys.")) == ["passed"]
     assert 'no test looks at it: "Sort the keys.". No file was changed for it.' in said(rig.order("result"))
-    rig.order("steer", text="Sort them.")
+    assert said(rig.order("steer", text="Sort them.")).startswith(f"{texts.HEARD}\n**Task ")
     assert "did not pass" not in said(rig.order("stop")), "these files did"
 
 
@@ -165,12 +165,14 @@ def test_passed_is_said_of_exactly_the_files_that_ran_and_of_the_plan_that_stand
 
 
 def test_the_page_dates_a_pass_by_the_check_that_passed(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, RUN), line(text="Done."), line(text="It counts.")))
+    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, RUN), line(text="Done."), line(text="It counts."), line(count("print o[i], n[o[i]]", only="NF > 0 ")), line(text="Done.")))
     hours = with_time(rig, lambda _: 0.0)
     rig.play(new)
     hours[0] = 3.0
     assert rig.play(steer("What does COUNT do?")) == ["passed"]
-    assert "**Tested.** On SYSA at 1970-01-01 01:00 UTC" in (page := said(rig.order("result"))) and "It counts." in page
+    assert "**Tested.** On SYSA at 1970-01-01 01:00 UTC" in (page := said(rig.order("result"))) and "It counts." in page and texts.NO_FILE_CHANGED in page
+    assert rig.play(steer("Leave out empty lines.")) == ["passed"] and 'it: "What does COUNT do?", "Leave out empty lines.".' in (page := said(rig.order("result")))
+    assert texts.NO_FILE_CHANGED not in page, "one was, and since then nothing was asked for"
 
 
 def test_a_goal_can_end_in_a_report_that_shows_the_lines_on_which_it_rests(tmp_path: Path) -> None:
@@ -203,6 +205,7 @@ def test_what_its_user_writes_while_it_works_is_read_before_its_next_step(tmp_pa
     assert [one["role"] for one in json.loads(rig.model.sent[-1])[-4:]] == ["assistant", "tool", "tool", "user"] and len(rig.model.sent) == 5
     assert "Take the second list." in rig.model.sent[-1] and texts.USERS_HELD.format(n=1) in rig.model.sent[-1] and SECRET not in "".join(rig.model.sent)
     assert [body["test"] for body in of(rig.rows(), "job")] == ["two keys", "all together", "mine", "blank lines"], "the last check has it too"
+    assert "was asked for" not in said(rig.order("result")), "but for what their own tests look at"
     # What comes during the last check, also during its last run, is read before anything is said to have passed.
     for n in (2, 3):
         rig = Rig(tmp_path / str(n), Script(*PLANS, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(call("stop_here", {"why": "So be it."})), line(text="It is over.")))

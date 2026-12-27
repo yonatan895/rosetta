@@ -58,7 +58,8 @@ class Page:
     task: dict[str, Any] = field(default_factory=dict)  # the same for a program
 
     def say(self, *lines: str) -> None:
-        self.parts.append(("say", list(lines)))
+        if lines:
+            self.parts.append(("say", list(lines)))
 
     def block(self, kind: str, text: str, head: str = "") -> None:
         """A block, under a sentence of ours that says what it is. Nothing at all when it is empty."""
@@ -128,7 +129,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
                  "start": proposal.start if proposal else "",
                  "files": [{"name": name, "language": proposal.language_of(name), "text": text} for name, text in stored.items()] if proposal else []}
     if state in ("not_finished", "answered") or state == "passed" and not told:
-        out.say(*filter(None, [_why_ended(now, limits)]))
+        out.say(*([why] if (why := _why_ended(now, limits)) else []))
     used = _used(rows)
     if state == "works":
         steps = _steps(rows)[-STEPS_SHOWN:]
@@ -351,11 +352,14 @@ def _left_out(rows: Sequence[Row]) -> list[str]:
 
 
 def _wishes(rows: Sequence[Row]) -> list[str]:
-    """What the user wrote after the model's newest plan, so that no test looks at it."""
+    """What the user wrote after the model's newest plan, so that no test looks at it, but for words beside tests of theirs; and for which of it no
+    file was changed."""
     at = max(n for n, row in enumerate(rows) if row.kind == "proposal" and row.body["call"])
-    wishes = [f'"{_short(body["text"], WISH_CHARS)}"' for body in of(rows[at:], "order") if body.get("text")]
-    changed = of(since(list(rows), "question"), "file")
-    return [texts.WISHED.format(wishes=", ".join(wishes)) + ("" if changed else texts.NO_FILE_CHANGED)] if wishes else []
+    last = max((n for n, row in enumerate(rows) if row.kind == "file"), default=0)
+    wishes = [(n, f'"{_short(rows[n].body["text"], WISH_CHARS)}"') for n in range(at, len(rows)) if rows[n].kind == "order" and rows[n].body.get("text")
+              and [row.kind for row in rows[n + 1:n + 2]] != ["tests"]]
+    parts = ((", ".join(wish for n, wish in wishes if n < last), ""), (", ".join(wish for n, wish in wishes if n > last), texts.NO_FILE_CHANGED))
+    return [texts.WISHED.format(wishes=some_) + more for some_, more in parts if some_]
 
 
 def _short(text: str, most: int) -> str:

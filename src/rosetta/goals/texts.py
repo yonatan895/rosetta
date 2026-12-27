@@ -211,6 +211,7 @@ AT_WORK: Final = "Nothing was deleted, because the task is at work. Stop it firs
 NOT_SENT: Final = "Nothing was done, and no model has read your words: {fault}."
 ANSWER_FIRST: Final = ("Nothing was done: the model asks something, and it does not see a test that you hold back. Write your answer above the line "
                        "`tests:`.")
+HEARD: Final = "**Taken.** The model reads it before its next step."
 TAKEN: Final = "Your words of {at} were taken, and nothing is done twice. This is how the task stands now:"
 SAME_WORDS: Final = "To answer the question below with the same words, send them once more."
 GIVEN_BEFORE: Final = "You gave this goal at {at}, and this is what came of it. To have it done anew, send it once more."
