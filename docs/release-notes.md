@@ -4775,3 +4775,11 @@ Nothing is removed from the extension surface.
 - You do nothing if you do not want it. The gateway's start-up line then counts fourteen tools (`agent_tools`), and a refusal names fourteen.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 Goals start at once and are steered with slash commands (proposed 2026-12-27)
+
+- With the `goals` block, `/goal` starts the work without a yes, and `/steer`, `/stop` and `/resume` guide it. It can end in a report ([details](agent.md#goals)).
+- The typed lines `new task on`, `answer task` and `agree` for tasks are gone. An old task goes on with `/resume`.
+- The deploy stops where a saved prompt of yours has a [command's name](deploy.md#owui-shared-prompts).
+
+Nothing is removed from the extension surface.

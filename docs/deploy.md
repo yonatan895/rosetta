@@ -2319,7 +2319,11 @@ deploy says so.
 plain text of up to 4,000 characters. Edit the file and deploy, which names an entry that breaks a rule; an
 empty list removes them all. Without the admin key it prints `shared prompts NOT provisioned`.
 
-Prompts that the deploy did not make are left alone, and one that already holds your command stops it. Users
+With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
+`steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
+
+Prompts that the deploy did not make are left alone, and one that already holds your command stops it, before
+anything changes: rename it under Workspace, then Prompts, and deploy again. Users
 only read them, because a stored prompt could run a script in another user's browser.
 
 <a id="tool-groups"></a>
@@ -2950,8 +2954,8 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   Do this, or change `prefix`, only while no program is at work. Otherwise nobody deletes what its runs left on z/OS.
 
 <a id="goals"></a>
-**A worker that reaches a goal with programs of its own** (proposed 2026-12-26, [ADR-0029](adr/0029-goals.md)). Off without a `goals` block in the systems file. A user gives a goal; the worker reads,
-proposes programs and tests, and after the user's yes writes, runs and corrects them. What users write and read is in [the agent's contract](agent.md#goals). No real model and no real z/OS system has run it.
+**A worker that reaches a goal by itself** (proposed 2026-12-26, the start without a yes on 2026-12-27, [ADR-0029](adr/0029-goals.md)). Off without a `goals` block in the systems file. A user writes `/goal` and what they want; the worker
+reads, writes programs, runs and corrects them at once, and ends in a report or in tested programs. **Nobody agrees to a program before it runs,** so turn it on only where the test system bears what the user of the jobs may do. What users write and read is in [the agent's contract](agent.md#goals). No real model and no real z/OS system has run it.
 
 1. **Set up [programs](#zos-programs) first,** up to a self-test that passes. The worker has its programs run by the connectors that have them, for the same groups. No other namespace with goals may use
    the same `prefix` of a connector: a worker deletes every run under it that its own log does not know, so each would delete the runs of the other.
@@ -2969,7 +2973,7 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
      enabled: true
      secret: rosetta-goals
    ```
-4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB.
+4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB, and in the chat eight commands in the menu that opens at a slash ([shared prompts](#owui-shared-prompts)).
 5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
    `"action":"no_tool_calls"` means that it does not handle tool calls: ask the platform team to turn them on for this model. `"action":"model_not_checked"` has the `status` of its answer:
 
@@ -2986,9 +2990,9 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
 - **Never put a copy of that claim or of its `goals.sqlite3` back:** goals that were stopped or deleted since would work on, and runs would be made again. After a loss begin with an empty claim; the worker then
   deletes what is left of its runs on z/OS.
 - **Log lines** have `"request_id":"goals"`, and those of its reads the audit tag, as the agent's: codes, counts and states, no goal, program or text of a manual.
-- **To turn it off,** let somebody who may have programs written on each system stop its tasks: `tasks on SYST`, then `stop task CODE`. The list has the newest 20; older ones their owners find with `my tasks`.
+- **To turn it off,** let somebody who may have programs written on each system stop its tasks: `/tasks on SYST`, then `/stop CODE`. The list has the newest 20; older ones their owners find with `/tasks`.
   Leave the pod until the newest `"action":"tidy"` line of its log, written after the last stop, has `"left":0`; the next line can take 10 minutes, and a day where z/OS refused a deletion. Only this worker deletes what the runs left on z/OS. Then set
-  `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more.
+  `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more. That deploy takes the commands out of the chat's menu too.
 - **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it.
 
 <a id="zosmf"></a>
