@@ -136,10 +136,11 @@ case "$*" in
   *'get job ingest'*creationTimestamp*) echo 2026-01-02T03:04:05Z ;;
   *'get job ingest'*uncountedTerminatedPods*) printf %s "$COUNTERS" ;;
   *'get job ingest'*status.active*) printf %s "${COUNTERS%%\{*}" ;;
+  *'get job ingest --ignore-not-found '*) [ "$READ" != fails-next ] || [ ! -e asked ] || exit 1; : > asked; uid ;;
   *'get job ingest'*) [ "$READ" != fails ] || exit 1; uid ;;
   *"get events --field-selector involvedObject.uid=$REFUSED_UID,"*)
     printf '%s\n' "$EVENT"; [ "$EVENTS" != fail ] || exit 1 ;;
-  *'get events --field-selector involvedObject.uid='*) ;;
+  *'get events --field-selector involvedObject.uid='*) [ "$OUTCOME" != deleted ] || rm -f job ;;
   *'get events --field-selector '*) printf '%s\n' "$EVENT" ;;  # it names no uid: the events of earlier Jobs too
   *"get pods -l batch.kubernetes.io/controller-uid=$NEW_UID "*) printf %s "$PODS" ;;
   *'get pods -l job-name=ingest '*)
@@ -678,6 +679,20 @@ def test_the_end_of_the_wait_is_not_the_end_of_the_job(watch_tree, outcome, code
     assert returncode == code, stderr
     assert ("ingest Job did not complete successfully" in stderr) is (code == 1)
     assert ("(INGEST_TIMEOUT: 7 s) and did not stop the Job: it may still run" in stderr) is (code == 124)
+
+
+@pytest.mark.parametrize("read", ["works", "fails-next"])
+def test_a_job_that_was_deleted_ends_the_wait_and_a_question_that_failed_does_not(watch_tree, read):
+    """The client's own wait goes on when the Job is deleted from another window. Two answers without a Job end it."""
+    with _watch(watch_tree, OUTCOME="deleted", READ=read) as proc:
+        if read == "fails-next":
+            _until(watch_tree, proc, "complete", "failed", "pause-5")
+            proc.terminate()
+        code, _, stderr = _end(proc)
+    assert code == (1 if read == "works" else 143), stderr
+    assert re.findall("::error::.*", stderr) == [
+        "::error::job/ingest in namespace test-ns was deleted before it finished, so this launcher stopped waiting; rerun airgap:ingest"
+    ] * (read == "works")
 
 
 def test_ingest_returns_at_once_when_the_job_has_failed_for_good(watch_tree):

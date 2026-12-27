@@ -73,7 +73,10 @@ class MockZosBackend:
             raise SourceNotFound("no such data set")
         return self._attributes[name]
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+    def stopped(self, what: str) -> bool:
+        return False
+
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         self.calls.append(("list_members", library, prefix))
         self._maybe_raise("list_members")
         if library not in self._listings:

@@ -325,10 +325,13 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
 | `zos_program_text` (proposed) | one exact load library and member, which text of it, a section and an offset | the same as for `dataset_read`. A key of its own offers it, not the list of tools ([ADR-0030](0030-program-reader.md)) |
 | `zos_java_text` (proposed) | one exact path of a z/OS UNIX file, the class in it, a method, a line or an offset | z/OS alone. A key of its own offers it ([ADR-0031](0031-java-reader.md)) |
+| `zos_program_map` (proposed) | one exact member of a load library, and up to 8 exact libraries | As `zos_program_text`, for each program it reads. A key of its own offers it beside that tool ([ADR-0033](0033-call-map.md)) |
 | `splunk_search` | the name of a template and its typed parameters | the gateway writes the search ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)) |
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` (proposed) | an exact project, with a text, a folder or a pipeline's number | the same |
+| `list_issues`, `get_issue`, `list_issue_notes` (proposed) | an exact project, with words, a state and labels, or an issue's number | the same |
+| `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` (proposed) | an exact project, with a branch, a path and times, words, a commit id or a merge request's number | the same |
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
@@ -547,6 +550,43 @@ number stood before it, so it stopped where a person would search. ADR-0014 D4 o
 
 *Refused:* one tool over whatever the gateway lists; a search over all projects (the model would choose among projects
 that nobody named); the whole tree of a repository (thousands of rows, of which a prompt shows a few dozen).
+
+<a id="proposed-amendment-2026-12-27-issues-of-gitlab"></a>
+#### Issues of GitLab (proposed)
+
+Whether a fault was seen and solved before stands in issues, which no question names by number. The rules of the code
+search hold for the three issue tools too. ADR-0014 D4 owns who sees what.
+
+1. Words and labels of an issue search are the model's. A refused one ends the loop with `issue_search_refused`.
+2. A search that finds nothing says which project, words, state and labels it looked for, and that comments and
+   confidential issues are not among them. The ledger names the project and the state, never the words.
+3. A read of comments holds as many as the gateway gives, up to 20, so that a long discussion costs few calls. A planning
+   prompt shows the first of them, the answer is written from all, and both say when more exist. A goal (ADR-0029) has only
+   what it was shown, so its read keeps only that. A comment cannot pass for another one: a line that looks like a
+   comment's first line, or like one of ours that says where a text ends, gets a mark.
+4. From words to the comments are three calls of D2, so a site that lists them sets `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5;
+   the default stays 2.
+5. While none is listed, every prompt keeps its bytes. Listed, a model also reads their tool lines, "issue number" in the
+   sentence on named targets, and one rule for answers that hold an issue. The qualification has three rows for them.
+
+*Refused:* the comments within `get_issue` (a read of unknown length); an issue search over all projects.
+
+<a id="proposed-amendment-2026-12-27-changes-of-gitlab"></a>
+#### Changes of GitLab (proposed)
+
+"What changed before this failed" is answered by the history of a file. The rules of the issues hold for the four tools
+of changes too. ADR-0014 D4 owns who sees what.
+
+1. The way is: the commits of a branch or path until a time, the merge request that a commit came by, its changed lines.
+   That is three calls of D2. A commit's own message does not name its merge request reliably, so GitLab is asked for it.
+2. Words of a search of merge requests are the model's. A refused one ends the loop with `merge_search_refused`.
+3. A file whose lines were cut or not sent says so under its name, and an answer may not conclude from it that something
+   was not changed. No changed line can pass for the name of another file.
+4. An answer calls a change the cause of a failure only when the changed lines and the error fit together.
+5. While none is listed, every prompt keeps its bytes. The qualification has four rows for them.
+
+*Refused:* the lines of a commit without a merge request (one more tool; such a commit is named, with its time); the
+comments on merge requests.
 
 <a id="proposed-amendment-2026-12-24-the-system-of-a-zos-read"></a>
 #### The system of a z/OS read

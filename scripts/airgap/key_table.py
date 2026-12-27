@@ -1204,6 +1204,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED", lifecycle="interlock",
     ),
     OperatorKey(
+        "ZOS_READ_PROGRAM_MAP", _SEC_ZOS, "bool", False,
+        "The model may ask for the call map of a program: which programs it calls and those call, up to 20 in one read, with the files, DBRMs and CICS commands of each and what could not be followed. The z/OS security product decides which programs are read.",
+        _EX_MAP - {"task_bridge"}, helm_path="zosRead.programMap",
+        acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED ZOS_READ_PROGRAM_READER", lifecycle="interlock",
+    ),
+    OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",

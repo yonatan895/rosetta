@@ -8,7 +8,7 @@ import bisect
 import re
 import time
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
 from rosetta.program_reader.enterprise_cobol.limit import Limit
@@ -32,13 +32,32 @@ LEGEND = (
     "record of the file with that DD name. P-0A48 is the paragraph at offset 0A48. * 100 and / 100 move the decimal point, whose place is not known. "
     "? marks what is guessed, known only from the book or not understood; a line without it is what the instructions do, also where its logic looks strange."
 )
+MOVED = re.compile(r"MOVE '([^']*)' TO (.+)")
 SIMPLE = re.compile(r"MOVE (0|SPACES|ZEROS|LOW-VALUES|HIGH-VALUES) TO (\S+)$")
 WORK = re.compile(
     r"(?:OPEN(?: (?:INPUT|OUTPUT|I-O|EXTEND|F:\S+))+|CLOSE(?: F:\S+)+|(?:READ|WRITE|REWRITE|DELETE|START|RETURN|RELEASE|SORT) \S+|PERFORM P-\w+(?: THRU P-\w+)?|CALL (?:'[^']*'|\S+)"
     r"|EXEC CICS(?: (?!END-)[A-Z][A-Z-]*(?![A-Z(-]))+|EXEC SQL \S+|STOP RUN|GOBACK|ACCEPT \S+ FROM \S+(?: \S+)?|DISPLAY (?:'[^']{0,40}'?|\S+))"
 )
 WITH = re.compile(r"\b(?:DATASET|FILE|MAP|PROGRAM|TRANSID|QUEUE|QNAME)\(('[^']*'|[^()\s]+\([^()]*\))\)")
+OPERANDS = re.compile(r"\b(DATASET|FILE|MAP|MAPSET|PROGRAM|TRANSID|QUEUE|QNAME)\(('[^']*'|[^()\s]+\([^()]*\))\)")
 GOES = re.compile(r"(PERFORM |PROCEDURE |THRU )?P-([0-9A-F]{4,})")
+
+
+HERE, OPEN = "here", "open"
+
+
+class Link(NamedTuple):
+    """One statement that leads out of the program. `to`: the name it gives, "" where that is not known; `by`: the field that
+    holds the name, whose first value `to` is then, and of SQL the kind of statement. `way`: `HERE` where the address of a
+    place in this module is called, `OPEN` where the binder left the name without an address; "" where the name is looked for
+    when the program runs, or is not known."""
+
+    how: str
+    to: str = ""
+    by: str = ""
+    at: int = 0
+    sure: bool = True
+    way: str = ""
 
 
 def entry(p: Program) -> list[tuple[int, dict[Any, Any]]]:
@@ -118,6 +137,11 @@ class View:
         body = [str(r) for r in self.rows]
         return [x for x in head.program(self.p)[2:] + head.counts(self.p, body) + head.broken(self.l) + head.unseen(self.l) if x.startswith("?")]
 
+    def unread(self) -> bool:
+        """Whether calls or names can be missing: the time was over, or a part stands as instructions."""
+        l = self.l
+        return l.f.cut_short or l.late is not None or l.rest is not None or l.untold > 0 or bool(l.broken)
+
     def limits(self, rows: list[Row]) -> list[str]:
         """why statements of the whole program can be wrong or missing, and what in these lines only the book tells"""
         shown = {r.item.first for r in rows if r.item is not None}
@@ -179,6 +203,47 @@ class View:
         for title, found in (("Calls", calls), ("EXEC CICS", cics), ("EXEC SQL (the texts of the statements are not in the module)", sql)):
             if found:
                 yield title, found
+
+    def links(self) -> Iterator[Link]:
+        """What this program calls and uses, a statement each."""
+        for r in self.rows:
+            if r.at is None or r.item is None:
+                continue
+            kind, sure = r.item.kind, not doubtful(r)
+            if kind == "call":
+                to = r.item.to
+                if isinstance(to, str):
+                    yield Link("CALL", by=to, at=r.at, sure=sure, way=HERE if to.endswith(" of the module") else "")
+                elif to[0] == "s":
+                    yield Link("CALL", str(self.t.expr(("s", to[1].rstrip(b"\x40")))).strip("'"), at=r.at, sure=sure, way=getattr(r.item, "way", ""))
+                else:
+                    yield from self.by_field("CALL", r.text.split(" ")[1], r, sure)
+            elif kind == "sql":
+                yield Link("SQL", r.item.sql.name if r.item.sql.ok else "", r.text.split(" ")[2], at=r.at, sure=sure)
+            elif kind == "cics" and (command := WORK.match(r.text)):
+                given = OPERANDS.findall(r.text)
+                for word, shown in given or [("", "")]:
+                    if word or command.group() == "EXEC CICS LINK" or command.group() == "EXEC CICS XCTL":
+                        yield from self.by_field(command.group()[5:] + (f" {word}" if word not in ("", "PROGRAM") else ""), shown, r, sure)
+
+    def by_field(self, how: str, shown: str, r: Row, sure: bool) -> Iterator[Link]:
+        """`shown`: a literal, or the field that holds the name. Of a field each name is told that this program itself puts
+        there: its first value, and the literals that a MOVE brings."""
+        at = r.at or 0
+        if shown.startswith("'"):
+            yield Link(how, shown.strip("' "), at=at, sure=sure)
+            return
+        said = next((x for x in (self.data.get(k, "") for k in r.fields) if x.startswith(shown + " ")), "")
+        value = re.search(r" VALUE '([^']*)'", said)
+        names = {value.group(1).strip(): "at first"} if value else {}
+        for other in self.rows:
+            if (moved := MOVED.match(other.text)) and shown in moved.group(2).split(" "):
+                names.setdefault(moved.group(1).strip(), f"moved there at {other.at or 0:04X}")
+        names.pop("", None)
+        for name, whence in names.items():
+            yield Link(how, name, f"{shown}, {whence}", at, False)
+        if not names:
+            yield Link(how, "", shown, at, False)
 
     def operand(self, r: Row) -> str:
         """the file, map or program of a command, by the name that its field holds at first"""

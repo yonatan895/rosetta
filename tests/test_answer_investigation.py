@@ -29,7 +29,16 @@ from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_read
 from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
+from rosetta.agent.gitlab_tool import (
+    GitLabChanges,
+    GitLabComments,
+    GitLabDiffs,
+    GitLabIssue,
+    GitLabIssues,
+    GitLabMerge,
+    GitLabObservation,
+    GitLabRows,
+)
 from rosetta.agent.identifier_lookups import LookupOutcome
 from rosetta.agent.investigate import MODEL_CALLS_MAX, Report, run_investigation, start_of
 from rosetta.agent.investigation import (
@@ -57,6 +66,7 @@ from rosetta.agent.live_state import (
     ZosListing,
     ZosObservation,
     ZosProgram,
+    ZosProgramMap,
     ZosRows,
 )
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
@@ -456,10 +466,12 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     zos, splunk, gitlab = markers
     assert taken == {
         *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read",
-                                              "zos_program_text", "zos_java_text")),
+                                              "zos_program_text", "zos_java_text", "zos_program_map")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")),
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
-                                               "list_pipelines", "list_pipeline_jobs"))}
+                                               "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
+                                               "list_issue_notes", "list_commits", "list_merge_requests",
+                                               "get_merge_request", "get_merge_request_diffs"))}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():
@@ -720,6 +732,12 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=[_read("LAB1.SECRET(PAY)"), _read(_NIGHT)]), _THIRD, _ANSWER,
         zowe_mcp_security_product_decides="datasets")
     assert ran.reads == [_NIGHT] and "its name stands in no text that is held" in ran.prompts[1]
+    # Of a call map each library must have been named, not the program's alone.
+    maps = [{"tool": "zos_program_map", "args": {"library": "LAB1.JCL", "member": "PAY", "libraries": [library]}} for library in ("LAB1.SECRET", "LAB1.MORE")]
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=maps), _THIRD, _ANSWER, message=f"investigate Why did {_NIGHT} fail? See LAB1.MORE.", zowe_mcp_security_product_decides="datasets",
+        catalogue=("dataset_read", "zos_program_map"), tool_research_tools="dataset_read", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
+    assert len(ran.reads) == 1 and "LAB1.MORE" in ran.reads[0] and "its name stands in no text that is held" in ran.prompts[1]
     # What the log of the round before says was read counts as named, with any member of its library.
     first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
     ran = await _investigate(
@@ -759,10 +777,17 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     ZosJobFiles: {"target": "JOB00042"}, ZosJobLines: {"target": "JOB00042(CEEDUMP)"},
     ZosLines: {"target": _NIGHT}, ZosProgram: {"target": "LAB1.LOAD(NIGHT01)"},
     ZosJava: {"target": "/u/lab1/Night.jar"},
+    ZosProgramMap: {"target": "LAB1.LOAD(NIGHT)"},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
     GitLabRows: {"tool": "search_code", "target": 'project=t/a text="PAY1"'},
+    GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
+    GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},
+    GitLabComments: {"tool": "list_issue_notes", "target": "project=t/a issue=12"},
+    GitLabChanges: {"tool": "list_commits", "target": "project=t/a ref=main"},
+    GitLabMerge: {"tool": "get_merge_request", "target": "project=t/a merge_request=12"},
+    GitLabDiffs: {"tool": "get_merge_request_diffs", "target": "project=t/a merge_request=12"},
 }
 
 
@@ -857,6 +882,8 @@ def test_a_search_that_ran_whole_is_never_called_a_part():
     listed = partial(GitLabRows, "search_code", 'project=t/a text="PAY1"', "complete", None, _AT)
     assert _not_checked(listed("Nothing found.")) == ["- project=t/a: nothing was found"]
     assert _not_checked(listed('{"path": "jcl/a.jcl"}', rows=1)) == []
+    issues = GitLabIssues("list_issues", 'project=t/a state=opened text="PAY1"', "complete", None, _AT, "No issue found.")
+    assert _not_checked(issues) == ["- project=t/a: no issue found, state: opened"]
 
 
 def test_a_list_with_names_left_out_is_a_part_and_its_pattern_shows_as_typed():

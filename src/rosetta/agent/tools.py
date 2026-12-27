@@ -14,7 +14,17 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
+from rosetta.agent.gitlab_tool import (
+    GitLabChanges,
+    GitLabComments,
+    GitLabDiffs,
+    GitLabIssue,
+    GitLabIssues,
+    GitLabMerge,
+    GitLabObservation,
+    GitLabRows,
+    gitlab_request,
+)
 from rosetta.agent.live_state import (
     JOB_LOG_DDS,
     ZosDatasetList,
@@ -25,11 +35,13 @@ from rosetta.agent.live_state import (
     ZosListing,
     ZosObservation,
     ZosProgram,
+    ZosProgramMap,
     dataset_request,
     java_request,
     job_request,
     library_request,
     lines_request,
+    map_request,
     output_request,
     pattern_request,
     program_request,
@@ -39,7 +51,7 @@ from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
 from rosetta.config import Settings
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import spool_dds
 from rosetta.zos_systems import TurnSystems
@@ -63,7 +75,8 @@ class ToolRecord:
     z/OS, one, a library or a pattern; "" where there is none. `unsent` are the codes that the bridge or
     the gateway gives only before a logon, a search or an upstream call. A code that can also follow one
     is not among them, so its request counts as a read: the bridge learns a job's name from z/OS, and
-    GitLab the path of a project that was moved."""
+    GitLab the path of a project that was moved. `chat_only` is the part of `line` that is not true in a goal,
+    which has of a read what it was shown."""
 
     check: Callable[[Mapping[str, Any], Sequence[SplunkOffer], Mapping[str, Mapping[str, Any]]], SourceRead | None]
     kind: type[Observation] | None
@@ -71,6 +84,7 @@ class ToolRecord:
     usage: str = ""
     names: Literal["", "dataset", "library", "pattern"] = ""
     unsent: frozenset[str] = frozenset()
+    chat_only: str = ""
 
 
 def _query(args: Mapping[str, Any], *_: object) -> SourceRead | None:
@@ -166,6 +180,18 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
         'hexadecimal digits, for place. place needs an offset.'
     )),
+    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's keys for programs and for call maps are on (ADR-0033).
+    MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
+        "- zos_program_map: says which programs one compiled program calls, which those call, and so on, up to 20 programs of z/OS "
+        "load libraries, with the DD names, DBRMs and CICS commands of each and with what could not be followed and why. Nothing of "
+        'them runs. Arguments: {"library": "<exact upper-case load library, for example HLQ.NAME.LOAD>", "member": "<program name>"}, '
+        'optionally "libraries": ["<exact load library>"], up to 8 in which the called programs are searched, in this order, as in '
+        "the job's STEPLIB or JOBLIB; without it only library is searched. Use it when a program that failed, or that must be "
+        "understood, calls others, before their texts are read one by one with zos_program_text."
+    ), usage=(
+        'zos_program_map takes "library", one exact load library without a member, and "member"; optionally "libraries", a list of '
+        "up to 8 different exact load libraries."
+    )),
     # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's key for Java classes is on (ADR-0031).
     JAVA_TOOL: ToolRecord(java_request, ZosJava, unsent=_BEFORE_LOGON | {"java_not_read"}, line=(
         "- zos_java_text: reads one compiled Java class from a z/OS UNIX file, a .class file or one class of a .jar, and says in "
@@ -255,6 +281,84 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'list_pipeline_jobs takes "project" and "pipeline_id", the pipeline\'s number without quotes, '
         'and optionally "start", a whole number from 0.'
     )),
+    # PROPOSED BYTES of 2026-12-27, PENDING THE MAINTAINER, each sent only while its tool is offered.
+    "list_issues": ToolRecord(partial(gitlab_request, "list_issues"), GitLabIssues, unsent=_UNCHECKED, line=(
+        "- list_issues: finds issues of one GitLab project, newest first: number (iid), title, state, labels, times and "
+        'how many comments. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"search": "<one to three words, for example PAYROLL1>", "state": "<one of opened, closed, all>" (all when '
+        'omitted), "labels": "<exact labels with commas between them>", "order_by": "<created_at or updated_at>" '
+        '(created_at when omitted) and "start": <number> for the next issues. Use it to find out whether a problem was '
+        "seen, decided or solved before. An issue is found when its title or its description holds every word; comments "
+        "are not searched. A name with dots, for example PAY.PROD.LOAD, is one word: it is found whole or by its beginning, "
+        "never by a part from its middle. So search for one name or code first, and for another one when nothing is found. The number of "
+        "an issue it shows counts as named. A search that finds nothing shows only that these words found nothing there."
+    ), usage=(
+        'list_issues takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which is '
+        'opened, closed or all, "labels", "order_by", which is created_at or updated_at, and "start", a whole number from 0.'
+    )),
+    "get_issue": ToolRecord(partial(gitlab_request, "get_issue"), GitLabIssue, unsent=_UNCHECKED, line=(
+        "- get_issue: reads one issue of a GitLab project: title, state, labels, times and description, without its "
+        'comments. Arguments: {"project": "<exact project path, for example group/project>", "iid": <issue number, for '
+        "example 12>}. Use it for an issue named by its number in the query, an excerpt or an observation."
+    ), usage=(
+        'get_issue takes "project" and "iid", the issue\'s number without quotes.'
+    )),
+    "list_issue_notes": ToolRecord(partial(gitlab_request, "list_issue_notes"), GitLabComments, unsent=_UNCHECKED, chat_only=(
+        ", and the answer is written from all of them, also where only the first ones are shown here"
+    ), line=(
+        "- list_issue_notes: reads the comments on one issue of a GitLab project, oldest first. Arguments: "
+        '{"project": "<exact project path, for example group/project>", "iid": <issue number, for example 12>}, '
+        'optionally "sort": "<asc or desc>" (desc: newest first) and "start": <number> for the next comments. Use it for '
+        "what was found out or done about an issue; how it ended often stands in the newest comments. One read brings up to "
+        "20 comments, and the answer is written from all of them, also where only the first ones are shown here. Read on "
+        "with the next start while more exist and the query needs the whole discussion."
+    ), usage=(
+        'list_issue_notes takes "project" and "iid", the issue\'s number without quotes, and optionally "sort", which is '
+        'asc or desc, and "start", a whole number from 0.'
+    )),
+    "list_commits": ToolRecord(partial(gitlab_request, "list_commits"), GitLabChanges, unsent=_UNCHECKED, line=(
+        "- list_commits: lists the commits of one GitLab project, newest first: id, title and time. "
+        'Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"ref": "<branch>" (the default branch when omitted), "path": "<one file or directory>", "since": '
+        '"<time, for example 2026-12-01T00:00:00Z>", "until": "<time>" and "start": <number> for the next commits. Use it '
+        "for what changed before something failed: give the path of the program or JCL when it is known, and the time of "
+        "the failure as until. The id of a commit it shows counts as named."
+    ), usage=(
+        'list_commits takes "project", and optionally "ref", "path", "since" and "until", each a time like '
+        '2026-12-01T00:00:00Z, and "start", a whole number from 0.'
+    )),
+    "list_merge_requests": ToolRecord(partial(gitlab_request, "list_merge_requests"), GitLabChanges, unsent=_UNCHECKED, line=(
+        "- list_merge_requests: finds merge requests of one GitLab project, newest first: number (iid), title, state, "
+        'branches and times. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"search": "<one to three words>", "state": "<one of opened, closed, merged, all>" (all when omitted), '
+        '"target_branch": "<branch it merges into>", "order_by": "<created_at or updated_at>" (created_at when omitted) '
+        'and "start": <number> for the next ones; or "commit": "<commit id>", alone or with state and target_branch, for '
+        "the one that a commit came by. Use it for a change known by its subject or by a commit. By words one is found when its title or "
+        "its description holds every word. The number of a merge request it shows counts as named."
+    ), usage=(
+        'list_merge_requests takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which '
+        'is opened, closed, merged or all, "target_branch", "order_by", which is created_at or updated_at, and "start", a '
+        'whole number from 0; or "project" with "commit", a commit id of 7 to 64 digits and letters a to f, and only "state", '
+        '"target_branch" and "start" beside it.'
+    )),
+    "get_merge_request": ToolRecord(partial(gitlab_request, "get_merge_request"), GitLabMerge, unsent=_UNCHECKED, line=(
+        "- get_merge_request: reads one merge request of a GitLab project: title, state, branches, times and description, "
+        'without the changed lines. Arguments: {"project": "<exact project path, for example group/project>", "iid": '
+        "<merge request number, for example 12>}. Use it for why something was changed."
+    ), usage=(
+        'get_merge_request takes "project" and "iid", the merge request\'s number without quotes.'
+    )),
+    "get_merge_request_diffs": ToolRecord(partial(gitlab_request, "get_merge_request_diffs"), GitLabDiffs, unsent=_UNCHECKED, chat_only=(
+        " The answer is written from all files of a read, also where only the first ones are shown here."
+    ), line=(
+        "- get_merge_request_diffs: reads the lines that one merge request of a GitLab project changed, file by file. "
+        'Arguments: {"project": "<exact project path, for example group/project>", "iid": <merge request number, for '
+        'example 12>}, optionally "start": <number> for the next files. Use it for what exactly was changed. The answer is '
+        "written from all files of a read, also where only the first ones are shown here."
+    ), usage=(
+        'get_merge_request_diffs takes "project" and "iid", the merge request\'s number without quotes, and optionally '
+        '"start", a whole number from 0.'
+    )),
     "manuals_search": ToolRecord(_query, None, line=(
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
         'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
@@ -274,7 +378,8 @@ def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, T
     tools = TOOLS
     if systems is not None:
         dds = systems.spool_dds
-        for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java)):
+        for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java),
+                                  (MAP_TOOL, "Call maps", systems.maps)):
             if there and set(there) != set(systems.systems):
                 tools = MappingProxyType({**tools, name: replace(
                     TOOLS[name], line=f"{TOOLS[name].line} {what} can be read on {' and '.join(there)} only.")})

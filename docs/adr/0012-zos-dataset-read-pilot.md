@@ -37,6 +37,7 @@ What can be read, and where the name comes from (last changed 2026-12-26).
 | `dataset_lines` | the lines of a long data set that hold a text, or those from a line on | opt-in |
 | `zos_program_text` | what one load module holds, as text ([ADR-0030](0030-program-reader.md)) | opt-in, by a key of its own (2026-12-26) |
 | `zos_java_text` | what one Java class of a z/OS UNIX file holds, as text ([ADR-0031](0031-java-reader.md)) | opt-in, by a key of its own (proposed) |
+| `zos_program_map` | which programs a load module calls, level by level ([ADR-0033](0033-call-map.md)) | opt-in, by a key of its own beside the program reader (proposed) |
 
 - `uss_read` is not approved and is refused even when it is named. Any other operation is a new decision record.
 - In an ordinary turn code takes the target from the user's own question and plans `dataset_read` only. The model never

@@ -10,10 +10,10 @@ from typing import Any, ClassVar
 from rosetta.agent.gateway_client import GatewayCallError, GatewayClient
 from rosetta.agent.gitlab_tool import (
     OUTCOME_CODES,
-    ROW_TOOLS,
     GitLabObservation,
     GitLabRows,
     gitlab_request,
+    kind_of,
     observation_from_result,
 )
 from rosetta.agent.source_result import SourceRead, utc_now
@@ -30,7 +30,7 @@ async def read(gateway: GitLabGateway | None, asked: SourceRead, tag: str, timeo
     """One checked read through the gateway with the user's audit tag, as an observation; a list keeps the
     rows that fit `max_chars`. No client is `denied` with no call; a failed call is its fixed outcome with
     no text."""
-    kind = GitLabRows if asked.tool in ROW_TOOLS else GitLabObservation
+    kind = kind_of(asked.tool)
     if gateway is None:
         return kind.failed(asked, "invalid_arguments")
     try:

@@ -27,12 +27,21 @@ SOURCES: Mapping[str, str] = MappingProxyType({
     "list_repository_tree": "gitlab",
     "list_pipelines": "gitlab",
     "list_pipeline_jobs": "gitlab",
+    "list_issues": "gitlab",
+    "get_issue": "gitlab",
+    "list_issue_notes": "gitlab",
+    "list_commits": "gitlab",
+    "list_merge_requests": "gitlab",
+    "get_merge_request": "gitlab",
+    "get_merge_request_diffs": "gitlab",
 })
 JOB_TOOLS = ("job_status", "jes_spool_read")
 # The program reader (ADR-0030) is no name of an operator's list: its own key adds it to the tools of the site.
 PROGRAM_TOOL = "zos_program_text"
 JAVA_TOOL = "zos_java_text"
-ALL_SOURCES: Mapping[str, str] = MappingProxyType({**SOURCES, PROGRAM_TOOL: "zos", JAVA_TOOL: "zos"})
+# The call map (ADR-0033): a second key adds it beside the program reader.
+MAP_TOOL = "zos_program_map"
+ALL_SOURCES: Mapping[str, str] = MappingProxyType({**SOURCES, PROGRAM_TOOL: "zos", JAVA_TOOL: "zos", MAP_TOOL: "zos"})
 
 
 def of(source: str) -> tuple[str, ...]:

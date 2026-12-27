@@ -4752,3 +4752,19 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 One read gives the call map of a program (proposed 2026-12-27)
+
+- New key `ZOS_READ_PROGRAM_MAP`, or `program_map` in the systems file, off by default and without effect without the program reader: [which programs one calls](deploy.md#program-map).
+- A second question about an unchanged program is answered faster: z/OS still sends it, and the connector no longer reads it anew for ten minutes.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-27 Issues and changes of GitLab in answers, off by default (proposed 2026-12-27)
+
+- Tool research can read issues with their comments, and what was changed before a failure. Read first who can then see [the issues](deploy.md#gitlab-issues) and
+  [the changes](deploy.md#gitlab-changes).
+- You do nothing if you do not want it. The gateway's start-up line then counts thirteen tools (`agent_tools`), not six, and a refusal names thirteen.
+
+Nothing is removed from the extension surface.

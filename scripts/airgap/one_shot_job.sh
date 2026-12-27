@@ -4,7 +4,7 @@
 # watch_one_shot_job JOB TIMEOUT TASK MODE [UID]: waits for job/JOB, with quota fail-fast and
 #   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect prints
 #   the log once. Both end on the Job's Failed condition (retries spent or deadline
-#   passed), not at TIMEOUT. UID is the Job the caller
+#   passed) and when the Job is gone (deleted from elsewhere) and its pods with it, not at TIMEOUT. UID is the Job the caller
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise: when the wait ends and the Job has not, mode
 #   follow exits OSJ_STILL_OPEN_RC, any other end is 1. Cleanup never touches the cluster Job, except a
@@ -56,6 +56,28 @@ EOF
     [ -n "$JR_UID" ]
 }
 
+# For the pods of a Job: whether one still runs or stops, which can hold the work volume or the
+# publish lock. pods_not_ended reads the answer to a question for OSJ_POD_STATES.
+OSJ_POD_STATES='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}'
+pods_not_ended() {
+    grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .
+}
+
+# Waits, 60 s at most, until no pod of the Job with uid $1 is left that has not ended. A pod
+# outlives a Job that was deleted in the ordinary way by its grace period (30 s).
+wait_for_pods_of_job() {
+    _wp_look=0
+    while [ "$_wp_look" -lt 12 ]; do
+        if _wp_pods=$($KC -n "$NAMESPACE" get pods -l "batch.kubernetes.io/controller-uid=$1" --request-timeout=30s \
+            -o jsonpath="$OSJ_POD_STATES" 2>/dev/null) && ! printf '%s\n' "$_wp_pods" | pods_not_ended; then
+            break
+        fi
+        _wp_look=$((_wp_look + 1))
+        sleep 5
+    done
+    unset _wp_look _wp_pods
+}
+
 # Sets JS_STATE to finished (absent, or Complete/Failed with no live or
 # terminating pod, which could still hold the work volume or publish lock),
 # unfinished or unreadable, and JS_UID to the uid of the Job that read judged
@@ -65,7 +87,7 @@ job_state() {
     JS_STATE=unreadable
     read_job "$1" || return 0
     _js_pods=$($KC -n "$NAMESPACE" get pods -l "job-name=$1" --request-timeout=30s \
-        -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null) ||
+        -o jsonpath="$OSJ_POD_STATES" 2>/dev/null) ||
         return 0
     JS_UID=$JR_UID
     JS_STATE=finished
@@ -75,7 +97,7 @@ job_state() {
             *) JS_STATE=unfinished ;;
         esac
     fi
-    if printf '%s\n' "$_js_pods" | grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .; then
+    if printf '%s\n' "$_js_pods" | pods_not_ended; then
         JS_STATE=unfinished
     fi
     unset _js_pods
@@ -247,7 +269,8 @@ watch_one_shot_job() {
     # their Job); off when the UID or events cannot be read (the wait alone decides).
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
-    rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
+    GONE_MARKER=dist/$_osj_job-gone
+    rm -f "$QUOTA_MARKER" "$FAILED_MARKER" "$GONE_MARKER"
     [ -n "$OSJ_STOP_RECORD" ] || one_shot_stop_init "$_osj_job"
     OSJ_JOB_UID=${5:-}
     if [ -z "$OSJ_JOB_UID" ]; then
@@ -387,8 +410,10 @@ watch_one_shot_job() {
         # Started after WAIT_PID so it can end the wait. It acts only while
         # the Job has never had a pod: a refusal that a later pod overtook
         # must not stop a running ingest. Marker first, then the kill, so the
-        # parent can tell this stop from a genuine wait failure.
+        # parent can tell this stop from a genuine wait failure. It also ends the
+        # wait for a Job that is gone: the client's wait does not notice a delete.
         (
+            missing=0
             stopping=false
             probe_pid=""
             probe_file=""
@@ -446,6 +471,37 @@ watch_one_shot_job() {
                         kill "$WAIT_PID" 2>/dev/null || true
                         break
                     fi
+                fi
+                # The Job is over when two looks in a row find neither it nor a pod of it that
+                # has not ended: a pod outlives a deleted Job by its grace period and still
+                # works on the data. A question that failed or was refused says nothing.
+                ( ! one_shot_stop_requested || exit 1
+                  exec $KC -n "$NAMESPACE" get job "$_osj_job" --ignore-not-found --request-timeout=30s \
+                    -o jsonpath='{.metadata.uid}' ) > "$probe_file" 2>/dev/null &
+                probe_pid=$!
+                [ "$stopping" = false ] || break
+                job_absent=false
+                if wait "$probe_pid"; then
+                    if [ -s "$probe_file" ]; then missing=0; else job_absent=true; fi
+                fi
+                [ "$stopping" = false ] || break
+                probe_pid=""
+                if [ "$job_absent" = true ]; then
+                    ( ! one_shot_stop_requested || exit 1
+                      exec $KC -n "$NAMESPACE" get pods -l "batch.kubernetes.io/controller-uid=$OSJ_JOB_UID" \
+                        --request-timeout=30s -o jsonpath="$OSJ_POD_STATES" ) > "$probe_file" 2>/dev/null &
+                    probe_pid=$!
+                    [ "$stopping" = false ] || break
+                    if wait "$probe_pid"; then
+                        if pods_not_ended < "$probe_file"; then missing=0; else missing=$((missing + 1)); fi
+                    fi
+                    [ "$stopping" = false ] || break
+                    probe_pid=""
+                fi
+                if [ "$missing" -ge 2 ]; then
+                    : > "$GONE_MARKER"
+                    kill "$WAIT_PID" 2>/dev/null || true
+                    break
                 fi
                 ( ! one_shot_stop_requested || exit 1; exec sleep 5 ) &
                 probe_pid=$!
@@ -505,6 +561,11 @@ watch_one_shot_job() {
         else
             echo "::error::could not remove the refused $_osj_job Job; delete it with: $KC -n $NAMESPACE delete job $_osj_job" >&2
         fi
+        exit 1
+    fi
+    if [ "$wait_result" -ne 0 ] && [ -e "$GONE_MARKER" ]; then
+        rm -f "$GONE_MARKER"
+        echo "::error::job/$_osj_job in namespace $NAMESPACE was deleted before it finished, so this launcher stopped waiting; rerun $_osj_task" >&2
         exit 1
     fi
     OSJ_OUTCOME=failed

@@ -94,11 +94,11 @@ def cobol_call(*arguments: str) -> str:
 
 
 def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "", still: int = 0,
-                     called: str = "QTSTSUB") -> bytes:
+                     called: str = "QTSTSUB", beside: dict[str, bytes] | None = None) -> bytes:
     """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
     paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
     they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
-    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words. `called`: the program of the CALL.
+    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words. `called`: the program of the CALL. `beside`: sections behind it.
     `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134; and a
     file QTSTIN, whose control block and record the two cells behind the last one for WORKING-STORAGE lead to: 134 and 138 where 4 K are enough."""
     body = bytearray(0x400)
@@ -138,5 +138,5 @@ def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool 
         for at, to in places.items():
             body[at:at + 4] = ((statements if at == 0x4C else to) + n * len(body)).to_bytes(4, "big")
         whole += body
-    return load_module({"QTSTCOBL": whole}, {n * len(body) + at: name for n in range(programs) for at, name in ((0x50, "QTSTINIT"), (0x108, called))},
+    return load_module({"QTSTCOBL": whole, **(beside or {})}, {n * len(body) + at: name for n in range(programs) for at, name in ((0x50, "QTSTINIT"), (0x108, called))},
                        tuple(n * len(body) + at for n in range(programs) for at in places))

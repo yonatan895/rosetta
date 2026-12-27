@@ -51,7 +51,7 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
     "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
-    "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS", "ZOS_READ_PROGRAM_READER", "ZOS_READ_JAVA_READER",
+    "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS", "ZOS_READ_PROGRAM_READER", "ZOS_READ_JAVA_READER", "ZOS_READ_PROGRAM_MAP",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2915,7 +2915,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "bridgeToken": {"secretName": "zos-bridge"},
         "pipeSecret": {"secretName": "zos-pipe"},
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST, "libraryAllowlist": [],
-        "enabledTools": ["dataset_read"], "datasetAttributes": False, "programReader": False, "javaReader": False, "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
+        "enabledTools": ["dataset_read"], "datasetAttributes": False, "programReader": False, "javaReader": False, "programMap": False, "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
         "ftp": {"host": "192.0.2.44", "port": 21, "hostIp": "192.0.2.44",
                 "passivePorts": {"first": 50000, "last": 50100},
                 "transportMode": "plain", "plainAccepted": True, "caBundle": "", "encoding": "latin-1"},
@@ -3323,7 +3323,8 @@ TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=fals
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
                    "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
-                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, "
+                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -4200,7 +4201,8 @@ _GITLAB_TOOL = {
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
 }
-_GITLAB_NAMED = "read_file, read_job_log, search_code, list_repository_tree, list_pipelines or list_pipeline_jobs"
+_GITLAB_NAMED = ("read_file, read_job_log, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, "
+                 "get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request or get_merge_request_diffs")
 _GITLAB_REMOVE = f"or remove {_GITLAB_NAMED.replace(' or ', ' and ')} from TOOL_RESEARCH_TOOLS"
 _GITLAB_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
                  f"guard (c)); change it, {_GITLAB_REMOVE}")

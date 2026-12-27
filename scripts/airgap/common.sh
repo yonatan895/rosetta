@@ -379,6 +379,7 @@ ZOS_READ_JES_JOBNAME_PREFIXES
 ZOS_READ_JES_OWNER_PREFIXES
 ZOS_READ_LIBRARY_ALLOWLIST
 ZOS_READ_PIPE_SECRET
+ZOS_READ_PROGRAM_MAP
 ZOS_READ_PROGRAM_READER
 ZOS_READ_SECRET
 ZOS_READ_SPOOL_DDS
@@ -1866,7 +1867,7 @@ resolve_tool_research() {
 }
 
 # The tools of tool research; operator_keys.py --write writes them from src/rosetta/tool_names.py.
-TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs"
+TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs"
 
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"

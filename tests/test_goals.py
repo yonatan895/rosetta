@@ -21,6 +21,7 @@ import httpx2
 import pytest
 
 from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.user_message import conservative_tokens
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
@@ -277,6 +278,84 @@ def test_a_run_whose_place_had_a_fault_is_made_once_more_and_never_passes(tmp_pa
     rig.stand.lose = 99
     assert rig.play(new, agree) == ["proposes", "not_finished"] and len(rig.stand.started()) == 4
     assert "two keys: not tested" in said(rig.order("result")) and "failed" not in tool_texts(rig)[-1]
+
+
+_PAGED = "/api/v4/projects/7/issues/12/notes", "/api/v4/projects/7/merge_requests/3/diffs", "/api/v4/projects/7/issues", "/api/v4/projects/7/search"
+_BY_START = re.compile(r'more exist: the same request with "start": (\d+) gives the next')
+
+
+@pytest.mark.parametrize(("tool", "chars", "word", "beside"), [
+    ("list_issue_notes", 200, "found ", 0), ("list_issue_notes", 3000, "found ", 0), ("list_issue_notes", 3000, "found ", 5),
+    ("list_issue_notes", 12000, chr(0x5D0) * 5 + " ", 0), ("get_merge_request_diffs", 3000, "PAY1 = 4; ", 0), ("list_issues", 900, "{:} ", 0),
+    ("search_code", 900, "{:} ", 0), ("search_code", 900, "{:} ", 9), ("search_code", 6000, "{:} ", 19),
+], ids=["short", "long", "many-calls-in-a-step", "hebrew", "files", "issues", "matches", "matches-of-many-calls", "long-matches-of-many-calls"])
+def test_a_goal_reads_a_list_that_goes_on_to_its_end_with_nothing_lost_or_twice(
+    tmp_path: Path, tool: str, chars: int, word: str, beside: int,
+) -> None:
+    """The model follows the text alone, over what the loop leaves of each result. Comments that not all may read stand between."""
+    from tests.test_answer_tools import _an_issue, _GitLab
+
+    many = 30 if chars < 5000 else 12
+    text = (word * chars)[:chars]
+    notes = [{"id": n, "body": f"{text}\nend {n}.", "author": {"username": "ann"}, "internal": n % 6 == 0, "system": n % 11 == 0}
+             for n in range(1, many + 1)]
+    files = [{"new_path": f"jcl/{n}.jcl", "old_path": "a", "diff": f"+{text}\n+end {n}.\n"} for n in range(1, many + 1)]
+    issues = [_an_issue(n, title=f"{text} end {n}.", confidential=n % 6 == 0) for n in range(1, many + 1)]
+    matches = [{"path": f"jcl/{n}.jcl", "startline": 1, "data": f"end {n}. {text}"} for n in range(1, many + 1)]
+    gl = _GitLab(tmp_path)
+
+    def paged(rows: Sequence[dict[str, Any]]) -> Callable[[httpx2.Request], httpx2.Response]:
+        def page(request: httpx2.Request) -> httpx2.Response:
+            at, size = (int(request.url.params[key]) for key in ("page", "per_page"))
+            return httpx2.Response(200, json=rows[(at - 1) * size:at * size], headers={"x-next-page": str(at + 1) if at * size < len(rows) else ""})
+        return page
+
+    gl.fake.routes.update({path: paged(rows) for path, rows in zip(_PAGED, (notes, files, issues, matches), strict=True)})
+    gl.fake.routes["/api/v4/projects/7/issues/12"] = httpx2.Response(200, json=_an_issue(12))
+    asyncio.run(gl.start())
+    args: dict[str, Any] = {"project": "team/app"} | {
+        "list_issue_notes": {"iid": 12}, "get_merge_request_diffs": {"iid": 3}, "search_code": {"query": "end"}}.get(tool, {})
+    told: list[str] = []
+
+    def reads_on() -> dict[str, Any]:
+        told[:] = tool_texts(rig)[::beside + 1]
+        on = _BY_START.search(told[-1]) if told else None
+        if told and on is None or len(told) > 30:
+            return line(text="That is all.")
+        others = [call("get_issue", {"project": "team/app", "iid": 12})] * beside
+        return line(call(tool, args | ({"start": int(on[1])} if on else {})), *others)
+
+    rig = Rig(tmp_path, Script(reads_on), clients=LiveClients(gitlab=gl.client, schemas=gl.schemas),  # type: ignore[arg-type]
+              catalogue=(tool, "get_issue"), gitlab_tool_groups="ops")
+    rig.play(new)
+    assert len(told) > 1 and not any("are not shown; ask for them" in one or "cut here" in one for one in tool_texts(rig))
+    ends = [int(n) for one in told for n in re.findall(r"end (\d+)\.", one)]
+    assert ends == [n for n in range(1, many + 1)
+                    if tool in ("get_merge_request_diffs", "search_code") or n % 6 and (tool == "list_issues" or n % 11)]
+    assert "answer is written" not in rig.sources.about(tool)
+    assert all(len(re.findall(r"end \d+\.", one)) == 1 or conservative_tokens(one) <= Limits().one_result // 3 for one in told)  # as every read
+
+
+def test_a_goal_is_told_how_to_get_the_rest_of_one_long_text(tmp_path: Path) -> None:
+    """A text beside others is cut where it stands and can be had alone; a paragraph is one long line and is not lost with its end."""
+    from tests.test_answer_tools import _an_issue, _GitLab
+
+    gl = _GitLab(tmp_path)
+    long = "found " * 5000
+    gl.fake.routes["/api/v4/projects/7/issues/12"] = httpx2.Response(200, json=_an_issue(12, description=long + "end."))
+    gl.fake.routes["/api/v4/projects/7/issues/12/notes"] = httpx2.Response(
+        200, json=[{"id": n, "body": f"{long}end {n}."} for n in (1, 2)], headers={"x-next-page": ""})
+    asyncio.run(gl.start())
+    asks = [call(tool, {"project": "team/app", "iid": 12}) for tool in ("get_issue", "list_issue_notes")]
+    rig = Rig(tmp_path, Script(line(*asks * 3), line(asks[0]), line(asks[1]), line(text="That is all.")),
+              clients=LiveClients(gitlab=gl.client, schemas=gl.schemas), catalogue=("get_issue", "list_issue_notes"),  # type: ignore[arg-type]
+              gitlab_tool_groups="ops")
+    rig.play(new)
+    issue, notes, *_, whole, alone = tool_texts(rig)
+    for one in (issue, notes):
+        assert one.count("found") > 1500 and "\n[... cut here: this read shows more of the text when it is the only call of a reply ...]\n" in one
+    assert "the last one in part; more exist: the same request with \"start\": 1 gives the next" in notes
+    assert "end." in whole and "end 1." in alone and "cut here" not in whole + alone and '"start": 1 gives the next' in alone
 
 
 def zos(text: Callable[[], str]) -> dict[str, Any]:
@@ -856,6 +935,7 @@ def test_a_task_that_began_with_the_only_account_of_its_system_goes_on_with_that
                                line(call("run_test", {"test": "all together"})), line(text="Done.")), **zos(lambda: "KEYS"))
     two_teams(rig, ["pay"], BOTH)
     assert rig.play(lambda rig: rig.order("new", text=GOAL, system="SYSA", groups=("billers",))) == ["proposes"]
+    assert [body["source"] for body in of(rig.rows(), "read") if body["tool"] == "dataset_read"] == ["zos SYSA as pay"], "the account too, while there is only one"
 
     async def until_a_run_is_at_work() -> None:
         async with asyncio.timeout(20), rig.working():
@@ -918,6 +998,21 @@ def test_a_run_that_no_task_knows_is_kept_in_mind_for_the_account_that_found_it_
     assert {row.body["system"] for _, row in rig.log.all("left")} == {"SYSA as pay", "SYSA as billing"}, "this stand is that of both"
     rig.stand.keeps = {}.get
     assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and not rig.log.all("left")
+
+
+@pytest.mark.parametrize(("on", "groups", "place", "offered"), [
+    ((), BOTH, "", []), (("audit",), BOTH, "SYSA as pay", ["zos_program_text"]), (("audit",), ("payers",), "SYSA as pay", []),
+    (("billing",), ("payers", "billers"), "SYSA as billing", ["zos_program_text", "zos_program_map"]), (("payroll",), BOTH, "SYSA as pay", [])],
+    ids=["nowhere", "on another system", "on a system of others", "with the account of the task", "with another account of its system"])
+def test_programs_and_classes_are_offered_only_where_they_can_be_read(tmp_path: Path, on: Sequence[str], groups: Sequence[str], place: str, offered: list[str]) -> None:
+    more = zos(lambda: "KEYS")
+    rig = Rig(tmp_path, Script(), **more | {"catalogue": (*more["catalogue"], "zos_program_text", "zos_java_text", "zos_program_map")})
+    two_teams(rig, ("pay", "billing", "audit", "payroll"))
+    file = json.loads(rig.settings.zos_systems)
+    for one in file["connectors"]:
+        one["program_reader"], one["program_map"] = one["id"] in on, one["id"] == "billing"
+    rig.settings.zos_systems = json.dumps(file)
+    assert [name for name in rig.sources.offered(groups, place) if name.startswith("zos_")] == offered
 
 
 def test_a_goal_reads_with_the_account_of_its_task_and_elsewhere_with_the_one_that_its_user_names(tmp_path: Path) -> None:

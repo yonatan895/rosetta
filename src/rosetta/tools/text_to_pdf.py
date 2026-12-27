@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -50,6 +51,7 @@ MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 20_000
 MAX_PAGES = 50_000
 MAX_COLUMNS = 1024
+PROGRESS_S = 10.0  # between two lines on stderr that say how far a large one is
 DEFAULT_COLUMNS = 80
 SEQUENCE_COLUMNS = (73, 80)
 
@@ -520,6 +522,29 @@ def _creation_stamp(value: str | None) -> str:
     return f"D:{day:%Y%m%d}000000Z"
 
 
+def _place(doc: pymupdf.Document, page: pymupdf.Page, placed: list[tuple[float, Line]], made: dict[str, int]) -> None:
+    """Write the lines on the page, each a content stream of its own; `made` has what the document holds already, by its text.
+    `Page.insert_text` gives the same bytes, but reads the whole page and looks the page up again for every line, and its equal
+    streams have to be found by a comparison of all with all. So each line is drawn on a sheet of its own document."""
+    contents, fonts = [], set()
+    with pymupdf.open() as draft:
+        shape = draft.new_page(width=page.rect.width, height=page.rect.height).new_shape()
+        for y, line in placed:
+            if line.style.font not in fonts:
+                fonts.add(line.style.font)
+                page.insert_font(fontname=line.style.font)
+            shape.insert_text((MARGIN, y), line.text, fontname=line.style.font, fontsize=line.style.size)
+            text, shape.text_cont = shape.text_cont, ""
+            if text not in made:
+                made[text] = doc.get_new_xref()
+                doc.update_object(made[text], "<</Length 0>>")
+                doc.update_stream(made[text], text.encode(), new=True)
+            contents.append(f"{made[text]} 0 R")
+    doc.xref_set_key(page.xref, "Contents", f"[{' '.join(contents)}]")
+    resources = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+    doc.xref_set_key(page.xref, "Resources", f"{made.setdefault(doc.xref_object(resources), resources)} 0 R")
+
+
 def render(plan: Plan, creation_date: str | None = None) -> tuple[bytes, list[list[str]]]:
     """PDF bytes plus the expected chrome-stripped text of every page.
     Byte-deterministic: no timestamps unless one is given, no random file id."""
@@ -535,23 +560,30 @@ def render(plan: Plan, creation_date: str | None = None) -> tuple[bytes, list[li
     doc = pymupdf.open()
     toc: list[list[int | str]] = []
     expected: list[list[str]] = []
+    made: dict[str, int] = {}
+    told = time.monotonic()
     for index in range(total):
         content = plan.pages[index - cover] if index >= cover else Page()
         body = sum(line.style.leading for line in content.lines)
         height = max(PAGE_HEIGHT_MIN, 2 * MARGIN + 2 * guard_height + 2 * GAP + body)
         page = doc.new_page(width=page_width, height=height)
+        placed: list[tuple[float, Line]] = []
         y = MARGIN
         for text in guard:
             y += GUARD.leading
-            page.insert_text((MARGIN, y), text, fontname=GUARD.font, fontsize=GUARD.size)
+            placed.append((y, Line(text, GUARD)))
         y += GAP
         for line in content.lines:
             y += line.style.leading
-            page.insert_text((MARGIN, y), line.text, fontname=line.style.font, fontsize=line.style.size)
+            placed.append((y, line))
         y = height - MARGIN - guard_height
         for text in reversed(guard):
             y += GUARD.leading
-            page.insert_text((MARGIN, y), text, fontname=GUARD.font, fontsize=GUARD.size)
+            placed.append((y, Line(text, GUARD)))
+        _place(doc, page, placed, made)
+        if time.monotonic() - told >= PROGRESS_S:
+            told = time.monotonic()
+            print(f"text_to_pdf: {index + 1} of {total} pages written", file=sys.stderr, flush=True)
         toc.extend([level, title, index + 1] for level, title in content.bookmarks)
         expected.append([line.text for line in content.lines])
     doc.set_toc(toc)
@@ -561,7 +593,7 @@ def render(plan: Plan, creation_date: str | None = None) -> tuple[bytes, list[li
         "creator": CREATOR, "producer": "", "creationDate": stamp, "modDate": stamp,
     })
     try:
-        return doc.tobytes(garbage=4, deflate=True, no_new_id=True), expected
+        return doc.tobytes(garbage=2, deflate=True, no_new_id=True), expected
     finally:
         doc.close()
 
@@ -646,7 +678,10 @@ def write_pdf(
             )
     elif detect_vendor(final, None) != "unknown":
         notices.append("the output name contains a vendor marker (ibm, bmc, ca-, ...)")
+    began = time.monotonic()
     data, expected = render(plan, creation_date)
+    if time.monotonic() - began >= PROGRESS_S:
+        print("text_to_pdf: all pages written, now checking what ingest reads from them", file=sys.stderr, flush=True)
     digest = hashlib.sha256(data).hexdigest()
     if final.exists() and not replace and hashlib.sha256(final.read_bytes()).hexdigest() != digest:
         raise ConversionError(

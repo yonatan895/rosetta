@@ -123,6 +123,8 @@ class Connector:
     program_reader: bool = False
     # Whether Java classes may be read there as text (ADR-0031).
     java_reader: bool = False
+    # Whether the call map of a program may be asked for there (ADR-0033): with `program_reader` only.
+    program_map: bool = False
 
     @property
     def token_variable(self) -> str:
@@ -178,6 +180,11 @@ class ZosSystems:
         return tuple(self._name(system, one) for one in self.connectors if one.java_reader for system in one.systems)
 
     @property
+    def maps_read(self) -> tuple[str, ...]:
+        """The systems of whose programs a call map may be asked for (ADR-0033), by their names in the file."""
+        return tuple(self._name(system, one) for one in self.connectors if one.program_reader and one.program_map for system in one.systems)
+
+    @property
     def programs(self) -> Mapping[str, tuple[str, ...]]:
         """The systems on which programs are written, for whomever, by their names in the file, each with the languages there."""
         return {self._name(one.jobs.system, one): one.jobs.programs for one in self.connectors if one.jobs and one.jobs.programs}
@@ -209,7 +216,7 @@ def load(text: str) -> ZosSystems:
                       Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"]), tuple(one["jobs"].get("programs", ())),
                            one["jobs"].get("dumps") is True)
                       if "jobs" in one else None, spool_dds_of(one.get("spool_dds", ())), one.get("program_reader", False) is True,
-                      one.get("java_reader", False) is True)
+                      one.get("java_reader", False) is True, one.get("program_map", False) is True)
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -264,6 +271,11 @@ class TurnSystems:
         """The systems of the turn whose Java classes may be read."""
         return tuple(system for system in self.systems if self.place(system) in self.config.java_read)
 
+    @property
+    def maps(self) -> tuple[str, ...]:
+        """The systems of the turn of whose programs a call map may be asked for."""
+        return tuple(system for system in self.systems if self.place(system) in self.config.maps_read)
+
     def question(self) -> str:
         """The one question the answer opens with when a read was wanted and no system, or no account, is known."""
         names = self.asked or [name for one in self.site.systems for name in self.permitted if bare(name) == one.name]
@@ -296,6 +308,10 @@ class TurnSystems:
                 named.add(self._name(prefix))
                 name = name.strip(_AROUND)
                 left[key] = name if key == _PATH else name.upper()
+        if isinstance(several := left.get("libraries"), list):  # of a call map
+            pairs = [one.strip(_AROUND).rpartition(":") for one in several if isinstance(one, str)]
+            named |= {self._name(prefix) for prefix, colon, _ in pairs if colon}
+            left["libraries"] = [name.strip(_AROUND).upper() if colon else name for _, colon, name in pairs]
         named = named or ({self.only} - {""})
         if len(named) != 1 or not named <= set(self.systems) or ARGUMENT in left:
             return None

@@ -6,6 +6,7 @@ and instructions that only look like code: these have a question mark in front."
 from __future__ import annotations
 
 import functools
+import itertools
 import re
 import time
 from collections import Counter
@@ -144,6 +145,12 @@ class Text:
     def text_at(self, at: int, length: int) -> str:
         return ebcdic(self.m.text[at:at + length]).strip() if 0 <= at < len(self.m.text) else "?"
 
+    def text_end(self, f: flow.Flow, at: int, length: int) -> int:
+        """How many of these characters are text: it ends where the program goes on. What only looks like an instruction
+        ends it where hidden bytes are taken for one, since no line tells of those."""
+        ends = (k for k in range(1, length) if (i := f.code.get(at + k)) and (at + k in f.sure or self.m.hides(at + k, i.size)))
+        return next(ends, length)
+
     def word(self, at: int) -> int | None:
         """An address constant that leads into the module."""
         r = self.cells.get(at) or self.cells.get(at + 1)
@@ -181,7 +188,8 @@ class Text:
     def service(self, i: instructions.Instruction, regs: flow.Registers, f: flow.Flow) -> str:
         read: list[tuple[int, int]] = []
         said = self.asked(i, regs, read)
-        return said + ("" if all(f.lasts(*one) for one in read) else " (at first)")
+        changes = i.operands[0][1] == 13 and " " in said and regs[1] and regs[1][0] == "was"
+        return said + ("" if not changes and all(f.lasts(*one) for one in read) else " (at first)")
 
     def asked(self, i: instructions.Instruction, regs: flow.Registers, read: list[tuple[int, int]]) -> str:
         """A service with what the program holds for it; `read` takes the places that the words come from."""
@@ -199,7 +207,7 @@ class Text:
                     break
                 first += step
             return " ".join([name, ", ".join(files)]).strip()
-        if n == 13 and r1 and r1[0] == "is":
+        if n == 13 and r1 and r1[0] in flow.NUMBERS:
             system, user = r1[1] >> 12 & 0xFFF, r1[1] & 0xFFF
             return f"ABEND S{system:03X}" if system else f"ABEND U{user:04}"
         if n == 35 and at is not None and (length := int.from_bytes(self.m.text[at:at + 2], "big")) in range(5, 130):
@@ -298,7 +306,7 @@ class Text:
             elif i.name in ("LA", "LARL", "LAY", "LAE") and label.startswith("D") and not loose:
                 if where[1] in self.dcbs:
                     notes.append("at first file " + self.dcb(where[1]))
-                elif re.fullmatch(r"[^.]{4,}", t := ebcdic(self.m.text[where[1]:where[1] + 24])) and t.strip():
+                elif re.fullmatch(r"[^.]{4,}", t := ebcdic(self.m.text[where[1]:where[1] + self.text_end(f, where[1], 24)])) and t.strip():
                     notes.append(f"{"" if f.lasts(where[1], 24) else "at first "}C'{t}'...")
         if i.name in flow.LINKS and not (operands[-1][0] == "r" and operands[-1][1] == 0):
             value = f.calls.get(at)
@@ -399,9 +407,9 @@ class Text:
     # --- the texts
     def lines(self, s: Section, start: int = 0, brief: bool = False) -> Iterator[tuple[int, str]]:
         """(offset in the section, line) for code and data in their order. `brief`: in a COBOL program, one line for
-        what the compiler makes of one statement of the run-time library."""
+        what the compiler makes of one statement of the run-time library. Else data says that it is the first value."""
         f, m = self.flow(s.number), self.m
-        brief = brief and bool(f.frames)
+        some, brief = brief, brief and bool(f.frames)
         end = s.at + s.length
         found = f.uses.keys() | self.cells.keys() | f.code.keys() | self.entries.keys() | {d + flow.FILE_BLOCK for d in self.dcbs} | self.dcbs
         marks = [*sorted(a for a in found if s.at <= a < end), end]
@@ -444,6 +452,8 @@ class Text:
                 upto = run if run - at >= 8 and run - at > length // 2 else at + min(length, 64)
                 by = next((f.code[a].name for a, _, _ in used if a in f.code), "")
                 value = self.constant(at, upto - at, by, s)
+            if not some and at not in self.dcbs and not f.lasts(at, upto - at):
+                value = "at first " + value
             if at - s.at >= start:
                 yield at - s.at, f" D{at - s.at:04X} {value}{self.users(f.uses.get(at, ()), s)}"
             at = upto
@@ -512,8 +522,12 @@ class Text:
             out.append(f" {s.at:06X} {s.length:6} {'; '.join(about)}")
         return out + ([f" ... {len(sections) - SHOWN_MAX} more"] if len(sections) > SHOWN_MAX else [])
 
-    def look(self, sections: Sequence[Section], until: float) -> tuple[list[Section], list[Section]]:
-        """The sections that one overview follows, and those that it has no room or no time for."""
+    def _follow(self, section: Section) -> None:
+        if not self.as_cobol(section.number)[0]:
+            self.flow(section.number)
+
+    def look(self, sections: Sequence[Section], until: float, follow: Callable[[Section], object] | None = None) -> tuple[list[Section], list[Section]]:
+        """The sections that one overview follows, and those that it has no room or no time for. `follow`: what reads one."""
         looked: list[Section] = []
         left: list[Section] = []
         room = FOLLOW_MAX
@@ -524,8 +538,7 @@ class Text:
                 left.append(section)
                 continue
             room -= section.length
-            if not self.as_cobol(section.number)[0]:
-                self.flow(section.number)
+            (follow or self._follow)(section)
             looked.append(section)
         return looked, left
 
@@ -583,10 +596,11 @@ class Text:
             t = ebcdic(self.m.text[s.at:s.at + s.length])
             for x in re.finditer(r"[^.](?:[^.]|\.(?= |$)){5,}", t):
                 a = s.at + x.start()
-                if sum(ord(b) - ord(a) == 1 for a, b in zip(x[0], x[0][1:], strict=False)) > len(x[0]) // 2:
+                said = x[0][:self.text_end(f, a, len(x[0]))] if f else x[0]
+                if sum(ord(b) - ord(a) == 1 for a, b in itertools.pairwise(said)) > len(said) // 2:
                     continue  # an alphabet: part of a translate table
-                if len(re.findall("[A-Za-z]", x[0])) >= len(x[0].replace(" ", "")) * 0.6 and len(x[0].strip()) > 5 and not (f and any(b in f.code for b in range(a, a + 6))):
-                    out.append((a, re.sub("  +", " ", x[0].strip())))
+                if len(re.findall("[A-Za-z]", said)) >= len(said.replace(" ", "")) * 0.6 and len(said.strip()) > 5 and not (f and any(b in f.code for b in range(a, a + 6))):
+                    out.append((a, re.sub("  +", " ", said.strip())))
         return out
 
     def meant(self, name: str, offset: int) -> tuple[Section, int] | str:

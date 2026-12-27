@@ -123,9 +123,11 @@ _WORD = r"[0-9A-F]{8}"
 _WORDS = rf"{_WORD}(?:_{_WORD})?"
 # A row of storage, in the forms that the books show: an offset and data, however short; an address with a period, or the low half of one
 # behind an underscore; words alone, of 4 or 8 bytes; and data with its characters beside it.
-_STORAGE_RE = re.compile(
-    rf"\s*(?:\+[0-9A-F_]+\.?\s+(?:[0-9A-F]{{2,}}\b|.*?{_WORD}\b)|(?:{_WORDS}|_[0-9A-F]{{7}})\.(?:[\s:]|\Z)|_[0-9A-F]{{7}}\s"
-    rf"|{_WORDS}\s+{_WORDS}\s+{_WORD}|{_WORD}_{_WORD}\s+{_WORD}|.*{_WORDS}\s+{_WORDS}.*[|*\]].*[|*\]]\s*\Z|.*\|.*\|\s*\Z)")
+_ROW = (
+    rf"\+[0-9A-F_]+\.?\s+(?:[0-9A-F]{{2,}}\b|.*?{_WORD}\b)|(?:{_WORDS}|_[0-9A-F]{{7}})\.(?:[\s:]|\Z)|_[0-9A-F]{{7}}\s"
+    rf"|{_WORDS}\s+{_WORDS}\s+{_WORD}|{_WORD}_{_WORD}\s+{_WORD}|.*{_WORDS}\s+{_WORDS}.*[|*\]].*[|*\]]\s*\Z")
+_ROW_RE = re.compile(rf"\s*(?:{_ROW})")
+_STORAGE_RE = re.compile(rf"\s*(?:{_ROW}|.*\|.*\|\s*\Z)")  # or the characters alone, between two bars
 # A message can go on for two more lines. Only an address with its period is known at once as a report behind one.
 _MESSAGE_GOES_ON: Final = 2
 _ANSWER_RE = re.compile(r"(?:.*[\s_])?[0-9A-F]{4,8}\.\s")
@@ -223,6 +225,12 @@ class DumpScan:
             self._task(line)
         elif taken := _TAKEN_RE.search(line):
             self._facts.setdefault("Time of the dump", f"{taken[1]} local")
+        self.left_out += not shown
+        return shown
+
+    def logged(self, line: str) -> bool:
+        """The same for a line of the job's log, where a text between two bars is a message in a box."""
+        shown = not (_ROW_RE.match(line) or _ROW_RE.match(line[1:]))
         self.left_out += not shown
         return shown
 

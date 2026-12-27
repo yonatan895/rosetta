@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
-from typing import Any, Final, NamedTuple, Self
+from typing import Any, Final, Literal, NamedTuple, Self
 
 from rosetta import call_parts
 from rosetta.mcp.backend import (
@@ -440,7 +440,12 @@ class ZosmfSession:
             raise NotCataloged("no data set fits the pattern")
         return DatasetListing(fitting, len(rows) + unread, unread, "line_cap" if more else None)
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+    def stopped(self, what: Literal["LIST", "RETR"]) -> bool:
+        """Never: each request stands for itself."""
+        return False
+
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
+        """One answer of a limited size, which leaves the session as it is; `until` has nothing to end."""
         path = f"/zosmf/restfiles/ds/{_quoted(library)}/member"
         if prefix:
             path += f"?{urllib.parse.urlencode({'pattern': prefix + '*'})}"

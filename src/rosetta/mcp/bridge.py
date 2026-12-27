@@ -92,7 +92,7 @@ from rosetta.mcp.name_forms import (
 from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.program_reader import asked as program_request
 from rosetta.program_reader.java import asked as java_request
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.zos_names import (
     batch_job_number,
     dataset_pattern,
@@ -102,10 +102,10 @@ from rosetta.zos_names import (
 )
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, member_list, dataset_list and dataset_lines
-# as the amendments of ADR-0003 and ADR-0012 add them, the program reader (ADR-0030) and the reader of Java classes (ADR-0031). Any other tool is a
+# as the amendments of ADR-0003 and ADR-0012 add them, the program reader (ADR-0030), the reader of Java classes (ADR-0031) and the call map (ADR-0033). Any other tool is a
 # new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL, JAVA_TOOL
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
@@ -485,6 +485,8 @@ class FTPConfig:
     program_reader: bool = False
     # Java classes may be read as text (MCP_JAVA_READER): this alone enables zos_java_text.
     java_reader: bool = False
+    # The call map of a program may be asked for (MCP_PROGRAM_MAP): with program_reader it enables zos_program_map.
+    program_map: bool = False
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -548,8 +550,9 @@ class FTPConfig:
         except LookupError as exc:
             raise ValueError(f"unknown encoding: {self.encoding}") from exc
         object.__setattr__(self, "enabled_tools", (
-            *parse_enabled_tools([name for name in self.enabled_tools if name not in (PROGRAM_TOOL, JAVA_TOOL)]),
-            *([PROGRAM_TOOL] if self.program_reader else []), *([JAVA_TOOL] if self.java_reader else [])))
+            *parse_enabled_tools([name for name in self.enabled_tools if name not in (PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL)]),
+            *([PROGRAM_TOOL] if self.program_reader else []), *([JAVA_TOOL] if self.java_reader else []),
+            *([MAP_TOOL] if self.program_reader and self.program_map else [])))
         object.__setattr__(
             self, "dataset_allowlist", parse_dataset_allowlist(self.dataset_allowlist)
         )
@@ -1542,6 +1545,12 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if program_request.asked(args) is None:
                 raise _InvalidParamsError("no text of a program is asked for")
             _check_dataset_policy(config, args["library"], args["member"])
+        elif name == MAP_TOOL:
+            if (wanted := program_request.map_asked(args)) is None:
+                raise _InvalidParamsError("no call map is asked for")
+            _check_dataset_policy(config, wanted.library, wanted.member)
+            if any(parse_dataset_target(library) != (library, None) for library in wanted.libraries):
+                raise _InvalidParamsError("libraries takes exact names")
         elif name == JAVA_TOOL:
             if java_request.asked(args) is None:
                 raise _InvalidParamsError("no text of a Java class is asked for")
@@ -1558,7 +1567,8 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
 def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName | None:
     """What a call that passed the policy would ask the server for, when only the security product
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
-    lists jobs and opens nothing. No list is about paths of z/OS UNIX."""
+    lists jobs and opens nothing. No list is about paths of z/OS UNIX. A call map asks for many names, and
+    sends each through the limits itself (mcp/program_map.py)."""
     if name == JAVA_TOOL:
         return AskedName(args["path"], args["path"].rpartition("/")[0] or "/")
     if DATASETS in config.security_product_decides:

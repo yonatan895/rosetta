@@ -37,8 +37,14 @@
    what only the books tell has a `?` too, and no way of telling a line leaves it out.
    A program on which this reader fails is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
    something is missing.
+9. **A question about a program that was read a short time ago** (proposed 2026-12-27) costs the transfer, not the reading. z/OS sends the member for every question: if its
+   digest, the question, the z/OS user and the system are the same, the finished text is given again.
+   - The directory entry is no proof. AMASPZAP changes a program and leaves name, place and size as they are, and who may list a library may still be refused its members. Only the
+     read itself is refused when the program would be.
+   - Texts are kept, never the bytes: in the connector's memory alone, for 10 minutes, at most 8 MiB for each program that the pod reads at once. A refused logon empties it. An answer
+     that is cut, or that ran near its time, is not kept.
 
-*Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
+*Refused:* reuse on the word of the directory; a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
 
 ## Consequences

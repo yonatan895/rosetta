@@ -126,6 +126,7 @@ class JobReport:
     missing: tuple[Part, ...] = ()  # what this kind of job makes and this user is not shown
     log_read: bool = False
     steps: tuple[Step, ...] = ()  # from the job's log, where it can be read, and from the list of jobs
+    abend: str | None = None  # of the job, as that list has it
     terminal: tuple[str, ...] = ()  # the assembler's short output, as it stands
     text: tuple[str, ...] = ()  # a disassembly's source, or a listing or job log that has to tell the outcome: its first part
     more: bool = False  # `part` has more of `text`

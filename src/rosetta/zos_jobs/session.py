@@ -54,6 +54,7 @@ from rosetta.zos_jobs.connection import (
     log,
     silent,
 )
+from rosetta.zos_jobs.joblog import JobLog, listed_abend
 from rosetta.zos_jobs.system import NETWORK_CODE_PAGE, JobSystem
 from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
 
@@ -392,7 +393,7 @@ class JobSession:
         try:
             reply = _list(self._ftp, f"LIST {number}", lines.append)
         except ftplib.error_perm as exc:
-            if _reply_code(exc) != "550":
+            if _reply_code(exc) != "550" or _GOES_AWAY_RE.match(str(exc)):
                 raise
             return None
         rows = [row for line in lines if (row := _parse_job_line(line)) and same_batch_job(row["job_id"], number)]
@@ -415,7 +416,9 @@ class JobSession:
         if (unread or cut) and not self._told:
             self._told = True  # once: a job is looked at every few seconds
             log(f"job={number} the list of its files is not whole: rows not read: {unread}, cut by the server: {cut}")
-        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step=by_step, whole=not (unread or cut))
+        abend = listed_abend(rows[0]["completion"] or "")
+        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, told=JobLog((), False, abend=abend) if abend else None,
+                        by_step=by_step, whole=not (unread or cut))
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """`each_line` of one output file of a job that `spool_job` found."""

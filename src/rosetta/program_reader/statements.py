@@ -422,7 +422,7 @@ class Statements:
         if where[0] == "at" and where[1] not in self.t.dcbs and where[1] not in self.f.code and 0 <= where[1] < len(self.m.text):
             t = ebcdic(self.m.text[where[1]:where[1] + 72])
             n = len(t) if (dot := re.search(r"\.(?! |$)", t)) is None else dot.start()
-            n = min([n] + [k for k in range(1, n) if where[1] + k in self.marks])
+            n = min([self.t.text_end(self.f, where[1], n)] + [k for k in range(1, n) if where[1] + k in self.marks])
             if n >= 3 and t[:n].strip() and self.fixed(where[1], n):
                 text += f" (there at first: C'{t[:n].rstrip()}'{("..." if n == 72 else "")})"
                 self.told.add(where[1])
@@ -739,6 +739,7 @@ class Statements:
             k = number & 7
             return f"TIME {(UNITS[k] if k < 5 else f"unit {k}")}{(", GMT" if number & 128 else "")}; R0 = the time, R1 = the date" if k < 3 else f"TIME {(UNITS[k] if k < 5 else f"unit {k}")} into {self.pointer(r0, 0)}"
         if n == 13:
+            self.at_first = number is not None and regs[1] != r1
             if number is None:
                 return "ABEND, code in R1"
             system, user = number >> 12 & 0xFFF, number & 0xFFF

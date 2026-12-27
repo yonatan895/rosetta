@@ -38,6 +38,28 @@ class Asked:
         return f"program {self.show} {f'{self.section} ' if self.section else ''}{self.offset:X}"
 
 
+LIBRARIES_MAX: Final = 8
+
+
+@dataclass(frozen=True, slots=True)
+class MapAsked:
+    """The call map of one program: `libraries` are searched in this order for the programs that it calls."""
+
+    library: str
+    member: str
+    libraries: tuple[str, ...]
+
+
+def map_asked(args: Mapping[str, Any]) -> MapAsked | None:
+    """The call map that these arguments ask for; None when they ask for none. The program's own library is searched
+    first unless the list names it at another place."""
+    library, member, more = args.get("library"), args.get("member"), args.get("libraries", [])
+    if (not set(args) <= {"library", "member", "libraries"} or not isinstance(library, str) or not isinstance(member, str) or not isinstance(more, list)
+            or not all(isinstance(one, str) for one in more) or not 0 <= len(more) <= LIBRARIES_MAX or len(set(more)) != len(more)):
+        return None
+    return MapAsked(library, member, tuple(more) if library in more else (library, *more))
+
+
 def asked(args: Mapping[str, Any]) -> Asked | None:
     """The request that these arguments make beside the member they name; None when they make none."""
     if not set(args) <= NAMES or not all(isinstance(value, str) for value in args.values()):

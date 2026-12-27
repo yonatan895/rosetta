@@ -23,6 +23,8 @@ _COMPLETION_RE = re.compile(
     rf"{_BEFORE}IEF472I\s+{_STEP}COMPLETION CODE - SYSTEM=S?(?P<system>[0-9A-F]{{3}})\s+USER=U?(?P<user>[0-9]{{4}})")
 _OVER_RE = re.compile(rf"{_BEFORE}IEF373I\s+STEP\s*/")
 _JCL_ERROR_RE = re.compile(rf"{_BEFORE}IEF(?:C452I|452I|453I)\s.*\bJCL ERROR\b")
+# How the system's list of jobs says that a job ended abnormally. FTP and z/OSMF set the code off in their own ways.
+_LISTED_ABEND_RE = re.compile(r"ABEND[= ]?(?:S?(?P<system>[0-9A-F]{3})|U?(?P<user>[0-9]{4}))")
 # The system codes of an operator's cancel, with a dump and without (JCL Reference, "COND parameter").
 CANCELLED = frozenset({"S122", "S222"})
 
@@ -52,6 +54,7 @@ class JobLog:
     steps: tuple[Step, ...]
     jcl_error: bool
     cancelled: bool = False  # as the list of jobs says it; a log shows it by the code of a step
+    abend: str | None = None  # the code of the job in that list, which names no step
 
     def ended_with(self, name: str, code: int) -> bool:
         return any(step.name == name and step.code == code for step in self.steps)
@@ -59,7 +62,13 @@ class JobLog:
     def completed_by(self, log: JobLog) -> JobLog:
         """This, and of `log` what this leaves open."""
         named = {step.name for step in self.steps}
-        return JobLog((*self.steps, *(step for step in log.steps if step.name not in named)), self.jcl_error or log.jcl_error, self.cancelled)
+        return JobLog((*self.steps, *(step for step in log.steps if step.name not in named)), self.jcl_error or log.jcl_error, self.cancelled, self.abend)
+
+
+def listed_abend(completion: str) -> str | None:
+    """The code of an abnormal end in what the list of jobs says of a job or a step."""
+    found = _LISTED_ABEND_RE.fullmatch(completion)
+    return None if found is None else f"S{found['system']}" if found["system"] else f"U{found['user']}"
 
 
 def read_log(lines: Iterable[str], job_name: str) -> JobLog:

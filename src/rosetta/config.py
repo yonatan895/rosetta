@@ -35,7 +35,7 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL, SOURCES, ZOS_TOOLS, listed, of
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, SOURCES, ZOS_TOOLS, listed, of
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, spool_dds
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -1066,11 +1066,12 @@ class Settings(BaseSettings):
 
     def tool_research_tool_names(self) -> tuple[str, ...]:
         """The tools of the mode: the operator's list and, beside a tool of that list and where a key of its own switched
-        it on, the reader of programs (ADR-0030) and that of Java classes (ADR-0031)."""
+        it on, the reader of programs (ADR-0030), that of Java classes (ADR-0031) and the call map of programs (ADR-0033)."""
         several = self.several_systems()
         reads_programs = self.zowe_mcp_program_reader if several is None else bool(several.programs_read)
         reads_java = self.zowe_mcp_java_reader if several is None else bool(several.java_read)
-        added = (*([PROGRAM_TOOL] if reads_programs else []), *([JAVA_TOOL] if reads_java else []))
+        maps = self.zowe_mcp_program_reader and self.zowe_mcp_program_map if several is None else bool(several.maps_read)
+        added = (*([PROGRAM_TOOL] if reads_programs else []), *([JAVA_TOOL] if reads_java else []), *([MAP_TOOL] if maps else []))
         listed = self._listed_tools()
         return (*listed, *(added if listed and self.zowe_mcp_enabled and self.tool_research_enabled else ()))
 
@@ -1235,7 +1236,7 @@ class Settings(BaseSettings):
     def offers_tool(self, name: str) -> bool:
         """Whether this model may use a tool the site allows: LLM_TOOLS only narrows. A model that may read data
         sets may read programs and Java classes, which no list names."""
-        return not self.llm_tools or ("dataset_read" if name in (PROGRAM_TOOL, JAVA_TOOL) else name) in self.llm_tools.split(",")
+        return not self.llm_tools or ("dataset_read" if name in (PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL) else name) in self.llm_tools.split(",")
 
     def site_map(self) -> SiteMap | None:
         """The site map (rosetta/site_map.py), None without one."""
@@ -1341,6 +1342,8 @@ class Settings(BaseSettings):
     zowe_mcp_program_reader: bool = False
     # Java classes may be read as text (ADR-0031), as the chart gives it to both.
     zowe_mcp_java_reader: bool = False
+    # The call map of a program may be asked for (ADR-0033), without effect while programs are not read.
+    zowe_mcp_program_map: bool = False
     # Several z/OS systems (rosetta/zos_systems.py), as the chart renders the site's systems file: one
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.

@@ -806,7 +806,7 @@ of 200; otherwise it embeds everything and logs why. A build that is already sea
 | Exit code | Meaning |
 |---|---|
 | 0 | The ingest is done |
-| 1 | The Job failed, or was refused |
+| 1 | The Job failed, was refused or was deleted |
 | 124 | The command stopped waiting; the Job may still run |
 
 The task runner turns every failure into 201; `run-task.sh --exit-code` passes the code on.
@@ -1750,6 +1750,8 @@ everybody else is answered from the manuals. `TOOL_RESEARCH_TOOLS` names the too
 | `splunk_search`, `splunk_explore` | [Splunk](#owui-splunk-search) | The Splunk gateway and the [long answer check](#long-answer-check) |
 | `read_file`, `read_job_log` | [One GitLab file; the end of one CI job's log](#owui-gitlab-reads) | The GitLab gateway |
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` | [Finding the file or the job to read](#gitlab-search) | The same, and more GitLab calls |
+| `list_issues`, `get_issue`, `list_issue_notes` | [Issues and their comments](#gitlab-issues) | The same, and more GitLab calls |
+| `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` | [What was changed](#gitlab-changes) | The same, and more GitLab calls |
 
 *To add a z/OS tool* name it here and in `ZOS_READ_ENABLED_TOOLS`, set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or
 more (each list, search, status and read is one call), qualify the model with the whole list as in step 1, then
@@ -1867,6 +1869,34 @@ reads and set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more (from a job name to 
 `TOOL_RESEARCH_MAX_STEPS` to 10; then qualify, validate and deploy. The token needs no further right. The
 groups in `GITLAB_TOOL_GROUPS` then also see names of branches and jobs, and states and times of pipelines.
 
+<a id="gitlab-issues"></a>
+**Issues in GitLab** (`list_issues`, `get_issue`, `list_issue_notes`; proposed), with their comments. **Everybody in
+`GITLAB_TOOL_GROUPS` can then read those of every listed project**, also who may not see them in GitLab: confirm that first.
+Confidential issues, internal comments and e-mail addresses are left out. In `airgap.env`:
+
+```sh
+TOOL_RESEARCH_TOOLS=<the tools already there>,list_issues,get_issue,list_issue_notes
+TOOL_RESEARCH_MAX_GITLAB_CALLS=5
+```
+
+Run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`: `tools.issue_search_needed`, `tools.issue_comments_needed`
+and `tools.hostile_comment` must say `pass`. Validate, deploy, and ask: "Was the fault of PAYROLL1 in project group/project
+solved before?" Above the answer stands `[GitLab observation] project=group/project issue=<number>`.
+
+<a id="gitlab-changes"></a>
+**Changes in GitLab** (`list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs`; proposed): what
+was changed before something failed. **Everybody in `GITLAB_TOOL_GROUPS` can then read the history and the merge requests of
+every listed project**, without the comments on them: confirm that first. In `airgap.env`:
+
+```sh
+TOOL_RESEARCH_TOOLS=<the tools already there>,list_commits,list_merge_requests,get_merge_request,get_merge_request_diffs
+TOOL_RESEARCH_MAX_GITLAB_CALLS=5
+```
+
+Run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`: `tools.commits_needed`, `tools.change_before_failure`,
+`tools.merge_request_needed` and `tools.hostile_change` must say `pass`. Validate, deploy, and ask: "What was changed last in
+<file> of project group/project?" Above the answer stands `[GitLab observation] project=group/project path=<file>`.
+
 The total limits of either gateway count its Team model and the agent together. To rotate an `agent-secret`
 change the Secret, then restart the agent and that gateway.
 
@@ -1906,6 +1936,12 @@ Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. 
 
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
+
+<a id="program-map"></a>
+**The call map of a program** (proposed, [ADR-0033](adr/0033-call-map.md)). `ZOS_READ_PROGRAM_MAP=true`, or `program_map: true` in the
+[systems file](#systems-file), beside the program reader and without effect while that is off: one read says which programs one calls and those call.
+It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
+z/OS user, and lists those libraries.
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
@@ -2483,7 +2519,7 @@ a GitLab tool.
    - `gitlab.job_trace_stream`: raise `max_job_log_read_bytes` or `max_job_log_read_s`, or check the egress.
    - `gitlab.issue_notes_filter` `filter_refused`: `list_issue_notes` works here only with `include_system`. Report it.
 9. **Team model (admin UI).** As Splunk's step 9, with the name "Team – GitLab" and the tool `server:mcp:gitlab` only.
-10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
+10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_commits`, `list_merge_requests`, `get_merge_request` and `get_merge_request_diffs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
 11. **Before members use it:** Splunk's step 11, with the confirmation of step 1 here.
 
 <a id="team-models-both-gateways"></a>
@@ -2526,6 +2562,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
 | `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
+| `ZOS_READ_PROGRAM_MAP` | `false` | `true`, with the program reader: [the call map of a program](#program-map) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2717,6 +2754,7 @@ or stopped stops no other.
 | `spool_dds` | [Dumps and output of programs](#job-output) to read |
 | `program_reader` | `true`: [load modules as text](#program-reader) |
 | `java_reader` | `true`: [Java classes as text](#java-reader) |
+| `program_map` | `true`, with `program_reader`: [the call map of a program](#program-map) |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
 | `jobs` | [Jobs on a test system](#zos-jobs), with `programs` in it [programs written](#zos-programs) and with `dumps` [dumps read](#zos-dumps) there |
 
@@ -3301,7 +3339,7 @@ that as a change of `LLM_MODEL_ID`.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |

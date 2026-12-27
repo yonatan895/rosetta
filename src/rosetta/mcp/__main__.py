@@ -26,6 +26,7 @@ one, or for none, is refused before a session. Unset: one unnamed system, and a 
 `MCP_SPOOL_DDS` names the DD names of job output that jes_spool_read reads beside the two job logs. Unset: the logs only.
 `MCP_PROGRAM_READER=true` registers zos_program_text, which gives load modules as text (ADR-0030). Unset: not registered.
 `MCP_JAVA_READER=true` registers zos_java_text, which gives Java classes of z/OS UNIX files as text (ADR-0031). Unset: not registered.
+`MCP_PROGRAM_MAP=true` registers zos_program_map beside zos_program_text, which gives the call map of a program (ADR-0033). Unset: not registered.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
 `MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
@@ -166,6 +167,7 @@ def _config_from_env() -> FTPConfig:
         spool_dds=spool_dds(os.environ.get("MCP_SPOOL_DDS", "")),
         program_reader=_env_bool("MCP_PROGRAM_READER"),
         java_reader=_env_bool("MCP_JAVA_READER"),
+        program_map=_env_bool("MCP_PROGRAM_MAP"),
         security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         systems=_systems(os.environ.get("MCP_SYSTEMS", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),

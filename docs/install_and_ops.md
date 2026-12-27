@@ -868,7 +868,7 @@ python3 -m rosetta.tools.text_to_pdf markdown \
 ```
 
 A refusal (exit 2) names the member and line, never the text, and mostly the option that helps; `--help` lists them all. What
-the tool writes has passed ingest's own parser. Columns are kept, except the leading blanks of the first line after a blank
+the tool writes has passed ingest's own parser. On a large library it says on stderr how far it is. Columns are kept, except the leading blanks of the first line after a blank
 record. In Markdown, typographic quotes and dashes become ASCII.
 
 ##### Word documents to PDF

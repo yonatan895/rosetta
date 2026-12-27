@@ -1434,6 +1434,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`), `section`, `offset`, `bytes_at_psw` |
+| `zos_program_map` (proposed) | [which programs one calls](#program-map), and those call | `library`, `member`, optionally `libraries`, up to 8 |
 | `zos_java_text` (proposed) | [one Java class](#java-reader) of a z/OS UNIX file, as text | `path`, optionally `class`, `method`, and `line` or `offset` |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
@@ -1443,6 +1444,13 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `list_repository_tree` (proposed) | the files and directories of one directory | `project`, optionally `path`, `ref`, `start` |
 | `list_pipelines` (proposed) | the CI pipelines of one project, newest first | `project`, optionally `ref`, `status`, `start` |
 | `list_pipeline_jobs` (proposed) | the jobs of one CI pipeline | `project`, `pipeline_id`, optionally `start` |
+| `list_issues` (proposed) | the issues of one project whose title or description holds all the words, newest first | `project`, optionally `search`, `state` (all when left out), `labels`, `order_by`, `start` |
+| `get_issue` (proposed) | one issue with its description | `project`, `iid` |
+| `list_issue_notes` (proposed) | the comments on one issue, up to 20 at a time | `project`, `iid`, optionally `sort`, `start` |
+| `list_commits` (proposed) | the commits of one project, newest first | `project`, optionally `ref`, `path`, `since`, `until`, `start` |
+| `list_merge_requests` (proposed) | the merge requests of one project whose title or description holds all the words, newest first, or that of a commit | `project`, optionally `search`, `state` (all when left out), `target_branch`, `order_by`, or `commit`, alone or with `state` and `target_branch`, and `start` |
+| `get_merge_request` (proposed) | one merge request with its description | `project`, `iid` |
+| `get_merge_request_diffs` (proposed) | the lines one merge request changed, file by file | `project`, `iid`, optionally `start` |
 | `manuals_search` | the manuals, as a user's search does | `query` |
 
 `TOOL_RESEARCH_TOOLS` lists the tools a site wants. It takes only tools that have scenarios in the [qualification command](eval.md#tool-research-qualification); with any other name the agent does not start. A new tool also needs its own decision record, because it widens what a model can cause. Its name goes into `rosetta/tool_names.py`, and `scripts/airgap/operator_keys.py --write` writes it from there into the chart and the operator's files.
@@ -1519,11 +1527,11 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 | `system_not_known` | it is not known which [z/OS system](#several-zos-systems) is meant |
 | `screen_unsearchable`, `screen_trap`, `screen_too_long`, `duplicate_query` | a query that is not permitted, or was already searched |
 | `no_new_hits`, `search_failed` | a search of the manuals found nothing new, or failed |
-| `code_search_refused` | the text of a GitLab code search would not be permitted as a query |
+| `code_search_refused`, `issue_search_refused`, `merge_search_refused` | the text of a GitLab code search, or the words or labels of a search of issues or merge requests, would not be permitted as a query |
 
 ### Rules for names and read text
 
-- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines` and `search_code` look for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
+- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines`, `search_code`, `list_issues` and `list_merge_requests` look for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
 - **No name is corrected.** It is taken as written: a corrected name would read something nobody asked for. Only the [site map](#optional-parts-of-tool-research) replaces a data set name, and the answer says so.
 - **Only names the turn holds.** A z/OS job must stand in the question, in an excerpt the planner saw or in the text of a read. So must a data set, though not its member, while [the bridge has no list](deploy.md#zos-no-lists). Otherwise nothing is sent (`invalid_arguments`): a guess reads what nobody asked for, and the bridge counts each refused name of a user.
 - **A name in a read permits nothing.** It is read only when the model asks for it, after the same checks.
@@ -2227,7 +2235,7 @@ more than 133 characters fails its test, where its end was cut off before and no
   never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
 - **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
   works or waits for its turn. With a code a stop is taken with any words behind it.
-- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write.
+- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write; `Cancel: what does it do?` asks about the word and is answered as a question.
   Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal, a request and an answer may ask. Where an order takes no tests, the answer says that they were not taken and how to send them.
   Orders for [jobs](#zos-jobs) do not follow this rule: `could you …?` is one there.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
@@ -2240,6 +2248,8 @@ more than 133 characters fails its test, where its end was cut off before and no
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+- **Long reads of GitLab** (proposed): a goal works only with what it was shown. So a list, a discussion or a merge request comes in whole rows, comments or files, as many as fit, and under them stands where the
+  next ones start. One long text is cut where it says so, and beside other calls of a reply it says that alone it shows more.
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
@@ -2334,6 +2344,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
 | `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of one of its files |
 | `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
+| `zos_program_map` (proposed) | one `LIST` of each library's entry and one of its members, then one binary `RETR` for each program |
 | `zos_java_text` (proposed) | one binary `RETR` of the path |
 
 - **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
@@ -2342,6 +2353,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - **Size.** A read keeps the start of the text. A job log over the limit keeps a start, a quarter of the limit, and its end, with a mark where the middle is missing. One too long to receive whole (16 MiB or 8 s) keeps only its start ([limits](deploy.md#limits-file)).
 - <a id="job-output"></a>**Output of programs** (proposed), where the site [lists DD names](deploy.md#job-output). Without `ddname` the answer lists these files with number, step, procedure step and size, and counts the others. Several files of one name bring that list and none is read: each can be another step's. A file comes as its first 150 and last 50 lines, with the places of a dump's headings; `from_line` or `find` bring others, within the same limits.
 - <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, calls, files and messages; `place` what stands around an offset and what set its fields; `part` the lines from an offset on. Assembler is told in statements, COBOL before version 5 as COBOL with offsets for names. An offset counts in the section named, else in the program. `?` marks a line that is not certain. Program objects, incomplete members and too large ones are refused with own codes.
+- <a id="program-map"></a>**Call maps** (proposed, [ADR-0033](adr/0033-call-map.md)), where the site [switched them on](deploy.md#program-map). One read follows the calls from one program, up to 20 programs, each looked for in the libraries named, in their order, its own first. It gives each call's place, DD names, DBRMs, CICS commands, and why a call was not followed. `?` marks what is not certain, such as a name the binder left open. "Called by" counts this map only. Tables of DB2 do not stand in a program. A map that was cut reads `truncated`; a library that z/OS did not give is named at the top.
 - <a id="java-reader"></a>**Java classes** (proposed, [ADR-0031](adr/0031-java-reader.md)), where the site [switched it on](deploy.md#java-reader). `path` alone shows what a class holds, or which classes are in a jar; `line` the instructions of a source line and what they call; `method` those of a method, which `offset` continues. A class without line numbers says so. Only the form of the path is checked here: z/OS decides, and each refused path counts as a [refused name](deploy.md#zos-no-lists). A file that is no class, is damaged or is too large is refused with its own code.
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
