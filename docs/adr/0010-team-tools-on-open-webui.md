@@ -252,7 +252,7 @@ Unchanged, and checked by the T4 acceptance checks:
 
 ## Proposed amendment: one agent, no Team model
 
-- **Status:** proposed 2026-12-27, pending the maintainer. The branch that builds it is a draft, and nothing here holds before the maintainer accepts it.
+- **Status:** proposed 2026-12-27. The maintainer decided that day that the Team model goes in the next release; the wording here is still to be accepted.
 - **Decision.** The agent is the one caller of the Splunk and the GitLab gateway, and the docs Pipe is the only model in
   Open WebUI. TD1, TD3, TD6 and TD8 end with the Team model; TD2 stays. TD7's premise is replaced by the group keys of
   [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).

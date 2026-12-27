@@ -61,17 +61,16 @@ the lane: never weaken a rule to make it pass.
 <a id="team-tools-lane"></a>
 ### Team tools
 
-The same lane goes on with Splunk tools ([ADR-0010](adr/0010-team-tools-on-open-webui.md)): `acceptance.sh team-tools`. The real gateway talks to a
-fake Splunk server with invented data, and Open WebUI is rendered again with `teamTools` on. It proves:
+The same lane goes on with Splunk ([ADR-0010](adr/0010-team-tools-on-open-webui.md)): `acceptance.sh team-tools`. The real gateway talks to a
+fake Splunk server with invented data. It proves:
 
-- the Team model is hidden until an administrator grants it, then visible to the team only; one tool set for each Team model, built-in
-  tools off, no tool on a Docs model;
-- a tool call returns rows, marked as untrusted and redacted; the other user gets 404 for the tool and is refused for the model;
-- only Open WebUI reaches the gateway, and the gateway reaches Splunk but not the model gateway, the agent or the API server;
+- the agent's client gets rows from the gateway, marked as untrusted and redacted; another secret is refused;
+- nobody sees a model beside the Rosetta entries, or a tool server, and the row of a Team model that an earlier release left in the
+  database answers nothing;
+- only the agent reaches the gateway, and the gateway reaches Splunk but not the model gateway, the agent or the API server;
 - no key or token in any log.
 
-The admin step runs through the admin API. By hand at a site stay ([step 9](deploy.md#splunk-gateway-deploy)): that step on the page, a
-tool call that the model makes itself, whether a chat preselects the tool, and sign-in tokens in place of the bearer key.
+By hand at a site stays a question whose answer the model takes from Splunk itself ([the tool](deploy.md#owui-splunk-search)).
 
 <a id="zos-read-lane"></a>
 ### z/OS dataset reads
