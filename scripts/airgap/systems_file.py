@@ -446,16 +446,21 @@ def _paths(entry: Mapping[str, Any]) -> dict[str, str]:
     return {"jobs.prefix": entry["jobs"]["prefix"], **({"jobs.programs.prefix": programs["prefix"]} if programs else {})}
 
 
+_GOALS = {"enabled": {"type": "boolean"}, "secret": _TEXT, "keep_reads": {"type": "boolean"},
+          "window_tokens": {"type": "integer", "minimum": 32_768, "maximum": 1_048_576}}
+
+
 def _goals(node: models_file.Node, entries: Sequence[Mapping[str, Any]], secret_of: Mapping[str, str]) -> dict[str, Any]:
     """The worker that reaches goals (ADR-0029): it has its programs tested by the connectors with a programs block."""
     if node.kind != "mapping":
         raise models_file.Refused(node.line, "goals must be a mapping of fields")
     given = {}
     for key, value in models_file.fields(node, "goals"):
-        if key.text not in ("enabled", "secret"):
+        if key.text not in _GOALS:
             raise models_file.Refused(key.line, "a field that goals does not take (docs/deploy.md#goals)")
-        given[key.text] = models_file.leaf(value, _TEXT if key.text == "secret" else {"type": "boolean"}, f"goals.{key.text}")
-    held = {"enabled": given.get("enabled") == "true", "secret": given.get("secret", "")}
+        given[key.text] = models_file.leaf(value, _GOALS[key.text], f"goals.{key.text}")
+    held = {"enabled": given.get("enabled") == "true", "secret": given.get("secret", ""), "keep_reads": given.get("keep_reads") == "true",
+            "window_tokens": int(given.get("window_tokens", 0))}
     if not held["secret"]:
         raise models_file.Refused(node.line, "goals must set secret, the Secret with goals-token and llm-api-key")
     if held["secret"] in secret_of:
@@ -604,7 +609,8 @@ def describe(values: Mapping[str, str]) -> list[str]:
     if goals := held.get("goals"):
         lines.append("  goals: " + (
             f"ON: the worker rag-goals reads with the rights of the user who gave a goal, writes programs and tests them on every system above with programs, for "
-            f"the same groups; token and model key from Secret {goals['secret']}" if goals_secret(values) else
+            f"the same groups; token and model key from Secret {goals['secret']}{'; keeps what it reads of a file with the task' if goals['keep_reads'] else ''}"
+            f"{f'; uses {tokens} tokens of the model window' if (tokens := goals['window_tokens']) else ''}" if goals_secret(values) else
             "off (enabled: false)" if not goals["enabled"] else "off while z/OS reads are off or a dry run"))
     return lines
 

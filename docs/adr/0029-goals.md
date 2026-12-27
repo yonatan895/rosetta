@@ -18,6 +18,7 @@
 | ADR-0028, decision 5: a job is never sent again | After a lost answer the same run is asked for again. One that had begun and whose end cannot be found is made once more under a new id. So a test program can run twice (decision 1, and the amendment of that record) |
 | ADR-0028, decision 15: nobody is shown a held-back test after the yes, and a task is the group's | Its owner is shown one that failed twice (decision 4). A task is shown to fewer people (decision 8) |
 | ADR-0028, decision 16: the loop runs in the connector | It runs in a pod of its own (decision 9). The connector only runs files and says what came |
+| ADR-0003, decision 5, and ADR-0012, D6: nothing is cached across requests | With decision 11 a file is kept with its task and shown with the time of its read (proposed 2026-12-27) |
 
 The coding loop stays. It goes when this worker is not worse on the same tasks, with the same model and tests, at a stated price.
 
@@ -57,17 +58,22 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own. What an expected output rests on is a piece of text
     that code finds in the sources or in the user's words. So a source cannot be made up, but it can be misread, and the page says so.
 
+11. **What was read of a file stays with its task** (proposed 2026-12-27, off by default). Another look would take another transfer, and in the conversation the text is paid for with every request. So it goes into the log, and the
+    model looks things up in it. *Who may look:* each look passes the checks of a read, with the groups of the newest order. *How old:* each look says when the file was read. After a run no copy of z/OS counts but the log of an ended
+    job, and none after a failed read. *The price:* what others change, or a right taken away at the source itself, is seen only when the file is read anew.
+
 ## What is promised, and what is not
 
 "Passed" means: on that system, at that time, each agreed test gave the agreed output with exactly the files shown. It does not mean that a program is right, that it changed nothing else, or that a second
 run on the same data does the same; the page says so. Each run has new data sets of its own: what a program left elsewhere stays, and a later test can meet it. The user of the jobs has all its rights, as [ADR-0028](0028-coding-loop.md#what-rests-on-the-sites-profile-alone) says.
 
-The store holds goals, programs, passages of manuals and what was read of the site, on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
+The store holds goals, programs, passages of manuals and what was read of the site (with decision 11 whole files), on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
 
 ## Rejected
 
 - **A shell in a closed box, with copies of the site's files.** Typed tools that can run a program do as well in the studies we know, names with `$` break in a shell, and a copy
   of z/OS judges wrongly in both directions. It would be an image and a pod more.
 - **The loop in the agent,** or in the connector: decision 9.
+- **A store of its own for copies, or a tool that opens them:** a second place for the checks, the deletion and the restart.
 - **A list of names that may be read.** The security product decides. After a refused logon the task waits, and no other is tried before its user says so.
 - **A tool that opens a whole section of a manual.** Useful, but it needs new code in the retrieval. The search gives passages whole, and other headings to ask for.

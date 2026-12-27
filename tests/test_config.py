@@ -597,6 +597,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "goals_store_path": "/data/goals.sqlite3",
     "goals_search_url": "",
     "goals_keep_reads": False,
+    "goals_window_tokens": 0,
     "evidence_max_bytes": 65536,
     "evidence_timeout_s": 10.0,
     "contextual_embed_enabled": False,
@@ -966,7 +967,7 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         # their own digests; the settings themselves are in the digest
         "llm_model_id", "llm_models",
         # of the goals' worker, which is not the agent that answers
-        "goals_keep_reads",
+        "goals_keep_reads", "goals_window_tokens",
         # ingest
         "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
         "qdrant_write_consistency_factor", "batch_size", "dense_quantization",

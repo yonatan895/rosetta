@@ -945,6 +945,13 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _goals_window_fits_the_model(self) -> Settings:
+        """Restated by scripts/airgap/model_config.py (goals_config)."""
+        if self.goals_window_tokens and not 32_768 <= self.goals_window_tokens <= self.llm_max_model_len:
+            raise ValueError(f"GOALS_WINDOW_TOKENS must be 0 or from 32768 to {self.llm_max_model_len}, which is LLM_MAX_MODEL_LEN")
+        return self
+
     def chat_body_limit(self) -> int:
         """The most characters one chat request may hold: the request-size guard, or with
         auto-compact on the characters a chat of that many tokens can have. Of several served
@@ -1356,6 +1363,8 @@ class Settings(BaseSettings):
     goals_search_url: str = ""
     # What a goal reads of a file is kept with it and looked at there (ADR-0029, decision 11; goals/copies.py).
     goals_keep_reads: bool = False
+    # Tokens of the model's window that a goal may use, at least 32,768; 0: all of it, up to goals/limits.WINDOW.
+    goals_window_tokens: int = Field(default=0, ge=0, le=1_048_576)
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

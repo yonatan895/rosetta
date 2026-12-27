@@ -4,6 +4,7 @@ refused is sent again by a new pod."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
@@ -230,9 +231,10 @@ def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(
 @pytest.mark.parametrize(("text", "says"), [
     (GOALS.replace("  secret: rosetta-goals", "  token: rosetta-goals"), "a field that goals does not take"),
     (GOALS.partition("  secret: rosetta-goals")[0], "goals must set secret"),
+    (f"{GOALS.rstrip()}\n  window_tokens: 32767\n", "goals.window_tokens must be a whole number from 32768 to 1048576"),
     (GOALS.replace("secret: rosetta-goals", "secret: zos-programs-key"), "goals.secret is the Secret of connectors.test.jobs.programs.key_secret"),
     (GOALS.replace("        enabled: true", "        enabled: false"), "goals needs a connector whose jobs.programs is on"),
-], ids=["a-field", "no-secret", "a-secret-with-two-uses", "nothing-to-test-on"])
+], ids=["a-field", "no-secret", "a-small-window", "a-secret-with-two-uses", "nothing-to-test-on"])
 def test_a_goals_block_that_could_not_work_is_refused(tmp_path, text, says):
     with pytest.raises(ValueError, match=rf"^systems\.yaml line \d+: {re.escape(says)}"):
         _selected(tmp_path, text)
@@ -530,6 +532,34 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
             "programs, for the same groups; token and model key from Secret rosetta-goals") in systems_file.describe(
         _selected(tmp_path, GOALS) | {"ZOS_READ_ENABLED": "true"})
     assert not new & set(_objects(_values(tmp_path, GOALS, **over, ZOS_READ_DRY_RUN="yes")))
+
+
+def test_a_goals_block_may_keep_reads_and_use_more_of_a_larger_window(tmp_path, monkeypatch):
+    """Without these fields the pod is as it was; a window that the model does not have is refused before the deploy, and by the worker itself."""
+    more = f"{GOALS.partition(chr(10) + '  secret: rosetta-goals')[0]}\n  secret: rosetta-goals\n  keep_reads: true\n  window_tokens: 1000000\n"
+    plain, found = (_env(_objects(_values(tmp_path, text, **_GATEWAY | {"LLM_MAX_MODEL_LEN": "1000000"}))["Deployment", "rag-goals"]) for text in (GOALS, more))
+    assert {name: value for name, value in found.items() if name not in plain} == {"GOALS_KEEP_READS": "true", "GOALS_WINDOW_TOKENS": "1000000"}
+    assert plain.items() <= found.items()
+    said = "\n".join(systems_file.describe(_selected(tmp_path, more) | {"ZOS_READ_ENABLED": "true"}))
+    assert "Secret rosetta-goals; keeps what it reads of a file with the task; uses 1000000 tokens of the model window" in said
+    with pytest.raises(AssertionError, match="goals.window_tokens must be at most 999999, which is LLM_MAX_MODEL_LEN"):
+        _values(tmp_path, more, **_GATEWAY | {"LLM_MAX_MODEL_LEN": "999999"})
+    with pytest.raises(ValueError, match="GOALS_WINDOW_TOKENS must be 0 or from 32768 to 999999, which is LLM_MAX_MODEL_LEN"):
+        Settings(_env_file=None, goals_window_tokens=1_000_000, llm_max_model_len=999_999)
+
+    for name in ("PROD", "TEST"):
+        monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name}", name * 9)
+
+    async def limits(env, **over):
+        given = {name.lower(): value.replace("$$", "$") for name, value in env.items() if isinstance(value, str) and name.lower() in Settings.model_fields}
+        settings = Settings(_env_file=None, **{**given, "llm_api_key": "k", "goals_store_path": str(tmp_path / "goals.db"), **over})
+        async with service.working(settings) as worker:
+            return worker.limits
+
+    now, large = (asyncio.run(limits(env)) for env in (plain, found))
+    assert now.window == 262_144 and large.window == 1_000_000 and large.conversation == 550_000
+    assert large.one_result == now.one_result == 39_321 and large.first_view == now.first_view
+    assert asyncio.run(limits(plain, llm_max_model_len=100_000)).window == 100_000
 
 
 def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):

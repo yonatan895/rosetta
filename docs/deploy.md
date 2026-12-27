@@ -2969,6 +2969,10 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
      enabled: true
      secret: rosetta-goals
    ```
+   - `keep_reads: true` (off without it; proposed 2026-12-27) keeps [what a task reads of a file](agent.md#goals-kept-reads) with the task, up to 1,000,000 characters of a file and 10,000,000 of a task, so that it is fetched
+     once. Whole files of the site then lie on the claim. When it is off again, nothing new is kept; what is there goes with its task.
+   - `window_tokens` (32,768 or more; proposed 2026-12-27) is how much of the model's window a task may use. Without it, the window up to 262,144. At most `LLM_MAX_MODEL_LEN`. Every request carries the whole conversation, so with more
+     each step takes longer and the 20,000,000 tokens of a task are used up sooner. No value above the default has been measured.
 4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB.
 5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
    `"action":"no_tool_calls"` means that it does not handle tool calls: ask the platform team to turn them on for this model. `"action":"model_not_checked"` has the `status` of its answer:
@@ -2989,7 +2993,8 @@ proposes programs and tests, and after the user's yes writes, runs and corrects 
 - **To turn it off,** let somebody who may have programs written on each system stop its tasks: `tasks on SYST`, then `stop task CODE`. The list has the newest 20; older ones their owners find with `my tasks`.
   Leave the pod until the newest `"action":"tidy"` line of its log, written after the last stop, has `"left":0`; the next line can take 10 minutes, and a day where z/OS refused a deletion. Only this worker deletes what the runs left on z/OS. Then set
   `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more.
-- **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it.
+- **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it. An earlier release with goals refuses `keep_reads` and `window_tokens`:
+  take them out first.
 
 <a id="zosmf"></a>
 ### Reading over z/OSMF instead of FTP

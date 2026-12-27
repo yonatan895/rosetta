@@ -81,6 +81,14 @@ spec:
             # The agent's search of the manuals, which asks no model.
             - name: GOALS_SEARCH_URL
               value: http://rag-agent:8080
+            {{- if .Values.goals.keepReads }}
+            - name: GOALS_KEEP_READS
+              value: "true"
+            {{- end }}
+            {{- with .Values.goals.windowTokens }}
+            - name: GOALS_WINDOW_TOKENS
+              value: {{ int . | quote }}
+            {{- end }}
             # A key of its own, so that a goal uses up nothing of the chat's.
             - name: LLM_API_KEY
               valueFrom:

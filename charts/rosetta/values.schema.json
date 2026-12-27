@@ -579,7 +579,9 @@
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
           "description": "Operator-created Secret with goals-token and llm-api-key; never key material. Empty: no worker."
         },
-        "storageSize": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" }
+        "storageSize": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" },
+        "keepReads": { "type": "boolean" },
+        "windowTokens": { "type": "integer", "minimum": 0, "maximum": 1048576 }
       }
     },
     "siteEval": {

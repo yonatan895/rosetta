@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+WINDOW = 262_144
+
 
 @dataclass(frozen=True, slots=True)
 class Limits:
@@ -15,7 +17,9 @@ class Limits:
     jobs: int = 200
     hand_ins: int = 6  # of files that changed, between two words of its user
     tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
-    window: int = 262_144  # tokens: the model's window, or this much of a larger one
+    # Tokens: the model's window, or this much of a larger one; goals.window_tokens in the systems file sets another. The conversation, the files in a
+    # new one and what the second writer hears of the site grow with it, one result does not.
+    window: int = WINDOW
     run_minutes: float = 60.0  # for z/OS to end a run, and to delete what it left; then the task goes on without it, or rests
     look_s: float = 5.0
     tasks_at_once: int = 3  # of all users, one of each
@@ -29,7 +33,7 @@ class Limits:
     @property
     def one_result(self) -> int:
         """Characters of one result, and twice that for all of one step; the model asks for the rest by line."""
-        return self.window * 3 // 20
+        return min(self.window, WINDOW) * 3 // 20
 
     @property
     def first_view(self) -> int:

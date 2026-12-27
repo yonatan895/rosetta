@@ -135,7 +135,7 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
         raise RuntimeError("ZOS_SYSTEMS names no system on which programs are written, so there is nothing for the goals")
     tokens = {one.id: os.environ.get(one.token_variable, "").strip() for one in config.connectors}
     limits = Limits()
-    limits = replace(limits, window=min(limits.window, settings.llm_max_model_len))
+    limits = replace(limits, window=settings.goals_window_tokens or min(limits.window, settings.llm_max_model_len))
     async with httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(retries=settings.http_connect_retries)) as client:
         def place(system: str) -> Place:
             connector = config.connector_of(system)

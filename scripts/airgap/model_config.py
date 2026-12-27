@@ -852,7 +852,11 @@ def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
     key_forms.READERS["secret-ref"](at, secret)
     if other := next((key for key in values if key.endswith("_SECRET") and values[key] == secret), ""):
         raise ValueError(f"{at} is the Secret of {other}: it must have its own")
-    return {"secretName": secret}
+    held = systems_file.resolved(values)["goals"]
+    window, most = held["window_tokens"], Keys(values)["LLM_MAX_MODEL_LEN"]
+    if window > most:  # the worker's start-up rule (config.Settings)
+        raise ValueError(f"{systems_file.resolved(values)['file']}: goals.window_tokens must be at most {most}, which is LLM_MAX_MODEL_LEN")
+    return {"secretName": secret, **({"keepReads": True} if held["keep_reads"] else {}), **({"windowTokens": window} if window else {})}
 
 
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
