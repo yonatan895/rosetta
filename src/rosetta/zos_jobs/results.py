@@ -243,8 +243,8 @@ def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     report = replace(report, state=State.READ, reason=None, kind=kind, missing=missing, log_read=log is not None,
                      steps=log.steps if log else (), abend=log.abend if log else None)
     stopped = None if log is None else (
-        Reason.CANCELLED if log.cancelled or CANCELLED.intersection(abends := [log.abend, *(step.abend for step in log.steps)]) else
-        Reason.JCL_ERROR if log.jcl_error and not any(abends) else None)
+        Reason.CANCELLED if log.cancelled or any(step.abend in CANCELLED for step in log.steps) else
+        Reason.JCL_ERROR if log.jcl_error and not (log.abend or any(step.abend for step in log.steps)) else None)
     if stopped:
         report = _with_text(output, "LOG", report, stopped)
         return replace(report, text=_screened(report.text, cut=report.more)) if kind == "dump" else report
