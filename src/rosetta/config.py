@@ -29,6 +29,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from rosetta import limits
+from rosetta.levels import depth_effort
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
@@ -302,6 +303,9 @@ class Settings(BaseSettings):
     # What the answer levels low, medium and high mean: the models file's `levels` block as JSON
     # (rosetta/levels.py reads it); empty: its defaults.
     llm_levels: str = ""
+    # The models a user may choose in the chat, each with its levels, as the deployment renders them from
+    # the models file's `menu` block (agent/served_models.py reads it); empty: no request names both.
+    llm_menu: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # A user's reasoning-model calls carry the caller's own or a department's key instead of
@@ -1222,12 +1226,8 @@ class Settings(BaseSettings):
 
     def reasoning_depth_effort(self, depth: ReasoningDepth) -> ReasoningEffort | None:
         """The effort of a request's answer depth; standard: None (path default)."""
-        if depth == "standard":
-            return None
-        named = self.llm_reasoning_effort_quick if depth == "quick" else self.llm_reasoning_effort_thorough
-        if named in ("lowest", "highest"):
-            return self.reasoning_efforts()[0 if named == "lowest" else -1]
-        return cast(ReasoningEffort, named)
+        return cast("ReasoningEffort | None", depth_effort(
+            depth, self.reasoning_efforts(), self.llm_reasoning_effort_quick, self.llm_reasoning_effort_thorough))
 
     def offers_mode(self, name: Literal["research", "coding"]) -> bool:
         """Whether this model answers in a mode the site has on: LLM_MODES only narrows."""

@@ -553,6 +553,99 @@
      }
     }
    }
+  },
+  "menu": {
+   "type": "object",
+   "minProperties": 1,
+   "maxProperties": 5,
+   "description": "The models a user chooses with /model, in this order, each with the levels of /effort.",
+   "propertyNames": {
+    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+   },
+   "additionalProperties": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "additionalProperties": false,
+    "required": [
+     "medium"
+    ],
+    "properties": {
+     "low": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
+      }
+     },
+     "medium": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
+      }
+     },
+     "high": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
+      }
+     }
+    }
+   }
   }
  }
 }

@@ -673,6 +673,100 @@ def test_images_follow_the_model_of_the_level(monkeypatch):
     assert run_pipe(None, messages=image, body_extra={"model": f"{FUNCTION_ID}.standard"})[0] == IMAGES_OFF_TEXT
 
 
+# --- The menu of models and /effort (docs/agent.md#model-menu) ----------------
+
+MENU = json.dumps([
+    {"id": "alpha", "name": "Rosetta – Alpha", "images": True, "compact_at": 100000, "levels": {
+        "high": {"effort": "thorough", "sent": ["xhigh"]}, "low": {"effort": "quick", "sent": ["low"], "plan_steps": 2},
+        "medium": {"effort": "standard", "sent": ["low", "medium"]}}},
+    {"id": "beta", "name": "Rosetta – Beta", "images": False, "compact_at": 0, "levels": {
+        "low": {"effort": "quick", "sent": ["medium"], "plan_steps": 1}, "medium": {"effort": "standard", "sent": []}}}])
+HOW_ALPHA = "To change it, write `/effort low`, `/effort medium` or `/effort high`. A question on the next line is answered at once."
+LEVELS_ALPHA = ("- low: reasoning effort low, at most 2 planning steps for live sources\n"
+                "- medium: reasoning effort low or medium, by the question\n- **high**: reasoning effort xhigh")
+BETA = ("- low: reasoning effort medium, at most 1 planning step for live sources\n"
+        "- **medium**: this model is sent no reasoning effort\n\n"
+        "To change it, write `/effort low` or `/effort medium`. A question on the next line is answered at once.")
+
+
+def _talk(*turns: tuple[str, Any]) -> tuple[list[str], list[dict[str, Any]], str]:
+    """A chat in which each (entry, message) is sent in turn: every reply, the bodies the agent got, the last status."""
+    fake, messages, replies, events = FakeAgent(), [], [], []
+    for entry, text in turns:
+        messages.append({"role": "user", "content": text})
+        reply, events = run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.{entry}"},
+                                 metadata={"chat_id": "temporary:1"})
+        messages.append({"role": "assistant", "content": reply})
+        replies.append(reply)
+    return replies, fake.bodies(), _final_status(events) if events else ""
+
+
+@pytest.mark.parametrize(("turns", "sent", "note"), [
+    ([("model.alpha", "Q1")], ("alpha", "medium"), "Effort: medium"),
+    ([("model.alpha", "/effort high"), ("model.alpha", "Q1")], ("alpha", "high"), "Effort: high"),
+    ([("model.alpha", " /Effort  LOW \n\nQ1")], ("alpha", "low"), "Effort: low"),
+    ([("model.alpha", "/effort high"), ("model.alpha", "/effort low"), ("model.alpha", "Q1")], ("alpha", "low"), "Effort: low"),
+    ([("model.alpha", "/effort high"), ("model.beta", "Q1")], ("beta", "medium"),
+     "Effort: medium, because this model does not offer high"),
+    # What was refused changes nothing, and neither does a look at what is set.
+    ([("model.beta", "/effort low"), ("model.beta", "/effort high\nQ0"), ("model.beta", "/effort"), ("model.beta", "Q1")],
+     ("beta", "low"), "Effort: low"),
+    ([("quick", "/effort high"), ("model.alpha", "Q1")], ("alpha", "high"), "Effort: high"),
+], ids=["no-word", "set", "with-a-question", "the-last-one", "not-offered", "refused", "set-on-an-old-entry"])
+def test_the_last_effort_of_the_chat_is_sent_by_name_and_its_line_never(monkeypatch, turns, sent, note):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    _replies, bodies, status = _talk(*turns)
+    assert bodies == [{"messages": [{"role": "user", "content": "Q1"}], "stream": True, "temporary_chat": True,
+                       "model_id": sent[0], "level": sent[1]}]
+    assert status == f"{SOURCE_MATCHED} · {note}"
+
+
+def test_effort_alone_is_answered_by_the_pipe_with_what_is_really_sent(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    replies, bodies, _ = _talk(("model.alpha", "/effort high"), ("model.alpha", "/effort"), ("model.alpha", "/effort turbo now"),
+                               ("model.beta", "/effort"), ("standard", "/effort low\nQ1"))
+    now = "Effort for this chat: **high** (Rosetta – Alpha)."
+    assert replies[0] == replies[1] == f"{now}\n\n{LEVELS_ALPHA}\n\n{HOW_ALPHA}"
+    assert replies[2] == f"{now} This model has no such effort, so nothing was changed.\n\n{LEVELS_ALPHA}\n\n{HOW_ALPHA}"
+    assert replies[3] == f"Effort for this chat: **medium** (Rosetta – Beta).\n\n{BETA}"
+    assert replies[4] == ("Effort for this chat: fixed by its entry in the model list. Choose a model with /model first; "
+                          "/effort then holds for the rest of the chat.")
+    assert bodies == []
+
+
+def test_a_line_whose_reply_was_deleted_and_the_answers_around_it_keep_their_places(monkeypatch):
+    """The chat as the page shows it counts: here the reader deleted the Pipe's reply, and went on with an old entry."""
+    monkeypatch.setenv("RAG_MENU", MENU)
+    fake = FakeAgent()
+    run_pipe(fake, messages=_messages(("user", "Q1"), ("assistant", "A1"), ("user", "/effort high"), ("user", "/effort low\nQ2"),
+                                      ("assistant", "A2"), ("user", "What does /effort do?")),
+             body_extra={"model": f"{FUNCTION_ID}.thorough"})
+    (body,) = fake.bodies()
+    assert [turn["content"] for turn in body["messages"]] == ["Q1", "A1", "Q2", "A2", "What does /effort do?"]
+    assert body["level"] == "high" and "model_id" not in body
+
+
+def test_a_model_that_left_the_menu_is_never_replaced_without_a_word(monkeypatch):
+    for menu in (MENU, ""):
+        monkeypatch.setenv("RAG_MENU", menu)
+        replies, bodies, _ = _talk(("model.gone", QUESTION))
+        assert bodies == [] and replies == [
+            "This model is not offered any more. Choose another Rosetta model to go on with this chat."]
+
+
+def test_images_follow_the_model_of_the_menu_and_need_no_question_after_an_effort(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    image = [{"type": "text", "text": "/effort low"}, _image(PNG_URL)]
+    replies, (body,), _ = _talk(("model.alpha", image), ("model.beta", image))
+    assert body["messages"] == [{"role": "user", "content": [_image(PNG_URL)]}] and body["level"] == "low"
+    assert replies[1] == IMAGES_OFF_TEXT
+
+
+def test_without_a_menu_effort_is_a_word_like_any_other(monkeypatch):
+    _replies, (body,), status = _talk(("quick", "/effort high"))
+    assert (body["messages"][0]["content"], body["level"], status) == ("/effort high", "low", SOURCE_MATCHED)
+
+
 def test_task_calls_from_any_level_never_reach_the_agent():
     fake = FakeAgent()
     content, _events = run_pipe(fake, task="title_generation",
@@ -1538,7 +1632,7 @@ def test_open_webui_pin_and_install_header():
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
                        "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
@@ -1961,6 +2055,14 @@ def test_an_investigation_that_needs_high_is_said_in_the_status_and_not_in_the_a
     note = "This was answered as an ordinary question: an investigation needs Rosetta – High."
     assert sum(note in json.dumps(event, ensure_ascii=False) for event in events) == shown == (note in _final_status(events))
     assert note not in _content and "Rosetta – High" in [entry.name for entry in docs_pipe.ENTRIES]
+
+
+def test_with_a_menu_that_note_names_the_effort(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(investigation_needs_high=True))),
+                                body_extra={"model": f"{FUNCTION_ID}.model.alpha"})
+    assert _final_status(events).endswith(
+        " · Effort: medium · This was answered as an ordinary question: an investigation needs /effort high.")
 
 
 def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):

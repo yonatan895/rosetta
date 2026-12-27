@@ -343,7 +343,7 @@ def test_the_schema_takes_exactly_what_the_agents_settings_take():
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
     reasoning = schema["models"]["properties"]["reasoning"]["properties"]
     rules = {**schema, **{f"models.reasoning.{key}": rule for key, rule in reasoning.items()}}
-    others = {"baseUrl", "model", "modelId", "otherModels", "levels", "extraBody"}
+    others = {"baseUrl", "model", "modelId", "otherModels", "levels", "menu", "extraBody"}
     assert {path.rpartition(".")[2] for path in OPTIONAL_KEYS if "." in path} == set(reasoning) - others
     for path, (variable, *_) in OPTIONAL_KEYS.items():
         if rules[path]["type"] == "integer":

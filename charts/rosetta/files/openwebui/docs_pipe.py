@@ -29,7 +29,7 @@ import re
 import secrets
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, NamedTuple
 
@@ -211,6 +211,25 @@ OTHER_LEVEL = "medium"
 # The levels whose model is not the first one, with what the Pipe needs of that model (set by the
 # chart): {"high": {"images": true, "compact_at": 400000}}.
 LEVELS_ENV = "RAG_LEVELS"
+
+# The models a user chooses with Open WebUI's own /model (docs/agent.md#model-menu), each an entry
+# `model.<its id>`, in the list's order; set by the chart from the models file's `menu`. The levels above
+# then still answer the chats that have them. An entry's id never changes with the model's name or place.
+MENU_ENV = "RAG_MENU"
+MENU_ENTRY = "model."
+LEVEL_NAMES = ("low", "medium", "high")
+# The level of such a chat is the word after /effort in the first line of its last message that has a valid one.
+# The Pipe answers a message of that line alone itself, and takes every such line and such an answer out of the
+# chat before it counts, summarises or sends it. All texts: proposed 2026-12-27
+EFFORT_COMMAND = "/effort"
+EFFORT_SET = "Effort for this chat: "  # opens each of these answers, which are known by it
+EFFORT_HOW = "To change it, write {commands}. A question on the next line is answered at once."
+EFFORT_WRONG = "This model has no such effort, so nothing was changed."
+EFFORT_FIXED = (f"{EFFORT_SET}fixed by its entry in the model list. Choose a model with /model first; "
+                "/effort then holds for the rest of the chat.")
+EFFORT_NOTE = "Effort: {level}"
+EFFORT_NOT_OFFERED = "Effort: medium, because this model does not offer {level}"
+NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation needs /effort high."
 
 # Follow-up searches of the manuals (ADR-0013) at the high level: the agent reports their count.
 RESEARCH_MAX_SEARCHES = 7  # the agent's ceiling, first search included
@@ -722,13 +741,15 @@ def _threshold(value: object) -> int:
 
 def chat_limits(model: object, max_body_chars: int) -> ChatLimits:
     """The limits for the entry `model`, within the agent's own (`Settings.chat_body_limit`): its model's
-    threshold, and with one the chat size of the largest threshold of a level."""
+    threshold, and with one the chat size of the largest threshold of a level or a model of the menu."""
     first = _threshold(os.environ.get(COMPACT_ENV, ""))
     others = {level: found["compact_at"] for level, found in other_levels().items()}
-    at = others.get(selected_level(model), first)
+    menu = menu_models()
+    chosen = menu.get(menu_id(model) or "")
+    at = others.get(selected_level(model), first) if chosen is None else chosen["compact_at"]
     if not at:
         return ChatLimits(max_body_chars, max_body_chars, 0)
-    largest = max([first, *others.values()])
+    largest = max([first, *others.values(), *(found["compact_at"] for found in menu.values())])
     return ChatLimits(max(max_body_chars, COMPACT_CHARS_PER_TOKEN * largest), max_body_chars, at)
 
 
@@ -898,6 +919,78 @@ def other_levels() -> dict[str, dict[str, Any]]:
                 for level, found in json.loads(os.environ.get(LEVELS_ENV) or "{}").items()}
     except (ValueError, AttributeError):
         return {}
+
+
+def menu_models() -> dict[str, dict[str, Any]]:
+    """The models of the menu by id, in the list's order; empty without a menu."""
+    try:
+        return {str(one["id"]): {"name": str(one["name"]), "images": one["images"] is True,
+                                 "compact_at": _threshold(one["compact_at"]),
+                                 "levels": {name: one["levels"][name] for name in LEVEL_NAMES if name in one["levels"]}}
+                for one in json.loads(os.environ.get(MENU_ENV) or "[]")}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def menu_id(model: object) -> str | None:
+    """The model that the entry `<Function id>.model.<id>` names; None for any other entry."""
+    entry = model.partition(".")[2] if isinstance(model, str) else ""
+    return entry.removeprefix(MENU_ENTRY) if entry.startswith(MENU_ENTRY) else None
+
+
+def _effort_line(message: object) -> tuple[str, str] | None:
+    """The words after /effort in a user message's first line ("" for none), and the text below that line;
+    None for a message that does not begin with it."""
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    first, _, rest = _text(message.get("content")).strip().partition("\n")
+    command, *words = first.split() or [""]
+    return (" ".join(words).lower(), rest.strip()) if command.lower() == EFFORT_COMMAND else None
+
+
+def _effort_told(message: object) -> str:
+    """This Pipe's own answer to an /effort line; "" for any other message."""
+    text = _text(message.get("content")) if isinstance(message, dict) and message.get("role") == "assistant" else ""
+    return text if text.startswith(EFFORT_SET) else ""
+
+
+def _without_effort(messages: list[Any], offered: Collection[str]) -> tuple[list[Any], str | None]:
+    """The chat as the agent may see it: no /effort line, and nothing this Pipe answered to one. With it the last
+    word of those lines that names a level and was not refused, as the newest is unless it is `offered`. The
+    newest message stays, less its line."""
+    kept: list[Any] = []
+    word: str | None = None
+    for message, following in zip(messages, [*messages[1:], None], strict=True):
+        if _effort_told(message):
+            continue
+        if (said := _effort_line(message)) is None:
+            kept.append(message)
+            continue
+        told = _effort_told(following)
+        if EFFORT_WRONG not in told and said[0] in (LEVEL_NAMES if following is not None else offered):
+            word = said[0]
+        others = [part for part in message["content"] if isinstance(part, dict) and part.get("type") != "text"] \
+            if isinstance(message["content"], list) else []
+        if not told and (said[1] or others) or following is None:
+            text = [{"type": "text", "text": said[1]}] if said[1] else []
+            kept.append({**message, "content": [*text, *others] if others else said[1]})
+    return kept, word
+
+
+def _effort_answer(chosen: dict[str, Any], level: str, *, wrong: bool) -> str:
+    """What /effort says: the level of this chat, what each level of its model comes to, and how to change it."""
+    lines = []
+    for name, own in chosen["levels"].items():
+        sent = " or ".join(own["sent"])
+        steps = own.get("plan_steps")
+        lines.append(f"- {'**' + name + '**' if name == level else name}: "
+                     + (f"reasoning effort {sent}" + (", by the question" if len(own["sent"]) > 1 else "")
+                        if sent else "this model is sent no reasoning effort")
+                     + (f", at most {steps} planning step{'' if steps == 1 else 's'} for live sources" if steps else ""))
+    names = [f"`{EFFORT_COMMAND} {name}`" for name in chosen["levels"]]
+    commands = f"{', '.join(names[:-1])} or {names[-1]}" if len(names) > 1 else names[0]
+    return (f"{EFFORT_SET}**{level}** ({chosen['name']})." + (f" {EFFORT_WRONG}" if wrong else "")
+            + "\n\n" + "\n".join(lines) + "\n\n" + EFFORT_HOW.format(commands=commands))
 
 
 def _progress_text(progress: object) -> str | None:
@@ -1481,7 +1574,8 @@ class Pipe:
         self._transport: httpx.AsyncBaseTransport | None = None
 
     def pipes(self) -> list[dict[str, str]]:
-        return [{"id": entry.id, "name": entry.name} for entry in ENTRIES]
+        return [*({"id": f"{MENU_ENTRY}{name}", "name": found["name"]} for name, found in menu_models().items()),
+                *({"id": entry.id, "name": entry.name} for entry in ENTRIES)]
 
     async def pipe(
         self,
@@ -1495,18 +1589,36 @@ class Pipe:
             # Never an agent call: it would retrieve, record a turn and carry user content.
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
-        level = selected_level(body.get("model"))
-        images_on = other_levels().get(level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
+        level, effort = selected_level(body.get("model")), ""
+        messages, menu, model_id = body.get("messages"), menu_models(), menu_id(body.get("model"))
+        chosen = menu.get(model_id or "")
+        if model_id is not None and chosen is None:
+            return ERROR_MESSAGES["model_not_served"]
+        if menu and isinstance(messages, list) and messages:
+            said = _effort_line(messages[-1])
+            if chosen is None and said is not None:
+                return EFFORT_FIXED
+            messages, word = _without_effort(messages, () if chosen is None else chosen["levels"])
+            if chosen is not None:
+                wrong = said is not None and said[0] not in ("", *chosen["levels"])
+                level = word if word in chosen["levels"] else OTHER_LEVEL
+                effort = (EFFORT_NOTE if word in (None, level) else EFFORT_NOT_OFFERED).format(level=word or level)
+                if said is not None and (wrong or not said[1] and not _image_urls(messages[-1]["content"])):
+                    return _effort_answer(chosen, level, wrong=wrong)
+        images_on = chosen["images"] if chosen is not None else other_levels().get(
+            level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
-        draft = asks_state_of_play(body.get("messages"))  # it reads the whole chat, never a summary
+        draft = asks_state_of_play(messages)  # it reads the whole chat, never a summary
         built, earlier_dropped = _build(
-            body.get("messages"), user_valves, images_on=images_on,
+            messages, user_valves, images_on=images_on,
             max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES,
             limits=None if draft else limits)
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
         request["level"] = level
+        if chosen is not None:
+            request["model_id"] = model_id
         if draft:
             request["state_of_play"] = True
             size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
@@ -1541,7 +1653,7 @@ class Pipe:
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
                               draft=draft, user=__user__, metadata=__metadata__,
-                              compact=limits.at > 0 and not draft, rateable=temporary is False)
+                              compact=limits.at > 0 and not draft, rateable=temporary is False, effort=effort)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -1563,7 +1675,7 @@ class Pipe:
         return (agent_list[0] if agent_list else pending) + reads + reference
 
     @staticmethod
-    def _verdict(final: dict[str, Any], images_on: bool, earlier_dropped: bool, trimmed: bool) -> str:
+    def _verdict(final: dict[str, Any], images_on: bool, earlier_dropped: bool, trimmed: bool, effort: str) -> str:
         omitted = final.get("message_omitted_chars")
         shortened = type(omitted) is int and omitted > 0
         read_failed = images_on and final.get("image_read_failed") is True
@@ -1573,7 +1685,8 @@ class Pipe:
         readings, searches = _readings_note(final), _research_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {searches}" if searches else "")
-                + (f" · {NEEDS_HIGH}" if final.get("investigation_needs_high") is True else "")
+                + (f" · {effort}" if effort else "")
+                + (f" · {NEEDS_EFFORT_HIGH if effort else NEEDS_HIGH}" if final.get("investigation_needs_high") is True else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                 + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
@@ -1585,7 +1698,7 @@ class Pipe:
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
                       draft: bool = False, user: object = None, metadata: object = None,
-                      compact: bool = False, rateable: bool = False) -> AsyncIterator[str]:
+                      compact: bool = False, rateable: bool = False, effort: str = "") -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -1650,7 +1763,7 @@ class Pipe:
                             if delta is SUMMARISING:
                                 # The answer is complete: all of it, its sources and its verdict are shown
                                 # before the wait, so stopping that loses the summary alone.
-                                verdict = self._verdict(final, images_on, earlier_dropped, trimmed)
+                                verdict = self._verdict(final, images_on, earlier_dropped, trimmed, effort)
                                 yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
                                 for source in _source_events(final):
                                     await event(source)
@@ -1684,7 +1797,7 @@ class Pipe:
             if orders := _offered(final):
                 await event({"type": "chat:message:follow_ups", "data": {"follow_ups": orders}})
                 await _store_offered(orders, metadata)
-            await status(self._verdict(final, images_on, earlier_dropped, trimmed), True)
+            await status(self._verdict(final, images_on, earlier_dropped, trimmed, effort), True)
         except _Failure as failure:
             if verdict is not None:
                 # Only the summary was lost: the answer is on show with its verdict.

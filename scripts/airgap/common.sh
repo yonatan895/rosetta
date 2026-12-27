@@ -2314,6 +2314,10 @@ provision_openwebui_pipe() {
         _unsaved=""
         [ "${FEEDBACK_ENABLED:-false}" != "true" ] ||
             _unsaved=" If that Pipe is from an earlier release, chats may not be saved in the feedback store until this release's Pipe is installed, and cannot be added later: the agent log then warns 'chat turns are answered but not saved in the feedback store'."
+        # A menu hides the three old entries, and its own have no row yet.
+        case "${AIRGAP_MODELS:-}" in
+            *'"menu":{"'*) echo "==> Notice: the models file has a menu, so users see no model in the list until this step has run with an admin-api-key" ;;
+        esac
         echo "==> Notice: docs Pipe NOT installed: Secret $OPENWEBUI_SECRET has no admin-api-key yet. Sign in once as an IdP admin (OPENWEBUI_OIDC_ADMIN_ROLES), create an API key, add it to the Secret as admin-api-key and re-run airgap:deploy (docs/deploy.md). Until then a first install offers no model, and an Open WebUI that already has a docs Pipe goes on answering with it.$_unsaved"
         unset _pipe_sha _key_b64 _unsaved
         return 0

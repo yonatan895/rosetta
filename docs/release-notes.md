@@ -4775,3 +4775,11 @@ Nothing is removed from the extension surface.
 - You do nothing if you do not want it. The gateway's start-up line then counts fourteen tools (`agent_tools`), and a refusal names fourteen.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 Users choose model and effort in the chat, off by default (proposed 2026-12-27)
+
+- With a `menu` in `models.yaml` the list shows your models, `/model` changes the model and `/effort` the level of a chat. Read first
+  [what it hides and who sees it](deploy.md#model-menu).
+- You do nothing if you do not want it. The settings digest of every answer changes once, because a setting was added.
+
+Nothing is removed from the extension surface.

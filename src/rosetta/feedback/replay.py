@@ -188,7 +188,9 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
     done = Replayed()
     part = ReplayPart(**case["replay"]) if "replay" in case else None
 
-    level = app.answer_levels.get(telemetry.get("answer_level"))
+    # A model of the menu has levels of its own, and answers again itself.
+    meaning = app.answer_menu.get(telemetry.get("model_id"), app.answer_levels)
+    level = meaning.get(telemetry.get("answer_level"))
     model_id = telemetry.get("model_id") if level is None else level.model
     served = app.other_models.get(model_id)
     if served is None and model_id and model_id != app.settings.llm_model_id:

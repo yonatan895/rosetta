@@ -342,6 +342,23 @@ def test_the_shipped_repository_file_is_valid():
     assert isinstance(prompts.load_prompts(raw), list)
 
 
+def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):
+    """The levels that some model of the menu offers, in their order. The text ends in a blank, or Enter would open
+    the "/" menu again; no file entry may have markup or a second blank rule for it."""
+    state, client, _ = owui
+    menu = json.dumps([{"levels": {"medium": {}, "low": {}}}, {"levels": {"high": {}, "medium": {}}}])
+    own = prompts.effort_prompt(menu)
+    prompts.provision(client, SET_A, SET_A_SHA, own)
+    assert state.by_command()["effort"]["content"] == '/effort {{effort | select:options=["low","medium","high"]:default="medium"}} '
+    assert prompts.load_prompts(json.dumps({"prompts": own}).encode()) == own
+    state.requests.clear()
+    prompts.provision(client, SET_A, SET_A_SHA, own)
+    assert _writes(state) == []
+    assert prompts.effort_prompt("") == []
+    prompts.provision(client, SET_A, SET_A_SHA, prompts.effort_prompt(""))
+    assert set(state.by_command()) == {"alpha", "beta-two"}
+
+
 def test_a_mounted_file_that_is_not_this_release_is_refused_with_a_rerun_message(owui):
     state, client, _ = owui
     with pytest.raises(prompts.ProvisionError, match="wait a minute, then re-run airgap:deploy"):

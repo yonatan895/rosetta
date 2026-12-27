@@ -32,6 +32,7 @@ from rosetta.agent.serve import _TlsMark
 from rosetta.agent.served_models import (
     ANSWER_ROOM_LEAST,
     configured_levels,
+    configured_menu,
     listed_state,
     other_model_settings,
 )
@@ -497,6 +498,35 @@ def test_levels_the_deployment_does_not_render_stop_the_start():
     base = Settings(_env_file=None, llm_model_id="m0", llm_levels='{"low": {"model": "m9"}}')
     with pytest.raises(RuntimeError, match="^LLM_LEVELS is not the block the deployment renders$"):
         configured_levels(base, ["m1"])
+    for menu in ('[{"id": "m9", "levels": {"medium": {}}}]', '[{"id": "m1", "levels": {"low": {}}}]', '{"m1": {}}'):
+        with pytest.raises(RuntimeError, match="^LLM_MENU is not the list the deployment renders$"):
+            configured_menu(Settings(_env_file=None, llm_model_id="m0", llm_menu=menu), ["m1"])
+
+
+def test_with_a_menu_a_request_names_a_model_and_one_of_its_levels(monkeypatch, gateway, servable_representation_gate):
+    """Model 2 lists high and xhigh, and maps quick to xhigh and thorough to high. Without a menu a level goes with
+    no model, as before."""
+    menu = json.dumps([{"id": "m2", "levels": {"low": {"effort": "quick", "plan_steps": 6}, "medium": {"effort": "standard"}}},
+                       {"id": "m0", "levels": {"medium": {"effort": "thorough"}}}])
+    refused = {"model": {"code": "model_not_served", "message": "the model is not served by this deployment"},
+               "level": {"code": "unsupported_reasoning_effort", "message": "the reasoning effort is not offered by this deployment"}}
+    with agent(monkeypatch, gateway, 0, 1, 2, LLM_MENU=menu) as client:
+        for name, level, efforts in (("m2", "low", {"xhigh"}), ("m0", "medium", {"low"})):
+            gateway.calls.clear()
+            assert ask(client, "chat-stream", model_id=name, level=level).status_code == 200
+            assert {call["body"]["model"] for call in gateway.calls} == {f"gateway-{name[1]}"}
+            assert {effort_of(body) for body in gateway.bodies(f"gateway-{name[1]}")} == efforts
+        gateway.calls.clear()
+        assert ask(client, "chat-stream", level="low").status_code == 200  # an old chat: the first model, by `levels`
+        assert {call["body"]["model"] for call in gateway.calls} == {"gateway-0"}
+        gateway.calls.clear()
+        for name, level, why in (("m1", "low", "model"), ("gone", "low", "model"), ("m2", "high", "level")):
+            res = ask(client, "chat-stream", model_id=name, level=level)
+            assert (res.status_code, res.json()) == (422, refused[why])
+        assert ask(client, "chat-stream", model_id="m2", level="low", reasoning_depth="quick").status_code == 422
+        assert gateway.calls == []
+    with agent(monkeypatch, gateway, 0, 2, LLM_MENU="") as client:
+        assert ask(client, "chat-stream", model_id="m2", level="low").json()["code"] == "invalid_request"
 
 
 def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatch, gateway):
@@ -601,7 +631,7 @@ LEFT_OUT = "Earlier messages in this chat were not sent"
 class Switching:
     """One chat kept as Open WebUI keeps it, each question asked of a model by name: `large` (the
     first) summarises at 100,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
-    thresholds the chart gives it, or a client that sends the whole chat every time."""
+    thresholds the chart gives it and the models behind levels or in a menu, or a client that sends the whole chat every time."""
 
     def __init__(self, monkeypatch, gateway: Gateway, through: str, *, numbers: str = "", **env: str) -> None:
         def settings(name: str, window: int, at: int) -> dict[str, str]:
@@ -621,6 +651,13 @@ class Switching:
                  "LLM_LEVELS": json.dumps({"low": {"model": "small"}}), **env})
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "100000")
         monkeypatch.setenv("RAG_LEVELS", json.dumps({"low": {"compact_at": 32_000}}))
+        self.entries = {"large": "standard", "small": "quick"}  # the low level, which names the small model
+        if through == "menu":
+            menu = json.dumps([{"id": name, "name": name, "images": False, "compact_at": at, "levels": {
+                "medium": {"effort": "standard", "sent": ["medium"]}}} for name, at in (("small", 32_000), ("large", 100_000))])
+            monkeypatch.setenv("LLM_MENU", menu)
+            monkeypatch.setenv("RAG_MENU", menu)
+            self.entries = {"large": "model.large", "small": "model.small"}
 
     def grow(self, topic: str, exchanges: int, words: int = 3_000) -> None:
         """Exchanges of two messages, each a token a word."""
@@ -632,12 +669,11 @@ class Switching:
         """What the model's answer call was sent, what the reader is told, and the summary calls."""
         self.gateway.calls.clear()
         self.messages.append({"role": "user", "content": "And what is IEA500I?"})
-        if self.through == "pipe":
-            entry = "standard" if name == "large" else "quick"  # the low level, which names the small model
+        if self.through != "client":
             forward = httpx.MockTransport(lambda request: httpx.Response(200, content=self.client.post(
                 request.url.path, content=request.content, headers={"content-type": "application/json"}).content))
             content, events = run_pipe(None, transport=forward, messages=self.messages,
-                                       body_extra={"model": f"{FUNCTION_ID}.{entry}"})
+                                       body_extra={"model": f"{FUNCTION_ID}.{self.entries[name]}"})
             told = " ".join(str(e["data"].get("description")) for e in events if e["type"] == "status")
         else:
             res = self.client.post("/v1/chat", json={"messages": self.messages, "model_id": name})
@@ -659,7 +695,7 @@ class Switching:
         self.agent.__exit__(*failure)
 
 
-@pytest.mark.parametrize("through", ["pipe", "client"])
+@pytest.mark.parametrize("through", ["pipe", "client", "menu"])
 def test_a_chat_changes_between_models_of_different_windows_in_both_directions(
     monkeypatch, gateway, servable_representation_gate, through
 ):

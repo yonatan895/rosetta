@@ -320,6 +320,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         values["models"]["reasoning"]["otherModels"] = {"keys": file["keys"], "models": file["models"][1:]}
     if file.get("levels"):
         values["models"]["reasoning"]["levels"] = file["levels"]
+    if menu := model_config.menu_entries(os.environ):
+        values["models"]["reasoning"]["menu"] = menu
 
     if "feedback" in values:
         # Protected unmeasured defaults, not operator keys.

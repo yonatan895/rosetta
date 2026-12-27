@@ -179,6 +179,7 @@ from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
     configured_levels,
+    configured_menu,
     other_model_settings,
     require_answer_window,
 )
@@ -319,6 +320,8 @@ settings_digest: str | None = None
 other_models: Mapping[str, ServedModel] = {}
 # What low, medium and high mean here, fixed in lifespan from LLM_LEVELS.
 answer_levels: Mapping[str, Level] = levels.DEFAULTS
+# The models a user chooses in the chat, each with its levels, fixed in lifespan from LLM_MENU; empty without a menu.
+answer_menu: levels.Menu = {}
 # What the endpoint's model list says of each model; None while one model is served.
 model_discovery: ModelDiscovery | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
@@ -906,6 +909,7 @@ async def _slot(owner: _RequestSpan, slots: AdmissionController) -> AdmissionTic
 
 # Fixed client text; the id is never echoed or logged.
 MODEL_NOT_SERVED = ("model_not_served", "the model is not served by this deployment")
+EFFORT_NOT_OFFERED = ("unsupported_reasoning_effort", "the reasoning effort is not offered by this deployment")
 
 
 async def _choose_model(owner: _RequestSpan, model_id: str | None) -> ServedModel | None:
@@ -1000,7 +1004,7 @@ def _settings_of(model: ServedModel | None) -> Settings:
 def named_settings(model_id: object, level: object = None) -> Settings:
     """The Settings of the model a request body names, itself or by its answer level, for what is
     checked while it is parsed; `_choose_model` refuses an id nobody serves."""
-    if isinstance(level, str) and level in answer_levels:
+    if model_id is None and isinstance(level, str) and level in answer_levels:
         model_id = answer_levels[level].model
     other = other_models.get(model_id) if isinstance(model_id, str) else None
     return settings if other is None else other.settings
@@ -1816,7 +1820,7 @@ async def lifespan(_app: FastAPI):
     global tool_reads_in_flight
     global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
-    global other_models, model_discovery, model_admission, answer_levels
+    global other_models, model_discovery, model_admission, answer_levels, answer_menu
     settings = load_settings()
     configure_logging(settings.log_level)
     settings_digest = answer_settings_digest(settings)
@@ -1829,7 +1833,7 @@ async def lifespan(_app: FastAPI):
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
     require_answer_window(served)
-    answer_levels = configured_levels(settings, extra)
+    answer_levels, answer_menu = configured_levels(settings, extra), configured_menu(settings, extra)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
@@ -2214,7 +2218,8 @@ class ChatRequest(BoundedRequestText):
     # Symbolic depth (Settings.reasoning_depth_effort); with reasoning_effort it is a 422.
     reasoning_depth: ReasoningDepth | None = None
     # An answer level (docs/agent.md#answer-levels, /v1/chat* only): the deployment decides the
-    # model, the effort and the modes behind it, so a request that names one names none of those.
+    # model, the effort and the modes behind it, so a request that names one names none of those. With
+    # a menu (docs/agent.md#model-menu) it may name the model, whose own level it then is.
     level: Literal["low", "medium", "high"] | None = None
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
@@ -2278,7 +2283,8 @@ class ChatRequest(BoundedRequestText):
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning_depth and reasoning_effort are exclusive")
         if self.level is not None and any(
-                own is not None for own in (self.reasoning_depth, self.reasoning_effort, self.model_id,
+                own is not None for own in (self.reasoning_depth, self.reasoning_effort,
+                                            None if answer_menu else self.model_id,
                                             self.research_mode, self.tool_research)):
             raise ValueError("level is exclusive with the fields it decides")
         return self
@@ -3196,9 +3202,7 @@ def require_offered_effort(effort: ReasoningEffort | None, model_settings: Setti
     """Refuse an effort the served template does not accept before any retrieval or model call,
     so it is never reported as a model outage."""
     if effort is not None and effort not in model_settings.reasoning_efforts():
-        raise AppError(
-            422, "unsupported_reasoning_effort", "the reasoning effort is not offered by this deployment"
-        )
+        raise AppError(422, *EFFORT_NOT_OFFERED)
 
 
 def require_research_mode(requested: bool | None, model_settings: Settings) -> None:
@@ -3247,12 +3251,21 @@ def require_tool_research(
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
 
 
+def _level_of(req: ChatRequest, name: str) -> Level | None:
+    """What the answer level `name` means for this request: of the model it names, by the menu, else of the
+    deployment. None for a level that this model is not offered at; a model not in the menu is refused."""
+    if req.model_id is None:
+        return answer_levels[name]
+    if (offered := answer_menu.get(req.model_id)) is None:
+        raise AppError(422, *MODEL_NOT_SERVED)
+    return offered.get(name)
+
+
 def _investigation_needs_high(req: ChatRequest, level: Level, groups: frozenset[str]) -> bool:
     """Whether a turn below `high` asks for a round that its user could start at `high`, by that
     level's model and the user's groups. It decides a note to the reader and nothing of the turn."""
-    if level.name == "high":
+    if level.name == "high" or (high := _level_of(req, "high")) is None:
         return False
-    high = answer_levels["high"]
     model = other_models.get(high.model or "")
     permitted = tuple(name for name in _model_catalogue(model)
                       if refusal(settings, SOURCE_TOOLS[name], groups) is None)
@@ -4487,7 +4500,9 @@ async def _chat_response(
     root_span = owner.span
     request_id = owner.request.state.request_id
     started = owner.started
-    level = None if req.level is None else answer_levels[req.level]
+    level = None if req.level is None else _level_of(req, req.level)
+    if req.level is not None and level is None:
+        raise AppError(422, *EFFORT_NOT_OFFERED)
     model = await _choose_model(owner, req.model_id if level is None else level.model)
     settings = _settings_of(model)
     depth = req.reasoning_depth if level is None else cast(ReasoningDepth, level.effort)
