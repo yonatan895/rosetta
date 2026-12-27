@@ -461,6 +461,20 @@
       "type": "integer",
       "minimum": 32000,
       "maximum": 1000000
+     },
+     "task_window": {
+      "x-key": "LLM_GOAL_WINDOW_TOKENS",
+      "description": "Tokens of this model's window that a goal may use (docs/deploy.md#goals), at most LLM_MAX_MODEL_LEN. No existing key does this: LLM_MAX_MODEL_LEN is the chat's window too. No value above 262144 has been measured.",
+      "type": "integer",
+      "minimum": 65536,
+      "maximum": 1000000
+     },
+     "task_compact_at": {
+      "x-key": "LLM_GOAL_COMPACT_AT_TOKENS",
+      "description": "Tokens at which the conversation of a goal is made shorter, if earlier than it must be. The highest value leaves room for the longest answer, the results of a step and a summary; validate names it. CHAT_COMPACT_AT_TOKENS is for the chat only.",
+      "type": "integer",
+      "minimum": 32768,
+      "maximum": 900000
      }
     }
    }
@@ -549,6 +563,99 @@
        "minimum": 1,
        "maximum": 30,
        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+      }
+     }
+    }
+   }
+  },
+  "menu": {
+   "type": "object",
+   "minProperties": 1,
+   "maxProperties": 5,
+   "description": "The models a user chooses with /model, in this order, each with the levels of /effort.",
+   "propertyNames": {
+    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+   },
+   "additionalProperties": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "additionalProperties": false,
+    "required": [
+     "medium"
+    ],
+    "properties": {
+     "low": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
+      }
+     },
+     "medium": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
+      }
+     },
+     "high": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "effort": {
+        "type": "string",
+        "enum": [
+         "quick",
+         "standard",
+         "thorough"
+        ],
+        "description": "Of the model's reasoning settings."
+       },
+       "plan_steps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30,
+        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+       }
       }
      }
     }

@@ -331,6 +331,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_model_id": "",
     "llm_models": "",
     "llm_levels": "",
+    "llm_menu": "",
     "llm_max_concurrent": 0,
     "llm_reasoning_effort_quick": "lowest",
     "llm_reasoning_effort_thorough": "highest",
@@ -596,6 +597,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "goals_token": None,
     "goals_store_path": "/data/goals.sqlite3",
     "goals_search_url": "",
+    "goals_keep_reads": False,
+    "goals_model": "",
+    "llm_goal_window_tokens": 0,
+    "llm_goal_compact_at_tokens": 0,
     "evidence_max_bytes": 65536,
     "evidence_timeout_s": 10.0,
     "contextual_embed_enabled": False,
@@ -964,6 +969,8 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         # the operator's name for the settings, and the other served models, whose answers have
         # their own digests; the settings themselves are in the digest
         "llm_model_id", "llm_models",
+        # of the goals' worker, which is not the agent that answers
+        "goals_keep_reads", "goals_model", "llm_goal_window_tokens", "llm_goal_compact_at_tokens",
         # ingest
         "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
         "qdrant_write_consistency_factor", "batch_size", "dense_quantization",

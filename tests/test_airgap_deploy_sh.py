@@ -236,7 +236,8 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
     [ "$n" -gt "${{OWUI_MOUNT_STALE:-0}}" ] || dir="$OWUI_MOUNT_STALE_DIR"
     while [ "$1" != "--" ]; do shift; done; shift
     [ "$1 $2 $3" = "python3 -I -c" ] || {{ echo "unexpected mount check: $*" >&2; exit 1; }}
-    exec python3 -I -c "$4" "$dir" ;;
+    code=$4; shift 5
+    exec python3 -I -c "$code" "$dir" "$@" ;;
   *'exec -i deploy/rag-openwebui '*)
     tee "${{OWUI_EXEC_STDIN:-/dev/null}}" >/dev/null
     [ "${{OWUI_EXEC_FAIL:-}}" != 1 ] || {{ echo 'FAIL: docs Pipe provisioning refused: x' >&2; exit 1; }}
@@ -591,6 +592,25 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
         "--model-id a --tools dataset_read,manuals_search", "--model-id b --tools manuals_search"]
     assert not [line for line in models_report.settings_lines({**pod, "TOOL_RESEARCH_ENABLED": "false"}, None)
                 if "qualify_tools.sh" in line]
+
+
+def test_a_deploy_says_what_each_effort_of_the_menu_comes_to(monkeypatch):
+    from scripts.airgap import models_report
+
+    settings = {"LLM_MODEL_REASONING": "m", "LLM_MAX_MODEL_LEN": "4096"}
+    models = [{"id": "a", "label": "Alpha", "settings": settings},
+              {"id": "b", "label": "Beta", "settings": {**settings, "LLM_EFFORT_TRANSPORT": "none"}}]
+    monkeypatch.setenv("AIRGAP_MODELS", json.dumps({
+        "file": "models.yaml", "digest": "0", "models": models, "levels": {}, "unreached": [],
+        "menu": {"b": {"medium": None}, "a": {"low": {"plan_steps": 6}, "medium": None, "high": None}}}))
+    lines = models_report.settings_lines({"LLM_MODEL_ID": "a", **settings, "LLM_MODELS": json.dumps({"models": models[1:]})}, None)
+    at = lines.index("Menu: Rosetta – Beta (b), for new chats")
+    assert lines[at + 1:at + 6] == [
+        "    /effort medium: no reasoning effort sent, the site's number of planning steps",
+        "Menu: Rosetta – Alpha (a)",
+        "    /effort low: reasoning effort low, at most 6 planning steps",
+        "    /effort medium: reasoning effort medium, the site's number of planning steps",
+        "    /effort high: reasoning effort xhigh, the site's number of planning steps"]
 
 
 @pytest.mark.parametrize(("card", "models", "run", "says"), [
@@ -4647,6 +4667,7 @@ def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
 
 
 def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
+    """Before that it puts the commands for tasks into the menu of the chat, from the file of this release alone."""
     from tests.test_systems_file import GOALS
 
     file = yaml.safe_load(GOALS.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem"))
@@ -4656,10 +4677,17 @@ def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_re
     env = {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
            "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
            "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), "FAKE_GOALS_TOKEN_B64": b64("Go5_-" * 8)}
-    r = _owui_deploy(tree, *env.items(), ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
+    stale = _stale_mount(tree, stale_reads=2, stale_file="goal_prompts.json")
+    (tree[0] / "stale-mount/docs_pipe.py").write_text(ZOS_PIPE)
+    r = _owui_deploy(tree, *env.items(), *stale, ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
     assert r.returncode != 0 and "rag-goals, is not Ready within 180s" in r.stderr and "enabled: false under goals" in r.stderr, r.stdout + r.stderr
     log = _helm_log(tree)
     assert log.index("deploy/rag-goals") > log.index("deploy/rag-mcp-ftp-test") > log.index("upgrade")
+    commands = (tree[0] / "charts/rosetta/files/openwebui/goal_prompts.json").read_bytes()
+    [mounted] = [one for one in yaml.safe_load_all((tree[0] / "dist/agent-rendered.yaml").read_text()) if one and one["metadata"]["name"] == "rag-openwebui-pipe"]
+    sha = hashlib.sha256(commands).hexdigest()
+    assert mounted["data"]["goal_prompts.json"].encode() == commands and mounted["metadata"]["annotations"]["rosetta/goal-prompts-sha256"] == sha
+    assert _mount_reads(tree) == 3 and re.search(rf"provision_prompts\.py\n[0-9a-f]{{64}}\n[0-9a-f]{{64}}\n{sha}\n", log)
 
 
 def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):

@@ -4813,3 +4813,35 @@ Nothing is removed from the extension surface.
 - removed `chart_values:mainframe-rag:teamTools.splunk.authMode`; retired by ADR-0010
 - removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.cidrs`; retired by ADR-0010
 - removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.port`; retired by ADR-0010
+
+## 2026-12-27 Users choose model and effort in the chat, off by default (proposed 2026-12-27)
+
+- With a `menu` in `models.yaml` the list shows your models, `/model` changes the model and `/effort` the level of a chat. Read first
+  [what it hides and who sees it](deploy.md#model-menu).
+- You do nothing if you do not want it. The settings digest of every answer changes once, because a setting was added.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-27 `/context` shows how full a chat is (proposed 2026-12-27)
+
+- The `/` menu has one entry more, for the [window, what fills it, and the next summary](agent.md#context-command) of a chat.
+- Rename a shared prompt `/context` of your own before the deploy, which stops otherwise. Older answers have no numbers.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-27 Goals start at once and are steered with slash commands (proposed 2026-12-27)
+
+- With the `goals` block, `/goal` starts the work without a yes, and `/steer`, `/stop` and `/resume` guide it. It can end in a report ([details](agent.md#goals)).
+- `/context` shows [how full its context is](agent.md#goals-context). Tokens from the model server's cache count a tenth of the limit.
+- The typed lines `new task on`, `answer task` and `agree` for tasks are gone. An old task goes on with `/resume`.
+- The deploy stops where a saved prompt of yours has a [command's name](deploy.md#owui-shared-prompts).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-27 A goal fetches a file once, off by default (proposed 2026-12-27)
+
+- With `keep_reads: true` in the `goals` block of the systems file a task looks again at [what it has read](agent.md#goals-kept-reads) without a new transfer.
+- `model` there names the model for tasks, and `task_window` in the models file how much of its window a task uses. Read first [what that costs](deploy.md#goals).
+- Without them only this changes: a long task is [compacted later](agent.md#goals), and keeps its newest steps.
+
+Nothing is removed from the extension surface.

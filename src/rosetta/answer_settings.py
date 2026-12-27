@@ -75,7 +75,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
     "answer_script_check_enabled", "answer_script_places_enabled", "answer_not_filed_enabled",
     "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
-    "llm_reasoning_effort_thorough", "llm_levels", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
+    "llm_reasoning_effort_thorough", "llm_levels", "llm_menu", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",
@@ -120,7 +120,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
     "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
-    "feedback_store_path", "goals_url", "goals_token", "goals_store_path", "goals_search_url", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
+    "feedback_store_path", "goals_url", "goals_token", "goals_store_path", "goals_search_url", "goals_keep_reads", "goals_model", "llm_goal_window_tokens", "llm_goal_compact_at_tokens", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
     "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
     # Whose key pays for a turn's model calls: the same model answers, or the turn is refused.
     "caller_model_keys_enabled", "department_key_groups", "department_keys_path",

@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
 
 SCHEMA = 1
+COPY = "copy "  # begins the kind of a row that holds the text of a copy (goals/copies.py), one kind for each
 TURN = ("question", "goes_on")  # a word of its user, with which the task works again: for the model, or only to go on where it was
 
 
@@ -67,10 +68,11 @@ class Log:
             raise
 
     def rows(self, task: str, *kinds: str) -> list[Row]:
-        """The rows of a task in their order, all of them or those of these kinds."""
-        only = f" AND kind IN ({','.join('?' * len(kinds))})" if kinds else ""
+        """The rows of a task in their order, all of them or those of these kinds. The text of a copy comes only when it is asked for by its
+        kind: every round of a task reads all the others."""
+        only = f"IN ({','.join('?' * len(kinds))})" if kinds else f"NOT LIKE '{COPY}%'"
         return [Row(kind, json.loads(body), at) for kind, body, at in
-                self._db.execute(f"SELECT kind, body, at FROM row WHERE task = ?{only} ORDER BY n", (task, *kinds))]
+                self._db.execute(f"SELECT kind, body, at FROM row WHERE task = ? AND kind {only} ORDER BY n", (task, *kinds))]
 
     def all(self, *kinds: str) -> list[tuple[str, Row]]:
         """The rows of these kinds of every task, in the order in which they were written in each."""

@@ -16,7 +16,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import partial
-from typing import Any, Literal, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -27,33 +27,34 @@ from rosetta.coding_loop.agreement import (
     check_answer,
     check_test,
 )
-from rosetta.coding_loop.proposal import YES
 from rosetta.coding_loop.proposal import read as read_request
 from rosetta.goals import texts
 from rosetta.goals.agreement import ALL_TESTS_MAX, check_goal, plain
 from rosetta.goals.goal import (
     Goal,
-    agreed,
     asked,
-    brought,
     given_up,
     left_of,
-    limits_of,
+    planned_anew,
     proposal_of,
     silence,
+    tests_of,
     told_of,
-    with_users,
 )
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import TURN, Log, Row, of
+from rosetta.goals.log import TURN, Log, Row, of, since
 from rosetta.goals.loop import Message, Reply, Stop, broken_off, go, question
 from rosetta.goals.model import GoalModel, NoTools, not_ready, status_of
 from rosetta.goals.page import (
     DAY_S,
     ENDED,
     LAST,
+    LIVE,
+    RESUMES,
     SMALL,
     Page,
+    about,
+    context,
     line,
     page,
     seen,
@@ -69,7 +70,8 @@ from rosetta.zos_names import bare
 log = logging.getLogger("goals")
 AGAIN_S = 600.0
 CHECK_AGAIN_S = 60.0
-_A_YES_RE = re.compile(r"\W*(?:i )?agree \W*[0-9a-f]{8}\b", re.IGNORECASE)
+_WITHOUT_RE = re.compile(r"(?i)without (.+)")
+_LEADS_RE = re.compile(r"([0-9a-f]{8})(?![\w#$@])\W*", re.IGNORECASE)  # the code of a task before the words for it
 
 
 class Order(BaseModel):
@@ -77,15 +79,16 @@ class Order(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["new", "agree", "answer", "result", "stop", "delete", "mine", "list"]
+    action: Literal["new", "steer", "resume", "result", "context", "stop", "delete", "mine", "list"]
     owner: str = Field(pattern=r"^[0-9a-f]{64}$")
     groups: tuple[str, ...] = Field(default=(), max_length=1000)
     system: str = Field(default="", max_length=28)  # as its user names it: with the entry behind it who has it with several accounts
-    code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")  # of a proposal to agree to, else of a task
-    text: str = Field(default="", max_length=texts.TEXT_CHARS_MAX)  # the goal, an answer, or the names of held-back tests to leave out
+    code: str = Field(default="", pattern=r"^(?:[0-9a-f]{8})?$")  # of a task
+    among: tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")], ...] = Field(default=(), max_length=1000)  # those that its chat shows, the newest first
+    text: str = Field(default="", max_length=texts.TEXT_CHARS_MAX)  # the goal, or words to a task
 
     def row(self, text: str = "", typed: str = "") -> tuple[str, Mapping[str, Any]]:
-        """`text` is an answer in the words that reach the models, `typed` all of it, which never does: a held-back test may stand in it."""
+        """`text` is what reaches the models of it, `typed` all of it, which never does: a held-back test may stand in it."""
         said = {name: value for name, value in (("text", text), ("typed", typed)) if value}
         return "order", {"what": self.action, "groups": sorted(self.groups), **said}
 
@@ -130,8 +133,9 @@ class Worker:
         return lost and texts.ACCOUNT_GONE.format(system=lost.partition(" ")[2])
 
     def _sees(self, rows: Sequence[Row], order: Order) -> bool:
-        """Its owner, and after their first yes also everybody else, as long as they may order on the system and read what it has read."""
-        return ((rows[0].body["owner"] == order.owner or bool(of(rows, "yes"))) and self._may(rows, order.groups)
+        """Its owner, and from its first run on, because that is on their system too, also everybody else, as long as they may order on the system
+        and read what it has read."""
+        return ((rows[0].body["owner"] == order.owner or bool(of(rows, "job"))) and self._may(rows, order.groups)
                 and frozenset().union(*(self.sources.known(body["source"]) for body in of(rows, "read"))) <= self.sources.permitted(order.groups))
 
     def _named_for(self, rows: Sequence[Row], order: Order) -> Sequence[Row]:
@@ -145,7 +149,7 @@ class Worker:
     def order(self, order: Order) -> dict[str, Any]:
         if order.action in ("mine", "list"):
             return {"tasks": self._list(order)}
-        found = {"new": self._new, "agree": self._agree}.get(order.action, self._about)(order)
+        found = self._new(order) if order.action == "new" else self._about(order)
         self._changed.set()
         log.info(json_log("goals", "order", order=order.action, task=found.task.get("code"), state=found.task.get("state"), audit_tag=order.owner))
         return {"parts": found.parts, "orders": found.orders, "task": found.task}
@@ -156,7 +160,7 @@ class Worker:
     def _page(self, task: str, order: Order, said: str = "") -> Page:
         rows = self.log.rows(task)
         owns = rows[0].body["owner"] == order.owner
-        found = page(task, self._named_for(rows, order), self._sees(rows, order), owns, limits_of(rows, self.limits), self._waits(task, rows))
+        found = page(task, self._named_for(rows, order), self._sees(rows, order), owns, self.limits, self._waits(task, rows))
         said = said or ("" if not owns else self._lost(rows, order.groups) if self._may(rows, order.groups) else self._gone(rows, order.groups))
         if not said and found.task["state"] == "works":
             at, quiet, system = self.model.silent_since, silence(rows), bare(rows[0].body["system"])
@@ -200,97 +204,113 @@ class Worker:
         self.log.add(task, ("task", header), order.row())
         return self._page(task, order)
 
-    def _agree(self, order: Order) -> Page:
-        rows = self.log.rows(task := self._named(order.code))
-        owns, may = (rows[0].body["owner"] == order.owner, self._may(rows, order.groups)) if rows else (False, False)
-        if owns and may:
-            return self._page(task, order, texts.NOT_AN_ANSWER if order.code == task else self._agreed(task, rows, order))
-        return _said(self._gone(rows, order.groups, texts.NO_MORE) if owns else texts.NOT_YOURS if may else texts.NO_PROPOSAL.format(code=order.code))
+    def _meant(self, order: Order) -> tuple[str, Page | None]:
+        """The task of an order: the one with its code, or the one of its chat that it fits; else what to say. A stop looks at all tasks of its user
+        where the chat shows none, because it must not be lost. Of others only what the chat shows can be meant, and never changed."""
+        if order.code:
+            return order.code, None
+        mine = {task: state_of(self.log.rows(task, *SMALL)) for task in self._own(order.owner)}
+        here = [task for task in dict.fromkeys(order.among) if task in mine]
+        others = [task for task in dict.fromkeys(order.among) if task not in mine and order.action in ("result", "context", "stop") and (
+            rows := self.log.rows(task)) and self._may(rows, order.groups)]
+        live = [task for task in here if mine[task] in LIVE]
+        if order.action == "stop":
+            fits = live or [*others, *(task for task, state in mine.items() if state in LIVE)]
+        elif order.action == "resume":
+            fits = [task for task in here if mine[task] in RESUMES]
+        elif order.action in ("result", "context"):
+            fits = (live or here or others)[:1]
+        else:
+            fits = here if order.action == "delete" or live != here[:1] else live
+        if not fits:
+            return (here[0], None) if here else ("", _said(texts.NO_TASK_HERE))
+        if len(fits) == 1 and fits[0] in mine and (fits[0] in here or not order.among) or order.action in ("result", "context"):
+            return fits[0], None
+        lines = {"steer": "/steer {}: <your words>"}.get(order.action, f"/{order.action} {{}}")
+        page_ = _said(texts.WHICH_TASK)
+        page_.say("\n".join(f"- `{lines.format(task)}`: {about(rows) if task in mine else texts.SOMEBODYS}" for task in fits if (rows := self.log.rows(task, "task"))))
+        page_.orders += [lines.format(task) for task in fits] if order.action == "stop" else []
+        return "", page_
 
-    def _named(self, code: str) -> str:
-        """The task with this code, or the one that made the proposal with it: both stand on a page, and a stop must not miss."""
-        made = () if self.log.rows(code, "task") else self.log.all("proposal")
-        return next((task for task, row in made if row.body["code"] == code), code)
-
-    def _agreed(self, task: str, rows: Sequence[Row], order: Order) -> str:
-        """The yes to the newest proposal without the tests that its user takes for wrong. One that was given already is changed by another one
-        once the task no longer works and has not passed; else it says why it was not taken."""
-        proposal, before, state = proposal_of(rows), agreed(rows), state_of(rows)
-        if proposal is None or proposal.code != order.code:
-            return texts.NO_PROPOSAL.format(code=order.code)
-        held, names = ([case.test.name for case in cases] for cases in (proposal.held, proposal.cases))
-        out, unknown = _named(order.text, names)
-        if unknown:
-            return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
-        if before == proposal.without(out):  # sent once more: only "go on" goes on
-            return ""
-        if state not in ("proposes", "stopped", "paused") and not (state == "not_finished" and out):
-            if before is None:
-                return texts.NO_PROPOSAL.format(code=order.code)
-            return texts.AT_WORK if state == "works" else ""
-        if proposal.without(out).against():
-            return texts.NOT_ALL
-        if not proposal.without(out).cases:
-            return texts.TOO_FEW
-        unseen = len(set(out) & set(held))
-        left = [*(name for name in out if name not in held), *([texts.UNSEEN.format(n=unseen)] if unseen else [])]
-        said = (texts.YES_AGAIN if before else texts.YES).format(code=order.code, without=texts.WITHOUT.format(names=", ".join(left)) if out else "")
-        self.log.add(task, order.row(), ("yes", {"code": order.code, "without": out}), question(said))
-        return ""
-
-    def _answered(self, task: str, rows: Sequence[Row], order: Order) -> str:
-        """What its user says to it: words, which the models read, and tests, of which they learn what `told_of` says. A proposal that stands is
-        then made anew with the tests, and without words it waits for its user at once."""
+    def _steered(self, task: str, rows: Sequence[Row], order: Order) -> str:
+        """What its user says to it, at any time: words, which the models read, tests, of which they learn what `told_of` says, or the names of tests
+        that are wrong. The plan that stands is then made anew by code."""
         state, typed = state_of(rows), order.text.strip()
         last = next(row for row in reversed(rows) if row.kind == "order")
-        again = typed.casefold() == texts.GOES_ON and state in ("paused", "stopped", "not_finished")  # it can be wanted twice, and harms nobody
-        if typed and typed == last.body.get("typed") and not again:  # its user has seen nothing of the task since
+        if not typed:
+            return texts.NOTHING_SAID
+        if typed.casefold() == texts.GOES_ON and state in RESUMES and state != "asks":
+            return self._resumed(task, rows, order)
+        if typed == last.body.get("typed"):  # its user has seen nothing of the task since
             if state != "works":
                 self.log.add(task, order.row())
             return "\n".join([texts.TAKEN.format(at=when(last.at)), *([texts.SAME_WORDS] if state == "asks" else [])])
-        if state == "works":
-            return texts.AT_WORK
-        stands, before = agreed(rows) or proposal_of(rows), brought(rows)
-        there = {replace(test, name="") for test in ([case.test for case in stands.cases if case.start == stands.start] if stands else before)}
+        stands, before = proposal_of(rows), tests_of(rows)[0]
+        cases = stands.cases if stands else ()
+        if cases and (named := _WITHOUT_RE.fullmatch(typed)):
+            return self._taken_out(task, rows, order, named[1])
+        there = {replace(test, name="") for test in ([case.test for case in cases if case.start == stands.start] if stands else before)}
         try:
             words, given = _apart(typed, check_answer, stands.start if stands else "")
             tests = [test for test in given if replace(test, name="") not in there]
             if given and not tests and not words:
                 raise NotUsable("the task has each of these tests already")
-            if len(before) + len(tests) > TESTS_MAX or stands and len(stands.cases) + len(tests) > ALL_TESTS_MAX:
+            if len(before) + len(tests) > TESTS_MAX or len(cases) + len(tests) > ALL_TESTS_MAX:
                 raise NotUsable(f"a task may have at most {TESTS_MAX} tests of yours, and {ALL_TESTS_MAX} in all")
         except NotUsable as fault:
             return texts.NOT_SENT.format(fault=fault)
         words = words if given else typed
-        if not words and not tests or state == "proposes" and YES.fullmatch(words) or _A_YES_RE.match(words):
-            return texts.NOT_AN_ANSWER
         if state == "asks" and not words and not any(test.shown for test in tests):
             return texts.ANSWER_FIRST
-        if stands and state != "asks":  # a question has numbers of its own
+        if stands and not of(since(list(rows), "question"), "asked"):  # a question has numbers of its own
             words = stands.quoted(words)
-        made: list[tuple[str, Any]] = [order.row(words, typed)]
-        if state == "paused" and typed.casefold() == texts.GOES_ON:  # a pause broke nothing off, so the model need not hear of it
-            made.append(("goes_on", None))
-        else:
-            anew = with_users(rows, stands, tests) if stands and tests else None
-            told = told_of(tests, sum(not test.shown for test in (*before, *tests)) if tests else 0)
-            made += [("tests", {"tests": [asdict(test) for test in tests]})] if tests else []
-            made.append(question("\n\n".join(filter(None, (words, *told, texts.PROPOSED_ANEW.format(code=anew["code"]) if anew else "")))))
-            made += [("wish", None), ("message", {"role": "user", "content": texts.WISH})] if state == "passed" and words else []
-            made += [("proposal", anew), *([] if words or state == "asks" else [("end", {"why": ""})])] if anew else []
-        self.log.add(task, *made)
+        anew = planned_anew(rows, stands, tests) if stands and tests else None
+        told = told_of(tests, sum(not test.shown for test in (*before, *tests)) if tests else 0)
+        self.log.add(task, order.row(words, typed), *([("tests", {"tests": [asdict(test) for test in tests]})] if tests else []),
+                     question("\n\n".join(filter(None, (words, *told, texts.PLANNED_ANEW if anew else "")))), *([("proposal", anew)] if anew else []))
         return ""
 
-    def _about(self, order: Order) -> Page:
-        """An answer, a stop or a deletion by the owner, whatever groups they have now, or a look or a stop by whoever may order on the
-        system."""
-        rows = self.log.rows(task := self._named(order.code))
-        owns = bool(rows) and rows[0].body["owner"] == order.owner
-        if not owns and not (rows and order.action in ("result", "stop") and self._may(rows, order.groups)):
-            return _said(texts.NO_TASK.format(code=order.code, days=self.limits.keep_days))
+    def _taken_out(self, task: str, rows: Sequence[Row], order: Order, text: str) -> str:
+        """The tests that its user takes for wrong count no more, whoever wrote them."""
+        stands = proposal_of(rows)
+        assert stands is not None
+        names, held = [case.test.name for case in stands.cases], [case.test.name for case in stands.held]
+        out, unknown = _named(text, names)
+        if unknown or not out:
+            return texts.NO_SUCH_TEST.format(name=unknown, names=", ".join(names))
+        if len(set(out)) == len(names):
+            return texts.TOO_FEW
+        unseen = len(set(out) & set(held))
+        left = [*(name for name in out if name not in held), *([texts.UNSEEN.format(n=unseen)] if unseen else [])]
+        self.log.add(task, order.row("", order.text.strip()), ("wrong", {"tests": [asdict(case.test) for case in stands.cases if case.test.name in out]}),
+                     ("proposal", planned_anew(rows, stands, out=out)), question(texts.TAKEN_OUT.format(names=", ".join(left))))
+        return ""
+
+    def _resumed(self, task: str, rows: Sequence[Row], order: Order) -> str:
+        """Its user wants it to go on and says no more. After a pause, which broke nothing off, the model need not hear of it."""
         state = state_of(rows)
-        if order.action == "answer":
-            return self._page(task, order, self._answered(task, rows, order))
+        goes_on = {"paused": ("goes_on", None), "asks": question(texts.WITHOUT_ANSWER)}.get(state, question(texts.GOES_ON))
+        self.log.add(task, order.row(), *([goes_on] if state in RESUMES else []))
+        return "" if state in RESUMES or state == "works" else texts.NOTHING_TO_RESUME
+
+    def _about(self, order: Order) -> Page:
+        """Words, a stop or a deletion by the owner, whatever groups they have now, or a look or a stop by whoever may order on the system."""
+        if order.action == "steer" and not order.code and (leads := _LEADS_RE.match(order.text)) and leads[1].lower() in self._own(order.owner):
+            order = order.model_copy(update={"code": leads[1].lower(), "text": order.text[leads.end():]})
+        task, unclear = self._meant(order)
+        if unclear:
+            return unclear
+        rows = self.log.rows(task)
+        owns = bool(rows) and rows[0].body["owner"] == order.owner
+        if not owns and not (rows and order.action in ("result", "context", "stop") and self._may(rows, order.groups)):
+            return _said(texts.NO_TASK.format(code=task, days=self.limits.keep_days))
+        state = state_of(rows)
+        if order.action in ("steer", "resume"):
+            said = (self._steered if order.action == "steer" else self._resumed)(task, rows, order)
+            found = self._page(task, order, said)
+            if order.action == "steer" and not said:
+                found.parts.insert(0, ("say", [texts.HEARD]))
+            return found
         if order.action == "delete" and task in self._at_work:
             return self._page(task, order, texts.AT_WORK)
         if order.action == "delete":
@@ -305,6 +325,8 @@ class Worker:
                 self._left.set()
         elif owns and state != "stopped":
             self.log.add(task, order.row())  # the user's groups as they are now
+        if order.action == "context" and self._sees(rows, order):
+            return context(task, self._named_for(self.log.rows(task), order), owns, self.limits, self.model.called, self._waits(task, rows))
         return self._page(task, order)
 
     def _drop(self, tasks: Sequence[str]) -> None:
@@ -376,13 +398,13 @@ class Worker:
     async def _turn(self, task: str) -> None:
         await self.sources.complete()
         rows = self.log.rows(task)
-        there, limits = self._where(rows), limits_of(rows, self.limits)
+        there, limits = self._where(rows), self.limits
         system = there[0] if len(there) == 1 else ""
         may = partial(self._may_go_on, task, system)
 
-        async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
+        async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
             may()
-            reply = await self.model.ask(messages, tools, may_call)
+            reply = await self.model.ask(messages, tools, may_call, most)
             may()  # the wait may have been long
             return reply
 
@@ -400,7 +422,7 @@ class Worker:
         goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep, may)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))
-        await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.state)
+        await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.begins)
 
     def _may_go_on(self, task: str, system: str) -> None:
         """`Stop` when the user's last order is too old to act for them, or their groups may no longer order on this system, by its name in the

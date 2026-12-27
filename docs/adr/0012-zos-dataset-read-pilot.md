@@ -372,7 +372,8 @@ What happens to a text of z/OS (last changed 2026-12-26).
   outcome other than a complete read is stated in the answer.
 - **Where it may live:** in the prompt, and in the user's Open WebUI chat until that chat is purged, 30 days after
   its last change (ADR-0007 S1 to S4; another time is only proposed there). Never in Qdrant, logs, traces or the feedback
-  store, and nothing is cached across requests.
+  store, and nothing is cached across requests. *Proposed 2026-12-27:* also on the claim of the goals' worker, until the
+  task goes ([ADR-0029](0029-goals.md), decision 11).
 - **What people do with it.** The rule binds what product code writes. A person may take a [state-of-play
   draft](../agent.md#state-of-play) to the site's repository, and it may quote an earlier answer (2026-12-10). The mode
   refuses a chat that holds a read, unless `STATE_OF_PLAY_ZOS_STRIP_ENABLED` is on. Its condition: every reader of that

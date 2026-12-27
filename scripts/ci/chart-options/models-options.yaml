@@ -18,3 +18,6 @@ models:
     compact_at: 100000
 levels:
   low: {model: small}
+menu:
+  small: {low: {plan_steps: 6}, medium: }
+  large:

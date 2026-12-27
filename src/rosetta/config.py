@@ -29,6 +29,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from rosetta import limits
+from rosetta.levels import depth_effort
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
@@ -302,6 +303,9 @@ class Settings(BaseSettings):
     # What the answer levels low, medium and high mean: the models file's `levels` block as JSON
     # (rosetta/levels.py reads it); empty: its defaults.
     llm_levels: str = ""
+    # The models a user may choose in the chat, each with its levels, as the deployment renders them from
+    # the models file's `menu` block (agent/served_models.py reads it); empty: no request names both.
+    llm_menu: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # A user's reasoning-model calls carry the caller's own or a department's key instead of
@@ -945,6 +949,13 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _task_window_fits_the_model(self) -> Settings:
+        """Restated by scripts/airgap/model_config.py (require_task_window_fits), which also judges LLM_GOAL_COMPACT_AT_TOKENS, as the worker does."""
+        if self.llm_goal_window_tokens and not 65_536 <= self.llm_goal_window_tokens <= self.llm_max_model_len:
+            raise ValueError(f"LLM_GOAL_WINDOW_TOKENS must be 0 or from 65536 to {self.llm_max_model_len}, which is LLM_MAX_MODEL_LEN")
+        return self
+
     def chat_body_limit(self) -> int:
         """The most characters one chat request may hold: the request-size guard, or with
         auto-compact on the characters a chat of that many tokens can have. Of several served
@@ -1222,12 +1233,8 @@ class Settings(BaseSettings):
 
     def reasoning_depth_effort(self, depth: ReasoningDepth) -> ReasoningEffort | None:
         """The effort of a request's answer depth; standard: None (path default)."""
-        if depth == "standard":
-            return None
-        named = self.llm_reasoning_effort_quick if depth == "quick" else self.llm_reasoning_effort_thorough
-        if named in ("lowest", "highest"):
-            return self.reasoning_efforts()[0 if named == "lowest" else -1]
-        return cast(ReasoningEffort, named)
+        return cast("ReasoningEffort | None", depth_effort(
+            depth, self.reasoning_efforts(), self.llm_reasoning_effort_quick, self.llm_reasoning_effort_thorough))
 
     def offers_mode(self, name: Literal["research", "coding"]) -> bool:
         """Whether this model answers in a mode the site has on: LLM_MODES only narrows."""
@@ -1354,6 +1361,13 @@ class Settings(BaseSettings):
     goals_token: str | None = None
     goals_store_path: str = "/data/goals.sqlite3"
     goals_search_url: str = ""
+    # What a goal reads of a file is kept with it and looked at there (ADR-0029, decision 11; goals/copies.py).
+    goals_keep_reads: bool = False
+    goals_model: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,31})?$")  # the id of the served model that works on goals; empty: the first
+    # Of each served model (goals/limits.py): the tokens of its window that a goal may use, 0: all of it up to 262,144; and those at which the
+    # conversation is compacted, 0: as late as it can be.
+    llm_goal_window_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    llm_goal_compact_at_tokens: int = Field(default=0, ge=0, le=900_000)
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

@@ -23,7 +23,12 @@ from rosetta.agent.answer import (
     parse_answer,
     priced_excerpt_tokens,
 )
-from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError, VllmTokenizer
+from rosetta.agent.tokenizer import (
+    FallbackTokenizer,
+    PromptWindowExceededError,
+    VllmTokenizer,
+    estimate_tokens,
+)
 from rosetta.config import Settings
 from rosetta.ingest.chunk import UnitSpan, units_for_text
 from rosetta.ingest.ibm_pdf import ParsedDoc
@@ -1752,6 +1757,27 @@ def test_a_last_exchange_over_the_window_keeps_its_code_and_marks_what_it_lost()
     assert script in reply and 2 * len(script) < len(reply) < len(chat[1].content)
     assert reply.count("omitted to fit the model window") == 2
     assert "Line 120 gives ASMA044E" in made.messages[-1].content and made.evidence.entries
+
+
+@pytest.mark.parametrize("summary", [None, "Goal: " + "restart the region " * 500], ids=["whole-chat", "summarised"])
+def test_a_prompt_knows_how_much_of_it_is_manuals_conversation_and_live_reads(summary):
+    """Each part is priced as it stands in the messages: what was cut or left out does not count, the summary is conversation."""
+    from rosetta.agent.live_state import ZosObservation
+
+    chat = [ChatMessage(role=r, content=c) for r, c in (
+        ("user", "OLD " * 900), ("assistant", "OLD " * 900), ("user", "Why?"), ("assistant", "REPLY " * 1000), ("user", "NOW " * 50))]
+    read = ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z", body="READ " * 2000)
+    hits = [_hit("manual text " * 1000, index=f"c{n}", page=str(n)) for n in range(3)]
+    made = build_chat_messages(chat, hits, tokenizer=FallbackTokenizer(), zos=read, earlier_chat=summary, settings=Settings(
+        **settings_kw(llm_max_model_len=262_144, chat_max_prior_turn_chars=60_000, chat_compact_at_tokens=32_000 if summary else 0)))
+    prompt = "\n".join(m.content for m in made.messages)
+    held = {word: prompt.count(word) for word in ("manual text ", "OLD ", "REPLY ", "restart the region ", "READ ")}
+    assert held["READ "] == 2000 and held["manual text "] and bool(held["restart the region "]) == bool(summary)
+    parts = made.parts
+    assert parts.manuals == pytest.approx(2 * held["manual text "], abs=150)
+    assert parts.conversation == pytest.approx(held["OLD "] + held["REPLY "] + 3 * held["restart the region "], abs=150)
+    assert parts.live == pytest.approx(held["READ "], abs=150)
+    assert parts.whole == sum(estimate_tokens(m.content) for m in made.messages)
 
 
 @pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 30), (262_144, 235_000, 10)])

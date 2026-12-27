@@ -2,7 +2,7 @@
 The repository files are the only Function source (ADR-0007 V2): each ships with
 its sha256 annotation; the installers refuse a mounted Pipe, rating Action or
 prompt file whose hash differs (the purge script is annotated only). The rating Action is mounted only with ratings on; the installer
-removes it when it is not.
+removes it when it is not. The commands for tasks are mounted only with goals on.
 */ -}}
 {{- if include "rosetta.openwebuiEnabled" . }}
 {{- $pipe := .Files.Get "files/openwebui/docs_pipe.py" }}
@@ -13,6 +13,7 @@ removes it when it is not.
 {{- $action := .Files.Get "files/openwebui/rating_action.py" }}
 {{- $prompts := .Files.Get "files/openwebui/prompts.json" }}
 {{- $promptsInstaller := .Files.Get "files/openwebui/provision_prompts.py" }}
+{{- $goalPrompts := ternary (.Files.Get "files/openwebui/goal_prompts.json") "" (eq (include "rosetta.goals" .) "true") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -30,6 +31,9 @@ metadata:
     {{- end }}
     rosetta/shared-prompts-sha256: {{ sha256sum $prompts | quote }}
     rosetta/provision-prompts-sha256: {{ sha256sum $promptsInstaller | quote }}
+    {{- if $goalPrompts }}
+    rosetta/goal-prompts-sha256: {{ sha256sum $goalPrompts | quote }}
+    {{- end }}
 data:
   docs_pipe.py: {{ $pipe | quote }}
   provision_pipe.py: {{ $installer | quote }}
@@ -40,4 +44,7 @@ data:
   {{- end }}
   prompts.json: {{ $prompts | quote }}
   provision_prompts.py: {{ $promptsInstaller | quote }}
+  {{- if $goalPrompts }}
+  goal_prompts.json: {{ $goalPrompts | quote }}
+  {{- end }}
 {{- end }}
