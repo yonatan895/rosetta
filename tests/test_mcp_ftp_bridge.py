@@ -36,10 +36,20 @@ from hypothesis import strategies as st
 from rosetta import zos_names
 from rosetta.agent import live_state
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, ftp_backend, name_forms, refused_names, server, site_probe
+from rosetta.mcp import (
+    bridge,
+    ftp_backend,
+    name_forms,
+    program_text,
+    refused_names,
+    server,
+    site_probe,
+)
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.probe_receipt import Receipt, ReceiptError
+from rosetta.program_reader import child
 from tests import helpers_redaction_props as props
+from tests.load_modules import load_module
 
 
 class FakeFTP:
@@ -2198,6 +2208,78 @@ def test_a_session_sends_no_more_commands_of_a_kind_that_z_os_refused() -> None:
         ftp.quit()
         assert srv.received_commands[2:-1] == [command for command, _, sent in steps if sent]
     assert told == [(command, reply if reply[0] == "2" else f"refused: {reply}") for command, reply, _ in steps]
+
+
+def _calls(*names: str) -> bytes:
+    """A program that calls each of these by a name that the binder left open."""
+    at = (6 + 6 * len(names) + 6 + 3) // 4 * 4
+    code = "90ECD00C 05C0" + "".join(f"58F0C{at - 6 + 4 * n:03X} 05EF" for n in range(len(names))) + "98ECD00C 07FE"
+    return load_module({"MAIN": bytes.fromhex(code).ljust(at, b"\0") + bytes(4 * len(names))}, {at + 4 * n: name for n, name in enumerate(names)})
+
+
+def _load_library(name: str, *members: str) -> dict[str, bytes]:
+    """What the server sends for a load library's entry and for the lists of its members."""
+    rows = {one: f"{one:<8} 000008   000012          00 FO           RN RU            31    ANY" for one in members}
+    asked = {f"LIST '{name}'": ["Volume Unit    Referred Ext Used Recfm Lrecl BlkSz Dsorg Dsname", f"WRK001 3390   2026/12/20  1   15  U 0 32760  PO  {name}"],
+             **{f"LIST '{name}({pattern})'": [" Name      Size     TTR   Alias-of AC --------- Attributes --------- Amode Rmode", *shown]
+                for pattern, shown in {"*": [*rows.values()], **{f"{one}*": [row] for one, row in rows.items()}}.items()}}
+    return {command: "".join(f"{line}\r\n" for line in lines).encode() for command, lines in asked.items()}
+
+
+def _mapped(srv: _MiniFTPSServer, monkeypatch, cfg: FTPConfig | None = None, tool: str = "zos_program_map", **asked: object) -> tuple[str, FTPConfig]:
+    monkeypatch.setattr(program_text, "read_apart", lambda data, order, within_s, **_: child.answer(data, **order, seconds=within_s))
+    cfg = cfg or _config(host="127.0.0.1", port=srv.port, timeout_s=1.0, program_reader=True, program_map=True, dataset_allowlist=(), security_product_decides=("datasets",), listing_max_lines=4)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": asked, "_meta": {server.CALLER_META: "a" * 64}}}
+    return _said(server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]), cfg
+
+
+_NOT_FOR_YOU = b"550 RETR fails: User not authorized.\r\n"
+
+
+def test_a_map_tells_and_counts_as_refused_only_what_z_os_refused(monkeypatch) -> None:
+    """After "not authorized" the session answers for z/OS (the test above): the map then asks for no more, and says that."""
+    libraries = {**_load_library("A.LOAD", "QTSTA"), **_load_library("B.LOAD", "QTSTB"), **_load_library("C.LOAD", "QTSTC", "QTSTD")}
+    held = {**libraries, "RETR 'A.LOAD(QTSTA)'": _calls("QTSTB", "QTSTC", "QTSTD"), "RETR 'C.LOAD(QTSTC)'": _calls()}
+    with _MiniFTPSServer(text=held, replies={"RETR 'B.LOAD(QTSTB)'": _NOT_FOR_YOU}) as srv:
+        text, cfg = _mapped(srv, monkeypatch, library="A.LOAD", member="QTSTA", libraries=["B.LOAD", "C.LOAD"])
+        assert "CALL QTSTB, left open, at MAIN+000A ? -> not followed: z/OS did not give it: for example it does not exist, or the z/OS user may not read it\n" in text
+        for name, at in (("QTSTC", "0010"), ("QTSTD", "0016")):
+            assert f"CALL {name}, left open, at MAIN+{at} ? -> not followed: not asked for: z/OS refused another name in this session\n" in text, text
+        assert [one.refused for one in cfg.refused_names._charged] == [True]
+        text, _ = _mapped(srv, monkeypatch, cfg, "zos_program_text", library="C.LOAD", member="QTSTC")
+        assert "QTSTC: a load module of" in text and [one.refused for one in cfg.refused_names._charged] == [True], text
+
+
+def test_a_refused_list_ends_the_lists_of_a_map_and_not_its_reads(monkeypatch) -> None:
+    held = {**_load_library("A.LOAD", "QTSTA", "QTSTC"), "RETR 'A.LOAD(QTSTA)'": _calls("QTSTB", "QTSTC"), "RETR 'A.LOAD(QTSTC)'": _calls()}
+    with _MiniFTPSServer(text=held, replies={"LIST 'B.LOAD'": _NOT_FOR_YOU}) as srv:
+        text, cfg = _mapped(srv, monkeypatch, library="A.LOAD", member="QTSTA", libraries=["A.LOAD", "B.LOAD", "C.LOAD"])
+        assert not [one for one in srv.received_commands if "C.LOAD" in one] and [one.refused for one in cfg.refused_names._charged] == [True]
+    for said in ("Not searched: B.LOAD, z/OS did not give it: ", "Not searched: C.LOAD, not asked for: z/OS refused another name in this session.",
+                 "CALL QTSTB, left open, at MAIN+000A ? -> not followed: not asked for: z/OS refused", "CALL QTSTC, left open, at MAIN+0010 ? -> 2\n"):
+        assert said in text, text
+
+
+def test_a_list_over_the_limit_of_lines_does_not_end_a_map(monkeypatch) -> None:
+    """Its rest is taken and dropped, so that the one session goes on: it asks for the names that are called."""
+    held = {**_load_library("A.LOAD", "QTSTA", "QTSTB", "QTSTC", "QTSTD", "QTSTE"), **_load_library("B.LOAD", "QTSTX"),
+            "RETR 'A.LOAD(QTSTA)'": _calls("QTSTE", "QTSTX"), "RETR 'A.LOAD(QTSTE)'": _calls(), "RETR 'B.LOAD(QTSTX)'": _calls()}
+    with _MiniFTPSServer(text=held, replies={"LIST 'A.LOAD(QTSTX*)'": b"550 No members found.\r\n"}) as srv:
+        text, _ = _mapped(srv, monkeypatch, library="A.LOAD", member="QTSTA", libraries=["A.LOAD", "B.LOAD"])
+        assert "MAIN+000A ? -> 2\n" in text and "MAIN+0010 ? -> 3\n" in text and srv.connections == 1 and "ABOR" not in srv.received_commands, text
+
+
+def test_the_rest_of_a_long_list_is_taken_only_while_there_is_time() -> None:
+    class Endless(FakeFTP):
+        def retrlines(self, cmd: str, callback) -> str:
+            for number in range(5000):
+                callback(f"M{number}")
+            return "250 List completed successfully."
+
+    now, ftp = itertools.count(), Endless()
+    session = ftp_backend.FTPSession(ftp, _config(listing_max_lines=1000), clock=lambda: next(now))
+    listing = session.list_members("A.LOAD", None, until=1500)
+    assert listing.stopped and len(listing.rows) <= 1000 and ftp.aborted and next(now) < 1510
 
 
 def test_logon_free_connectivity_probe_never_sends_credentials(certs) -> None:
@@ -4532,7 +4614,7 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
     # Closed read-only protocol surface: no write, submit, TSO or console methods.
     assert {name for name, value in vars(backend.ZosBackend).items() if inspect.isfunction(value) and not name.startswith("_")} == {
         "describe_dataset", "list_members", "list_datasets", "read_dataset", "stream_dataset", "stream_file", "read_uss", "list_jobs",
-        "describe_job", "stream_spool", "close"}
+        "describe_job", "stream_spool", "stopped", "close"}
     assert isinstance(MockZosBackend(), backend.ZosBackend)
     assert isinstance(ftp_backend.FTPSession(FakeFTP(), _config()), backend.ZosBackend)
 

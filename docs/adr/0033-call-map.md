@@ -14,12 +14,19 @@
    [the limit of refused names](../deploy.md#zos-no-lists). There is no list of programs or libraries that it leaves out. New is that it lists the members of the libraries named, also where
    `member_list` is not offered; the map tells of a list only whether a program that is called stands in it.
 3. **Where a program is looked for.** In the libraries that the request names, up to 8, and in the first program's own, in that order. The map cannot know the STEPLIB or the link list
-   of a job, and names the libraries it searched. It lists each library once and reads only what stands in the list; of a list that was cut it asks for the one name. After one program that
-   z/OS refuses, no other one of that library is asked for, and after a session that broke nothing at all.
+   of a job, and names the libraries it was given and those it did not search. It lists each library once and reads only what stands in the list; of a list that was cut it asks for the one
+   name, in the same session.
+
+   Only what z/OS refused is told and counted as refused. After that no other program of that library is asked for; over FTP, after "not authorized", none in this session. After a session
+   that broke nothing is asked for. Each program left out for that has a reason of its own.
 4. **Each program once,** so that loops end. At most 20 programs. No further one is begun when the time of the call is nearly over. One session, one program after the other, each in the
    process of ADR-0030, whose text for an unchanged program is given again (decision 9 there).
-5. **What is told as certain** is what stands in the program: a call by an address constant, a literal. Of a call by a field only the names are told that the program itself puts there, with
-   `?`. "Called by" counts the programs of this map, and the map says so. A call that is not followed stays in it, with the reason.
+5. **What is told as certain** is what stands in the program: a call of an address in the module, which stays in it, and a literal name that is looked for when the program runs. The kind of
+   call decides, not the name alone. `?` have a name that the binder left open, which has no address and is looked for by its name; the names that a program puts into a field; and a program
+   found behind a library that could not be searched.
+
+   "Called by" counts the programs of this map, with `?` where no certain call leads there. A call that is not followed stays in the map, with the reason, and a section that was not read to
+   its end is named. A map that left anything out reads `truncated`.
 6. **What a program does not hold** is not guessed: DB2 tables stand in the DBRM and in DB2, so the map gives the DBRM. The run-time libraries, CICS and DB2 are named on one line and not followed.
 
 *Refused:* a stored map of the whole site (it would be old, and shared between people with different rights); reading in several sessions at once (the site's limit of sessions is for

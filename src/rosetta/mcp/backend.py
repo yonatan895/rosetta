@@ -218,10 +218,11 @@ type StreamEnd = Literal["complete", "stopped", "deadline"]
 class DirectoryBackend(Protocol):
     """Read-only directory reads of the one z/OS system behind the bridge. Names arrive
     validated and canonical (upper case, no quotes); the prefix is None or 1 to 8 member
-    characters. Raise ``SourceNotFound`` for a missing or unreadable name; any other
+    characters. With ``until``, on the clock of the session, a list over the limit of lines is taken to its end, but
+    not longer, so that the session goes on. Raise ``SourceNotFound`` for a missing or unreadable name; any other
     exception is mapped to a stable code above."""
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing: ...
 
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
@@ -243,7 +244,7 @@ class ZosBackend(Protocol):
 
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing: ...
 
     def list_datasets(self, pattern: str) -> DatasetListing: ...
 
@@ -302,6 +303,11 @@ class ZosBackend(Protocol):
     ) -> StreamEnd:
         """The bytes of one z/OS UNIX file as they are, sent as ``stream_dataset`` sends them, for the reader
         of Java classes alone (ADR-0031)."""
+        ...
+
+    def stopped(self, what: Literal["LIST", "RETR"]) -> bool:
+        """Whether this session sends z/OS no further list, or no further read of a data set, since z/OS said "not authorized"
+        to one. What is asked for then gets that same answer, which says nothing of its name."""
         ...
 
     def close(self) -> None:

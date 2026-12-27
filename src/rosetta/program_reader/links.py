@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from typing import Any, Final
 
-from rosetta.program_reader.enterprise_cobol.views import Link
+from rosetta.program_reader.enterprise_cobol import is_yours
+from rosetta.program_reader.enterprise_cobol.views import HERE, OPEN, Compiled, Link
 from rosetta.program_reader.load_module import Section
 from rosetta.program_reader.text import Text, maker
 
@@ -19,29 +21,44 @@ FACTS_MAX: Final = 300  # of one section, each kind
 SECTIONS_MAX: Final = 200
 _BY_SERVICE: Final = re.compile(r"(LINK|XCTL|LOAD|ATTACH)(?: '([^']*)')?( \(at first\))?")
 _DYNAMIC: Final = "run-time routine COBVEC+100"  # of COBOL: a CALL by the name in a field
+type _OfCobol = tuple[list[Link], list[str], bool]  # its calls, its files, and whether some can be missing
 
 
 def told(t: Text, until: float) -> tuple[str, bool]:
-    """The facts as JSON, and whether every section was looked through."""
+    """The facts as JSON, and whether every section was looked through to its end."""
     m = t.m
     own = [s for s in m.sections.values() if not s.common and not (s.name.startswith(RUN_TIME) and s.length)]
-    looked, left = t.look(own[:SECTIONS_MAX], until)
+    of_cobol: dict[int, _OfCobol] = {}
+    late = set[int]()
+
+    def follow(s: Section) -> None:
+        if (answer := t.told(s, _ask)) is not None:
+            of_cobol[s.number] = answer
+        elif is_yours(m, s) and t.until is not None and time.monotonic() > t.until:
+            late.add(s.number)
+        else:
+            t.flow(s.number)
+
+    looked, left = t.look(own[:SECTIONS_MAX], until, follow)
     left += own[SECTIONS_MAX:]
     sections, seen = [], set[str]()
     for s in looked:
-        found = list(_of_cobol(t, s) or _of_instructions(t, s))
-        seen |= {one.to for one in found}
-        files = t.told(s, lambda one: [file for view in one.views for file in view.files]) if t.as_cobol(s.number)[0] else None
-        if files is None:
+        if (cobol := of_cobol.get(s.number)) is not None:
+            found, files, unread = cobol
+        elif unread := s.number in late:
+            found, files = [], []
+        else:
+            unread = is_yours(m, s)  # the reader for COBOL does not understand it, and a name in a field is not seen then
             words = t.cobol(s.number)
+            found = list(_of_instructions(t, s))
             files = [*(words.files if words else ()), *(t.dcb(d) for d in sorted(t.dcbs) if s.holds(d))]
+        if unread:
+            left.append(s)
+        seen |= {one.to for one in found if one.way == OPEN}
         sections.append({"name": s.name, "made": maker(s.compilers[0]).partition(" (")[0] if s.compilers else "",
                          "links": [list(one) for one in found[:FACTS_MAX]], "files": [_file(one) for one in files[:FACTS_MAX]],
                          "more": max(len(found) - FACTS_MAX, 0) + max(len(files) - FACTS_MAX, 0)})
-    inside = sorted({s.name for s in m.sections.values() if s.name} | {name for name, _ in m.labels.values()})
-    needs = sorted(set(m.externals.values()) - seen)
-    return json.dumps({"sections": sections, "inside": inside[:SECTIONS_MAX * 10], "needs": needs[:FACTS_MAX],
-                       "left": [s.name for s in left][:SECTIONS_MAX]}), not left
+    return json.dumps({"sections": sections, "needs": sorted(set(m.externals.values()) - seen), "left": [s.name for s in left]}), not left
 
 
 def _file(said: str) -> str:
@@ -54,10 +71,9 @@ def _file(said: str) -> str:
     return said
 
 
-def _of_cobol(t: Text, s: Section) -> list[Link] | None:
-    if not t.as_cobol(s.number)[0]:
-        return None
-    return t.told(s, lambda one: [link for view in one.views for link in view.links()]) or []
+def _ask(one: Compiled) -> _OfCobol:
+    return ([link for view in one.views for link in view.links()], [file for view in one.views for file in view.files],
+            any(view.unread() for view in one.views))
 
 
 def _of_instructions(t: Text, s: Section) -> Iterator[Link]:
@@ -80,11 +96,10 @@ def _of_instructions(t: Text, s: Section) -> Iterator[Link]:
             if said == _DYNAMIC:
                 yield Link("CALL", "", "a field", at - s.at, False)
         elif value and value[0] == "ext" and value[1] in outside:
-            yield Link("CALL", str(value[1]), at=at - s.at, sure=sure)
-        elif value and value[0] == "at":
-            there = t.m.section_at(value[1])
-            if there is not None and there.number != s.number:
-                yield Link("CALL", t.entries.get(value[1], there.name), at=at - s.at, sure=sure)
+            yield Link("CALL", str(value[1]), at=at - s.at, sure=sure, way=OPEN)
+        elif value and value[0] == "at" and (there := t.m.section_at(value[1])) is not None:
+            if there.number != s.number:
+                yield Link("CALL", t.label(value[1], s), at=at - s.at, sure=sure, way=HERE)
         elif ", file " not in (called := t.called(value, s, f)):
             yield Link("CALL", "", called, at - s.at, sure)
 

@@ -289,14 +289,14 @@ class FtpDirectory:
         self._forms = forms
         self._use = use
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         pattern = f"{prefix}*" if prefix else "*"
 
         def send(name: str) -> MemberListing:
             command = f"LIST {name}"
             with NameCommand(self._ftp, command) as watch:
                 lines, stopped = self._list(
-                    command, self._max_lines, stop=True, members=True, on_line=watch.data
+                    command, self._max_lines, stop=until is None, members=True, on_line=watch.data, until=until
                 )
             return parse_member_listing(lines, stopped=stopped)
 
@@ -383,10 +383,11 @@ class FtpDirectory:
         stop: bool,
         members: bool = False,
         on_line: Callable[[], None] | None = None,
+        until: float | None = None,
     ) -> tuple[list[str], bool]:
         """At most ``cap`` lines of one listing. With ``stop`` a longer listing is aborted (the
-        session ends after it); without, the rest is received and dropped, so the session
-        stays in step for a read that follows."""
+        session ends after it), and so is one that sends lines past ``until``; without, the rest is
+        received and dropped, so the session stays in step for a read that follows."""
         lines: list[str] = []
         overflow = False
 
@@ -394,6 +395,8 @@ class FtpDirectory:
             nonlocal overflow
             if on_line is not None:
                 on_line()
+            if until is not None and self._clock() > until:
+                raise _LineCeiling
             if len(lines) < cap:
                 lines.append(line)
                 return
@@ -1060,10 +1063,13 @@ class FTPSession:
         except Exception as exc:
             raise translate_ftp_error(exc) from exc
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+    def stopped(self, what: Literal["LIST", "RETR"]) -> bool:
+        return (what, "FILETYPE=SEQ") in getattr(self.ftp, "refused", ())  # kept by `_stop_after_a_refusal`
+
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         try:
-            return ftp_directory(self.ftp, self.config, self.name_use).list_members(
-                library, prefix
+            return ftp_directory(self.ftp, self.config, self.name_use, self.clock).list_members(
+                library, prefix, until=until
             )
         except ZosBackendError:
             raise

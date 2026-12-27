@@ -732,6 +732,12 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=[_read("LAB1.SECRET(PAY)"), _read(_NIGHT)]), _THIRD, _ANSWER,
         zowe_mcp_security_product_decides="datasets")
     assert ran.reads == [_NIGHT] and "its name stands in no text that is held" in ran.prompts[1]
+    # Of a call map each library must have been named, not the program's alone.
+    maps = [{"tool": "zos_program_map", "args": {"library": "LAB1.JCL", "member": "PAY", "libraries": [library]}} for library in ("LAB1.SECRET", "LAB1.MORE")]
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=maps), _THIRD, _ANSWER, message=f"investigate Why did {_NIGHT} fail? See LAB1.MORE.", zowe_mcp_security_product_decides="datasets",
+        catalogue=("dataset_read", "zos_program_map"), tool_research_tools="dataset_read", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
+    assert len(ran.reads) == 1 and "LAB1.MORE" in ran.reads[0] and "its name stands in no text that is held" in ran.prompts[1]
     # What the log of the round before says was read counts as named, with any member of its library.
     first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
     ran = await _investigate(
