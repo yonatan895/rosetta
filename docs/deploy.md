@@ -2405,8 +2405,8 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
 
 **Way back.** Deploy the earlier release from its own folder with its own `airgap.env` and its own copies of the files that it
 names. The new `airgap.env` does not fit it: a gateway without its retired keys, `OPENWEBUI_IDP_CA_FILE` beside a Team model, or
-a key that only the new release knows, each stops it before any change. With `oidc` a gateway's file needs its `auth` block. The
-Team models answer again when their rows and the Secret keys are still there.
+a key that only the new release knows, each stops it before any change. With `oidc` a gateway's file needs its `auth` block, with
+`bearer` its Secret needs `bearer-secret`, also without Team models. Those answer again when their rows and Secret keys are still there.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
