@@ -1,6 +1,6 @@
 # ADR-0012: Read-only z/OS dataset reads (and opt-in JES reads) over FTP for the Docs chat (pilot)
 
-- **Status:** accepted 2026-12-09, last amended 2026-12-26. Reads are off until a site turns them on by the steps of D8.
+- **Status:** accepted 2026-12-09, last amended 2026-12-27. Reads are off until a site turns them on by the steps of D8.
   On 2026-12-19 the maintainer confirmed how the build reads D3 (d) and (e), D6 and G2.
   A part marked (proposed) is built and waits for the maintainer. This shorter wording changes no decision (proposed).
 - **Owners:** what the agent does with a read: [agent.md](../agent.md#source-observations). Settings and the site's
@@ -120,6 +120,9 @@ typing errors would stop everybody); a separate switch (one more key that can co
 - `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job, by its name or the number that JES gave it (proposed).
 - Another file only under a DD name that the site lists (2026-12-26, D3). Of several with one name none is read before
   it is chosen from their list with the steps: the first can be the dump of a step that did not fail.
+- A read of either log first says how each step ended (proposed 2026-12-27), from the messages of the initiator, which are
+  the same under JES2 and JES3. It takes no further transfer. It gives codes and counts, never a cause or a judgement,
+  and always how much of the file it rests on, since a missing line would otherwise read as "nothing failed".
 - A job is checked against the site's prefixes of job names and owners, by what JES itself lists, before its log is
   read; or the security product decides, as above.
 - What a list left out is counted and said, and the result is then a part (2026-12-23). A completion that the bridge

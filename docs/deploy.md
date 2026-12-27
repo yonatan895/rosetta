@@ -1902,7 +1902,7 @@ change the Secret, then restart the agent and that gateway.
 
 <a id="tool-research-job-tools"></a>
 **The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
-`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines. They never list jobs by a pattern and never
+`JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines, with [how each step ended](agent.md#step-ends) before it. They never list jobs by a pattern and never
 change a job.
 
 To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read

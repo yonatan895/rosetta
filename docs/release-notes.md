@@ -4768,3 +4768,11 @@ Nothing is removed from the extension surface.
 - You do nothing if you do not want it. The gateway's start-up line then counts thirteen tools (`agent_tools`), not six, and a refusal names thirteen.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 A read of a job's log first says how each step ended (proposed 2026-12-27)
+
+- For sites with `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`: before the log stand its steps with return code, abend or "not executed", and [how much of the file this rests on](agent.md#step-ends).
+- These lines take their room from the same limit, at most 2,000 bytes. z/OS sends nothing more than before.
+- You do nothing.
+
+Nothing is removed from the extension surface.

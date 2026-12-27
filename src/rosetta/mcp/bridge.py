@@ -90,6 +90,7 @@ from rosetta.mcp.name_forms import (
     check_form,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
+from rosetta.mcp.step_ends import ROOM_BYTES, StepEnds
 from rosetta.program_reader import asked as program_request
 from rosetta.program_reader.java import asked as java_request
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -1036,10 +1037,10 @@ def frame_untrusted_observation(
     return f"{header}\n{safe_body}{OBS_END_MARKER}"
 
 
-def _spool_budget(max_bytes: int) -> tuple[int, int, int]:
+def _spool_budget(max_bytes: int, stated: int = 0) -> tuple[int, int, int]:
     """(body B, head H, tail T) UTF-8 byte budgets; B leaves FRAME_RESERVE_BYTES of max_bytes
-    for the frame (half the cap when the cap is under twice the reserve)."""
-    body = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2)
+    for the frame (half the cap when the cap is under twice the reserve) and what `stated` takes."""
+    body = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2) - stated
     head = body // SPOOL_HEAD_DIVISOR
     return body, head, body - head
 
@@ -1230,6 +1231,13 @@ def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str
     return _neutralized_part(lead + _redact_zos_text(rest, leading=True))
 
 
+def steps_told(ends: StepEnds, config: FTPConfig, *, running: bool, files: int = 1) -> list[str]:
+    """What a read of a job's log says first, in at most half of its room even where that is very small."""
+    room = _spool_budget(config.max_bytes)[0]
+    said = ends.lines(min(ROOM_BYTES, room // 4), running=running, files=files)
+    return _keep_first_lines("\n".join(said), room // 2).splitlines()
+
+
 def _join_window(head: str, marker: str, tail: str) -> str:
     if head and not head.endswith("\n"):
         head += "\n"
@@ -1237,12 +1245,12 @@ def _join_window(head: str, marker: str, tail: str) -> str:
 
 
 def _spool_window(
-    capture: _SpoolCapture, encoding: str, max_bytes: int
+    capture: _SpoolCapture, encoding: str, max_bytes: int, stated: int = 0
 ) -> tuple[str, dict[str, Any], str | None]:
     """Assemble a spool read into (body, structured fields, header facts); with a gap, head
     and tail are screened apart so no redaction crosses the cut; every part is neutralized
     before it is measured, then trimmed to H and T."""
-    body_budget, head_budget, tail_budget = _spool_budget(max_bytes)
+    body_budget, head_budget, tail_budget = _spool_budget(max_bytes, stated)
     head_raw = bytes(capture.head)
     tail_raw = b"".join(capture.tail)
     if capture.complete and not capture.evicted:
@@ -2106,7 +2114,8 @@ def jes_spool_read(
     prefixes and the DDNAME from ``backend.describe_job`` before any spool read. Named by its
     spool id or, instead, by its DD name (``JESMSGLG`` or ``JESYSMSG``), whose id is taken
     from the same table (the lowest id of that DD). Returns a
-    start-and-end window (``_spool_window``) within ``max_bytes``; ``structuredContent``
+    start-and-end window (``_spool_window``) within ``max_bytes``, after what ``StepEnds`` says of
+    the job's steps from every byte that came; ``structuredContent``
     carries ``truncated``, ``window`` and byte counts."""
     cfg = _resolve_config(backend, config)
     try:
@@ -2148,18 +2157,25 @@ def jes_spool_read(
             head_only=byte_count is not None and byte_count > cfg.spool_stream_max_bytes,
             keys=_OpenKey(cfg.encoding),
         )
+        ends = StepEnds(detail.job.name, ddname, cfg.encoding)
         stream_res = backend.stream_spool(
             detail.job.job_id.upper(),  # the server's own spelling
             sid,
-            capture.accept,
+            ends.watching(capture.accept),
             deadline=active_clock() + cfg.spool_stream_max_s,
             timeout_s=cfg.timeout_s,
             clock=active_clock,
         )
         capture.complete = stream_res.complete
-        body, fields, window = _spool_window(capture, cfg.encoding, cfg.max_bytes)
+        ends.finish(whole=stream_res.complete)
+        stated = steps_told(ends, cfg, running=detail.job.status.upper() == "ACTIVE",
+                            files=sum(dd == ddname for dd, _ in spool_dds.values()))
+        before = "".join(f"{line}\n" for line in stated)
+        body, fields, window = _spool_window(capture, cfg.encoding, cfg.max_bytes, _utf8_len(before))
+        if stated:
+            fields["stated"] = len(stated)  # the lines before those of the file
         framed = frame_untrusted_observation(
-            body, tool="jes_spool_read", target=f"{jid}.{sid}({ddname})", window=window
+            before + body, tool="jes_spool_read", target=f"{jid}.{sid}({ddname})", window=window
         )
         return {
             "content": [{"type": "text", "text": framed}],
