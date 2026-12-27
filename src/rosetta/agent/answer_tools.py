@@ -840,19 +840,34 @@ def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
     return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
 
 
-_ASKED_WORDS_RE: Final = re.compile(r'\btext[= ]"(?:[^"\\]|\\.)*"')
+# The project of a read as an earlier answer or round names it: the first word of its target, or of its line in the list.
+_READ_BEFORE_RE: Final = re.compile(r"(?:- GitLab \w+ )?project=(\S+)")
 
 
-def project_named(read: SourceRead, held: Sequence[str]) -> bool:
-    """Whether the project of a GitLab read stands in `held`, in any case: alone, before more of a path, or in
-    an address of GitLab, but never as the end of a longer path, which is another project. Asked only where the
-    search for projects is offered, so that a path the model supposes is looked up and not tried. The words that
-    the model searched for stand in a list's own line (`text="..."`) and name nothing."""
-    if "project" not in read.sent:
-        return True
+@dataclass(frozen=True, slots=True)
+class NamingTexts:
+    """The texts in which the path of a GitLab project counts as named, the one list for a chat, an investigation
+    and a goal: a field for each kind, and none for a word of the model. Its requests, notes, files and replies
+    name nothing, also where a line of ours repeats them."""
+
+    users: Sequence[str]  # what the user typed
+    sources: Iterable[str] = ()  # passages of the manuals, and of each read the lines of its source (`own_text`)
+    site_map: str = ""  # the operator's
+    # Reads that an earlier answer or round lists. Of each only the project counts, which had to be named for it.
+    read_before: Iterable[str] = ()
+
+    def all(self) -> list[str]:
+        before = (found[1] for one in self.read_before if (found := _READ_BEFORE_RE.match(one)))
+        return [*self.users, *self.sources, self.site_map, *before]
+
+
+def project_named(read: SourceRead, held: NamingTexts) -> bool:
+    """Whether the project of a GitLab read stands in one of the texts, in any case: alone, before more of a path,
+    or in an address of GitLab, but never as the end of a longer path, which is another project. Asked only where
+    the search for projects is offered, so that a path the model supposes is looked up and not tried."""
     path = re.escape(read.sent["project"])
     named = re.compile(rf"(?:(?<![\w./-])|://[^\s/]+/){path}(?![\w-]|\.(?!git\b)\w)", re.IGNORECASE | re.ASCII)
-    return any(named.search(_ASKED_WORDS_RE.sub(" ", text)) for text in held)
+    return any(named.search(text) for text in held.all())
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -1269,8 +1284,8 @@ async def run_tool_research(
     refused, none for a screen's trap) does not end the loop while another step and stage time
     remain: the next planning prompt states each such step of the turn (`no_call_section`) and the
     loop plans once more. Not twice in a row: a second such step ends the loop under its own
-    reason, and so does a replan that ends before its planning call is made. A refused read is
-    then recorded at one read per step too.
+    reason, and so does a replan that ends before its planning call is made. Each refused
+    request is recorded once with its step and reason, whatever the keys.
     With `tool_research_guidance_enabled` (ADR-0017, amendment of 2026-12-23) the
     planner is shown the site's names that fit and, for each request that brought nothing, what
     was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
@@ -1754,11 +1769,11 @@ async def run_tool_research(
             unlisted = (any(name in DATASET_TOOLS for name in catalogue)
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
-                       if unlisted or guide is not None or LIST_PROJECTS in catalogue
-                       or any(name in JOB_TOOLS for name in catalogue) else [])
-            if holding and view is not None and view.not_shown:
-                # The newer excerpts this prompt showed name a target as the ones they replaced do.
-                holding += held_text((), view.hits, ())
+                       if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
+            # The newer excerpts this prompt showed name a target as the ones they replaced do.
+            newer = held_text((), view.hits, ()) if view is not None and view.not_shown else []
+            holding += newer if holding else []
+            passages = [*held_text((), held, ()), *newer] if LIST_PROJECTS in catalogue else []
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else "",
                       followed.names() if followed is not None else ""]
@@ -1799,9 +1814,9 @@ async def run_tool_research(
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
                         unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
                     checked = checked.on(system)
-                    if LIST_PROJECTS in catalogue and not project_named(checked, [
-                            *naming, *(earlier if listed_earlier else ()),
-                            guide.map_section(observations) if guide is not None else ""]):
+                    if LIST_PROJECTS in catalogue and "project" in checked.sent and not project_named(checked, NamingTexts(
+                            said or searched, [*passages, *(obs.own_text for obs in observations)],
+                            guide.map_section(observations) if guide is not None else "", earlier if listed_earlier else ())):
                         refusal = "project_not_named"
                     elif unnamed:
                         refusal = "invalid_arguments"
@@ -1836,9 +1851,8 @@ async def run_tool_research(
                             and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"
                             and site_lines.brings_back(asked_for.args))
                     brought_back = brought_back or back
-                    if per_step > 1 or replan or guide is not None or back or refusal == "project_not_named":
-                        refused.append((step, refusal))
-                        note_refused(step, refusal)
+                    refused.append((step, refusal))
+                    note_refused(step, refusal)
                     if guide is not None and refusal in REPLANNED and not back:
                         guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed,
                                       key=no_library)

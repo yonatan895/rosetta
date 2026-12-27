@@ -4787,6 +4787,7 @@ Nothing is removed from the extension surface.
 ## 2026-12-27 An answer says which requests of the model were not carried out (proposed 2026-12-27)
 
 - Below the list of live reads a line can count requests that the agent refused before anything was sent, with the reasons. Until now only the response field `refused_reads` had them.
+- `refused_reads` counts each of them whatever keys are set. Until now it needed a further key.
 - You do nothing. A program that reads the list must accept one more line without a number.
 
 Nothing is removed from the extension surface.

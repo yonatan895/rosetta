@@ -8,7 +8,6 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close
-from rosetta.agent.read_parts import split_lines
 from rosetta.agent.source_result import SourceResult
 from rosetta.goals import texts
 from rosetta.goals.agreement import Rests
@@ -43,11 +42,7 @@ def _packed(text: str) -> str:
 def not_its_own(seen: SourceResult, text: str) -> list[str]:
     """The lines of a read, as the model gets it, that its source did not write: the frame, a count, a note of a connector. They can repeat what
     the model asked for."""
-    own, start = set[str](), 0
-    for number, line in enumerate(split_lines(seen.body), 1):
-        if seen.own_line(number, line, start):
-            own.add(line)
-        start += len(line) + 1
+    own = set(seen.own_lines)
     return [line for line in dict.fromkeys(text.split("\n")) if line not in own]
 
 

@@ -78,8 +78,9 @@ WAY = (*PROPOSES, line(WRONG, RUN), line(call("run_test", {"test": "two keys"}))
 class Script:
     """The model. Which line comes next follows from what it is sent, as with a real one: a request that is made again gets the same."""
 
-    def __init__(self, *lines: Mapping[str, Any] | Callable[[], Mapping[str, Any]], second: Sequence[str] = (SECOND,)) -> None:
-        self.lines, self.second = lines, list(second)
+    def __init__(self, *lines: Mapping[str, Any] | Callable[[], Mapping[str, Any]], second: Sequence[str] = (SECOND,),
+                 note: str = "MY NOTE") -> None:
+        self.lines, self.second, self.note = lines, list(second), note
         self.sent: list[str] = []  # in the conversation, not to the second writer
         self.heard: list[str] = []  # by the second writer
         self.may: list[bool] = []
@@ -99,7 +100,7 @@ class Script:
         self.may.append(may_call)
         self.offered.append([tool["function"]["name"] for tool in tools])
         if messages[-1]["content"] == texts.HANDOVER:
-            return Reply({"content": "MY NOTE"})
+            return Reply({"content": self.note})
         found = self.lines[min(self.said(messages), len(self.lines) - 1)]
         line_ = found() if callable(found) else found
         if not may_call:

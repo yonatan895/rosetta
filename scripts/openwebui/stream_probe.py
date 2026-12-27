@@ -26,7 +26,9 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 KEEPALIVE = b": keepalive"
-LEDGER_HEADER = "Live reads for this answer:"  # answer_tools.LEDGER_HEADER (a test pins the copy)
+# What the agent writes before the model's first word: answer_tools.LEDGER_HEADER and NOT_MADE_START (a test pins the copies).
+LEDGER_HEADER = "Live reads for this answer:"
+NOT_MADE_START = "Requests by the model that were not carried out: "
 KINDS = ("search", "planning", "answering", "read", "compacting", "job")
 STATES = ("started", "done")
 _WORD = re.compile(r"[a-z_]{1,40}")
@@ -145,7 +147,7 @@ class Timeline:
         delta = choice.get("delta")
         content = delta.get("content") if isinstance(delta, dict) else None
         if isinstance(content, str) and content:
-            if not self.parts and content.startswith(LEDGER_HEADER):
+            if not self.parts and content.startswith((LEDGER_HEADER, NOT_MADE_START)):
                 facts["ledger"] = True
             elif self.token_s is None:
                 self.token_s = at

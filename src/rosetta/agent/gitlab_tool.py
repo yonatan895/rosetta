@@ -613,6 +613,10 @@ class GitLabRows(GitLabObservation):
         return "\n".join(str(value) for row in self.body.split("\n")[:self.rows] for value in json.loads(row).values())
 
     @property
+    def own_text(self) -> str:
+        return self.plain if self.records else "\n".join(self.own_lines)
+
+    @property
     def records(self) -> range:
         return range(1, self.rows + 1)
 
