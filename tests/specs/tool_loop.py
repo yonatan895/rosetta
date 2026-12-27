@@ -38,7 +38,7 @@ checks that every rule here decides the outcome of at least one of them.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from tests.specs.checker import Spec, Step
 
@@ -98,6 +98,15 @@ def _struck(cfg: Config, s: State) -> State:
 # Endings this model never produces (see the header): their example tests stay.
 NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
                           "system_not_known", "code_search_refused"})
+
+
+def replace[T](one: T, **changes: object) -> T:
+    """`dataclasses.replace` for the plain classes of this model, whose generality took half the time of an exploration."""
+    if not changes.keys() <= vars(one).keys():
+        raise TypeError(f"no such field: {sorted(changes)}")
+    new = object.__new__(type(one))
+    vars(new).update(vars(one), **changes)
+    return new
 
 
 @dataclass(frozen=True)
@@ -365,13 +374,19 @@ class Outcome:
 
 def runs(cfg: Config) -> Iterator[tuple[tuple[tuple, ...], Outcome]]:
     """Every turn of the configuration: its replies and the outcome the loop must have."""
+    known: dict[State, list[tuple[tuple, State, Effect]]] = {}  # many turns pass through one state
+
+    def moves(s: State) -> list[tuple[tuple, State, Effect]]:
+        if s not in known:
+            known[s] = [(reply, *step(cfg, s, reply)) for reply in replies(cfg, s)]
+        return known[s]
+
     def walk(s: State, script: tuple, effects: tuple) -> Iterator[tuple[tuple[tuple, ...], Outcome]]:
         if s.stop is not None:
             yield script, Outcome(s.stop, s.steps, effects, s.zos + s.gitlab + s.unsent, s.added)
             return
-        for reply in replies(cfg, s):
-            target, effect = step(cfg, s, reply)
-            yield from walk(target, (*script, reply), (*effects, effect))
+        for reply, target, effect in moves(s):
+            yield from walk(target, (*script, reply), (*effects, effect))  # its depth ends a changed model that never stops
     yield from walk(start(cfg), (), ())
 
 

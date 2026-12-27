@@ -42,6 +42,15 @@ def _o2_credentials(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("O2_ENV_FILE", str(path))
 
 
+@pytest.fixture(autouse=True)
+def _short_polls(tmp_path_factory, monkeypatch):
+    """The script looks once a second whether a program it started is up: here ten times a second."""
+    directory = tmp_path_factory.mktemp("polls")
+    (directory / "sleep").write_text(f'#!/bin/sh\n[ "$1" != 1 ] || set -- 0.1\nexec {shutil.which("sleep")} "$@"\n')
+    (directory / "sleep").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}:{os.environ['PATH']}")
+
+
 def _run(extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "LOCAL_STACK_DRYRUN": "1", **(extra_env or {})}
     return subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=False)

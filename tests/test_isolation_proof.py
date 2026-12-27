@@ -404,7 +404,10 @@ class Cluster:
         self.bin.mkdir()
         (root / "oc.py").write_text(STUB)
         stub = self.bin / "oc"
-        stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" -IS "{root / "oc.py"}" "$@"\n')
+        # A proof that starts for real asks some 200 times what an account may do. While the scenario allows no
+        # account anything, the shell gives the stub's answer to that, which spares as many starts of it.
+        stub.write_text('#!/bin/sh\n[ -e "$0.none-may" ] && case "$*" in *--list*) ;; "auth can-i "*" --as="*) echo no; exit 1 ;; esac\n'
+                        f'exec "{sys.executable}" -IS "{root / "oc.py"}" "$@"\n')
         stub.chmod(0o755)
         self.state = root / "state.json"
         self.log = root / "calls.log"
@@ -444,6 +447,10 @@ class Cluster:
     def write_scenario(self) -> None:
         operator = [f"operator|{ns}" for ns in (PROD, CI)] if self.scenario.get("operator_can", True) else []
         self.scenario_path.write_text(json.dumps({**self.scenario, "allow": self.scenario["allow"] + operator}))
+        if not (self.scenario["allow"] or self.scenario.get("unanswered")):
+            (self.bin / "oc.none-may").touch()
+        else:
+            (self.bin / "oc.none-may").unlink(missing_ok=True)
 
     def run(self, *extra: str) -> tuple[int, dict[str, Any]]:
         assert not {"sigterm_on_logs", "sigterm_on_pod_create"} & self.scenario.keys()  # they stop the stub's parent
@@ -569,6 +576,10 @@ def test_f9_sa_that_gained_get_secrets_is_a_violation(cluster: Cluster) -> None:
     assert f"dev in {CI}: beyond-baseline: get secrets" in reasons(record, "rbac")
     assert reasons(record, "negative-matrix") == [f"dev in {CI}: allowed: get secrets"]
     assert cluster.objects() == []
+    # The shell in front of the stub gives no answer of its own while an account is allowed something.
+    real = subprocess.run(["oc", "auth", "can-i", "get", "secrets", "-n", CI, f"--as={proof.sa_user(CI, 'mfr-dev')}"],
+                          capture_output=True, text=True, check=False)
+    assert (real.returncode, real.stdout) == (0, "yes\n")
 
 
 def test_exec_subresource_refusal_is_asked_in_both_namespaces(cluster: Cluster) -> None:

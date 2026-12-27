@@ -2483,6 +2483,7 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
     value = "Ab_-" * 9 + "z9"
     (tmp_path / "pipe-secret").write_text(f"  {value}\n", encoding="ascii")
     server, seen = _slow_agent(stream)
+    prompt, prompt_seen = _slow_agent([(0.0, data) for _wait_s, data in stream])
     try:
         turn, out = _run_probe(server, mode="tool", tag=TAGS[0], secret_file=str(tmp_path / "pipe-secret"))
         headers, body = seen[-1]
@@ -2496,18 +2497,19 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
         assert turn["keepalives_before_token"] == 2 and turn["done_frame"] is True and turn["finish"] == "stop"
         assert turn["progress"][0]["kind"] == "search" and turn["progress"][0]["at_s"] < 0.25
 
-        turn, _out = _run_probe(server, mode="research")
-        headers, body = seen[-1]
+        # What is sent does not depend on the pace of the reply.
+        turn, _out = _run_probe(prompt, mode="research")
+        headers, body = prompt_seen[-1]
         assert body["research_mode"] is True and "tool_research" not in body
         assert not any(name.startswith("x-zos") for name in headers)
-        turn, _out = _run_probe(server, mode="ordinary")
-        headers, body = seen[-1]
+        turn, _out = _run_probe(prompt, mode="ordinary")
+        headers, body = prompt_seen[-1]
         assert set(body) == {"messages", "stream"} and not any(name.startswith("x-zos") for name in headers)
         assert "x-rosetta-groups" not in headers
         for mode in ({"mode": "ordinary"},
                      {"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "pipe-secret")}):
-            _run_probe(server, **mode, groups=["internal-team"], statement_file=str(tmp_path / "pipe-secret"))
-            headers, body = seen[-1]
+            _run_probe(prompt, **mode, groups=["internal-team"], statement_file=str(tmp_path / "pipe-secret"))
+            headers, body = prompt_seen[-1]
             proven = GroupStatements(value).of([(name.encode(), text.encode()) for name, text in headers.items()],
                                                "/v1/chat", json.dumps(body).encode())
             assert (proven.names, proven.cause) == ({"internal-team"}, None)
@@ -2521,7 +2523,7 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
         assert turn["error"] == "silence" and turn["max_gap_to_token_s"] >= 0.25 and turn["done_frame"] is False
         assert not checks.check_stream_silence("t", turn, 0.2).ok
     finally:
-        _stop(server)
+        _stop(server, prompt)
 
 
 def _turn(**over):
