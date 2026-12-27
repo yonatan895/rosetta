@@ -125,6 +125,8 @@ Two ways for Open WebUI, chosen by a switch, and one for the agent (last changed
   another source does not count. It replaces a list of approved sign-in roles.
 - **The agent** is a second caller with a secret and a network rule of its own (2026-12-10). Neither secret is accepted
   for the other.
+- **One caller** (proposed 2026-12-27, [ADR-0010](0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model)):
+  both ways for Open WebUI and B2 end, and the agent alone calls. A template that is not marked for it is offered to nobody.
 
 ### D8. Results are untrusted data
 

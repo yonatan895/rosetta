@@ -745,13 +745,12 @@ def check_restored(later: list[str], after: list[str]) -> Verdict:
 
 
 RATING_ACTION = "mainframe_rag_rating"  # provision_pipe.py ACTION_ID (with ratings on)
-TEAM_TOOL_ID = "server:mcp:splunk"  # the chart's TOOL_SERVER_CONNECTIONS entry (info.id splunk)
-TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id with one gateway on; several render team-<gateway>.
-TOOL_SERVER_PREFIX = "server:mcp:"  # every chart tool-server entry (TOOL_SERVER_CONNECTIONS, type mcp)
+TOOL_SERVER_PREFIX = "server:mcp:"  # how Open WebUI v0.13.4 lists a tool server of its own
 
 
-def check_gateway_start(log_text: str, ready: bool, templates: int) -> Verdict:
-    """The gateway's start-up line shows its backend check passed (bearer mode) and the pod is Ready."""
+def check_gateway_start(log_text: str, ready: bool, tools: int) -> Verdict:
+    """The gateway's start-up line shows that its backend check passed and how many tools the agent is
+    served, and the pod is Ready."""
     starts = []
     for line in log_text.splitlines():
         try:
@@ -761,146 +760,52 @@ def check_gateway_start(log_text: str, ready: bool, templates: int) -> Verdict:
         if isinstance(doc, dict) and doc.get("action") == "splunk_gateway_start":
             starts.append(doc)
     last = starts[-1] if starts else {}
-    ok = (ready and last.get("decision") == "ok" and last.get("mode") == "bearer"
-          and last.get("templates") == templates)
+    ok = ready and last.get("decision") == "ok" and last.get("agent_tools") == tools
     return _v("team-gateway-start", ok, ready=ready, starts=len(starts), decision=last.get("decision"),
-              mode=last.get("mode"), protocol=last.get("protocol"), templates=last.get("templates"))
+              protocol=last.get("protocol"), agent_tools=last.get("agent_tools"))
 
 
-def check_relogin(logins: dict[str, dict]) -> Verdict:
-    """Both users sign in again after the team-tools re-render: the IdP CA now reaches Open WebUI only
-    inside the complete bundle (SSL_CERT_FILE, no ca-trust init container)."""
-    signed = {user: bool(result.get("signed_in")) for user, result in sorted(logins.items())}
-    return _v("team-relogin", bool(signed) and all(signed.values()), signed_in=signed)
+def check_agent_call(result: dict, tools: list[str]) -> Verdict:
+    """The agent's own client in the agent's pod: it is served exactly its tools, a call brings rows back
+    untrusted-framed and redacted, and a caller with another secret is refused."""
+    ok = (result.get("tools") == sorted(tools) and isinstance(result.get("rows"), int) and result["rows"] > 0
+          and result.get("framed") is True and result.get("redacted") is True
+          and result.get("raw_secret_seen") is False and result.get("other_secret") == "unauthorized")
+    return _v("team-agent-call", ok, **{k: result.get(k) for k in (
+        "tools", "rows", "framed", "redacted", "raw_secret_seen", "other_secret", "error")})
 
 
-def _ids(models: list[dict]) -> list[str]:
-    return sorted(str(m.get("id")) for m in models)
+def check_front_end_has_no_source(models: dict[str, list[str]], tools: dict[str, list[str] | None]) -> Verdict:
+    """With the gateway on, every user, an admin too, sees the Docs models only and no tool server."""
+    others = {user: sorted(set(ids) ^ set(DOCS_MODELS)) for user, ids in models.items() if sorted(ids) != DOCS_MODELS}
+    servers = {user: ids for user, ids in tools.items()
+               if ids is None or any(i.startswith(TOOL_SERVER_PREFIX) for i in ids)}
+    return _v("team-front-end-has-no-source", bool(models) and bool(tools) and not others and not servers,
+              users=sorted(models), models_beside_docs=others, tool_servers=servers)
 
 
-def _tool_ids(model: dict) -> list:
-    return list((((model.get("info") or {}).get("meta") or {}).get("toolIds")) or [])
+def check_leftover_team_model(stored: int, turn: dict) -> Verdict:
+    """The row of a Team model that an earlier release's admin made is still in Open WebUI's database: a
+    chat with it is refused and brings no text."""
+    status = turn.get("completion_status")
+    ok = stored == 200 and status in (400, 401, 403, 404) and not turn.get("content_chars")
+    return _v("team-leftover-model-refused", ok, stored=stored, chat_status=status,
+              content_chars=turn.get("content_chars"))
 
 
-def check_team_model_admin_only(team_user_models: list[dict], admin_models: list[dict], team_model: str) -> Verdict:
-    """Before the admin step only admins see the connection model. v0.13.4 lists model_ids without asking
-    LiteLLM, so this proves registration only; check_team_chat proves the key and path."""
-    ok = team_model in _ids(admin_models) and team_model not in _ids(team_user_models)
-    return _v("team-model-admin-only-before-grant", ok, admin_sees=team_model in _ids(admin_models),
-              team_user_sees=team_model in _ids(team_user_models))
-
-
-def _builtin_tools_on(model: dict) -> bool:
-    """Whether a browser turn of this model carries Open WebUI's built-in tools: v0.13.4 reads the row's
-    `meta.capabilities.builtin_tools` and an absent key is on (utils/middleware.py). Off is `false` only."""
-    capabilities = ((model.get("info") or {}).get("meta") or {}).get("capabilities") or {}
-    return capabilities.get("builtin_tools", True) is not False
-
-
-def check_team_model_row(status: int, row: dict | None, group_id: str) -> Verdict:
-    """The admin step (docs/deploy.md step 9) as stored: an override row of the connection model itself
-    (no base model), the Splunk tool, native function calling, Open WebUI's built-in tools off, read
-    for the team group only."""
-    row = row or {}
-    grants = sorted((g.get("principal_type"), g.get("principal_id"), g.get("permission"))
-                    for g in row.get("access_grants") or [])
-    builtin_tools = _builtin_tools_on({"info": row})
-    ok = (bool(group_id) and status == 200 and row.get("base_model_id") is None
-          and _tool_ids({"info": row}) == [TEAM_TOOL_ID]
-          and (row.get("params") or {}).get("function_calling") == "native"
-          and not builtin_tools
-          and grants == [("group", group_id, "read")])
-    return _v("team-model-row", ok, status=status, base_model=row.get("base_model_id"), tools=_tool_ids({"info": row}),
-              function_calling=(row.get("params") or {}).get("function_calling"), builtin_tools=builtin_tools,
-              grants=len(grants))
-
-
-def check_t4_models(team_user_models: list[dict], docs_user_models: list[dict], team_model: str,
-                    docs_models: list[str]) -> Verdict:
-    """ADR-0010 T4 in /api/models: the team user sees the Docs models and the Team model with the Splunk
-    tool; the docs user sees the Docs models only; no Docs model carries a tool."""
-    team_ids, docs_ids = _ids(team_user_models), _ids(docs_user_models)
-    team_entry = next((m for m in team_user_models if m.get("id") == team_model), {})
-    docs_with_tools = sorted({str(m.get("id")) for m in team_user_models + docs_user_models
-                              if m.get("id") in docs_models and _tool_ids(m)})
-    ok = (team_ids == sorted([*docs_models, team_model]) and docs_ids == sorted(docs_models)
-          and _tool_ids(team_entry) == [TEAM_TOOL_ID] and not docs_with_tools)
-    return _v("t4-models", ok, team_user_models=team_ids, docs_user_models=docs_ids,
-              team_model_tools=_tool_ids(team_entry), docs_models_with_tools=docs_with_tools)
-
-
-def check_team_models_one_tool_set(admin_models: list[dict], team_models: list[str]) -> Verdict:
-    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4; docs/deploy.md step 9) in an admin's
-    /api/models, which lists every model: each expected Team model is there, and no model at all
-    carries more than one tool server. This reads what the admin step stored, the tools a chat
-    starts with; v0.13.4 takes a chat's tool ids from the request, so it is not a lock."""
-    several = sorted(str(m.get("id")) for m in admin_models
-                     if len({t for t in _tool_ids(m) if str(t).startswith(TOOL_SERVER_PREFIX)}) > 1)
-    missing = sorted(set(team_models) - set(_ids(admin_models)))
-    return _v("team-model-one-tool-set", bool(team_models) and not missing and not several,
-              models_with_several_tool_servers=several, team_models_missing=missing)
-
-
-def check_team_models_builtin_tools_off(admin_models: list[dict], team_models: list[str]) -> Verdict:
-    """Open WebUI's built-in tools are off on every Team model (docs/deploy.md step 9) in an admin's
-    /api/models: each expected Team model is there with `capabilities.builtin_tools` false. On, which
-    is the default, a browser turn also carries Open WebUI's own tools, the readers of the user's
-    other chats among them. This reads the applied row; no lane turn is a browser turn."""
-    listed = {str(m.get("id")): m for m in admin_models}
-    missing = sorted(set(team_models) - set(listed))
-    on = sorted(m for m in set(team_models) & set(listed) if _builtin_tools_on(listed[m]))
-    return _v("team-model-builtin-tools-off", bool(team_models) and not missing and not on,
-              team_models_with_builtin_tools=on, team_models_missing=missing)
-
-
-def check_t4_tools(team_status: int, team_tools: list[dict], docs_status: int, docs_tools: list[dict]) -> Verdict:
-    """ADR-0010 T4 in /api/v1/tools/ (through the proxy): the tool server is listed for the team member only."""
-    team_ids, docs_ids = _ids(team_tools), _ids(docs_tools)
-    ok = team_status == 200 and docs_status == 200 and TEAM_TOOL_ID in team_ids and TEAM_TOOL_ID not in docs_ids
-    return _v("t4-tools", ok, team_status=team_status, docs_status=docs_status, team_user_tools=team_ids,
-              docs_user_tools=docs_ids)
-
-
-def check_mcp_handshake(team: dict, docs: dict, templates: list[str]) -> Verdict:
-    """Open WebUI's own MCP handshake (.../server:mcp:splunk/specs) per user: the team user gets the
-    gateway's template tools, the docs user is refused (404, access denied)."""
-    ok = team.get("status") == 200 and team.get("names") == sorted(templates) and docs.get("status") == 404
-    return _v("team-mcp-handshake", ok, team_status=team.get("status"), team_tools=team.get("names"),
-              docs_status=docs.get("status"))
-
-
-def check_tool_call(result: dict, templates: list[str]) -> Verdict:
-    """A template tool called by Open WebUI's MCP client in its pod: rows come back untrusted-framed and redacted."""
-    ok = (result.get("key_expanded") is True and result.get("tools") == sorted(templates)
-          and isinstance(result.get("rows"), int) and result["rows"] > 0 and result.get("framed") is True
-          and result.get("redacted") is True and result.get("raw_secret_seen") is False)
-    return _v("team-tool-call", ok, **{k: result.get(k) for k in
-                                         ("auth_type", "key_expanded", "tools", "rows", "framed", "redacted",
-                                          "raw_secret_seen", "error")})
-
-
-def check_team_chat(team: dict, docs_status: int) -> Verdict:
-    """The Team model answers the team user through LiteLLM with Open WebUI's own key; the docs user
-    cannot use it (v0.13.4 answers a failed model-access check with 400 "Model not found")."""
-    ok = (team.get("completion_status") == 200 and team.get("content_chars", 0) > 0 and bool(team.get("done_frame"))
-          and docs_status in (400, 401, 403, 404))
-    return _v("team-model-chat", ok, team_status=team.get("completion_status"),
-              team_content_chars=team.get("content_chars"), team_done=team.get("done_frame"), docs_status=docs_status)
-
-
-def check_t4_closed(proxy: dict[str, str], function_ids: list[str], user_model_create: int) -> Verdict:
-    """ADR-0010 T4 with team tools on: the proxy still 403s the tool-server, connection and task APIs; the
-    only Functions are the repository's; a user cannot create a model."""
+def check_closed_surfaces(proxy: dict[str, str], function_ids: list[str], user_model_create: int) -> Verdict:
+    """The proxy 403s the tool-server, connection and task APIs; the only Functions are the repository's;
+    a user cannot create a model."""
     open_paths = sorted(path for path, result in proxy.items() if result != "proxy-403")
     ok = (bool(proxy) and not open_paths and DOCS_FUNCTION in function_ids
           and set(function_ids) <= {DOCS_FUNCTION, RATING_ACTION} and user_model_create in (401, 403))
-    return _v("t4-closed-surfaces", ok, paths=len(proxy), not_refused=open_paths, functions=function_ids,
+    return _v("team-closed-surfaces", ok, paths=len(proxy), not_refused=open_paths, functions=function_ids,
               user_model_create=user_model_create)
 
 
 def check_team_network(probes: dict[str, int]) -> Verdict:
-    """egress_probe.py exit codes: an outside pod reaches LiteLLM, not the gateway; Open WebUI reaches the
-    gateway and LiteLLM, not Splunk; the gateway reaches Splunk, not LiteLLM or the agent."""
+    """egress_probe.py exit codes: the agent reaches the gateway; Open WebUI and an outside pod do not, and
+    Open WebUI reaches neither LiteLLM nor Splunk; the gateway reaches Splunk, not LiteLLM or the agent."""
     failed = sorted(name for name, rc in probes.items() if rc != 0)
     return _v("team-network", bool(probes) and not failed, probes=len(probes), failed=failed)
 

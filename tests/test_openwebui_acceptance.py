@@ -1232,260 +1232,65 @@ def test_copy_out_fails_when_a_pod_is_left_or_the_pod_list_is_unreadable(tmp_pat
 
 
 # ------------------------------------------------------------------ team tools (ADR-0010 T4)
-TEAM_MODEL = "team.mock-reasoning"
 TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
-TEAM_GROUP_ID = "0b6f2c1e-1d2a-4c3b-9e8f-1234567890ab"
 DOCS = sorted(m for m, _name in client.DOCS_MODELS)
 
 
 def _start_line(**over):
-    line = {"action": "splunk_gateway_start", "decision": "ok", "mode": "bearer", "protocol": "2025-06-18",
-            "session_issued": True, "templates": 2, "macros": None}
+    line = {"action": "splunk_gateway_start", "decision": "ok", "protocol": "2025-06-18",
+            "session_issued": True, "templates": 2, "macros": None, "agent_tools": 2}
     return json.dumps({**line, **over})
 
 
-def test_the_gateway_start_verdict_needs_its_own_ok_line_in_bearer_mode_and_readiness():
+def test_the_gateway_start_verdict_needs_its_own_ok_line_the_agents_tools_and_readiness():
     log = "\n".join(["not json", _start_line(decision="backend_refused"), _start_line()])
     assert checks.check_gateway_start(log, True, 2).ok  # the last start line decides (a restart that recovered)
     assert not checks.check_gateway_start(log, False, 2).ok
-    assert not checks.check_gateway_start(_start_line(), True, 3).ok
-    assert not checks.check_gateway_start(_start_line(mode="oidc"), True, 2).ok
+    assert not checks.check_gateway_start(_start_line(agent_tools=1), True, 2).ok
     assert not checks.check_gateway_start(_start_line() + "\n" + _start_line(decision="config_error"), True, 2).ok
     assert not checks.check_gateway_start("", True, 2).ok
 
 
-def test_both_users_must_sign_in_again_after_the_team_render():
-    assert checks.check_relogin({"team-user": {"signed_in": True}, "docs-user": {"signed_in": True}}).ok
-    assert not checks.check_relogin({"team-user": {"signed_in": True}, "docs-user": {"signed_in": False}}).ok
-    assert not checks.check_relogin({}).ok
+def test_the_agents_call_needs_its_tools_framed_redacted_rows_and_a_refusal_of_any_other_secret():
+    good = {"tools": TEAM_TEMPLATES, "rows": 2, "framed": True, "redacted": True, "raw_secret_seen": False,
+            "other_secret": "unauthorized"}
+    assert checks.check_agent_call(good, TEAM_TEMPLATES).ok
+    for change in ({"rows": 0}, {"rows": None}, {"framed": False}, {"redacted": False}, {"raw_secret_seen": True},
+                   {"tools": ["errors_by_host"]}, {"other_secret": TEAM_TEMPLATES}, {"other_secret": "upstream_error"}):
+        assert not checks.check_agent_call({**good, **change}, TEAM_TEMPLATES).ok, change
+    assert not checks.check_agent_call({"error": "ConnectError"}, TEAM_TEMPLATES).ok
 
 
-def _model(mid, tools=None, capabilities=None):
-    meta = {**({"toolIds": tools} if tools is not None else {}),
-            **({"capabilities": capabilities} if capabilities is not None else {})}
-    return {"id": mid, "info": {"meta": meta} if meta else {}}
+def test_no_user_sees_a_model_beside_the_docs_models_or_a_tool_server():
+    models, tools = {"team-user": DOCS, "owui-admin": DOCS}, {"team-user": [], "owui-admin": ["workspace-tool"]}
+    assert checks.check_front_end_has_no_source(models, tools).ok
+    for bad in ({"owui-admin": [*DOCS, "team.mock-reasoning"]}, {"team-user": []}):
+        assert not checks.check_front_end_has_no_source({**models, **bad}, tools).ok, bad
+    for bad in ({"team-user": ["server:mcp:splunk"]}, {"team-user": None}):  # None: the listing was not read
+        assert not checks.check_front_end_has_no_source(models, {**tools, **bad}).ok, bad
+    assert not checks.check_front_end_has_no_source({}, {}).ok
 
 
-def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
-    admin = [_model(m) for m in DOCS] + [_model(TEAM_MODEL)]
-    assert checks.check_team_model_admin_only([_model(m) for m in DOCS], admin, TEAM_MODEL).ok
-    assert not checks.check_team_model_admin_only(admin, admin, TEAM_MODEL).ok  # a user saw the bare model
-    assert not checks.check_team_model_admin_only([], [_model(m) for m in DOCS], TEAM_MODEL).ok  # no connection
+def test_a_team_model_left_in_the_database_must_be_stored_and_refused():
+    refused = {"completion_status": 400, "content_chars": 0}
+    assert checks.check_leftover_team_model(200, refused).ok
+    assert not checks.check_leftover_team_model(401, refused).ok  # no row: the refusal proves nothing
+    for turn in ({"completion_status": 200, "content_chars": 0}, {**refused, "content_chars": 5}, {}):
+        assert not checks.check_leftover_team_model(200, turn).ok, turn
 
 
-def _row(**over):
-    row = {"id": TEAM_MODEL, "base_model_id": None,
-           "meta": {"toolIds": ["server:mcp:splunk"], "capabilities": {"builtin_tools": False}},
-           "params": {"function_calling": "native"},
-           "access_grants": [{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "read"}]}
-    return {**row, **over}
-
-
-def test_the_team_model_row_is_an_override_with_the_tool_native_calls_and_the_group_only():
-    assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).ok
-    # Open WebUI's built-in tools are on unless the row says false: an absent key, true and null all fail.
-    tool = {"toolIds": ["server:mcp:splunk"]}
-    for capabilities in ({}, {"builtin_tools": True}, {"builtin_tools": None}, {"vision": False}):
-        on = checks.check_team_model_row(200, _row(meta={**tool, "capabilities": capabilities}), TEAM_GROUP_ID)
-        assert not on.ok and on.as_json()["builtin_tools"] is True, capabilities
-    assert not checks.check_team_model_row(200, _row(meta=tool), TEAM_GROUP_ID).ok
-    assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).as_json()["builtin_tools"] is False
-    assert not checks.check_team_model_row(403, _row(), TEAM_GROUP_ID).ok
-    assert not checks.check_team_model_row(200, _row(base_model_id="mock-reasoning"), TEAM_GROUP_ID).ok
-    assert not checks.check_team_model_row(200, _row(params={"function_calling": "legacy"}), TEAM_GROUP_ID).ok
-    assert not checks.check_team_model_row(200, _row(meta={}), TEAM_GROUP_ID).ok
-    wider = _row(access_grants=[*_row()["access_grants"],
-                                {"principal_type": "user", "principal_id": "*", "permission": "read"}])
-    assert not checks.check_team_model_row(200, wider, TEAM_GROUP_ID).ok
-    assert not checks.check_team_model_row(200, None, TEAM_GROUP_ID).ok
-    assert not checks.check_team_model_row(200, _row(access_grants=[]), TEAM_GROUP_ID).ok
-    other = _row(access_grants=[{"principal_type": "group", "principal_id": "other", "permission": "read"}])
-    assert not checks.check_team_model_row(200, other, TEAM_GROUP_ID).ok
-    write = _row(access_grants=[{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "write"}])
-    assert not checks.check_team_model_row(200, write, TEAM_GROUP_ID).ok
-    empty = _row(access_grants=[{"principal_type": "group", "principal_id": "", "permission": "read"}])
-    assert not checks.check_team_model_row(200, empty, "").ok  # a failed group lookup
-
-
-def test_t4_the_team_model_and_its_tool_reach_the_team_user_only_and_docs_models_stay_tool_free():
-    team = [_model(m) for m in DOCS] + [_model(TEAM_MODEL, ["server:mcp:splunk"])]
-    docs = [_model(m) for m in DOCS]
-    assert checks.check_t4_models(team, docs, TEAM_MODEL, DOCS).ok
-    assert not checks.check_t4_models(team, team, TEAM_MODEL, DOCS).ok  # the docs user sees the Team model
-    assert not checks.check_t4_models(docs, docs, TEAM_MODEL, DOCS).ok  # the team user does not
-    no_tool = [_model(m) for m in DOCS] + [_model(TEAM_MODEL, [])]
-    assert not checks.check_t4_models(no_tool, docs, TEAM_MODEL, DOCS).ok
-    docs_tool = [_model(DOCS[0], ["server:mcp:splunk"])] + [_model(m) for m in DOCS[1:]]
-    assert not checks.check_t4_models(team, docs_tool, TEAM_MODEL, DOCS).ok  # a Docs model with a tool
-
-
-def test_no_model_carries_more_than_one_tool_server():
-    """One Team model per tool set (ADR-0010 TD1, ADR-0011 D4): a model with both tool servers
-    attached fails with a fixed line, whichever model it is."""
-    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
-    docs = [_model(m) for m in DOCS]
-    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"])]
-    assert checks.check_team_models_one_tool_set(one, [TEAM_MODEL]).as_json() == {
-        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
-        "team_models_missing": []}
-    each = [*docs, _model(splunk, ["server:mcp:splunk"]), _model(gitlab, ["server:mcp:gitlab"])]
-    assert checks.check_team_models_one_tool_set(each, [splunk, gitlab]).ok
-    both = ["server:mcp:splunk", "server:mcp:gitlab"]
-    shared = checks.check_team_models_one_tool_set([*docs, _model(TEAM_MODEL, both)], [TEAM_MODEL])
-    assert json.dumps(shared.as_json(), sort_keys=True) == (
-        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
-        '"ok": false, "team_models_missing": []}')
-    # One of two Team models holding both, with the other correct, fails too; so does a Docs model.
-    assert not checks.check_team_models_one_tool_set(
-        [*docs, _model(splunk, both), _model(gitlab, ["server:mcp:gitlab"])], [splunk, gitlab]).ok
-    assert not checks.check_team_models_one_tool_set([_model(DOCS[0], both), *one[1:]], [TEAM_MODEL]).ok
-    # A listing without an expected Team model, or with none expected, proves nothing.
-    assert checks.check_team_models_one_tool_set(docs, [TEAM_MODEL]).as_json()["team_models_missing"] == [TEAM_MODEL]
-    assert not checks.check_team_models_one_tool_set(each, [splunk, gitlab, TEAM_MODEL]).ok
-    assert not checks.check_team_models_one_tool_set(one, []).ok
-    assert not checks.check_team_models_one_tool_set([], [TEAM_MODEL]).ok
-    # The same tool server twice, or a tool that is not a tool server, is still one tool set.
-    assert checks.check_team_models_one_tool_set(
-        [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:splunk", "workspace-tool"])], [TEAM_MODEL]).ok
-
-
-def test_every_team_model_has_open_webuis_builtin_tools_off():
-    """docs/deploy.md step 9: a Team model whose built-in tools are on (Open WebUI's default, so an
-    absent key too) fails with a fixed line that names Team model ids only."""
-    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
-    off = {"vision": False, "builtin_tools": False}  # as listed: the chart's default metadata is merged in
-    docs = [_model(m) for m in DOCS]  # Docs models keep the default and are not this check's subject
-    one = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk"], off)]
-    assert checks.check_team_models_builtin_tools_off(one, [TEAM_MODEL]).as_json() == {
-        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
-        "team_models_missing": []}
-    each = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
-    assert checks.check_team_models_builtin_tools_off(each, [splunk, gitlab]).ok
-    for capabilities in (None, {}, {"vision": False}, {"builtin_tools": True}, {"builtin_tools": None}):
-        listing = [*docs, _model(splunk, ["server:mcp:splunk"], capabilities),
-                   _model(gitlab, ["server:mcp:gitlab"], off)]
-        on = checks.check_team_models_builtin_tools_off(listing, [splunk, gitlab])
-        assert json.dumps(on.as_json(), sort_keys=True) == (
-            '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
-            '"team_models_with_builtin_tools": ["team-splunk.mock-reasoning"]}'), capabilities
-    # A listing without an expected Team model, or with none expected, proves nothing.
-    assert checks.check_team_models_builtin_tools_off(docs, [TEAM_MODEL]).as_json() == {
-        "check": "team-model-builtin-tools-off", "ok": False, "team_models_with_builtin_tools": [],
-        "team_models_missing": [TEAM_MODEL]}
-    assert not checks.check_team_models_builtin_tools_off(one, []).ok
-    assert not checks.check_team_models_builtin_tools_off([], [TEAM_MODEL]).ok
-
-
-def test_the_row_the_lane_stores_passes_the_lanes_own_team_model_checks(monkeypatch, tmp_path):
-    """acceptance.py does step 9 through the admin API: the row it posts is the one team-model-row
-    accepts, and listed as stored it passes both Team-model checks."""
-    monkeypatch.setenv("KIND_NAME", "lane")
-    monkeypatch.setenv("APP_NS", "rag-kind-x")
-    monkeypatch.setattr(sys, "path", list(sys.path))  # acceptance.py prepends its own directory
-    monkeypatch.setitem(sys.modules, "checks", checks)
-    monkeypatch.setitem(sys.modules, "client", client)
-    monkeypatch.setitem(sys.modules, "owui_acceptance", None)  # restored after the load below
-    acceptance = _load("acceptance")
-    stored: dict = {}
-
-    class Session:
-        def api(self, user, method, path, body=None):
-            assert user == client.ADMIN
-            if (method, path) == ("POST", "/api/v1/models/create"):
-                stored.update(body)
-                return 200, body
-            assert (method, path) == ("GET", f"/api/v1/models/model?id={TEAM_MODEL}")
-            return 200, stored
-
-    lane = acceptance.Acceptance(str(tmp_path))
-    lane._session = Session()
-    assert lane.team_model_row(TEAM_MODEL, TEAM_GROUP_ID).as_json() == {
-        "check": "team-model-row", "ok": True, "status": 200, "base_model": None, "tools": ["server:mcp:splunk"],
-        "function_calling": "native", "builtin_tools": False, "grants": 1}
-    assert stored["meta"]["capabilities"] == {"builtin_tools": False}
-    listed = [{"id": TEAM_MODEL, "info": stored}]
-    assert checks.check_team_models_one_tool_set(listed, [TEAM_MODEL]).ok
-    assert checks.check_team_models_builtin_tools_off(listed, [TEAM_MODEL]).ok
-
-
-def test_the_team_model_checks_fail_the_one_model_arrangement_and_pass_the_two_model_one():
-    """A site that followed the earlier instruction has one Team model with both tool servers and
-    Open WebUI's defaults: both checks fail it, each with its fixed line. The arrangement of step 9
-    with both gateways on (one model per tool set, built-in tools off) passes both."""
-    docs = [_model(m) for m in DOCS]
-    earlier = [*docs, _model(TEAM_MODEL, ["server:mcp:splunk", "server:mcp:gitlab"])]
-    several = checks.check_team_models_one_tool_set(earlier, [TEAM_MODEL])
-    assert json.dumps(several.as_json(), sort_keys=True) == (
-        '{"check": "team-model-one-tool-set", "models_with_several_tool_servers": ["team.mock-reasoning"], '
-        '"ok": false, "team_models_missing": []}')
-    builtin = checks.check_team_models_builtin_tools_off(earlier, [TEAM_MODEL])
-    assert json.dumps(builtin.as_json(), sort_keys=True) == (
-        '{"check": "team-model-builtin-tools-off", "ok": false, "team_models_missing": [], '
-        '"team_models_with_builtin_tools": ["team.mock-reasoning"]}')
-    splunk, gitlab = "team-splunk.mock-reasoning", "team-gitlab.mock-reasoning"
-    off = {"builtin_tools": False}
-    two = [*docs, _model(splunk, ["server:mcp:splunk"], off), _model(gitlab, ["server:mcp:gitlab"], off)]
-    assert checks.check_team_models_one_tool_set(two, [splunk, gitlab]).as_json() == {
-        "check": "team-model-one-tool-set", "ok": True, "models_with_several_tool_servers": [],
-        "team_models_missing": []}
-    assert checks.check_team_models_builtin_tools_off(two, [splunk, gitlab]).as_json() == {
-        "check": "team-model-builtin-tools-off", "ok": True, "team_models_with_builtin_tools": [],
-        "team_models_missing": []}
-    # The earlier model kept beside the two new ones still fails the listing.
-    assert not checks.check_team_models_one_tool_set([*two, earlier[-1]], [splunk, gitlab]).ok
-
-
-def test_t4_the_tool_server_is_listed_for_the_team_group_only():
-    tool = [{"id": "server:mcp:splunk"}]
-    assert checks.check_t4_tools(200, tool, 200, []).ok
-    assert not checks.check_t4_tools(200, tool, 200, tool).ok
-    assert not checks.check_t4_tools(200, [], 200, []).ok
-    assert not checks.check_t4_tools(200, tool, 403, []).ok  # a refused listing proves nothing
-    assert not checks.check_t4_tools(500, tool, 200, []).ok
-
-
-def test_open_webuis_handshake_lists_the_templates_for_the_team_user_and_refuses_the_docs_user():
-    team = {"status": 200, "names": TEAM_TEMPLATES}
-    assert checks.check_mcp_handshake(team, {"status": 404, "names": []}, TEAM_TEMPLATES).ok
-    assert not checks.check_mcp_handshake(team, {"status": 200, "names": TEAM_TEMPLATES}, TEAM_TEMPLATES).ok
-    assert not checks.check_mcp_handshake({"status": 502, "names": []}, {"status": 404}, TEAM_TEMPLATES).ok
-    assert not checks.check_mcp_handshake({"status": 200, "names": ["splunk_run_query"]}, {"status": 404},
-                                          TEAM_TEMPLATES).ok
-
-
-def test_the_tool_call_needs_the_expanded_key_framed_redacted_rows():
-    good = {"auth_type": "bearer", "key_expanded": True, "tools": TEAM_TEMPLATES, "rows": 2, "framed": True,
-            "redacted": True, "raw_secret_seen": False}
-    assert checks.check_tool_call(good, TEAM_TEMPLATES).ok
-    for change in ({"key_expanded": False}, {"rows": 0}, {"rows": None}, {"framed": False}, {"redacted": False},
-                   {"raw_secret_seen": True}, {"tools": ["errors_by_host"]}):
-        assert not checks.check_tool_call({**good, **change}, TEAM_TEMPLATES).ok, change
-    assert not checks.check_tool_call({"error": "ExceptionGroup"}, TEAM_TEMPLATES).ok
-
-
-def test_the_team_model_answers_the_team_user_and_refuses_the_docs_user():
-    team = {"completion_status": 200, "content_chars": 12, "done_frame": True}
-    assert checks.check_team_chat(team, 400).ok  # v0.13.4: a failed model-access check is 400 "Model not found"
-    assert checks.check_team_chat(team, 403).ok
-    assert not checks.check_team_chat(team, 200).ok
-    assert not checks.check_team_chat({**team, "completion_status": 401}, 403).ok  # a key LiteLLM refused
-    assert not checks.check_team_chat({**team, "content_chars": 0}, 403).ok
-    assert not checks.check_team_chat({**team, "done_frame": False}, 403).ok
-
-
-def test_t4_surfaces_stay_closed_with_team_tools_on():
+def test_the_surfaces_that_could_add_a_source_stay_closed():
     closed = {"/api/v1/configs/tool_servers": "proxy-403", "/api/v1/tasks/config/update": "proxy-403"}
-    assert checks.check_t4_closed(closed, [checks.DOCS_FUNCTION], 401).ok
-    assert checks.check_t4_closed(closed, [checks.DOCS_FUNCTION, checks.RATING_ACTION], 401).ok
-    assert not checks.check_t4_closed(closed, [checks.RATING_ACTION], 401).ok
-    assert not checks.check_t4_closed({**closed, "/openai/config/update": "HTTP 200"}, [checks.DOCS_FUNCTION], 401).ok
-    assert not checks.check_t4_closed(closed, [checks.DOCS_FUNCTION, "community_tool"], 401).ok
-    assert not checks.check_t4_closed(closed, [checks.DOCS_FUNCTION], 200).ok  # a user created a model
-    assert not checks.check_t4_closed({}, [checks.DOCS_FUNCTION], 401).ok
+    assert checks.check_closed_surfaces(closed, [checks.DOCS_FUNCTION], 401).ok
+    assert checks.check_closed_surfaces(closed, [checks.DOCS_FUNCTION, checks.RATING_ACTION], 401).ok
+    for bad in (({**closed, "/openai/config/update": "HTTP 200"}, [checks.DOCS_FUNCTION], 401), ({}, [checks.DOCS_FUNCTION], 401),
+                (closed, [checks.RATING_ACTION], 401), (closed, [checks.DOCS_FUNCTION, "community_tool"], 401),
+                (closed, [checks.DOCS_FUNCTION], 200)):  # the last: a user created a model
+        assert not checks.check_closed_surfaces(*bad).ok, bad
 
 
 def test_every_team_network_probe_must_meet_its_expectation():
-    assert checks.check_team_network({"intruder->gateway-pod-ip:blocked": 0, "openwebui->gateway:reachable": 0}).ok
+    assert checks.check_team_network({"intruder->gateway-pod-ip:blocked": 0, "agent->gateway:reachable": 0}).ok
     assert not checks.check_team_network({"intruder->gateway-pod-ip:blocked": 1}).ok
     assert not checks.check_team_network({}).ok
 
@@ -1506,7 +1311,7 @@ def test_the_openwebui_lane_runs_team_tools_after_the_acceptance_behind_the_gate
     evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
     for item in ("logs/team-tools.json", "splunk-gateway.log", "fake-splunk.log"):
         assert item in evidence
-    assert "render-team" not in evidence  # the re-render carries the run's CA certificate
+    assert "/team/" not in evidence  # the state directory holds the Secret values
     # Only the chart's policies govern the gateway's egress, as for Open WebUI (a namespace-wide allow
     # would be unioned into them and the gateway's blocked probes would prove nothing).
     boundary = steps[_team_step(steps, "Close the network boundary")]["run"]
@@ -1590,12 +1395,12 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
                     break
             time.sleep(0.1)
         config = json.loads((ROOT / "deploy" / "gateways" / "splunk-gateway.example.json").read_text())
-        config.pop("auth")
         config["backend"].update(base_url=f"https://localhost:{port}", ca_file=str(pki / "ca.crt"))
         path = tmp_path / "gateway.json"
         path.write_text(json.dumps(config))
-        env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_MCP_TOKEN": token,
-               "SPLUNK_GATEWAY_BEARER_SECRET": "b" * 40}
+        (names := tmp_path / "smf.json").write_text("{}")
+        env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_MCP_TOKEN": token, "SPLUNK_GATEWAY_AGENT_SECRET": "a" * 40,
+               "SPLUNK_SMF_NAMES_FILE": str(names)}
         with pytest.MonkeyPatch.context() as mp:
             for key, value in env.items():
                 mp.setenv(key, value)
@@ -1610,14 +1415,12 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
     assert token not in out.decode()
 
 
-@pytest.mark.parametrize("held, reaches", [("granted", True), ("NOT granted; restart Open WebUI to grant it", False)])
-def test_team_tools_reaches_its_phase_once_the_running_server_grants_the_team_group(tmp_path, held, reaches):
-    """The team group is named, never looked up; the phase starts only after tool_grants.py --check in the
-    running container says that group is granted, whatever its exit code. sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
+def test_team_tools_renders_the_gateway_alone_for_the_agent_and_reaches_its_phase(tmp_path):
+    """The script's own steps up to the phase, with the chart really rendered: only the gateway's objects are
+    applied, without a Secret value, and no argument holds one."""
     stub = tmp_path / "kubectl"
-    stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
+    stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
-    own_key = "c2stMDEyMzQ1Njc4OWFiY2RlZjAxMjM="  # base64 of a synthetic sk-... value
     script = f"""set -eu
 HERE={DIR}; REPO={ROOT}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
 OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
@@ -1625,34 +1428,28 @@ OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
 OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}
 say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
 . "$HERE/lib.sh"
-eval "$(sed -n '/^team_[a-z_]*() {{/,/^}}$/p; /^check_team_render() {{/,/^}}$/p; /^group_statement_secret() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+eval "$(sed -n '/^team_[a-z_]*() {{/,/^}}$/p; /^check_team_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
 TEAM_GROUP=internal-team
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 k() {{
-    case "$*" in
-        *'containers[0].image'*) echo kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567 ;;
-        *'get secret test-gateway-keys'*) printf %s {own_key} ;;
-        *'get configmap test-gateway-ca'*) cat "$STATE/pki/ca.crt" ;;
-        *'create secret generic rag-group-statement --from-file=statement-key='*) echo created >> "$STATE/order" ;;
-        *'apply -f '*'/render-team/openwebui.yaml') echo deployed >> "$STATE/order" ;;
-        *'exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check')
-            echo 'splunk: internal-team: one group, {held}'
-            echo 'splunk: owui-admins: no group has this name, and an admin role needs none'
-            return 1 ;;
-    esac
-    return 0
+    echo "$*" >> "$STATE/kubectl.log"
+    case "$*" in *'containers[0].image'*) echo kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567 ;; esac
 }}
 kind_net() {{ echo "172.18.0.1 172.18.0.2"; }}
-start_forwards() {{ :; }}; wait_health() {{ :; }}; phase() {{ echo "PHASE $1"; }}
+start_forwards() {{ :; }}; phase() {{ echo "PHASE $1"; }}
 prepare_state; pki; team_tools
 """
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
-    assert "team render: 10 objects" in proc.stdout, proc.stderr
-    assert (proc.returncode == 0, "PHASE team-tools" in proc.stdout) == (reaches, reaches), proc.stderr
-    assert (tmp_path / "state" / "order").read_text().split() == ["created", "deployed"]
-    values = json.loads((tmp_path / "state" / "team" / "values.json").read_text())
-    assert values["tunables"] == {"agent": {"SPLUNK_TOOL_GROUPS": "internal-team,owui-admins"}}
-    rendered = (tmp_path / "state" / "render" / "splunk.yaml").read_text()
+    assert proc.returncode == 0 and "PHASE team-tools" in proc.stdout, proc.stderr
+    assert "team render: 4 objects of rag-splunk-gateway" in proc.stdout
+    state = tmp_path / "state"
+    policy = next(d for d in yaml.safe_load_all((state / "team" / "gateway.yaml").read_text()) if d and d["kind"] == "NetworkPolicy")
+    assert [rule["from"] for rule in policy["spec"]["ingress"]] == [[{"podSelector": {"matchLabels": {"app": "rag-agent"}}}]]
+    calls = (state / "kubectl.log").read_text()
+    assert f"apply -f {state}/team/gateway.yaml" in calls
+    for name in ("splunk-mcp-token", "agent-secret"):
+        assert (state / "team" / name).read_text() not in calls + proc.stdout
+    rendered = (state / "render" / "splunk.yaml").read_text()
     assert "@" not in "".join(line for line in rendered.splitlines() if not line.lstrip().startswith("#"))
 
 

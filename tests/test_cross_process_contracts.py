@@ -470,7 +470,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_UNCHECKED_LINE == gw_smf.STEP_ENDS_UNCHECKED_LINE
-    assert splunk_tool.SITE_COUNT_LINE == gw_splunk.COUNT_LINE
+    assert splunk_tool.SITE_COUNT_LINE == splunk_file.COUNT_LINE
     # How many site templates: one variable, one default and one ceiling for the gateway, the agent and validate.
     number = Settings.model_fields["tool_research_max_splunk_templates"]
     assert "tool_research_max_splunk_templates".upper() == splunk_file.AGENT_TEMPLATES_ENV
@@ -502,15 +502,17 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert gitlab_gw_timeout == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
     assert gitlab_log_read_s == model_config.GITLAB_JOB_LOG_READ_DEFAULT
     assert gw_gitlab.LONG_TEXT_LIMIT_DEFAULTS["max_result_bytes"] >= gitlab_tool.MAX_BYTES
-    assert gitlab_tool.TOOLS == gw_gitlab.AGENT_TOOLS
+    backend = gw_gitlab.GitLabBackend(base_url="https://gitlab.example.test", allowed_groups=frozenset({"team"}), allowed_projects=frozenset())
+    served = gw_gitlab.GitLabTools(gw_gitlab.GitLabClient(backend, gw_gitlab.StaticGroupTokenProvider("t"))).tools()
+    assert sorted(gitlab_tool.TOOLS) == sorted(tool.name for tool in served)
     assert gitlab_tool.GATEWAY_LINE_RE.pattern == gw_gitlab._MARKER_LOOKALIKE_RE.pattern
 
     # Default per-pod in-flight caps across chart replicas fit each gateway's agent concurrency cap.
     assert Settings.model_fields["tool_research_splunk_in_flight"].default * replicas <= (
-        gw_splunk.AGENT_LIMITS["max_concurrent_per_user"]
+        gw_splunk.SEARCHES_AT_ONCE
     )
     assert Settings.model_fields["tool_research_gitlab_in_flight"].default * replicas <= (
-        gw_gitlab.AGENT_LIMITS["max_concurrent_per_user"]
+        gw_gitlab.AGENT_LIMITS.max_concurrent
     )
 
 
@@ -554,10 +556,8 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
             "gateway": {"apiKeySecretName": "gw-keys"},
             "route": {"timeoutSeconds": 400, "destinationCA": FAKE_CA},
             "teamTools": {
-                "model": {"egress": {"cidrs": ["198.51.100.1/32"], "port": 443}},
                 "splunk": {
                     "enabled": True,
-                    "authMode": "bearer",
                     "secretName": "splunk-gw-secret",
                     "config": splunk_cfg,
                     "caBundle": VALID_PEM_CA,
@@ -565,7 +565,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                 },
                 "gitlab": {
                     "enabled": True,
-                    "authMode": "bearer",
                     "secretName": "gitlab-gw-secret",
                     "config": gitlab_cfg,
                     "caBundle": VALID_PEM_CA,

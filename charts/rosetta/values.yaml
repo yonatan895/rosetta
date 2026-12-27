@@ -243,32 +243,16 @@ openwebui:
     cidrs: []
     port: 443
 
-# Team tools (ADR-0010): read-only gateways for Team models only; the Docs model
-# stays tool-free. All off: nothing below renders, other objects byte-identical.
-# Enabling one adds an Open WebUI LiteLLM connection limited to
-# models.reasoning.model; with two on, one connection entry and Team model id
-# per gateway (one Team model per tool set); see docs/deploy.md (Team tools).
+# The read-only gateways between the agent and Splunk or GitLab (ADR-0010 TD2). The agent is the
+# one caller of each, so one that is on needs a tool of it in toolResearch.tools. Who may use a
+# source is tunables.agent.SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS (docs/deploy.md#tool-groups).
+# All off: nothing below renders, other objects byte-identical.
 teamTools:
-  # Who may use a source is tunables.agent.SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS
-  # (docs/deploy.md#tool-groups): the agent's tools and a Team model's tool server alike.
-  model:
-    # Always this per-leg data key, even when gateway.apiKeySecretKey is set.
-    apiKeySecretKey: openwebui-llm-api-key
-    # LiteLLM CIDRs (a policy cannot match names). Set: a Team model is on, and Open
-    # WebUI calls the gateways itself. Empty: only the agent calls a gateway, and no
-    # path from Open WebUI renders; refused when tool research lists no tool of it.
-    egress:
-      cidrs: []
-      port: 443
-  # Splunk gateway (ADR-0015), one replica: its caps and per-caller limits are
-  # per pod. config's backend.ca_file must be
+  # Splunk gateway (ADR-0015), one replica: its caps are per pod. config's backend.ca_file must be
   # /etc/mainframe-rag/splunk-gateway/ca-bundle.crt.
   splunk:
     enabled: false
-    # oidc (caller verification) or bearer (ADR-0010 exception B2).
-    authMode: oidc
-    # Operator Secret: splunk-mcp-token; bearer-secret (bearer mode); optional
-    # token-exchange-client-secret (oidc mode).
+    # Operator Secret, data key splunk-mcp-token.
     secretName: ""
     # Gateway config JSON (templates, allowed_indexes, macros).
     config: ""
@@ -278,10 +262,6 @@ teamTools:
     splunkEgress:
       cidrs: []
       port: 8089
-    # IdP JWKS and token endpoints; oidc mode only, required there.
-    idpEgress:
-      cidrs: []
-      port: 443
     resources:
       requests:
         cpu: 50m
@@ -289,15 +269,12 @@ teamTools:
       limits:
         cpu: 500m
         memory: 512Mi
-  # GitLab gateway (ADR-0014), one replica: its per-caller limits are per pod.
+  # GitLab gateway (ADR-0014), one replica: its limits are per pod.
   # Read-only REST v4 with one team token. config's backend.ca_file must be
   # /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt.
   gitlab:
     enabled: false
-    # oidc (caller verification) or bearer (ADR-0014 exception B1).
-    authMode: oidc
-    # Operator Secret: gitlab-token; bearer-secret (bearer mode); optional
-    # token-exchange-client-secret (oidc mode).
+    # Operator Secret, data key gitlab-token.
     secretName: ""
     # Gateway config JSON (base_url, allowed_groups, allowed_projects, limits).
     config: ""
@@ -305,10 +282,6 @@ teamTools:
     caBundle: ""
     # GitLab HTTPS endpoint (REST v4 under /api/v4).
     gitlabEgress:
-      cidrs: []
-      port: 443
-    # IdP JWKS and token endpoints; oidc mode only, required there.
-    idpEgress:
       cidrs: []
       port: 443
     resources:
@@ -455,12 +428,12 @@ toolResearch:
   auditKey:
     secretName: ""
     key: audit-key
-  # splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4).
+  # splunk_search: the agent is the Splunk gateway's one caller (ADR-0017 D4).
   # Rendered only while splunk_search is listed.
   splunk:
     # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
     # A-Za-z0-9_-); both rag-agent and rag-splunk-gateway reference it. Never
-    # teamTools.splunk.secretName (Open WebUI's), pipeSecret, auditKey or a
+    # teamTools.splunk.secretName, pipeSecret, auditKey or a
     # zosRead Secret. Rotation: change it, then restart both pods.
     secretName: ""
     # Site names of the gateway's fixed SMF templates, no default: smf30,
@@ -478,12 +451,12 @@ toolResearch:
     # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with
     # any tool list.
     pacedCheck: false
-  # The GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4).
+  # The GitLab tools: the agent is the GitLab gateway's one caller (ADR-0017 D4).
   # Rendered only while one of them is listed.
   gitlab:
     # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
     # A-Za-z0-9_-); both rag-agent and rag-gitlab-gateway reference it. Never
-    # teamTools.gitlab.secretName (Open WebUI's), toolResearch.splunk.secretName,
+    # teamTools.gitlab.secretName, toolResearch.splunk.secretName,
     # pipeSecret, auditKey or a zosRead Secret. Rotation: change it, then restart
     # both pods.
     secretName: ""

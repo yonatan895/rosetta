@@ -206,15 +206,13 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
     esac ;;
   *'get secret owui-secrets '*'range .data'*) printf '%s\\n' "${{OWUI_DATA_B64:-}}" ;;
   *'get secret splunk-gw '*'range .data'*)
-    printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" ;;
+    printf '%s\\n' "${{FAKE_SPLUNK_TOKEN_B64:-}}" ;;
   *'get secret gitlab-gw '*'range .data'*)
-    printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
+    printf '%s\\n' "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['agent-secret']}}"*)
     printf '%s' "${{FAKE_AGENT_SECRET_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['gitlab-token']}}"*)
     printf '%s' "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
-  *'get secret '*"jsonpath={{.data['bearer-secret']}}"*)
-    printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['ftp-user']}} {{.data['ftp-password']}} "*) printf 'dQ== cA== ' ;;
   *'get secret '*"jsonpath={{.data['goals-token']}}"*)
     printf '%s' "${{FAKE_GOALS_TOKEN_B64:-}}" ;;
@@ -1614,7 +1612,7 @@ def test_a_deploy_after_a_failed_one_starts_each_pod_in_back_off_again(tree):
         *(_listed("ReplicaSet", f"{name}-1", f"Deployment/{name}") for name in (*failed, "their-agent")), *left,
         *(_pod(f"{name}-x", f"ReplicaSet/{name}-1", *how, app=name, holds_up=name) for name, how in failed.items()),
         _pod("rag-feedback-0", "StatefulSet/rag-feedback", "PodInitializing", init="ImagePullBackOff", holds_up="rag-feedback")]}))
-    result = _zos_deploy(tree, *FEEDBACK_ENV, *_gitlab_env(tree, splunk=True), _verdicts(tree, *failed, reads=2))
+    result = _zos_deploy(tree, *FEEDBACK_ENV, *_gitlab_env(tree, splunk=True, TOOL_RESEARCH_AUDIT_SECRET=None), _verdicts(tree, *failed, reads=2))
     assert result.returncode == 0, result.stderr
     now = json.loads((tree[0] / "pods.json").read_text())["items"]
     assert [pod["metadata"]["name"] for pod in now if pod["kind"] == "Pod"] == [pod["metadata"]["name"] for pod in left]
@@ -3979,7 +3977,7 @@ def _idp_ca(tree):
 
 def test_next_deploy_adopts_every_object_the_full_render_created(tree):
     """With every optional part on: an object missing from check_app_ownership.ALLOWED refuses every second deploy."""
-    extra = (*_gitlab_env(tree, splunk=True), ("OPENWEBUI_IDP_CA_FILE", _idp_ca(tree)), *FEEDBACK_ENV,
+    extra = (*_gitlab_env(tree, splunk=True, TOOL_RESEARCH_AUDIT_SECRET=None), ("OPENWEBUI_IDP_CA_FILE", _idp_ca(tree)), *FEEDBACK_ENV,
              ("METRICS_ENABLED", "true"), ("SITE_EVAL_ENABLED", "true"))
     first = _zos_deploy(tree, *extra)
     assert first.returncode == 0, first.stderr
@@ -4022,7 +4020,18 @@ def test_ownership_refusal_names_only_a_valid_identity_and_never_values():
 
 # ------------------------------------------- Splunk gateway (ADR-0015)
 
-SPLUNK_BEARER = "Zz9_-" * 8  # 40 characters of the allowed set
+SPLUNK_TOKEN = "Zz9_-" * 8
+GITLAB_TOKEN = "glpat-Gt4_" * 4
+TOOLS_ENTRY_SECRET = "Te9_-" * 9  # the tool-research entry's own secret (Secret tools-pipe): another 45
+TOOLS_GITLAB_AGENT = "Ga7_-" * 8  # the agent's own secret at a gateway
+_AGENT_ASKS = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+    "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_AGENT_SECRET_B64": b64(TOOLS_GITLAB_AGENT)}
+_SPLUNK_LISTED = {
+    "TOOL_RESEARCH_TOOLS": "splunk_search", "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
+    "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                   "program=F2,completion=F2,abend=F2,subtype=F2"),
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "TOOL_RESEARCH_DEADLINE_S": "500", "ROUTE_TIMEOUT_S": "600"}
 SPLUNK_OBJECTS = [
     ("apps/v1", "Deployment", "rag-splunk-gateway"),
     ("v1", "Service", "rag-splunk-gateway"),
@@ -4031,38 +4040,37 @@ SPLUNK_OBJECTS = [
 ]
 
 
-def _splunk_env(tree, *, auth=None, **env):
-    """An enabled bearer-mode Splunk gateway with a Team model, for two groups: the admin role and
-    a team that is narrower than the sign-in role."""
+def _splunk_env(tree, **env):
+    """An enabled Splunk gateway with its search listed, for two groups: the admin role and a team that
+    is narrower than the sign-in role. The agent's own secret at each gateway is in Secret tools-<gateway>."""
     root = tree[0]
     config = root / "site-splunk-gateway.json"
     doc = {"gateway": "splunk", "backend": {
         "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test:8089",
         "allowed_indexes": ["main"], "templates": [
             {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}
-    if auth is not None:
-        doc["auth"] = auth
     config.write_text(json.dumps(doc))
     ca = root / "site-splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
     selected = {
-        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+        **_AGENT_ASKS, **_SPLUNK_LISTED,
+        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
         "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_CA_FILE": str(ca),
-        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
-        "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
-        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER),
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
+        "GATEWAY_API_KEY_SECRET": "gw-keys", "FAKE_SPLUNK_TOKEN_B64": b64(SPLUNK_TOKEN),
         "SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins", **env,
     }
     return tuple(selected.items())
 
 
-def _splunk_deploy(tree, *extra, auth=None, **env):
-    return _owui_deploy(tree, *_splunk_env(tree, auth=auth, **env), *extra)
+def _splunk_deploy(tree, *extra, **env):
+    return _owui_deploy(tree, *_splunk_env(tree, **env), *extra)
 
 
-def _assert_bearer_never_shown(tree, r, value=SPLUNK_BEARER):
-    for text in (r.stdout, r.stderr, _helm_log(tree)):
-        assert value not in text
+def _assert_no_secret_is_shown(tree, r):
+    shown = r.stdout + r.stderr + _helm_log(tree) + (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for value in (SPLUNK_TOKEN, GITLAB_TOKEN, TOOLS_GITLAB_AGENT, b64(TOOLS_GITLAB_AGENT)):
+        assert value not in shown, value
 
 
 def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
@@ -4074,25 +4082,21 @@ def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
     assert "rag-splunk-gateway" not in log and "splunk" not in log
 
 
-def test_splunk_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
+def test_splunk_gateway_deploy_checks_secrets_renders_and_waits(tree):
     r = _splunk_deploy(tree)
     assert r.returncode == 0, r.stderr
-    assert "==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode" in r.stdout
-    assert ("Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
-            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in r.stdout
+    assert ("==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), Secret splunk-gw; only the agent "
+            "calls it, for the groups in SPLUNK_TOOL_GROUPS; egress only to DNS and SPLUNK_EGRESS_CIDRS") in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in SPLUNK_OBJECTS:
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
     log = _helm_log(tree)
     flat = log.replace("\n", " ")
-    # Key presence (go-template) for both keys, Open WebUI's LiteLLM key, then
-    # the bearer secret's shape, all before the release.
-    for key in ("splunk-mcp-token", "bearer-secret"):
-        assert f'get secret splunk-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
-    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
-    assert flat.index("jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
+    # Key presence (go-template), and the shape of the agent's own secret, before the release.
+    assert flat.index('get secret splunk-gw -o go-template={{if index .data "splunk-mcp-token"}}') < flat.index("upgrade")
+    assert flat.index("get secret tools-splunk -o jsonpath={.data['agent-secret']}") < flat.index("upgrade")
     assert log.index("deploy/rag-splunk-gateway") > log.index("upgrade")
-    _assert_bearer_never_shown(tree, r)
+    _assert_no_secret_is_shown(tree, r)
 
 
 @pytest.mark.parametrize(("limits_file", "wait"), [("", 330), ("deploy:\n  rollout_wait_s: 900\n", 900)])
@@ -4114,78 +4118,30 @@ def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(t
     gateway_wait = log.index(f"deploy/rag-splunk-gateway\n--timeout={wait}s")
     assert log.index("/opt/rosetta/openwebui/provision_pipe.py") < gateway_wait
     assert log.index("/opt/rosetta/openwebui/provision_prompts.py") < gateway_wait
-    _assert_bearer_never_shown(tree, r)
+    _assert_no_secret_is_shown(tree, r)
 
 
-def test_splunk_gateway_oidc_mode_reads_no_bearer_secret(tree):
-    auth = {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk", "allowed_groups": ["splunk-users"],
-            "jwks_url": "https://idp.example.test/keys"}
-    r = _splunk_deploy(tree, auth=auth, SPLUNK_GATEWAY_AUTH_MODE="oidc",
-                       SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="")
-    assert r.returncode == 0, r.stderr
-    assert "oidc mode" in r.stdout and "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS" in r.stdout
-    log = _helm_log(tree)
-    assert "splunk-mcp-token" in log and "bearer-secret" not in log
-    assert "deploy/rag-splunk-gateway" in log
-
-
-def test_splunk_gateway_oidc_config_without_auth_refuses_before_mutation(tree):
-    r = _splunk_deploy(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28")
-    assert r.returncode != 0
-    assert 'must have an "auth" object in oidc mode' in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-@pytest.mark.parametrize("key", ["splunk-mcp-token", "bearer-secret"])
-def test_missing_splunk_gateway_secret_key_blocks_before_mutation(tree, key):
-    r = _splunk_deploy(tree, ("MISSING_KEY", key))
+@pytest.mark.parametrize(("deploy", "key"), [("splunk", "splunk-mcp-token"), ("gitlab", "gitlab-token")])
+def test_a_missing_gateway_secret_key_blocks_before_mutation(tree, deploy, key):
+    r = {"splunk": _splunk_deploy, "gitlab": _gitlab_deploy}[deploy](tree, ("MISSING_KEY", key))
     assert r.returncode != 0
     assert f"required Secret key is missing or empty: {key}" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 
-@pytest.mark.parametrize("shared", [
-    "api-key",  # a shared key present: the input a shortcut would wrongly pass
-])
-def test_the_team_model_needs_open_webuis_own_key_even_with_a_shared_key(tree, shared):
-    """ADR-0010 TD3: even with a shared
-    GATEWAY_API_KEY_SECRET_KEY (present in the Secret), a missing
-    openwebui-llm-api-key refuses before mutation; present, the render reads it."""
-    extra = {"GATEWAY_API_KEY_SECRET_KEY": shared}
-    r = _splunk_deploy(tree, ("MISSING_KEY", "openwebui-llm-api-key"), **extra)
+def test_a_key_of_the_team_model_refuses_before_mutation(tree):
+    """An airgap.env of the release before: the deploy says what to do, and nothing changes."""
+    r = _splunk_deploy(tree, SPLUNK_GATEWAY_AUTH_MODE="bearer", TEAM_MODEL_EGRESS_CIDRS="198.51.100.0/24")
     assert r.returncode != 0
-    assert ("E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-            "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-    r = _splunk_deploy(tree, **extra)
-    assert r.returncode == 0, r.stderr
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    owui = next(d for d in yaml.safe_load_all(rendered)
-                if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-openwebui")
-    env = {e["name"]: e for e in owui["spec"]["template"]["spec"]["containers"][0]["env"]}
-    assert env["OPENAI_API_KEYS"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "openwebui-llm-api-key"}
-
-
-@pytest.mark.parametrize("raw", [
-    b"short-bearer-7731",
-    SPLUNK_BEARER.encode() + b"\n",
-    SPLUNK_BEARER.encode() + b'","x":"',
-    b"",
-], ids=["short", "trailing-newline", "json-breaking", "unreadable"])
-def test_invalid_bearer_secret_refuses_before_mutation_without_showing_it(tree, raw):
-    r = _splunk_deploy(tree, SPLUNK_BEARER_B64=b64(raw.decode()) if raw else "")
-    assert r.returncode != 0
-    assert ("E_SPLUNK_GATEWAY_BEARER_SECRET: Secret splunk-gw key bearer-secret must be at least 32 characters, "
-            "each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-    _assert_bearer_never_shown(tree, r)
-    assert "short-bearer-7731" not in r.stdout + r.stderr + _helm_log(tree)
+    for key in ("SPLUNK_GATEWAY_AUTH_MODE", "TEAM_MODEL_EGRESS_CIDRS"):
+        assert f"{key} (retired in " in r.stderr
+    assert "docs/deploy.md#one-agent" in r.stderr and "198.51.100" not in r.stderr
+    _assert_refused_before_the_first_write(tree, r)
 
 
 @pytest.mark.parametrize(("env", "message"), [
     # The selection's refusals are the mapper's table (test_map_values.py); the link row is the groups
-    # row further down. These are the auth mode, switch value and Secret name the shell checks first.
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # row further down. These are the switch value and Secret name the shell checks first.
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
     ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain name"),
 ])
@@ -4290,8 +4246,10 @@ def _assert_refused_before_the_first_write(tree, r):
 
 
 def _granted_groups(tree):
-    """The groups the Open WebUI pod grants each Team model's tool server to, at its start."""
-    return json.loads(_deployment_env(tree, "rag-openwebui", "openwebui")["ROSETTA_TOOL_GROUPS"])
+    """The groups the agent permits each gateway's source to."""
+    env = _deployment_env(tree, "rag-agent", "agent")
+    return {source: env[f"{source.upper()}_TOOL_GROUPS"].split(",") for source in ("splunk", "gitlab")
+            if env.get(f"{source.upper()}_TOOL_GROUPS")}
 
 
 def test_a_splunk_gateway_without_its_groups_key_fails_before_any_mutation(tree):
@@ -4337,34 +4295,32 @@ GITLAB_OBJECTS = [
 ]
 
 
-def _gitlab_env(tree, *, auth=None, splunk=False, **env):
-    """An enabled bearer-mode GitLab gateway with a Team model, for the admin role and a team (the
-    fake cluster answers every bearer-secret read with SPLUNK_BEARER_B64); with `splunk`, the
-    Splunk gateway is on too, with its own groups."""
+def _gitlab_env(tree, *, splunk=False, **env):
+    """An enabled GitLab gateway with two of its reads listed, for the admin role and a team; with
+    `splunk`, the Splunk gateway is on too, with its own groups."""
     root = tree[0]
     config = root / "site-gitlab-gateway.json"
     doc = {"gateway": "gitlab", "backend": {
         "ca_file": "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt", "base_url": "https://gitlab.example.test",
         "allowed_groups": ["team-example"]}}
-    if auth is not None:
-        doc["auth"] = auth
     config.write_text(json.dumps(doc))
     ca = root / "site-gitlab-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
     selected = dict(_splunk_env(tree)) if splunk else {
-        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
-        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
-        "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER)}
+        **_AGENT_ASKS, "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys"}
     selected.update({
-        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        "TOOL_RESEARCH_TOOLS": "splunk_search,read_file,read_job_log" if splunk else "manuals_search,read_file,read_job_log",
+        "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab", "FAKE_GITLAB_TOKEN_B64": b64(GITLAB_TOKEN),
+        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins", **env,
     })
     return tuple((key, value) for key, value in selected.items() if value is not None)
 
 
-def _gitlab_deploy(tree, *extra, auth=None, splunk=False, run=None, **env):
-    return _owui_deploy(tree, *_gitlab_env(tree, auth=auth, splunk=splunk, **env), *extra, run=run)
+def _gitlab_deploy(tree, *extra, splunk=False, **env):
+    return _owui_deploy(tree, *_gitlab_env(tree, splunk=splunk, **env), *extra)
 
 
 def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
@@ -4374,10 +4330,12 @@ def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
     assert "gitlab" not in _helm_log(tree)
 
 
-def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
+def test_gitlab_gateway_deploy_checks_secrets_renders_and_waits(tree):
+    """The agent gets its own secret at the gateway by reference: no value is rendered, logged or printed."""
     r = _gitlab_deploy(tree)
     assert r.returncode == 0, r.stderr
-    assert "==> GitLab gateway on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode" in r.stdout
+    assert ("==> GitLab gateway on: Deployment rag-gitlab-gateway (1 replica, agent image), Secret gitlab-gw; only the agent "
+            "calls it, for the groups in GITLAB_TOOL_GROUPS; egress only to DNS and GITLAB_GATEWAY_EGRESS_CIDRS") in r.stdout
     assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in GITLAB_OBJECTS:
@@ -4385,13 +4343,13 @@ def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
     assert "rag-splunk-gateway" not in rendered
     log = _helm_log(tree)
     flat = log.replace("\n", " ")
-    for key in ("gitlab-token", "bearer-secret"):
-        assert f'get secret gitlab-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
-    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
-    assert flat.index("get secret gitlab-gw -o jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
+    assert flat.index('get secret gitlab-gw -o go-template={{if index .data "gitlab-token"}}') < flat.index("upgrade")
+    assert flat.index("get secret tools-gitlab -o jsonpath={.data['agent-secret']}") < flat.index("upgrade")
+    assert _deployment_secret_refs(tree, "rag-agent", "agent")["TOOL_RESEARCH_GITLAB_SECRET"] == {
+        "secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
     assert log.index("deploy/rag-gitlab-gateway") > log.index("upgrade")
     assert "deploy/rag-splunk-gateway" not in log
-    _assert_bearer_never_shown(tree, r)
+    _assert_no_secret_is_shown(tree, r)
 
 
 def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
@@ -4409,62 +4367,11 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     log = _helm_log(tree)
     flat = log.replace("\n", " ")
     upgrade = flat.index("upgrade")
-    for secret in ("splunk-gw", "gitlab-gw"):
-        assert flat.index(f"get secret {secret} -o jsonpath={{.data['bearer-secret']}}") < upgrade, secret
+    for secret in ("tools-splunk", "tools-gitlab"):
+        assert flat.index(f"get secret {secret} -o jsonpath={{.data['agent-secret']}}") < upgrade, secret
     for name in ("deploy/rag-splunk-gateway", "deploy/rag-gitlab-gateway"):
         assert log.index(name) > log.index("upgrade"), name
-    _assert_bearer_never_shown(tree, r)
-
-
-TEAM_MODELS_NOTICE = (
-    "==> Notice: both team gateways are on, so each tool set has its own Team model: "
-    "team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with "
-    "its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see "
-    "model rows, so this line prints every time")
-
-
-def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_one_fixed_line(tree):
-    """Deploy cannot see Open WebUI's model rows, so with both gateways on it names the admin step at
-    every deploy: one fixed line, before any cluster change, whose two ids are the chart's own."""
-    r = _gitlab_deploy(tree, splunk=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
-    # Beside it, only each gateway's own line speaks of a Team model.
-    named = [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line]
-    assert [line.split(" on: ")[0] for line in named] == ["==> Splunk gateway", "==> GitLab gateway", TEAM_MODELS_NOTICE]
-    assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
-        "==> z/OS reads ")
-    # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    value = re.search(r"- name: OPENAI_API_CONFIGS\n\s+value: (.+)\n", rendered)
-    assert value, "no OPENAI_API_CONFIGS in the render"
-    configs = json.loads(json.loads(value.group(1)))
-    assert sorted(c["prefix_id"] for c in configs.values()) == ["team-gitlab", "team-splunk"]
-    reasoning = dict(_gitlab_env(tree, splunk=True))["LLM_MODEL_REASONING"]
-    assert reasoning not in TEAM_MODELS_NOTICE
-    for config in configs.values():
-        assert config["model_ids"] == [reasoning]
-        assert f"{config['prefix_id']}.<LLM_MODEL_REASONING>" in TEAM_MODELS_NOTICE
-    assert re.findall(r"team[a-z-]*\.<[A-Z_]+>", TEAM_MODELS_NOTICE) == [
-        "team-splunk.<LLM_MODEL_REASONING>", "team-gitlab.<LLM_MODEL_REASONING>"]
-    # The next ordinary deploy prints it again: nothing records that the step was done.
-    again = _gitlab_deploy(tree, splunk=True)
-    assert again.returncode == 0, again.stderr
-    assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
-
-
-@pytest.mark.parametrize("gateways", [
-    "splunk",  # one gateway: its single Team model line only
-    "gitlab",  # the other gateway alone
-])
-def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
-    """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
-    output keeps its lines: the both-gateways line is for both gateways only."""
-    r = {"splunk": lambda: _splunk_deploy(tree), "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
-    assert r.returncode == 0, r.stderr
-    assert "both team gateways" not in r.stdout + r.stderr
-    assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
-    assert not [line for line in r.stdout.splitlines() if line.startswith("==> Notice:") and "Team model" in line]
+    _assert_no_secret_is_shown(tree, r)
 
 
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
@@ -4476,43 +4383,12 @@ def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_com
     log = _helm_log(tree)
     gateway_wait = log.index("deploy/rag-gitlab-gateway\n--timeout=330s")
     assert log.index("/opt/rosetta/openwebui/provision_pipe.py") < gateway_wait
-    _assert_bearer_never_shown(tree, r)
-
-
-def test_gitlab_gateway_oidc_mode_reads_no_bearer_secret(tree):
-    r = _gitlab_deploy(tree, auth={"allowed_groups": ["gitlab-users"]}, GITLAB_GATEWAY_AUTH_MODE="oidc",
-                       GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="")
-    assert r.returncode == 0, r.stderr
-    assert "oidc mode" in r.stdout and "GITLAB_GATEWAY_IDP_EGRESS_CIDRS" in r.stdout
-    log = _helm_log(tree)
-    assert "gitlab-token" in log and "bearer-secret" not in log
-
-
-@pytest.mark.parametrize("key", ["gitlab-token", "bearer-secret", "openwebui-llm-api-key"])
-def test_missing_gitlab_gateway_secret_key_blocks_before_mutation(tree, key):
-    r = _gitlab_deploy(tree, ("MISSING_KEY", key))
-    assert r.returncode != 0
-    if key == "openwebui-llm-api-key":
-        assert ("E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-                "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
-    else:
-        assert f"required Secret key is missing or empty: {key}" in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-
-
-def test_invalid_gitlab_bearer_secret_refuses_before_mutation_without_showing_it(tree):
-    r = _gitlab_deploy(tree, SPLUNK_BEARER_B64=b64("short-bearer-7731"))
-    assert r.returncode != 0
-    assert ("E_GITLAB_GATEWAY_BEARER_SECRET: Secret gitlab-gw key bearer-secret must be at least 32 characters, "
-            "each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-    assert "short-bearer-7731" not in r.stdout + r.stderr + _helm_log(tree)
+    _assert_no_secret_is_shown(tree, r)
 
 
 @pytest.mark.parametrize(("env", "message"), [
     # The selection's refusals are the mapper's table (test_map_values.py); the link row is the groups
-    # row further down. These are the auth mode, switch value and Secret name the shell checks first.
-    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # row further down. These are the switch value and Secret name the shell checks first.
     ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
     ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain name"),
 ])
@@ -4567,7 +4443,6 @@ def test_disabling_the_gitlab_gateway_leaves_removal_to_the_release(tree):
 
 ZOS_TOKEN = "Zq7_-" * 8  # 40 characters of the allowed set
 ZOS_PIPE_SECRET = "Pq4-_" * 9  # 45 characters of the allowed set
-TOOLS_ENTRY_SECRET = "Te9_-" * 9  # the tool-research entry's own secret (Secret tools-pipe): another 45
 ZOS_OBJECTS = [
     ("apps/v1", "Deployment", "rag-mcp-ftp"),
     ("v1", "Service", "rag-mcp-ftp"),
@@ -5047,7 +4922,7 @@ def test_validate_refuses_what_the_deploy_preflight_refuses(tree, case):
     assert deployed.returncode != 0, deployed.stdout
     assert _refusal(deployed.stderr) == _refusal(validated.stderr)
     assert _mutations(tree) == [] and "new-project" not in _helm_log(tree).split()
-    for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD", GROUP_STATEMENT, SPLUNK_BEARER, GITLAB_TOKEN,
+    for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD", GROUP_STATEMENT, SPLUNK_TOKEN, GITLAB_TOKEN,
                    "short-statement-7731"):
         assert secret not in validated.stdout + validated.stderr + deployed.stdout + deployed.stderr
 
@@ -5210,86 +5085,20 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     _assert_refused_before_the_first_write(tree, r)
 
 
-# read_file and read_job_log (ADR-0017 D4): the agent's own bearer at the GitLab gateway.
-TOOLS_GITLAB_AGENT = "Ga7_-" * 8
-GITLAB_TOKEN = "glpat-Gt4_" * 4
-
-
-def _gitlab_tools_deploy(tree, **env):
-    """The GitLab gateway in bearer mode with both GitLab tools listed beside the manuals search,
-    z/OS reads off, the agent's own gateway bearer in Secret tools-gitlab."""
-    return _gitlab_deploy(tree, **{
-        **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
-        "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
-        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_AGENT_SECRET_B64": b64(TOOLS_GITLAB_AGENT),
-        "FAKE_GITLAB_TOKEN_B64": b64(GITLAB_TOKEN), **env})
-
-
-def test_the_gitlab_tools_deploy_checks_the_agents_secret_and_pass_it_by_reference(tree):
-    """The agent's GitLab gateway Secret is read before the release, and the agent is given it
-    by Secret reference only: no value is rendered, logged or printed."""
-    r = _gitlab_tools_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    flat = _helm_log(tree).replace("\n", " ")
-    upgrade = flat.index("upgrade")
-    assert flat.index('get secret tools-gitlab -o go-template={{if index .data "agent-secret"}}') < upgrade
-    assert flat.index("get secret tools-gitlab -o jsonpath={.data['agent-secret']}") < upgrade
-    agent_refs = _deployment_secret_refs(tree, "rag-agent", "agent")
-    assert agent_refs["TOOL_RESEARCH_GITLAB_SECRET"] == {"secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, b64(TOOLS_GITLAB_AGENT)):
-        assert value not in rendered + r.stdout + r.stderr + _helm_log(tree), value
-
-
-# A tool of each gateway is listed: the agent has a Secret of its own at each.
-_TOOLS_OF_BOTH = {
-    "TOOL_RESEARCH_TOOLS": "splunk_search,read_file", "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
-    "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
-                                   "program=F2,completion=F2,abend=F2,subtype=F2"),
-    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "TOOL_RESEARCH_DEADLINE_S": "500", "ROUTE_TIMEOUT_S": "600"}
-
-
-def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
-    """TEAM_MODEL_EGRESS_CIDRS empty, with a tool of each gateway listed, turns the Team models off:
-    the deploy says so, does not ask for Open WebUI's own LiteLLM key, and gives that pod no tool
-    server."""
-    r = _gitlab_tools_deploy(
-        tree, splunk=True, TEAM_MODEL_EGRESS_CIDRS="", MISSING_KEY="openwebui-llm-api-key", **_TOOLS_OF_BOTH)
-    assert r.returncode == 0, r.stderr
-    for source in ("SPLUNK", "GITLAB"):
-        assert (f"permitted to the groups in {source}_TOOL_GROUPS; Team model off (TEAM_MODEL_EGRESS_CIDRS empty): "
-                "only the agent calls the gateway; ") in r.stdout, source
-    assert "each tool set has its own Team model" not in r.stdout
-    assert "openwebui-llm-api-key" not in _helm_log(tree)
-    assert "TOOL_SERVER_CONNECTIONS" not in _deployment_env(tree, "rag-openwebui", "openwebui")
-
-
-def test_gateways_with_no_auth_mode_set_ask_for_no_bearer_secret(tree):
-    """A site that sets neither mode has oidc at both gateways, and its Secrets need no bearer-secret: the
-    preflight asks for none, at the gateways or beside the agent's own secret at each, and goes through."""
-    r = _gitlab_tools_deploy(tree, splunk=True, run=_inputs, MISSING_KEY="bearer-secret",
-                             SPLUNK_GATEWAY_AUTH_MODE=None, GITLAB_GATEWAY_AUTH_MODE=None, **_TOOLS_OF_BOTH)
-    assert r.returncode == 0, r.stderr
-    log = _helm_log(tree)
-    assert "splunk-mcp-token" in log and "gitlab-token" in log and "bearer-secret" not in log
-
-
 @pytest.mark.parametrize(("env", "message"), [
     ({"MISSING_KEY": "agent-secret"}, "required Secret key is missing or empty: agent-secret"),
     ({"FAKE_AGENT_SECRET_B64": b64("short-agent-7731")},
      ("E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret must be at least 32 characters, each "
       "A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown")),
-    ({"FAKE_AGENT_SECRET_B64": b64(SPLUNK_BEARER)}, ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
-                                                     "agent-secret holds the value of Secret gitlab-gw key bearer-secret")),
     ({"FAKE_AGENT_SECRET_B64": b64(GITLAB_TOKEN)}, ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key "
                                                     "agent-secret holds the value of Secret gitlab-gw key gitlab-token")),
 ])
 def test_a_bad_gitlab_tools_secret_refuses_before_any_release(tree, env, message):
-    r = _gitlab_tools_deploy(tree, **env)
+    r = _gitlab_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
     assert "upgrade" not in _helm_log(tree)
-    for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, SPLUNK_BEARER, "short-agent-7731"):
+    for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, "short-agent-7731"):
         assert value not in r.stdout + r.stderr, value
 
 

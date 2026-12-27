@@ -3089,8 +3089,7 @@ def test_a_chat_holding_a_site_template_line_is_refused_a_state_of_play_and_neve
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):
     """The `tools` client with read_file and read_job_log listed beside `dataset_read`: the
-    agent's own gateway client is the real GitLab gateway app (in process, bearer mode, the agent
-    its second caller) over the gateway suite's fake GitLab; `gitlab` is that fake."""
+    agent's own gateway client is the real GitLab gateway app (in process) over the gateway suite's fake GitLab; `gitlab` is that fake."""
     import asyncio
 
     import httpx2
@@ -3116,7 +3115,7 @@ def gitlabbing(tools, monkeypatch, tmp_path):
 
 def test_tool_research_reads_a_gitlab_file_through_its_gateway_as_an_untrusted_observation(gitlabbing, caplog):
     """ADR-0017 D4, D5, D7, C9: the planner names a project and a file; the agent reads it as the
-    gateway's second caller with the turn's tag; the text reaches the answer prompt in the GitLab
+    gateway's caller with the turn's tag; the text reaches the answer prompt in the GitLab
     frame under the GitLab protocol; the ledger names the target; the turn and the chat's next
     turn are never recorded; the audit line names the tool, never the project or the path."""
     import logging

@@ -38,14 +38,37 @@ EDIT_VALUE = "4w"
 PROBE = os.path.join(HERE, "..", "ci", "egress_probe.py")
 INSPECT = os.path.join(HERE, "inspect_data.py")
 # Team tools: acceptance.sh team-tools renders these (deploy/gateways/splunk-gateway.example.json).
-TOOL_CALL = os.path.join(HERE, "team_tool_call.py")
 TEAM_GROUP = "internal-team"
-TEAM_REASONING_MODEL = "mock-reasoning"
 TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
-# ADR-0010 T4: registration comes from the environment, so these stay behind the proxy's 403.
+# The model id that an earlier release gave a Team model over the lane's reasoning model.
+LEFTOVER_MODEL = "team.mock-reasoning"
+# Open WebUI's own connections and tool servers come from the environment, so these stay behind the proxy's 403.
 TEAM_PROXY_CLOSED = ("/api/v1/configs/tool_servers", "/api/v1/configs/tool_servers/verify", "/openai/config/update",
                      "/api/v1/tasks/config/update", "/api/v1/tools/id/server:mcp:splunk/specs",
                      "/api/v1/tools/id/server:mcp:splunk/mcp/app/rpc", "/api/v1/tools/create")
+# Inside the agent pod, with the agent's own client: the agent's gateway secret comes on stdin, never argv.
+AGENT_CALL_CODE = (
+    "import asyncio, json, sys\n"
+    "from rosetta.agent.gateway_client import GatewayCallError\n"
+    "from rosetta.agent.splunk_gateway import SplunkGateway\n"
+    "url, secret, tool = 'http://rag-splunk-gateway:8080', sys.stdin.read(), 'errors_by_host'\n"
+    "async def main():\n"
+    "    gateway = SplunkGateway(url, secret)\n"
+    "    out = {'tools': sorted(await gateway.list_tools())}\n"
+    "    result = await gateway.call(tool, {'host': 'web-01'}, 'ab' * 32, 60)\n"
+    "    text = '\\n'.join(part.get('text', '') for part in result['content'])\n"
+    "    rows = [json.loads(line)['rows'] for line in text.splitlines() if line.startswith('{\"rows\"')]\n"
+    "    out.update(rows=len(rows[0]) if rows else None, redacted='[REDACTED]' in text,\n"
+    "               framed=f'<tool-output gateway=\"splunk\" tool=\"{tool}\">' in text, raw_secret_seen='hunter2' in text)\n"
+    "    try:\n"
+    "        out['other_secret'] = sorted(await SplunkGateway(url, 'x' * 43).list_tools())\n"
+    "    except GatewayCallError as exc:\n"
+    "        out['other_secret'] = exc.code\n"
+    "    return out\n"
+    "try:\n"
+    "    print(json.dumps(asyncio.run(main())))\n"
+    "except Exception as exc:\n"  # the class only, never the text
+    "    print(json.dumps({'error': type(exc).__name__}))\n")
 # z/OS dataset reads (ADR-0012): acceptance.sh zos-read renders the bridge with this allowlist
 # (ZOS_ALLOWLIST) and mounts kind-zos.yaml's fixtures; ZOS_DENIED is in the tree but not on the list.
 ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
@@ -86,19 +109,6 @@ ZOS_AUTH_CODE = (
     "print(json.dumps({'healthz': call('/healthz'), 'no-bearer': call('/mcp', None, body),\n"
     "                  'wrong-bearer': call('/mcp', 'Bearer ' + 'x' * 43, body),\n"
     "                  'agent-bearer': call('/mcp', 'Bearer ' + token, body)}))\n")
-SPECS_CODE = (
-    "import json, sys, urllib.error, urllib.request\n"
-    "token = sys.stdin.read().strip()\n"
-    "req = urllib.request.Request('http://127.0.0.1:8080/api/v1/tools/id/server:mcp:splunk/specs',\n"
-    "                             headers={'Authorization': 'Bearer ' + token})\n"
-    "try:\n"
-    "    with urllib.request.urlopen(req, timeout=60) as r:\n"
-    "        status, body = r.status, json.load(r)\n"
-    "except urllib.error.HTTPError as e:\n"
-    "    status, body = e.code, None\n"
-    "specs = body.get('specs') if isinstance(body, dict) else None\n"
-    "print(json.dumps({'status': status, 'names': sorted(s.get('name') for s in specs or [])}))\n")
-
 
 # ------------------------------------------------------------------ cluster access
 def read_text(path: str) -> str:
@@ -485,41 +495,42 @@ class Acceptance:
                            chat_models=[client.DOCS_FUNCTION])
         return checks.check_legacy_chat(listed, default, turn)
 
-    # -------------------------------------------------------------- team tools (ADR-0010 T4)
+    # -------------------------------------------------------------- team tools
     def team_tools(self) -> bool:
-        """After acceptance.sh team-tools re-rendered Open WebUI with the Splunk gateway (bearer mode)
-        against the fake Splunk. The admin step of docs/deploy.md step 9 is done through the admin API
-        here; at a site it is the admin UI (a site check)."""
-        team_model = checks.TEAM_MODEL_PREFIX + TEAM_REASONING_MODEL
+        """After acceptance.sh team-tools deployed the Splunk gateway against the fake Splunk: the agent is
+        its one caller, and Open WebUI has no way to it, whatever an earlier release left in its database."""
         gateway_ready = kc("rollout", "status", "deploy/rag-splunk-gateway", "--timeout=60s").returncode == 0
         self.add(checks.check_gateway_start(logs_of("deploy/rag-splunk-gateway"), gateway_ready, len(TEAM_TEMPLATES)))
-        logins = {user: self.s.login(user) for user in ("team-user", "docs-user", client.ADMIN)}
-        self.add(checks.check_relogin(logins))
-        self.add(checks.check_team_model_admin_only(self.models("team-user"), self.models(client.ADMIN), team_model))
-        group_id = self.s.group_ids().get(TEAM_GROUP, "")
-        self.add(self.team_model_row(team_model, group_id))
-        self.add(checks.check_t4_models(self.models("team-user"), self.models("docs-user"), team_model,
-                                        sorted(m for m, _name in client.DOCS_MODELS)))
-        # One Team model per tool set, over every model the admin lists (one gateway here, so one model),
-        # and Open WebUI's built-in tools off on it.
-        admin_models = self.models(client.ADMIN)
-        self.add(checks.check_team_models_one_tool_set(admin_models, [team_model]))
-        self.add(checks.check_team_models_builtin_tools_off(admin_models, [team_model]))
-        team_status, team_tools = self.s.api("team-user", "GET", "/api/v1/tools/")
-        docs_status, docs_tools = self.s.api("docs-user", "GET", "/api/v1/tools/")
-        self.add(checks.check_t4_tools(team_status, team_tools if isinstance(team_tools, list) else [],
-                                       docs_status, docs_tools if isinstance(docs_tools, list) else []))
-        self.add(checks.check_mcp_handshake(self.specs("team-user"), self.specs("docs-user"), TEAM_TEMPLATES))
-        self.add(checks.check_tool_call(self.tool_call(), TEAM_TEMPLATES))
-        team_chat = self.s.stream_completion("team-user", team_model, "Say hello.")
-        docs_chat = self.s.stream_completion("docs-user", team_model, "Say hello.")
-        self.add(checks.check_team_chat(team_chat, int(docs_chat.get("completion_status") or 0)))
-        self.add(self.t4_closed(team_model))
+        self.add(checks.check_agent_call(self.agent_call(), TEAM_TEMPLATES))
+        users = ("team-user", "docs-user", client.ADMIN)
+        for user in users:
+            self.s.login(user)
+        self.add(checks.check_front_end_has_no_source(
+            {user: self.listed(user, "/api/models") or [] for user in users},
+            {user: self.listed(user, "/api/v1/tools/") for user in users}))
+        self.add(self.leftover_team_model())
+        self.add(self.closed_surfaces())
         self.add(checks.check_team_network(self.team_probes()))
         self.add(self.team_log_scan())
         return checks.overall(self.verdicts)
 
-    def t4_closed(self, team_model: str) -> checks.Verdict:
+    def listed(self, user: str, path: str) -> list[str] | None:
+        """The ids of a listing, None when it could not be read."""
+        status, body = self.s.api(user, "GET", path)
+        items = body.get("data") if isinstance(body, dict) else body
+        return sorted(str(item.get("id")) for item in items) if status == 200 and isinstance(items, list) else None
+
+    def leftover_team_model(self) -> checks.Verdict:
+        """The row as an earlier release's admin made it, then a chat of the group it was granted to."""
+        stored, _row = self.s.api(client.ADMIN, "POST", "/api/v1/models/create", {
+            "id": LEFTOVER_MODEL, "base_model_id": None, "name": "Team \N{EN DASH} Splunk",
+            "meta": {"toolIds": [checks.TOOL_SERVER_PREFIX + "splunk"]}, "params": {"function_calling": "native"},
+            "access_grants": [{"principal_type": "group", "principal_id": self.s.group_ids().get(TEAM_GROUP, ""),
+                               "permission": "read"}]})
+        return checks.check_leftover_team_model(
+            stored, self.s.stream_completion("team-user", LEFTOVER_MODEL, "Say hello."))
+
+    def closed_surfaces(self) -> checks.Verdict:
         proxy = {}
         for path in TEAM_PROXY_CLOSED:
             status, body = self.s.raw(client.ADMIN, "POST", path)
@@ -527,50 +538,19 @@ class Acceptance:
         status, functions = self.s.api(client.ADMIN, "GET", "/api/v1/functions/")
         ids = sorted(f.get("id") for f in functions) if status == 200 and isinstance(functions, list) else []
         create, _ = self.s.api("team-user", "POST", "/api/v1/models/create", {
-            "id": "team-user-model", "base_model_id": team_model, "name": "user model",
-            "meta": {"toolIds": [checks.TEAM_TOOL_ID]}, "params": {}})
-        return checks.check_t4_closed(proxy, ids, create)
+            "id": "team-user-model", "base_model_id": client.DOCS_MODEL, "name": "user model", "meta": {}, "params": {}})
+        return checks.check_closed_surfaces(proxy, ids, create)
 
-    def models(self, user: str) -> list[dict]:
-        status, body = self.s.api(user, "GET", "/api/models")
-        return list((body or {}).get("data") or []) if status == 200 and isinstance(body, dict) else []
-
-    def team_model_row(self, team_model: str, group_id: str) -> checks.Verdict:
-        """docs/deploy.md step 9: edit the connection model itself (an override row, no base model)."""
-        status, _created = self.s.api(client.ADMIN, "POST", "/api/v1/models/create", {
-            "id": team_model, "base_model_id": None, "name": "Team \N{EN DASH} Splunk",
-            "meta": {"description": "Team model with the Splunk tool (Kind acceptance)",
-                     "toolIds": [checks.TEAM_TOOL_ID], "capabilities": {"builtin_tools": False}},
-            "params": {"function_calling": "native"},
-            "access_grants": [{"principal_type": "group", "principal_id": group_id, "permission": "read"}]})
-        if status != 200:
-            return checks.Verdict("team-model-row", False, {"create_status": status})
-        status, row = self.s.api(client.ADMIN, "GET", f"/api/v1/models/model?id={team_model}")
-        return checks.check_team_model_row(status, row if isinstance(row, dict) else None, group_id)
-
-    def specs(self, user: str) -> dict:
-        """GET .../server:mcp:splunk/specs on the container port from inside the pod (the allow-list proxy
-        admits only /api/v1/tools/), as the user (the token on stdin, never argv)."""
-        with open(os.path.join(self.state, "sessions", f"{user}.token"), "rb") as fh:
-            token = fh.read()
-        proc = owui_exec("openwebui", ["python3", "-c", SPECS_CODE], stdin=token)
+    def agent_call(self) -> dict:
+        secret = read_bytes(os.path.join(self.state, "team", "agent-secret"))
+        proc = kc("exec", "-i", "deploy/rag-agent", "-c", "agent", "--", "python3", "-c", AGENT_CALL_CODE, stdin=secret)
         try:
             return json.loads(proc.stdout.decode().strip().splitlines()[-1])
         except (ValueError, IndexError):
-            return {"status": None, "rc": proc.returncode}
-
-    def tool_call(self) -> dict:
-        proc = owui_exec("openwebui", ["python3", "-", "errors_by_host"], stdin=read_bytes(TOOL_CALL))
-        for line in proc.stdout.decode("utf-8", "replace").splitlines():
-            if line.startswith("TEAM_TOOL_CALL "):
-                try:
-                    return json.loads(line.removeprefix("TEAM_TOOL_CALL "))
-                except ValueError:
-                    break
-        return {"error": f"no result line (rc {proc.returncode})"}
+            return {"error": f"no result line (rc {proc.returncode})"}
 
     def team_probes(self) -> dict[str, int]:
-        """egress_probe.py from the intruder, Open WebUI and the gateway pods; one target per probe."""
+        """egress_probe.py from the agent, the intruder, Open WebUI and the gateway pods; one target per probe."""
         probe = read_bytes(PROBE)
         gateway_ip = kc_out("get", "pod", "-l", "app=rag-splunk-gateway",
                             "-o", "jsonpath={.items[0].status.podIP}").strip()
@@ -588,8 +568,9 @@ class Acceptance:
             # Control: the lane's default-deny egress lets the intruder reach this namespace's pods,
             # the gateway's among them, so only the gateway's own ingress policy refuses it.
             "intruder->litellm:reachable (control)": run(intruder, "reachable", "test-gateway:4000"),
-            "openwebui->gateway:reachable": run(owui, "reachable", "rag-splunk-gateway:8080"),
-            "openwebui->litellm:reachable": run(owui, "reachable", "test-gateway:4000"),
+            "agent->gateway:reachable": run(["deploy/rag-agent", "-c", "agent"], "reachable", "rag-splunk-gateway:8080"),
+            "openwebui->gateway:blocked": run(owui, "blocked", "rag-splunk-gateway:8080"),
+            "openwebui->litellm:blocked": run(owui, "blocked", "test-gateway:4000"),
             "openwebui->fake-splunk:blocked": run(owui, "blocked", splunk),
             "gateway->fake-splunk:reachable": run(gateway, "reachable", splunk),
             "gateway->litellm:blocked": run(gateway, "blocked", "test-gateway:4000"),
@@ -603,7 +584,7 @@ class Acceptance:
         """No team-tools secret value in the gateway, fake Splunk or Open WebUI logs."""
         team = os.path.join(self.state, "team")
         canaries = {name: read_text(os.path.join(team, name)).strip()
-                    for name in ("splunk-mcp-token", "bearer-secret", "openwebui-llm-api-key")}
+                    for name in ("splunk-mcp-token", "agent-secret")}
         logs, unread = {}, []
         for label, target, ns in (("gateway", "deploy/rag-splunk-gateway", NS),
                                   ("fake-splunk", "deploy/fake-splunk", "owui-splunk"),

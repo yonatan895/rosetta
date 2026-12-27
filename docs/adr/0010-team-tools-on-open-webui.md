@@ -249,3 +249,20 @@ Unchanged, and checked by the T4 acceptance checks:
   exactly one group grants nothing.
 - TD1: with `TEAM_MODEL_EGRESS_CIDRS` empty there is no Team model, no tool server and no network path from Open
   WebUI to a gateway. The agent is then the gateway's one caller.
+
+## Proposed amendment: one agent, no Team model
+
+- **Status:** proposed 2026-12-27. The maintainer decided that day that the Team model goes in the next release; the wording here is still to be accepted.
+- **Decision.** The agent is the one caller of the Splunk and the GitLab gateway, and the docs Pipe is the only model in
+  Open WebUI. TD1, TD3, TD6 and TD8 end with the Team model; TD2 stays. TD7's premise is replaced by the group keys of
+  [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- **Reason.** The agent reads the same sources with the manuals beside them, cites what it read, and asks one list of groups. A second way
+  needed a second key to the model, a second kind of caller at each gateway, a grant in Open WebUI's database, and
+  tests for all of these.
+- **What it costs.** A gateway no longer proves by itself which person asks: it trusts the agent's Secret, and the agent proves the person
+  ([ADR-0011](0011-gateway-caller-classes.md)). A chat with the plain model, without the manuals, is no longer offered.
+- **Clauses that return to their earlier wording.** The rows above on ADR-0007 V2 (model connections and tool servers), R2 (egress to LiteLLM and
+  the gateways), the no-go item on another model, and the framework reading: Open WebUI again holds no model connection and no tool server.
+- **Retired settings.** `teamTools.model`, `teamTools.splunk.authMode`, `teamTools.splunk.idpEgress`, `teamTools.gitlab.authMode` and
+  `teamTools.gitlab.idpEgress`, with their operator keys. Each is refused by name.
+- **Way back.** The release before, with its own `airgap.env` and the old Secret keys: [deploy](../deploy.md#one-agent).

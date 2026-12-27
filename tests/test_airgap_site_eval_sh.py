@@ -460,10 +460,7 @@ def test_the_sweeps_job_loads_its_settings_where_serving_integrations_are_on(tre
     from tests import test_helm_chart_contracts as charts
     from tests.helpers_helm import IMAGE_SHA, merge_values, run_new_template
 
-    values = charts._splunk_tool_values(tools=("manuals_search", "splunk_search", "read_file"))
-    gitlab = charts._gitlab_tool_values()
-    values["teamTools"]["gitlab"] = gitlab["teamTools"]["gitlab"]
-    values["toolResearch"]["gitlab"] = gitlab["toolResearch"]["gitlab"]
+    values = charts._gitlab_values(splunk=True, tools=("manuals_search", "splunk_search", "read_file"))
     merge_values(values, {**charts.FEEDBACK_ON, "siteEval": {"enabled": True},
                           "models": {"rerank": {"baseUrl": "http://rerank/v1", "model": "m"}}})
     _state(tree, cronjob=run_new_template(values)["CronJob", APP])

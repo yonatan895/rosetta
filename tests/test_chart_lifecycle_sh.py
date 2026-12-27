@@ -294,7 +294,7 @@ metadata:
     tool.rendered_sets('chart-options')
     parts, *others = refused
     assert parts.splitlines()[1:] == [
-        '  Secret/planted (rosetta/templates/marked.yaml; option set 3-one-gateway) changes with the marks in',
+        '  Secret/planted (rosetta/templates/marked.yaml; option set 3-no-live-source) changes with the marks in',
         '  _planted.tpl:1:1 {{- if .Values.x }}',
         '  planted.yaml:1:1 {{- with include "text" . }}', '  rosetta/templates/planted.yaml']
     assert others == ['kinds in the templates that no option set renders: Secret',

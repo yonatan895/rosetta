@@ -79,6 +79,9 @@ The first one for the agents is to be a read-only gateway for telemetry. It is n
 - **For Team models this is a default, not a lock** (2026-12-08). A user who holds both rights can bring two sets of
   tools into one chat. That is accepted, because every team tool only reads, and only what that user may read (E1, E4).
   It is looked at again before any tool that writes.
+- **Without Team models** (proposed 2026-12-27, [ADR-0010](0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model))
+  the agent's stage is the one place where sets of tools meet, and what bounds it is in ADR-0017. The product then proves a
+  person's groups in the agent, and a gateway proves only that the agent calls.
 - **Agents that test with a real user's token.** They use stand-ins or development systems.
 
 ## Policy matrix
@@ -107,7 +110,7 @@ Every standing credential of the product, judged by D1.
 | E2. Read-only key of the vector store | named exception | the manuals; every user may read every manual. A new decision comes before any limit by user or group |
 | E3. z/OS user | named exception, pilot | [ADR-0012](0012-zos-dataset-read-pilot.md). Without it a shared z/OS user does not qualify, because rights on the mainframe differ for each user |
 | E4. GitLab token | named exception | [ADR-0014](0014-gitlab-team-token-gateway.md) |
-| Bearer secrets of the two gateways | a caller's credential, named exceptions | ADR-0014 B1, ADR-0015 B2 |
+| Bearer secrets of the two gateways | a caller's credential, named exceptions | ADR-0014 B1, ADR-0015 B2. Gone without Team models (proposed 2026-12-27) |
 | Model keys | reach no stored data | |
 | Keys between services: feedback, telemetry, the writer of the vector store | no access to user data | the feedback service has no route that returns stored text. The telemetry key is the store's one operator account, which can also read and delete there; the store holds no such text (G5) |
 

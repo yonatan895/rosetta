@@ -3,7 +3,7 @@
 # @PLACEHOLDERS@ and creates every Secret/ConfigMap at run time; images are the lane's agent image.
 #
 #   owui-splunk  the fake Splunk MCP Server over HTTPS with the run's CA (synthetic data only)
-#   @APP_NS@     the gateway's kubelet-probe policy and a non-Open WebUI pod that must not reach it
+#   @APP_NS@     the gateway's kubelet-probe policy and a pod other than the agent's that must not reach it
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -71,7 +71,7 @@ spec:
     - from: [{ipBlock: {cidr: "@NODE_IP@/32"}}]
       ports: [{protocol: TCP, port: 8080}]
 ---
-# Not Open WebUI: the gateway's NetworkPolicy must refuse it (ADR-0014 D4 guard (a)). The lane's
+# Not the agent: the gateway's NetworkPolicy must refuse it (ADR-0014 D4 guard (a)). The lane's
 # default-deny-egress admits its egress here, so a refusal is the gateway's own policy.
 apiVersion: v1
 kind: Pod

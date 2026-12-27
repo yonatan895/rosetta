@@ -18,12 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from jwt.algorithms import RSAAlgorithm
 
 from rosetta.gateways import common, smf, splunk, splunk_check, splunk_file, splunk_probe
 from tests.fake_splunk_mcp import (
@@ -37,11 +34,9 @@ from tests.fake_splunk_mcp import (
 )
 from tests.helpers_virtual_loop import run_virtual
 
-BEARER = "s" * 40
-ISSUER = "https://idp.example.test/adfs"
-AUDIENCE = "urn:team-tools:splunk"
-GROUP = "team-mainframe"
-_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+AGENT_SECRET = "a" * 40
+TAG = "0123456789abcdef" * 4
+_AGENT = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
 _REQ = r"[0-9a-f]{32}"
 
 TEMPLATES: list[dict[str, Any]] = [
@@ -55,37 +50,38 @@ TEMPLATES: list[dict[str, Any]] = [
             "level": {"type": "enum", "values": ["ERROR", "WARN"], "default": "ERROR"},
         },
         "max_window_s": 86400,
+        "offer_to_agent": True,
+        "example": {"host": "web-01"},
     },
     {
         "name": "recent_events",
         "description": "Recent events in one index.",
-        "index_param": "idx",
+        "indexes": ["app_other"],
         "search": "| where linecount > {min_lines} | fields _time host",
         "params": {
-            "idx": {"type": "index"},
             "min_lines": {"type": "integer", "minimum": 0, "maximum": 100, "default": 0},
         },
         "default_rows": 20,
+        "offer_to_agent": True,
+        "example": {},
     },
 ]
+# The same as a site has them that offers none to the agent.
+UNOFFERED = [{k: v for k, v in one.items() if k not in ("offer_to_agent", "example")} for one in TEMPLATES]
+
+
+def _offered(one: dict[str, Any], **example: object) -> list[dict[str, Any]]:
+    return [{**one, "offer_to_agent": True, "example": example}]
 
 
 
 # --- configuration and the gateway ----------------------------------------------------------------
 
 
-def _jwks_file(tmp_path: Path) -> Path:
-    jwk = {**RSAAlgorithm.to_jwk(_KEY.public_key(), as_dict=True), "kid": "k1", "use": "sig", "alg": "RS256"}
-    path = tmp_path / "jwks.json"
-    path.write_text(json.dumps({"keys": [jwk]}))
-    return path
-
-
-def _config_doc(tmp_path: Path, *, auth: bool = False, limits: dict[str, Any] | None = None,
-                **backend: object) -> dict[str, Any]:
-    doc: dict[str, Any] = {
+def _config_doc(*, limits: dict[str, Any] | None = None, **backend: object) -> dict[str, Any]:
+    return {
         "gateway": "splunk",
-        "limits": {"rate_per_minute": 1000, **(limits or {})},
+        "limits": limits or {},
         "backend": {
             "base_url": "https://splunk.example.test:8089",
             "allowed_indexes": ["app_test", "app_other"],
@@ -94,34 +90,19 @@ def _config_doc(tmp_path: Path, *, auth: bool = False, limits: dict[str, Any] | 
             **backend,
         },
     }
-    if auth:
-        doc["auth"] = {"issuer": ISSUER, "audience": AUDIENCE, "jwks_file": str(_jwks_file(tmp_path)),
-                       "allowed_groups": [GROUP], "require_single_audience": False}
-    return doc
 
 
-def _env(tmp_path: Path, mode: str | None = "bearer", doc: dict[str, Any] | None = None) -> dict[str, str]:
-    path = tmp_path / "splunk.json"
-    path.write_text(json.dumps(doc if doc is not None else _config_doc(tmp_path, auth=mode != "bearer")))
-    env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_MCP_TOKEN": TOKEN}
-    if mode is not None:
-        env["SPLUNK_AUTH_MODE"] = mode
-    if mode == "bearer":
-        env["SPLUNK_GATEWAY_BEARER_SECRET"] = BEARER
-    return env
+def _env(tmp_path: Path, doc: dict[str, Any] | None = None, names: dict[str, Any] | None = None) -> dict[str, str]:
+    path, sites = tmp_path / "splunk.json", tmp_path / "smf.json"
+    path.write_text(json.dumps(doc if doc is not None else _config_doc()))
+    sites.write_text(json.dumps(names or {}))
+    return {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_MCP_TOKEN": TOKEN,
+            "SPLUNK_GATEWAY_AGENT_SECRET": AGENT_SECRET, "SPLUNK_SMF_NAMES_FILE": str(sites)}
 
 
 def _gateway(tmp_path: Path, fake: FakeSplunkMcp, **backend: object) -> splunk.Gateway:
-    return splunk.build_gateway(_env(tmp_path, "bearer", _config_doc(tmp_path, **backend)),
+    return splunk.build_gateway(_env(tmp_path, _config_doc(**backend)),
                                 transport=fake.transport())
-
-
-def _user_token(**claims: object) -> str:
-    now = int(time.time())
-    body: dict[str, object] = {"iss": ISSUER, "aud": AUDIENCE, "sub": "user-1", "iat": now,
-                               "exp": now + 300, "groups": [GROUP]}
-    body.update(claims)
-    return jwt.encode(body, _KEY, algorithm="RS256", headers={"kid": "k1"})
 
 
 def _post(app: object, bodies: list[dict[str, Any]], headers: dict[str, str],
@@ -142,7 +123,7 @@ def _call(name: str, msg_id: int = 1, **arguments: object) -> dict[str, Any]:
 
 
 def _run_many(gateway: splunk.Gateway, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    replies = _post(gateway.app, calls, {"Authorization": f"Bearer {BEARER}"})
+    replies = _post(gateway.app, calls, _AGENT)
     assert all(r.status_code == 200 for r in replies), [r.text for r in replies]
     return [r.json()["result"] for r in replies]
 
@@ -165,12 +146,11 @@ def _body(result: dict[str, Any], tool: str) -> dict[str, Any]:
     return json.loads(text[len(head):-len("\n</tool-output>")])
 
 
-SERVICE_HASH = common.sub_hash("service:openwebui")
 _REAL_BUILD = splunk.build_gateway
 
 
 def _backend(doc: dict[str, Any]) -> splunk.SplunkBackend:
-    return splunk_file.backend_from_config(common.config_from_document(doc, "splunk", require_auth=False))
+    return splunk_file.backend_from_config(common.config_from_document(doc, "splunk"))
 
 
 def _spl(body: str, *, rows: int, index: str = 'index="app_test"', earliest: str = "-1h",
@@ -179,7 +159,7 @@ def _spl(body: str, *, rows: int, index: str = 'index="app_test"', earliest: str
     text = f"{prefix}{index} earliest={earliest} latest={latest}" + (f" {body}" if body else "") + f" | head {rows}"
     pattern = re.escape(text)
     if comment:
-        pattern += re.escape(f" ```mfr sub_hash={SERVICE_HASH} req=") + _REQ + re.escape("```")
+        pattern += re.escape(f" ```mfr sub_hash={TAG[:16]} req=") + _REQ + re.escape("```")
     return pattern
 
 
@@ -237,7 +217,7 @@ def test_template_lint_refuses_text_that_could_override_the_gateway_caps(search:
     """Kills: dropping any lint rule (index/time forms, subsearch, macro/comment, refused command,
     quote balance, ASCII); a message that echoes the SPL."""
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"], "search": search}]
-    doc = _config_doc(Path("."), templates=templates)
+    doc = _config_doc(templates=templates)
     with pytest.raises(common.GatewayConfigError) as caught:
         _backend(doc)
     assert str(caught.value) == f"backend.templates[0].search {message}" or message in str(caught.value)
@@ -286,7 +266,7 @@ def test_template_definitions_are_checked_and_errors_name_keys_not_values(templa
     base.update(template)
     if base.get("indexes") is None:
         base.pop("indexes")
-    doc = _config_doc(Path("."), templates=[base])
+    doc = _config_doc(templates=[base])
     with pytest.raises(common.GatewayConfigError) as caught:
         _backend(doc)
     assert str(caught.value) == message
@@ -308,7 +288,7 @@ def test_template_definitions_are_checked_and_errors_name_keys_not_values(templa
     ({"spl": "CANARY"}, "backend has unknown keys: spl"),
 ])
 def test_backend_configuration_fails_closed(backend: dict[str, Any], message: str):
-    doc = _config_doc(Path("."), **backend)
+    doc = _config_doc(**backend)
     with pytest.raises(common.GatewayConfigError) as caught:
         _backend(doc)
     assert str(caught.value) == message
@@ -320,12 +300,12 @@ def test_backend_timeout_must_end_before_the_tool_is_cancelled(tmp_path: Path):
     backend call with no fixed code) and the Splunk tool_timeout_s default of 60."""
     gateway = _gateway(tmp_path, FakeSplunkMcp(), timeout_s=50)
     assert gateway.limits.tool_timeout_s == 60.0
-    doc = _config_doc(tmp_path, timeout_s=50, limits={"tool_timeout_s": 30})
+    doc = _config_doc(timeout_s=50, limits={"tool_timeout_s": 30})
     with pytest.raises(common.GatewayConfigError, match="backend.timeout_s must be below limits.tool_timeout_s"):
-        splunk.build_gateway(_env(tmp_path, "bearer", doc), transport=FakeSplunkMcp().transport())
-    doc = _config_doc(tmp_path, max_rows=300)
+        splunk.build_gateway(_env(tmp_path, doc), transport=FakeSplunkMcp().transport())
+    doc = _config_doc(max_rows=300)
     with pytest.raises(common.GatewayConfigError, match="backend.max_rows must be at most limits.max_rows"):
-        splunk.build_gateway(_env(tmp_path, "bearer", doc), transport=FakeSplunkMcp().transport())
+        splunk.build_gateway(_env(tmp_path, doc), transport=FakeSplunkMcp().transport())
 
 
 @pytest.mark.parametrize("token", ["", "with space", "line\nbreak", "tab\there", "café"])
@@ -350,7 +330,7 @@ def test_a_call_sends_exactly_the_composed_search_with_caps_and_attribution(tmp_
     assert body["row_count"] == 2 and body["truncated"] is False
     assert re.fullmatch(_spl('(sourcetype="app:log" host="web-01" level="ERROR") | stats count by host',
                              rows=50, earliest="-4h"), fake.queries[0]), fake.queries[0]
-    _run(gateway, "recent_events", idx="app_other", latest="-1h", earliest="-1d@h")
+    _run(gateway, "recent_events", latest="-1h", earliest="-1d@h")
     assert re.fullmatch(_spl("| where linecount > 0 | fields _time host", rows=20, index='index="app_other"',
                              earliest="-1d@h", latest="-1h"), fake.queries[1]), fake.queries[1]
     _run(gateway, "errors_by_host", host="h", level="WARN")
@@ -370,19 +350,6 @@ def test_the_comment_and_the_search_keyword_follow_the_configuration(tmp_path: P
                              rows=100, prefix="", comment=False), fake.queries[0]), fake.queries[0]
     assert "```" not in fake.queries[0]
     assert fake.arguments[0] == {"query": fake.queries[0], "workload_pool": "pool_test"}
-
-
-def test_an_oidc_caller_is_attributed_by_hash_never_by_name(tmp_path: Path):
-    fake = FakeSplunkMcp()
-    gateway = splunk.build_gateway(_env(tmp_path, "oidc", _config_doc(tmp_path, auth=True)),
-                                   transport=fake.transport())
-    reply = _post(gateway.app, [_call("errors_by_host", host="web-01")],
-                  {"Authorization": f"Bearer {_user_token(sub='ann@corp.example.test')}"})[0]
-    assert reply.json()["result"]["isError"] is False
-    expected = common.sub_hash("ann@corp.example.test")
-    assert f"```mfr sub_hash={expected} req=" in fake.queries[0]
-    assert "ann" not in fake.queries[0]
-    assert all("ann" not in r.headers.get("authorization", "") for r in fake.requests)
 
 
 INJECTIONS = [
@@ -407,12 +374,10 @@ def test_identifier_parameters_reject_injection_attempts_and_send_nothing(tmp_pa
     ("errors_by_host", {"host": "h", "level": "ERROR | delete"}),
     ("errors_by_host", {"host": "h", "level": "error"}),
     ("errors_by_host", {"host": "h", "level": "ERROR\""}),
-    ("recent_events", {"idx": "app_secret"}),
-    ("recent_events", {"idx": 'app_test" OR index="*'}),
-    ("recent_events", {"idx": "app_test", "min_lines": "5"}),
-    ("recent_events", {"idx": "app_test", "min_lines": True}),
-    ("recent_events", {"idx": "app_test", "min_lines": 101}),
-    ("recent_events", {"idx": "app_test", "min_lines": -1}),
+    ("recent_events", {"min_lines": "5"}),
+    ("recent_events", {"min_lines": True}),
+    ("recent_events", {"min_lines": 101}),
+    ("recent_events", {"min_lines": -1}),
     ("errors_by_host", {"host": "h", "earliest": "-1h|delete"}),
     ("errors_by_host", {"host": "h", "earliest": "-1h "}),
     ("errors_by_host", {"host": "h", "earliest": "1h"}),
@@ -468,9 +433,9 @@ def test_the_window_cap_counts_snaps_and_is_in_the_composed_search(tmp_path: Pat
 def test_any_accepted_value_stays_inside_its_quotes(value: str):
     """Property: an identifier value is either refused or lands between the
     template's quotes without adding a quote, pipe, bracket or backtick."""
-    backend = _backend(_config_doc(Path(".")))
+    backend = _backend(_config_doc())
     template = backend.templates[0]
-    ctx = common.ToolContext("splunk", common.Principal("u", frozenset()), "0" * 32, "0" * 16, common.Limits())
+    ctx = common.ToolContext("splunk", common.Principal("u"), "0" * 32, "0" * 16, common.Limits())
     try:
         spl, _ = splunk.compose_spl(backend, template, {"host": value}, ctx)
     except common.GatewayError as exc:
@@ -488,7 +453,7 @@ def test_advertised_patterns_are_anchored_like_the_gateway_check(tmp_path: Path)
     advertised patterns are anchored so a client-side check agrees."""
     gateway = _gateway(tmp_path, FakeSplunkMcp())
     tools = _post(gateway.app, [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}],
-                  {"Authorization": f"Bearer {BEARER}"})[0].json()["result"]["tools"]
+                  _AGENT)[0].json()["result"]["tools"]
     props = tools[0]["inputSchema"]["properties"]
     for name, bad in (("host", 'x"y'), ("earliest", "xnow"), ("latest", "now|delete")):
         pattern = props[name]["pattern"]
@@ -678,7 +643,7 @@ class _Troubled:
     def __init__(self, tmp_path: Path, answer: Any, **limits: object) -> None:
         self.fake, self.answer, self.asked = FakeSplunkMcp(), answer, []
         self.fake.call_delay = 5.0
-        env = _env(tmp_path, "bearer", _config_doc(tmp_path, limits=limits, timeout_s=50))
+        env = _env(tmp_path, _config_doc(limits=limits, timeout_s=50))
         self.gateway = splunk.build_gateway(env, transport=httpx2.MockTransport(self._respond))
 
     async def _respond(self, request: httpx2.Request) -> httpx2.Response:
@@ -694,7 +659,7 @@ class _Troubled:
         """The outcome of one search and when it came."""
         transport = httpx2.ASGITransport(app=self.gateway.app)  # type: ignore[arg-type]
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
-            reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+            reply = await client.post("/mcp", headers=_AGENT,
                                       content=json.dumps(_call("errors_by_host", host="h")).encode())
         result = reply.json()["result"]
         return (_error(result)["code"] if result["isError"] else "ok"), asyncio.get_running_loop().time()
@@ -817,7 +782,7 @@ def test_no_search_is_started_for_a_caller_that_left(tmp_path: Path, asks: int):
         raise AssertionError("nobody is there")
 
     async def run() -> None:
-        headers = [(b"authorization", f"Bearer {BEARER}".encode())]
+        headers = [(b"authorization", f"Bearer {AGENT_SECRET}".encode()), (b"x-rag-audit-tag", TAG.encode())]
         await splunk_side.gateway.app({"type": "http", "method": "POST", "path": "/mcp", "headers": headers},
                                       receive, send)
         await asyncio.sleep(30)
@@ -846,7 +811,7 @@ def test_the_agent_is_told_where_the_time_of_a_search_went(tmp_path: Path):
     """One slot and two searches: the first opens the session with Splunk, the second waits for
     the slot, is refused once with a stated time and then answered with a body that takes two
     seconds to arrive. The parts of each add up to its time, the server's own figures come with
-    them, and Open WebUI's caller gets the result alone. Kills: parts that overlap, a pause counted as work."""
+    them. Kills: parts that overlap, a pause counted as work."""
     from rosetta.agent import turn_record
     from rosetta.agent.splunk_gateway import SplunkGateway
 
@@ -898,14 +863,6 @@ def test_the_agent_is_told_where_the_time_of_a_search_went(tmp_path: Path):
     assert second == {"legs": {"queue_ms": 8000, "source_ms": 5000, "transfer_ms": 2000}, "tries": 2, **counts}
     assert abs(sum(first["legs"].values()) - first_ms) <= 5
     assert abs(sum(second["legs"].values()) + pause - second_ms) <= 5
-    assert "_meta" not in run_virtual(_service_result(transport))
-
-
-async def _service_result(transport: httpx2.ASGITransport) -> dict[str, Any]:
-    async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
-        reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
-                                  content=json.dumps(_call("errors_by_host", host="h")).encode())
-    return reply.json()["result"]
 
 
 @pytest.mark.parametrize(("backend", "result", "rows"), [
@@ -950,15 +907,15 @@ def test_a_thousand_row_answer_is_capped_redacted_and_framed(tmp_path: Path, cap
     gateway = _gateway(tmp_path, fake, max_response_bytes=4 * 1024 * 1024)
     with caplog.at_level(logging.DEBUG):
         reply = _run(gateway, "errors_by_host", host="h", rows=30)
-    body = _body(reply, "errors_by_host")
     text = reply["content"][0]["text"]
-    assert body["row_count"] <= 30
+    framed, _, after = text.partition("\n</tool-output>\n")
+    assert json.loads(framed.splitlines()[-1])["row_count"] <= 30 and after == splunk.ROW_CAP_LINE
     assert "hunter2" not in text and text.count("</tool-output>") == 1
     for marker in (EVENT_TEXT, "hunter2", TOKEN, "web-01", 'host="h"'):
         assert marker not in caplog.text
     line = next(json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"
                 and '"gateway_call"' in r.getMessage())
-    assert line["decision"] == "ok" and line["sub"] == "service:openwebui"
+    assert line["decision"] == "ok" and line["sub"] == "service:rag-agent"
 
 
 def test_the_token_never_appears_in_reprs_or_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -974,48 +931,33 @@ def test_the_token_never_appears_in_reprs_or_logs(tmp_path: Path, caplog: pytest
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in fake.requests)
 
 
-# --- caller modes -----------------------------------------------------------------------------------
+# --- the one caller ---------------------------------------------------------------------------------
 
 
-def test_bearer_mode_admits_only_the_shared_secret_and_has_instance_limits(tmp_path: Path):
-    gateway = _gateway(tmp_path, FakeSplunkMcp())
-    tools_list = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    refused = [_post(gateway.app, [tools_list], h)[0] for h in (
-        {}, {"Authorization": f"Bearer {BEARER}x"}, {"X-OpenWebUI-User-Id": "admin"},
-        {"Authorization": f"Bearer {_user_token()}"})]
+def test_the_agent_is_the_one_caller_and_a_file_with_the_old_keys_changes_nothing_for_it(tmp_path: Path):
+    """Kills: a second secret, a user's token or a header admitted; the limits or the groups that an
+    earlier release kept for its second caller read as the agent's."""
+    old = {**_config_doc(limits={"rate_per_minute": 1, "max_concurrent_per_user": 1}),
+           "auth": {"issuer": "https://idp.example.test", "allowed_groups": []}, "token_exchange": {"client_id": "c"}}
+    env = {**_env(tmp_path, old), "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_BEARER_SECRET": "s" * 40}
+    gateway = splunk.build_gateway(env, transport=FakeSplunkMcp().transport())
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    refused = [_post(gateway.app, [listing], headers)[0] for headers in (
+        {}, {"Authorization": f"Bearer {AGENT_SECRET}x"}, {"Authorization": "Bearer " + "s" * 40},
+        {"X-OpenWebUI-User-Id": "admin", "X-Rag-Audit-Tag": TAG})]
     assert [r.status_code for r in refused] == [401] * 4
-    ok = _post(gateway.app, [tools_list], {"Authorization": f"Bearer {BEARER}"})[0]
-    assert [t["name"] for t in ok.json()["result"]["tools"]] == ["errors_by_host", "recent_events"]
-    doc = _config_doc(tmp_path)
-    doc["limits"] = {}
-    limits = splunk.build_gateway(_env(tmp_path, "bearer", doc), transport=FakeSplunkMcp().transport()).limits
-    assert (limits.max_concurrent_per_user, limits.rate_per_minute, limits.tool_timeout_s) == (3, 60, 60.0)
-
-
-def test_oidc_mode_is_the_default_and_fixes_a_single_audience(tmp_path: Path):
-    fake = FakeSplunkMcp()
-    gateway = splunk.build_gateway(_env(tmp_path, None, _config_doc(tmp_path, auth=True)), transport=fake.transport())
-    assert gateway.mode == "oidc"
-    tools_list = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-
-    def status(token: str) -> int:
-        return _post(gateway.app, [tools_list], {"Authorization": f"Bearer {token}"})[0].status_code
-
-    assert status(_user_token()) == 200
-    assert status(_user_token(aud=[AUDIENCE, "urn:team-tools:gitlab"])) == 401
-    assert status(_user_token(groups=["other-team"])) == 403
-    assert status(BEARER) == 401
-    limits = gateway.limits
-    assert (limits.max_concurrent_per_user, limits.rate_per_minute) == (1, 1000)
+    assert _listed(gateway.app, _AGENT) == ["errors_by_host", "recent_events"]
+    assert [r["isError"] for r in _run_many(gateway, [_call("errors_by_host", n, host="h") for n in range(3)])] == [False] * 3
+    assert gateway.limits.tool_timeout_s == 60.0
 
 
 @pytest.mark.parametrize(("env_change", "message"), [
-    ({"SPLUNK_AUTH_MODE": "none"}, "SPLUNK_AUTH_MODE must be oidc or bearer"),
-    ({"SPLUNK_GATEWAY_BEARER_SECRET": ""}, "SPLUNK_GATEWAY_BEARER_SECRET is required in bearer mode"),
-    ({"SPLUNK_GATEWAY_BEARER_SECRET": "short"}, "the bearer secret must be at least 32 characters"),
+    ({"SPLUNK_GATEWAY_AGENT_SECRET": ""}, "the agent secret must be at least 32 characters"),
+    ({"SPLUNK_GATEWAY_AGENT_SECRET": "short"}, "the agent secret must be at least 32 characters"),
+    ({"SPLUNK_SMF_NAMES_FILE": ""}, "SPLUNK_SMF_NAMES_FILE must name a readable JSON file"),
 ])
 def test_startup_configuration_fails_closed(tmp_path: Path, env_change: dict[str, str], message: str):
-    env = {**_env(tmp_path, "bearer"), **env_change}
+    env = {**_env(tmp_path), **env_change}
     with pytest.raises(common.GatewayConfigError) as caught:
         splunk.build_gateway(env, transport=FakeSplunkMcp().transport())
     assert str(caught.value).startswith(message)
@@ -1078,7 +1020,7 @@ def test_main_refuses_to_serve_on_a_failed_check_and_never_logs_the_token(
 ):
     fake = FakeSplunkMcp(tools=[*OTHER_TOOLS])
     built: list[splunk.Gateway] = []
-    env, real_build = _env(tmp_path, "bearer", _config_doc(tmp_path)), splunk.build_gateway
+    env, real_build = _env(tmp_path, _config_doc()), splunk.build_gateway
 
     def build() -> splunk.Gateway:
         built.append(real_build(env, transport=fake.transport()))
@@ -1104,7 +1046,7 @@ def test_main_names_configuration_keys_never_template_values(
 ):
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"],
                   "search": 'host="CANARYIDX" | outputlookup CANARYIDX'}]
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, templates=templates))
+    env = _env(tmp_path, _config_doc(templates=templates))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
@@ -1118,9 +1060,9 @@ def test_main_names_configuration_keys_never_template_values(
 def test_a_template_or_cannot_bind_to_the_gateway_terms(tmp_path: Path):
     """Splunk evaluates OR before the implicit AND, so template terms are parenthesised and cannot
     widen the index clause or time bounds. Kills: composing the terms bare."""
-    templates = [{"name": "either_host", "description": "d", "indexes": ["app_test"],
-                  "search": 'host="{a}" OR host="{b}" | stats count by host',
-                  "params": {"a": {"type": "identifier"}, "b": {"type": "identifier"}}}]
+    templates = _offered({"name": "either_host", "description": "d", "indexes": ["app_test"],
+                          "search": 'host="{a}" OR host="{b}" | stats count by host',
+                          "params": {"a": {"type": "identifier"}, "b": {"type": "identifier"}}}, a="h", b="h")
     fake = FakeSplunkMcp()
     gateway = _gateway(tmp_path, fake, templates=templates)
     _run(gateway, "either_host", a="web-01", b="web-02")
@@ -1267,7 +1209,7 @@ def test_macro_calls_in_templates_take_only_allowed_argument_forms(search: str, 
     or undeclared placeholders as arguments, an empty argument."""
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"], "search": search,
                   "params": {"idx": {"type": "index"}, "host": {"type": "identifier"}, "job": {"type": "mvs_name"}}}]
-    doc = _config_doc(Path("."), templates=templates, allowed_macros=["app_errors"])
+    doc = _config_doc(templates=templates, allowed_macros=["app_errors"])
     with pytest.raises(common.GatewayConfigError) as caught:
         _backend(doc)
     assert str(caught.value).endswith(message), str(caught.value)
@@ -1275,7 +1217,7 @@ def test_macro_calls_in_templates_take_only_allowed_argument_forms(search: str, 
 
 def test_an_allowlisted_macro_call_with_parameters_is_composed_in_place(tmp_path: Path):
     fake = _macro_fake(*GOOD_ROWS)
-    gateway = _macro_gateway(tmp_path, fake)
+    gateway = _macro_gateway(tmp_path, fake, _offered(MACRO_TEMPLATES[0], host="h", level="WARN"))
     _run(gateway, "errors_via_macro", host="web-01", level="WARN")
     body = '(host="web-01" `app_errors(WARN,web-01)`) | stats count by host'
     assert re.fullmatch(_spl(body, rows=100), fake.queries[0]), fake.queries[0]
@@ -1285,7 +1227,7 @@ def test_operator_words_stay_valid_values_when_the_definition_quotes_them(tmp_pa
     """A definition must quote every parameter (macro_param_unquoted), so a
     caller's value is a string there, as elsewhere."""
     fake = _macro_fake(*GOOD_ROWS)
-    gateway = _macro_gateway(tmp_path, fake)
+    gateway = _macro_gateway(tmp_path, fake, _offered(MACRO_TEMPLATES[0], host="h", level="WARN"))
     assert _run(gateway, "errors_via_macro", host="OR", level="ERROR")["isError"] is False
     assert fake.queries[0].count('"OR"') == 1
 
@@ -1402,7 +1344,7 @@ def test_a_macro_whose_eval_flag_is_unknown_is_unreadable(tmp_path: Path, row: d
 def test_a_template_may_not_use_a_backslash_outside_a_string():
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"], "search": 'x=1 \\" | delete "'}]
     with pytest.raises(common.GatewayConfigError) as caught:
-        _backend(_config_doc(Path("."), templates=templates))
+        _backend(_config_doc(templates=templates))
     assert str(caught.value).endswith("may not use a backslash outside a string")
 
 
@@ -1478,7 +1420,7 @@ def test_an_index_from_macro_template_needs_proven_allowlisted_indexes(tmp_path:
 
 def test_an_index_from_macro_search_has_no_gateway_index_clause_but_keeps_the_caps(tmp_path: Path):
     fake = _macro_fake(_macro_row("app_idx", 'index="app_test"'))
-    gateway = _macro_gateway(tmp_path, fake, templates=copy.deepcopy(INDEX_TEMPLATE), macros=["app_idx"])
+    gateway = _macro_gateway(tmp_path, fake, templates=_offered(INDEX_TEMPLATE[0], host="h"), macros=["app_idx"])
     _run(gateway, "app_from_macro", host="web-01", earliest="-2h", rows=10)
     pattern = re.escape('search earliest=-2h latest=now (`app_idx` host="web-01") | stats count | head 10 ```mfr ')
     assert re.match(pattern, fake.queries[0]), fake.queries[0]
@@ -1494,9 +1436,9 @@ def test_main_names_the_refused_macro_never_its_definition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
     fake = _macro_fake(_macro_row("app_errors(2)", f"| outputlookup {DEF_CANARY}", "lvl,h"), GOOD_ROWS[1])
-    doc = _config_doc(tmp_path, templates=copy.deepcopy(MACRO_TEMPLATES),
+    doc = _config_doc(templates=copy.deepcopy(MACRO_TEMPLATES),
                       allowed_macros=["app_errors", "app_base"])
-    env = _env(tmp_path, "bearer", doc)
+    env = _env(tmp_path, doc)
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     monkeypatch.setattr(common, "serve", lambda app: None)
     monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
@@ -1509,21 +1451,20 @@ def test_main_names_the_refused_macro_never_its_definition(
 # --- gateway-wide caps (ADR-0015 D10) -----------------------------------------------------------------
 
 
-def test_the_shared_token_quota_is_a_gateway_wide_cap_across_callers(tmp_path: Path):
+def test_the_shared_token_quota_is_one_cap_across_users(tmp_path: Path):
     """Every search runs as the one token user, so Splunk's per-user search
-    quota covers all callers. Kills: a per-caller cap only."""
+    quota covers all users. Kills: a cap for each audit tag only."""
     fake = FakeSplunkMcp()
     fake.call_delay = 0.3
-    doc = _config_doc(tmp_path, auth=True, limits={"max_concurrent_total": 1})
-    gateway = splunk.build_gateway(_env(tmp_path, "oidc", doc), transport=fake.transport())
+    gateway = _gateway(tmp_path, fake, limits={"max_concurrent_total": 1})
     assert (gateway.limits.max_concurrent_total, gateway.limits.rate_per_minute_total) == (1, 60)
 
     async def run() -> list[httpx2.Response]:
         transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
-            posts = [client.post("/mcp", headers={"Authorization": f"Bearer {_user_token(sub=sub)}"},
+            posts = [client.post("/mcp", headers={**_AGENT, "X-Rag-Audit-Tag": tag * 64},
                                  content=json.dumps(_call("errors_by_host", host="h")).encode())
-                     for sub in ("user-a", "user-b")]
+                     for tag in ("a", "b")]
             return await asyncio.wait_for(asyncio.gather(*posts), 20)
 
     assert [r.json()["result"]["isError"] for r in asyncio.run(run())] == [False, False]
@@ -1531,13 +1472,10 @@ def test_the_shared_token_quota_is_a_gateway_wide_cap_across_callers(tmp_path: P
 
 
 def test_splunk_gateway_wide_defaults_and_the_total_rate(tmp_path: Path):
-    for mode in ("oidc", "bearer"):
-        doc = _config_doc(tmp_path, auth=mode == "oidc")
-        doc["limits"] = {}
-        limits = splunk.build_gateway(_env(tmp_path, mode, doc), transport=FakeSplunkMcp().transport()).limits
-        assert (limits.max_concurrent_total, limits.rate_per_minute_total) == (3, 60)
-    doc = _config_doc(tmp_path, limits={"rate_per_minute_total": 2})
-    gateway = splunk.build_gateway(_env(tmp_path, "bearer", doc), transport=FakeSplunkMcp().transport())
+    limits = _gateway(tmp_path, FakeSplunkMcp()).limits
+    assert (limits.max_concurrent_total, limits.rate_per_minute_total) == (3, 60)
+    doc = _config_doc(limits={"rate_per_minute_total": 2})
+    gateway = splunk.build_gateway(_env(tmp_path, doc), transport=FakeSplunkMcp().transport())
     results = _run_many(gateway, [_call("errors_by_host", n, host="h") for n in range(3)])
     assert [r["isError"] for r in results] == [False, False, True]
     assert _error(results[2])["code"] == "rate_limited"
@@ -1549,7 +1487,7 @@ def test_splunk_gateway_wide_defaults_and_the_total_rate(tmp_path: Path):
 def _probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSplunkMcp,
            *args: str, env: dict[str, str] | None = None,
            **backend: object) -> tuple[int, list[dict[str, Any]], dict[str, Any], str]:
-    env = env or _env(tmp_path, "bearer", _config_doc(tmp_path, **backend))
+    env = env or _env(tmp_path, _config_doc(**backend))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
@@ -1580,7 +1518,7 @@ def test_site_probe_passes_and_prints_schemas_and_shapes_but_no_values(tmp_path:
     fake = FakeSplunkMcp(sse=True)
     fake.result = _planted_result
     receipt_file = tmp_path / "splunk-receipt.jsonl"
-    rc, records, detail, printed = _probe(tmp_path, monkeypatch, fake, "--receipt", str(receipt_file))
+    rc, records, detail, printed = _probe(tmp_path, monkeypatch, fake, "--receipt", str(receipt_file), templates=UNOFFERED)
     assert rc == 0
     checks = {r["check"]: r for r in records}
     assert [r["check"] for r in records] == [*splunk_probe.CHECKS, "splunk.summary"]
@@ -1602,7 +1540,7 @@ def test_site_probe_passes_and_prints_schemas_and_shapes_but_no_values(tmp_path:
     assert receipt_file.read_text() == "".join(f"{json.dumps(r, separators=(',', ':'))}\n" for r in records)
     assert receipt_file.stat().st_mode & 0o777 == 0o600
     composed = fake.queries[-1]
-    assert re.fullmatch(_spl("", rows=1, earliest="-15m").replace(re.escape(SERVICE_HASH), "[0-9a-f]{16}"),
+    assert re.fullmatch(_spl("", rows=1, earliest="-15m").replace(re.escape(TAG[:16]), "[0-9a-f]{16}"),
                         composed), composed
     assert fake.queries[1].endswith("```") and "```" not in fake.queries[0]
 
@@ -1699,10 +1637,8 @@ def test_site_probe_reports_each_macro_without_its_definition(tmp_path: Path, mo
     assert detail["site_private_detail"]["macros"]["app_errors"]["readable"] is False
 
 
-# --- the agent as a second caller, and the SMF templates (ADR-0017 D3, D4) --------------------------
+# --- the agent as the one caller, and the SMF templates (ADR-0017 D3, D4) --------------------------
 
-AGENT_SECRET = "a" * 40
-TAG = "0123456789abcdef" * 4
 SMF_NAMES: dict[str, Any] = {
     "smf30": {"index": "smf_a", "sourcetype": "st:a", "retention_days": 30, "job": "F_JOB", "step": "F_STEP",
               "procstep": "F_PSTEP", "program": "F_PGM", "completion": "F_CC", "abend": "F_ABEND",
@@ -1719,14 +1655,10 @@ _SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
          'last_seen=strftime(last_seen, "%Y-%m-%dT%H:%M:%S%z")')
 
 
-def _agent_env(tmp_path: Path, mode: str = "bearer", names: dict[str, Any] | None = None,
-               **backend: object) -> dict[str, str]:
-    doc = _config_doc(tmp_path, auth=mode == "oidc", allowed_indexes=["app_test", "app_other", "smf_a", "smf_b"],
-                      **{"max_window_s": 30 * 86400, **backend})
-    env = _env(tmp_path, mode, doc)
-    path = tmp_path / "smf.json"
-    path.write_text(json.dumps(SMF_NAMES if names is None else names))
-    return {**env, "SPLUNK_GATEWAY_AGENT_SECRET": AGENT_SECRET, "SPLUNK_SMF_NAMES_FILE": str(path)}
+def _agent_env(tmp_path: Path, names: dict[str, Any] | None = None, **backend: object) -> dict[str, str]:
+    doc = _config_doc(allowed_indexes=["app_test", "app_other", "smf_a", "smf_b"],
+                      **{"max_window_s": 30 * 86400, "templates": UNOFFERED, **backend})
+    return _env(tmp_path, doc, SMF_NAMES if names is None else names)
 
 
 def _agent_post(gateway: splunk.Gateway, bodies: list[dict[str, Any]], tag: str | None = TAG) -> list[httpx2.Response]:
@@ -1779,12 +1711,11 @@ def test_each_smf_template_sends_exactly_its_search_attributed_by_the_forwarded_
     assert re.fullmatch(expected, fake.queries[-1]), fake.queries[-1]
 
 
-def test_the_agent_caller_is_served_only_its_own_tools_and_the_team_caller_none_of_them(tmp_path: Path):
-    """Kills: SMF tools added to the Team model's list, or the agent reaching an operator template."""
+def test_a_template_not_offered_to_the_agent_is_neither_listed_nor_callable(tmp_path: Path):
+    """Kills: the agent reaching an operator template without the mark."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
-    assert _listed(gateway.app, {"Authorization": f"Bearer {BEARER}"}) == ["errors_by_host", "recent_events"]
-    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+    assert _listed(gateway.app, _AGENT) == [
         "smf_jobs_by_program", "smf_job_steps", "smf_failed_steps", "smf_jobs_by_dataset"]
     reply = _agent_post(gateway, [_call("errors_by_host", host="web-01")])[0]
     assert reply.json()["error"]["message"] == "unknown tool"
@@ -1812,19 +1743,12 @@ def test_the_agent_lists_its_tools_untagged_but_never_calls_one_untagged(tmp_pat
     assert fake.queries == []
 
 
-def test_two_tags_are_refused_and_a_user_token_is_never_the_agent(tmp_path: Path):
-    """Kills: the first of two tags taken; a tag header honoured for a user; a user token accepted as
-    the agent or the agent's secret as a user token (oidc mode keeps verifying users)."""
+def test_two_tags_are_refused(tmp_path: Path):
+    """Kills: the first of two tags taken."""
     fake = FakeSplunkMcp()
-    gateway = splunk.build_gateway(_agent_env(tmp_path, "oidc"), transport=fake.transport())
-    twice = _post(gateway.app, [_call("smf_failed_steps", days=1)],
-                  {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": f"{TAG}, {TAG}"})[0]
-    assert twice.status_code == 401
-    user = _post(gateway.app, [_call("errors_by_host", host="web-01")],
-                 {"Authorization": f"Bearer {_user_token()}", "X-Rag-Audit-Tag": TAG})[0]
-    assert user.status_code == 200 and user.json()["result"]["isError"] is False
-    assert f"sub_hash={common.sub_hash('user-1')} " in fake.queries[-1]
-    assert _listed(gateway.app, {"Authorization": f"Bearer {_user_token()}"}) == ["errors_by_host", "recent_events"]
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    twice = _agent_post(gateway, [_call("smf_failed_steps", days=1)], tag=f"{TAG}, {TAG}")[0]
+    assert twice.status_code == 401 and fake.queries == []
 
 
 @pytest.mark.parametrize(("tool", "arguments"), [
@@ -1858,7 +1782,7 @@ def test_a_template_whose_sources_are_not_named_is_not_listed(tmp_path: Path):
     """Kills: a template built from a partial name set (no site name, no tool)."""
     gateway = splunk.build_gateway(_agent_env(tmp_path, names={"smf62_64": SMF_NAMES["smf62_64"]}),
                                    transport=FakeSplunkMcp().transport())
-    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+    assert _listed(gateway.app, _AGENT) == [
         "smf_jobs_by_dataset"]
 
 
@@ -1884,7 +1808,7 @@ def test_the_data_set_use_searches_count_a_missing_name_and_an_unconfirmed_open(
     one event emptying the result."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path, names=_USE_NAMES), transport=fake.transport())
-    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+    assert _listed(gateway.app, _AGENT) == [
         "smf_dataset_use", "smf_job_datasets"]
     _agent_run(gateway, "smf_dataset_use", dataset="A.B$", days=1)
     _agent_run(gateway, "smf_job_datasets", job="PAY#01", days=1)
@@ -1939,7 +1863,7 @@ def test_a_search_known_to_be_empty_is_answered_in_the_callers_time(tmp_path: Pa
     reported as a timeout; a second search begun with no time for its answer, or given up while the caller
     still waits; and an empty result that does not say that the feed was not checked."""
     monkeypatch.setattr(asyncio, "run", run_virtual)
-    headers = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
+    headers = _AGENT
     for left_ms, second_s, searches, checked in ((4000, 30.0, 2, False), (1900, 30.0, 1, False), (20000, 14.0, 2, True)):
         fake = FakeSplunkMcp()
 
@@ -2049,51 +1973,31 @@ def test_the_mapper_and_the_gateway_admit_exactly_the_same_site_field_names(
     assert (built, model_config.smf_field_name_ok(field, name)) == (admitted, admitted)
 
 
-@pytest.mark.parametrize(("change", "message"), [
-    ({"SPLUNK_GATEWAY_AGENT_SECRET": BEARER}, "must differ from the bearer secret"),
-    ({"SPLUNK_SMF_NAMES_FILE": ""}, "set together or not at all"),
-    ({"SPLUNK_GATEWAY_AGENT_SECRET": "short"}, "at least 32 characters"),
-])
-def test_the_agent_caller_configuration_fails_closed(tmp_path: Path, change: dict[str, str], message: str):
-    """Kills: the agent sharing Open WebUI's secret, or a half-configured agent caller starting."""
-    with pytest.raises(common.GatewayConfigError, match=message):
-        splunk.build_gateway({**_agent_env(tmp_path), **change}, transport=FakeSplunkMcp().transport())
+@pytest.mark.parametrize(("limits", "agent"), [
+    ({}, 3), ({"max_concurrent_total": 6}, 6), ({"max_concurrent_total": 2}, 2)], ids=["unset", "raised", "lowered"])
+def test_the_agents_searches_at_once_follow_the_sites_total(tmp_path: Path, limits: dict[str, int], agent: int):
+    """Thirty searches of a second at once: the cap run and three times it wait. Kills: the agent held
+    to three under a raised total; its line longer than a lowered total serves."""
+    fake = FakeSplunkMcp()
+    fake.call_delay = 1.0
+    gateway = splunk.build_gateway(_agent_env(tmp_path, limits=limits), transport=fake.transport())
 
-
-@pytest.mark.parametrize(("limits", "agent", "team"), [
-    ({}, 3, 3), ({"max_concurrent_total": 6}, 6, 3), ({"max_concurrent_total": 2}, 2, 2)],
-    ids=["unset", "raised", "lowered"])
-def test_the_agents_searches_at_once_follow_the_sites_total(
-        tmp_path: Path, limits: dict[str, int], agent: int, team: int):
-    """Thirty searches of a second at once: the caller's cap run and three times it wait. Kills: the
-    agent held to three under a raised total; its line longer than a lowered total serves; Open
-    WebUI's own limit raised with the agent's."""
-    async def ask(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> bool:
+    async def ask() -> bool:
         transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
-            headers = {"Authorization": f"Bearer {secret}", **({"X-Rag-Audit-Tag": TAG} if secret == AGENT_SECRET else {})}
-            reply = await client.post("/mcp", headers=headers, content=json.dumps(body).encode())
+            reply = await client.post("/mcp", headers=_AGENT, content=json.dumps(_call("smf_failed_steps", days=1)).encode())
         return not reply.json()["result"]["isError"]
 
-    async def burst(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> int:
-        return sum(await asyncio.gather(*(ask(gateway, secret, body) for _ in range(30))))
+    async def burst() -> int:
+        return sum(await asyncio.gather(*(ask() for _ in range(30))))
 
-    peaks = []
-    for secret, body in ((AGENT_SECRET, _call("smf_failed_steps", days=1)), (BEARER, _call("errors_by_host", host="h"))):
-        fake = FakeSplunkMcp()
-        fake.call_delay = 1.0
-        gateway = splunk.build_gateway(_agent_env(tmp_path, limits=limits), transport=fake.transport())
-        answered = run_virtual(burst(gateway, secret, body))
-        peaks.append(fake.peak)
-        assert secret == BEARER or answered == 4 * agent
-    assert peaks == [agent, team]
+    assert (run_virtual(burst()), fake.peak) == (4 * agent, agent)
 
 
 def test_searches_of_an_investigation_leave_one_place_free(tmp_path: Path):
     """The agent's own client marks its searches: of three at once under a total of three, two run. An
     ordinary search gets the free place at once, a second one the next, before the marked one that
-    waited longer. Under a total of one a marked search is refused at once, and the mark of another
-    caller is not read."""
+    waited longer. Under a total of one a marked search is refused at once."""
     from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 
     async def searches(total: int, *asked: tuple[float, bool, str]) -> list[tuple[float, str]]:
@@ -2117,16 +2021,13 @@ def test_searches_of_an_investigation_leave_one_place_free(tmp_path: Path):
     assert run_virtual(searches(3, (0.0, True, "a"), (0.0, True, "b"), (0.0, True, "c"), (1.0, False, "d"), (1.0, False, "e"))) == [
         (4.0, "ok"), (4.0, "ok"), (9.0, "ok"), (5.0, "ok"), (8.0, "ok")]
     assert run_virtual(searches(1, (0.0, True, "a"), (0.0, False, "b"))) == [(0.0, "busy"), (4.0, "ok")]
-    gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": 1}), transport=FakeSplunkMcp().transport())
-    reply = _post(gateway.app, [_call("errors_by_host", host="h")], {"Authorization": f"Bearer {BEARER}", "X-Rag-Investigation": "1"})[0]
-    assert reply.json()["result"]["isError"] is False
 
 
-def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):
+def test_a_search_the_agent_gave_up_keeps_its_slot_until_it_ended(tmp_path: Path):
     """The agent's own client states how long it waits, the gateway answers it in that time, and
     the search it left behind still counts against the shared token quota (ADR-0015 D10,
-    ADR-0017 G8): the team caller's search starts once it ended. Kills: the agent counted apart
-    from the quota; a slot freed over a search that may still run in Splunk."""
+    ADR-0017 G8): the next search starts once it ended. Kills: a slot freed over a search that may
+    still run in Splunk."""
     from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 
     fake = FakeSplunkMcp()
@@ -2141,15 +2042,15 @@ def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it
             await agent.call("smf_failed_steps", {"days": 1}, TAG, 0.6)
         assert fake.running == 1
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
-            reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
-                                      content=json.dumps(_call("errors_by_host", host="web-01")).encode())
+            reply = await client.post("/mcp", headers=_AGENT,
+                                      content=json.dumps(_call("smf_failed_steps", days=1)).encode())
         return reply.json()["result"]
 
     assert asyncio.run(both())["isError"] is False
     assert fake.peak == 1 and len(fake.queries) == 2
 
 
-# --- site search templates offered to the agent's caller (ADR-0017 S13, proposed) -------------------
+# --- site search templates offered to the agent (ADR-0017 S13, proposed) -------------------
 
 SITE: dict[str, Any] = {
     "name": "cics_abends",
@@ -2166,13 +2067,12 @@ SITE: dict[str, Any] = {
     "lag_s": 300,
     "example": {"tran": "QX01", "severity": "HIGH", "earliest": "-4h", "latest": "now"},
 }
-_AGENT = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
 _SMF_TOOLS = ["smf_jobs_by_program", "smf_job_steps", "smf_failed_steps", "smf_jobs_by_dataset"]
 
 
 def _site_env(tmp_path: Path, *extra: dict[str, Any], site: dict[str, Any] | None = None,
               **backend: object) -> dict[str, str]:
-    return _agent_env(tmp_path, templates=[*copy.deepcopy(TEMPLATES), copy.deepcopy(site or SITE), *extra],
+    return _agent_env(tmp_path, templates=[*UNOFFERED, copy.deepcopy(site or SITE), *extra],
                       **backend)
 
 
@@ -2181,14 +2081,12 @@ def _tools(app: object, headers: dict[str, str]) -> list[dict[str, Any]]:
     return reply.json()["result"]["tools"]
 
 
-def test_a_marked_template_is_listed_for_the_agent_and_the_team_listing_keeps_its_bytes(tmp_path: Path):
-    """Kills: the mark changing what the Team model is offered; a marked template listed for the
-    agent with the Team description (its added sentence breaks the bound) or without its window."""
+def test_a_marked_template_is_listed_for_the_agent_with_its_own_words_and_its_window(tmp_path: Path):
+    """Kills: a template listed without the mark, or a marked one with other words than the site's
+    or without its window."""
     unmarked = {k: v for k, v in SITE.items() if k not in ("offer_to_agent", "lag_s", "example")}
     plain = splunk.build_gateway(_site_env(tmp_path, site=unmarked), transport=FakeSplunkMcp().transport())
     marked = splunk.build_gateway(_site_env(tmp_path), transport=FakeSplunkMcp().transport())
-    team = {"Authorization": f"Bearer {BEARER}"}
-    assert json.dumps(_tools(marked.app, team)) == json.dumps(_tools(plain.app, team))
     assert [t["name"] for t in _tools(plain.app, _AGENT)] == _SMF_TOOLS
     listed = _tools(marked.app, _AGENT)
     assert [t["name"] for t in listed] == [*_SMF_TOOLS, "cics_abends"]
@@ -2366,7 +2264,7 @@ def test_the_site_probe_runs_each_marked_templates_example_and_lists_what_the_ag
     site, or a name or value on the receipt."""
     fake = FakeSplunkMcp()
     fake.result = _planted_result
-    templates = [*copy.deepcopy(TEMPLATES), copy.deepcopy(SITE)]
+    templates = [*UNOFFERED, copy.deepcopy(SITE)]
     rc, records, detail, printed = _probe(tmp_path, monkeypatch, fake, templates=templates)
     assert rc == 0 and [r["check"] for r in records] == [*splunk_probe.CHECKS, "splunk.agent_templates",
                                                          "splunk.summary"]
@@ -2474,8 +2372,6 @@ def test_the_gateway_writes_the_whole_count_and_says_what_an_empty_one_cannot_sh
     for bad in ({"job": 'P" OR index="x'}, {"job": "PAY*"}, {"earliest": "-2d"}, {"rows": 101}, {"index": "x"}):
         _post(gateway.app, [_call("ends_by_job", **{**args, **bad})], _AGENT)
     assert len(fake.queries) == sent
-    team = {t["name"]: t for t in _tools(gateway.app, {"Authorization": f"Bearer {BEARER}"})}["ends_by_job"]
-    assert f" {splunk.COUNT_LINE} " in team["description"]
     assert _tools(gateway.app, _AGENT)[-1]["_meta"]["site_template"] == {"max_window_s": 86400, "counts_indexed": True}
 
 
@@ -2537,7 +2433,7 @@ def test_the_check_command_reports_every_templates_fault_at_its_place_and_shows_
     assert ('(index="app_test" OR index="app_other") earliest=-4h latest=now (tran="QX01" severity="HIGH") | stats '
             "count BY region, feed | where count >= 1 | head 100\n") in out
     assert "- cics_abends: CICS abends per region" in out   # what the planner will read
-    config = _env(tmp_path, "bearer", _config_doc(tmp_path))["GATEWAY_CONFIG_FILE"]
+    config = _env(tmp_path, _config_doc())["GATEWAY_CONFIG_FILE"]
     rc, out = _check_command(tmp_path, capsys, {"templates": templates[-1:]}, "--config", config)
     assert rc == 1 and "template 1 (other).indexes names an index outside allowed_indexes" in out
     # A site that upgraded without the job number is told, and nothing is refused for it.
@@ -2571,7 +2467,7 @@ def test_the_check_command_runs_an_example_and_compares_it_with_its_slow_form(
     fake = FakeSplunkMcp()
     fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [
         {"JOB": job} for job in (["A", "A", "B"] if "slow" in query else fast)]}}
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path))
+    env = _env(tmp_path, _config_doc())
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     monkeypatch.setattr(splunk_check, "EXAMPLE_PACE_S", 0)
     slow = tmp_path / "slow.json"
@@ -2595,7 +2491,7 @@ def test_a_slow_form_is_compared_or_named_as_not_compared_and_the_other_template
         change: dict[str, Any], said: str, searches: int):
     """Kills: exit 0 when nothing was compared (a misspelt name), a traceback that stops the templates after it."""
     fake = FakeSplunkMcp()
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path))
+    env = _env(tmp_path, _config_doc())
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     monkeypatch.setattr(splunk_check, "EXAMPLE_PACE_S", 0)
     slow = tmp_path / "slow.json"
@@ -2605,22 +2501,19 @@ def test_a_slow_form_is_compared_or_named_as_not_compared_and_the_other_template
     assert len(fake.queries) == searches
 
 
-def test_a_template_for_the_team_model_can_be_tried_with_its_example(
+def test_a_template_not_offered_can_be_tried_with_its_example(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    """Kills: "add an example" answered by a refusal of the example; the example shown to the Team model."""
+    """Kills: "add an example" answered by a refusal of the example."""
     fake = FakeSplunkMcp()
-    tried = {**copy.deepcopy(TEMPLATES[0]), "example": {"host": "web-01"}}
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, templates=[tried, copy.deepcopy(TEMPLATES[1])]))
+    tried = {**UNOFFERED[0], "example": {"host": "web-01"}}
+    env = _env(tmp_path, _config_doc(templates=[tried, UNOFFERED[1]]))
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     rc, out = _check_command(tmp_path, capsys, tried, "--run")
     assert (rc, len(fake.queries)) == (0, 1) and 'host="web-01" level="ERROR"' in fake.queries[0], out
-    rc, out = _check_command(tmp_path, capsys, TEMPLATES[0], "--run")
+    rc, out = _check_command(tmp_path, capsys, UNOFFERED[0], "--run")
     assert rc == 1 and 'NOT RUN, it needs an "example"' in out
     rc, out = _check_command(tmp_path, capsys, {**tried, "example": {"host": "a b"}})
     assert rc == 1 and ".example must hold valid values" in out
-    listed = [_tools(_REAL_BUILD(_env(tmp_path, "bearer", _config_doc(tmp_path, templates=[one])), transport=fake.transport()).app,
-                     {"Authorization": f"Bearer {BEARER}"}) for one in (tried, TEMPLATES[0])]
-    assert listed[0] == listed[1]
 
 
 @pytest.mark.parametrize(("events", "rc", "said"), [
@@ -2646,7 +2539,7 @@ def test_the_check_command_tests_each_counted_field_on_the_events_the_template_c
     without the excluded field left out of the count and not mentioned."""
     fake = FakeSplunkMcp()
     fake.result = _model(events)
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path))
+    env = _env(tmp_path, _config_doc())
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     monkeypatch.setattr(splunk_check, "EXAMPLE_PACE_S", 0)
     where = [{"field": "KIND", "values": ["END"]}, {"field": "CODE", "values": ["0000", "0"], "not": True}]

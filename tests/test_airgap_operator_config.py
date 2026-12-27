@@ -954,6 +954,16 @@ def test_config_check_refuses_agent_sizing_like_the_deploy_path():
     assert not [e for e in sized if "AGENT_" in e]
 
 
+# The agent asks both gateways.
+_LISTED = {
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "splunk_search", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
+    "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk",
+    "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true",
+    "TOOL_RESEARCH_DEADLINE_S": "301", "ROUTE_TIMEOUT_S": "600",
+    "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                   "program=F2,completion=F2,abend=F2,subtype=F2")}
+
+
 def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
     """Same refusals and fixed text as map_values.py (one owner, team_tools_config), no value
     echoed; a valid enabled selection and the default (off) pass."""
@@ -967,15 +977,16 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
     ca = tmp_path / "splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
     enabled = {
-        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+        **_LISTED, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
         "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_CA_FILE": str(ca),
-        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
         "LLM_MODEL_REASONING": "reasoner", "GATEWAY_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys",
         # The groups hold the admin role; the sign-in role is wider.
         "OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads",
         "SPLUNK_TOOL_GROUPS": "zq-team,zq-leads",
     }
+    off = {"SPLUNK_GATEWAY_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"}
 
     def team_errors(values):
         errors, _ = check_config(values)
@@ -995,18 +1006,17 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
         errors = team_errors({**enabled, **chosen})
         assert any(rule in e for e in errors), (chosen, errors)
         assert not any("zq-" in e for e in errors), errors
-        assert team_errors({**enabled, **chosen, "SPLUNK_GATEWAY_ENABLED": "false"}) == []
+        assert team_errors({**enabled, **chosen, **off}) == []
     for chosen, rule in (
         ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
         ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
-        ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS."),
-        ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-        ({"TEAM_MODEL_EGRESS_CIDRS": ""}, "required inputs are missing: TEAM_MODEL_EGRESS_CIDRS."),
+        ({"TOOL_RESEARCH_TOOLS": "manuals_search"}, "SPLUNK_GATEWAY_ENABLED=true without splunk_search in TOOL_RESEARCH_TOOLS"),
+        ({"TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24"}, "TEAM_MODEL_EGRESS_CIDRS (retired in "),
         ({"SPLUNK_GATEWAY_CA_FILE": str(config)}, "SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates"),
     ):
         errors = team_errors({**enabled, **chosen})
         assert any(rule in e for e in errors), (chosen, errors)
-        assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "oidc")), errors
+        assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "bearer")), errors
 
 
 def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
@@ -1026,9 +1036,9 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "allowed_indexes": ["main"], "templates": [
             {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     enabled = {
-        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        **_LISTED, "TOOL_RESEARCH_TOOLS": "read_file", "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
-        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
         "LLM_MODEL_REASONING": "reasoner", "GATEWAY_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys",
         # The groups hold the admin role; the sign-in role is wider.
@@ -1036,7 +1046,7 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "GITLAB_TOOL_GROUPS": "zq-team,zq-leads",
     }
     with_splunk = {
-        **enabled, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+        **enabled, "TOOL_RESEARCH_TOOLS": "splunk_search,read_file", "SPLUNK_GATEWAY_ENABLED": "true",
         "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(splunk_config),
         "SPLUNK_GATEWAY_CA_FILE": str(ca), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
         "SPLUNK_TOOL_GROUPS": "zq-leads",
@@ -1060,20 +1070,20 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
             errors = team_errors({**base, **chosen})
             assert any(rule in e for e in errors), (chosen, errors)
             assert not any("zq-" in e for e in errors), errors
-            assert team_errors({**base, **chosen, "GITLAB_GATEWAY_ENABLED": "false"}) == []
+            others = base["TOOL_RESEARCH_TOOLS"].replace("read_file", "manuals_search")
+            assert team_errors({**base, **chosen, "GITLAB_GATEWAY_ENABLED": "false", "TOOL_RESEARCH_TOOLS": others}) == []
     for base in (enabled, with_splunk):
         for chosen, rule in (
             ({"OPENWEBUI_ENABLED": "false"}, "requires OPENWEBUI_ENABLED=true"),
             ({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET."),
-            ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS."),
-            ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+            ({"GITLAB_GATEWAY_AUTH_MODE": "bearer"}, "GITLAB_GATEWAY_AUTH_MODE (retired in "),
             ({"GITLAB_GATEWAY_CA_FILE": str(config)}, "GITLAB_GATEWAY_CA_FILE must hold only PEM certificates"),
             ({"GITLAB_GATEWAY_CONFIG_FILE": str(splunk_config)},
              'GITLAB_GATEWAY_CONFIG_FILE must set "gateway" to "gitlab"'),
         ):
             errors = team_errors({**base, **chosen})
             assert any(rule in e for e in errors), (chosen, errors)
-            assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "oidc")), errors
+            assert not any(v in e for e in errors for v in chosen.values() if v not in ("", "bearer")), errors
 
 
 def test_config_check_mirrors_the_zos_read_refusals():
@@ -1364,11 +1374,8 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
         "OPENWEBUI_IDP_EGRESS_CIDRS",
         # Comma-separated strings in airgap.env, lists in values.yaml.
-        "TEAM_MODEL_EGRESS_CIDRS",
         "SPLUNK_EGRESS_CIDRS",
-        "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS",
         "GITLAB_GATEWAY_EGRESS_CIDRS",
-        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS",
         # Comma-separated strings in airgap.env, lists or a FIRST-LAST object in values.yaml.
         "ZOS_READ_DATASET_ALLOWLIST",
         "ZOS_READ_LIBRARY_ALLOWLIST",

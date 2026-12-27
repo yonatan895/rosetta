@@ -51,7 +51,8 @@ admin role is limited to the team.
 ### V2. Answers only through the agent
 
 - Open WebUI holds no model connection and no key. Its only models are the docs Pipe's three answer levels, which
-  replaced the earlier entries by depth and for research. ADR-0010 makes one exception, for Team models.
+  replaced the earlier entries by depth and for research. ADR-0010 makes one exception, for Team models, and
+  [ends it](0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model) (proposed 2026-12-27).
 - Titles, tags and other background calls are off, and the Pipe answers any that still comes with a fixed text.
   Scheduled prompts and the calendar are off too: a prompt would run with nobody there, and the purge of S2 does not
   know their tables.
@@ -197,7 +198,8 @@ AGENTS.md forbids LangChain, a second vector database and a new orchestration fr
 - The rule binds this repository's code, its dependencies and its way to an answer. A pinned image of somebody else may
   contain such libraries, as long as their features are off and outside every answer (V1, V2). ADR-0006 reads it the
   same way for OpenObserve.
-- Open WebUI's own tool loop is on for Team models only, within the limits of ADR-0010.
+- Open WebUI's own tool loop is on for Team models only, within the limits of ADR-0010; it ends with them (proposed
+  2026-12-27).
 - One fixed stage of our own code on the way to an answer is no such framework (2026-12-03). Its limits are in
   [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage), and changing one is a new decision.
 

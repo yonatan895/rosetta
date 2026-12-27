@@ -4,8 +4,8 @@
 
 Open WebUI v0.13.4 runs an answer as a task of its own that its server's stop does not wait for, so
 SIGTERM would lose it. While one is written the pod holds a connection that it opened itself: to the
-agent, or to a gateway or the model gateway for a Team model. This ends when there has been none for
-QUIET_S, or after SECONDS. Stdlib only; reads the kernel's connection table, no content."""
+agent. This ends when there has been none for QUIET_S, or after SECONDS. Stdlib only; reads the
+kernel's connection table, no content."""
 from __future__ import annotations
 
 import sys

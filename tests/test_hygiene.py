@@ -313,8 +313,6 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'and the numbers would not be comparable (issue #267)'): 1,
     ('scripts/gate_l1.py',
      're-record it via `sh scripts/tools/run-task.sh eval:baseline` in a dedicated PR (issue #267)'): 1,
-    ('scripts/openwebui/adfs_claims_check.py',
-     'tool call may go out with no token (#1088 item 3)'): 1,
     ('scripts/run_local_stack.sh',
      "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
     ('src/rosetta/ingest/placement.py',

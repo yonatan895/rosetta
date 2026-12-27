@@ -18,7 +18,7 @@ and dataset reads go through the repository's FTP bridge app over the
 repository's mock FTP session and the row's own allowlist, and Splunk searches through the
 repository's Splunk gateway app over a fake Splunk server this module holds (`FixtureSplunk`),
 the Splunk URL and secret overridden for the run; GitLab reads go through the repository's GitLab
-gateway app (bearer mode, the agent its second caller) over an in-module GitLab double that holds
+gateway app over an in-module GitLab double that holds
 the row's files and job logs. Nothing is sent to the site's z/OS,
 Splunk or GitLab, and nothing is written but a temporary fixture tree, removed at exit.
 
@@ -2437,9 +2437,7 @@ class FixtureSplunk:
         names.write_text(json.dumps({"smf30": _SMF_NAMES}))
         gateway = splunk.build_gateway({
             "GATEWAY_CONFIG_FILE": str(config), "SPLUNK_SMF_NAMES_FILE": str(names),
-            "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_MCP_TOKEN": "qualification-fixture",
-            "SPLUNK_GATEWAY_BEARER_SECRET": secrets.token_hex(32),
-            "SPLUNK_GATEWAY_AGENT_SECRET": self._secret,
+            "SPLUNK_MCP_TOKEN": "qualification-fixture", "SPLUNK_GATEWAY_AGENT_SECRET": self._secret,
         }, transport=httpx2.MockTransport(self._backend))
         self._client = SplunkGateway(self.bound[0], self.bound[1],
                                      transport=httpx2.ASGITransport(app=gateway.app))
@@ -2493,8 +2491,7 @@ class FixtureSplunk:
 
 
 class FixtureGitLab:
-    """The GitLab source: the repository's GitLab gateway app (bearer mode, the agent its second
-    caller) over an in-module GitLab REST double, GET only, that serves the row's files, job logs,
+    """The GitLab source: the repository's GitLab gateway app over an in-module GitLab REST double, GET only, that serves the row's files, job logs,
     pipelines, issues and changes from one project, reached through the agent's own gateway client. `served` names
     each file, job log, issue, merge request, search and list a request reached (`_gitlab_item`), found or not."""
 
@@ -2513,11 +2510,10 @@ class FixtureGitLab:
         from rosetta.gateways import gitlab
 
         config = self._root / "gitlab-gateway.json"
-        config.write_text(json.dumps({"gateway": "gitlab", "limits": {"rate_per_minute": 1000}, "backend": {
+        config.write_text(json.dumps({"gateway": "gitlab", "backend": {
             "base_url": GITLAB_URL, "allowed_groups": [_GITLAB_GROUP], "allowed_projects": [GITLAB_PROJECT]}}))
         gateway = gitlab.build_gateway({
             "GATEWAY_CONFIG_FILE": str(config), "GITLAB_TOKEN": secrets.token_hex(16),
-            "GITLAB_AUTH_MODE": "bearer", "GITLAB_GATEWAY_BEARER_SECRET": secrets.token_hex(32),
             "GITLAB_GATEWAY_AGENT_SECRET": self.secret,
         }, transport=httpx2.MockTransport(self._served))
         return GitLabGateway(url, secret, transport=httpx2.ASGITransport(app=gateway.app))

@@ -69,6 +69,10 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
 - **The agent** (2026-12-10) is a second caller in both ways, with a secret of its own that Open WebUI never holds. It
   gets `read_file` and `read_job_log` and no other tool, under limits of its own, and each call carries the user's audit
   tag.
+- **One caller** (proposed 2026-12-27, [ADR-0010](0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model)):
+  both ways for Open WebUI, B1 and D6 end. The agent alone calls, guard (a) admits its pods alone, and G3 rests on
+  `GITLAB_TOOL_GROUPS` as the agent checks it. `get_project`, which only the Team model had, goes too, and
+  `list_projects` works as described for the agent below.
 <a id="proposed-amendment-2026-12-24-the-agent-searches-and-lists-in-gitlab"></a>
 - **It searches and lists** (proposed). It also gets `search_code`, `list_repository_tree`, `list_pipelines` and
   `list_pipeline_jobs`, without `tail_bytes` and `recursive`, each only while `TOOL_RESEARCH_TOOLS` lists it
@@ -89,14 +93,14 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
     GitLab a member of a lower role does not see them, and the token does. An answer of GitLab that does not say whether
     an issue is confidential is an error. To a caller a confidential issue looks like one that is not there.
   - E-mail addresses are replaced. Labels, titles and texts are otherwise as written, after the cleaning of secrets.
-  - Open for the maintainer: the Team model's own three tools show confidential issues and internal comments, as before.
+  - The Team model's own three tools, which show confidential issues and internal comments, end with it.
 <a id="proposed-amendment-2026-12-27-the-agent-reads-changes"></a>
 - **It reads changes** (proposed 2026-12-27; until then they stayed out). It also gets `list_commits`,
   `list_merge_requests`, `get_merge_request` and `get_merge_request_diffs`, each only while `TOOL_RESEARCH_TOOLS` lists it
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-27-changes-of-gitlab)).
   - E4 then also covers every commit and every merge request of the listed projects, with what was deleted since. GitLab
     can keep merge requests for a project's members, so a site confirms this too before it lists the tools.
-  - Comments on merge requests stay out for every caller, as D3 says. `get_project` stays the Team model's.
+  - Comments on merge requests stay out for every caller, as D3 says. `get_project` is not among the agent's tools.
   - The names of a commit's author and committer are not given. In changed lines secrets are cleaned as in a file, and
     e-mail addresses stay, also as in a file.
 <a id="proposed-amendment-2026-12-27-the-agent-finds-projects"></a>

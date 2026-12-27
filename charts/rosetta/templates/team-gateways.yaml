@@ -1,28 +1,23 @@
 {{- /*
-Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015; GitLab: ADR-0014). One replica,
-Recreate: per-caller limits and Splunk's gateway-wide caps (ADR-0015 D10) live in
-process memory, so a rollout never runs two pods.
+The gateways between the agent and Splunk or GitLab (ADR-0010 TD2; ADR-0015; ADR-0014), each on
+while the agent reads through it (rosetta.gatewayEnabled). One replica, Recreate: the agent's
+limits and Splunk's caps (ADR-0015 D10) live in process memory, so a rollout never runs two pods.
 The backend check precedes the listener, so a refused check (exit 2
 configuration, 3 backend) restarts the pod and it never becomes Ready. The
 NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress
-only from Open WebUI pods (ADR-0014 D4 guard (a)), and from those only while a Team
-model is on (rosetta.teamModels); needs an enforcing CNI.
-While tool research lists splunk_search, the Splunk gateway also takes the agent
-as its second caller (ADR-0017 D4): the agent's own bearer Secret, the SMF site
-names file, and agent pods in its ingress. While it lists a GitLab tool, the
-GitLab gateway takes the agent the same way (ADR-0014 D4 as amended): the agent's own bearer
-Secret and agent pods in its ingress. Otherwise nothing here changes.
+only from agent pods (ADR-0014 D4 guard (a)); needs an enforcing CNI.
 */ -}}
-{{- range $g := (include "rosetta.teamGateways" $ | fromJsonArray) }}
-{{- $name := printf "rag-%s-gateway" $g.name }}
-{{- $oidc := eq $g.authMode "oidc" }}
-{{- $agent := and (eq $g.name "splunk") (include "rosetta.toolResearchSplunk" $) }}
-{{- $gitlabAgent := and (eq $g.name "gitlab") (include "rosetta.toolResearchGitlab" $) }}
+{{- range $source := list "splunk" "gitlab" }}
+{{- if include "rosetta.gatewayEnabled" (dict "root" $ "name" $source) }}
+{{- /* The entry's own guards (the agent's Secret, its callers) hold before a gateway renders. */ -}}
+{{- $_ := include "rosetta.toolResearchEnabled" $ }}
+{{- $g := get $.Values.teamTools $source }}
+{{- $egress := get $g (printf "%sEgress" $source) }}
+{{- $name := printf "rag-%s-gateway" $source }}
+{{- $configPath := include "rosetta.gatewayConfigPath" $source }}
 {{- $smf := "" }}
-{{- $checksum := printf "%s%s" $g.config $g.caBundle }}
-{{- if $agent }}
+{{- if eq $source "splunk" }}
 {{- $smf = toJson ($.Values.toolResearch.splunk.smf | default dict) }}
-{{- $checksum = printf "%s%s" $checksum $smf }}
 {{- end }}
 ---
 apiVersion: v1
@@ -35,7 +30,7 @@ metadata:
 data:
   config.json: {{ $g.config | quote }}
   ca-bundle.crt: {{ $g.caBundle | quote }}
-  {{- if $agent }}
+  {{- if $smf }}
   smf.json: {{ $smf | quote }}
   {{- end }}
 ---
@@ -62,7 +57,7 @@ spec:
         app: {{ $name }}
       annotations:
         # The gateway reads its configuration and CA only at start: a change rolls the pod.
-        checksum/config: {{ $checksum | sha256sum | quote }}
+        checksum/config: {{ printf "%s%s%s" $g.config $g.caBundle $smf | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -85,55 +80,29 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          command: [python3, -m, {{ $g.module }}]
+          command: [python3, -m, rosetta.gateways.{{ $source }}]
           ports:
             - containerPort: 8080
               name: http
           env:
             - name: GATEWAY_CONFIG_FILE
-              value: {{ printf "%s/config.json" $g.configPath | quote }}
-            - name: {{ $g.authModeEnv }}
-              value: {{ $g.authMode | quote }}
-            - name: {{ $g.tokenEnv }}
+              value: {{ printf "%s/config.json" $configPath | quote }}
+            - name: {{ eq $source "splunk" | ternary "SPLUNK_MCP_TOKEN" "GITLAB_TOKEN" }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $g.secretName }}
-                  key: {{ $g.tokenKey }}
-            {{- if $oidc }}
-            # Optional RFC 8693 exchange secret; the configuration's
-            # token_exchange.client_secret_env names this variable.
-            - name: {{ $g.exchangeEnv }}
+                  key: {{ eq $source "splunk" | ternary "splunk-mcp-token" "gitlab-token" }}
+            # What the agent presents (ADR-0017 D4): no other caller is admitted.
+            - name: {{ upper $source }}_GATEWAY_AGENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ $g.secretName }}
-                  key: token-exchange-client-secret
-                  optional: true
-            {{- else }}
-            - name: {{ $g.bearerEnv }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $g.secretName }}
-                  key: bearer-secret
-            {{- end }}
-            {{- if $agent }}
-            # The agent's own bearer (ADR-0017 D4), checked beside the caller mode.
-            - name: SPLUNK_GATEWAY_AGENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.toolResearch.splunk.secretName }}
+                  name: {{ (get $.Values.toolResearch $source).secretName }}
                   key: agent-secret
+            {{- if $smf }}
             - name: SPLUNK_SMF_NAMES_FILE
-              value: {{ printf "%s/smf.json" $g.configPath | quote }}
+              value: {{ printf "%s/smf.json" $configPath | quote }}
             {{- end }}
-            {{- if $gitlabAgent }}
-            # The agent's own bearer (ADR-0014 D4 as amended), checked beside the caller mode.
-            - name: GITLAB_GATEWAY_AGENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.toolResearch.gitlab.secretName }}
-                  key: agent-secret
-            {{- end }}
-            {{- with include "rosetta.limitsEnv" (dict "pod" (printf "%sGateway" $g.name) "ctx" $) }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" (printf "%sGateway" $source) "ctx" $) }}
             {{- trim . | nindent 12 }}
             {{- end }}
           readinessProbe:
@@ -159,7 +128,7 @@ spec:
             {{- toYaml $g.resources | nindent 12 }}
           volumeMounts:
             - name: config
-              mountPath: {{ $g.configPath }}
+              mountPath: {{ $configPath }}
               readOnly: true
             # --site-probe --receipt writes here.
             - name: tmp
@@ -203,22 +172,11 @@ spec:
     - Ingress
     - Egress
   ingress:
-    {{- if include "rosetta.teamModels" $ }}
-    - from:
-        - podSelector:
-            matchLabels:
-              app: rag-openwebui
-      ports:
-        - protocol: TCP
-          port: 8080
-    {{- end }}
-    {{- if or $agent $gitlabAgent }}
     - from:
         {{- include "rosetta.readerPeers" $ | nindent 8 }}
       ports:
         - protocol: TCP
           port: 8080
-    {{- end }}
   egress:
     - to:
         - namespaceSelector:
@@ -236,21 +194,12 @@ spec:
         - protocol: TCP
           port: 5353
     - to:
-        {{- range $g.backendEgress.cidrs }}
+        {{- range $egress.cidrs }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
         - protocol: TCP
-          port: {{ $g.backendEgress.port | int }}
-    {{- if $oidc }}
-    - to:
-        {{- range $g.idpEgress.cidrs }}
-        - ipBlock:
-            cidr: {{ . | quote }}
-        {{- end }}
-      ports:
-        - protocol: TCP
-          port: {{ $g.idpEgress.port | int }}
-    {{- end }}
+          port: {{ $egress.port | int }}
+{{- end }}
 {{- end }}
