@@ -4,7 +4,7 @@
 # watch_one_shot_job JOB TIMEOUT TASK MODE [UID]: waits for job/JOB, with quota fail-fast and
 #   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect prints
 #   the log once. Both end on the Job's Failed condition (retries spent or deadline
-#   passed), not at TIMEOUT. UID is the Job the caller
+#   passed) and when the Job is gone (deleted from elsewhere), not at TIMEOUT. UID is the Job the caller
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise: when the wait ends and the Job has not, mode
 #   follow exits OSJ_STILL_OPEN_RC, any other end is 1. Cleanup never touches the cluster Job, except a
@@ -247,7 +247,8 @@ watch_one_shot_job() {
     # their Job); off when the UID or events cannot be read (the wait alone decides).
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
-    rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
+    GONE_MARKER=dist/$_osj_job-gone
+    rm -f "$QUOTA_MARKER" "$FAILED_MARKER" "$GONE_MARKER"
     [ -n "$OSJ_STOP_RECORD" ] || one_shot_stop_init "$_osj_job"
     OSJ_JOB_UID=${5:-}
     if [ -z "$OSJ_JOB_UID" ]; then
@@ -387,8 +388,10 @@ watch_one_shot_job() {
         # Started after WAIT_PID so it can end the wait. It acts only while
         # the Job has never had a pod: a refusal that a later pod overtook
         # must not stop a running ingest. Marker first, then the kill, so the
-        # parent can tell this stop from a genuine wait failure.
+        # parent can tell this stop from a genuine wait failure. It also ends the
+        # wait for a Job that is gone: the client's wait does not notice a delete.
         (
+            missing=0
             stopping=false
             probe_pid=""
             probe_file=""
@@ -446,6 +449,24 @@ watch_one_shot_job() {
                         kill "$WAIT_PID" 2>/dev/null || true
                         break
                     fi
+                fi
+                # Only an answer without a Job says that it is gone, and only the second
+                # one: a question that failed or was refused says nothing.
+                ( ! one_shot_stop_requested || exit 1
+                  exec $KC -n "$NAMESPACE" get job "$_osj_job" --ignore-not-found --request-timeout=30s \
+                    -o jsonpath='{.metadata.uid}' ) > "$probe_file" 2>/dev/null &
+                probe_pid=$!
+                [ "$stopping" = false ] || break
+                if wait "$probe_pid"; then
+                    missing=$((missing + 1))
+                    [ ! -s "$probe_file" ] || missing=0
+                fi
+                [ "$stopping" = false ] || break
+                probe_pid=""
+                if [ "$missing" -ge 2 ]; then
+                    : > "$GONE_MARKER"
+                    kill "$WAIT_PID" 2>/dev/null || true
+                    break
                 fi
                 ( ! one_shot_stop_requested || exit 1; exec sleep 5 ) &
                 probe_pid=$!
@@ -505,6 +526,11 @@ watch_one_shot_job() {
         else
             echo "::error::could not remove the refused $_osj_job Job; delete it with: $KC -n $NAMESPACE delete job $_osj_job" >&2
         fi
+        exit 1
+    fi
+    if [ "$wait_result" -ne 0 ] && [ -e "$GONE_MARKER" ]; then
+        rm -f "$GONE_MARKER"
+        echo "::error::job/$_osj_job in namespace $NAMESPACE was deleted before it finished, so this launcher stopped waiting; rerun $_osj_task" >&2
         exit 1
     fi
     OSJ_OUTCOME=failed

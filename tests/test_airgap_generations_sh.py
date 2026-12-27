@@ -277,6 +277,7 @@ case "$call" in
     '-n test-ns get events --field-selector involvedObject.uid='*)
         value uid-generations
         case "$call" in *"involvedObject.uid=$v,reason=FailedCreate "*) echo "${EVENT_MESSAGE:-}" ;; esac ;;
+    '-n test-ns get job generations --ignore-not-found '*' jsonpath={.metadata.uid}') value uid-generations; printf %s "$v" ;;
     '-n test-ns get job generations -o jsonpath={.status.active}'*) printf '   {}' ;;
     '-n test-ns get pods -l batch.kubernetes.io/controller-uid='*) readable new-pods ;;
     '-n test-ns get events --sort-by='*) ;;

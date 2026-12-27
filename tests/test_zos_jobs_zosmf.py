@@ -306,12 +306,14 @@ def test_cleaning_by_age_asks_once_and_does_not_wait_for_the_end(start):
     ({"steps": [("DASM", "CC 0008")]}, "Step DASM ended with return code 8. Ask: listing of {}."),
     ({"steps": [("DASM", "ABEND S0C4")]}, "Step DASM ended abnormally, code S0C4. Ask: listing of {}."),
     ({"steps": [("DASM", "ABENDU0016")]}, "Step DASM ended abnormally, code U0016. Ask: listing of {}."),
+    ({"ended": "ABEND S806"}, "The job ended abnormally, code S806. The job's log does not show how step DASM ended. Ask: listing of {}."),
+    ({"steps": [("DASM", "ABEND S0C4")], "ended": "ABEND S0C4"}, "return code 0, so the source may be incomplete. Step DASM ended abnormally, code S0C4. Ask: listing of {}."),
     ({"steps": [("DASM", "FLUSHED")]}, "Step DASM was not run. Ask: listing of {}."),
     ({"steps": [("DASM", "CC 0000"), ("DASM", "CC 0000")]}, "The job's log does not show how step DASM ended. Ask: listing of {}."),
     ({"steps": [("DASM", "ENDED WELL")], "ended": "CC 0000"}, "The job's log does not show how step DASM ended. Ask: listing of {}."),
     ({"ended": "CANCELED"}, "The job {} was cancelled on SYSA, job JOB04711."),
     ({"ended": "JCL ERROR"}, "the system reports a JCL error. It uses the same words for a job that was cancelled while it waited. Ask: log of {}."),
-], ids=["0", "8", "system abend", "user abend", "not run", "listed twice", "an unknown word", "cancelled", "JCL error"])
+], ids=["0", "8", "system abend", "user abend", "abend of the job", "abend of both", "not run", "listed twice", "an unknown word", "cancelled", "JCL error"])
 def test_the_list_of_jobs_says_how_a_step_ended_where_the_log_is_silent(start, ends, sentence):
     z, zosmf = start()
     z.run = leaves(spooled(SOURCE_BACK, log=()), **ends)

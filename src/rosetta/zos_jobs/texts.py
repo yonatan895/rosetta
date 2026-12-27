@@ -98,7 +98,7 @@ def _ended_abnormally(report: JobReport) -> str:
     """Of a job that read a dump: what ended abnormally, and what can be done. Empty where nothing says so."""
     command, code = (report.dump.stopped if report.dump else None) or ("", "")
     if text := _abends(report):
-        code = next((step.abend for step in report.steps if step.name == STEP["dump"] and step.abend), "")
+        code = next((step.abend for step in report.steps if step.name == STEP["dump"] and step.abend), report.abend or "")
     elif command:
         text = f" The command {command} ended abnormally{f', code {code}' if code else ''}."
     more = " Ask: log of {id}." if report.log_read else " The job's own log may say more."
@@ -205,11 +205,11 @@ def _outcome(report: JobReport) -> str:
         case State.READ if report.dump is not None:
             return _dump(report, job)
         case State.READ if report.return_code is None:
-            return f"Disassembled on {{system}}{job}.{_also_missing(report)}"
+            return f"Disassembled on {{system}}{job}.{_abends(report)}{_also_missing(report)}"
         case State.READ:
             count = report.flagged
             flagged = "" if count is None else f", {count or 'no'} statement{'' if count == 1 else 's'} flagged"
-            return f"Assembled on {{system}}{job}: return code {report.return_code}{flagged}.{_also_missing(report)}"
+            return f"Assembled on {{system}}{job}: return code {report.return_code}{flagged}.{_abends(report)}{_also_missing(report)}"
         case State.LATE if report.reason is Reason.HELD:
             return f"The job {{id}} is held on {{system}}{job} and has not started. Ask again: result of {{id}}."
         case _ if report.reason is Reason.REPLY_LOST:
@@ -250,7 +250,8 @@ def next_page(report: JobReport) -> str:
 
 
 def _abends(report: JobReport) -> str:
-    return "".join(f" Step {step.name} ended abnormally, code {step.abend}." for step in report.steps if step.abend)
+    steps = "".join(f" Step {step.name} ended abnormally, code {step.abend}." for step in report.steps if step.abend)
+    return steps or (f" The job ended abnormally, code {report.abend}." if report.abend else "")  # proposed 2026-12-27
 
 
 def _step(report: JobReport) -> str:

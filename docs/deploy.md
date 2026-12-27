@@ -806,7 +806,7 @@ of 200; otherwise it embeds everything and logs why. A build that is already sea
 | Exit code | Meaning |
 |---|---|
 | 0 | The ingest is done |
-| 1 | The Job failed, or was refused |
+| 1 | The Job failed, was refused or was deleted |
 | 124 | The command stopped waiting; the Job may still run |
 
 The task runner turns every failure into 201; `run-task.sh --exit-code` passes the code on.

@@ -411,6 +411,8 @@ class Text:
             out = []
             for i in range(0, len(row) - 3, 4):
                 if row[i].isdigit() and row[i + 1].isdigit():
+                    if row[i + 2] not in ("CH", "ZD", "PD", "BI", "FI"):
+                        self.guess()
                     out.append(
                         f"{('DESCENDING' if row[i + 3] == 'D' else 'ASCENDING')} KEY F:{it.file.dd}+{int(row[i]) - 1 - it.file.front:03X}({ ({'CH': 'X', 'ZD': 'Z', 'PD': 'P', 'BI': 'B', 'FI': 'B'}.get(row[i + 2], 'X')) }{int(row[i + 1])})"
                     )

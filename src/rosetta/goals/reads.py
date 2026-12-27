@@ -40,6 +40,7 @@ from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
@@ -105,10 +106,19 @@ class Sources:
         there = config.known(system) if config and system else ()
         return frozenset(f"{name} {one}" for one in there) or frozenset([source])
 
-    def offered(self, groups: Collection[str]) -> list[str]:
-        """The tools that a user in these groups may use now; none for a user without a group."""
+    def offered(self, groups: Collection[str], place: str = "") -> list[str]:
+        """The tools that a user in these groups may use now, for a task on the system `place`; none for a user without a group."""
         may = {one.partition(" ")[0] for one in self.permitted(groups)} if groups else set()
-        return ["manuals_search"] * bool(may and self.search) + [name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"}]
+        nowhere = self._nowhere(groups, place)
+        return ["manuals_search"] * bool(may and self.search) + [
+            name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"} and name not in nowhere]
+
+    def _nowhere(self, groups: Collection[str], place: str) -> Collection[str]:
+        """The readers of programs and classes that are on at no system which the task can read, with the account that it has there."""
+        if (turn := self.systems(groups, place)) is None:
+            return ()
+        there = {turn.place(turn.names.get(bare(name), name)) for name in turn.permitted}
+        return [name for name, on in ((PROGRAM_TOOL, turn.config.programs_read), (JAVA_TOOL, turn.config.java_read)) if there.isdisjoint(on)]
 
     def systems(self, groups: Collection[str], place: str = "", said: Sequence[str] = ()) -> TurnSystems | None:
         """The systems that the model may name in a z/OS read, None where there is only one."""
@@ -133,7 +143,7 @@ class Sources:
 async def first_look(sources: Sources, groups: Collection[str], goal: str, place: str = "") -> tuple[str, Hits]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
     the passages that this shows."""
-    tools, passages = sources.offered(groups), ""
+    tools, passages = sources.offered(groups, place), ""
     shown: Hits = ()
     if not tools:
         return "", shown
@@ -174,7 +184,7 @@ class Reads:
                       source="manuals") if name == "manuals_search"
                  else Tool(name, about := self.sources.about(name), _arguments(about, several if SOURCE_TOOLS[name] == "zos" else ()),
                            partial(self._read, name), source=SOURCE_TOOLS[name])
-                 for name in self.sources.offered(groups)]
+                 for name in self.sources.offered(groups, self.system)]
         return {tool.name: tool for tool in found}
 
     def about(self) -> str:

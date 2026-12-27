@@ -238,9 +238,12 @@ def test_what_optimize_can_change_is_said_in_every_part_of_a_cobol_program(show:
      "COMPUTE W+018(P8) = W+010(P4) ** W+014(P4)\n"),
     # The same with a routine that this reader does not know.
     ("F8F3D1808010 F8F3D1908014 5830905C 58F031A4 4110A00E 05EF F8778018D188", "0000000040", "MOVE ? TO W+018(X8) ?\n"),
+    # SORT, whose statement for the sort program has a key of a format that this reader does not know, and one of a format that it knows.
+    ("5830905C 58F031F0 4110A00E 05EF", "0000 0900012C0010 00000050 080000000022 0025" + ebcdic(" SORT FIELDS=(0001,0008,AQ,A) RECORD ").hex(), "SORT F:SORT1 ON ASCENDING KEY F:SORT1+000(X8) ?\n"),
+    ("5830905C 58F031F0 4110A00E 05EF", "0000 0900012C0010 00000050 080000000022 0025" + ebcdic(" SORT FIELDS=(0001,0008,CH,D) RECORD ").hex(), "SORT F:SORT1 ON DESCENDING KEY F:SORT1+000(X8)\n"),
     # An item is loaded, given to a CALL that can change it, and then stored.
     ("58208010 41308010 5030D1C0 9680D1C0 4110D1C0 58F0C008 05EF 50208020", "", "MOVE W+010(B4) TO W+020(B4) ?\n"),
-], ids=["floating-sign", "power", "unknown-routine", "read-before-a-call"])
+], ids=["floating-sign", "power", "unknown-routine", "sort-by-an-unknown-format", "sort", "read-before-a-call"])
 def test_a_statement_of_a_cobol_program_is_told_by_the_pattern_of_its_instructions(code: str, constants: str, said: str) -> None:
     text, _, _ = _call(enterprise_cobol(code=code, constants=constants), show="part")
     assert said in text, text
@@ -495,6 +498,26 @@ def test_only_the_caller_s_registers_are_told_as_the_caller_s(code: str, told: t
     assert ("; returns" in program.place("QTSTMAIN", 0, b"", 0, 40)) == ("return" in told)
 
 
+@pytest.mark.parametrize(("code", "statement", "service"), [
+    # L 1,60, L 15,64, SLL 1,8, SRL 1,8, LA 0,132, SLL 0,24, OR 1,0, SVC 13; the same with the code from the caller's list
+    ("5810C060 58F0C064 89100008 88100008 41000084 89000018 1610 0A0D", "ABEND U4093 with a dump (at first)", "ABEND U4093 (at first)"),
+    ("58101000 58F0C064 89100008 88100008 41000084 89000018 1610 0A0D", "ABEND, code in R1", "ABEND"),
+], ids=["from-the-program", "from-the-caller"])
+def test_an_abend_is_told_with_its_code_where_the_program_holds_it(code: str, statement: str, service: str) -> None:
+    program = _laid(0x68, {0: _code(code), 0x60: (4093).to_bytes(4, "big") + (112).to_bytes(4, "big")})
+    assert f"  0020 {statement}" in program.part("QTSTMAIN", 0, 9000)[0].splitlines() and f" {service}: QTSTMAIN+20\n" in program.overview("QTSTPGM", float("inf"))[0]
+    assert f"SVC   13  ; {service}\n" in (place := program.place("QTSTMAIN", 0x20, b""))
+    assert ("\n   D0060 at first F'4093'  ; read by 0006\n" in place) == ("U4093" in service), place
+
+
+def test_a_text_that_ends_where_the_program_goes_on_is_told_without_the_instructions() -> None:
+    """The bytes of the MVC behind the key word are characters too: K, blanks and a dollar sign."""
+    code = bytes.fromhex("90ECD00C 18CF 4120C014 4110C014 47F0C022") + bytes(2) + ebcdic("TYPE PASSWORD:") + bytes.fromhex("D24040405BC1 07FE")
+    program = _laid(0x30, {0: code})
+    texts = program.overview("QTSTPGM", float("inf"))[0], program.part("QTSTMAIN", 0, 9000)[0], program.place("QTSTMAIN", 0x22, b"")
+    assert "'TYPE PASSWORD:'\n" in texts[0] and "R2 = &D0014 (there at first: C'TYPE PASSWORD:')\n" in texts[1] and not any("*" in text for text in texts), texts
+
+
 def test_a_displayed_item_in_the_program_has_only_a_first_value() -> None:
     """The first item stands in WORKING-STORAGE inside the module, behind the table; the second is a literal in front of it."""
     start, table = 0x120, 0x200
@@ -627,7 +650,7 @@ def test_a_cobol_program_hides_the_value_behind_a_key_word_and_not_the_statement
 def test_an_address_behind_a_key_word_is_told_as_it_stands() -> None:
     body = bytes.fromhex("07FE0000") + ebcdic("PASSWORD   :") + (0x4C).to_bytes(4, "big") + bytes(0x38) + bytes.fromhex("90ECD00C 98ECD00C 07FE")
     text, _, _ = _call(load_module({"QTSTMAIN": body}, addresses=(0x10,)), show="place", offset="10")
-    assert "D0010 A(D004C)" in text and "Hidden" not in text
+    assert "D0010 at first A(D004C)" in text and "Hidden" not in text
     body = body.replace((0x4C).to_bytes(4, "big"), ebcdic("ZQ7K"), 1)  # no address: a value, whatever the record says
     assert "E9D8" not in _call(load_module({"QTSTMAIN": body}, addresses=(0x10,)), show="place", offset="10")[0]
 

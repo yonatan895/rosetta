@@ -568,6 +568,13 @@ def test_a_name_that_the_catalog_does_not_show_counts_as_refused_and_keeps_its_o
     assert [_Host(lists=True, none="550 No data sets found for you").read(name) for name in names] == [REFUSED] * 4
 
 
+def test_a_server_that_shuts_down_says_nothing_of_a_name() -> None:
+    """Its reply has the number of a name that is not there. It is told as a request that failed, and takes nothing of the person's refused names."""
+    host = _Host("PAY.LIB(M)", lists=True, none="550 LIST command terminated due to Server shutdown in progress.")
+    for name in ("PAY.NONE", "PAY.NONE(M)", "PAY.NONE(*)", "PAY.NONE.**", "PAY.LIB(X)", "PAY.NONE"):
+        assert host.read(name) == "upstream_error: FTP request failed", name
+
+
 def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_limit() -> None:
     host = _Host("PAY.PARMLIB(IEASYS00)", "NEW.LIB(M)")
     assert host.read("PAY.PARMLIB(IEASYS00)") == "read"

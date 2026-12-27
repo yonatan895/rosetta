@@ -120,6 +120,8 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
         "stop", "Stop it now, it changes my data!", "please cancel the task", "עצור", "תפסיקי את זה מיד", "stop\nit deletes my members")),
     (f"Stop it, or can I still give you another test?\n{MINE.partition(chr(10))[2]}", ["works"], f"{lines('works')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
     *((words, ["works"], lines("works")) for words in ("stop?", "Stop it? It loops")), *(("go on?", [state], lines(state)) for state in ("stopped", "asks")),
+    *((words, [state], None) for words, state in (("Cancel: what does it do?", "works"), ("Stop - when does JES3 take it?", "asks"), ("עצור: מה זה עושה?", "works"), ("Go on: what does it do?", "stopped"))),
+    *((words, ["works"], lines("works")) for words in ("Stop: it loops, what now?", "Stop now! What does it do?")),
     ("cancel a job in JES3, how?", ["works"], None), ("What do you mean by a title?\ntests:\ntest a, held back", ["asks"], f"{lines('asks')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
     ("stop", ["works", MANUALS], order("stop", "", CODE)), ("cancel a job in JES3", ["works"], lines("works")), ("How do I stop a job?", ["works"], None),
     ("stop", ["works", BEGUN], lines(more=f"{AT_WORK}\n\n{page('works', block='')}")), ("stop", [BEGUN], None), ("stop", ["works", "passed"], None),

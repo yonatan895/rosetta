@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fnmatch
+import ftplib
 import io
 import itertools
 import json
@@ -463,6 +464,18 @@ def test_the_jobs_of_a_name_are_all_of_them_only_when_the_server_says_so(zos, us
         assert replies or session.spool_job("JOB00008", "DEMO0001").ended  # a job of another name is found as before
 
 
+GOES = "550 LIST command terminated due to server shutdown in progress"
+
+
+@pytest.mark.parametrize("ask", [
+    lambda session: session.kept(), lambda session: session.under(PREFIX), lambda session: session.spool_job("JOB00007", "DEMO0001")], ids=["kept", "under", "job"])
+def test_a_list_that_a_server_which_shuts_down_did_not_give_is_no_empty_one(zos, user, ask):
+    zos.spool = {"JOB00007": OnSpool(name="DEMO0001")}
+    zos.replies = {"LIST": GOES}
+    with contextlib.closing(JobSession.open(service(zos, user)._system)) as session, pytest.raises((UpstreamError, ftplib.Error)):
+        ask(session)
+
+
 def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_without_it(zos, user):
     with contextlib.closing(JobSession.open(service(zos, replace(user, name="DEMO"))._system)) as session:
         session.named("DEMO9A1B")
@@ -470,7 +483,7 @@ def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_wi
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 107}
+STEPS = {"data_sets": 107, "spool": 108}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -1296,11 +1309,14 @@ def test_an_output_that_goes_between_the_list_and_the_read_is_told_as_missing(zo
      State.READ, Reason.CANCELLED, "was cancelled on SYSA, job JOB04711. Step ASM ended abnormally, code S222."),
     ({"files": [], "log": ["IEF472I DEMOJOBA ASM - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004"]},
      State.READ, Reason.MISSING, "its output of messages are not visible to this service. Step ASM ended abnormally, code S806."),
+    ({"files": [], "log": [], "completion": "ABEND=806"}, State.READ, Reason.MISSING, "The job ended abnormally, code S806. The job's log does not show how step ASM ended."),
+    ({"files": [], "log": [], "completion": "ABEND=U0016"}, State.READ, Reason.MISSING, "The job ended abnormally, code U0016. "),
+    ({"files": LISTED[:1], "log": [], "completion": "ABEND=S222"}, State.READ, Reason.CANCELLED, "was cancelled on SYSA, job JOB04711. The job ended abnormally, code S222."),
     ({"files": LISTED, "status": "HELD", "completion": "", "done": False}, State.LATE, Reason.HELD, "is held on SYSA"),
     ({"files": LISTED, "status": "ACTIVE", "completion": "STEP=ASM", "done": False}, State.LATE, None, "no sign yet that it ended"),
     ({"files": LISTED, "name": "DEMOJOBB"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
     ({"files": LISTED, "of": "J7KZZZZZ"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
-], ids=["JCL error", "cancelled", "abend", "held", "active", "another job's name", "another job's id"])
+], ids=["JCL error", "cancelled", "abend", "abend in the list only", "user abend in the list only", "cancelled in the list only", "held", "active", "another job's name", "another job's id"])
 def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, job, state, reason, words):
     zos.run = spooled(**job)
     report = service(zos, user, results="spool").assemble(SOURCE, within_s=5)

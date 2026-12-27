@@ -542,6 +542,15 @@ def test_a_refused_logon_ends_every_call_until_a_person_acts(ftp):
     assert ftp.zos.logons == 1
 
 
+@pytest.mark.parametrize(("reply", "why", "what"), [
+    ("450 Data set X is allocated to another job and is unavailable for LIST command.", "in_use", "under"), ("421 The server goes.", "no_connection", None)])
+def test_what_is_in_use_is_told_as_that_and_not_as_a_connection_that_failed(ftp, reply, why, what):
+    ftp.zos.replies["LIST"] = reply
+    with pytest.raises(_Answer) as answer:
+        ftp.service().left(now())
+    assert (answer.value.body["code"], answer.value.body["why"], answer.value.body.get("what")) == ("not_read", why, what)
+
+
 @pytest.mark.parametrize(("verb", "reply", "why"), [
     ("STOR", "550 STOR fails: X. User not authorized.", "not_authorized"), ("STOR", "452 X: no space available on the volume", "no_space"),
     ("STOR", "550 not now", "refused"), (STOR_JOB, "550 not now", "refused"),

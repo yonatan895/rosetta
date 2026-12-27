@@ -117,8 +117,8 @@ class DeletionAsked(Exception):
 @dataclass(frozen=True, slots=True)
 class SpoolJob:
     """A job as JES lists it by its number: its status, how it ended as far as the connection knows, and its visible output files by
-    DD name. FTP states a return code for the job at most and none for a step, so `results.py` reads those in the job's log.
-    z/OSMF can state them: `told` holds what it said, and the log proves the rest."""
+    DD name. FTP states a code for the job at most and none for a step, so `results.py` reads those in the job's log.
+    z/OSMF can state them: `told` holds what the list said of the end, and the log proves the rest."""
 
     number: str
     status: str
