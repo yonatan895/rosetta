@@ -330,6 +330,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` (proposed) | an exact project, with a text, a folder or a pipeline's number | the same |
+| `list_issues`, `get_issue`, `list_issue_notes` (proposed) | an exact project, with words, a state and labels, or an issue's number | the same |
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
@@ -548,6 +549,25 @@ number stood before it, so it stopped where a person would search. ADR-0014 D4 o
 
 *Refused:* one tool over whatever the gateway lists; a search over all projects (the model would choose among projects
 that nobody named); the whole tree of a repository (thousands of rows, of which a prompt shows a few dozen).
+
+<a id="proposed-amendment-2026-12-27-issues-of-gitlab"></a>
+#### Issues of GitLab (proposed)
+
+Whether a fault was seen and solved before stands in issues, which no question names by number. The rules of the code
+search hold for the three issue tools too. ADR-0014 D4 owns who sees what.
+
+1. Words and labels of an issue search are the model's. A refused one ends the loop with `issue_search_refused`.
+2. A search that finds nothing says which project, words, state and labels it looked for, and that comments and
+   confidential issues are not among them. The ledger names the project and the state, never the words.
+3. A read of comments holds as many as the gateway gives, up to 20, so that a long discussion costs few calls. A planning
+   prompt shows the first of them, the answer is written from all, and both say when more exist. A comment cannot pass
+   for another one: a line that looks like a comment's first line gets a mark.
+4. From words to the comments are three calls of D2, so a site that lists them sets `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5;
+   the default stays 2.
+5. While none is listed, every prompt keeps its bytes. Listed, a model also reads their tool lines, "issue number" in the
+   sentence on named targets, and one rule for answers that hold an issue. The qualification has three rows for them.
+
+*Refused:* the comments within `get_issue` (a read of unknown length); an issue search over all projects.
 
 <a id="proposed-amendment-2026-12-24-the-system-of-a-zos-read"></a>
 #### The system of a z/OS read

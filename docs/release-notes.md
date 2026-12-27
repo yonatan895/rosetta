@@ -4760,3 +4760,11 @@ Nothing is removed from the extension surface.
 - You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 Issues of GitLab in answers, off by default (proposed 2026-12-27)
+
+- Tool research can find an issue of a project by words, and read it and its comments. Read first [who can then read them](deploy.md#gitlab-issues), which also has the two lines
+  to add.
+- You do nothing if you do not want it. The gateway's start-up line then counts nine tools for the agent (`agent_tools`), not six, and a refusal about the GitLab tools names nine.
+
+Nothing is removed from the extension surface.
