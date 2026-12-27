@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from rosetta import zos_joblog
 from rosetta.mcp.backend import UpstreamError
 from rosetta.mcp.bridge import DEFAULT_ENABLED_TOOLS, CallDeadline, FTPConfig, LogonBreaker
 from rosetta.mcp.ftp_backend import FTPSession, connect_backend
@@ -483,7 +484,7 @@ def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_wi
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 108}
+STEPS = {"data_sets": 107, "spool": 110}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -492,7 +493,7 @@ def test_whatever_fails_after_the_submit_the_caller_gets_the_id(zos, user, route
     system = service(zos, user, results=route)
     if route == "spool":
         zos.run = spooled(SOURCE_BACK, log=("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000",))
-    library = str(Path(jobs.__file__).parent)
+    library = (str(Path(jobs.__file__).parent), zos_joblog.__file__)  # with the reader of the log, which the bridge uses too
 
     def play(at):
         zos.data, zos.jobs, zos.spool, called = {}, [], {}, []

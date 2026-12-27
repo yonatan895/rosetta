@@ -29,6 +29,7 @@ from rosetta.mcp.dataset_lines import (
     room_for_lines,
     take,
 )
+from rosetta.mcp.step_ends import StepEnds
 from rosetta.zos_lines import LinesWanted, lines_wanted
 
 TOOL: Final = "jes_spool_read"
@@ -180,13 +181,21 @@ def job_output(
         scan = (OutputScan(config.encoding, ceiling=config.spool_stream_max_bytes, room=room) if wanted is None
                 else LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes, room=room))
 
-        def stream(*args: Any, **limits: Any) -> StreamEnd:
-            ended = backend.stream_spool(detail.job.job_id.upper(), str(file.spool_id), *args, **limits).ended
+        ends = StepEnds(detail.job.name, file.ddname.upper(), config.encoding) if dd in bridge.ALLOWED_JES_DDS else None
+
+        def stream(feed: Callable[[bytes], bool], **limits: Any) -> StreamEnd:
+            feed = ends.watching(feed) if ends else feed
+            ended = backend.stream_spool(detail.job.job_id.upper(), str(file.spool_id), feed, **limits).ended
             if ended is None:
                 raise UpstreamError("the answer does not say where it ends")
+            if ends:
+                ends.finish(whole=ended == "complete")
             return ended
 
         take(scan, stream, config, clock or getattr(backend, "clock", None) or time.monotonic)
+        if ends:
+            # In the room kept for fixed lines. `notes` says when the job still runs, and which of several files it is.
+            notes += bridge.steps_told(ends, config, running=False)
         return render(scan, wanted or LinesWanted(), f"{jid}.{file.spool_id}({dd})", config.spool_stream_max_bytes,
                       tool=TOOL, notes=notes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes

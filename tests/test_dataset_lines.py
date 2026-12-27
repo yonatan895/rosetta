@@ -20,6 +20,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
 from rosetta.mcp.backend import DatasetAttributes, JobDetail, JobRecord, SpoolFileInfo
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+from rosetta.mcp.step_ends import StepEnds
 from rosetta.ports import ChatMessage
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import Reads, ScriptedModel, _prompts, _run, _settings
@@ -512,6 +513,227 @@ def test_a_wildcard_in_the_list_refuses_the_start_of_either_process(start: Any) 
 ], ids=str)
 def test_a_request_for_another_file_or_in_another_form_is_never_sent(args: dict) -> None:
     assert tools_for(_settings(**_LISTED), None)["jes_spool_read"].check({"job_id": "JOB04711", **args}, (), {}) is None
+
+
+# --- how the steps of a job ended, before its log (mcp/step_ends.py) -------------------------------
+
+
+def _over(name: str) -> str:
+    return f" IEF373I STEP/{name:<8}/START 2026361.0214\n IEF032I STEP/{name:<8}/STOP  2026361.0215"
+
+
+# A procedure called twice, a step of another job, a line that the program of LAST wrote, and each way in which a step can end.
+_SYSTEM = f""" IEF236I ALLOC. FOR QTSTJOB GO RUN1
+ IEF142I QTSTJOB GO RUN1 - STEP WAS EXECUTED - COND CODE 0000
+{_over("GO")}
+ IEF236I ALLOC. FOR QTSTJOB GO RUN2
+ IEF142I QTSTJOB GO RUN2 - STEP WAS EXECUTED - COND CODE 0012
+{_over("GO")}
+ IEF202I QTSTJOB SKIP - STEP WAS NOT RUN BECAUSE OF CONDITION CODES
+ IEF272I QTSTJOB SKIP - STEP WAS NOT EXECUTED.
+{_over("SKIP")}
+ IEF236I ALLOC. FOR QTSTJOB LAST
+ IEF142I QTSTOTHR LAST - STEP WAS EXECUTED - COND CODE 0000
+ IEF142I QTSTJOB LAST - STEP WAS EXECUTED - COND CODE 0000
+ IEF472I QTSTJOB LAST - COMPLETION CODE - SYSTEM=0C7 USER=0000 REASON=00000000
+{_over("LAST")}
+ IEF212I QTSTJOB AFTER IN1 - DATA SET NOT FOUND
+ IEF272I QTSTJOB AFTER - STEP WAS NOT EXECUTED.
+{_over("AFTER")}
+ IEF375I  JOB/QTSTJOB /START 2026361.0214
+ IEF033I  JOB/QTSTJOB /STOP  2026361.0216
+"""
+_TOLD = [
+    "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 5.",
+    "RUN1.GO: return code 0000", "RUN2.GO: return code 0012", "SKIP: not executed because of a condition (IEF202I)", "LAST: abend S0C7",
+    "AFTER: refused before it began (IEF212I)",
+    "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: 1.",
+    "This rests on the whole file, lines 1 to 24, up to the end of the job.",
+]
+_EXIT_TABLE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
+               "a table that an exit wrote here is not read.")
+
+
+def test_a_read_of_a_jobs_log_first_says_how_each_step_ended_and_then_brings_what_it_brought() -> None:
+    result, opened = _output({3: ("JESYSMSG", _SYSTEM)}, ddname="JESYSMSG")
+    begin, *lines, end = result["content"][0]["text"].split("\n")
+    assert lines == [*_TOLD, *_SYSTEM.splitlines()] and "UNTRUSTED" in begin and "UNTRUSTED" in end
+    assert result["structuredContent"]["stated"] == len(_TOLD) and opened == ["3"]
+    # A search says the same of the whole file, although it shows one line.
+    head, rows = _parts(_output({3: ("JESYSMSG", _SYSTEM)}, ddname="JESYSMSG", find=["IEF212I"])[0])
+    assert [line for line in head if line in _TOLD] == _TOLD and [n for n, (sign, _) in rows.items() if sign == ":"] == [19]
+
+
+@pytest.mark.parametrize(("clock", "goes_on"), [(" 02.14.12 JOB04711  ", "   043             "), (" 02:14:12  ", " " * 17)], ids=["JES2", "JES3"])
+def test_the_job_log_tells_abends_and_nothing_that_a_program_wrote_there(clock: str, goes_on: str) -> None:
+    fake = "IEF450I QTSTJOB GO RUN1 - ABEND=S0C4 U0000 REASON=00000004"
+    log = "\n".join((clock + "IEF403I QTSTJOB - STARTED - TIME=02.14.12", f"{clock}+{fake}", clock + "+LOG OF LAST NIGHT", goes_on + fake,
+                     clock + "IEF450I QTSTJOB GO RUN2 - ABEND=S222 U0000 REASON=00000000", clock + "IEF404I QTSTJOB - ENDED - TIME=02.14.16", ""))
+    lines = _output({2: ("JESMSGLG", log)}, ddname="JESMSGLG")[0]["content"][0]["text"].split("\n")[1:-1]
+    assert lines == [
+        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.",
+        "RUN2.GO: cancelled, abend S222",
+        _EXIT_TABLE,
+        "This rests on the whole file, lines 1 to 6, up to the end of the job.", *log.splitlines()]
+
+
+@pytest.mark.parametrize(("lines", "over", "status", "says"), [
+    (2, {}, "ACTIVE", ["RUN1.GO: return code 0000 (not certain)",
+                       "Not certain: z/OS does not confirm there that the step was over, so a program may have written the line.",
+                       "z/OS lists the job as still running.",
+                       "This rests on the whole file, lines 1 to 2. They do not show the end of the job, so ends of steps may be missing."]),
+    (5, {}, "ACTIVE", ["RUN1.GO: return code 0000", "RUN2.GO: began, no message says how it ended", "z/OS lists the job as still running.",
+                       "This rests on the whole file, lines 1 to 5. They do not show the end of the job, so ends of steps may be missing."]),
+    (900, {"max_bytes": 4096, "spool_stream_max_bytes": 4096}, "OUTPUT", [
+        "RUN1.GO: return code 0000", "RUN2.GO: return code 0012 (not certain)",
+        "Not certain: z/OS does not confirm there that the step was over, so a program may have written the line.",
+        f"This rests on lines 1 to {6 + (5000 - len(chr(10).join(_SYSTEM.splitlines()[:6])) - 1) // 7} of the file. What follows them was not read, so ends of steps may be missing."]),
+], ids=["not-over", "running", "cut"])
+def test_a_log_without_its_end_never_reads_as_if_nothing_failed(lines: int, over: dict, status: str, says: list[str]) -> None:
+    log = "".join(line + "\n" for line in (_SYSTEM.splitlines()[:lines] if lines < 24 else [*_SYSTEM.splitlines()[:6], *["FILLER"] * lines]))
+    result, _ = _output({3: ("JESYSMSG", log)}, ddname="JESYSMSG", status=status, over=over)
+    assert result["content"][0]["text"].split("\n")[2:2 + len(says)] == says
+
+
+@pytest.mark.parametrize(("dd", "log", "says"), [
+    ("JESMSGLG", [" 02.14.12 JOB04711  IEF403I QTSTJOB - STARTED", " 02.14.13 JOB04711  IEF403I QTSTJOB - STARTED", " 02.14.14 JOB04711  $HASP395 QTSTJOB ENDED - RC=0008"], [
+        "No message of z/OS in this file says how a step of job QTSTJOB ended.", "The job: ENDED - RC=0008 ($HASP395).",
+        _EXIT_TABLE,
+        "The job was started 2 times in this file.", "The job has 2 files JESMSGLG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 3, up to the end of the job."]),
+    ("JESMSGLG", [" 02.14.11 JOB04711  -STEPNAME PROCSTEP    RC   EXCP", " 02.14.11 JOB04711  -RUN1     GO          08     52",
+                  " 02.14.12 JOB04711  IEF450I QTSTJOB *OMVSEX - ABEND=SEC6 U0000 REASON=0000FF09", " 02.14.12 JOB04711  $HASP395 QTSTJOB ENDED - ABEND=SEC6"], [
+        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.", "*OMVSEX: abend SEC6",
+        "The job: ENDED - ABEND=SEC6 ($HASP395).", _EXIT_TABLE, "The job has 2 files JESMSGLG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 4, up to the end of the job."]),
+    ("JESYSMSG", [" IEF375I  JOB/QTSTJOB /START 2026361.0214", " IEF375I  JOB/QTSTJOB /START 2026361.0215", " IEF033I  JOB/QTSTJOB /STOP  2026361.0216"], [
+        "No message of z/OS in this file says how a step of job QTSTJOB ended.",
+        "The job was started 2 times in this file. The steps of every start are listed.", "The job has 2 files JESYSMSG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 3, up to the end of the job."]),
+    ("JESMSGLG", [" 02:14:12  IEF452I QTSTJOB - JOB NOT RUN - JCL ERROR"], [
+        "No message of z/OS in this file says how a step of job QTSTJOB ended.", "The job: JOB NOT RUN - JCL ERROR (IEF452I).",
+        _EXIT_TABLE,
+        "The job has 2 files JESMSGLG. Only this one was read.", "This rests on the whole file, lines 1 to 1, up to the end of the job."]),
+    ("JESYSMSG", [" IAT4401 LOCATE FOR STEP=LOADIT DD=IN1 DSN=QTST.IN", " IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR",
+                  " IAT4401 LOCATE FOR STEP=\xe0LOAD DD=IN1 DSN=QTST.IN", " IAT4405 LOCATE ERROR"], [
+        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 2.",
+        "LOADIT: refused before it began (IAT4404)", "a step whose name cannot be shown here: refused before it began (IAT4405)",
+        "The job has 2 files JESYSMSG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 4. They do not show the end of the job, so ends of steps may be missing."]),
+], ids=["started-twice", "table-of-an-exit", "started-twice-messages", "jcl-error", "refused-by-JES3"])
+def test_what_is_said_of_the_whole_job_is_quoted_and_a_second_log_is_named(dd: str, log: list[str], says: list[str]) -> None:
+    result, opened = _output({2: (dd, "\n".join(log) + "\n"), 8: (dd, "B\n")}, over={"spool_dds": ()}, ddname=dd)
+    assert result["content"][0]["text"].split("\n")[1:-1] == [*says, *log] and opened == ["2"]
+
+
+def _ran(*names: str, over: str | None = None, end: str = "IEF142I {} - STEP WAS EXECUTED - COND CODE 0000") -> str:
+    """The messages of one step, its procedure's step first; `over` is the name in the message that it is over."""
+    who = " ".join(("QTSTJOB", *names))
+    return f" IEF236I ALLOC. FOR {who}\n {end.format(who)}\n{_over(names[0] if over is None else over)}\n"
+
+
+_UNSHOWN = "a step whose name cannot be shown here"
+
+
+@pytest.mark.parametrize(("log", "rows"), [
+    # What BPXBATCH starts has no IEF236I.
+    ([_ran("STEP10"), f" IEF142I QTSTJOB *OMVSEX - STEP WAS EXECUTED - COND CODE 0127\n{_over('*OMVSEX')}\n", _ran("STEP20")],
+     ["STEP10: return code 0000", "*OMVSEX: return code 0127", "STEP20: return code 0000"]),
+    # A small letter is the sign @ in another code page. The second one is told as over only.
+    ([_ran("STEP10"), _ran("\xe0LOAD", end="IEF472I {} - COMPLETION CODE - SYSTEM=0C7 USER=0000"), f"{_over('\xe0COPY')}\n"],
+     ["STEP10: return code 0000", f"{_UNSHOWN}: abend S0C7", f"{_UNSHOWN}: ended, no message says how"]),
+    # A program writes such lines while STEP10 runs, and while a step runs whose own name cannot be shown.
+    ([_ran("STEP10", end=f"IEF142I QTSTJOB no-name - STEP WAS EXECUTED - COND CODE 0000\n{_over('no-name')}\n IEF142I {{}} - STEP WAS EXECUTED - COND CODE 0004")],
+     [f"{_UNSHOWN}: return code 0000 (not certain)", "STEP10: return code 0004"]),
+    ([_ran("\xe0LOAD", end=f"IEF142I QTSTJOB GHOST - STEP WAS EXECUTED - COND CODE 0000\n{_over('GHOST')}\n IEF142I {{}} - STEP WAS EXECUTED - COND CODE 0004")],
+     ["GHOST: return code 0000 (not certain)", f"{_UNSHOWN}: return code 0004"]),
+    # A procedure's step without a name: z/OS then names the calling step alone, and nobody where the step is over.
+    ([_ran("FIRST"), _ran("RUN2", over=""), _ran("LAST")], ["FIRST: return code 0000", "RUN2: return code 0000", "LAST: return code 0000"]),
+    ([_ran("FIRST"), _ran("RUN2", over="", end="IEF472I {} - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004")],
+     ["FIRST: return code 0000", "RUN2: abend S806"]),
+], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend"])
+def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[str], rows: list[str]) -> None:
+    text = "".join(log) + " IEF375I  JOB/QTSTJOB /START 2026361.0214\n IEF033I  JOB/QTSTJOB /STOP  2026361.0216\n"
+    said = _output({3: ("JESYSMSG", text)}, ddname="JESYSMSG")[0]["content"][0]["text"].split("\n")[1:]
+    unsure = sum("not certain" in row for row in rows)
+    assert said[0].endswith(f"Steps found: {len(rows)}{f', of these not certain: {unsure}' if unsure else ''}.")
+    assert said[1:len(rows) + 1] == rows
+    assert said[len(rows) + 1 + bool(unsure)] == f"This rests on the whole file, lines 1 to {text.count(chr(10))}, up to the end of the job."
+
+
+@pytest.mark.parametrize(("log", "status", "rows"), [
+    (" IEF236I ALLOC. FOR QTSTJOB S1\n IEF373I STEP/        /START 2026361.0214\n", "ACTIVE", ["S1: began, no message says how it ended"]),
+    # So a procedure's step without a name whose end no message tells is in doubt too, with what comes after it.
+    (_ran("RUN2", over="", end="IEF285I   QTST.DATA KEPT") + _ran("LAST"), "OUTPUT",
+     ["LAST: return code 0000 (not certain)", "RUN2: began, no message says how it ended"]),
+], ids=["copied-by-a-program", "its-end-not-told"])
+def test_a_nameless_message_alone_does_not_end_the_step_that_runs(log: str, status: str, rows: list[str]) -> None:
+    said = _output({3: ("JESYSMSG", log)}, ddname="JESYSMSG", status=status)[0]["content"][0]["text"].split("\n")[1:]
+    assert said[0].endswith(f"Steps found: {len(rows) + 1}, of these not certain: {len(rows)}.")
+    assert said[1:len(rows) + 2] == ["a step without a name: ended, no message says how (not certain)", *rows]
+
+
+@pytest.mark.parametrize("asked", [{}, {"from_line": 1}, {"find": ["COND CODE"]}], ids=["window", "read-on", "search"])
+def test_the_steps_of_a_long_job_keep_to_their_room_and_those_left_out_are_counted(asked: dict) -> None:
+    ends = {n: 16 if n == 390 else 0 for n in range(400)}
+    log = "".join(f" IEF142I QTSTJOB S{n:03d} - STEP WAS EXECUTED - COND CODE {code:04d}\n{_over(f'S{n:03d}')}\n" for n, code in ends.items())
+    text = _output({3: ("JESYSMSG", log)}, ddname="JESYSMSG", over={"max_bytes": 9000}, **asked)[0]["content"][0]["text"]
+    told = text[text.index("How the steps"):text.index("so ends of steps may be missing.")].split("\n")
+    left = re.search(r"lack of room: (\d+) with return code 0000\.", text)
+    assert "S390: return code 0016" in told and left and int(left[1]) == 400 - sum(": return code" in line for line in told)
+    assert len(text.encode()) <= 9000 and len("\n".join(told).encode()) <= 2000
+
+
+def test_no_drawn_log_makes_a_step_end_as_it_did_not() -> None:
+    """Whole logs, logs cut anywhere and logs with lines of a program. What is told as certain happened, in that order, and no abend that
+    the file holds is left out without a word."""
+    played = 0
+    for seed in range(300):
+        draw = random.Random(seed)
+        steps = [(draw.choice(("A1", "A2", "GO")), draw.choice(("", "GO", "A1")), draw.choice((0, 0, 4, 12, "0C7", "222", None)))
+                 for _ in range(draw.randint(1, 7))]
+        lines: list[tuple[str, tuple[str, str] | None]] = []
+        for step, within, code in steps:
+            who = " ".join(filter(None, ("QTSTJOB", within, step)))
+            shown = step + (within and f".{within}")
+            if code is None:
+                lines.append((f" IEF272I {who} - STEP WAS NOT EXECUTED.", (shown, "not executed")))
+            else:
+                lines.append((f" IEF236I ALLOC. FOR {who}", None))
+                if draw.random() < 0.3:  # by the program
+                    fake = draw.choice(("QTSTJOB", "QTSTOTHR"))
+                    lines.append((f" IEF142I {fake} {draw.choice(('A1', 'ZZ'))} - STEP WAS EXECUTED - COND CODE 0099", None))
+                    lines += [(line, None) for line in _over("ZZ").split("\n")] if draw.random() < 0.5 else []
+                lines.append((f" IEF142I {who} - STEP WAS EXECUTED - COND CODE {code:04d}", (shown, f"return code {code:04d}"))
+                             if isinstance(code, int) else
+                             (f" IEF472I {who} - COMPLETION CODE - SYSTEM={code} USER=0000", (shown, ("cancelled, " if code == "222" else "")
+                                                                                            + f"abend S{code}")))
+            lines += [(line, None) for line in _over(within or step).split("\n")]
+        log = "".join(line + "\n" for line, _ in lines)
+        log = log[:draw.randrange(1, len(log) + 1)] if draw.random() < 0.6 else log
+        came = [end for (_, end) in lines[:log.count("\n")] if end]
+        ends = StepEnds("QTSTJOB", "JESYSMSG", "latin-1")
+        feed, size = ends.watching(lambda _chunk: True), draw.choice((1, 50, 9999))
+        for at in range(0, len(log), size):
+            feed(log[at:at + size].encode())
+        ends.finish(whole=False)
+        told = [(row[1], row[2]) for row in (re.fullmatch(r"([\w.]+): (.*)", line) for line in ends.lines(9999)) if row and "began" not in row[2]]
+        left = iter(came)
+        assert all(one in left for one in told if "(not certain)" not in one[1]), (seed, told, came)
+        assert sum("abend" in how for _, how in told) == sum("abend" in how for _, how in came), (seed, told, came)
+        played += bool(told)
+    assert played >= 200
+
+
+def test_the_agent_keeps_what_is_said_of_the_steps_apart_from_the_lines_of_the_log(monkeypatch: Any) -> None:
+    monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
+    asked = answer_tools.validated_read(answer_tools.Action("tool", tool="jes_spool_read", args={"job_id": "JOB04711", "ddname": "JESYSMSG"}),
+                                        ("jes_spool_read",))
+    assert not isinstance(asked, str), asked
+    client = SimpleNamespace(call_tool=lambda _name, args, *_, **__: _output({3: ("JESYSMSG", _SYSTEM)}, **args)[0])
+    seen = live_state.read_named(_settings(tool_research_tools="jes_spool_read"), client, "r", live_state.ZosJobLog, asked, "tag", step=1)  # type: ignore[arg-type]
+    assert seen.lead == "".join(line + "\n" for line in _TOLD) and seen.body.rstrip("\n") == _SYSTEM.rstrip("\n")
+    assert _TOLD[4] in seen.prompt_block(4000)[0] and source_place(seen, 1) == (1, False)
 
 
 @pytest.mark.anyio

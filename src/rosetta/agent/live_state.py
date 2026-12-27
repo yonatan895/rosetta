@@ -1085,6 +1085,9 @@ class ZosJobLog(ZosJobStatus):
     tool: ClassVar[str] = "jes_spool_read"
     _READ_WORDS: ClassVar[str] = "job log read from z/OS"
 
+    # What the bridge says before the log: how the steps of the job ended. `body` is the log alone, so that its lines keep their numbers.
+    stated: str = ""
+
     @classmethod
     def of(
         cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
@@ -1092,7 +1095,18 @@ class ZosJobLog(ZosJobStatus):
         """A log, or, where a site lists further DD names, the job's files or lines of one: the bridge says which."""
         if "files" in result.facts:
             return ZosJobFiles.of(read, result)
-        return ZosJobLines.of(read, result) if "matched" in result.facts else super(ZosJobLog, cls).of(read, result)
+        if "matched" in result.facts:
+            return ZosJobLines.of(read, result)
+        log = super(ZosJobLog, cls).of(read, result)
+        lines = log.body.split("\n")
+        count = min(result.count("stated") or 0, len(lines) - 1)
+        stated = "".join(f"{line}\n" for line in lines[:count])
+        body = log.body[len(stated):]
+        return replace(log, stated=stated, body=body, byte_count=len(body.encode("utf-8", errors="replace")), source_end=_source_end(body))
+
+    @property
+    def lead(self) -> str:
+        return self.stated
 
 
 @dataclass(frozen=True, slots=True)
