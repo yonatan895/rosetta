@@ -921,6 +921,21 @@ def test_a_run_that_no_task_knows_is_kept_in_mind_for_the_account_that_found_it_
     assert asyncio.run(rig.worker._delete_left()) == (0, DAY_S) and not rig.log.all("left")
 
 
+@pytest.mark.parametrize(("on", "groups", "place", "offered"), [
+    ((), BOTH, "", []), (("audit",), BOTH, "SYSA as pay", ["zos_program_text"]), (("audit",), ("payers",), "SYSA as pay", []),
+    (("billing",), ("payers", "billers"), "SYSA as billing", ["zos_program_text"]), (("payroll",), BOTH, "SYSA as pay", [])],
+    ids=["nowhere", "on another system", "on a system of others", "with the account of the task", "with another account of its system"])
+def test_programs_and_classes_are_offered_only_where_they_can_be_read(tmp_path: Path, on: Sequence[str], groups: Sequence[str], place: str, offered: list[str]) -> None:
+    more = zos(lambda: "KEYS")
+    rig = Rig(tmp_path, Script(), **more | {"catalogue": (*more["catalogue"], "zos_program_text", "zos_java_text")})
+    two_teams(rig, ("pay", "billing", "audit", "payroll"))
+    file = json.loads(rig.settings.zos_systems)
+    for one in file["connectors"]:
+        one["program_reader"] = one["id"] in on
+    rig.settings.zos_systems = json.dumps(file)
+    assert [name for name in rig.sources.offered(groups, place) if name.startswith("zos_")] == offered
+
+
 def test_a_goal_reads_with_the_account_of_its_task_and_elsewhere_with_the_one_that_its_user_names(tmp_path: Path) -> None:
     names = [line(call("dataset_read", {"dataset": "SITE.NAMES", "system": system})) for system in ("SYSA", "SYSB", "SYSB")]
     rig = Rig(tmp_path, Script(*names[:2], line(call("ask_user", {"question": "Which account?"})), line(text="I wait."), names[2],
