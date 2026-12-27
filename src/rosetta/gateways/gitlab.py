@@ -83,8 +83,8 @@ AGENT_TOOLS: Final = (
     # The proposed amendments of 2026-12-24 to ADR-0014 D4 and ADR-0017 D3.
     "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
     # Proposed 2026-12-27 in the same places, with handlers of their own (`agent_tools`).
-    "list_issues", "get_issue", "list_issue_notes",
-    "list_commits", "list_merge_requests", "get_merge_request", "get_merge_request_diffs",
+    "list_issues", "list_issue_notes", "list_commits", "list_merge_requests", "get_merge_request_diffs",
+    "get_issue", "get_merge_request",
 )
 # Arguments of these tools that are not the agent's: how much of a log's end is read, a list of
 # a whole tree instead of one directory, the size of a page of comments, and system notes.

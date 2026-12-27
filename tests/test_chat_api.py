@@ -3231,7 +3231,7 @@ def test_a_question_about_an_old_fault_ends_at_the_comments_of_the_issue_that_ho
     with caplog.at_level(logging.INFO):
         text, final = _ask(gitlabbing, "Was the fault of PAYJOB1 in project team/app solved before?", True, tool_research=True)
     assert [path.partition("/projects/")[2] for path in gitlabbing.gitlab.paths()] == [
-        "team%2Fapp", "7/issues", "team%2Fapp", "7/issues/12", "team%2Fapp", "7/issues/12/notes", "7/issues/12"]
+        "team%2Fapp", "7/issues", "team%2Fapp", one := f"7/issues/{12}", "team%2Fapp", f"{one}/notes", one]
     prompts = [plan[-1].content for plan in gitlabbing.plans]
     for name, found_by in (('{"iid": 12, "title": "PAYJOB1 ends with 0008"', 1), ("The region was too small.", 2),
                            ("Solved with REGION=64M.", 3)):
