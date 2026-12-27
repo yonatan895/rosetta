@@ -6,6 +6,7 @@ omission, never suffix presence."""
 
 from __future__ import annotations
 
+import functools
 import json
 import random
 from collections import Counter
@@ -1754,15 +1755,18 @@ def test_a_last_exchange_over_the_window_keeps_its_code_and_marks_what_it_lost()
 
 
 @pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 30), (262_144, 235_000, 10)])
-def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats):
+def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats, monkeypatch):
     """Generated chats (last exchange, question, summary, a live read, excerpts; prose, Hebrew and
     dense text; counted by a server or not): each one that builds with the key off builds with it
     on, holding the same question and as much of the read. What gives way is the last exchange,
     down to its form without the key, then the summary at a line end, then the whole summary; the
     prompt says so exactly when the model's own text was shortened."""
-    from rosetta.agent import chat_compact
+    from rosetta.agent import chat_compact, user_message
     from rosetta.agent.live_state import ZosObservation
 
+    # The long texts repeat a few lines tens of thousands of times: what a line says and a text costs is worked out once.
+    for name in ("conservative_tokens", "find_query_system_codes", "is_prose_line", "_identifier_terms"):
+        monkeypatch.setattr(user_message, name, functools.cache(getattr(user_message, name)))
     rng = random.Random(20261222)
     off = Settings(**settings_kw(llm_max_model_len=window, chat_max_body_chars=1_048_576,
                                  chat_max_prior_turn_chars=4000))
