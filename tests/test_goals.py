@@ -51,6 +51,7 @@ from tests.helpers_goals import (
     RUN,
     SECOND,
     SECRET,
+    SYSTEMS,
     WAY,
     WHOLE,
     WRONG,
@@ -202,14 +203,16 @@ def test_what_its_user_writes_while_it_works_is_read_before_its_next_step(tmp_pa
     assert [one["role"] for one in json.loads(rig.model.sent[-1])[-4:]] == ["assistant", "tool", "tool", "user"] and len(rig.model.sent) == 5
     assert "Take the second list." in rig.model.sent[-1] and texts.USERS_HELD.format(n=1) in rig.model.sent[-1] and SECRET not in "".join(rig.model.sent)
     assert [body["test"] for body in of(rig.rows(), "job")] == ["two keys", "all together", "mine", "blank lines"], "the last check has it too"
-    # What comes during the last check is read before anything is said to have passed.
-    rig = Rig(tmp_path / "check", Script(*PLANS, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(call("stop_here", {"why": "So be it."})), line(text="It is over.")))
+    # What comes during the last check, also during its last run, is read before anything is said to have passed.
+    for n in (2, 3):
+        rig = Rig(tmp_path / str(n), Script(*PLANS, line(WHOLE, RUN), line(text="Done."), line(WRONG), line(call("stop_here", {"why": "So be it."})), line(text="It is over.")))
 
-    def after_a_run(_run: str) -> None:
-        if len(rig.stand.started()) == 2:
-            rig.order("steer", text="Write = between them.")
-    rig.stand.keeps = after_a_run
-    assert rig.play(new) == ["not_finished"] and len(rig.stand.started()) == 2 and not of(rig.rows(), "verdict")
+        def after_a_run(_run: str, rig: Rig = rig, n: int = n) -> None:
+            if len(rig.stand.started()) == n:
+                rig.order("steer", text="Write = between them.")
+        rig.stand.keeps = after_a_run
+        assert rig.play(new) == ["not_finished"] and len(rig.stand.started()) == n and len(of(rig.rows(), "verdict")) == n - 2
+        assert "Write = between them." in rig.model.sent[-1] and of(rig.rows(), "cannot"), "it went on with these words"
 
 
 def test_a_question_with_an_assumption_holds_nothing_up(tmp_path: Path) -> None:
@@ -912,6 +915,9 @@ def test_a_task_waits_when_its_user_stayed_away_or_lost_the_right_to_order(tmp_p
     rig.order("result", groups=("others",))
     assert rig.play(lambda rig: None) == ["paused"] and "may no longer have programs written for SYSA" in rig.rows()[-1].body["text"]
     assert not rig.stand.started()
+    jobs_alone = {"id": "prod", "url": "http://prod", "systems": ["SYSB"], "groups": ["ops"], "hints": [], "jobs": {"system": "SYSB", "groups": ["ops"]}}
+    rig.settings.zos_systems = json.dumps({**SYSTEMS, "connectors": [*SYSTEMS["connectors"], jobs_alone]})
+    assert "You may give goals for: SYSA." in said(rig.order("new", text=GOAL, system="SYSB")), "there no programs may be run"
 
 
 def test_who_sees_a_task_and_who_may_change_it(tmp_path: Path) -> None:

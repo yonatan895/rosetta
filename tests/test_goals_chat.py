@@ -356,3 +356,5 @@ def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_i
     if goals:
         response = tools.post("/v1/chat", json=_chat_payload("/stop", stream=False))
         assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
+        monkeypatch.setattr(app_mod.ChatRequest, "images", property(lambda _: ("a picture",)))
+        assert goal_orders.NO_PICTURE in _post_as(tools, ["ops"], _chat_payload("/stop"))[0].text
