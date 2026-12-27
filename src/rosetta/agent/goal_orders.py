@@ -62,14 +62,19 @@ _WAITS: Final = tuple(STATES[one] for one in ("asks", "proposes", "paused", "not
 _AT_WORK: Final = (STATES["works"], STATES["waits"])
 _NAMES_ONE: Final = re.compile(rf"(?<!\w)(?:{_OF_TASK}|{_OF_PROGRAM})(?!\w)")
 SHORT_CHARS: Final = 100
+# What a stop can name, or say of when.
+_WHAT: Final = (
+    rf"(?:IT|THIS|THAT|THEM|ALL|EVERYTHING|(?:RIGHT )?NOW|AT ONCE|IMMEDIATELY|PLEASE|{_TASK}|(?:THE |THIS |MY )?(?:GOAL|JOBS?|RUNS?|PROGRAMS?)"
+    r"|עכשיו|מיד|בבקשה|(?:את )?(?:זה|הכול|הכל|ה?משימה|התוכנית))")
 # A stop in words alone. Other words behind it can belong to a question for the manuals, as in "cancel a job in JES3".
-_BARE_STOP: Final = re.compile(
-    rf"{_STOP}(?: (?:IT|THIS|THAT|THEM|ALL|EVERYTHING|(?:RIGHT )?NOW|AT ONCE|IMMEDIATELY|PLEASE|{_TASK}|(?:THE |THIS |MY )?(?:GOAL|JOBS?|RUNS?|PROGRAMS?)"
-    r"|עכשיו|מיד|בבקשה|(?:את )?(?:זה|הכול|הכל|ה?משימה|התוכנית)))*")
+_BARE_STOP: Final = re.compile(rf"{_STOP}(?: {_WHAT})*")
 _BEGINS_STOP: Final = re.compile(rf"{_STOP}(?!\w).*")
 _GOES_ON: Final = re.compile(rf"{GOES_ON.upper()}|CONTINUE|RESUME|CARRY ON|המשך|המשיכי|ת?משיך|ת?משיכי")
-# "Cancel: what does it do?" asks what the word means.
-_ASKS_OF_IT: Final = re.compile(rf"(?:{_STOP}|{_GOES_ON.pattern})\s*[:\-–—]\s*(?:WHAT|WHICH|WHO|WHEN|WHERE|WHY|HOW|מה|מי|מתי|איפה|היכן|למה|מדוע|איך|כיצד|האם)\b.*")
+# "Cancel: what does it do?" asks what the word means. A question why, one to Rosetta, or one about what goes on now is about the task. And
+# where the question holds an order again, at the start of a clause or with what it names, the message orders too.
+_ASKS_OF_IT: Final = re.compile(rf"(?:{_STOP}|{_GOES_ON.pattern})\s*:\s*(?P<rest>(?:WHAT|WHICH|WHO|WHEN|WHERE|HOW|מה|מי|מתי|איפה|היכן|איך|כיצד|האם)\b[^?]*)")
+_OF_THE_TASK: Final = re.compile(
+    rf"(?<!\w)(?:YOU|YOUR|STILL|NOW|PLEASE|אתה|אתם|עדיין|עכשיו|בבקשה|{_STOP} {_WHAT})(?!\w)|[^\w\s](?:\s|AND |THEN |SO )*(?:{_STOP}|{_GOES_ON.pattern})(?!\w)")
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
 _ITEM: Final = re.compile(r"\s*(?:(?:[-*>]|\d+\.)\s+)?")
 
@@ -201,7 +206,8 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
         return None
     # A held-back test may stand in a message that brings tests, whatever signs it holds, so no model reads it.
     brings, asked = proposal.holds_tests(message), program_orders.asks(message, _is_order)
-    of_the_word = asked and _ASKS_OF_IT.fullmatch(job_orders.plain(program_orders.one_mark(said[0]))) is not None
+    word = _ASKS_OF_IT.fullmatch(job_orders.plain(program_orders.one_mark(said[0]))) if asked and len(said) == 1 else None
+    of_the_word = word is not None and not _OF_THE_TASK.search(word["rest"])
     first = "" if of_the_word else program_orders.opening(said[0], asked)
     alone = len(said) == 1 and not asked and len(said[0]) <= SHORT_CHARS
     stops = _BARE_STOP.fullmatch(first) is not None
