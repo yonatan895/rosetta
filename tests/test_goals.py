@@ -336,6 +336,32 @@ def test_a_goal_reads_a_list_that_goes_on_to_its_end_with_nothing_lost_or_twice(
     assert all(len(re.findall(r"end \d+\.", one)) == 1 or conservative_tokens(one) <= Limits().one_result // 3 for one in told)  # as every read
 
 
+def test_a_goal_reads_a_project_once_it_was_found_and_never_one_the_model_supposes(tmp_path: Path) -> None:
+    """Nor one whose path stands in its own words: in a reply, or in a search that found nothing."""
+    from tests.test_answer_tools import _GitLab
+
+    gl = _GitLab(tmp_path)
+    group = "/api/v4/groups/team/projects"
+    found = gl.fake.routes[group]
+    gl.fake.routes[group] = lambda asked: found if asked.url.params["search"] == "app" else httpx2.Response(200, json=[])
+    asyncio.run(gl.start())
+
+    def read(path: str) -> dict[str, Any]:
+        return call("read_file", {"project": path, "file_path": "ci/build.yml"})
+
+    rig = Rig(tmp_path, Script(
+        line(read("team/payroll"), text="It is team/payroll."), line(call("list_projects", {"search": "team/payroll"})), line(read("team/payroll")),
+        line(call("list_projects", {"search": "app"})), line(read("team/app")), line(text="That is all.")),
+        clients=LiveClients(gitlab=gl.client, schemas=gl.schemas), catalogue=("read_file", "list_projects"),  # type: ignore[arg-type]
+        gitlab_tool_groups="ops")
+    rig.play(new)
+    first, none, second, projects, file = tool_texts(rig)
+    assert first == second == texts.WHICH_PROJECT and "No project found." in none
+    assert '"project": "team/app"' in projects and "BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file)" in file
+    assert not any("payroll" in path for path in gl.fake.paths())
+    assert rig.sources.about("list_projects").endswith("When several fit, take the one that the query fits best.")  # a goal has no answer to ask in
+
+
 def test_a_goal_is_told_how_to_get_the_rest_of_one_long_text(tmp_path: Path) -> None:
     """A text beside others is cut where it stands and can be had alone; a paragraph is one long line and is not lost with its end."""
     from tests.test_answer_tools import _an_issue, _GitLab

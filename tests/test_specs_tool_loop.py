@@ -54,6 +54,7 @@ _ALONE = ("a read that outlasts the stage, or a reply the stage's time cuts off,
 # Anything else found here is a rule conformance cannot check: list a turn that reaches it.
 UNREACHED = {
     Unreached("REPLANNED", "drop-row", "'path_with_space'"): _ROW,
+    Unreached("REPLANNED", "drop-row", "'project_not_named'"): _ROW,
     Unreached("REPLANNED", "drop-row", "'screen_unsearchable'"): _ROW,
     Unreached("REPLANNED", "drop-row", "'screen_too_long'"): _ROW,
     Unreached("ceiling", "drop-operand-1",

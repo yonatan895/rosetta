@@ -190,6 +190,10 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "screen_too_long": "The manuals query was too long. Write a shorter one.",
     "screen_unsearchable": "The manuals query was empty or held control characters. Write plain words.",
     "path_with_space": "A GitLab file whose path holds a space is not read. Ask for another file, or finish.",
+    "project_not_named": (  # proposed 2026-12-27
+        "The path of that GitLab project was neither named nor found, so it was not asked for. Search for the "
+        "project by a word of its name with list_projects, or finish."
+    ),
     # Accepted 2026-12-24, sent only while dataset_list is offered.
     "wildcard_search": " dataset_list finds data set names by a pattern.",
     "unnamed_pattern": (  # accepted 2026-12-24

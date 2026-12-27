@@ -332,6 +332,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` (proposed) | an exact project, with a text, a folder or a pipeline's number | the same |
 | `list_issues`, `get_issue`, `list_issue_notes` (proposed) | an exact project, with words, a state and labels, or an issue's number | the same |
 | `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` (proposed) | an exact project, with a branch, a path and times, words, a commit id or a merge request's number | the same |
+| `list_projects` (proposed) | words of a name, or none | the same |
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
@@ -587,6 +588,28 @@ of changes too. ADR-0014 D4 owns who sees what.
 
 *Refused:* the lines of a commit without a merge request (one more tool; such a commit is named, with its time); the
 comments on merge requests.
+
+<a id="proposed-amendment-2026-12-27-projects-of-gitlab"></a>
+#### Projects of GitLab (proposed)
+
+People say "the payroll repository" and not its path. The rules of the code search hold for `list_projects` too. ADR-0014
+D4 owns who sees what.
+
+1. It is the one read without a named target. Its ledger line says that the permitted projects were searched, and not for
+   which words.
+2. A project that it shows counts as named. While it is listed, code checks that the path of every GitLab read stands in
+   the question or in a text that the turn holds. The words of a search are the model's and name nothing.
+3. Any other path is not sent. The model is told so and plans once more, also without a key for that; a second time the
+   loop ends with `project_not_named`. Investigations and goals refuse such a read and go on.
+4. Several matches are shown, those with the words in their name first. The model takes the one that the question fits
+   best or asks, and the answer names the path that was used.
+5. A search that finds nothing says for which words, and that other projects may exist that cannot be read here.
+6. Refused words end the loop with `project_search_refused`. The search is one call of D2, so a site that lists it raises
+   `TOOL_RESEARCH_MAX_GITLAB_CALLS` by one, to 6; the default stays 2.
+7. While it is not listed, every prompt keeps its bytes and no path is checked. The qualification has two rows for it.
+
+*Refused:* `get_project` (it adds only topics and a count of issues); a path that code completes or corrects; a search of
+code or issues over all projects.
 
 <a id="proposed-amendment-2026-12-24-the-system-of-a-zos-read"></a>
 #### The system of a z/OS read
