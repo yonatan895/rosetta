@@ -40,7 +40,7 @@ from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
@@ -118,7 +118,8 @@ class Sources:
         if (turn := self.systems(groups, place)) is None:
             return ()
         there = {turn.place(turn.names.get(bare(name), name)) for name in turn.permitted}
-        return [name for name, on in ((PROGRAM_TOOL, turn.config.programs_read), (JAVA_TOOL, turn.config.java_read)) if there.isdisjoint(on)]
+        config = turn.config
+        return [name for name, on in ((PROGRAM_TOOL, config.programs_read), (JAVA_TOOL, config.java_read), (MAP_TOOL, config.maps_read)) if there.isdisjoint(on)]
 
     def systems(self, groups: Collection[str], place: str = "", said: Sequence[str] = ()) -> TurnSystems | None:
         """The systems that the model may name in a z/OS read, None where there is only one."""

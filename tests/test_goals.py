@@ -923,15 +923,15 @@ def test_a_run_that_no_task_knows_is_kept_in_mind_for_the_account_that_found_it_
 
 @pytest.mark.parametrize(("on", "groups", "place", "offered"), [
     ((), BOTH, "", []), (("audit",), BOTH, "SYSA as pay", ["zos_program_text"]), (("audit",), ("payers",), "SYSA as pay", []),
-    (("billing",), ("payers", "billers"), "SYSA as billing", ["zos_program_text"]), (("payroll",), BOTH, "SYSA as pay", [])],
+    (("billing",), ("payers", "billers"), "SYSA as billing", ["zos_program_text", "zos_program_map"]), (("payroll",), BOTH, "SYSA as pay", [])],
     ids=["nowhere", "on another system", "on a system of others", "with the account of the task", "with another account of its system"])
 def test_programs_and_classes_are_offered_only_where_they_can_be_read(tmp_path: Path, on: Sequence[str], groups: Sequence[str], place: str, offered: list[str]) -> None:
     more = zos(lambda: "KEYS")
-    rig = Rig(tmp_path, Script(), **more | {"catalogue": (*more["catalogue"], "zos_program_text", "zos_java_text")})
+    rig = Rig(tmp_path, Script(), **more | {"catalogue": (*more["catalogue"], "zos_program_text", "zos_java_text", "zos_program_map")})
     two_teams(rig, ("pay", "billing", "audit", "payroll"))
     file = json.loads(rig.settings.zos_systems)
     for one in file["connectors"]:
-        one["program_reader"] = one["id"] in on
+        one["program_reader"], one["program_map"] = one["id"] in on, one["id"] == "billing"
     rig.settings.zos_systems = json.dumps(file)
     assert [name for name in rig.sources.offered(groups, place) if name.startswith("zos_")] == offered
 
