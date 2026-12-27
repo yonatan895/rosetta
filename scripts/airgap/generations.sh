@@ -396,6 +396,12 @@ dispose_finish() {
     # whose creation this run could not confirm) that has not finished may
     # still delete: the agent stays held.
     job_state generations
+    if [ "$JS_STATE" = unfinished ] && [ "$OWN_JOB_STARTED" = true ] && [ "$JS_UID" != "$OWN_JOB_UID" ]; then
+        # Somebody deleted this run's Job: its own pod may still stop, and is no other run's.
+        echo "==> job/generations was deleted; waiting up to 60 s for its pod to stop before the agent comes back" >&2
+        wait_for_pods_of_job "$OWN_JOB_UID"
+        job_state generations
+    fi
     if [ -z "$OWN_JOB_UID" ] || [ "$JS_UID" != "$OWN_JOB_UID" ]; then
         case "$JS_STATE" in
             finished) ;;

@@ -232,7 +232,12 @@ case "$call" in
     '-n test-ns wait --for=condition=complete job/generations '*)
         [ -z "${READ_ONLY_DIST:-}" ] || chmod 555 dist
         here wait-pid
-        case "${JOB_OUTCOME:-}" in fail | hang) exec /bin/sleep 60 ;; esac
+        case "${JOB_OUTCOME:-}" in
+            fail | hang) exec /bin/sleep 60 ;;
+            deleted)  # from another window, in the ordinary way: the pod has its grace period
+                rm -f cluster/job-generations cluster/uid-generations; put pod-looks 5
+                exec /bin/sleep 60 ;;
+        esac
         until_there failed-pid
         [ "${JOB_OUTCOME:-}" != timeout ] || exit 1
         job 'Complete=True,' 'Succeeded|'
@@ -279,12 +284,18 @@ case "$call" in
         case "$call" in *"involvedObject.uid=$v,reason=FailedCreate "*) echo "${EVENT_MESSAGE:-}" ;; esac ;;
     '-n test-ns get job generations --ignore-not-found '*' jsonpath={.metadata.uid}') value uid-generations; printf %s "$v" ;;
     '-n test-ns get job generations -o jsonpath={.status.active}'*) printf '   {}' ;;
+    '-n test-ns get pods -l batch.kubernetes.io/controller-uid=@OWN_UID@ '*deletionTimestamp*)
+        # The pods of a Job that somebody deleted: at each look less is left of the program, and then of its pod.
+        value pod-looks; looks=$v
+        case "$looks" in '') exit 0 ;; 5 | 4) put pod-looks $((looks - 1)); exit 1 ;; 2) put pods-generations 'Failed|2026-12-03T00:00:00Z' ;; 1) rm -f cluster/pods-generations ;; esac
+        [ "$looks" = 0 ] || put pod-looks $((looks - 1))
+        value pods-generations; echo "$v" ;;
     '-n test-ns get pods -l batch.kubernetes.io/controller-uid='*) readable new-pods ;;
     '-n test-ns get events --sort-by='*) ;;
     '-n test-ns logs job/generations') printf %s "${JOB_LOG:-}" ;;
     *) echo "$call" >> unknown-calls; exit 64 ;;
 esac
-""".replace("@OTHER_AGENT@", OTHER_AGENT).replace("@FOREIGN_UID@", FOREIGN_UID)
+""".replace("@OTHER_AGENT@", OTHER_AGENT).replace("@FOREIGN_UID@", FOREIGN_UID).replace("@OWN_UID@", OWN_UID)
 
 # The second that the launcher waits between two refused patches passes at once.
 SLEEP = '#!/bin/sh\n[ "$*" != 1 ] && [ "$*" != "${SKIP:-}" ] || exit 0\nexec /bin/sleep "$@"\n'
@@ -1214,6 +1225,30 @@ def test_a_stopped_launcher_deletes_only_the_job_it_created(site, shell):
     assert "has not finished" in stderr and "agent stays as it is" in stderr
     assert (_get(tree, "uid-generations"), _get(tree, "deleting-generations")) == (FOREIGN_UID, None)
     assert _agent(tree) == _held(agent)
+
+
+@pytest.mark.parametrize("outcome", ["deleted", "stopped"])
+def test_the_agent_comes_back_after_the_pod_of_a_job_that_somebody_deleted(site, outcome):
+    """The Job is gone at once and its pod stops later. The agent waits for that pod and not for a person, whether the watch
+    or a Ctrl-C ended the wait. The next disposal then goes through."""
+    tree, _ = site
+    if outcome == "stopped":
+        with _started(tree, JOB_OUTCOME="hang", SKIP="5") as proc:
+            _until(tree, proc, *WATCHERS)
+            _put(tree, pod_looks=3, job_generations=None)
+            proc.send_signal(signal.SIGINT)
+            stdout, stderr = proc.communicate(timeout=30)
+        code = proc.returncode
+    else:
+        result = _dispose(tree, JOB_OUTCOME=outcome, SKIP="5")
+        code, stdout, stderr = result.returncode, result.stdout, result.stderr
+    assert (code, _agent(tree), _get(tree, "pod-looks")) == (130 if outcome == "stopped" else 1, UP, "0"), stdout + stderr
+    # The watch itself waits for the pod; after a Ctrl-C the way out does.
+    assert ("was deleted before it finished" in stderr) != ("waiting up to 60 s for its pod" in stderr) == (outcome == "stopped"), stderr
+    assert "did not create" not in stderr and not (tree / "change-lock").exists()
+    if outcome == "deleted":
+        _put(tree, pod_looks=None)
+        assert (_dispose(tree).returncode, _agent(tree)) == (0, UP)
 
 
 @pytest.mark.parametrize("delete", ["accepted", "answer-lost"])
