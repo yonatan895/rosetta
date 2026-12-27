@@ -2228,7 +2228,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 **Status:** built, proposed; there wherever [jobs](#zos-jobs) are on, without a setting of their own. **Decision owners:**
 `agent/job_orders.py` (which orders fit), `agent/my_tasks.py` (the list, and the form in which each kind of task gives its lines).
 
-**Buttons.** The last chunk has `orders`: the orders that the service's own sentences name to agree, to see a result or to stop. What a
+**Buttons.** The last chunk has `orders`: what the service's own sentences name to agree, to see a result, to go on or to stop, for a goal in the form of its [commands](#goals). What a
 user, a model or a system wrote is never one. The docs Pipe shows them in Open WebUI's row for follow-ups, five at most and a stop last,
 because Tab writes the first into the empty field. A press sends the order as the user's next message, and it is checked like a typed
 one. A saved chat keeps them with the answer.
@@ -2239,65 +2239,86 @@ programs of each system and twenty [goals](#goals), each with its state and the 
 day, of everybody and at most five of each system, because no service knows who sent a job. What gives no answer in 20 seconds is named,
 and so is a system with nothing in the list. A request in Hebrew reads from right to left, by two signs that are not seen; no order holds them.
 
-**Another kind of task**, as a [goal](#goals) is one, names with each answer the orders that fit: `agree`, `result of task` and `stop task`, with a code of 8 digits. The last chunk of an answer from the worker
-of the goals has `goal` beside `job`, and the docs Pipe then names the service for tasks above it.
+**Another kind of task**, as a [goal](#goals) is one, names with each answer the commands that fit: `/progress`, `/resume` and `/stop`, with a code of 8 digits where the chat shows several.
+The last chunk of an answer from the worker of the goals has `goal` beside `job`, and the docs Pipe then names the service for tasks above it.
 
 <a id="goals"></a>
-### A goal that ends in tested programs
+### A goal that Rosetta reaches by itself
 
-**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md)); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)).
-**Decision owners:** `agent/goal_orders.py` (what is an order, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
+**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md); the start without a yes and the commands on 2026-12-27); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)).
+**Decision owners:** `agent/goal_orders.py` (the commands, what a message under a page means, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
 worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
 
 **New also without that block,** in the loop for single programs: `yes, go ahead`, `sure`, `כן` and the like under a proposal get the line to write; `stop program CODE` is taken with any words behind it, but not
-with a second code; a question orders nothing, by the rule for tasks below, so `delete program CODE?` and `stop program?` get the line to write too; tests under an order that takes none are named; the name of a test may have letters of every alphabet; and a record of `OUT` with
+with a second code; a question orders nothing, by [the rule below](#goals), so `delete program CODE?` and `stop program?` get the line to write too; tests under an order that takes none are named; the name of a test may have letters of every alphabet; and a record of `OUT` with
 more than 133 characters fails its test, where its end was cut off before and nobody was told.
 
 | A user writes | What happens |
 |---|---|
-| `new task on SYST` and under it what they want to have in the end | Rosetta reads manuals and systems, asks what only the user can know, and proposes the programs, their tests and what they may change |
-| `answer task CODE: …` | an answer, a question, a wish, `2: no` for the second point of a proposal, or `go on`; under a line `tests:` more tests. After all passed a wish needs a new proposal and a new yes |
-| `agree CODE`, or `agree CODE without TEST, TEST` where tests are wrong | the programs are written, run and corrected until every agreed test passes in one last check, or a limit ends the work |
-| `result of task CODE`, `tasks on SYST` | how far a task is, or its result, with what was not tested first |
-| `stop task CODE`, `delete task CODE` | no further run starts; the page names what is not deleted yet, and `answer task CODE: go on` takes the task up again. All that is kept of a task goes |
+| `/goal TEXT`, or `/goal on SYST TEXT` where there are several test systems | the work starts at once: Rosetta reads, writes, runs and corrects until it can report, all tests pass in one last check, it says why it cannot, or a limit ends it |
+| `/steer TEXT` | a wish, a correction or an answer, read before the next step; `1: …` corrects the first assumption; under a line `tests:` stand tests of the user; `/steer without TEST, TEST` takes out wrong ones |
+| `/progress` | how far the task is, or its result, with what was not tested or checked first |
+| `/context` | how full the model's context is, what fills it, when it is compacted, and the [tokens that the task took](#goals-context) |
+| `/stop`, `/resume` | no further run starts, and the page names what is not deleted yet; the task is taken up again |
+| `/tasks`, or `/tasks on SYST` | the user's own tasks, or those of everybody there |
+| `/delete` | all that is kept of a task that is not at work goes |
+| `/help` | this list |
 
-- **Only the line with the code starts a run.** The code is the beginning of the checksum of all that was shown; after any change it is another one. A yes in words, a message with a code that the chat has shown, and one short line under a page that waits are answered with the lines to write, and
-  never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
-- **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
-  works or waits for its turn. With a code a stop is taken with any words behind it.
-- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write; `Cancel: what does it do?` asks about the word and is answered as a question.
-  Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal, a request and an answer may ask. Where an order takes no tests, the answer says that they were not taken and how to send them.
-  Orders for [jobs](#zos-jobs) do not follow this rule: `could you …?` is one there.
-- **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
-  field has a length, which the model is told. A later proposal begins with what changed since the one before. An answer by a number reaches the models with its point.
-- **Tests of the user in an answer** stand in the form of the page under a line `tests:`. The proposal comes back with them under a new code, without a model; the old code agrees to nothing, and nothing runs before the new yes.
-  The models read the words beside them and how many are held back. Where the words hold something of a test, or a test cannot be read, the answer is refused and no model reads it. A question needs words
-  or a shown test.
+- **Nobody agrees to anything.** The model writes a plan for itself, with the files, the tests and what the programs may change, and goes on at once. Its page shows the plan while the work goes on. No program runs without one,
+  and one without tests is only for finding something out.
+- **Which task is meant:** in the chat of a task its own. Where the chat shows several, the one that the command fits; else the answer lists them with their codes, and nothing is done. `/stop 1a2b3c4d` and `/steer 1a2b3c4d: …` name one
+  from any chat. A task of somebody else is meant only with its code, and then takes a stop alone.
+- **A command begins the message** and never reaches the model that answers from the manuals. A slip such as `/stpo` is answered with the command that was meant. Every other text behind a slash, as the path `/u/abc/x`, is an ordinary question.
+  `/effort` and `/model` belong to the chat, and so does `/context` where the chat shows no task and none is named. Without a streamed answer a command is refused with 422 and `invalid_request`.
+- **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets eight entries up as [shared prompts](deploy.md#owui-shared-prompts) while
+  goals are on; `/context` is none of them, because ordinary chats have it too. Open WebUI's own commands come first there, and `/status` is one of them.
+- **What needs no command:** right under a question for which a task waits, every message but a question or a path is its answer. `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or waits
+  for its turn, and `stop task CODE` stops with any words behind it. Other short lines under such a page are answered with the lines to write.
+- **A question orders nothing:** a question mark of any script in the user's own words keeps plain words from agreeing, stopping, deleting and going on, for tasks and for single programs. `Cancel: what does it do?` asks about the word.
+  Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal and words to a task may ask, `/stop?` gives the help, and `/stop` stops whatever follows it. Orders for [jobs](#zos-jobs) do not
+  follow this rule: `could you …?` is one there.
+- **What the user writes while it works** is read before the next step. A call that the model chose without it is not made, and no end is taken without it. A run that has begun ends first. The newest words count.
+- **A question to the user holds nothing up:** the model says with which assumption it goes on, and the page shows both. It rests only where nothing can be done without the answer.
+- **A report** begins with the answer. Under it stand the lines that it rests on, each found by code in what was read or run in this task, and what was not checked. Code finds the lines; nobody judges the conclusions, and the page says so.
+- **Tests of the user** stand in the form of the page under a line `tests:`, with the goal or later. They join the plan without a model. The models read the words beside them and how many are held back. Where the words hold something of a
+  test, or a test cannot be read, nothing is taken and no model reads it.
 - **What a test or a point rests on:** the model copies a piece of text. Code looks for its whole words in what the user wrote, then in what was read, the newest first, and shows the line under its system, or under
-  book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test, point and assumption without a source is named. Nobody checks
+  book, page and release with the lines beside it. Rosetta's own words, refusals and headings are no source. Each piece that stands nowhere and each test and assumption without a source is named. Nobody checks
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **Long reads of GitLab** (proposed): a goal works only with what it was shown. So a list, a discussion or a merge request comes in whole rows, comments or files, as many as fit, and under them stands where the
   next ones start. One long text is cut where it says so, and beside other calls of a reply it says that alone it shows more.
+<a id="goals-kept-reads"></a>
+- **A file is fetched once** (`goals.keep_reads`, off; proposed 2026-12-27, `goals/copies.py`): a data set or member, a program, a GitLab file, and the log of a job that has ended stay with the task as far as they came. A long one
+  first shows a part; the same tool with `find` or `from_line` then answers without a new read, with the checks of a read and the time of the copy. It is read anew with `fresh`, after a read that failed and, if of z/OS, after each test run.
+  What other tasks and people change is not noticed. Lists, states and searches are never kept.
+- **A conversation that gets full is compacted** (proposed 2026-12-27, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
+  what code knows (the plan and whether it passed, the files, the last findings, open questions, the report, the list of reads, the user's words) and the model's own summary, marked as unchecked. What the user wrote since the
+  last reply, also during the compaction, stands apart at the end. If the model then twice only reads again what it had read, the task ends and says so.
+<a id="goals-context"></a>
+- **`/context`** (proposed 2026-12-27, `goals/context.py`) asks no model. The size is what the server counted of the newest request; until it has counted one since the last compaction, an estimate that says so. Nobody counts the parts, so they
+  are estimates scaled to that size. Who may not see what a task read sees no sizes.
+- **Tokens of a task** (proposed 2026-12-27, `goals/loop.py`): the limit of 20,000,000 counts what was sent and written, and of what came from the model server's cache a tenth. Where the server does not say how much that was, all counts in
+  full, and `/context` says so. Where it says so only for some requests, the share is "at least" ([how an operator sees it](deploy.md#goals-cache)).
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
-- **What it says of tests:** Rosetta never tells the writing model of a test that is held back; its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees the test and says whether it or the programs
-  are wrong. A second call of a model
-  adds tests from the user's words and from what was read, and the page names them. A case that the first model knows is not held back from it. Where no other can be found, a proposal is refused once, and
-  the next one says so. Where two tests contradict each other, no yes is taken until the user said which is right.
-- **Who sees a task:** before the first yes its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after the yes the names of the
-  sources. Who may order on the system may stop it; only its owner agrees, answers and deletes.
-- **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a model server that refuses the key or does not know the model, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `go on` the
+- **What it says of tests:** unless the user brought them, the page says that Rosetta wrote these tests and nobody checked them. A second call of a model adds some from the user's words and from what was read, and the page names them; it writes
+  new ones only after new words of the user. A case that the first model knows is not held back from it. Where no other can be found, a plan is refused once, and then the page says so.
+- **A test that is held back:** Rosetta never tells the writing model of it, but its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees it and says whether it or the programs are wrong. Where
+  two tests contradict each other, nothing can pass until one is corrected or taken out.
+- **Who sees a task:** before its first run its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after that run the names of the
+  sources. Who may order on the system may stop it; only its owner steers, resumes and deletes.
+- **Only a person's stop ends a task early.** A refused logon, a connector that can run nothing, a model server that refuses the key or does not know the model, a test run that waits for an hour, or an order that is too old let it wait and are named on its page. After `/resume` the
   same step is made again and the same run is looked at. A system or a model server that gives no answer is asked again, and the page says since when; after an hour a silent system lets its tasks wait too.
 - **What z/OS refuses,** whatever a run asked for, is asked for three times at most, however often the worker starts, and only once where it says "not authorized", as with [reads](deploy.md#zos-no-lists): refusals add up and can suspend the user of the test runs. Then the
-  task waits, its page names what was refused, and `go on` allows as many again. What was not deleted, or not shown meanwhile, is tried again once a day, and every ten minutes of the first day while a job may hold it.
-- **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing or are cut at the length limit, the very same call again and again, or a third proposal without a word of the user. What it asks for again is
+  task waits, its page names what was refused, and `/resume` allows as many again. What was not deleted, or not shown meanwhile, is tried again once a day, and every ten minutes of the first day while a job may hold it.
+- **A model that gets nowhere** ends its turn, and the page says why: three replies in a row that bring nothing or are cut at the length limit, the very same call again and again, or six hand-ins whose check failed without a word of the user between them. What it asks for again is
   answered from what is there, without another run. It hands in with a reply without a call, once every file is written and one has changed since the last check.
 - **The agent holds nothing.** Each order goes to the worker, which answers at once from its rows; every order can be sent twice and does nothing twice. Nothing comes by itself: the user asks.
-- **What a page of the end says:** what was not tested, what was asked for after the yes, which tests the yes left out and whether they had failed, the files, and until when they are kept. If later work does not
+- **What a page of the end says:** what was not tested, what was asked for after the plan was made, which tests its user took out and whether they had failed, the files, and until when they are kept. If later work does not
   pass, the files that had passed stand there too.
 
 <a id="caller-model-keys"></a>

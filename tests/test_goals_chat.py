@@ -37,65 +37,80 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
 )
 
 CODE = "1a2b3c4d"
-OFFER = f"- To agree to exactly this: `agree {CODE}`"
+OFFER = "- To stop it: `/stop`"
 TOKEN = "t" * 32
 
 
-def order(*what: str) -> goal_orders.Order:
-    action, system, code, text = (*what, "", "", "")[:4]
-    return goal_orders.Order(action, "me", ("ops",), system, code, text)  # type: ignore[arg-type]
+def order(action: str, code: str = "", text: str = "", *, system: str = "", among: tuple[str, ...] = ()) -> goal_orders.Order:
+    return goal_orders.Order(action, "me", ("ops",), system, code, text, among)  # type: ignore[arg-type]
+
+
+FORM = f"{goal_orders.NO_GOAL}\n\n{program_orders.FORM}"
+HELP = goal_orders.HELP.format(systems="SYSA", system="SYSA", several="")
+TASKS_HOW = goal_orders.TASKS_HOW.format(system="SYSA", systems="SYSA")
 
 
 @pytest.mark.parametrize(("message", "found"), [
-    ("New task on SYSA\nCount the keys.\n\nLeave out empty lines.", order("new", "SYSA", "", "Count the keys.\n\nLeave out empty lines.")),
-    ("new task on sysa: count the `keys`", order("new", "SYSA", "", "count the `keys")),
-    *((f"משימה חדשה {on}SYSA\nספור את המפתחות", order("new", "SYSA", "", "ספור את המפתחות")) for on in ("ב-", "ב ", "ב", "ל-", "במערכת ", "על ")),
-    ("new task\nCount the keys.", program_orders.WHICH.format(example="new task on SYSA", systems="SYSA")),
-    ("new task on SYSA started at 10:00\nIEF403I J - STARTED", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
-    ("New task on SYSA fails with S0C7, why?", None),
-    ("new task on SYSB: count", program_orders.NOT_THERE.format(system="SYSB", systems="SYSA")),
-    (f"new task on SYSA\n{'x' * 100_001}", goal_orders.TOO_LONG.format(n=100_001, most=100_000)),
-    ("new task on SYSA", goal_orders.NO_GOAL.format(system="SYSA") + "\n\n" + program_orders.FORM),
-    ("new task on the board is mine", None),
-    (f"agree {CODE.upper()}", order("agree", "", CODE)),
-    (f"Agree {CODE} without Blank lines.", order("agree", "", CODE, "Blank lines")),
-    (f"agree {CODE} on SYSA", None),  # a program of the other kind
-    ("Yes, go ahead", None),
-    (f"answer task {CODE}: yes, it has 'one'.\nAnd two.", order("answer", "", CODE, "yes, it has 'one'.\nAnd two.")),
-    (f"what is the status of task {CODE} on SYSA?", None),
-    (f"status of task {CODE} on SYSA", order("result", "", CODE)),
-    (f"please stop my task {CODE}.", order("stop", "", CODE)),
-    (f"kill {CODE} now, it changes my data!", order("stop", "", CODE)),
-    (f"עצור משימה {CODE}", order("stop", "", CODE)),
-    (f"stop task {CODE}\nit changes my data", order("stop", "", CODE)),
-    (f"delete task {CODE}", order("delete", "", CODE)),
-    (f"status of task {CODE} on SYSA?", order("result", "", CODE)),
-    *((line, goal_orders.NOT_ALONE.format(example=f"stop task {CODE}")) for line in (
-        f"stop task {CODE}, or wait for its end?", f"Stop task {CODE}: what happens to its data sets then?", f"stop task {CODE}? It loops",
-        f"cancel {CODE.upper()}?", f"עצור משימה {CODE}, או לחכות?", f"עצור {CODE}?")),
-    *((f"{line}?", goal_orders.NOT_ALONE.format(example=line)) for line in (f"delete task {CODE}", f"agree {CODE} without Blank lines")),
-    (f"answer task {CODE}?", None),
-    ("tasks on SYSA", order("list", "SYSA")),
-    ("tasks on SYSB", None),
-    (f"Why did you\nstop task {CODE}\nyesterday?", goal_orders.NOT_ALONE.format(example=f"stop task {CODE}")),
+    ("/goal Count the keys.\n\nWhy are there empty lines?", order("new", text="Count the keys.\n\nWhy are there empty lines?", system="SYSA")),
+    (" \N{RIGHT-TO-LEFT MARK}/GOAL on sysa: count the `keys`", order("new", text="count the `keys`", system="SYSA")),
+    ("/goal ספור את המפתחות", order("new", text="ספור את המפתחות", system="SYSA")),
+    ("/goal on SYSB: count", goal_orders.GOAL_NOT_THERE.format(named="SYSB", systems="SYSA")),
+    ("/goal", FORM), ("/goal on SYSA", FORM), (f"/goal {'x' * 100_001}", goal_orders.TOO_LONG.format(n=100_001, most=100_000)),
+    ("/steer yes, it has 'one'.\nAnd two?", order("steer", text="yes, it has 'one'.\nAnd two?")), (f"/steer {CODE.upper()}: which file?", order("steer", CODE, "which file?")),
+    ("/steer", texts.NOTHING_SAID), ("/progress", order("result")), (f"/progress {CODE} on SYSA", order("result", CODE)), ("/resume", order("resume")),
+    # A command of the chat where that shows no task and none is named: another reader answers it, and no word of ours does.
+    (f"/context {CODE}", order("context", CODE)), *((line, None) for line in ("/context", "/Context?", "/context please")),
+    ("/resume and sort them", goal_orders.NO_WORDS.format(name="resume", instead=goal_orders.INSTEAD["resume"])),
+    (f"/delete task {CODE}.", order("delete", CODE)), ("/delete the old members", goal_orders.NO_WORDS.format(name="delete", instead=goal_orders.INSTEAD["delete"])),
+    *((line, order("stop")) for line in ("/stop", "/Stop!", "`/stop`", "/stop\nit changes my data", "/stop it now, what does it do?")),
+    (f"/stop {CODE}, or wait for its end?", order("stop", CODE)),
+    *((line, HELP) for line in ("/help", "/help me", "/stop?", "/goal ?", "/delete?")),
+    ("/tasks on SYSA", order("list", system="SYSA")), ("/tasks on SYSB", TASKS_HOW), ("/tasks of today", TASKS_HOW),
+    *((f"/{wrong} it", goal_orders.NO_COMMAND.format(word=wrong, name=right)) for wrong, right in (
+        ("gaol", "goal"), ("stpo", "stop"), ("steeer", "steer"), ("delte", "delete"), ("task", "tasks"), ("status", "progress"))),
+    # What begins with a slash and is no command is a question like any other, and so is a command that does not stand at the start.
+    *((line, None) for line in ("/u/abc/x", "/u/abc/x what is this file?", "/goal.txt is empty", "/stop/x", "/etc is full, what now?", "/S JES3", "please /stop it", "What does /stop do?",
+                                "/effort high", "/model", "// EXEC PGM=X", "/* REXX */", "/")),
+    (f"please stop my task {CODE}.", order("stop", CODE)), (f"kill {CODE} now, it changes my data!", order("stop", CODE)),
+    (f"עצור משימה {CODE}", order("stop", CODE)), (f"stop task {CODE}\nit changes my data", order("stop", CODE)),
+    *((line, goal_orders.NOT_ALONE.format(example=f"/stop {CODE}")) for line in (
+        f"stop task {CODE}, or wait for its end?", f"stop task {CODE}? It loops", f"cancel {CODE.upper()}?", f"עצור משימה {CODE}, או לחכות?",
+        f"Why did you\nstop task {CODE}\nyesterday?")),
+    *((line, None) for line in (f"agree {CODE} on SYSA", "Yes, go ahead", f"what is the status of task {CODE}?", f"delete task {CODE}", "tasks on SYSA", "new task on SYSA: count")),
 ])
 def test_what_a_message_orders(message: str, found: object) -> None:
     before = [ChatMessage(role="assistant", content=OFFER)]
     assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) == found
 
 
-def page(state: str, code: str = CODE, goal: str = "Count the keys.", block: str = "```text\n- `agree 00000000`\n```\n\n") -> str:
+def test_with_several_systems_a_goal_names_its_own_and_none_is_guessed() -> None:
+    def said(message: str) -> object:
+        return goal_orders.order(message, [], ["SYSA", "SYSB as pay", "SYSB as audit"], "me", {"ops"})
+    systems = "SYSA, SYSB as pay, SYSB as audit"
+    assert said("/goal count") == goal_orders.GOAL_WHERE.format(system="SYSA", systems=systems)
+    assert said("/goal on sysb as pay count") == order("new", text="count", system="SYSB as pay") and "SYSB as pay" in str(said("/goal on SYSB count"))
+    assert said("/goal on SYSC count") == goal_orders.GOAL_NOT_THERE.format(named="SYSC", systems=systems) and "`/goal on SYSA" in str(said("/help"))
+
+
+def page(state: str, code: str = CODE, goal: str = "Count the keys.", block: str = "```text\n- `/stop 00000000`\n```\n\n", named: bool = False) -> str:
     """An answer about a task, as far as the chat reads it again."""
     head = texts.HEAD.format(code=code, system="SYSA", state=texts.STATES[state], at="now", rests="")
-    return f"{head}\n\n> {goal}\n\n{block}- To agree to exactly this: `agree {code}`"
+    return f"{head}\n\n> {goal}\n\n{block}" + (goal_orders.with_code(OFFER, code) if named else OFFER)
 
 
 def lines(*states: str, more: str = "") -> str:
     return goal_orders.MEANT.format(shown="\n\n".join(filter(None, [*(page(state, block="") for state in states), more])))
 
 
-MANUALS, OTHER = "The manuals say so.", page("proposes", "5a6b7c8d", "Delete the old members.", "")
+def steered(text: str) -> goal_orders.Order:
+    return order("steer", CODE, text, among=(CODE,))
+
+
+STOPPED = order("stop", CODE, among=(CODE,))
+OLD = "Delete the old members."
+MANUALS, OTHER = "The manuals say so.", page("not_finished", "5a6b7c8d", OLD, "")
 MINE = "Yes.\ntests:\ntest mine, held back\ninput:\n|WHAT?\noutput:\n|THIS"
+LEFT = goal_orders.TESTS_LEFT.format(steer="/steer")
 # The pages of the loop for single programs, and what the chat makes of them.
 OF_ONE = Agreement("SYSA", "rexx", "Add the numbers in IN.", (AgreedTest("one", ("1",), ("1",)), AgreedTest("two", ("2",), ("2",), shown=False)), 6, 40, 8, 30)
 PROPOSED, BEGUN = (program_orders.answer(Call("SYSA", {"action": action}), {"parts": [("say", said)], "at": None}) for action, said in (
@@ -104,34 +119,38 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
 
 
 @pytest.mark.parametrize(("message", "answers", "found"), [
-    *((words, ["proposes"], lines("proposes")) for words in ("yes, go ahead", "כן", "2: no, leave them out", "stop it")),
-    ("yes", ["proposes", MANUALS], lines("proposes")), ("2: no, leave them out", ["proposes", MANUALS], None), ("yes", ["proposes", lines("proposes")], lines("proposes")),
-    ("What is a held-back test?", ["proposes"], None), ("Now something else.\nHow do I sort", ["proposes"], None),
-    *((words, [older, newer], lines(more=both)) for words in ("yes", "yes, the first one") for older, newer, both in (
-        (page("proposes"), OTHER, f"{OTHER}\n\n{page('proposes', block='')}"), (OTHER, page("proposes"), f"{page('proposes', block='')}\n\n{OTHER}"))),
+    *((words, [state], lines(state)) for state in ("works", "not_finished") for words in ("yes, go ahead", "כן", "2: no, leave them out")),
+    ("stop it", ["paused"], lines("paused")), ("yes", ["paused", MANUALS], None), ("yes", ["paused", lines("paused")], lines("paused")),
+    ("What is a held-back test?", ["works"], None), ("Now something else.\nHow do I sort", ["paused"], None), ("/u/abc/x", ["works"], None),
     *(("yes", [older, newer], lines(more=both)) for older, newer, both in (
-        (page("proposes"), PROPOSED, f"{PROGRAM}\n\n{page('proposes', block='')}"), (PROPOSED, page("proposes"), f"{page('proposes', block='')}\n\n{PROGRAM}"))),
-    (f"yes, agree {OF_ONE.code}", ["proposes", PROPOSED], lines(more=PROGRAM)),
-    *((words, ["asks"], order("answer", "", CODE, words)) for words in ("80", "yes", "1: The title is KEYS.\n2: Stop with 8.", "stop when a key is empty", "x" * 300)),
-    ("stop!", ["asks"], lines("asks")), ("What do you mean by a title?", ["asks"], None), ("80", ["asks", MANUALS], None),
-    (MINE, ["asks"], order("answer", "", CODE, MINE)), *((MINE, [state], f"{lines(state)}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}") for state in ("proposes", "works", "passed")),
-    (f"answer task {CODE}:\n{MINE}", ["proposes"], order("answer", "", CODE, MINE)), ("Which tests are there?\ntests:\nIVP", ["passed"], None),
-    *((words, [state], order("stop", "", CODE)) for state in ("works", "waits") for words in (
-        "stop", "Stop it now, it changes my data!", "please cancel the task", "עצור", "תפסיקי את זה מיד", "stop\nit deletes my members", "Cancel: what does it do")),
-    (f"Stop it, or can I still give you another test?\n{MINE.partition(chr(10))[2]}", ["works"], f"{lines('works')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
+        (page("paused"), OTHER, page("not_finished", "5a6b7c8d", OLD, "", named=True)), (OTHER, page("paused"), page("paused", block="", named=True)),
+        (PROPOSED, page("paused"), page("paused", block="")))),
+    (f"yes, agree {OF_ONE.code}", ["paused", PROPOSED], lines(more=PROGRAM)),
+    *((words, ["asks"], steered(words)) for words in ("80", "yes", "1: The title is KEYS.\n2: Stop with 8.", "stop when a key is empty", "x" * 300)),
+    ("stop!", ["asks"], lines("asks")), ("What do you mean by a title?", ["asks"], None), ("80", ["asks", MANUALS], None), ("/u/abc/x", ["asks"], None), ("//SYSIN DD *", ["asks"], steered("//SYSIN DD *")),
+    *((words, [state], None) for words in ("/effort high", "/model", f"/effort {CODE}") for state in ("asks", "works", "paused")),
+    (MINE, ["asks"], steered(MINE)), *((MINE, [state], f"{lines(state)}\n\n{LEFT}") for state in ("not_finished", "works", "passed")),
+    (f"/steer {MINE}", ["paused"], order("steer", "", MINE, among=(CODE,))), ("Which tests are there?\ntests:\nIVP", ["passed"], None),
+    *((words, [state], STOPPED) for state in ("works", "waits") for words in (
+        "stop", "Stop it now, it changes my data!", "please cancel the task", "עצור", "תפסיקי את זה מיד", "stop\nit deletes my members", "Cancel: what does it do", "please /stop it")),
+    (f"Stop it, or can I still give you another test?\n{MINE.partition(chr(10))[2]}", ["works"], f"{lines('works')}\n\n{LEFT}"),
     *((words, ["works"], lines("works")) for words in ("stop?", "Stop it? It loops")), *(("go on?", [state], lines(state)) for state in ("stopped", "asks")),
     *((words, [state], None) for words, state in (("Cancel: what does it do?", "works"), ("Stop: when does JES3 take it?", "asks"), ("Cancel: what does CANCEL do in JES3?", "works"), ("עצור: מה זה עושה?", "works"), ("Go on: what does it do?", "stopped"))),
     *((words, ["works"], lines("works")) for words in ("Stop: it loops, what now?", "Stop now! What does it do?", "Stop - why is it still running? Stop it now!",
         "Stop - what are you doing?", "עצור: למה זה עדיין רץ? תעצור!", "Stop - what does it do?", "Stop: what does it do? It hurts my data", "Stop: what does it do? Stop it!", "Stop: what does it do, can you stop it?",
         "Stop: what is it doing, stop?", "עצור: מה זה עושה, תעצור?", "Stop: why is it still running?", "Stop: what are you doing?", "Stop: what does it do?\nStop it now!")),
     *((words, ["stopped"], lines("stopped")) for words in ("Go on: why did you stop? Go on!", "Go on: what does it do, go on?")),
-    ("cancel a job in JES3, how?", ["works"], None), ("What do you mean by a title?\ntests:\ntest a, held back", ["asks"], f"{lines('asks')}\n\n{goal_orders.TESTS_LEFT.format(code=CODE)}"),
-    ("stop", ["works", MANUALS], order("stop", "", CODE)), ("cancel a job in JES3", ["works"], lines("works")), ("How do I stop a job?", ["works"], None),
+    ("cancel a job in JES3, how?", ["works"], None), ("What do you mean by a title?\ntests:\ntest a, held back", ["asks"], f"{lines('asks')}\n\n{LEFT}"),
+    ("stop", ["works", MANUALS], STOPPED), ("cancel a job in JES3", ["works"], lines("works")), ("How do I stop a job?", ["works"], None),
     ("stop", ["works", BEGUN], lines(more=f"{AT_WORK}\n\n{page('works', block='')}")), ("stop", [BEGUN], None), ("stop", ["works", "passed"], None),
     ("stop", ["works", BEGUN, (f"result of program {OF_ONE.code}", MANUALS)], lines("works")),
+    ("/stop", [BEGUN], lines(more=AT_WORK)), ("/stop", ["passed", BEGUN], lines(more=AT_WORK)), ("/stop", ["works", BEGUN], order("stop", among=(CODE,))),
+    ("/stop", [page("works"), OTHER], order("stop", among=("5a6b7c8d", CODE))), (f"/stop {OF_ONE.code}", [], goal_orders.MEANT.format(shown=f"- `stop program {OF_ONE.code}`")),
+    *(("/context", [state], order("context", among=(CODE,))) for state in ("works", "asks", "passed")), ("/context?", ["works"], HELP), ("/context", ["works", MANUALS], order("context", among=(CODE,))),
+    ("/context", [BEGUN], None), ("/context", [MANUALS], None),
     ("go on", ["paused"], lines("paused")), ("go on", ["stopped"], lines("stopped")), ("IEC141I", ["stopped"], None), ("thanks", ["passed"], None),
-    ("yes", ["works"], None), (f"yes, agree {CODE}", ["works", MANUALS], lines("works")), (f"how is task {CODE}?", ["passed", MANUALS], lines("passed")),
-    (f"how is task {CODE[::-1]}?", ["proposes", MANUALS], None)])
+    (f"how about {CODE}", ["works", MANUALS], lines("works")), (f"how is task {CODE}?", ["passed", MANUALS], lines("passed")),
+    (f"how is task {CODE[::-1]}?", ["paused", MANUALS], None)])
 def test_what_is_meant_for_a_task_of_the_chat_never_goes_to_the_manuals(message: str, answers: list[str | tuple[str, str]], found: object) -> None:
     assert read(message, *answers) == found
 
@@ -145,20 +164,18 @@ def read(message: str, *answers: str | tuple[str, str]) -> object:
 
 
 TESTS = MINE.partition("\n")[2]  # they hold question marks
-ORDERS = {
-    f"agree {CODE}": f"agree {CODE}", f"agree {CODE} without Blank lines": f"agree {CODE}", f"stop task {CODE}": f"stop task {CODE}", f"kill {CODE}": f"stop task {CODE}",
-    f"delete task {CODE}": f"delete task {CODE}", f"answer task {CODE}: go on": f"answer task {CODE}: go on",
-    **{line: line for line in (f"agree {OF_ONE.code} on SYSA", f"stop program {OF_ONE.code}", f"delete program {OF_ONE.code}", "stop program on SYSA", "stop program")}}
+ORDERS = {f"stop task {CODE}": f"/stop {CODE}", f"kill {CODE}": f"/stop {CODE}",
+          **{line: line for line in (f"agree {OF_ONE.code} on SYSA", f"stop program {OF_ONE.code}", f"delete program {OF_ONE.code}", "stop program on SYSA", "stop program")}}
 
 
 @pytest.mark.parametrize("mark", ["?", "\N{ARABIC QUESTION MARK}", "\N{FULLWIDTH QUESTION MARK}", "\N{INTERROBANG}"])
 def test_a_question_mark_in_the_own_words_of_a_message_lets_no_order_through_wherever_it_stands(mark: str) -> None:
-    """The answer is the line to write, and says that tests in the message were not taken. All of the agent's readers are asked."""
+    """The answer is the line to write, and says that tests in the message were not taken. All of the agent's readers are asked. Only "/stop" stops all the same."""
     more = f"or can I still give you another test{mark}"
     stops = {words: lines("works") for words in ("Stop", "Stop it now", "please cancel the task", "תפסיקי את זה")}
     for order_, line in (ORDERS | stops).items():
-        state, shown = "stopped" if "go on" in order_ else "works", line if order_ in stops else f"`{line}"
-        pages = [state] if order_ in stops else []  # an order gets its line without a page that could show it too
+        shown = line if order_ in stops else f"`{line}"
+        pages = ["works"] if order_ in stops else []  # an order gets its line without a page that could show it too
         for text in (f"{order_}{mark}", f"{order_}, {more}", f"{order_} {more}", f"{order_}{mark} It loops.", f'{order_}. The "log" is empty, {more}',
                      f"{order_}\n{more}\nThanks", f"`{order_}{mark}`"):
             for tests in ("", f"\n{TESTS}", f"\n\n{TESTS}\nThanks", f"\n```\n{TESTS}\n```"):
@@ -166,30 +183,41 @@ def test_a_question_mark_in_the_own_words_of_a_message_lets_no_order_through_whe
                 assert isinstance(found, str) and shown in found, text + tests
                 assert ("**The tests in your message were not taken.**" in found) is bool(tests), text + tests
         assert shown in str(read(f"{order_}\n{TESTS}\n{more}", *pages)), "a question below the tests"
-        above = read(f"{more}\n{order_}", state)
-        assert line in above or above == lines(state) if isinstance(above, str) else above is None and not re.search("[0-9a-f]{8}", order_), order_
+        above = read(f"{more}\n{order_}", "works")
+        assert line in above or above == lines("works") if isinstance(above, str) else above is None and not re.search("[0-9a-f]{8}", order_), order_
+    assert read(f"/stop, {more}", "works") == order("stop", among=(CODE,)) and read(f"/delete{mark}", "stopped") == HELP
 
 
 def test_a_question_mark_in_a_test_in_code_or_in_a_quotation_does_not_keep_a_task_from_being_stopped() -> None:
-    for order_ in (f"stop task {CODE}", "Stop it"):
+    for order_ in (f"stop task {CODE}", "Stop it", f"/stop {CODE}"):
         for more in (', it prints "Continue?"', ", it prints `A?`", "\n> Continue?", "\n```\nA?\n```", f"\n{TESTS}"):
             found = read(order_ + more, "works")
-            assert found == order("stop", "", CODE) and isinstance(found, goal_orders.Order), more
+            assert isinstance(found, goal_orders.Order) and (found.action, found.code) == ("stop", CODE), more
             text, _ = goal_orders.answer(found, {"parts": [("say", ["It is stopped."])], "orders": [], "task": {"system": "SYSA"}}, "now")
-            assert text.startswith("**The tests in your message were not taken.**") is (TESTS in more) and f"`answer task {CODE}:`" in text or TESTS not in more
+            assert text.startswith("**The tests in your message were not taken.**") is (TESTS in more) and f"`/steer {CODE}:`" in text or TESTS not in more
     assert isinstance(read(f'stop task {CODE}, הדו"ח נכון? או דו"ח אחר', "works"), str), "a sign within a word begins no quotation"
-    for asks_ in (f"new task on SYSA\nWhy does it fail? {GOAL}", f"answer task {CODE}: which file?", f'answer task {CODE}: go on, it printed "Continue?"'):
-        assert isinstance(read(asks_, "works"), goal_orders.Order), "a goal and an answer may ask"
     assert isinstance(read("new rexx program on SYSA\nWhy does it fail? Add the numbers.", "works"), program_orders.Draft)
 
 
 def test_of_two_stops_in_one_message_the_one_that_was_left_is_named() -> None:
-    for message, left in ((f"stop task {CODE}\nstop task 5a6b7c8d", "stop task 5a6b7c8d"), (f"stop {CODE} and 5a6b7c8d", "stop task 5a6b7c8d"),
-                          (f"stop {CODE} and program {OF_ONE.code}", f"stop program {OF_ONE.code}"), (f"stop {CODE}, please", "")):
+    for message, left in ((f"stop task {CODE}\nstop task 5a6b7c8d", "/stop 5a6b7c8d"), (f"/stop {CODE} and 5a6b7c8d", "/stop 5a6b7c8d"),
+                          (f"/stop {CODE} and program {OF_ONE.code}", f"stop program {OF_ONE.code}"), (f"stop {CODE}, please", "")):
         ordered = goal_orders.order(message, [], ["SYSA"], "me", {"ops"})
         assert isinstance(ordered, goal_orders.Order)
         text, _ = goal_orders.answer(ordered, {"parts": [("say", ["It is stopped."])], "orders": [], "task": {"system": "SYSA"}}, "now")
         assert ordered.code == CODE and text.startswith(goal_orders.LEFT.format(order=left) if left else "It is stopped.")
+    program = read("/stop", "works", BEGUN)
+    assert isinstance(program, goal_orders.Order) and program.left == goal_orders.LEFT.format(order=f"stop program {OF_ONE.code} on SYSA")
+
+
+def test_a_chat_with_several_tasks_gets_each_line_and_button_with_its_code() -> None:
+    reply = {"parts": [("say", ["> `/stop` is what I asked for", "- To stop it: `/stop`\n- To answer: `/steer <your answer>`"]), ("model", ["Write `/stop`."])],
+             "orders": ["/progress", "/stop"], "task": {"system": "SYSA", "code": CODE}}
+    one, buttons = goal_orders.answer(order("result", among=(CODE,)), reply, "now")
+    assert "- To stop it: `/stop`" in one and buttons == ["/progress", "/stop"]
+    two, buttons = goal_orders.answer(order("result", among=("5a6b7c8d", CODE)), reply, "now")
+    assert f"- To stop it: `/stop {CODE}`\n- To answer: `/steer {CODE}: <your answer>`" in two and buttons == [f"/progress {CODE}", f"/stop {CODE}"]
+    assert "> `/stop` is what" in two and "Write `/stop`." in two, "words of its user and of the model stay as they are"
 
 
 def test_a_hebrew_line_is_laid_out_from_the_right() -> None:
@@ -208,9 +236,9 @@ def test_a_line_of_a_file_that_is_not_shown_as_it_ran_is_named_under_it() -> Non
 def test_who_may_order_nowhere_can_only_ask_about_a_task(tmp_path: Path) -> None:
     def said(message: str, owner: str = "me") -> object:
         return goal_orders.order(message, [], [], owner, {"ops"})
-    assert said("new task on SYSA: count") == program_orders.NOT_OPEN and said("new task: count") is None
-    assert said(f"stop task {CODE}") == order("stop", "", CODE), "the worker knows whose task it is"
-    assert said(f"stop task {CODE}", owner="") == program_orders.NOT_OPEN, "but not without the user's tag"
+    assert said("/goal count") == said("/help") == said("/tasks on SYSA") == program_orders.NOT_OPEN and said("/gaol count") is None
+    assert said(f"stop task {CODE}") == said(f"/stop {CODE}") == order("stop", CODE), "the worker knows whose task it is"
+    assert {said(f"{line} {CODE}", owner="") for line in ("stop task", "/stop", "/progress", "/delete")} == {program_orders.NOT_OPEN}, "but not without the user's tag"
 
 
 @pytest.fixture
@@ -272,7 +300,7 @@ def test_a_group_that_a_user_lost_ends_for_their_task_at_work_with_whatever_they
             sent = {"action": action, "owner": OWNER, "groups": groups, **more}
             assert (await client.post("/orders", json=sent, headers={"Authorization": f"Bearer {TOKEN}"})).status_code == 200
 
-    for number, (action, more) in enumerate({"mine": {}, "list": {"system": "SYSA"}, "agree": {"code": "0" * 8}}.items()):
+    for number, (action, more) in enumerate({"mine": {}, "list": {"system": "SYSA"}, "steer": {"code": "0" * 8, "text": "More."}}.items()):
         rig.order("new", text=f"{GOAL}{number}", system="SYSA", groups=("ops", "audit"))
         asyncio.run(send(action, "audit", "more", "ops", **more))
         assert len(rig.log.rows(rig.task, "order")) == 1, "nothing was lost, and a look at a list is no word to a task"
@@ -287,33 +315,50 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
         response, prompts = _post_as(tools, list(groups), _chat_payload(message, history=history))
         assert prompts == []
         text, final = _shown(response, True)
-        assert final["job"] is True and final.get("goal", False) is (message not in ("yes", "go on")) and final["citations"] == []
+        assert final["job"] is True and final.get("goal", False) is (message not in ("yes", "go on", "/help")) and final["citations"] == []
         history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": text}])
         return text, final.get("orders", [])
 
     def until(state: str) -> tuple[str, list[str]]:
         for _ in range(400):
-            if state in (found := say(f"status of task {code}"))[0]:
+            if state in (found := say("/progress"))[0]:
                 return found
             time.sleep(0.01)
         raise AssertionError(found[0])
 
-    orders = say(f"new task on SYSA\n{GOAL}")[1]
-    code = orders[0].split()[-1]
-    assert orders == [f"result of task {code}", f"stop task {code}"]
-    text, orders = until("waits for your yes")
-    assert "[z/OS observation]" not in text and SECRET in text and "> I propose this." in text, "nothing came from there yet"
-    assert len(orders) == 1 and orders[0].startswith("agree ") and f"`stop task {code}`" in text and not rig.stand.started()
-    asked, offers = say("yes")
-    assert asked.startswith("Nothing was done.") and f"`{orders[0]}`" in asked and f"> {GOAL[:20]}" in asked and offers == []
-    assert say("status of my tasks")[1] == say("המשימות שלי")[1] == [f"result of task {code}"]
-    say(orders[0])
-    text, orders = until("passed all agreed tests")
+    assert "`/goal <what you want to have>`" in say("/help")[0]
+    assert say(f"/goal {GOAL}")[1] == ["/progress", "/stop"], "no code is needed where the chat shows one task"
+    text, orders = until("passed all tests")
+    code = say("/tasks")[1][0].split()[-1]
     assert "```awk\nNF {" in text and "```sh\necho REPORT KEYS" in text and orders == [] and "\n\n[z/OS observation] SYSA:tasks: read from z/OS" in text
-    assert f"`result of task {code}`" in say("tasks on SYSA")[0] and len(rig.stand.started()) == 8
-    assert say("my tasks", groups=("others",))[1] == [f"result of task {code}"]
-    other, code = code, say("new task on SYSA\nAnother one.")[1][0].split()[-1]
-    text = say(f"stop task {code} and {other}", groups=("others",))[0]
-    assert "SYSA: stopped.**" in text and goal_orders.LEFT.format(order=f"stop task {other}") in text, "whatever groups its owner has now"
-    assert "SYSA: stopped.**" in say("go on")[0] and "SYSA: stopped.**" not in say(f"answer task {code}: go on")[0]
+    assert SECRET in text and "Rosetta wrote these tests itself, and nobody checked them" in text and f"> {GOAL[:20]}" in text
+    assert say("/tasks")[1] == say("my tasks")[1] == say("המשימות שלי")[1] == [f"/progress {code}"]
+    assert f"`/progress {code}`" in say("/tasks on SYSA")[0] and len(rig.stand.started()) == 8
+    assert say("my tasks", groups=("others",))[1] == [f"/progress {code}"]
+    # A second task in the same chat: the page of each names it, and what could mean both does nothing.
+    text, orders = say("/goal Another one.")
+    other = orders[0].split()[-1]
+    assert orders == [f"/progress {other}", f"/stop {other}"] and f"`/steer {other}: <your words>`" in text
+    assert "Which task?" in say("/delete")[0] and len(say("/tasks")[1]) == 2
+    text = say(f"/stop {other} and {code}", groups=("others",))[0]
+    assert "SYSA: stopped.**" in text and goal_orders.LEFT.format(order=f"/stop {code}") in text, "whatever groups its owner has now"
+    assert f"`/delete {other}`" in text and "/resume" not in text and say(f"/progress {other}")[1] == [f"/resume {other}"]
+    asked, offers = say("go on")
+    assert asked.startswith("Nothing was done.") and offers == [] and f"`/resume {other}`" in asked and "SYSA: stopped.**" in asked
+    assert "SYSA: stopped.**" not in say("/resume")[0], "the only one that can go on"
     assert "SYSA: stopped.**" in say("Stop it, please!")[0]
+
+
+@pytest.mark.parametrize("goals", [True, False])
+def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_is_a_question(tools, rig: Rig, monkeypatch: pytest.MonkeyPatch, goals: bool) -> None:  # noqa: F811
+    monkeypatch.setattr(app_mod.settings, "goals_url", "http://goals" if goals else "")
+    for groups, message in ((["ops"], "/steer"), (["others"], "/goal count"), (None, "/stop"), (["ops"], "/stpo")):
+        response, prompts = _post_as(tools, groups, _chat_payload(message))
+        assert bool(prompts) is not goals, message
+        assert not goals or _shown(response, True)[1]["job"] is True
+    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/context")), "a path and a command of the chat itself pass"
+    if goals:
+        response = tools.post("/v1/chat", json=_chat_payload("/stop", stream=False))
+        assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
+        monkeypatch.setattr(app_mod.ChatRequest, "images", property(lambda _: ("a picture",)))
+        assert goal_orders.NO_PICTURE in _post_as(tools, ["ops"], _chat_payload("/stop"))[0].text

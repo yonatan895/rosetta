@@ -4674,8 +4674,14 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
     every other turn, which goes on as before. This is the only way to a job: no tool, plan, investigation, replay or earlier message
     leads here. The user's groups are asked at each order and each reading of a result, by the jobs permission alone."""
     systems = settings.several_systems()
-    if systems is None or not any(one.jobs for one in systems.connectors) or not req.stream or req.images:
-        return None
+    # A command about a task never reaches the model that answers from the manuals, whatever keeps it from being one.
+    command = bool(settings.goals_url) and req.messages[-1].role == "user" and goal_orders.is_command(req.messages[-1].content, req.messages[:-1])
+    if command and not req.stream:
+        raise AppError(422, *goal_orders.STREAM_ONLY)
+    if systems is None or not any(one.jobs for one in systems.connectors):
+        return program_orders.NOT_OPEN if command else None
+    if not req.stream or req.images:
+        return goal_orders.NO_PICTURE if command else None
     tag = entry_tag("zos_read", settings, headers := owner.request.scope.get("headers") or ()) or entry_tag(
         "tool_research", settings, headers)
     owner.job_systems = systems.job_systems(groups) if tag is not None else {}
@@ -4685,10 +4691,10 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
         return None
     written, allowed, refusal = systems.programs, permitted, job_orders.NOT_OPEN
     programs = {name: written[place] for name, place in owner.job_systems.items() if place in written}
-    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "", hebrew=bool(settings.goals_url))
+    order: _Ordered | None = my_tasks.order(newest.content, permitted, programs, tag or "", goals=bool(settings.goals_url))
     if isinstance(order, tuple) and settings.goals_url and tag:  # who may order nowhere now still has the goals that they gave
         return (*order, goal_orders.Order("mine", tag, tuple(sorted(groups))))
-    if order is None and written:
+    if order is None and (written or command):
         allowed, refusal = tuple(programs), program_orders.NOT_OPEN
         if settings.goals_url:
             order = goal_orders.order(newest.content, before, allowed, tag or "", groups)

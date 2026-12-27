@@ -861,7 +861,12 @@ def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
     key_forms.READERS["secret-ref"](at, secret)
     if other := next((key for key in values if key.endswith("_SECRET") and values[key] == secret), ""):
         raise ValueError(f"{at} is the Secret of {other}: it must have its own")
-    return {"secretName": secret}
+    held = systems_file.resolved(values)["goals"]
+    served = [model["id"] for model in models_of(values).get("models", ())]
+    if held["model"] and held["model"] not in served:
+        raise ValueError(f"{systems_file.resolved(values)['file']}: goals.model must be the id of an enabled model of LLM_MODELS_FILE: "
+                         f"{', '.join(served) or 'no such file is set'}")
+    return {"secretName": secret, **({"keepReads": True} if held["keep_reads"] else {}), **({"model": held["model"]} if held["model"] else {})}
 
 
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
@@ -1600,6 +1605,25 @@ def require_chat_compact_fits(keys: Keys) -> Iterator[str]:
                f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
 
 
+def task_compact_most(window: int, thinking: int) -> int:
+    """The highest LLM_GOAL_COMPACT_AT_TOKENS in such a window (src/rosetta/goals/limits.py, Limits.fits; a test compares the two)."""
+    share = window * 3 // 20
+    return window - min(32_000 + thinking, share) - min(window, 262_144) * 3 // 20 * 4 // 5 - min(8_000 + thinking, share) - 1_000
+
+
+@rule
+def require_task_window_fits(keys: Keys) -> Iterator[str]:
+    """The start-up rules of the goals' worker for a model's LLM_GOAL_WINDOW_TOKENS and LLM_GOAL_COMPACT_AT_TOKENS. Unset checks nothing."""
+    window, served, at = keys["LLM_GOAL_WINDOW_TOKENS"], keys["LLM_MAX_MODEL_LEN"], keys["LLM_GOAL_COMPACT_AT_TOKENS"]
+    if window > served:
+        yield f"LLM_GOAL_WINDOW_TOKENS must be at most {served}, which is LLM_MAX_MODEL_LEN"
+        return
+    most = task_compact_most(window or min(served, 262_144), keys["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
+    if at and at > most:
+        yield (f"LLM_GOAL_COMPACT_AT_TOKENS must be at most {most}: the window of a goal less the longest answer, the results of one step and "
+               "a summary")
+
+
 @rule
 def require_answer_window(keys: Keys) -> Iterator[str]:
     """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
@@ -1804,7 +1828,8 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
     are refused for names no model.
     `values` must hold the site's own switches: call it at validate and for the deploy render only."""
     checks = (tunables.overrides, validate_model_config, require_research_mode_starts, require_one_text_around_hits,
-              require_plan_effort_sent, require_chat_compact_fits, require_splunk_templates_fit, limits_file.require_limits_fit)
+              require_plan_effort_sent, require_chat_compact_fits, require_task_window_fits, require_splunk_templates_fit,
+              limits_file.require_limits_fit)
     others, disabled = other_model_values(values), _disabled_models(values)
     of_the_site = refusals(_of_the_site(values), *checks) if others else []
     said = [text if text in of_the_site else f"models.{name}: {text}" for name, own_values in others
@@ -1831,7 +1856,7 @@ def main(argv: list[str] | None = None) -> int:
                 group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,
-                require_chat_compact_fits, require_answer_window, require_splunk_templates_fit,
+                require_chat_compact_fits, require_task_window_fits, require_answer_window, require_splunk_templates_fit,
                 limits_file.require_limits_fit, require_every_model_starts, qdrant_sizing, sized("INGEST"), sized("AGENT"))
         lines = [f"Notice: {said}" for said in (
             smf_not_offered(values), unreached_models(values), *answer_window_notices(values)) if said]

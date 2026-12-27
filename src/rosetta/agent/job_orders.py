@@ -384,10 +384,10 @@ NOT_REACHED: Final = "The connector of {system} could not be reached or did not 
 NO_TIME: Final = "Too little time of this request was left, so nothing was sent. Try again."
 DRY_RUN: Final = "This service is set to a dry run for z/OS, so nothing was sent."
 READ_MARK: Final = "{marker} {system}:{what}: read from z/OS, acquired_at {at}, outcome: complete."
-# An order for a yes, a result or a stop, as a sentence names it: with the code of its task, and whole. One that goes on says something else,
+# An order for a yes, a result or a stop, as a sentence names it: with the code of its program, and whole. One that goes on says something else,
 # and one that stands as an example is no offer.
 _OFFERED: Final = re.compile(
-    rf"(?<!example: `)\b(agree [0-9a-f]{{8,12}}|(?:result of|stop) (?:task|program) [0-9a-f]{{8,12}}|result of {ID})( on {ZOS_SYSTEM})?(?=[`.])")
+    rf"(?<!example: `)\b(agree [0-9a-f]{{12}}|(?:result of|stop) program [0-9a-f]{{12}}|result of {ID})( on {ZOS_SYSTEM})?(?=[`.])")
 
 
 def offered(sentences: str, system: str = "") -> list[str]:

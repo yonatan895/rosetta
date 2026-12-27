@@ -1,10 +1,11 @@
-"""What an expected output or a proposed answer rests on: the model copies a piece of what it read, and code finds the line (ADR-0029)."""
+"""What an expected output or a report rests on: the model copies a piece of what it read, and code finds the line (ADR-0029)."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close
@@ -15,6 +16,7 @@ from rosetta.goals.agreement import Rests
 from rosetta.goals.door import heard, is_notice
 from rosetta.goals.log import Row, of
 from rosetta.goals.loop import CUT_LINE
+from rosetta.goals.place import evidence_of
 
 FIRST = "first"  # stands for the id of a call where code looked something up before the model's first
 PIECE_MIN, PIECE_MOST = 4, 200  # signs of a piece, and those of them that are looked for
@@ -73,6 +75,16 @@ def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
                 if at and line != at:
                     passages.setdefault(at, []).append(line)
             yield from (_source(name, text, manual=True) for name, text in passages.items())
+
+
+def run_texts(rows: Sequence[Row]) -> Iterator[Source]:
+    """What the runs that the model saw gave and what the system said of them, the newest first. Only a report may rest on them: a test that rests
+    on a run of its program shows nothing."""
+    seen = {body["id"] for body in of(rows, "job") if body["shown"]}
+    for row in reversed(rows):
+        if row.kind == "ran" and row.body["id"] in seen:
+            found = evidence_of(row.body["evidence"])
+            yield _source(texts.A_TEST_RUN.format(at=f"{datetime.fromtimestamp(row.at, UTC):%Y-%m-%d %H:%M} UTC"), (*found.output, *found.said))
 
 
 def with_source(places: Sequence[Source], one: Rests) -> Rests:

@@ -1,0 +1,44 @@
+{
+  "prompts": [
+    {
+      "command": "goal",
+      "name": "Goal: give Rosetta a long task",
+      "content": "/goal "
+    },
+    {
+      "command": "steer",
+      "name": "Steer the task of this chat",
+      "content": "/steer "
+    },
+    {
+      "command": "progress",
+      "name": "Show how far the task is",
+      "content": "/progress "
+    },
+    {
+      "command": "stop",
+      "name": "Stop the task",
+      "content": "/stop "
+    },
+    {
+      "command": "resume",
+      "name": "Go on after a stop",
+      "content": "/resume "
+    },
+    {
+      "command": "tasks",
+      "name": "List my tasks",
+      "content": "/tasks "
+    },
+    {
+      "command": "delete",
+      "name": "Delete the task and its files",
+      "content": "/delete "
+    },
+    {
+      "command": "help",
+      "name": "Help with tasks",
+      "content": "/help "
+    }
+  ]
+}

@@ -61,6 +61,8 @@ models:
     #   tool_tokens: 8192  # TOOL_RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
     # compact_at:   # CHAT_COMPACT_AT_TOKENS: 32000 to 1000000
+    # task_window:   # LLM_GOAL_WINDOW_TOKENS: 65536 to 1000000
+    # task_compact_at:   # LLM_GOAL_COMPACT_AT_TOKENS: 32768 to 900000
   small:
     label: Small window
     # description:   # one plain line, shown by the deployment
@@ -117,6 +119,8 @@ models:
     #   tool_tokens: 8192  # TOOL_RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
     # compact_at:   # CHAT_COMPACT_AT_TOKENS: 32000 to 1000000
+    # task_window:   # LLM_GOAL_WINDOW_TOKENS: 65536 to 1000000
+    # task_compact_at:   # LLM_GOAL_COMPACT_AT_TOKENS: 32768 to 900000
 # What low, medium and high of the model picker mean. A level can name one of the models above
 # (model: its id); without one the first answers. This is what they mean without the block:
 # levels:

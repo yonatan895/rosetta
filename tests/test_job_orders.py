@@ -138,8 +138,8 @@ def test_an_order_of_who_has_a_system_with_two_accounts_says_which_or_does_nothi
         listing = program_orders.order(f"listing of program {code} {on}", before, dict.fromkeys(mine, ("c",)), "a" * 64)
         assert listing == job_orders.Call("SYST as pay", {"action": "program-listing", "owner": "a" * 64, "id": code, "page": 2}), on
     assert program(f"listing of program {code} page 2 on SYST", []) == which
-    assert goal("new task on SYST as billing: count") == ("SYST as billing", "count") and goal("tasks on SYST as pay") == ("SYST as pay", "")
-    assert goal("new task on SYST: count") == goal("tasks on SYST") == which
+    assert goal("/goal on SYST as billing: count") == ("SYST as billing", "count") and goal("/tasks on SYST as pay") == ("SYST as pay", "")
+    assert goal("/goal on SYST: count") == goal("/tasks on SYST") == which
     assert [call.system for call in my_tasks.order("my tasks on SYST", mine, (), "a" * 64)] == ["SYST as pay", "SYST as billing"]
     # A question orders nothing. The line in its answer holds the account that it named, or none.
     for question, line in (("stop program on SYST as pay-2?", "stop program on SYST as pay-2"), ("stop program on SYST as pay-3?", "stop program on SYST"),
@@ -352,10 +352,9 @@ def test_a_job_offers_its_result_until_its_end_is_seen_and_never_what_it_printed
 
 
 @pytest.mark.parametrize("sentences, orders", [
-    ("- result: `result of task 3f9a1c2b`\n- stop: `stop task 3f9a1c2b`\n- a reply: `answer task 3f9a1c2b`", ["result of task 3f9a1c2b", "stop task 3f9a1c2b"]),
-    ("Write `agree 3f9a1c2b`, not `agree 3f9a1c2b` twice, and never `stop program on SYS@`.", ["agree 3f9a1c2b"]),
+    ("Write `agree 3f9a1c2b7d10`, not `agree 3f9a1c2b7d10` twice, and never `stop program on SYS@`.", ["agree 3f9a1c2b7d10"]),
     ("Name one, for example: `agree 0123456789ab on SYS@`. Then `stop program 0123456789ab on SYS@`.", ["stop program 0123456789ab on SYS@"]),
-    ("The test is wrong: `agree 3f9a1c2b without blank lines`. Ask again: result of J1AA0001.", ["result of J1AA0001"]),  # the first says more
+    ("The test is wrong: `agree 3f9a1c2b7d10 without blank lines`. Ask again: result of J1AA0001.", ["result of J1AA0001"]),  # the first says more
 ])
 def test_an_order_is_offered_once_whole_with_its_code_and_never_as_an_example(sentences, orders):
     assert job_orders.offered(sentences) == orders

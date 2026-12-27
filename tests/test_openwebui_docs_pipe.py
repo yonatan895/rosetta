@@ -1903,17 +1903,17 @@ def stored(monkeypatch) -> list[tuple[Any, ...]]:
 def test_the_orders_that_fit_an_answer_become_its_buttons_and_stay_in_a_saved_chat(stored, metadata, keeps):
     """A press sends the text in the user's name, so only a whole order that agrees, shows or stops is one. A stop is never the first,
     which Open WebUI writes into the empty field on Tab."""
-    good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "agree 3f9a1c2b", "result of task 3f9a1c2b", "result of J1AA0001 on SYSA"]
-    bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "result of task 3F9A1C2B", "/reset", 7]
-    fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, *good, "stop task 3f9a1c2b"])))
+    good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "/progress", "/resume 3f9a1c2b", "result of J1AA0001 on SYSA"]
+    bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "/progress 3F9A1C2B", "/reset", "/delete", "/steer go on", "/stop\nand more", 7]
+    fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, "/stop", *good])))
     content, events = run_pipe(fake, metadata=metadata)
-    shown = [*good[1:], good[0]]
+    shown = [*good[1:4], "/stop", good[0]]
     assert [event["data"] for event in events if event["type"] == "chat:message:follow_ups"] == [{"follow_ups": shown}]
     assert stored == ([(SAVED_CHAT, "m1", {"followUps": shown}, False)] if keeps else [])
     assert content.startswith("Text.") and _final_status(events) == docs_pipe.JOB_ANSWERED
 
 
-@pytest.mark.parametrize("orders", [None, [], "agree 3f9a1c2b", ["Tell me more"]])
+@pytest.mark.parametrize("orders", [None, [], "/stop", ["Tell me more"]])
 def test_an_answer_without_an_order_has_no_button(stored, orders):
     _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(orders=orders))), metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
     assert stored == [] and {event["type"] for event in events} == {"status", "source"}
@@ -1927,7 +1927,7 @@ def test_an_answer_ends_as_ever_where_its_buttons_cannot_be_stored(monkeypatch, 
     if refused:  # else no Open WebUI is installed here, as where its interface has changed
         request.getfixturevalue("stored")
         monkeypatch.setattr(sys.modules["open_webui.models.chats"], "Chats", Mock(upsert_message_to_chat_by_id_and_message_id=Mock(side_effect=OSError("locked"))))
-    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["agree 3f9a1c2b"], **about))),
+    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["/progress"], **about))),
                          metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
     assert "chat:message:follow_ups" in {event["type"] for event in events} and _final_status(events) == line
 

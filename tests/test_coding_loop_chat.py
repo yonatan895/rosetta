@@ -568,10 +568,10 @@ def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out
     rows = [{"at": 60.0 * n, "what": "assembly", "state": "ended", "id": f"J1AA000{n}"} for n in range(6, 0, -1)]
     replies = [(job_orders.Call("SYSA", {"action": "jobs"}), {"text": "6 of at most 20.", "lines": [], "rows": rows}),
                (job_orders.Call("SYSB", {"action": "jobs"}), {"text": "This service keeps no job on SYSB.", "lines": [], "rows": []})]
-    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"result of task 3f9a1c2{n}", "a | ``b`` ![x](http://x) c\\|d") for n in range(1, 8)]
+    goals = [my_tasks.Mine(60.0 * n, "task", "SYSB", "at work", f"/progress 3f9a1c2{n}", "a | ``b`` ![x](http://x) c\\|d") for n in range(1, 8)]
     text, orders = my_tasks.answer(replies, goals, "2026-12-26T00:00:00Z")
-    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) c\\ \\|d ``` | at work | `result of task 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
-    assert orders == [f"result of task 3f9a1c2{n}" for n in (7, 6, 5, 4, 3)]
+    assert "| 1970-01-01 00:07 | task on SYSB | ``` a \\| ``b`` ![x](http://x) c\\ \\|d ``` | at work | `/progress 3f9a1c27` |\n| 1970-01-01 00:06 |" in text
+    assert orders == [f"/progress 3f9a1c2{n}" for n in (7, 6, 5, 4, 3)]
     assert "J1AA0002" in text and "J1AA0001" not in text and text.endswith("\n\n`jobs on SYSA` lists the rest.")
     # Without the goals nothing of SYSB is in the list. A system that could not be read is named whatever else is there.
     assert my_tasks.answer(replies, None, "2026-12-26T00:00:00Z")[0].endswith(f"rest.\n\nThis service keeps no job on SYSB.\n\n{my_tasks.NO_GOALS}")
@@ -584,9 +584,9 @@ def test_a_list_shows_what_its_user_wrote_as_it_stands_and_says_what_is_left_out
     ("A.B(C) | `להעתיק`", "`` \u2067A.B(C) \\| `להעתיק`\u2069 ``")], ids=["no Hebrew", "Hebrew with names in it", "a name first, and signs of the page"])
 def test_a_request_with_hebrew_in_it_reads_from_right_to_left_and_the_order_beside_it_is_what_one_types(about, cell):
     """The page lays a cell out from left to right, which puts the parts of such a line in the wrong order."""
-    goal = my_tasks.Mine(60.0, "task", "SYSA", "at work", "result of task 3f9a1c21", about)
+    goal = my_tasks.Mine(60.0, "task", "SYSA", "at work", "/progress 3f9a1c21", about)
     text, orders = my_tasks.answer([], [goal], "2026-12-26T00:00:00Z")
-    assert text.endswith(f"\n| 1970-01-01 00:01 | task on SYSA | {cell} | at work | `result of task 3f9a1c21` |") and orders == [goal.order]
+    assert text.endswith(f"\n| 1970-01-01 00:01 | task on SYSA | {cell} | at work | `/progress 3f9a1c21` |") and orders == [goal.order]
 
 
 @pytest.mark.parametrize("message, asks", [
