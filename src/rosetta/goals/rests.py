@@ -56,16 +56,21 @@ def read_texts(rows: Sequence[Row], users: str) -> Iterator[Source]:
     came[FIRST] = of(rows[next((at for at, row in enumerate(rows) if row.kind == "start"), 0):], "question")[0]["content"]
     came[""] = "\n".join(body["content"] for body in of(rows, "message") if body["role"] != "assistant")  # looked up for a run, whose words it stands under
     reads = [(body, came.get(body["call"], "").split("\n")) for body in reversed(of(rows, "read")) if body["got"]]
+    ours: dict[str, set[str]] = {}  # of each call: one that was made again after a restart has more than one row, and any of them may be the one it got
+    for body, _ in reads:
+        ours.setdefault(body["call"], set()).update(body.get("ours", ()))
     yield _source(texts.YOUR_WORDS, [users])
     for body, lines in reads:
         if body["source"] != "manuals":
-            ours = set(body["ours"])
             yield _source(f"{body['what']} ({texts.source_name(body['source'])})",
-                          (line for line in lines if line not in ours and not line.startswith(CUT_LINE) and not is_notice(line)))
+                          (line for line in lines if line not in ours[body["call"]] and not line.startswith(CUT_LINE) and not is_notice(line)))
     for body, lines in reads:
         if body["source"] == "manuals":
             passages, at = dict[str, list[str]](), ""
+            told = None if body["call"] else {*body.get("told", ())}
             for line in lines:
+                if told is not None and line not in told and not line.startswith(_ENDS):
+                    continue
                 at = line if line in body["passages"] else "" if line.startswith(_ENDS) else at
                 if at and line != at:
                     passages.setdefault(at, []).append(line)

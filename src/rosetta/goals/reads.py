@@ -249,9 +249,10 @@ class Reads:
                         shown[passage] = hit
                         room -= len(passage)
                 if shown:
+                    text = chr(10).join(shown)
                     for query in fresh:
-                        self._found(query, list(shown.values()), "")
-                    found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
+                        self._found(query, list(shown.values()), "", told=neutralize_frames(text).split("\n"))
+                    found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(text)}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
 
     def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None, text: Sequence[str] = (),
@@ -263,11 +264,11 @@ class Reads:
             "call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now(), **told}),
             *([(COPY + call, list(text))] if text else []))
 
-    def _found(self, query: str, hits: Hits, call: str) -> None:
+    def _found(self, query: str, hits: Hits, call: str, **told: Any) -> None:
         """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself). `call` is no call of the
-        model where code looked it up."""
+        model where code looked it up; "" stands beside a run, and `told` then has the lines of the passages."""
         audit_call(self.task, self._owner(), "manuals", "manuals_search", step=int(call[1:]) if call[1:].isdigit() else 0, degraded=None)
-        self._down(call, "manuals_search", "manuals", query, list(dict.fromkeys(map(_book, hits))), passages=list(map(_place, hits)))
+        self._down(call, "manuals_search", "manuals", query, list(dict.fromkeys(map(_book, hits))), passages=list(map(_place, hits)), **told)
 
     async def _search(self, args: dict[str, Any], call: str) -> str:
         query = args.get("query")
@@ -371,7 +372,7 @@ class Reads:
             how = "" if text.ends else "find or from_line" if asked.tool in copies.LOGS else f"from_line {on.from_line}, or with find"
             notes = [copy_texts.ONLY_PART, *([copy_texts.READ_ON.format(how=how)] if how and self._further(asked, args, on) else [])]
             shown, ours = copies.shown(result, text, look, min(most, self.limits.first_view) if look is None else most, self._hides(), notes,
-                                       self._as_of(rows, first, at) if first and "copy" in told else "")
+                                       self._as_of(rows, first, at, before) if first and "copy" in told else "")
         shown += f"\n{full}" * bool(full and not further)
         if before.get("call") != call or first is None:
             name = (replace(result, outcome="complete", code=None).shown_target or "") if isinstance(result, GitLabObservation) else asked.shown
@@ -387,11 +388,11 @@ class Reads:
         found = validated_read(Action("tool", name, {**args, **look.arguments()}), self.sources.catalogue, self.sources.clients.offers, self.sources.clients.schemas)
         return found.on(asked.system) if isinstance(found, SourceRead) else None
 
-    def _as_of(self, rows: Sequence[Row], first: Mapping[str, Any], at: str) -> str:
-        """How old a copy is, before all that is shown of it."""
-        came = next(n for n, row in enumerate(rows) if row.kind == "read" and row.body is first)
-        since = copy_texts.WROTE_SINCE if of(rows[came:], "question") else ""
-        return copy_texts.FROM_KEPT.format(at=at, age=age_text(seconds_since(at, utc_now()) or 0), since=since)
+    def _as_of(self, rows: Sequence[Row], first: Mapping[str, Any], at: str, before: Mapping[str, Any]) -> str:
+        """How old a copy is, before all that is shown of it; for a look that was made `before`, how old it was then."""
+        came, looked = (next((n for n, row in enumerate(rows) if row.kind == "read" and row.body is one), len(rows)) for one in (first, before))
+        since = copy_texts.WROTE_SINCE if of(rows[came:looked], "question") else ""
+        return copy_texts.FROM_KEPT.format(at=at, age=age_text(seconds_since(at, before.get("at") or utc_now()) or 0), since=since)
 
     def _hides(self) -> Callable[[str], bool]:
         """Tells whether the door would take a line out; it is asked only of lines that are cut."""

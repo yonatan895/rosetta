@@ -495,6 +495,38 @@ def test_its_user_names_a_project_to_a_goal_at_any_time_and_so_does_a_line_that_
                   orders=[asks("Say what team/app includes.")]) == [False, False, False, True]
 
 
+def test_a_passage_beside_a_run_is_what_the_book_says_and_not_what_a_program_prints(tmp_path: Path) -> None:
+    """The report shows its user where each piece stands, so a piece that a program printed has the run for its source."""
+    def prints(*more: str) -> dict[str, Any]:
+        return call("write_file", {"name": "RUN", "text": "".join(f"{one}\n" for one in ("echo REPORT KEYS", "echo 'MSGS, p. 1'", "echo as my program says", *more))})
+
+    run, breaks = line(call("run_test", {"test": "all together"})), ("echo 'IEC141I 013-18' >&2", "kill -ABRT $$")
+    pieces = ["IEC141I means that a record is missing", "as my program says"]
+    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, prints(*breaks)), run, line(prints()), run,
+                               line(call("report", {"report": "It broke off.", "rests_on": pieces, "not_checked": ["The rest."]})), line(text="Done.")))
+    rig.play(new)
+    book, printed = of(rig.rows(), "report")[0]["rests"]
+    assert book["source"] == "MSGS, p. 1" and "a record is missing" in book["text"] and "program" not in book["text"]
+    assert printed["source"].startswith(texts.A_TEST_RUN.partition("{")[0]) and not [
+        one for one in read_texts(rig.rows(), "") if one.manual and "my program" in one.text]
+
+
+def test_a_read_that_was_made_again_after_a_restart_shows_only_its_source_and_a_look_the_same_as_then(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    read = call("dataset_read", {"dataset": "SITE.NAMES"})
+    rig = Rig(tmp_path, Script(line(read), line(read), line(text="That is all.")), **keeping(site := Site({"SITE.NAMES": "KEYS 1\nKEYS 2"})))
+    rig.play(new)
+    rows = rig.rows()
+    at = next(n for n, row in enumerate(rows) if row.kind == "read" and row.body["tool"] == "dataset_read")
+    body = rows[at].body
+    earlier = rows[at]._replace(body={**body, "ours": [line_.replace("20", "19") for line_ in body["ours"]]})  # its worker ended before it was heard
+    for twice in ([*rows[:at], earlier, *rows[at:]], [*rows[:at + 1], earlier, *rows[at + 1:]]):
+        assert {one.text for one in read_texts(twice, "") if "SITE.NAMES" in one.name} == {"KEYS 1\nKEYS 2"}
+    monkeypatch.setattr("rosetta.goals.reads.utc_now", lambda: "2099-01-01T00:00:00Z")
+    look = Reads(rig.sources, rig.log, rig.task, "SYSA", rig.worker.limits).tools()["dataset_read"].run
+    assert asyncio.run(look({"dataset": "SITE.NAMES"}, "c1")) == tool_texts(rig)[1] and len(site.asked) == 1 and len(rig.rows()) == len(rows)
+
+
 def test_the_site_map_names_a_project_to_a_goal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.test_answer_tools import _GitLab
 
