@@ -200,6 +200,24 @@ def test_output_is_byte_deterministic(tmp_path):
     assert a.path.read_bytes() == b.path.read_bytes()
 
 
+def test_the_bytes_are_those_of_the_plain_way_to_write_each_line(tmp_path, monkeypatch, capsys):
+    (tmp_path / "HOUSE-DRAFT-GUIDE.md").write_text(GUIDE, encoding="utf-8")
+    plans = [t2p.plan_library(write_library(tmp_path, standard_members()), STEM, TITLE), t2p.plan_markdown(tmp_path / "HOUSE-DRAFT-GUIDE.md")]
+    quick = [t2p.render(plan) for plan in plans]
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(t2p, "PROGRESS_S", 0)
+
+    def plain(_doc, page, placed, _made):
+        for y, line in placed:
+            page.insert_text((t2p.MARGIN, y), line.text, fontname=line.style.font, fontsize=line.style.size)
+    monkeypatch.setattr(t2p, "_place", plain)
+    whole = pymupdf.Document.tobytes
+    monkeypatch.setattr(pymupdf.Document, "tobytes", lambda doc, **options: whole(doc, **options | {"garbage": 4}))
+    assert [t2p.render(plan) for plan in plans] == quick
+    pages = len(quick[0][1])
+    assert f"text_to_pdf: {pages} of {pages} pages written\n" in capsys.readouterr().err
+
+
 def test_creation_date_is_fixed_by_flag_only(tmp_path):
     src = write_library(tmp_path, {"ZZA": macro("ZZA")})
     plan = t2p.plan_library(src, STEM, TITLE)
