@@ -5738,6 +5738,16 @@ async def test_where_the_security_product_decides_no_guess_is_sent_and_held_name
         "It is not tried again for some minutes. Do not try other spellings of it.")
 
 
+@pytest.mark.parametrize(("library", "reads"), [("LAB1.MORE", 1), ("LAB1.SECRET", 0)], ids=["named", "from-nowhere"])
+async def test_every_library_of_a_call_map_must_have_been_named(library: str, reads: int):
+    settings = _guided(zowe_mcp_security_product_decides="datasets", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
+    ask = {"tool": "zos_program_map", "args": {"library": "LAB1.LOAD", "member": "PAY", "libraries": [library]}}
+    asked = Reads()
+    await _run(ScriptedModel(json.dumps(ask), '{"done": true}'), asked, searched=("What does LAB1.LOAD(PAY) call? See LAB1.MORE.",),
+               catalogue=settings.tool_research_tool_names(), settings=settings)
+    assert len(asked.calls) == reads
+
+
 @pytest.mark.parametrize("listing", [True, False], ids=["may-list", "read-only"])
 def test_a_library_read_without_a_member_is_told_to_name_one(listing: bool):
     """The name was right, so no other name is offered for it."""

@@ -306,7 +306,7 @@ class MockDirectory:
         self._datasets = dict(datasets or {})
         self.calls: list[tuple[str, ...] | tuple[str, str, str | None]] = []
 
-    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+    def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         self.calls.append(("list_members", library, prefix))
         if library not in self._listings:
             raise SourceNotFound("no such library")

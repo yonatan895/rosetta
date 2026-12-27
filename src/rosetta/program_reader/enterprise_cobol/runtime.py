@@ -454,7 +454,7 @@ def outside(l: Lift, k: Ins, st: State, target: Expr, prov: set[int], item: Call
         raise Bad("parameters")
     listed = given[0] == "p" and (given[1] != "M" or given[2] in l.p.m.relocs)
     args: Any = [argument(l, st, x, prov) for x in words(l, st, given, prov)] if listed else []
-    item("call", to=("s", name.encode("cp037")), args=args)
+    item("call", to=("s", name.encode("cp037")), args=args, way="open" if target[0] == "ext" else "here")
     l.handed(st, args)
     st.r[15] = ("fn", "RETURN-CODE", ())
 

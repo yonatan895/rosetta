@@ -43,15 +43,21 @@ OPERANDS = re.compile(r"\b(DATASET|FILE|MAP|MAPSET|PROGRAM|TRANSID|QUEUE|QNAME)\
 GOES = re.compile(r"(PERFORM |PROCEDURE |THRU )?P-([0-9A-F]{4,})")
 
 
+HERE, OPEN = "here", "open"
+
+
 class Link(NamedTuple):
     """One statement that leads out of the program. `to`: the name it gives, "" where that is not known; `by`: the field that
-    holds the name, whose first value `to` is then, and of SQL the kind of statement."""
+    holds the name, whose first value `to` is then, and of SQL the kind of statement. `way`: `HERE` where the address of a
+    place in this module is called, `OPEN` where the binder left the name without an address; "" where the name is looked for
+    when the program runs, or is not known."""
 
     how: str
     to: str = ""
     by: str = ""
     at: int = 0
     sure: bool = True
+    way: str = ""
 
 
 def entry(p: Program) -> list[tuple[int, dict[Any, Any]]]:
@@ -131,6 +137,11 @@ class View:
         body = [str(r) for r in self.rows]
         return [x for x in head.program(self.p)[2:] + head.counts(self.p, body) + head.broken(self.l) + head.unseen(self.l) if x.startswith("?")]
 
+    def unread(self) -> bool:
+        """Whether calls or names can be missing: the time was over, or a part stands as instructions."""
+        l = self.l
+        return l.f.cut_short or l.late is not None or l.rest is not None or l.untold > 0 or bool(l.broken)
+
     def limits(self, rows: list[Row]) -> list[str]:
         """why statements of the whole program can be wrong or missing, and what in these lines only the book tells"""
         shown = {r.item.first for r in rows if r.item is not None}
@@ -202,9 +213,9 @@ class View:
             if kind == "call":
                 to = r.item.to
                 if isinstance(to, str):
-                    yield Link("CALL", at=r.at, sure=sure)
+                    yield Link("CALL", by=to, at=r.at, sure=sure, way=HERE if to.endswith(" of the module") else "")
                 elif to[0] == "s":
-                    yield Link("CALL", str(self.t.expr(("s", to[1].rstrip(b"\x40")))).strip("'"), at=r.at, sure=sure)
+                    yield Link("CALL", str(self.t.expr(("s", to[1].rstrip(b"\x40")))).strip("'"), at=r.at, sure=sure, way=getattr(r.item, "way", ""))
                 else:
                     yield from self.by_field("CALL", r.text.split(" ")[1], r, sure)
             elif kind == "sql":

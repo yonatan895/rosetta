@@ -522,8 +522,12 @@ class Text:
             out.append(f" {s.at:06X} {s.length:6} {'; '.join(about)}")
         return out + ([f" ... {len(sections) - SHOWN_MAX} more"] if len(sections) > SHOWN_MAX else [])
 
-    def look(self, sections: Sequence[Section], until: float) -> tuple[list[Section], list[Section]]:
-        """The sections that one overview follows, and those that it has no room or no time for."""
+    def _follow(self, section: Section) -> None:
+        if not self.as_cobol(section.number)[0]:
+            self.flow(section.number)
+
+    def look(self, sections: Sequence[Section], until: float, follow: Callable[[Section], object] | None = None) -> tuple[list[Section], list[Section]]:
+        """The sections that one overview follows, and those that it has no room or no time for. `follow`: what reads one."""
         looked: list[Section] = []
         left: list[Section] = []
         room = FOLLOW_MAX
@@ -534,8 +538,7 @@ class Text:
                 left.append(section)
                 continue
             room -= section.length
-            if not self.as_cobol(section.number)[0]:
-                self.flow(section.number)
+            (follow or self._follow)(section)
             looked.append(section)
         return looked, left
 

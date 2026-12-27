@@ -227,7 +227,7 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
     # Two programs and two lists in one session; the second library is searched and does not have it.
     "program, the call map": ({"library": "PROD.LOAD", "member": "QTSTPGM", "libraries": ["PROD.LOAD.OBJECTS"]}, (
-        "CALL QTSTSUB at QTSTMAIN+000A -> 2", "2. QTSTSUB in PROD.LOAD, called by 1.")),
+        "CALL QTSTSUB, left open, at QTSTMAIN+000A ? -> 2", "2. QTSTSUB in PROD.LOAD, called by 1 ?.")),
     "Java class, the line that failed": ({"path": CLASS_FILE, "line": 212}, ("Line 212 of PayRun.java", "     8 invokeinterface java.util.Map.get(")),
     "Java class not there": ({"path": "/u/pay/None.class"}, (GONE,)),
     "Java class refused": ({"path": SECRET_FILE}, (GONE,)),
