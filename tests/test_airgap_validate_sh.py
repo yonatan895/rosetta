@@ -2323,21 +2323,11 @@ def test_validate_takes_both_gateways_in_oidc_mode(tree):
         assert "oidc mode" in shown
 
 
-def _team_model_key_refusal(name):
-    return (f"E_TEAM_MODEL_KEY: {name}_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-            "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never "
-            f"used for the Team model. Add it, or keep {name}_GATEWAY_ENABLED=false")
-
-
 @pytest.mark.parametrize(("name", "env", "bearer", "message"), [
     ("splunk", _fails("get secret splunk-gw"), None, "Secret 'splunk-gw' not found"),
     ("splunk", _fails("get secret splunk-gw", text=FORBIDDEN), None, "may not read Secret 'splunk-gw'"),
     ("splunk", {"MISSING_KEY": "splunk-mcp-token"}, None, "required Secret key is missing or empty: splunk-mcp-token"),
     ("splunk", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
-    ("splunk", {"MISSING_KEY": "openwebui-llm-api-key"}, None, _team_model_key_refusal("SPLUNK")),
-    # ADR-0010 TD3: a shared key that is present does not stand in for it.
-    ("splunk", {"MISSING_KEY": "openwebui-llm-api-key", "GATEWAY_API_KEY_SECRET_KEY": "shared-key"}, None,
-     _team_model_key_refusal("SPLUNK")),
     ("splunk", {}, "short-secret-7731", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
     ("splunk", {}, SPLUNK_GOOD_BEARER + "\n", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
     ("splunk", {}, SPLUNK_GOOD_BEARER + '"}', "E_SPLUNK_GATEWAY_BEARER_SECRET"),
@@ -2345,7 +2335,6 @@ def _team_model_key_refusal(name):
     ("gitlab", _fails("get secret gitlab-gw", text=FORBIDDEN), None, "may not read Secret 'gitlab-gw'"),
     ("gitlab", {"MISSING_KEY": "gitlab-token"}, None, "required Secret key is missing or empty: gitlab-token"),
     ("gitlab", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
-    ("gitlab", {"MISSING_KEY": "openwebui-llm-api-key"}, None, _team_model_key_refusal("GITLAB")),
     ("gitlab", {}, "short-secret-7731", "E_GITLAB_GATEWAY_BEARER_SECRET"),
     ("gitlab", {}, SPLUNK_GOOD_BEARER + "\n", "E_GITLAB_GATEWAY_BEARER_SECRET"),
 ])

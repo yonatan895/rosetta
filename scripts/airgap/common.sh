@@ -1695,7 +1695,7 @@ describe_splunk_gateway() {
     fi
 }
 
-# Gateway and team-model Secrets, before mutation: key presence plus the bearer
+# Gateway Secrets, before mutation: key presence plus the bearer
 # secret's shape (Open WebUI puts it in a JSON string: >=32 of A-Z a-z 0-9 _ -,
 # no newline). Its bytes travel on a pipe, never argv, a file or output.
 require_splunk_gateway_secrets() {
@@ -1704,14 +1704,6 @@ require_splunk_gateway_secrets() {
         require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token bearer-secret
     else
         require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token
-    fi
-    # Open WebUI's own LiteLLM key for the team model, never the shared
-    # GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3).
-    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ] && [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ]; then
-        _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
-            -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
-        [ "$_own_key" = present ] || die "E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key openwebui-llm-api-key in Secret $GATEWAY_API_KEY_SECRET (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never used for the Team model. Add it, or keep SPLUNK_GATEWAY_ENABLED=false (docs/deploy.md#splunk-gateway-deploy, step 4)"
-        unset _own_key
     fi
     [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] || return 0
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
@@ -1750,21 +1742,13 @@ describe_gitlab_gateway() {
 }
 
 # As require_splunk_gateway_secrets: key presence plus the bearer secret's shape,
-# its bytes on a pipe only; the team model's own LiteLLM key is shared.
+# its bytes on a pipe only.
 require_gitlab_gateway_secrets() {
     [ "${GITLAB_GATEWAY_ENABLED:-false}" = "true" ] || return 0
     if [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ]; then
         require_secret_keys "${GITLAB_GATEWAY_SECRET:-}" gitlab-token bearer-secret
     else
         require_secret_keys "${GITLAB_GATEWAY_SECRET:-}" gitlab-token
-    fi
-    # Open WebUI's own LiteLLM key for the team model, never the shared
-    # GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3).
-    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ] && [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ]; then
-        _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
-            -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
-        [ "$_own_key" = present ] || die "E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key openwebui-llm-api-key in Secret $GATEWAY_API_KEY_SECRET (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never used for the Team model. Add it, or keep GITLAB_GATEWAY_ENABLED=false (docs/deploy.md#gitlab-gateway-deploy, step 4)"
-        unset _own_key
     fi
     [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] || return 0
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0

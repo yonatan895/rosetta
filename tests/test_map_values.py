@@ -2715,10 +2715,10 @@ _DIRECTORY_GROUPS = ["CORP\\docs-admins", "CORP\\Mainframe Team", "צוות מע
 
 
 @pytest.mark.parametrize("source", ["zos", "splunk", "gitlab"])
-def test_group_names_reach_the_values_file_and_both_pods_exactly(monkeypatch, mapper_env, tmp_path, source):
-    """Operator text -> values -> the agent's variable and, for a gateway, the names the Open WebUI
-    pod grants its tool server to; the sign-in role is in no group and is accepted. An admin role
-    that differs from its group only in the separator is refused by the mapper and by the chart."""
+def test_group_names_reach_the_values_file_and_the_agent_exactly(monkeypatch, mapper_env, tmp_path, source):
+    """Operator text -> values -> the agent's variable; the sign-in role is in no group and is
+    accepted. An admin role that differs from its group only in the separator is refused by the
+    mapper and by the chart."""
     key, text = SOURCE_GROUPS[source], ",".join(_DIRECTORY_GROUPS)
     sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users", "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
     _source_env(monkeypatch, tmp_path, source, **sign_in, **{key: text})
@@ -2729,16 +2729,6 @@ def test_group_names_reach_the_values_file_and_both_pods_exactly(monkeypatch, ma
     rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
     assert _pod_env(rendered.stdout, "rag-agent")[key] == text
-    owui = _pod_env(rendered.stdout, "rag-openwebui")
-    if source == "zos":
-        assert "ROSETTA_TOOL_GROUPS" not in owui
-    else:
-        assert json.loads(owui["ROSETTA_TOOL_GROUPS"]) == {source: _DIRECTORY_GROUPS}
-        # Open WebUI grants by group id, which only the pod can look up: the rendered grant is empty
-        # (admins only), never everyone.
-        (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"])
-        assert conn["info"]["id"] == source and conn["config"]["access_grants"] == []
-
     near_miss = ",".join(["CORP/docs-admins", *_DIRECTORY_GROUPS[1:]])
     values["tunables"]["agent"][key] = near_miss
     edited = tmp_path / "near-miss-values.yaml"
@@ -2801,7 +2791,7 @@ def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, m
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
 def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     """Both gateways from airgap.env: each site file reaches its own ConfigMap byte-exact, each
-    Deployment references its own Secret, and Open WebUI lists both tool servers."""
+    Deployment references its own Secret."""
     ca_text = _real_ca("gitlab-root")[0]
     config_file, _ = _gitlab_env(monkeypatch, tmp_path, ca=ca_text, splunk=True)
     r, out = mapper_env()
@@ -2817,10 +2807,6 @@ def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_p
     assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
         "name": "gitlab-gw", "key": "bearer-secret"}
     assert ("Deployment", "rag-splunk-gateway") in docs
-    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
-    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
-    conns = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert [c["info"]["id"] for c in conns] == ["splunk", "gitlab"]
 
 
 def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():

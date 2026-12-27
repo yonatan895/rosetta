@@ -2429,13 +2429,11 @@ def test_team_tools_off_by_default_change_nothing(owui_chart):
     assert _splunk_render(owui_chart, inputs).stdout == _splunk_render(owui_chart, json.loads(json.dumps({**OWUI_ON, **_live_source_values(), "models": inputs["models"], "gateway": inputs["gateway"]}))).stdout
 
 
-def test_splunk_gateway_enabled_adds_its_objects_and_only_touches_open_webui(owui_chart):
+def test_splunk_gateway_enabled_adds_its_objects_and_touches_nothing_else(owui_chart):
     on = _splunk(owui_chart)
     off = run_new_template(merge_values(_splunk_values(splunk={"enabled": False}), {}), chart=owui_chart)
+    assert {key: doc for key, doc in on.items() if key not in SPLUNK_KEYS} == off
     assert set(on) - set(off) == SPLUNK_KEYS
-    changed = {key for key, doc in off.items() if on[key] != doc}
-    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui"),
-                       ("ConfigMap", "rag-openwebui-pipe")}
 
 
 def test_splunk_gateway_workload_contract(owui_chart):
@@ -2483,63 +2481,8 @@ def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
     assert len(sums) == 3
 
 
-def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
-    """ADR-0010 TD1/TD3/TD8: one LiteLLM connection limited to the reasoning model with Open
-    WebUI's own key (ADR-0014 D6); the gateway as an MCP tool server, bearer from the Secret
-    via kubelet expansion, admin-only until tool_grants.py fills its grants; task model empty,
-    tools off."""
-    docs = _splunk(owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["ENABLE_OPENAI_API"]["value"] == "true"
-    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
-    assert env["ENABLE_TOOLS"]["value"] == "false"
-    assert env["ENABLE_OLLAMA_API"]["value"] == "false"
-    assert env["OPENAI_API_BASE_URLS"]["value"] == "https://litellm.example.invalid/v1"
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-    for name in ("TASK_MODEL", "TASK_MODEL_EXTERNAL"):
-        assert env[name]["value"] == ""
-    for name in ("ENABLE_TITLE_GENERATION", "ENABLE_TAGS_GENERATION", "ENABLE_FOLLOW_UP_GENERATION",
-                 "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_SEARCH_QUERY_GENERATION",
-                 "ENABLE_RETRIEVAL_QUERY_GENERATION"):
-        assert env[name]["value"] == "false", name
-    assert env["ROSETTA_SPLUNK_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    # Kubelet expands $(NAME) only for a variable defined earlier in the list.
-    assert order.index("ROSETTA_SPLUNK_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
-    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
-    secret = "0123456789abcdef" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_SPLUNK_GATEWAY_KEY": secret}))
-    assert conn == {
-        "type": "mcp", "url": "http://rag-splunk-gateway:8080/mcp", "path": "",
-        "auth_type": "bearer", "key": secret,
-        "config": {"enable": True, "access_grants": []},
-        "info": {"id": "splunk", "name": "Splunk",
-                 "description": "Read-only Splunk searches from site templates (team gateway)"},
-    }
-    assert secret not in raw
-    # Only the Open WebUI container gets the credentials; the purge sidecar none.
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_SPLUNK_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
-
-
-def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_chart):
-    """ADR-0010 TD3: the shared key never reaches Open WebUI."""
-    docs = _splunk(owui_chart, gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
-    env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    agent = env_map(docs["Deployment", "rag-agent"], "agent")
-    assert agent["LLM_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "api-key"}
-
-
 def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
     docs = _splunk(owui_chart, mode="oidc")
-    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in owui
     gw = env_map(docs["Deployment", "rag-splunk-gateway"], "gateway")
     assert gw["SPLUNK_AUTH_MODE"]["value"] == "oidc"
     assert "SPLUNK_GATEWAY_BEARER_SECRET" not in gw
@@ -2551,22 +2494,22 @@ def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
     assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
 
 
-def test_splunk_gateway_policies_admit_open_webui_only_and_reach_splunk_only(owui_chart):
-    docs = _splunk(owui_chart)
+def test_splunk_gateway_policies_admit_the_agent_only_and_reach_splunk_only(owui_chart):
+    docs = run_new_template(_splunk_tool_values(), chart=owui_chart)
     gw = docs["NetworkPolicy", "rag-splunk-gateway"]
     assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-splunk-gateway"}}
     assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
-    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
-    for labels in ({"app": "rag-agent"}, {"app": "rag-feedback"}, {}):
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-feedback"}, {}):
         assert not policy_allows(gw, "ns", {}, 8080, labels)
-    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
     assert _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 8089)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.11", "TCP", 8089)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "198.51.100.1", "TCP", 4443)
     owui = docs["NetworkPolicy", "rag-openwebui"]
-    assert _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
-    assert _owui_egress_allows(owui, "ns", {}, "198.51.100.1", "TCP", 4443)
+    assert not _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {}, "198.51.100.1", "TCP", 4443)
     assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.10", "TCP", 8089)
     # Rendered whatever networkPolicy.enabled says: it is the gateway's ingress control.
     off = _splunk(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
@@ -2580,28 +2523,6 @@ def test_splunk_gateway_dns_egress_reaches_cluster_dns_only(owui_chart):
     assert not _owui_egress_allows(gw, "ns", {}, "10.0.0.10", "UDP", 53)
     assert not _owui_egress_allows(gw, "other", {}, "10.0.0.10", "UDP", 53)
     assert not _owui_egress_allows(gw, "openshift-dns", {}, "10.0.0.10", "TCP", 8089)
-
-
-def test_open_webui_trusts_the_site_ca_bundle_to_reach_litellm(owui_chart):
-    values = _splunk_values()
-    values["gateway"]["caConfigMapName"] = "site-ca"
-    docs = run_new_template(values, chart=owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["SSL_CERT_FILE"]["value"] == env["REQUESTS_CA_BUNDLE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
-    mounts = {m["name"]: m for m in container_map(dep)["openwebui"]["volumeMounts"]}
-    assert mounts["gateway-ca"] == {"name": "gateway-ca", "mountPath": "/etc/gateway-ca", "readOnly": True}
-    vols = {v["name"]: v for v in dep["spec"]["template"]["spec"]["volumes"]}
-    assert vols["gateway-ca"]["configMap"] == {"name": "site-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]}
-    # Off: the docs front end never mounts the gateway CA (unchanged).
-    off = _splunk_values(splunk={"enabled": False})
-    off["gateway"]["caConfigMapName"] = "site-ca"
-    owui = run_new_template(off, chart=owui_chart)["Deployment", "rag-openwebui"]
-    assert "SSL_CERT_FILE" not in env_map(owui, "openwebui")
-    # With the IdP CA too, the render refuses (one trust file per container).
-    values["openwebui"]["oidc"] = {**values["openwebui"]["oidc"], "caBundle": FAKE_CA}
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0 and "put the IdP CA into it and leave openwebui.oidc.caBundle unset" in r.stderr
 
 
 def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
@@ -2677,14 +2598,11 @@ def test_gitlab_gateway_off_by_default_changes_nothing(owui_chart):
     assert _splunk_render(owui_chart, with_splunk).stdout == _splunk_render(owui_chart, _splunk_values()).stdout
 
 
-def test_gitlab_gateway_alone_adds_its_objects_and_only_touches_open_webui(owui_chart):
+def test_gitlab_gateway_alone_adds_its_objects_and_touches_nothing_else(owui_chart):
     on = _gitlab(owui_chart)
     off = run_new_template(_gitlab_values(gitlab={"enabled": False}), chart=owui_chart)
+    assert {key: doc for key, doc in on.items() if key not in GITLAB_KEYS} == off
     assert set(on) - set(off) == GITLAB_KEYS
-    assert not SPLUNK_KEYS & set(on)
-    changed = {key for key, doc in off.items() if on[key] != doc}
-    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui"),
-                       ("ConfigMap", "rag-openwebui-pipe")}
 
 
 def test_gitlab_gateway_workload_contract(owui_chart):
@@ -2731,60 +2649,7 @@ def test_gitlab_gateway_config_change_rolls_the_pod(owui_chart):
     assert len(sums) == 3
 
 
-GITLAB_CONNECTION_INFO = {"id": "gitlab", "name": "GitLab",
-                          "description": "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"}
-
-
-def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_chart):
-    """ADR-0014 D6 and ADR-0010 TD1/TD3: the same Team model connection as Splunk's, with the
-    GitLab gateway as the one MCP tool server; bearer from the Secret via kubelet expansion."""
-    docs = _gitlab(owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["ENABLE_OPENAI_API"]["value"] == "true"
-    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
-    assert env["ENABLE_TOOLS"]["value"] == "false"
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-    assert env["TASK_MODEL_EXTERNAL"]["value"] == ""
-    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in env
-    assert env["ROSETTA_GITLAB_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    assert order.index("ROSETTA_GITLAB_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
-    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
-    secret = "fedcba9876543210" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_GITLAB_GATEWAY_KEY": secret}))
-    assert conn == {
-        "type": "mcp", "url": "http://rag-gitlab-gateway:8080/mcp", "path": "",
-        "auth_type": "bearer", "key": secret,
-        "config": {"enable": True, "access_grants": []},
-        "info": GITLAB_CONNECTION_INFO,
-    }
-    assert secret not in raw
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
-
-
-@pytest.mark.parametrize("values", [_splunk_values, _gitlab_values], ids=["splunk", "gitlab"])
-@pytest.mark.parametrize("mode", ["bearer", "oidc"])
-def test_one_gateway_keeps_the_one_team_connection(owui_chart, values, mode):
-    """One gateway on: the single connection entry, model id prefix and direct Secret reference
-    stay as they were; the per-gateway entries are for several gateways only."""
-    env = env_map(run_new_template(values(mode), chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
-    assert "ROSETTA_TEAM_MODEL_KEY" not in env
-    assert env["OPENAI_API_BASE_URLS"] == {"name": "OPENAI_API_BASE_URLS", "value": "https://litellm.example.invalid/v1"}
-    assert env["OPENAI_API_KEYS"] == {"name": "OPENAI_API_KEYS", "valueFrom": {
-        "secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-
-
-def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_chart):
-    """Splunk and GitLab together: each gateway's objects are those it renders alone, Open WebUI
-    lists both tool servers (Splunk first) under one grant, and reaches both gateways. Each tool
-    set gets its own Team model id (ADR-0010 TD1, ADR-0011 D4): one connection entry per gateway
-    to the same LiteLLM endpoint, with the same own key and the reasoning model only."""
+def test_both_gateways_keep_the_objects_that_each_renders_alone(owui_chart):
     both = _gitlab(owui_chart, splunk=True)
     splunk_alone = _splunk(owui_chart)
     gitlab_alone = _gitlab(owui_chart)
@@ -2793,47 +2658,10 @@ def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_cha
     for key in GITLAB_KEYS:
         assert both[key] == gitlab_alone[key], key
     assert set(both) - set(splunk_alone) == GITLAB_KEYS
-    dep = both["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
-    for name in ("ROSETTA_SPLUNK_GATEWAY_KEY", "ROSETTA_GITLAB_GATEWAY_KEY"):
-        assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
-    # v0.13.4 pairs keys with URLs by position and gives a missing key the empty string, so the
-    # own key is one Secret reference, defined first, and repeated by kubelet expansion.
-    assert env["ROSETTA_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert order.index("ROSETTA_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
-    assert "valueFrom" not in env["OPENAI_API_KEYS"]
-    own_key = "sk-own-" + "k" * 32
-    urls = env["OPENAI_API_BASE_URLS"]["value"].split(";")
-    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"ROSETTA_TEAM_MODEL_KEY": own_key}).split(";")
-    configs = json.loads(env["OPENAI_API_CONFIGS"]["value"])
-    assert urls == ["https://litellm.example.invalid/v1"] * 2 and api_keys == [own_key] * 2
-    assert configs == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-splunk"},
-        "1": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-gitlab"}}
-    assert own_key not in json.dumps(both["Deployment", "rag-openwebui"])
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
-    keys = {"ROSETTA_SPLUNK_GATEWAY_KEY": "s" * 40, "ROSETTA_GITLAB_GATEWAY_KEY": "g" * 40}
-    conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
-    assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [
-        ("splunk", "http://rag-splunk-gateway:8080/mcp", "s" * 40),
-        ("gitlab", "http://rag-gitlab-gateway:8080/mcp", "g" * 40),
-    ]
-    assert conns[0]["config"] == conns[1]["config"]
-    owui = both["NetworkPolicy", "rag-openwebui"]
-    for app in ("rag-splunk-gateway", "rag-gitlab-gateway"):
-        assert _owui_egress_allows(owui, "ns", {"app": app}, "10.0.0.9", "TCP", 8080), app
-    assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
 
 
 def test_gitlab_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
     docs = _gitlab(owui_chart, mode="oidc")
-    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "ROSETTA_GITLAB_GATEWAY_KEY" not in owui
     gw = env_map(docs["Deployment", "rag-gitlab-gateway"], "gateway")
     assert gw["GITLAB_AUTH_MODE"]["value"] == "oidc"
     assert "GITLAB_GATEWAY_BEARER_SECRET" not in gw
@@ -2845,15 +2673,15 @@ def test_gitlab_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart
     assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
 
 
-def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owui_chart):
-    docs = _gitlab(owui_chart)
+def test_gitlab_gateway_policies_admit_the_agent_only_and_reach_gitlab_only(owui_chart):
+    docs = run_new_template(_gitlab_tool_values(), chart=owui_chart)
     gw = docs["NetworkPolicy", "rag-gitlab-gateway"]
     assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-gitlab-gateway"}}
     assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
-    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
-    for labels in ({"app": "rag-agent"}, {"app": "rag-splunk-gateway"}, {}):
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-splunk-gateway"}, {}):
         assert not policy_allows(gw, "ns", {}, 8080, labels)
-    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
     assert _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.31", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 22)
@@ -2862,8 +2690,7 @@ def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owu
         assert _owui_egress_allows(gw, ns, {}, "10.0.0.10", "UDP", 53)
     assert not _owui_egress_allows(gw, "ns", {}, "10.0.0.10", "UDP", 53)
     owui = docs["NetworkPolicy", "rag-openwebui"]
-    assert _owui_egress_allows(owui, "ns", {"app": "rag-gitlab-gateway"}, "10.0.0.9", "TCP", 8080)
-    assert not _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {"app": "rag-gitlab-gateway"}, "10.0.0.9", "TCP", 8080)
     assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
     off = _gitlab(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
     assert ("NetworkPolicy", "rag-gitlab-gateway") in off
@@ -3442,29 +3269,6 @@ def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_cha
     assert not policy_allows(policy, "ns", {}, 8080, {"app": "rag-openwebui"})
 
 
-def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operators_names(owui_chart):
-    """With the LiteLLM addresses set the server starts through tool_grants.py, with the arguments it
-    has without one, and gets each gateway's own group names exactly (a domain-qualified name with a
-    space included); the script is mounted where the command runs it and a change of it rolls the pod."""
-    values = _gitlab_values(splunk=True)
-    values["openwebui"]["oidc"].update(allowedRoles="CORP\\staff", adminRoles="CORP\\leads")
-    values["tunables"]["agent"].update(SPLUNK_TOOL_GROUPS="CORP\\ops tools,CORP\\leads", GITLAB_TOOL_GROUPS="CORP\\leads")
-    docs = run_new_template(values, chart=owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    server = container_map(dep)["openwebui"]
-    assert server["command"] == ["python3", "-I", "/opt/rosetta/openwebui/tool_grants.py"]
-    assert server["args"] == container_map(_owui(owui_chart)["Deployment", "rag-openwebui"])["openwebui"]["args"]
-    env = env_map(dep, "openwebui")
-    assert json.loads(env["ROSETTA_TOOL_GROUPS"]["value"]) == {
-        "splunk": ["CORP\\ops tools", "CORP\\leads"], "gitlab": ["CORP\\leads"]}
-    assert env_map(docs["Deployment", "rag-agent"])["SPLUNK_TOOL_GROUPS"]["value"] == "CORP\\ops tools,CORP\\leads"
-    script = (CHART / "files" / "openwebui" / "tool_grants.py").read_text(encoding="utf-8")
-    assert docs["ConfigMap", "rag-openwebui-pipe"]["data"]["tool_grants.py"] == script
-    assert {"name": "pipe", "mountPath": "/opt/rosetta/openwebui", "readOnly": True} in server["volumeMounts"]
-    assert dep["spec"]["template"]["metadata"]["annotations"]["checksum/tool-grants"] == (
-        hashlib.sha256(script.encode()).hexdigest())
-
-
 # --- Tool-directed research (ADR-0017 D10): default off ---
 
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
@@ -3832,9 +3636,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
                                                  gateway={"config": json.dumps(marked)}), chart=owui_chart)
     assert json.loads(alone["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {}
     policy = on["NetworkPolicy", "rag-splunk-gateway"]
-    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
-        assert policy_allows(policy, "ns", {}, 8080, labels)
-    for labels in ({"app": "rag-feedback"}, {}):
+    assert policy_allows(policy, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-feedback"}, {}):
         assert not policy_allows(policy, "ns", {}, 8080, labels)
     assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
     assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
@@ -3914,13 +3717,11 @@ def test_gitlab_reads_make_the_agent_the_gateways_second_caller(owui_chart, monk
         "GITLAB_GATEWAY_AGENT_SECRET": {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": GITLAB_AGENT_REF}}
     assert {n: e for n, e in env.items() if n in env_off} == env_off
     policy = on["NetworkPolicy", "rag-gitlab-gateway"]
-    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
-        assert policy_allows(policy, "ns", {}, 8080, labels)
-    for labels in ({"app": "rag-feedback"}, {}):
+    assert policy_allows(policy, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-feedback"}, {}):
         assert not policy_allows(policy, "ns", {}, 8080, labels)
     assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
     assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
-    assert not policy_allows(off["NetworkPolicy", "rag-gitlab-gateway"], "ns", {}, 8080, {"app": "rag-agent"})
     assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["egress"]
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_GITLAB_URL", "REQUEST_DEADLINE_S"):
         monkeypatch.setenv(name, agent[name]["value"])

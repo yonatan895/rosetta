@@ -4085,11 +4085,9 @@ def test_splunk_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
     log = _helm_log(tree)
     flat = log.replace("\n", " ")
-    # Key presence (go-template) for both keys, Open WebUI's LiteLLM key, then
-    # the bearer secret's shape, all before the release.
+    # Key presence (go-template) for both keys, then the bearer secret's shape, all before the release.
     for key in ("splunk-mcp-token", "bearer-secret"):
         assert f'get secret splunk-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
-    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
     assert flat.index("jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
     assert log.index("deploy/rag-splunk-gateway") > log.index("upgrade")
     _assert_bearer_never_shown(tree, r)
@@ -4142,28 +4140,6 @@ def test_missing_splunk_gateway_secret_key_blocks_before_mutation(tree, key):
     assert r.returncode != 0
     assert f"required Secret key is missing or empty: {key}" in r.stderr
     assert "upgrade" not in _helm_log(tree)
-
-
-@pytest.mark.parametrize("shared", [
-    "api-key",  # a shared key present: the input a shortcut would wrongly pass
-])
-def test_the_team_model_needs_open_webuis_own_key_even_with_a_shared_key(tree, shared):
-    """ADR-0010 TD3: even with a shared
-    GATEWAY_API_KEY_SECRET_KEY (present in the Secret), a missing
-    openwebui-llm-api-key refuses before mutation; present, the render reads it."""
-    extra = {"GATEWAY_API_KEY_SECRET_KEY": shared}
-    r = _splunk_deploy(tree, ("MISSING_KEY", "openwebui-llm-api-key"), **extra)
-    assert r.returncode != 0
-    assert ("E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-            "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
-    assert "upgrade" not in _helm_log(tree)
-    r = _splunk_deploy(tree, **extra)
-    assert r.returncode == 0, r.stderr
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    owui = next(d for d in yaml.safe_load_all(rendered)
-                if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-openwebui")
-    env = {e["name"]: e for e in owui["spec"]["template"]["spec"]["containers"][0]["env"]}
-    assert env["OPENAI_API_KEYS"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "openwebui-llm-api-key"}
 
 
 @pytest.mark.parametrize("raw", [
@@ -4290,8 +4266,10 @@ def _assert_refused_before_the_first_write(tree, r):
 
 
 def _granted_groups(tree):
-    """The groups the Open WebUI pod grants each Team model's tool server to, at its start."""
-    return json.loads(_deployment_env(tree, "rag-openwebui", "openwebui")["ROSETTA_TOOL_GROUPS"])
+    """The groups the agent permits each gateway's source to."""
+    env = _deployment_env(tree, "rag-agent", "agent")
+    return {source: env[f"{source.upper()}_TOOL_GROUPS"].split(",") for source in ("splunk", "gitlab")
+            if env.get(f"{source.upper()}_TOOL_GROUPS")}
 
 
 def test_a_splunk_gateway_without_its_groups_key_fails_before_any_mutation(tree):
@@ -4387,7 +4365,6 @@ def test_gitlab_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
     flat = log.replace("\n", " ")
     for key in ("gitlab-token", "bearer-secret"):
         assert f'get secret gitlab-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
-    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
     assert flat.index("get secret gitlab-gw -o jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
     assert log.index("deploy/rag-gitlab-gateway") > log.index("upgrade")
     assert "deploy/rag-splunk-gateway" not in log
@@ -4416,57 +4393,6 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     _assert_bearer_never_shown(tree, r)
 
 
-TEAM_MODELS_NOTICE = (
-    "==> Notice: both team gateways are on, so each tool set has its own Team model: "
-    "team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with "
-    "its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see "
-    "model rows, so this line prints every time")
-
-
-def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_one_fixed_line(tree):
-    """Deploy cannot see Open WebUI's model rows, so with both gateways on it names the admin step at
-    every deploy: one fixed line, before any cluster change, whose two ids are the chart's own."""
-    r = _gitlab_deploy(tree, splunk=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
-    # Beside it, only each gateway's own line speaks of a Team model.
-    named = [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line]
-    assert [line.split(" on: ")[0] for line in named] == ["==> Splunk gateway", "==> GitLab gateway", TEAM_MODELS_NOTICE]
-    assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
-        "==> z/OS reads ")
-    # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    value = re.search(r"- name: OPENAI_API_CONFIGS\n\s+value: (.+)\n", rendered)
-    assert value, "no OPENAI_API_CONFIGS in the render"
-    configs = json.loads(json.loads(value.group(1)))
-    assert sorted(c["prefix_id"] for c in configs.values()) == ["team-gitlab", "team-splunk"]
-    reasoning = dict(_gitlab_env(tree, splunk=True))["LLM_MODEL_REASONING"]
-    assert reasoning not in TEAM_MODELS_NOTICE
-    for config in configs.values():
-        assert config["model_ids"] == [reasoning]
-        assert f"{config['prefix_id']}.<LLM_MODEL_REASONING>" in TEAM_MODELS_NOTICE
-    assert re.findall(r"team[a-z-]*\.<[A-Z_]+>", TEAM_MODELS_NOTICE) == [
-        "team-splunk.<LLM_MODEL_REASONING>", "team-gitlab.<LLM_MODEL_REASONING>"]
-    # The next ordinary deploy prints it again: nothing records that the step was done.
-    again = _gitlab_deploy(tree, splunk=True)
-    assert again.returncode == 0, again.stderr
-    assert again.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
-
-
-@pytest.mark.parametrize("gateways", [
-    "splunk",  # one gateway: its single Team model line only
-    "gitlab",  # the other gateway alone
-])
-def test_one_team_gateway_or_none_prints_no_team_models_line(tree, gateways):
-    """With one gateway the Team model id is the single `team.<model>` as before, and the deploy's
-    output keeps its lines: the both-gateways line is for both gateways only."""
-    r = {"splunk": lambda: _splunk_deploy(tree), "gitlab": lambda: _gitlab_deploy(tree)}[gateways]()
-    assert r.returncode == 0, r.stderr
-    assert "both team gateways" not in r.stdout + r.stderr
-    assert "team-splunk." not in r.stdout + r.stderr and "team-gitlab." not in r.stdout + r.stderr
-    assert not [line for line in r.stdout.splitlines() if line.startswith("==> Notice:") and "Team model" in line]
-
-
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
     r = _gitlab_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-gitlab-gateway"))
     assert r.returncode != 0
@@ -4488,15 +4414,11 @@ def test_gitlab_gateway_oidc_mode_reads_no_bearer_secret(tree):
     assert "gitlab-token" in log and "bearer-secret" not in log
 
 
-@pytest.mark.parametrize("key", ["gitlab-token", "bearer-secret", "openwebui-llm-api-key"])
+@pytest.mark.parametrize("key", ["gitlab-token", "bearer-secret"])
 def test_missing_gitlab_gateway_secret_key_blocks_before_mutation(tree, key):
     r = _gitlab_deploy(tree, ("MISSING_KEY", key))
     assert r.returncode != 0
-    if key == "openwebui-llm-api-key":
-        assert ("E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
-                "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
-    else:
-        assert f"required Secret key is missing or empty: {key}" in r.stderr
+    assert f"required Secret key is missing or empty: {key}" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 
@@ -5259,7 +5181,6 @@ def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
     for source in ("SPLUNK", "GITLAB"):
         assert (f"permitted to the groups in {source}_TOOL_GROUPS; Team model off (TEAM_MODEL_EGRESS_CIDRS empty): "
                 "only the agent calls the gateway; ") in r.stdout, source
-    assert "each tool set has its own Team model" not in r.stdout
     assert "openwebui-llm-api-key" not in _helm_log(tree)
     assert "TOOL_SERVER_CONNECTIONS" not in _deployment_env(tree, "rag-openwebui", "openwebui")
 

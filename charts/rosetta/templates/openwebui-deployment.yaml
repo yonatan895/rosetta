@@ -10,7 +10,6 @@ the nginx allow-list sidecar `proxy` (8443) is the pod's one listener.
 {{- $o := .Values.openwebui }}
 {{- $idpCA := $o.oidc.caBundle }}
 {{- $turn := int (include "rosetta.longestTurnSeconds" .) }}
-{{- $teamGateways := ternary (include "rosetta.teamGateways" . | fromJsonArray) list (not (empty (include "rosetta.teamModels" .))) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,9 +35,6 @@ spec:
       annotations:
         checksum/proxy-config: {{ include "rosetta.openwebuiProxyConf" . | sha256sum | quote }}
         checksum/purge-chats: {{ .Files.Get "files/openwebui/purge_chats.py" | sha256sum | quote }}
-        {{- if $teamGateways }}
-        checksum/tool-grants: {{ .Files.Get "files/openwebui/tool_grants.py" | sha256sum | quote }}
-        {{- end }}
         {{- if $idpCA }}
         checksum/idp-ca: {{ printf "%s%s" $idpCA (.Files.Get "files/openwebui/ca_trust.py") | sha256sum | quote }}
         {{- end }}
@@ -96,13 +92,7 @@ spec:
             capabilities:
               drop: [ALL]
           workingDir: /app/backend
-          {{- if $teamGateways }}
-          # Fills the Team tool servers' grants from the operator's group names, then
-          # becomes the same server.
-          command: [python3, -I, /opt/rosetta/openwebui/tool_grants.py]
-          {{- else }}
           command: [python3, -m, uvicorn]
-          {{- end }}
           args:
             - open_webui.main:app
             - --host
@@ -228,10 +218,8 @@ spec:
               value: "false"
             # Answers only through the agent (V2): no model connections, no
             # user tools, the Pipe Function is the only extension.
-            {{- /* Team tools (below) add one connection and their tool servers,
-            for Team models only; a template comment keeps the default render unchanged. */}}
             - name: ENABLE_OPENAI_API
-              value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
+              value: "false"
             - name: ENABLE_OLLAMA_API
               value: "false"
             # v0.13.4 probes host.docker.internal:11434/12434 at first start unless the
@@ -241,7 +229,7 @@ spec:
             # v0.13.4 dropped the direct-connection switches; their successor Tether has
             # none, so the proxy refuses /api/v1/tether and /api/v1/auths/sessions (E1).
             - name: ENABLE_TOOL_SERVERS
-              value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
+              value: "false"
             - name: ENABLE_TOOLS
               value: "false"
             # v0.13.x features pinned off: auto tool permissions and tool search call an
@@ -407,77 +395,6 @@ spec:
             # stored model id is gone use it.
             - name: DEFAULT_MODELS
               value: "mainframe_rag_docs.standard"
-            {{- if $teamGateways }}
-            {{- if eq (len $teamGateways) 1 }}
-            # Team tools (ADR-0010 TD1/TD3): one LiteLLM connection limited to the
-            # reasoning model (admin-only until granted) with Open WebUI's own key, and
-            # the gateways as MCP tool servers. The Docs models stay tool-free.
-            - name: OPENAI_API_BASE_URLS
-              value: {{ .Values.models.reasoning.baseUrl | quote }}
-            - name: OPENAI_API_KEYS
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.gateway.apiKeySecretName }}
-                  key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
-            - name: OPENAI_API_CONFIGS
-              value: {{ dict "0" (dict "enable" true "model_ids" (list .Values.models.reasoning.model) "prefix_id" "team") | toJson | quote }}
-            {{- else }}
-            {{- /* Several gateways: one connection entry per gateway, so each tool set has
-            its own Team model id (team-<gateway>.<reasoning model>). v0.13.4 pairs keys
-            with URLs by position and gives a missing key the empty string, so the one
-            Secret key is repeated through a dependent variable. */}}
-            {{- $teamUrls := list }}
-            {{- $teamKeys := list }}
-            {{- $teamConfigs := dict }}
-            {{- range $i, $g := $teamGateways }}
-            {{- $teamUrls = append $teamUrls $.Values.models.reasoning.baseUrl }}
-            {{- $teamKeys = append $teamKeys "$(ROSETTA_TEAM_MODEL_KEY)" }}
-            {{- $_ := set $teamConfigs (toString $i) (dict "enable" true "model_ids" (list $.Values.models.reasoning.model) "prefix_id" (printf "team-%s" $g.name)) }}
-            {{- end }}
-            # Team tools (ADR-0010 TD1/TD3, ADR-0011 D4): one Team model per tool set. Each
-            # gateway has its own connection entry to the same LiteLLM endpoint, limited to
-            # the reasoning model (admin-only until granted) with Open WebUI's own key, and
-            # the gateways are MCP tool servers. The Docs models stay tool-free.
-            - name: ROSETTA_TEAM_MODEL_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.gateway.apiKeySecretName }}
-                  key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
-            - name: OPENAI_API_BASE_URLS
-              value: {{ join ";" $teamUrls | quote }}
-            - name: OPENAI_API_KEYS
-              value: {{ join ";" $teamKeys | quote }}
-            - name: OPENAI_API_CONFIGS
-              value: {{ $teamConfigs | toJson | quote }}
-            {{- end }}
-            {{- range $g := $teamGateways }}
-            {{- if eq $g.authMode "bearer" }}
-            # The gateway's bearer secret ({{ ternary "ADR-0014 B1" "ADR-0015 B2" (eq $g.name "gitlab") }}): referenced below as $(...)
-            # inside TOOL_SERVER_CONNECTIONS, which v0.13.4 reads only inline.
-            - name: {{ printf "ROSETTA_%s_GATEWAY_KEY" (upper $g.name) }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $g.secretName }}
-                  key: bearer-secret
-            {{- end }}
-            {{- end }}
-            - name: TOOL_SERVER_CONNECTIONS
-              value: {{ include "rosetta.teamToolServerConnections" . | quote }}
-            # Whom tool_grants.py grants each tool server to, by group name.
-            - name: ROSETTA_TOOL_GROUPS
-              value: {{ include "rosetta.teamToolGroups" . | quote }}
-            # ADR-0010 TD8: the task model for external connections stays empty too.
-            - name: TASK_MODEL_EXTERNAL
-              value: ""
-            {{- if .Values.gateway.caConfigMapName }}
-            # LiteLLM behind the site CA; the render refuses it together with the IdP CA
-            # bundle, which then belongs inside this one.
-            - name: SSL_CERT_FILE
-              value: /etc/gateway-ca/ca-bundle.crt
-            - name: REQUESTS_CA_BUNDLE
-              value: /etc/gateway-ca/ca-bundle.crt
-            {{- end }}
-            {{- end }}
             # Task calls off: the docs model is never a task model (V2).
             - name: TASK_MODEL
               value: ""
@@ -649,11 +566,6 @@ spec:
               mountPath: /etc/rosetta/service-ca
               readOnly: true
             {{- end }}
-            {{- if and $teamGateways .Values.gateway.caConfigMapName }}
-            - name: gateway-ca
-              mountPath: /etc/gateway-ca
-              readOnly: true
-            {{- end }}
         # Allow-list proxy (ADR-0007 E1): the only listener of the pod.
         - name: proxy
           image: {{ include "rosetta.image" (dict "name" "openwebuiProxy" "image" .Values.images.openwebuiProxy) }}
@@ -766,13 +678,5 @@ spec:
             name: rag-openwebui-idp-ca
         - name: ca-trust
           emptyDir: {}
-        {{- end }}
-        {{- if and $teamGateways .Values.gateway.caConfigMapName }}
-        - name: gateway-ca
-          configMap:
-            name: {{ .Values.gateway.caConfigMapName }}
-            items:
-              - key: ca-bundle.crt
-                path: ca-bundle.crt
         {{- end }}
 {{- end }}

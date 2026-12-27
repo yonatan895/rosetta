@@ -203,15 +203,6 @@ spec:
     - Ingress
     - Egress
   ingress:
-    {{- if include "rosetta.teamModels" $ }}
-    - from:
-        - podSelector:
-            matchLabels:
-              app: rag-openwebui
-      ports:
-        - protocol: TCP
-          port: 8080
-    {{- end }}
     {{- if or $agent $gitlabAgent }}
     - from:
         {{- include "rosetta.readerPeers" $ | nindent 8 }}

@@ -646,45 +646,6 @@ true
 {{- end -}}
 
 {{/*
-v0.13.4 reads a bearer key only inline, so it is the dependent-variable reference
-$(ROSETTA_<NAME>_GATEWAY_KEY) and the manifest never holds it. config is always an
-object (null crashes v0.13.4 at start); empty access_grants are admin-only. v0.13.4 grants by
-group id, which the chart cannot know: files/openwebui/tool_grants.py fills the grants at start
-from the group names (rosetta.teamToolGroups).
-*/}}
-{{- define "rosetta.teamToolServerConnections" -}}
-{{- $conns := list -}}
-{{- range $g := (include "rosetta.teamGateways" . | fromJsonArray) -}}
-{{- $bearer := eq $g.authMode "bearer" -}}
-{{- $conns = append $conns (dict
-  "type" "mcp"
-  "url" (printf "http://rag-%s-gateway:8080/mcp" $g.name)
-  "path" ""
-  "auth_type" (ternary "bearer" "system_oauth" $bearer)
-  "key" (ternary (printf "$(ROSETTA_%s_GATEWAY_KEY)" (upper $g.name)) "" $bearer)
-  "config" (dict "enable" true "access_grants" list)
-  "info" (dict "id" $g.name "name" $g.title "description" $g.description)) -}}
-{{- end -}}
-{{- toJson $conns -}}
-{{- end -}}
-
-{{/* Whether Open WebUI calls the gateways itself, for a Team model (ADR-0010): only while the
-     operator gave the LiteLLM addresses that model needs. Without them a gateway has one caller,
-     the agent: no tool server, no model connection and no path from the Open WebUI pod renders. */}}
-{{- define "rosetta.teamModels" -}}
-{{- if and (include "rosetta.teamGateways" . | fromJsonArray) (((.Values.teamTools | default dict).model | default dict).egress | default dict).cidrs -}}true{{- end -}}
-{{- end -}}
-
-{{/* The group names each Team tool server is granted to, by its connection id. */}}
-{{- define "rosetta.teamToolGroups" -}}
-{{- $out := dict -}}
-{{- range $g := (include "rosetta.teamGateways" . | fromJsonArray) -}}
-{{- $_ := set $out $g.name (include "rosetta.toolGroups" (dict "root" $ "source" $g.name "switch" (printf "teamTools.%s.enabled" $g.name)) | fromJsonArray) -}}
-{{- end -}}
-{{- toJson $out -}}
-{{- end -}}
-
-{{/*
 The one owner of the chart's z/OS render refusals (ADR-0012 D3-D7); messages name keys,
 never values. Admin roles are checked too: an admin role alone signs a user in.
 */}}
