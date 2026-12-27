@@ -204,7 +204,9 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "TEAM_MODEL_EGRESS_CIDRS",
         "5bdb9d9",
         ("remove it; Open WebUI has no Team model any more: the docs model reads Splunk and GitLab with the tools in "
-         "TOOL_RESEARCH_TOOLS, for the groups in SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS (docs/deploy.md#one-agent)"),
+         "TOOL_RESEARCH_TOOLS, for the groups in SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS (docs/deploy.md#one-agent). "
+         "Open WebUI no longer trusts the bundle in GATEWAY_CA_CONFIGMAP either: if the CA of your identity provider "
+         "was only there, name it in OPENWEBUI_IDP_CA_FILE, or nobody can sign in"),
     ),
     ("TEAM_MODEL_EGRESS_PORT", "5bdb9d9", "remove it with TEAM_MODEL_EGRESS_CIDRS"),
     (

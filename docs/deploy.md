@@ -2383,14 +2383,17 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
 1. *Remove eight keys:* `TEAM_MODEL_EGRESS_CIDRS`, `TEAM_MODEL_EGRESS_PORT`, and of each gateway `*_GATEWAY_AUTH_MODE`,
    `*_GATEWAY_IDP_EGRESS_CIDRS` and `*_GATEWAY_IDP_EGRESS_PORT`. While one is set, `airgap:validate` and `airgap:deploy` stop
    before any change and name it.
-2. *For each gateway that is on,* list a tool that reads through it and set its keys ([Splunk](#owui-splunk-search),
+2. *The CA of your identity provider.* With Team models on and `GATEWAY_CA_CONFIGMAP` set, Open WebUI trusted that bundle for
+   the sign-in too, and the earlier release refused `OPENWEBUI_IDP_CA_FILE` beside it. It no longer reads the bundle. When a CA
+   of your own issued the provider's certificate, set `OPENWEBUI_IDP_CA_FILE`, or nobody can sign in.
+3. *For each gateway that is on,* list a tool that reads through it and set its keys ([Splunk](#owui-splunk-search),
    [GitLab](#owui-gitlab-reads)). When only the Team model used it, this means [tool research](#owui-tool-research) for the first
    time, and for Splunk the long answer check. Until then set `*_GATEWAY_ENABLED=false`.
-3. *Splunk templates:* those without `offer_to_agent` are offered to nobody. [Mark](team-tools.md#splunk-agent-templates) the ones
+4. *Splunk templates:* those without `offer_to_agent` are offered to nobody. [Mark](team-tools.md#splunk-agent-templates) the ones
    that people need.
-4. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
-   `airgap:validate` says so.
-5. *Tell the members:* they ask Rosetta. An old chat with a Team model stays readable and goes on with the default model.
+5. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
+   `airgap:validate` says so. Leave them in until the release is accepted.
+6. *Tell the members:* they ask Rosetta. An old chat with a Team model stays readable and goes on with the default model.
 
 **After it,** once the release is accepted. Until then keep the Secret keys, because the way back needs them.
 
@@ -2400,8 +2403,10 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
    `GATEWAY_API_KEY_SECRET`.
 3. Take `bearer-secret` and `token-exchange-client-secret` out of the gateways' Secrets.
 
-**Way back.** Deploy the earlier release from its own folder with its own `airgap.env`. The Team models answer again when their
-rows and the Secret keys are still there.
+**Way back.** Deploy the earlier release from its own folder with its own `airgap.env` and its own copies of the files that it
+names. The new `airgap.env` does not fit it: a gateway without its retired keys, `OPENWEBUI_IDP_CA_FILE` beside a Team model, or
+a key that only the new release knows, each stops it before any change. With `oidc` a gateway's file needs its `auth` block. The
+Team models answer again when their rows and the Secret keys are still there.
 
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)

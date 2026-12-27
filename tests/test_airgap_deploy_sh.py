@@ -4136,6 +4136,8 @@ def test_a_key_of_the_team_model_refuses_before_mutation(tree):
     for key in ("SPLUNK_GATEWAY_AUTH_MODE", "TEAM_MODEL_EGRESS_CIDRS"):
         assert f"{key} (retired in " in r.stderr
     assert "docs/deploy.md#one-agent" in r.stderr and "198.51.100" not in r.stderr
+    # That release trusted GATEWAY_CA_CONFIGMAP for the sign-in too, and refused OPENWEBUI_IDP_CA_FILE beside it.
+    assert "name it in OPENWEBUI_IDP_CA_FILE, or nobody can sign in" in r.stderr
     _assert_refused_before_the_first_write(tree, r)
 
 
