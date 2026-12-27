@@ -605,7 +605,11 @@ def test_a_goals_block_may_keep_reads_and_name_a_served_model_whose_window_then_
 
 @pytest.mark.parametrize(("window", "thinking"), [(65_536, 8_192), (262_144, 8_192), (400_000, 0), (1_000_000, 65_536)])
 def test_the_bastion_and_the_worker_agree_on_the_highest_trigger(window, thinking):
-    assert model_config.task_compact_most(window, thinking) == Limits(window=window, thinking=thinking).fits
+    limits = Limits(window=window, thinking=thinking)
+    assert model_config.task_compact_most(window, thinking) == limits.fits
+    settings = Settings(_env_file=None, llm_base_url="http://model/v1", llm_api_key="k", llm_model_reasoning="m", llm_max_model_len=1_048_576,
+                        llm_goal_window_tokens=window, llm_thinking_reserve_tokens_complex=thinking)
+    assert service.GoalModel(settings, None)._answer == limits.answer, "in a smaller window the answers are shorter too"
 
 
 def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):

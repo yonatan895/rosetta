@@ -1605,12 +1605,12 @@ def task_compact_most(window: int, thinking: int) -> int:
 @rule
 def require_task_window_fits(keys: Keys) -> Iterator[str]:
     """The start-up rules of the goals' worker for a model's LLM_GOAL_WINDOW_TOKENS and LLM_GOAL_COMPACT_AT_TOKENS. Unset checks nothing."""
-    window, served = keys["LLM_GOAL_WINDOW_TOKENS"], keys["LLM_MAX_MODEL_LEN"]
+    window, served, at = keys["LLM_GOAL_WINDOW_TOKENS"], keys["LLM_MAX_MODEL_LEN"], keys["LLM_GOAL_COMPACT_AT_TOKENS"]
     if window > served:
         yield f"LLM_GOAL_WINDOW_TOKENS must be at most {served}, which is LLM_MAX_MODEL_LEN"
         return
     most = task_compact_most(window or min(served, 262_144), keys["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
-    if keys["LLM_GOAL_COMPACT_AT_TOKENS"] > most:
+    if at and at > most:
         yield (f"LLM_GOAL_COMPACT_AT_TOKENS must be at most {most}: the window of a goal less the longest answer, the results of one step and "
                "a summary")
 
