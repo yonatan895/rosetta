@@ -322,10 +322,10 @@ class _Follower:
             a, b = regs[r1], self.read(regs, second, 2 if name in ("AH", "SH") else 4)
             if b:
                 out[r1] = less(a, b) if name[0] == "S" else added(a, b) or added(b, a)
-        elif name in ("SLL", "SRL") and (held := regs[r1]) and held[0] == "is" and held[1] >= 0 and not second.base:
+        elif name in ("SLL", "SRL") and (held := regs[r1]) and held[0] in NUMBERS and held[1] >= 0 and not second.base:
             by = second.displacement % 64
             n = held[1] << by if name == "SLL" else held[1] >> by
-            out[r1] = ("is", (n & 0xFFFFFFFF ^ 1 << 31) - (1 << 31))
+            out[r1] = (held[0], (n & 0xFFFFFFFF ^ 1 << 31) - (1 << 31))
         elif name in ("LA", "LAY", "LAE", "LAEY"):
             value, loose = address(regs, second)
             out[r1] = None if loose else value
@@ -365,8 +365,8 @@ class _Follower:
         """OR of two values: numbers, or an address with a flag or the addressing mode put in front of it."""
         if a is None or b is None:
             return None
-        if a[0] == b[0] == "is":
-            return ("is", a[1] | b[1])
+        if a[0] in NUMBERS and b[0] in NUMBERS:
+            return ("is" if a[0] == b[0] == "is" else "was", a[1] | b[1])
         for place, flag in ((a, b), (b, a)):
             if place[0] in ("at", "ext") and flag[0] in NUMBERS and not flag[1] & 0xFFFFFF:
                 return place
