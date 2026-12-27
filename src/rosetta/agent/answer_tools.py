@@ -1854,13 +1854,15 @@ async def run_tool_research(
                 # Once only: no z/OS tool is offered after it.
                 asks_which = "system_not_known" in turned_down and "system_not_known" not in earlier_stops
                 # Once in a turn without a key too: the next prompt says so, and a search finds the path.
-                supposed = "project_not_named" in turned_down and "project_not_named" not in earlier_stops
+                # A trap beside it, or anything else that is never planned again, ends the loop all the same.
+                supposed = ("project_not_named" in turned_down and "project_not_named" not in earlier_stops
+                            and all(reason in REPLANNED for reason in turned_down))
                 earlier_stops.update(turned_down)
                 if brought_back or asks_which or _planned_again(step, turned_down):
                     continue
                 if supposed:
                     no_call.append((step, "project_not_named"))
-                    pending = "project_not_named"
+                    pending = turned_down[0]
                     continue
                 return _finish(turned_down[0], True)
             in_a_row = False
