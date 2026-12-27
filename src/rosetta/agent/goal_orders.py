@@ -68,6 +68,8 @@ _BARE_STOP: Final = re.compile(
     r"|עכשיו|מיד|בבקשה|(?:את )?(?:זה|הכול|הכל|ה?משימה|התוכנית)))*")
 _BEGINS_STOP: Final = re.compile(rf"{_STOP}(?!\w).*")
 _GOES_ON: Final = re.compile(rf"{GOES_ON.upper()}|CONTINUE|RESUME|CARRY ON|המשך|המשיכי|ת?משיך|ת?משיכי")
+# "Cancel: what does it do?" asks what the word means.
+_ASKS_OF_IT: Final = re.compile(rf"(?:{_STOP}|{_GOES_ON.pattern})\s*[:\-–—]\s*(?:WHAT|WHICH|WHO|WHEN|WHERE|WHY|HOW|מה|מי|מתי|איפה|היכן|למה|מדוע|איך|כיצד|האם)\b.*")
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
 _ITEM: Final = re.compile(r"\s*(?:(?:[-*>]|\d+\.)\s+)?")
 
@@ -199,7 +201,8 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
         return None
     # A held-back test may stand in a message that brings tests, whatever signs it holds, so no model reads it.
     brings, asked = proposal.holds_tests(message), program_orders.asks(message, _is_order)
-    first = program_orders.opening(said[0], asked)
+    of_the_word = asked and _ASKS_OF_IT.fullmatch(job_orders.plain(program_orders.one_mark(said[0]))) is not None
+    first = "" if of_the_word else program_orders.opening(said[0], asked)
     alone = len(said) == 1 and not asked and len(said[0]) <= SHORT_CHARS
     stops = _BARE_STOP.fullmatch(first) is not None
     newest, above = shown[0], _shown(before[-1:])  # of the whole chat, and of the answer right above

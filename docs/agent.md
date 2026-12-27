@@ -2227,7 +2227,7 @@ more than 133 characters fails its test, where its end was cut off before and no
   never by the model that answers from the manuals. Where several tasks wait, each stands there under its name, and so does the single program that came last.
 - **Two things need no code:** right under a question of a task, every message but a question is its answer; and `stop` or its like in words alone stops the task whose page came last, as long as that says that it
   works or waits for its turn. With a code a stop is taken with any words behind it.
-- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write.
+- **A question orders nothing:** a question mark of any script in its user's own words, wherever it stands, keeps a message from agreeing, stopping, deleting and going on, for tasks and for single programs. An order in it gets the line to write; `Cancel: what does it do?` asks about the word and is answered as a question.
   Own words are all but code, text in double quotation marks or behind `>`, and tests under `tests:`. A goal, a request and an answer may ask. Where an order takes no tests, the answer says that they were not taken and how to send them.
   Orders for [jobs](#zos-jobs) do not follow this rule: `could you …?` is one there.
 - **A proposal is made to be read:** first what the user must decide, each point with the answer that a yes takes, then what the model assumed, both with numbers, then what was read, the files and the tests, and what each rests on. Each
