@@ -222,6 +222,13 @@ def test_storage_is_shown_only_in_a_section_that_was_asked_for_and_passwords_nev
     assert "It can hold data of customers." in told(system.dump(DUMP, "code", address="9B7041E0", asid="44", within_s=5))
 
 
+def test_a_message_in_a_box_of_bars_is_no_storage_in_the_log(zos, user):  # noqa: F811
+    box, row = "03.14.15 JOB04711  | THE SYSTEM GOES DOWN AT 18:00 |", "+000010 1B7041E0  C3E4E2E3 D6D4C5D9  |CUSTOMER|"
+    system = reader(zos, user, Ipcs(FIRST, log=[box, row]), results="spool")
+    log = system.part(system.dump(DUMP, within_s=5).job_id, "LOG", 1, within_s=5)
+    assert box in log.lines and row not in log.lines and log.notes == ("Lines that hold storage of the program are left out.",)
+
+
 def test_a_long_section_is_read_in_pages(zos, user):  # noqa: F811
     system = reader(zos, user, Ipcs({"TRACE": [f"01 0044 008FF0C8  SVC {n:05}" for n in range(300)]}))
     report = system.dump(DUMP, "trace", within_s=5)

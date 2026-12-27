@@ -187,7 +187,7 @@ def dump_page(output: Output, part: Part, number: int, job_id: str) -> tuple[tup
     """The same of a job that read a dump (ADR-0032), or whose kind is not known: without the storage that nobody asked for, and
     without passwords. What stands before the most that is read is shown: every line of it says something by itself."""
     scan = DumpScan(job_id)
-    lines, more, end = _page(output, part, number, scan.add)
+    lines, more, end = _page(output, part, number, scan.logged if part == "LOG" else scan.add)
     over = end is End.CUT and not more
     if over and (part != "LIST" or not lines):
         raise Refused(Reason.TOO_LONG)
@@ -241,10 +241,10 @@ def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     log = output.log()
     missing = tuple(part for part in MADE[kind] if not output.has(part))
     report = replace(report, state=State.READ, reason=None, kind=kind, missing=missing, log_read=log is not None,
-                     steps=log.steps if log else ())
+                     steps=log.steps if log else (), abend=log.abend if log else None)
     stopped = None if log is None else (
-        Reason.CANCELLED if log.cancelled or any(step.abend in CANCELLED for step in log.steps) else
-        Reason.JCL_ERROR if log.jcl_error and not any(step.abend for step in log.steps) else None)
+        Reason.CANCELLED if log.cancelled or CANCELLED.intersection(abends := [log.abend, *(step.abend for step in log.steps)]) else
+        Reason.JCL_ERROR if log.jcl_error and not any(abends) else None)
     if stopped:
         report = _with_text(output, "LOG", report, stopped)
         return replace(report, text=_screened(report.text, cut=report.more)) if kind == "dump" else report

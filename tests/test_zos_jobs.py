@@ -483,7 +483,7 @@ def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_wi
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 107}
+STEPS = {"data_sets": 107, "spool": 108}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -1309,11 +1309,14 @@ def test_an_output_that_goes_between_the_list_and_the_read_is_told_as_missing(zo
      State.READ, Reason.CANCELLED, "was cancelled on SYSA, job JOB04711. Step ASM ended abnormally, code S222."),
     ({"files": [], "log": ["IEF472I DEMOJOBA ASM - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004"]},
      State.READ, Reason.MISSING, "its output of messages are not visible to this service. Step ASM ended abnormally, code S806."),
+    ({"files": [], "log": [], "completion": "ABEND=806"}, State.READ, Reason.MISSING, "The job ended abnormally, code S806. The job's log does not show how step ASM ended."),
+    ({"files": [], "log": [], "completion": "ABEND=U0016"}, State.READ, Reason.MISSING, "The job ended abnormally, code U0016. "),
+    ({"files": LISTED[:1], "log": [], "completion": "ABEND=S222"}, State.READ, Reason.CANCELLED, "was cancelled on SYSA, job JOB04711. The job ended abnormally, code S222."),
     ({"files": LISTED, "status": "HELD", "completion": "", "done": False}, State.LATE, Reason.HELD, "is held on SYSA"),
     ({"files": LISTED, "status": "ACTIVE", "completion": "STEP=ASM", "done": False}, State.LATE, None, "no sign yet that it ended"),
     ({"files": LISTED, "name": "DEMOJOBB"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
     ({"files": LISTED, "of": "J7KZZZZZ"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
-], ids=["JCL error", "cancelled", "abend", "held", "active", "another job's name", "another job's id"])
+], ids=["JCL error", "cancelled", "abend", "abend in the list only", "user abend in the list only", "cancelled in the list only", "held", "active", "another job's name", "another job's id"])
 def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, job, state, reason, words):
     zos.run = spooled(**job)
     report = service(zos, user, results="spool").assemble(SOURCE, within_s=5)

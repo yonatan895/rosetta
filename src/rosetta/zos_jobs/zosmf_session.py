@@ -56,7 +56,7 @@ from rosetta.zos_jobs.connection import (
     SpoolJob,
     silent,
 )
-from rosetta.zos_jobs.joblog import JobLog, Step
+from rosetta.zos_jobs.joblog import JobLog, Step, listed_abend
 from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.system import JobSystem
 from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
@@ -80,7 +80,6 @@ _STATUSES: Final = frozenset({"INPUT", "ACTIVE", "OUTPUT"})
 _JCL_MAX_BYTES: Final = 64 * 1024
 _FIND_AGAIN_S = 2.0
 _CODE_RE = re.compile(r"CC ([0-9]{1,5})")
-_ABEND_RE = re.compile(r"ABEND ?(S[0-9A-F]{3}|U[0-9]{4})")
 
 
 class _Answer(NamedTuple):
@@ -411,8 +410,8 @@ def _told(row: dict[str, Any]) -> JobLog:
             continue
         name, how = _text(one, "step-name"), _text(one, "completion")
         words.append(how)
-        code, abend = _CODE_RE.fullmatch(how), _ABEND_RE.fullmatch(how)
+        code, abend = _CODE_RE.fullmatch(how), listed_abend(how)
         known = code or abend or how == "FLUSHED"
-        step = Step(name, int(code[1]) if code else None, abend[1] if abend else None, listed=True) if name and known else None
+        step = Step(name, int(code[1]) if code else None, abend, listed=True) if name and known else None
         steps[name] = step if name not in steps else None
-    return JobLog(tuple(filter(None, steps.values())), words[0] == "JCL ERROR", "CANCELED" in words)
+    return JobLog(tuple(filter(None, steps.values())), words[0] == "JCL ERROR", "CANCELED" in words, listed_abend(words[0]))
