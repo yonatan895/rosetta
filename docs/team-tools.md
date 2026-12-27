@@ -136,7 +136,7 @@ The `backend` section:
 - **For the agent** (proposed) the three issue tools leave out confidential issues, also when one is asked for by its number, internal comments and GitLab's own notes, and put `[e-mail address]` in the place of
   an address. Its `list_issues` finds issues in every state unless one is named, newest first, and has `order_by`. The Team model's tools show confidential issues, as the token's role may see them.
 - **For the agent** (proposed) `list_commits` also takes `since` and `until` and gives no names of people. `list_merge_requests` finds them in every state unless one is named, and also takes
-  `target_branch`, `order_by`, or `commit` (the merge request a commit came by). Each file of `get_merge_request_diffs` says whether GitLab or the gateway cut it. The Team model's tools have none of this.
+  `target_branch`, `order_by`, or `commit` (the merge request a commit came by; with it only `state` and `target_branch`). Each file of `get_merge_request_diffs` says whether GitLab or the gateway cut it. The Team model's tools have none of this.
 - `read_job_log` shows the end of the log, by default up to half of `max_result_bytes`, and never fails for the log's size. The first line says how much of the log
   before it is left out, or that reading stopped before the end.
 - Logons and passwords in files, diffs, search results and logs are hidden [as at the z/OS bridge](agent.md#source-observations), and private keys whole.

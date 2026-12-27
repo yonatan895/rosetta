@@ -151,6 +151,11 @@ def size(rows: Sequence[Row]) -> float:
     return found
 
 
+def room(limits: Limits, step: int) -> int:
+    """Characters of each result where the model made so many calls at once."""
+    return min(limits.one_result, 2 * limits.one_result // step)
+
+
 def fit(text: str, most: int) -> str:
     """The beginning and the end of a text that is too long, with the numbers of the lines that are left out."""
     if len(text) <= most:
@@ -201,7 +206,7 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             call = todo[0]
             try:
                 step = next(len(one["tool_calls"]) for one in sent if call in (one.get("tool_calls") or ()))
-                text = fit(await made(call, every.index(call)), min(limits.one_result, 2 * limits.one_result // step))
+                text = fit(await made(call, every.index(call)), room(limits, step))
             except Refused as no:
                 text = str(no)
             except Stop, sqlite3.Error:  # the task waits, or the process ends because the log cannot be written: nothing is said of this call

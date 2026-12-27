@@ -17,18 +17,20 @@ frame only."""
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, NamedTuple
+from typing import Any, ClassVar, Final, NamedTuple, Self
 
 from rosetta import limits
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
     GITLAB,
+    letters_of,
     neutralize_frames,
     neutralized_cut,
     observation_begin,
@@ -73,6 +75,8 @@ PROMPT_CUT_MARKER: Final = "[... GitLab observation cut to fit the model window 
 TEXT_CUT_MARKER: Final = "[... more text was read than is shown ...]"
 # Where the text of an issue, a comment, a merge request or a diff is longer than a read takes. Proposed 2026-12-27.
 ISSUE_CUT_MARKER: Final = "[... cut here: the rest of this text can only be read in GitLab ...]"
+# The same in a goal, where a read shares its room with the others of a step.
+SHARED_CUT_MARKER: Final = "[... cut here: this read shows more of the text when it is the only call of a reply ...]"
 # A line of a job log the gateway wrote (its own lines around a cut log): the gateway rewrites
 # every line of the log itself that this matches (gateways/gitlab.py, pinned by test), so a
 # line it matches is never the log's text. A file has no such line.
@@ -307,7 +311,7 @@ def gitlab_request(
     required, optional = _ARGUMENTS[tool]
     if not set(required) <= set(args) <= set(required) | set(optional):
         return None
-    if not _schema_allows(schemas[tool], args):
+    if not _schema_allows(schemas[tool], args) or (tool == LIST_MERGES and "commit" in args and {"search", "order_by"} & set(args)):
         return None
     for name, value in args.items():
         if name in _NUMBERS:
@@ -471,6 +475,11 @@ class GitLabObservation(SourceResult):
     def _what(self) -> str:
         return "the end of a CI job log" if self.tool == READ_JOB_LOG else "a repository file"
 
+    def within(self, fits: Callable[[Self, bool], bool], alone: bool) -> Self:
+        """As much of this read as a goal shows, which works with nothing else of it: whole rows, or a single text in part. `fits` is
+        also told whether it is a single text, and `alone` says that no other read shares the room. A file or a log stays as it is."""
+        return self
+
     def _header(self, omitted_chars: int) -> str:
         return (
             f"GitLab observation (untrusted text read from the site's GitLab, {self._what}; {self.named}; "
@@ -537,6 +546,25 @@ class GitLabRows(GitLabObservation):
     following: int | None = None
     # GitLab gave rows without the field that names one.
     held_back: bool = False
+    # The start of each row, for one that keeps only the first of them (`within`).
+    starts: tuple[int, ...] = ()
+
+    def _parts(self) -> list[str]:
+        """The text of each row."""
+        return self.body.split("\n")[:self.rows]
+
+    def _first(self, count: int) -> Self:
+        """With the first rows only, as if the others had not come: the next start is that of the first one left out."""
+        body = "\n".join(self._parts()[:count])
+        return self if count >= self.rows else replace(
+            self, outcome="truncated", code="row_cap", body=body, byte_count=len(body.encode("utf-8", errors="replace")),
+            rows=count, following=self.starts[count], starts=self.starts[:count])
+
+    def within(self, fits: Callable[[Self, bool], bool], alone: bool) -> Self:
+        if self.rows <= 1 or fits(self, False):
+            return self
+        # The most rows that fit: where some do not, more do not either.
+        return self._first(1 + bisect.bisect_left(range(2, self.rows), True, key=lambda count: not fits(self._first(count), False)))
 
     @property
     def _start(self) -> int:
@@ -648,7 +676,7 @@ class GitLabIssues(GitLabRows):
     def nothing(self) -> str:
         asked = arguments_of(self.target)
         return f"no {_ONE[self.tool]} found" + (
-            "" if self.tool == LIST_COMMITS or "commit" in asked else f", state: {asked.get('state', 'all')}")
+            "" if self.tool == LIST_COMMITS or ("commit" in asked and "state" not in asked) else f", state: {asked.get('state', 'all')}")
 
 
 class GitLabChanges(GitLabIssues):
@@ -666,6 +694,7 @@ _NOT_SEARCHED: Final = {
     LIST_COMMITS: "Other branches are not searched.",
     LIST_MERGES: "Comments are not searched, and a merge request may say it in other words."}
 _NO_MERGE: Final = "It may have been made on the branch without one."
+_NO_SUCH_MERGE: Final = "It may have come by one in another state or into another branch, or have been made on the branch without one."
 
 
 def _nothing_found(read: SourceRead) -> str:
@@ -673,22 +702,34 @@ def _nothing_found(read: SourceRead) -> str:
     asked = read.sent
     looked = ([f"the text {_quoted(asked['search'])} in titles and descriptions"] if "search" in asked else []) + (
         [f"branch or commit {asked['ref']}" if "ref" in asked else "the default branch"] if read.tool == LIST_COMMITS else
-        [f"commit {asked['commit']}" if "commit" in asked else f"state {asked.get('state', 'all')}"])
+        ([f"commit {asked['commit']}"] if "commit" in asked else []) +
+        ([f"state {asked.get('state', 'all')}"] if "commit" not in asked or "state" in asked else []))
     looked += [f"{words} {asked[name]}" for name, words in (
         ("path", "the path"), ("target_branch", "into branch"), ("since", "since"), ("until", "until")) if name in asked]
     looked += [f"the labels {_quoted(asked['labels'])}"] if "labels" in asked else []
-    note = _NO_MERGE if "commit" in asked else _NOT_SEARCHED[read.tool]
+    note = _NOT_SEARCHED[read.tool] if "commit" not in asked else _NO_SUCH_MERGE if {"state", "target_branch"} & set(asked) else _NO_MERGE
     return f"No {_ONE[read.tool]} found in project {asked['project']}. Looked for: {', '.join(looked)}. {note}"
 
 
 # The line before each comment, and a line of a comment that looks like one, which gets a mark before it.
 _COMMENT: Final = re.compile(r"(?m)^\[comment [0-9]+ by .*$")
-_COMMENT_LOOKALIKE: Final = re.compile(r"(?im)^(?=[^\w\n]*+comment[^\w\n]++[0-9])")
+_OUR_LINES: Final = re.compile(r"[\W_]*(?:comment[\W_]*(?:\d|\w{1,12}by)|cuthere|gitlabobservation)")
+_LINE_START: Final = 80  # characters of a line, after its first marks, in which one of our lines would show
 # The same for the files of a merge request: every line of a diff begins with one of these characters.
 _FILE: Final = re.compile(r"(?m)^\[file [0-9]+: .*$")
+_LINE_ENDS: Final = re.compile(f"[{chr(0x2028)}{chr(0x2029)}]")  # those that no source ends its lines with
 _NO_DIFF_LINE: Final = re.compile(r"(?m)^(?=[^ +\-@\\\n])")
 _NO_LINES: Final = "(GitLab sent no lines of this file: it is binary, only renamed, or its change is too large)"
 _NOT_A_NAME: Final = re.compile(r"[^\w.+-]+")
+
+
+def _written(text: str) -> str:
+    """What a person wrote in an issue, a comment or a merge request, with every line that reads as one of ours marked, in whatever
+    letters, digits and line ends it is written."""
+    def marked(line: str) -> str:
+        start = re.sub(r"^[\W_]+", "", line)[:_LINE_START]
+        return f"| {line}" if _OUR_LINES.match("".join(start.split()).casefold() if start.isascii() else letters_of(start)) else line
+    return "\n".join(map(marked, screened(_LINE_ENDS.sub("\n", text)).split("\n")))
 
 
 class GitLabComments(GitLabRows):
@@ -714,12 +755,20 @@ class GitLabComments(GitLabRows):
     def plain(self) -> str:
         return self.body if self.rows else ""
 
+    def _parts(self) -> list[str]:
+        at = [match.start() for match in self._HEAD.finditer(self.body)]
+        return [self.body[start:end].removesuffix("\n") for start, end in zip(at, [*at[1:], len(self.body)], strict=True)]
+
+    def within(self, fits: Callable[[Self, bool], bool], alone: bool) -> Self:
+        kept = GitLabRows.within(self, fits, alone)
+        return _in_part(kept, fits, alone) if kept.rows == 1 else kept
+
     @property
     def records(self) -> range:
         return range(0)
 
     def own_line(self, number: int, line: str, start: int) -> bool:
-        return self.rows > 0 and line not in (ISSUE_CUT_MARKER, _NO_LINES) and self._HEAD.fullmatch(line) is None
+        return self.rows > 0 and line not in (*_CUTS, _NO_LINES) and self._HEAD.fullmatch(line) is None
 
     def _shorter(self, text: str, keep: int) -> str:
         return SourceResult._shorter(self, text, keep)
@@ -731,9 +780,11 @@ class GitLabComments(GitLabRows):
         return self.code != "row_cap" and omitted_chars <= 0
 
     def _extent(self, omitted_chars: int, planning: bool = False) -> str:
-        shown, cut = self.shown_rows(omitted_chars), omitted_chars > 0 or ISSUE_CUT_MARKER in self.body
+        shown, lines = self.shown_rows(omitted_chars), self.body.split("\n")
+        cuts = 1 if omitted_chars else sum(line in _CUTS for line in lines)
         said = f"{self._NOUN}s: {shown}" + (f", from {self._start} on" if self._start else "") + (
-            ", the last one in part" if cut and shown else "")
+            "" if not (cuts and shown) else ", the last one in part" if cuts == 1 and (omitted_chars or lines[-1] in _CUTS) else
+            ", some in part")
         if self.code != "row_cap":
             return said if self.rows else f"no {'further ' if self._start else ''}{self._NOUN}"
         if not planning:
@@ -767,7 +818,10 @@ class GitLabIssue(GitLabObservation):
         return "an issue" if self.tool == GET_ISSUE else "a merge request"
 
     def own_line(self, number: int, line: str, start: int) -> bool:
-        return number > 1 and line not in (_DESCRIPTION, ISSUE_CUT_MARKER)
+        return number > 1 and line not in (_DESCRIPTION, *_CUTS)
+
+    def within(self, fits: Callable[[Self, bool], bool], alone: bool) -> Self:
+        return _in_part(self, fits, alone)
 
 
 class GitLabMerge(GitLabIssue):
@@ -776,6 +830,26 @@ class GitLabMerge(GitLabIssue):
     __slots__ = ()
 
     _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _CHANGE_OUTCOMES
+
+
+_CUTS: Final = (ISSUE_CUT_MARKER, SHARED_CUT_MARKER)
+
+
+def _begun(text: str, keep: int) -> str:
+    """At most `keep` characters of a text that a person wrote, at a line end where one is near: a paragraph can be one long line."""
+    end = text.rfind("\n", keep * 9 // 10, keep)
+    return text[:end if end > 0 else max(0, keep)]
+
+
+def _in_part[Seen: GitLabObservation](seen: Seen, fits: Callable[[Seen, bool], bool], alone: bool) -> Seen:
+    """One text as far as it fits, whose last line then says how to get the rest."""
+    text, last = seen.body, ISSUE_CUT_MARKER if alone else SHARED_CUT_MARKER
+    while text and not fits(seen, True):
+        text = _begun(text, len(text) * 9 // 10)
+        body = f"{text}\n{last}"
+        seen = replace(seen, outcome="truncated", code="row_cap" if seen.code == "row_cap" else "cut", body=body,
+                       byte_count=len(body.encode("utf-8", errors="replace")))
+    return seen
 
 
 _DESCRIPTION: Final = "description:"
@@ -813,7 +887,7 @@ def _issue_text(text: str, cut: bool) -> tuple[str, bool]:
     (`cut`); then its last line says so and where the rest is."""
     shown = text.encode("utf-8", errors="replace")[:MAX_BYTES].decode("utf-8", errors="ignore")
     if len(shown) < len(text):
-        text, cut = _trim(shown, len(shown) - len(ISSUE_CUT_MARKER) - 1, False), True
+        text, cut = _begun(shown, len(shown) - len(ISSUE_CUT_MARKER) - 1), True
     return (f"{text.rstrip(chr(10))}\n{ISSUE_CUT_MARKER}" if cut else text), cut
 
 
@@ -825,7 +899,7 @@ def _issue(read: SourceRead, result: Mapping[str, Any], acquired: str) -> GitLab
         return kind_of(read.tool).failed(read, "upstream_error", acquired)
     facts = [f"{name}: {_one_line(given[key])}" for key, name in _FACTS[read.tool] if given.get(key) not in (None, "", [])]
     written = given.get("description")
-    description = screened(written) if isinstance(written, str) else ""
+    description = _written(written) if isinstance(written, str) else ""
     text, cut = _issue_text("\n".join([*facts, _DESCRIPTION, description if description.strip() else "(none)"]),
                             bool(body.get("truncated")))
     return kind_of(read.tool)(read.tool, read.key, "truncated" if cut else "complete", "cut" if cut else None,
@@ -836,7 +910,7 @@ def _comment(row: Mapping[str, Any]) -> str | None:
     """A comment under the line that names it, None for a row that is none."""
     if type(row.get("id")) is not int:
         return None
-    text = _COMMENT_LOOKALIKE.sub("| ", screened(str(row.get("body") or "")).strip("\n")) or "(empty)"
+    text = _written(str(row.get("body") or "")).strip("\n") or "(empty)"
     return (f"[comment {row['id']} by {_NOT_A_NAME.sub(' ', _one_line(row.get('author') or 'unknown'))}, "
             f"{_one_line(row.get('created_at') or 'no date')}]\n{text}")
 
@@ -848,7 +922,7 @@ def _changed_file(row: Mapping[str, Any]) -> str | None:
         return None
     how = ("new" if row.get("new_file") else "deleted" if row.get("deleted_file") else
            f"renamed from {_one_line(before)}" if row.get("renamed_file") else "changed")
-    lines = _NO_DIFF_LINE.sub("| ", screened(str(row.get("diff") or "")).strip("\n"))
+    lines = _NO_DIFF_LINE.sub("| ", screened(_LINE_ENDS.sub(" ", str(row.get("diff") or ""))).strip("\n"))
     return f"[file {row['at'] + 1}: {_one_line(path)}, {how}]\n{lines or _NO_LINES}"
 
 
@@ -862,6 +936,7 @@ def _comments(read: SourceRead, result: Mapping[str, Any], acquired: str) -> Git
     if not isinstance(given, list):
         return kind.failed(read, "upstream_error", acquired)
     blocks: list[str] = []
+    starts: list[int] = []
     used, cut, following = 0, False, None
     for row in given:
         known = isinstance(row, Mapping) and type(row.get("at")) is int
@@ -875,6 +950,7 @@ def _comments(read: SourceRead, result: Mapping[str, Any], acquired: str) -> Git
         # A text the gateway cut itself: at its longest string, or a lone row at its longest answer.
         short = bool(row.get("cut")) or bool(body.get("truncated") and len(given) == 1)
         blocks.append(f"{block}\n{ISSUE_CUT_MARKER}" if short and not block.endswith(_NO_LINES) else block)
+        starts.append(row["at"])
         used, cut = used + size, cut or short
     hint = after.partition("\n")[2]
     more = following is not None or bool(hint)
@@ -886,7 +962,7 @@ def _comments(read: SourceRead, result: Mapping[str, Any], acquired: str) -> Git
     return kind(
         read.tool, read.key, "truncated" if more or cut or short else "complete",
         "row_cap" if more else "cut" if cut or short else None, acquired, text,
-        len(text.encode("utf-8", errors="replace")), rows=len(blocks), following=following)
+        len(text.encode("utf-8", errors="replace")), rows=len(blocks), following=following, starts=tuple(starts))
 
 
 def _row(tool: str, given: object, most: int) -> tuple[str, bool] | None:
@@ -907,7 +983,9 @@ def _row(tool: str, given: object, most: int) -> tuple[str, bool] | None:
             kept[field] = value
     named = kept.get(ROW_TOOLS[tool].fields[0])
     known = isinstance(named, str) if ROW_TOOLS[tool].fields[0] in {*_PATHS, "short_id"} else type(named) is int and named > 0
-    return (json.dumps(kept, ensure_ascii=False), cut) if known else None
+    # The two line ends that JSON leaves as they are would break the row in the middle.
+    line = _LINE_ENDS.sub(lambda end: json.dumps(end[0])[1:-1], json.dumps(kept, ensure_ascii=False))
+    return (line, cut) if known else None
 
 
 def _room_taken(text: str) -> int:
@@ -928,6 +1006,10 @@ def _listed(read: SourceRead, result: Mapping[str, Any], max_chars: int, acquire
         return kind.failed(read, "upstream_error", acquired)
     room = max_chars - _room_taken(f"read 99: {read.key}\n")
     lines: list[str] = []
+    # The gateway says where an issue stands: it may have left out confidential ones before it.
+    starts = [at if type(at := row.get("at") if isinstance(row, Mapping) else None) is int else int(read.sent.get("start", 0)) + index
+              for index, row in enumerate(given)]
+    kept: list[int] = []
     seen, used, unread, cut = 0, 0, False, bool(body.get("truncated"))
     for row in given:
         line = _row(read.tool, row, room // _TEXT_PART)
@@ -938,6 +1020,7 @@ def _listed(read: SourceRead, result: Mapping[str, Any], max_chars: int, acquire
             break
         else:
             lines.append(line[0])
+            kept.append(starts[seen])
             used, cut = used + size, cut or line[1]
         seen += 1
     if given and not lines:
@@ -946,15 +1029,14 @@ def _listed(read: SourceRead, result: Mapping[str, Any], max_chars: int, acquire
     more = seen < len(given) or bool(hint)
     following: int | None = None
     if seen < len(given):
-        # The gateway says where an issue stands: it may have left out confidential ones before it.
-        at = given[seen].get("at") if isinstance(given[seen], Mapping) else None
-        following = at if type(at) is int else int(read.sent.get("start", 0)) + seen
+        following = starts[seen]
     elif match := _CONTINUED.fullmatch(hint):
         following = int(match[1])
     rows = kind(read.tool, read.key, "truncated" if more or cut else "complete", "row_cap" if more else "cut" if cut else None,
-                acquired, "\n".join(lines), rows=len(lines), following=following, held_back=unread)
-    if not lines and more and read.tool == LIST_ISSUES:  # confidential ones that an old GitLab gave
-        rows = replace(rows, body="No issue in this part of the list.")
+                acquired, "\n".join(lines), rows=len(lines), following=following, held_back=unread,
+                starts=tuple(kept))
+    if not lines and more and read.tool in _ONE:  # confidential ones that an old GitLab gave, or what a filter left out
+        rows = replace(rows, body=f"No {_ONE[read.tool]} in this part of the list.")
     elif not lines and not more:
         said = rows._extent(0)
         rows = replace(rows, body=_nothing_found(read) if read.tool in _ONE and not rows._start else

@@ -1917,7 +1917,11 @@ def test_the_agent_finds_what_changed_before_a_time_and_each_cut_file_of_a_merge
         "search": "Load", "target_branch": "main", "state": "all", "order_by": "created_at", "sort": "desc", "per_page": "20", "page": "1"}
     (merge,) = _body(_agents(gateway, "list_merge_requests", commit="abc1234"), "list_merge_requests")["rows"]  # type: ignore[misc]
     assert (merge["iid"], merge["author"]) == (3, "ann")
-    assert _error(_agents(gateway, "list_merge_requests", commit="abc1234", state="merged"))["code"] == "invalid_arguments"
+    for wanted, found in (({"state": "opened"}, 1), ({"state": "all"}, 1), ({"state": "merged"}, 0), ({"target_branch": "main"}, 0)):
+        rows = _body(_agents(gateway, "list_merge_requests", commit="abc1234", **wanted), "list_merge_requests")["rows"]
+        assert len(rows) == found  # type: ignore[arg-type]
+    for name, value in (("search", "Load"), ("order_by", "updated_at")):
+        assert _error(_agents(gateway, "list_merge_requests", commit="abc1234", **{name: value}))["code"] == "invalid_arguments"
     (whole,) = _body(_agents(gateway, "get_merge_request", iid=3), "get_merge_request")["rows"]  # type: ignore[misc]
     assert whole["description"].endswith("\nAsk [e-mail address]") and SECRET_LINE not in whole["description"]
     files = [(one["at"], one["cut"]) for iid in (3, 4) for one in _body(  # type: ignore[index,attr-defined]

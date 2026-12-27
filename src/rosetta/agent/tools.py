@@ -75,7 +75,8 @@ class ToolRecord:
     z/OS, one, a library or a pattern; "" where there is none. `unsent` are the codes that the bridge or
     the gateway gives only before a logon, a search or an upstream call. A code that can also follow one
     is not among them, so its request counts as a read: the bridge learns a job's name from z/OS, and
-    GitLab the path of a project that was moved."""
+    GitLab the path of a project that was moved. `chat_only` is the part of `line` that is not true in a goal,
+    which has of a read what it was shown."""
 
     check: Callable[[Mapping[str, Any], Sequence[SplunkOffer], Mapping[str, Mapping[str, Any]]], SourceRead | None]
     kind: type[Observation] | None
@@ -83,6 +84,7 @@ class ToolRecord:
     usage: str = ""
     names: Literal["", "dataset", "library", "pattern"] = ""
     unsent: frozenset[str] = frozenset()
+    chat_only: str = ""
 
 
 def _query(args: Mapping[str, Any], *_: object) -> SourceRead | None:
@@ -287,7 +289,8 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'omitted), "labels": "<exact labels with commas between them>", "order_by": "<created_at or updated_at>" '
         '(created_at when omitted) and "start": <number> for the next issues. Use it to find out whether a problem was '
         "seen, decided or solved before. An issue is found when its title or its description holds every word; comments "
-        "are not searched. So search for one name or code first, and for another one when nothing is found. The number of "
+        "are not searched. A name with dots, for example PAY.PROD.LOAD, is one word: it is found whole or by its beginning, "
+        "never by a part from its middle. So search for one name or code first, and for another one when nothing is found. The number of "
         "an issue it shows counts as named. A search that finds nothing shows only that these words found nothing there."
     ), usage=(
         'list_issues takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which is '
@@ -300,7 +303,9 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'get_issue takes "project" and "iid", the issue\'s number without quotes.'
     )),
-    "list_issue_notes": ToolRecord(partial(gitlab_request, "list_issue_notes"), GitLabComments, unsent=_UNCHECKED, line=(
+    "list_issue_notes": ToolRecord(partial(gitlab_request, "list_issue_notes"), GitLabComments, unsent=_UNCHECKED, chat_only=(
+        ", and the answer is written from all of them, also where only the first ones are shown here"
+    ), line=(
         "- list_issue_notes: reads the comments on one issue of a GitLab project, oldest first. Arguments: "
         '{"project": "<exact project path, for example group/project>", "iid": <issue number, for example 12>}, '
         'optionally "sort": "<asc or desc>" (desc: newest first) and "start": <number> for the next comments. Use it for '
@@ -327,13 +332,14 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'branches and times. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
         '"search": "<one to three words>", "state": "<one of opened, closed, merged, all>" (all when omitted), '
         '"target_branch": "<branch it merges into>", "order_by": "<created_at or updated_at>" (created_at when omitted) '
-        'and "start": <number> for the next ones; or "commit": "<commit id>", without the others, for the one that a '
-        "commit came by. Use it for a change known by its subject or by a commit. By words one is found when its title or "
+        'and "start": <number> for the next ones; or "commit": "<commit id>", alone or with state and target_branch, for '
+        "the one that a commit came by. Use it for a change known by its subject or by a commit. By words one is found when its title or "
         "its description holds every word. The number of a merge request it shows counts as named."
     ), usage=(
         'list_merge_requests takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which '
         'is opened, closed, merged or all, "target_branch", "order_by", which is created_at or updated_at, and "start", a '
-        'whole number from 0; or "project" with "commit", a commit id of 7 to 64 digits and letters a to f, and "start" alone.'
+        'whole number from 0; or "project" with "commit", a commit id of 7 to 64 digits and letters a to f, and only "state", '
+        '"target_branch" and "start" beside it.'
     )),
     "get_merge_request": ToolRecord(partial(gitlab_request, "get_merge_request"), GitLabMerge, unsent=_UNCHECKED, line=(
         "- get_merge_request: reads one merge request of a GitLab project: title, state, branches, times and description, "
@@ -342,7 +348,9 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'get_merge_request takes "project" and "iid", the merge request\'s number without quotes.'
     )),
-    "get_merge_request_diffs": ToolRecord(partial(gitlab_request, "get_merge_request_diffs"), GitLabDiffs, unsent=_UNCHECKED, line=(
+    "get_merge_request_diffs": ToolRecord(partial(gitlab_request, "get_merge_request_diffs"), GitLabDiffs, unsent=_UNCHECKED, chat_only=(
+        " The answer is written from all files of a read, also where only the first ones are shown here."
+    ), line=(
         "- get_merge_request_diffs: reads the lines that one merge request of a GitLab project changed, file by file. "
         'Arguments: {"project": "<exact project path, for example group/project>", "iid": <merge request number, for '
         'example 12>}, optionally "start": <number> for the next files. Use it for what exactly was changed. The answer is '

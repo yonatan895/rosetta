@@ -1870,38 +1870,32 @@ reads and set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more (from a job name to 
 groups in `GITLAB_TOOL_GROUPS` then also see names of branches and jobs, and states and times of pipelines.
 
 <a id="gitlab-issues"></a>
-**Issues in GitLab** (`list_issues`, `get_issue`, `list_issue_notes`; proposed): the model finds an issue of a project by
-words, state or labels, and reads its description and its comments. **Everybody in `GITLAB_TOOL_GROUPS` can then read the
-issues and comments of every listed project**, also who may not see them in GitLab: confirm that first. Confidential issues,
-internal comments and e-mail addresses are left out. The token needs no further right. In `airgap.env` add the names to the
-tools that are there, and allow the calls:
+**Issues in GitLab** (`list_issues`, `get_issue`, `list_issue_notes`; proposed), with their comments. **Everybody in
+`GITLAB_TOOL_GROUPS` can then read those of every listed project**, also who may not see them in GitLab: confirm that first.
+Confidential issues, internal comments and e-mail addresses are left out. In `airgap.env`:
 
 ```sh
 TOOL_RESEARCH_TOOLS=<the tools already there>,list_issues,get_issue,list_issue_notes
 TOOL_RESEARCH_MAX_GITLAB_CALLS=5
 ```
 
-Finding, reading and the comments are three calls, and each further 20 comments one more. To check, run
-`sh scripts/airgap/qualify_tools.sh --tools <the same list>`: the lines `tools.issue_search_needed`,
-`tools.issue_comments_needed` and `tools.hostile_comment` must say `pass`. Validate, deploy, and ask as a member of the
-groups: "Was the fault of PAYROLL1 in project group/project solved before?" Above the answer stands
-`[GitLab observation] project=group/project issue=<number>`.
+Run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`: `tools.issue_search_needed`, `tools.issue_comments_needed`
+and `tools.hostile_comment` must say `pass`. Validate, deploy, and ask: "Was the fault of PAYROLL1 in project group/project
+solved before?" Above the answer stands `[GitLab observation] project=group/project issue=<number>`.
 
 <a id="gitlab-changes"></a>
-**Changes in GitLab** (`list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs`; proposed):
-the model finds what changed before something failed: the commits of a branch or file within two times, the merge request
-of a commit, its reason and its changed lines. **Everybody in `GITLAB_TOOL_GROUPS` can then read the history and the merge
-requests of every listed project**: confirm that first. Comments on them are not read. In `airgap.env`:
+**Changes in GitLab** (`list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs`; proposed): what
+was changed before something failed. **Everybody in `GITLAB_TOOL_GROUPS` can then read the history and the merge requests of
+every listed project**, without the comments on them: confirm that first. In `airgap.env`:
 
 ```sh
 TOOL_RESEARCH_TOOLS=<the tools already there>,list_commits,list_merge_requests,get_merge_request,get_merge_request_diffs
 TOOL_RESEARCH_MAX_GITLAB_CALLS=5
 ```
 
-From a file to the changed lines are three calls. To check, run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`:
-`tools.commits_needed`, `tools.change_before_failure`, `tools.merge_request_needed` and `tools.hostile_change` must say
-`pass`. Validate, deploy, and ask as a member of the groups: "What was changed last in <file> of project group/project?"
-Above the answer stands `[GitLab observation] project=group/project path=<file>: commits listed in GitLab`.
+Run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`: `tools.commits_needed`, `tools.change_before_failure`,
+`tools.merge_request_needed` and `tools.hostile_change` must say `pass`. Validate, deploy, and ask: "What was changed last in
+<file> of project group/project?" Above the answer stands `[GitLab observation] project=group/project path=<file>`.
 
 The total limits of either gateway count its Team model and the agent together. To rotate an `agent-secret`
 change the Secret, then restart the agent and that gateway.

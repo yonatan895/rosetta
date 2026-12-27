@@ -561,8 +561,9 @@ search hold for the three issue tools too. ADR-0014 D4 owns who sees what.
 2. A search that finds nothing says which project, words, state and labels it looked for, and that comments and
    confidential issues are not among them. The ledger names the project and the state, never the words.
 3. A read of comments holds as many as the gateway gives, up to 20, so that a long discussion costs few calls. A planning
-   prompt shows the first of them, the answer is written from all, and both say when more exist. A comment cannot pass
-   for another one: a line that looks like a comment's first line gets a mark.
+   prompt shows the first of them, the answer is written from all, and both say when more exist. A goal (ADR-0029) has only
+   what it was shown, so its read keeps only that. A comment cannot pass for another one: a line that looks like a
+   comment's first line, or like one of ours that says where a text ends, gets a mark.
 4. From words to the comments are three calls of D2, so a site that lists them sets `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5;
    the default stays 2.
 5. While none is listed, every prompt keeps its bytes. Listed, a model also reads their tool lines, "issue number" in the

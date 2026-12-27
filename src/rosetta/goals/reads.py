@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import re
+import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -22,20 +23,22 @@ import httpx2
 from rosetta.agent import splunk_explore, splunk_tool
 from rosetta.agent.answer_research import screen_followup_query
 from rosetta.agent.answer_tools import SOURCES, Action, gitlab_search_refused, validated_read
+from rosetta.agent.gitlab_tool import GitLabIssue, GitLabObservation, GitLabRows
 from rosetta.agent.live_reads import LiveClients, read_live
 from rosetta.agent.live_state import audit_call
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
-from rosetta.agent.source_result import SourceRead, utc_now
+from rosetta.agent.source_result import SourceRead, SourceResult, utc_now
 from rosetta.agent.tool_groups import LIVE_SOURCES, refusal
 from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.tools import TOOLS
+from rosetta.agent.user_message import conservative_tokens
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.door import names_in
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of, since
-from rosetta.goals.loop import Refused, Stop, Tool
+from rosetta.goals.loop import Refused, Stop, Tool, room
 from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
@@ -127,10 +130,10 @@ class Sources:
         return every(config, self.settings.site_map(), groups, place, said) if config else None
 
     def about(self, tool: str) -> str:
-        """What the chat's planner is told of a tool, without its name before it."""
+        """What the chat's planner is told of a tool, without its name before it and without what holds in the chat only."""
         offer = splunk_explore.offered(self.clients.offers) if tool == splunk_explore.TOOL else None
         line = offer.line() if offer else splunk_tool.tool_line(self.clients.offers) if tool == splunk_tool.TOOL else TOOLS[tool].line
-        return line.removeprefix(f"- {tool}: ")
+        return line.removeprefix(f"- {tool}: ").replace(TOOLS[tool].chat_only, "")
 
 
     async def hits(self, query: str) -> Sequence[Mapping[str, Any]] | None:
@@ -272,11 +275,14 @@ class Reads:
         if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):
             raise Refused(texts.A_RUN)
         asked = asked.on(place)
+        most = self._room(call)
         async with sources.place(source):
             seen = await read_live(
                 sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
-                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=self.limits.one_result)
-        text = seen.prompt_block(self.limits.one_result // 3)[0] if seen.has_content else ""
+                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=most if source == "gitlab" else self.limits.one_result)
+        if isinstance(seen, GitLabObservation):
+            seen = seen.within(partial(self._fits, most), alone=most == self.limits.one_result)
+        text = self._told(seen) if seen.has_content else ""
         self._down(call, name, kept, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
                    ours=not_its_own(seen, text) if text else [], held=[one for one in dict.fromkeys(names_in(text)) if runs.get(one) is False])
         if seen.code == "logon_failed":
@@ -284,6 +290,22 @@ class Reads:
         if not text:
             raise Refused(f"Nothing was read: {seen.failure}.")
         return text
+
+    def _room(self, call: str) -> int:
+        """The characters that the loop leaves of the result of this call, which shares them with the others of its step."""
+        said = (one.get("tool_calls") or () for one in reversed(of(self.log.rows(self.task), "message")))
+        return room(self.limits, next((len(calls) for calls in said if any(one["id"] == call for one in calls)), 1))
+
+    def _told(self, seen: SourceResult) -> str:
+        """What the model gets of a read. What `within` made to fit is not cut again, and under a list stands where it goes on."""
+        if isinstance(seen, GitLabRows):
+            return f"{seen.prompt_block(sys.maxsize)[0]}\n{neutralize_frames(seen.ledger_line(shown=False))}"
+        return seen.prompt_block(sys.maxsize if isinstance(seen, GitLabIssue) else self.limits.one_result // 3)[0]
+
+    def _fits(self, most: int, seen: SourceResult, lone: bool) -> bool:
+        """Whether the loop leaves a read whole. Several rows are also held to the tokens of every other read; a lone one, of which a second
+        request could give no more, is not."""
+        return len(text := self._told(seen)) <= most and (lone or conservative_tokens(text) <= self.limits.one_result // 3)
 
     def _owner(self) -> str:
         return str(self.log.rows(self.task, "task")[0].body["owner"])

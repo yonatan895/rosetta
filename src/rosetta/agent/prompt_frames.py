@@ -234,6 +234,11 @@ def _fold(text: str) -> tuple[str, list[int]]:
     return "".join(folded), origin
 
 
+def letters_of(text: str) -> str:
+    """The text as this module compares it: twins folded, and no blanks or marks between its letters."""
+    return _fold(text)[0]
+
+
 def _edits(text: str, observations_only: bool, chat: bool = False) -> list[tuple[int, int, str]]:
     """The (start, end, replacement) rewrites of every delimiter in `text`, in its own indices;
     `chat` adds the chat frame's lines."""
