@@ -4783,3 +4783,10 @@ Nothing is removed from the extension surface.
 - You do nothing if you do not want it. The gateway's start-up line then counts fourteen tools (`agent_tools`), and a refusal names fourteen.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 An answer says which requests of the model were not carried out (proposed 2026-12-27)
+
+- Below the list of live reads a line can count requests that the agent refused before anything was sent, with the reasons. Until now only the response field `refused_reads` had them.
+- You do nothing. A program that reads the list must accept one more line without a number.
+
+Nothing is removed from the extension surface.

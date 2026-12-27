@@ -2097,13 +2097,14 @@ def _job_text(row: Scenario, tool: str, target: str) -> list[str]:
 
 def model_part(text: str) -> str:
     """The model's part of a tool-research answer: the text after the agent-written ledger that
-    opens it (one block, then a blank line); the whole text when no ledger opens it."""
-    from rosetta.agent.answer_tools import LEDGER_HEADER
+    opens it (one block, then a blank line), also one that only says what was not carried out; the
+    whole text when no ledger opens it."""
+    from rosetta.agent.answer_tools import LEDGER_HEADER, NOT_MADE_START
     from rosetta.agent.not_filed import below_line
 
     text = below_line(text)
     head, blank, rest = text.partition("\n\n")
-    return below_line(rest if blank and head.startswith(LEDGER_HEADER) else text)
+    return below_line(rest if blank and head.startswith((LEDGER_HEADER, NOT_MADE_START)) else text)
 
 
 type Verdict = Literal["pass", "fail", "inconclusive"]

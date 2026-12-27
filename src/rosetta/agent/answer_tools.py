@@ -289,6 +289,12 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
+# After the calls and before the stop sentence, when the agent refused a request of the model before
+# any call: how many, and the sentences above as reasons (proposed 2026-12-27). Nothing the model wrote
+# is in it. The one refusal that ended the loop is the stop sentence's alone. A later turn reads the
+# list without this line (`answer_core.client_history`).
+NOT_MADE_START: Final = "Requests by the model that were not carried out: "
+NOT_MADE_LINE: Final = NOT_MADE_START + "{count}. Reasons: {reasons}."
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
 # section that states such steps to the planner. A screen's trap (a GitLab search's text too), a
@@ -518,6 +524,8 @@ class ToolLedger:
     # when a read was wanted and no system is known, and what it says of the system after the reads.
     opening: str = ""
     closing: str = ""
+    # The loop ended because its last step made no call, so the stop sentence states that step's first refusal.
+    ended_on_refusal: bool = False
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -552,6 +560,8 @@ class ToolLedger:
             )
         ]
         called = bool(lines)
+        if (not_made := self._not_made_line()) is not None:
+            lines.append(not_made)
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
@@ -560,7 +570,17 @@ class ToolLedger:
             named.append(text)
         if not lines:
             return named[0] if named else None
-        return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
+        return "\n\n".join(["\n".join([*([LEDGER_HEADER] if called else []), *lines]), *named])
+
+    def _not_made_line(self) -> str | None:
+        """The line on the requests refused before any call, None without one the stop sentence leaves unsaid."""
+        ended = next((at for at, (step, _) in enumerate(self.refused) if step == self.steps),
+                     None) if self.ended_on_refusal else None
+        said = [STOP_SENTENCES[reason] for at, (_, reason) in enumerate(self.refused) if at != ended]
+        if not said:
+            return None
+        return NOT_MADE_LINE.format(count=len(said), reasons="; ".join(
+            f"{reason} ({said.count(reason)})" for reason in dict.fromkeys(said)))
 
     def _read_line(self, made: Observation, omitted: int) -> str:
         return made.ledger_line(omitted) if self.followed is None else self.followed.ledger_line(made, omitted)
@@ -1298,7 +1318,7 @@ async def run_tool_research(
     memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
                         excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
 
-    def _finish(stop_reason: ToolStopReason) -> ToolLedger:
+    def _finish(stop_reason: ToolStopReason, on_refusal: bool = False) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         if (shorter := site_lines.shortened()) is not None:
@@ -1318,7 +1338,7 @@ async def run_tool_research(
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
             first_read, followed,
             notes=(len(memory.notes), memory.dropped) if memory is not None else None,
-            opening=opening, closing=closing,
+            opening=opening, closing=closing, ended_on_refusal=on_refusal,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1574,7 +1594,7 @@ async def run_tool_research(
     def _bound(stop: ToolStopReason) -> ToolLedger:
         """A bound reached before a planning call: a replan that never made its call ends under
         the reason of the step it followed, as it would have without the key."""
-        return _finish(pending or stop)
+        return _finish(pending or stop, pending is not None)
 
     async def _retry_cap(messages: list[ChatMessage]) -> int | None:
         """The cap of the one retry of a planning call cut by the length limit, counted in the
@@ -1842,7 +1862,7 @@ async def run_tool_research(
                     no_call.append((step, "project_not_named"))
                     pending = "project_not_named"
                     continue
-                return _finish(turned_down[0])
+                return _finish(turned_down[0], True)
             in_a_row = False
 
             if with_members:

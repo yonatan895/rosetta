@@ -3669,7 +3669,9 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
     frames = [f["choices"][0] for f in answer_frames(res.text) if f["choices"]]
     text = "".join(f.get("delta", {}).get("content") or "" for f in frames)
     assert text.startswith(
-        f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n{_search_line(2, 2, 1, 1)}\n\n")
+        f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n{_search_line(2, 2, 1, 1)}\n"
+        "Requests by the model that were not carried out: 1. Reasons: the model asked for a read with arguments that are "
+        "not permitted (1).\n\n")
     assert frames[-1]["tool_research"] == {
         "stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1, "refused_reads": 1}
     assert _retrs(searching) == ["RETR 'BIG.DATA.SET'"]
