@@ -399,9 +399,9 @@ class Worker:
         system = there[0] if len(there) == 1 else ""
         may = partial(self._may_go_on, task, system)
 
-        async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
+        async def ask(messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
             may()
-            reply = await self.model.ask(messages, tools, may_call)
+            reply = await self.model.ask(messages, tools, may_call, most)
             may()  # the wait may have been long
             return reply
 
@@ -419,7 +419,7 @@ class Worker:
         goal = Goal(self.log, task, place, spoken, partial(second_tests, ask_second), reads.explained, limits, self._sleep, may)
         if not of(rows, "start"):
             self.log.add(task, *goal.begin(reads.about(), await reads.first_look(rows[0].body["goal"])))
-        await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.state)
+        await go(self.log, task, ask, {**reads.tools(), **goal.tools()}, limits, goal.gate, goal.begins)
 
     def _may_go_on(self, task: str, system: str) -> None:
         """`Stop` when the user's last order is too old to act for them, or their groups may no longer order on this system, by its name in the

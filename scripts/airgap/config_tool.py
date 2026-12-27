@@ -426,7 +426,7 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
             model_config.require_zos_bridge_agent_bounds, model_config.require_one_text_around_hits,
             model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
             model_config.require_model_modes_on, limits_file.require_limits_fit, model_config.require_every_model_starts,
-            model_config.require_chat_compact_fits, model_config.require_answer_window,
+            model_config.require_chat_compact_fits, model_config.require_task_window_fits, model_config.require_answer_window,
             model_config.require_splunk_templates_fit, model_config.require_callers_keys_encrypted,
             model_config.site_eval_config, *((lambda values: site_eval_arms.site_eval_arms(values, arms),) if arms else ()),
             model_config.qdrant_sizing, model_config.sized("INGEST"), model_config.sized("AGENT"),

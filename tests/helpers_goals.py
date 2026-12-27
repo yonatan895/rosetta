@@ -8,24 +8,31 @@ import functools
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx2
 
 from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.goal import proposal_of
-from rosetta.goals.limits import Limits
+from rosetta.goals.limits import CHARS_A_TOKEN, Limits
 from rosetta.goals.log import Log, Row
 from rosetta.goals.loop import Message, Refused, Reply
 from rosetta.goals.page import state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Sources
 from rosetta.goals.worker import Order, Worker
+from rosetta.mcp import bridge
+from rosetta.mcp.backend import JobDetail, JobRecord, SpoolFileInfo
+from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.regexes import MSG_RE
 from tests.fake_runs import Stand
+from tests.mock_zos_backend import MockZosBackend
 
 OWNER, OTHER = "a" * 64, "b" * 64
 SYSTEMS = {"default": "", "connectors": [
@@ -75,6 +82,9 @@ WAY = (*PLANS, line(WRONG, RUN), line(call("run_test", {"test": "two keys"})), l
        line(text="Done."), line(WHOLE), line(text="Done now."))
 
 
+SHORTER = texts.FROM_HERE.partition("{")[0]  # stands in the last message of a conversation that was compacted
+
+
 class Script:
     """The model. Which line comes next follows from what it is sent, as with a real one: a request that is made again gets the same."""
 
@@ -83,14 +93,16 @@ class Script:
         self.sent: list[str] = []  # in the conversation, not to the second writer
         self.heard: list[str] = []  # by the second writer
         self.may: list[bool] = []
+        self.before = 0  # the lines before the last compaction
         self.offered: list[list[str]] = []  # the names of the tools with each request
 
     silent_since: float | None = None
+    note = "MY NOTE"
 
     async def check(self) -> None:
         pass
 
-    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
         if not tools:
             self.heard.append(messages[-1]["content"])
             return Reply({"content": self.second.pop(0) if len(self.second) > 1 else self.second[0]}, answer_tokens=10)
@@ -98,8 +110,9 @@ class Script:
         assert len(self.sent) < 300, "it is asked for ever"
         self.may.append(may_call)
         self.offered.append([tool["function"]["name"] for tool in tools])
-        if messages[-1]["content"] == texts.HANDOVER:
-            return Reply({"content": "MY NOTE"})
+        if messages[-1]["content"] == texts.SUM_UP:
+            self.before = self.said(messages)
+            return Reply({"content": self.note})
         found = self.lines[min(self.said(messages), len(self.lines) - 1)]
         line_ = found() if callable(found) else found
         if not may_call:
@@ -108,7 +121,8 @@ class Script:
                      line_.get("size", 1000), answer_tokens=10)
 
     def said(self, messages: Sequence[Message]) -> int:
-        return sum(one["role"] == "assistant" for one in messages)
+        begun = max((at for at, one in enumerate(messages) if one["role"] == "user" and SHORTER in one["content"]), default=-1)
+        return (self.before if begun >= 0 else 0) + sum(one["role"] == "assistant" for one in messages[begun + 1:])
 
 
 class Zowe:
@@ -120,6 +134,38 @@ class Zowe:
     def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
         self.asked.append(arguments)
         return {"content": [{"type": "text", "text": self.text()}]}
+
+
+class Site(Zowe):
+    """The connector as it is, over data sets and job logs (JESMSGLG) in memory, which a test may change at any time."""
+
+    def __init__(self, files: dict[str, str], logs: dict[str, str] | None = None) -> None:
+        super().__init__(lambda: "")
+        self.files, self.logs = files, logs or {}
+
+    def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
+        self.asked.append({"tool": name, **arguments})
+        details = {job: JobDetail(job=JobRecord("PAYROLL", job, "READER", "OUTPUT"), spool_files=[SpoolFileInfo(2, "JESMSGLG")]) for job in self.logs}
+        system = MockZosBackend(datasets=dict(self.files), job_details=details, spools={(job, "2"): log for job, log in self.logs.items()})
+        config = bridge.FTPConfig(host="h", user="u", password="p", dataset_allowlist=("SITE.NAMES", *self.files), jes_jobname_prefixes=("PAY",), jes_owner_prefixes=("READER",))
+        does = {"dataset_read": partial(bridge.dataset_read, system, config=config), "dataset_lines": partial(dataset_lines, system, config),
+                "jes_spool_read": partial(bridge.jes_spool_read, system, config=config)}
+        result = does[name](**arguments)
+        if result["isError"]:
+            raise ZoweMCPError(*_classify_tool_error(result["content"]))
+        return result
+
+
+class Honest(Script):
+    """It counts what it is sent, as the loop estimates it, and takes nothing that does not fit into its window with the longest answer."""
+
+    window = 262_144
+
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
+        reply = await super().ask(messages, tools, may_call, most)
+        tokens = int(len(json.dumps([messages, tools], ensure_ascii=False)) / CHARS_A_TOKEN)
+        assert not tools or tokens + (most or Limits(window=self.window).answer) <= self.window, "the server refuses what does not fit"
+        return replace(reply, prompt_tokens=tokens)
 
 
 async def search(query: str) -> Sequence[Mapping[str, Any]]:

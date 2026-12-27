@@ -2,7 +2,7 @@
 
 - **Status:** proposed (2026-12-26). Built and off: without a `goals` block in the systems file nothing of `src/rosetta/goals/` is deployed, and
   every rendered object and prompt is as before; what changes in the loop for single programs stands in [its contract](../agent.md#goals). Its texts, limits and defaults await the maintainer.
-  Decisions 2, 3 and 6 were changed on 2026-12-27, with what follows from them in 4, 8 and 10: proposed too. **No real model and no real z/OS
+  Decisions 2, 3 and 6 were changed on 2026-12-27, with what follows from them in 4, 8 and 10, and 11 and 12 were added: proposed too. **No real model and no real z/OS
   system has run it;** scripted models show what the code holds, not what a model can do.
 - **Context:** A person of the team has a goal, such as a report from a log, and it takes several programs in several languages. To reach it one
   reads manuals and the system, writes, tries and corrects. The [coding loop](0028-coding-loop.md) writes one program from a text and reads nothing;
@@ -19,6 +19,7 @@
 | ADR-0028, decision 5: a job is never sent again | After a lost answer the same run is asked for again. One that had begun and whose end cannot be found is made once more under a new id. So a test program can run twice (decision 1, and the amendment of that record) |
 | ADR-0028, decisions 1 and 15: nothing runs before a yes, nobody is shown a held-back test after it, and a task is the group's | There is no yes (decision 2). Its owner is shown every test when the work rests (decision 3). A task is shown to fewer people (decision 8) |
 | ADR-0028, decision 16: the loop runs in the connector | It runs in a pod of its own (decision 9). The connector only runs files and says what came |
+| ADR-0003, decision 5, and ADR-0012, D6: nothing is cached across requests | With decision 11 a file is kept with its task and shown with the time of its read (proposed 2026-12-27) |
 
 The coding loop stays. It goes when this worker is not worse on the same tasks, with the same model and tests, at a stated price.
 
@@ -47,7 +48,7 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    once all others passed. It hands in only complete files, and none that were checked since its user's last words. An earlier run never counts, a later change of a file ends the pass, and a run whose place had a fault tested nothing. Of a held-back
    test the model hears once that it failed. When it fails again, either the programs or the test is wrong, and the user sees both and says which. A plan without tests can run its programs and never passes.
 5. **What is held back has one door.** No text of such a test, its run or the second writer reaches the model, whoever brings it: a read, a program that kept what it was
-   given, or the summary and the note that begin a new conversation. Every request is made of rows that passed this door, so a text that is added later passes it too. Data sets
+   given, or the facts and the summary with which a compacted conversation goes on. Every request is made of rows that passed this door, so a text that is added later passes it too. Data sets
    and jobs of runs are refused, and before a run the data of the last one are deleted.
 
    *What the door takes out:* each line that names a held-back run, speaks of such a test by its name, or holds words of it that the model did not know before: an input or
@@ -70,17 +71,32 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
 10. **The page is written by code** from the rows, and what was not tested stands first. The model's words are marked as its own. What an expected output rests on is a piece of text
     that code finds in the sources or in the user's words. So a source cannot be made up, but it can be misread, and the page says so.
 
+11. **What was read of a file stays with its task** (proposed 2026-12-27, off by default). Another look would take another transfer, and in the conversation the text is paid for with every request. So it goes into the log, and the
+    model looks things up in it. *Who may look:* each look passes the checks of a read, with the groups of the newest order. *How old:* each look says when the file was read. After a run no copy of z/OS counts but the log of an ended
+    job, and none after a failed read. *The price:* what others change, or a right taken away at the source itself, is seen only when the file is read anew.
+
+12. **A long conversation is compacted once it must be** (proposed 2026-12-27): when the longest answer, the results of one step and the request for a summary would no longer fit behind the next request. Then the newest steps stay word for word,
+    up to 40,000 tokens. Before them stands what code reads from the rows, such as the plan and whether it passed, and the model's summary, marked as unchecked. Behind them stand what may be changed and all that the user said, because models break
+    rules that stand far back.
+
+    *Words that no reply has taken up yet* stand last and apart, also when they came while the summary was written: so they are neither lost nor answered twice.
+    *Never more than three quarters:* each part has a bound, so there is room for the next steps. *No other trimming,* because it would cost the prompt cache at every step.
+
+    *When what the model needs at once does not fit,* it would read, forget and read again for ever. So a turn ends when through two compactions nothing was done but reads that had been made before. *When the task meets a smaller window,*
+    the summary is made from the beginning and the newest steps that fit, and the page says so.
+
 ## What is promised, and what is not
 
 "Passed" means: on that system, at that time, each test gave its expected output with exactly the files shown. Unless the user brought the tests, Rosetta wrote them. It does not mean that a program is right, that it changed nothing else, or that a second
 run on the same data does the same; the page says so. Each run has new data sets of its own: what a program left elsewhere stays, and a later test can meet it. The user of the jobs has all its rights, as [ADR-0028](0028-coding-loop.md#what-rests-on-the-sites-profile-alone) says.
 
-The store holds goals, programs, passages of manuals and what was read of the site, on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
+The store holds goals, programs, passages of manuals and what was read of the site (with decision 11 whole files), on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
 
 ## Rejected
 
 - **A shell in a closed box, with copies of the site's files.** Typed tools that can run a program do as well in the studies we know, names with `$` break in a shell, and a copy
   of z/OS judges wrongly in both directions. It would be an image and a pod more.
 - **The loop in the agent,** or in the connector: decision 9.
+- **A store of its own for copies, or a tool that opens them:** a second place for the checks, the deletion and the restart.
 - **A list of names that may be read.** The security product decides. After a refused logon the task waits, and no other is tried before its user says so.
 - **A tool that opens a whole section of a manual.** Useful, but it needs new code in the retrieval. The search gives passages whole, and other headings to ask for.

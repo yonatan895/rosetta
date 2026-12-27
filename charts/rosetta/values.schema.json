@@ -95,6 +95,8 @@
       "IDENTIFIER_LOOKUPS_PACKED_EXCERPTS": {"type": "integer", "minimum": 1, "maximum": 64},
       "INVESTIGATION_READS": {"type": "integer", "minimum": 0, "maximum": 30},
       "LLM_ANSWER_OUTPUT_CEILING": {"type": "integer", "minimum": 1, "maximum": 131072},
+      "LLM_GOAL_COMPACT_AT_TOKENS": {"type": "integer", "minimum": 32768, "maximum": 900000},
+      "LLM_GOAL_WINDOW_TOKENS": {"type": "integer", "minimum": 65536, "maximum": 1000000},
       "LLM_LARGE_PROMPT_BUDGET_ENABLED": {"type": "boolean"},
       "LLM_LENGTH_RETRY_ENABLED": {"type": "boolean"},
       "LLM_MAX_CONCURRENT": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -579,7 +581,9 @@
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
           "description": "Operator-created Secret with goals-token and llm-api-key; never key material. Empty: no worker."
         },
-        "storageSize": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" }
+        "storageSize": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" },
+        "keepReads": { "type": "boolean" },
+        "model": { "type": "string", "pattern": "^([a-z0-9][a-z0-9-]{0,31})?$" }
       }
     },
     "siteEval": {

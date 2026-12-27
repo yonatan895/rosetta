@@ -2261,6 +2261,13 @@ more than 133 characters fails its test, where its end was cut off before and no
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
 - **Long reads of GitLab** (proposed): a goal works only with what it was shown. So a list, a discussion or a merge request comes in whole rows, comments or files, as many as fit, and under them stands where the
   next ones start. One long text is cut where it says so, and beside other calls of a reply it says that alone it shows more.
+<a id="goals-kept-reads"></a>
+- **A file is fetched once** (`goals.keep_reads`, off; proposed 2026-12-27, `goals/copies.py`): a data set or member, a program, a GitLab file, and the log of a job that has ended stay with the task as far as they came. A long one
+  first shows a part; the same tool with `find` or `from_line` then answers without a new read, with the checks of a read and the time of the copy. It is read anew with `fresh`, after a read that failed and, if of z/OS, after each test run.
+  What other tasks and people change is not noticed. Lists, states and searches are never kept.
+- **A conversation that gets full is compacted** (proposed 2026-12-27, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
+  what code knows (the plan and whether it passed, the files, the last findings, open questions, the report, the list of reads, the user's words) and the model's own summary, marked as unchecked. What the user wrote since the
+  last reply, also during the compaction, stands apart at the end. If the model then twice only reads again what it had read, the task ends and says so.
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the

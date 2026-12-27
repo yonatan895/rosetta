@@ -13,8 +13,8 @@ import json
 import re
 import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
-from functools import partial
+from dataclasses import dataclass, field, replace
+from functools import cache, partial
 from itertools import chain, zip_longest
 from typing import Any
 
@@ -33,23 +33,31 @@ from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabIssue, GitLabObservat
 from rosetta.agent.live_reads import LiveClients, read_live
 from rosetta.agent.live_state import audit_call
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
-from rosetta.agent.source_result import SourceRead, SourceResult, utc_now
+from rosetta.agent.source_result import (
+    SourceRead,
+    SourceResult,
+    age_text,
+    seconds_since,
+    utc_now,
+)
 from rosetta.agent.tool_groups import LIVE_SOURCES, refusal
 from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.tools import TOOLS
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
-from rosetta.goals import texts
-from rosetta.goals.door import names_in
+from rosetta.goals import copies, copy_texts, texts
+from rosetta.goals.door import Door, names_in
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, of, since
+from rosetta.goals.log import COPY, Log, Row, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, room
 from rosetta.goals.refused import Statement
 from rosetta.goals.rests import FIRST, not_its_own
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.zos_lines import TOOL as LINES_TOOL
+from rosetta.zos_lines import LinesWanted, lines_wanted
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ARGUMENT, TurnSystems, every
 
@@ -119,8 +127,10 @@ class Sources:
         """The tools that a user in these groups may use now, for a task on the system `place`; none for a user without a group."""
         may = {one.partition(" ")[0] for one in self.permitted(groups)} if groups else set()
         nowhere = self._nowhere(groups, place)
-        return ["manuals_search"] * bool(may and self.search) + [
-            name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"} and name not in nowhere]
+        found = [name for name in self.catalogue if SOURCE_TOOLS[name] in may - {"manuals"} and name not in nowhere]
+        if self.settings.goals_keep_reads and "dataset_read" in found:
+            found = [name for name in found if name != LINES_TOOL]  # dataset_read then shows lines too, and reads on with it
+        return ["manuals_search"] * bool(may and self.search) + found
 
     def _nowhere(self, groups: Collection[str], place: str) -> Collection[str]:
         """The readers of programs and classes that are on at no system which the task can read, with the account that it has there."""
@@ -192,7 +202,7 @@ class Reads:
         several = [ARGUMENT] if self.sources.systems(groups) else []
         found = [Tool(name, texts.MANUALS, {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}, self._search,
                       source="manuals") if name == "manuals_search"
-                 else Tool(name, about := self.sources.about(name), _arguments(about, several if SOURCE_TOOLS[name] == "zos" else ()),
+                 else Tool(name, about := self.sources.about(name), _arguments(about, several if SOURCE_TOOLS[name] == "zos" else (), self._keeps(name)),
                            partial(self._read, name), source=SOURCE_TOOLS[name])
                  for name in self.sources.offered(groups, self.system)]
         return {tool.name: tool for tool in found}
@@ -201,7 +211,11 @@ class Reads:
         """The step of the work that these tools are for, "" when there are none."""
         tools, turn = self.tools(), self.sources.systems(self._groups())
         zos = any(tool.source == "zos" for tool in tools.values())
-        return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", turn.section() if turn and zos else ""]))
+        kept = any(map(self._keeps, tools))
+        return " ".join(filter(None, [texts.LOOK_FIRST if tools else "", copy_texts.KEEPS if kept else "", turn.section() if turn and zos else ""]))
+
+    def _keeps(self, tool: str) -> bool:
+        return self.sources.settings.goals_keep_reads and tool in copies.TOOLS
 
     async def first_look(self, goal: str) -> str:
         text, shown = await first_look(self.sources, self._groups(), goal, self.system)
@@ -235,12 +249,14 @@ class Reads:
                     found.append(f"{texts.EXPLAINED.format(what=queries[0])}\n{_framed(chr(10).join(shown))}\n{texts.BEST_ONLY.format(n=len(shown))}")
         return "\n".join(found)
 
-    def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None, **told: Sequence[str]) -> None:
+    def _down(self, call: str, tool: str, source: str, what: str, came: Sequence[str], got: bool = True, at: str | None = None, text: Sequence[str] = (),
+              **told: object) -> None:
         """Write a read down: `came` is the books of the passages, or how complete a live read was, or why it brought nothing; `told` tells the
-        words of its source from ours."""
+        words of its source from ours, and what of it is kept: the lines `text`."""
         what = what.removeprefix(f"{bare(source.partition(' ')[2])}:")  # the source names its system already
         self.log.add(self.task, ("read", {
-            "call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now(), **told}))
+            "call": call, "tool": tool, "source": source, "what": what, "came": came, "got": got, "at": at or utc_now(), **told}),
+            *([(COPY + call, list(text))] if text else []))
 
     def _found(self, query: str, hits: Hits, call: str) -> None:
         """Write a search of the manuals down, for the task and for the audit (a live read writes its audit line itself). `call` is no call of the
@@ -259,6 +275,9 @@ class Reads:
     async def _read(self, name: str, args: dict[str, Any], call: str) -> str:
         sources, source, system, place = self.sources, SOURCE_TOOLS[name], "", ""
         where = kept = source
+        look, fresh, kept_too = None, False, self._keeps(name) and copies.keeps(name, args)
+        if kept_too:
+            args, look, fresh = _look(name, args)
         groups = self._groups()
         said = [body.get("typed") or body.get("goal", "") for _, body, _ in self.log.rows(self.task, "task", "order")]
         if source == "zos" and (turn := sources.systems(groups, self.system, said)) is not None:
@@ -284,20 +303,98 @@ class Reads:
             raise Refused(texts.A_RUN)
         asked = asked.on(place)
         most = self._room(call)
-        async with sources.place(source):
-            seen = await read_live(
-                sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
-                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=most if source == "gitlab" else self.limits.one_result)
+        if kept_too:
+            return await self._once(asked, args, look, fresh, call, kept, system, most, runs)
+        seen = await self._live(asked, call, most)
         if isinstance(seen, GitLabObservation):
             seen = seen.within(partial(self._fits, most), alone=most == self.limits.one_result)
         text = self._told(seen) if seen.has_content else ""
         self._down(call, name, kept, asked.shown, [seen.outcome if seen.has_content else seen.failure], seen.has_content, seen.acquired_at,
                    ours=not_its_own(seen, text) if text else [], held=[one for one in dict.fromkeys(names_in(text)) if runs.get(one) is False])
-        if seen.code == "logon_failed":
-            raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))
-        if not text:
-            raise Refused(f"Nothing was read: {seen.failure}.")
+        _brought(seen, system)
         return text
+
+    async def _live(self, asked: SourceRead, call: str, most: int) -> SourceResult:
+        sources, source = self.sources, SOURCE_TOOLS[asked.tool]
+        async with sources.place(source):
+            return await read_live(
+                sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
+                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=most if source == "gitlab" else self.limits.one_result)
+
+    async def _once(self, asked: SourceRead, args: Mapping[str, Any], look: LinesWanted | None, fresh: bool, call: str, source: str, system: str, most: int,
+                    runs: Mapping[str, bool]) -> str:
+        """A look at a file, which `_read` has checked as a read: from what is kept of it where that answers, else from its source, and that is kept.
+        A call that was made before the worker ended is answered from what it brought then."""
+        rows, file = self.log.rows(self.task), f"{asked.tool} {asked.key}"
+        reads = {body["call"]: body for body in of(rows, "read")}
+        there = copies.standing(rows).get((source, file), [])
+        before = reads.get(call, {})
+        first: Mapping[str, Any] | None = reads[before["copy"]] if "copy" in before else before if "kept" in before else None
+        further = None
+        if first is None and there and not fresh:
+            first = next((one for one in reversed(there) if copies.holds(one, look)), None)
+            if first is None and (further := self._further(asked, args, look)) is None:
+                first = there[0]
+        if first is not None:
+            text, at, came = copies.Text(self.log.rows(self.task, COPY + first["call"])[0].body, first["kept"]["first"], first["kept"]["ends"]), first["at"], first["came"]
+        else:
+            seen = await self._live(further or asked, call, most)
+            if not seen.has_content:
+                self._down(call, asked.tool, source, asked.shown, [seen.failure], False, seen.acquired_at, ours=[], held=[], file=file)
+                _brought(seen, system)
+            text, at, came = copies.text_of(seen), seen.acquired_at or utc_now(), [seen.outcome]
+        kind = TOOLS[asked.tool].kind
+        assert kind is not None  # each of `copies.TOOLS` has one
+        result = kind.failed(asked, "timeout", at)  # its frame and its name, around the lines that are shown
+        told: dict[str, Any] = {"file": file}
+        full = ""
+        if first is None:
+            used = sum(body["kept"]["chars"] for body in reads.values() if "kept" in body)
+            full = copy_texts.NOT_ENDED if not copies.ended(seen, text) else (
+                copy_texts.TOO_LARGE if text.chars > self.limits.copy_chars or used + text.chars > self.limits.copies_chars else "")
+            if further:
+                told["part"] = True
+            if not full and text.lines and not (further and (look and look.find or further.tool == copies.SPOOL)):
+                told["kept"] = {"first": text.first, "lines": len(text.lines), "ends": text.ends, "chars": text.chars}
+        elif first["call"] != call:
+            told |= {"copy": first["call"], "as_of": at}
+        if first is None and "kept" not in told and (further or look is None):  # as a read that nothing is kept of
+            shown = self._told(seen)
+            ours = not_its_own(seen, shown)
+        else:
+            on = LinesWanted((), text.last + 1)
+            how = "" if text.ends else "find or from_line" if asked.tool in copies.LOGS else f"from_line {on.from_line}, or with find"
+            notes = [copy_texts.ONLY_PART, *([copy_texts.READ_ON.format(how=how)] if how and self._further(asked, args, on) else [])]
+            shown, ours = copies.shown(result, text, look, min(most, self.limits.first_view) if look is None else most, self._hides(), notes,
+                                       self._as_of(rows, first, at) if first and "copy" in told else "")
+        shown += f"\n{full}" * bool(full and not further)
+        if before.get("call") != call or first is None:
+            name = (replace(result, outcome="complete", code=None).shown_target or "") if isinstance(result, GitLabObservation) else asked.shown
+            self._down(call, asked.tool, source, name, came, True, utc_now() if "copy" in told else at, text.lines if "kept" in told else (),
+                       ours=ours, held=[one for one in dict.fromkeys(names_in(shown)) if runs.get(one) is False], **told)
+        return shown
+
+    def _further(self, asked: SourceRead, args: Mapping[str, Any], look: LinesWanted | None) -> SourceRead | None:
+        """The read that brings of a file what is not kept of it, where a tool can."""
+        if look is None:
+            return None
+        name = LINES_TOOL if asked.tool == "dataset_read" else asked.tool
+        found = validated_read(Action("tool", name, {**args, **look.arguments()}), self.sources.catalogue, self.sources.clients.offers, self.sources.clients.schemas)
+        return found.on(asked.system) if isinstance(found, SourceRead) else None
+
+    def _as_of(self, rows: Sequence[Row], first: Mapping[str, Any], at: str) -> str:
+        """How old a copy is, before all that is shown of it."""
+        came = next(n for n, row in enumerate(rows) if row.kind == "read" and row.body is first)
+        since = copy_texts.WROTE_SINCE if of(rows[came:], "question") else ""
+        return copy_texts.FROM_KEPT.format(at=at, age=age_text(seconds_since(at, utc_now()) or 0), since=since)
+
+    def _hides(self) -> Callable[[str], bool]:
+        """Tells whether the door would take a line out; it is asked only of lines that are cut."""
+        @cache
+        def door() -> Door:
+            (made := Door()).heard(self.log.rows(self.task))
+            return made
+        return lambda line: door().hides(line)
 
     def _held(self) -> list[str]:
         """What the conversation holds that the model did not write: the texts it began with, its user's words and the results."""
@@ -331,11 +428,30 @@ class Reads:
         return jobs | shown
 
 
-def _arguments(about: str, more: Sequence[str]) -> dict[str, Any]:
-    """The names and kinds of a tool's arguments as its own words write them, so that nothing here can differ from them."""
+def _look(name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], LinesWanted | None, bool]:
+    """The arguments that name a file, the lines of it that are wanted, and whether it must be read anew."""
+    looked, fresh = {key: args[key] for key in ("find", "from_line") if args.get(key) is not None}, args.get("fresh") or False
+    if (look := lines_wanted(**looked)) is None and looked or not isinstance(fresh, bool):
+        raise Refused(copy_texts.KEEP_USAGE.format(tool=name))
+    return {key: value for key, value in args.items() if key not in ("find", "from_line", "fresh")}, look, fresh
+
+
+def _brought(seen: SourceResult, system: str) -> None:
+    """Go on only with a read that brought something."""
+    if seen.code == "logon_failed":
+        raise Stop("logon", texts.LOGON.format(system=system or "z/OS"))
+    if not seen.has_content:
+        raise Refused(f"Nothing was read: {seen.failure}.")
+
+
+def _arguments(about: str, more: Sequence[str], keeps: bool = False) -> dict[str, Any]:
+    """The names and kinds of a tool's arguments as its own words write them, so that nothing here can differ from them. Of a file that is kept also
+    what is wanted of it."""
     outer = re.sub(r"\[\{.*?\}\]", "[", about.partition("\n")[0])
     found = {name: {"type": _KINDS[kind]} for name, kind in _ARGUMENT_RE.findall(outer)}
-    return {"type": "object", "properties": found | {name: {"type": "string"} for name in more}}
+    looks = {"find": {"type": "array", "items": {"type": "string"}, "description": copy_texts.FIND}, "from_line": {"type": "integer", "description": copy_texts.FROM_LINE},
+             "fresh": {"type": "boolean", "description": copy_texts.FRESH}} if keeps else {}
+    return {"type": "object", "properties": found | {name: {"type": "string"} for name in more} | looks}
 
 
 def _best(hits: Hits, name: str, most: int) -> Hits:

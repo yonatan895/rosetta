@@ -74,11 +74,17 @@ class Door:
         text = str(one["content"])
         words, names = [word for word in self._words if word in text], [name for name in self._names if name in text]
         lines = text.split("\n")
-        kept = [line for line in lines if not (
-            line.strip() in self._short or any(word in line for word in words) or "test" in line.lower() and any(name in line for name in names)
-            or self._runs and not self._runs.isdisjoint(names_in(line)))]
+        kept = [line for line in lines if not self._hidden(line, words, names)]
         self._learn("\n".join(kept))
         return {**one, "content": "\n".join([*kept, texts.LEFT_OUT.format(n=len(lines) - len(kept))] if len(kept) < len(lines) else lines)}
+
+    def hides(self, line: str) -> bool:
+        """Whether a line would be left out of a text that came now."""
+        return self._hidden(line, self._words, self._names)
+
+    def _hidden(self, line: str, words: Iterable[str], names: Iterable[str]) -> bool:
+        return bool(line.strip() in self._short or any(word in line for word in words) or "test" in line.lower() and any(name in line for name in names)
+                    or self._runs and not self._runs.isdisjoint(names_in(line)))
 
     def _learn(self, text: str) -> None:
         self._known.append(text)

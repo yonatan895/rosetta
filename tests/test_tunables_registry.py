@@ -182,7 +182,8 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 # auto-compact threshold's top needs the largest window (test_a_compact_threshold_...).
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
-COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
+COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = COMPANIONS["LLM_GOAL_WINDOW_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
+COMPANIONS["LLM_GOAL_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576", "LLM_GOAL_WINDOW_TOKENS": "1000000"}
 # The store the keys add to: the operator's keys, and what the chart then gives the agent.
 COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = COMPANIONS["FEEDBACK_REPLAY_ENABLED"] = {
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
@@ -946,7 +947,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader", "zowe_mcp_java_reader", "zowe_mcp_program_map", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
-        "llm_levels", "goals_url", "goals_store_path", "goals_search_url",
+        "llm_levels", "goals_url", "goals_store_path", "goals_search_url", "goals_keep_reads", "goals_model",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

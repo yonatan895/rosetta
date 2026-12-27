@@ -7,13 +7,14 @@ stands first.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from rosetta.coding_loop.evidence import Evidence, Ran
-from rosetta.goals import texts
+from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Case, Proposal, Rests, proposal_from
 from rosetta.goals.goal import (
     case_of,
@@ -149,6 +150,8 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         _result(out, rows, proposal, told, owns)
     else:
         _so_far(out, rows, proposal, state, (newest(now, "cannot") or {}).get("why", ""), told, owns)
+    if of(rows, "in_parts"):
+        out.say(texts.IN_PARTS)
     used_up = [name for name, took in used.items() if took >= getattr(limits, name)] if state in ENDED else []
     if used_up or state in (*ENDED, "paused"):
         out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
@@ -430,11 +433,14 @@ def _reads(rows: Sequence[Row]) -> list[str]:
     lines: list[str] = []
     for source in dict.fromkeys(bare(body["source"]) for body in of(rows, "read")):
         reads, name = [body for body in of(rows, "read") if bare(body["source"]) == source], texts.source_name(source)
+        again = Counter(copy_texts.AGAIN.format(what=one["what"], at=_minute(one["as_of"])) for one in reads if "copy" in one)
+        reads = [one for one in reads if "copy" not in one]
         got, missed = [one for one in reads if one["got"]], [one for one in reads if not one["got"]]
         parts = [(texts.BOOKS.format(n=len(got)), ["; ".join(dict.fromkeys(book for one in got for book in one["came"]))])] if source == "manuals" else [
             (texts.READ.format(source=name, first=_minute(reads[0]["at"]), last=_minute(reads[-1]["at"])),
              _by_library([one["what"] for one in got])),
-            (texts.NOT_READ.format(source=name), [f"{one['what']}: {one['came'][0]}" for one in missed])]
+            (texts.NOT_READ.format(source=name), [f"{one['what']}: {one['came'][0]}" for one in missed]),
+            (copy_texts.LOOKED_AGAIN.format(source=name), [f"{what} (times: {n})" for what, n in again.items()])]
         lines += [line for head, items in parts if any(items) for line in (head, *(f"  {item}" for item in dict.fromkeys(items)))]
     return lines
 
@@ -458,7 +464,8 @@ def _steps(rows: Sequence[Row]) -> list[str]:
     lines = []
     for kind, body, at in rows:
         if kind == "read":
-            lines.append(f"{when(at)} read in {texts.source_name(body['source'])}: {body['what']}" + ("" if body["got"] else f", but {body['came'][0]}"))
+            how = copy_texts.LOOKED.format(at=_minute(body["as_of"])) if "copy" in body else "read"
+            lines.append(f"{when(at)} {how} in {texts.source_name(body['source'])}: {body['what']}" + ("" if body["got"] else f", but {body['came'][0]}"))
         elif kind == "file":
             lines.append(f"{when(at)} wrote {body['name']}, {body['text'].count(chr(10)) + 1} lines")
         elif kind == "ran":

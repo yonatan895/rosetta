@@ -2973,6 +2973,11 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
      enabled: true
      secret: rosetta-goals
    ```
+   - `keep_reads: true` (off without it; proposed 2026-12-27) keeps [what a task reads of a file](agent.md#goals-kept-reads) with the task, up to 1,000,000 characters of a file and 10,000,000 of a task, so that it is fetched
+     once. Whole files of the site then lie on the claim. When it is off again, nothing new is kept; what is there goes with its task.
+   - `model: ID` (proposed 2026-12-27) names the model of the [models file](#models-file) that works on tasks. Without it, the first enabled one.
+   - How much of its window a task uses is set for each model (proposed 2026-12-27): `task_window` in the models file, or `LLM_GOAL_WINDOW_TOKENS`. Every request carries the whole conversation, so with more each step takes longer and the
+     20,000,000 tokens of a task are used up sooner. Nothing above 262,144 has been measured. The conversation is made shorter as late as it can be, or at `task_compact_at`. A task goes on under another model, also with a smaller window.
 4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB, and in the chat eight commands in the menu that opens at a slash ([shared prompts](#owui-shared-prompts)).
 5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
    `"action":"no_tool_calls"` means that it does not handle tool calls: ask the platform team to turn them on for this model. `"action":"model_not_checked"` has the `status` of its answer:
@@ -2993,7 +2998,8 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
 - **To turn it off,** let somebody who may have programs written on each system stop its tasks: `/tasks on SYST`, then `/stop CODE`. The list has the newest 20; older ones their owners find with `/tasks`.
   Leave the pod until the newest `"action":"tidy"` line of its log, written after the last stop, has `"left":0`; the next line can take 10 minutes, and a day where z/OS refused a deletion. Only this worker deletes what the runs left on z/OS. Then set
   `enabled: false` and deploy. The claim and its tasks stay; delete it by hand if it is not wanted any more. That deploy takes the commands out of the chat's menu too.
-- **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it.
+- **To go back to a release without goals,** turn it off and then take the `goals` block out of the systems file, because that release refuses a file that has it. An earlier release with goals refuses `keep_reads` and `model`, and
+  in the models file `task_window` and `task_compact_at`: take them out first.
 
 <a id="zosmf"></a>
 ### Reading over z/OSMF instead of FTP
@@ -3368,6 +3374,8 @@ that as a change of `LLM_MODEL_ID`.
 | `planning.tool_tokens` | `TOOL_RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
 | `planning.tool_effort` | `TOOL_RESEARCH_PLAN_EFFORT` | lowest, low, medium, high, xhigh | lowest |
 | `compact_at` | `CHAT_COMPACT_AT_TOKENS` | 32000 to 1000000 | unset keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS |
+| `task_window` | `LLM_GOAL_WINDOW_TOKENS` | 65536 to 1000000 | unset uses the window up to 262144 |
+| `task_compact_at` | `LLM_GOAL_COMPACT_AT_TOKENS` | 32768 to 900000 | unset waits until a longer conversation would no longer fit |
 
 <!-- end of the models.yaml fields -->
 
