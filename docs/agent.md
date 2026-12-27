@@ -1448,7 +1448,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `get_issue` (proposed) | one issue with its description | `project`, `iid` |
 | `list_issue_notes` (proposed) | the comments on one issue, up to 20 at a time | `project`, `iid`, optionally `sort`, `start` |
 | `list_commits` (proposed) | the commits of one project, newest first | `project`, optionally `ref`, `path`, `since`, `until`, `start` |
-| `list_merge_requests` (proposed) | the merge requests of one project whose title or description holds all the words, newest first, or that of a commit | `project`, optionally `search`, `state` (all when left out), `target_branch`, `order_by`, or `commit` alone, and `start` |
+| `list_merge_requests` (proposed) | the merge requests of one project whose title or description holds all the words, newest first, or that of a commit | `project`, optionally `search`, `state` (all when left out), `target_branch`, `order_by`, or `commit`, alone or with `state` and `target_branch`, and `start` |
 | `get_merge_request` (proposed) | one merge request with its description | `project`, `iid` |
 | `get_merge_request_diffs` (proposed) | the lines one merge request changed, file by file | `project`, `iid`, optionally `start` |
 | `manuals_search` | the manuals, as a user's search does | `query` |
@@ -2248,6 +2248,8 @@ more than 133 characters fails its test, where its end was cut off before and no
   that a line means this case. Another person sees no line that the user typed.
 - **What it reads:** the tools, checks and [audit lines](#tool-directed-research) of the chat, with the groups that the user had at the newest order; one that they lost ends with whatever they send about tasks
   next, also a refused order or `my tasks`. 24 hours after the newest order the task waits for the user. Data sets and jobs of test runs are refused, since a held-back test could be read there.
+- **Long reads of GitLab** (proposed): a goal works only with what it was shown. So a list, a discussion or a merge request comes in whole rows, comments or files, as many as fit, and under them stands where the
+  next ones start. One long text is cut where it says so, and beside other calls of a reply it says that alone it shows more.
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the

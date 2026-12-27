@@ -1037,9 +1037,14 @@ class GitLabTools:
 
     async def agents_merge_requests(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         """`list_merge_requests` for the agent: in every state unless one is asked for, newest first, or those
-        that a commit came by, which GitLab filters by nothing else."""
-        if args.get("commit") and set(args) - {"project", "commit", "start"}:
+        that a commit came by, which GitLab gives in one order and the filters are applied to here."""
+        if args.get("commit") and {"search", "order_by"} & set(args):
             raise GatewayError("invalid_arguments")
+        wanted = {key: args[key] for key in ("state", "target_branch") if args.get("commit") and args.get(key, "all") != "all"}
+
+        def asked_for(item: object) -> bool:
+            return not isinstance(item, Mapping) or all(item.get(key) == value for key, value in wanted.items())
+
         project_id, _ = await self._project(ctx, args["project"])
         params: dict[str, str | int] = {} if args.get("commit") else {
             "state": args.get("state", "all"), "order_by": args.get("order_by", "created_at"), "sort": "desc",
@@ -1047,7 +1052,7 @@ class GitLabTools:
         by = f"repository/commits/{args['commit']}/" if args.get("commit") else ""
         return await self._list(
             ctx, args, tool="list_merge_requests", noun="merge requests", path=f"/projects/{project_id}/{by}merge_requests",
-            params=params, keys=_MR_KEYS, pick=_agents_row)
+            params=params, keys=_MR_KEYS, keep=asked_for if wanted else None, pick=_agents_row, numbered=True)
 
     async def agents_merge_request(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         project_id, _ = await self._project(ctx, args["project"])
