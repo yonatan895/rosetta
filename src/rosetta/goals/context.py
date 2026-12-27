@@ -19,7 +19,7 @@ _GO_ON, _SUMMARY, _FROM_HERE = (text.partition("{")[0] for text in (texts.GO_ON,
 
 def lines(rows: Sequence[Row], limits: Limits, model: tuple[str, str]) -> list[str]:
     """What /context tells of a goal, to whoever may see what it read."""
-    found = [texts.CONTEXT_MODEL.format(model=model[0], effort=model[1])]
+    found = [texts.CONTEXT_MODEL.format(model=model[0], effort=texts.CONTEXT_EFFORT.format(effort=model[1]) if model[1] else "")]
     if of(rows, "start"):
         sent, counted = _newest_request(rows)
         now = counted or round(int(size(sent)) + _tools(rows), -2)

@@ -99,7 +99,8 @@ class GoalModel:
         self._settings, self._client, self._sleep = settings, client, sleep
         self._url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
         self._name, self._args = settings.llm_model_reasoning, settings.model_request_args()
-        self.called = settings.llm_model_id or settings.llm_model_reasoning, settings.llm_reasoning_effort_complex  # for its user
+        self.called = settings.llm_model_id or settings.llm_model_reasoning, (
+            settings.llm_reasoning_effort_complex if settings.llm_effort_transport != "none" else "")  # for its user; no effort where none is sent
         self.silent_since: float | None = None  # when the gateway stopped to answer
         self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, (settings.llm_goal_window_tokens or settings.llm_max_model_len) * 3 // 20)
 

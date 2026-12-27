@@ -1976,6 +1976,8 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
     named = [asyncio.run(served(stream({"content": "ok"}, prompt_tokens_details=details))[0].ask(asked, [TOOL], True)).cached_tokens
              for details in ({"cached_tokens": 0}, {"cached_tokens": None}, {}, None)]
     assert named == [0, None, None, None], "0 is a number, and no number is none"
+    called = [served(llm_model_id=name, llm_effort_transport=way)[0].called for name, way in (("qwen", "top_level"), ("", "none"))]
+    assert called[0] == ("qwen", "medium") and called[1][1] == "" and context_lines([], Limits(), called[1])[0] == f"Model: {called[1][0]}"
     assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
     with pytest.raises(Stop) as stop:
         asyncio.run(model.ask(asked, [TOOL], False, 500))
