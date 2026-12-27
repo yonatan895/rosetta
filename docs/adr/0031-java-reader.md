@@ -16,7 +16,7 @@
    sets. Therefore every such call names its caller, and every refused path counts towards [the limit of refused names](../deploy.md#zos-no-lists).
 4. **The transfer.** Over FTP `TYPE I` and `RETR` of the path. IBM's books do not give the replies for a missing and for a forbidden file, so both are one answer. Over
    z/OSMF `GET /zosmf/restfiles/fs/<path>` with `X-IBM-Data-Type: binary`; its two reports of a missing and of a forbidden file become the same answer. A reply must prove its end.
-5. **The file is input that nobody vouches for.** The process of ADR-0030 reads it. A jar is opened in memory, an entry only when its class is asked for, up to 4 MiB
+5. **The file is input that nobody vouches for.** The process of ADR-0030 reads it, and the text of the same file is given again under the rules there (decision 9). A jar is opened in memory, an entry only when its class is asked for, up to 4 MiB
    unpacked and with its checksum proven; no name in it is used as a path. Limits: 16 MiB for a file, 50,000 entries in a jar.
 6. **The text says how it knows.** A line is found by the class's own table of line numbers. Without one, or when no instruction belongs to the line, the text says so and shows the methods
    instead: another version of the class may have run.

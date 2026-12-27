@@ -1907,6 +1907,12 @@ Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. 
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
 
+<a id="program-map"></a>
+**The call map of a program** (proposed, [ADR-0033](adr/0033-call-map.md)). `ZOS_READ_PROGRAM_MAP=true`, or `program_map: true` in the
+[systems file](#systems-file), beside the program reader and without effect while that is off: one read says which programs one calls and those call.
+It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
+z/OS user, and lists those libraries.
+
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
 [systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
@@ -2526,6 +2532,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
 | `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
+| `ZOS_READ_PROGRAM_MAP` | `false` | `true`, with the program reader: [the call map of a program](#program-map) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2717,6 +2724,7 @@ or stopped stops no other.
 | `spool_dds` | [Dumps and output of programs](#job-output) to read |
 | `program_reader` | `true`: [load modules as text](#program-reader) |
 | `java_reader` | `true`: [Java classes as text](#java-reader) |
+| `program_map` | `true`, with `program_reader`: [the call map of a program](#program-map) |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
 | `jobs` | [Jobs on a test system](#zos-jobs), with `programs` in it [programs written](#zos-programs) and with `dumps` [dumps read](#zos-dumps) there |
 

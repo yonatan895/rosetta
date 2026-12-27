@@ -88,7 +88,7 @@ _ZOS_READ: Final = re.compile(
     re.ASCII,
 )
 _ZOS_PROGRAM: Final = re.compile(
-    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+) read from z/OS{_WHEN}, "
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+) read from z/OS{_WHEN}, "
     r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
     re.ASCII,
 )
@@ -122,7 +122,7 @@ _ZOS_LINES: Final = re.compile(
     re.ASCII,
 )
 _THERE_ONLY: Final = re.escape(live_state.THERE_ONLY).replace(re.escape("{system}"), ZOS_SYSTEM)
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program |Java file )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program map of |program |Java file )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -323,6 +323,8 @@ def parse_line(
             target = match.group("target")
             if not named(split_system(target)[1]) or not _cut_matches(match):
                 return None
+            if match.groupdict().get("map"):
+                tool = live_state.ZosProgramMap.tool
             return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
@@ -330,7 +332,8 @@ def parse_line(
         if match.group("of") == "Java file ":
             tool = live_state.ZosJava.tool if exact_path(split_system(target)[1]) else None
         elif match.group("of"):
-            other = live_state.ZosProgram.tool if match.group("of") == "program " else live_state.ZosLines.tool
+            other = {"program ": live_state.ZosProgram.tool, "program map of ": live_state.ZosProgramMap.tool}.get(
+                match.group("of"), live_state.ZosLines.tool)
             tool = other if tool == live_state.ZosObservation.tool else None
         system = split_system(target)[0] if match.group("outcome") == "not_found" else ""
         if tool is None or not _failed_ok(match, live_state._OUTCOMES) or (match.group("there") or "") != (

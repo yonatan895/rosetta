@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from tests.java_classes import failing_class
-from tests.load_modules import failing_program
+from tests.load_modules import failing_program, load_module
 
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
@@ -120,7 +120,8 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
             "$GAMMA": Member(fixed(["GAMMA TEXT"]), ("2025/01/31", "23:59")),
         }),
         DataSet("PROD.EMPTY.LIB", dsorg="PO"),
-        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()])}),
+        DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()]),
+                                                                          "QTSTSUB": Member([load_module({"QTSTSUB": bytes.fromhex("90ECD00C 07FE 0000")})])}),
         DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([b"IEWPLMH"])}),
         DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
         DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),

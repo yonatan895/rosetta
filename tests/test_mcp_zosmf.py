@@ -54,7 +54,7 @@ def _server_side(files: dict[str, Path], name: str = "good") -> ssl.SSLContext:
 
 
 def _config(**given: Any) -> FTPConfig:
-    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True, "java_reader": True,
+    return FTPConfig(**{"host": "localhost", "user": USER, "password": PASSWORD, "max_bytes": 4096, "enabled_tools": TOOLS, "program_reader": True, "java_reader": True, "program_map": True,
                         "security_product_decides": ("datasets", "jobs"), **given})
 
 
@@ -225,6 +225,9 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
     "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
     "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
+    # Two programs and two lists in one session; the second library is searched and does not have it.
+    "program, the call map": ({"library": "PROD.LOAD", "member": "QTSTPGM", "libraries": ["PROD.LOAD.OBJECTS"]}, (
+        "CALL QTSTSUB at QTSTMAIN+000A -> 2", "2. QTSTSUB in PROD.LOAD, called by 1.")),
     "Java class, the line that failed": ({"path": CLASS_FILE, "line": 212}, ("Line 212 of PayRun.java", "     8 invokeinterface java.util.Map.get(")),
     "Java class not there": ({"path": "/u/pay/None.class"}, (GONE,)),
     "Java class refused": ({"path": SECRET_FILE}, (GONE,)),
@@ -273,6 +276,8 @@ DIFFERENT: dict[str, tuple[str, str]] = {
 def _tool_for(arguments: dict[str, Any]) -> str:
     if "dataset" in arguments:
         return "dataset_lines" if {"find", "from_line"} & set(arguments) else "dataset_read"
+    if "libraries" in arguments:
+        return "zos_program_map"
     if "library" in arguments:
         return "zos_program_text" if "member" in arguments else "member_list"
     if "pattern" in arguments:

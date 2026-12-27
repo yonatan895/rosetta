@@ -914,6 +914,10 @@
           "type": "boolean",
           "description": "zos_java_text reads one Java class of a z/OS UNIX file and gives it as text (ADR-0031)."
         },
+        "programMap": {
+          "type": "boolean",
+          "description": "zos_program_map says which programs a load module calls, level by level; without effect unless programReader is true (ADR-0033)."
+        },
         "ftp": {
           "type": "object",
           "additionalProperties": false,
@@ -971,6 +975,7 @@
               "spoolDds": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z#$@][A-Z0-9#$@]{0,7}$" } },
               "programReader": { "type": "boolean" },
               "javaReader": { "type": "boolean" },
+              "programMap": { "type": "boolean" },
               "hints": {
                 "type": "array",
                 "maxItems": 12,

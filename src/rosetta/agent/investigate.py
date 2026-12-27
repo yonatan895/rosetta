@@ -58,6 +58,7 @@ from rosetta.agent.answer_tools import (
     as_search,
     code_search_refused,
     dataset_named,
+    datasets_named,
     held_text,
     job_named,
     read_once,
@@ -458,7 +459,7 @@ class _Round:
             return "code_search_refused"
         if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
-                and not dataset_named(checked.shown, naming)):
+                and not datasets_named(checked, naming)):
             return texts.REFUSED_UNNAMED
         checked = checked.on(system)
         if members:

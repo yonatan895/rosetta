@@ -35,6 +35,7 @@ connectors:
     # spool_dds: [CEEDUMP, SYSUDUMP, SYSOUT] # these groups may read these files of a job too (docs/deploy.md#job-output)
     # program_reader: true            # these groups may read load modules as text (docs/deploy.md#program-reader)
     # java_reader: true               # these groups may read Java classes as text (docs/deploy.md#java-reader)
+    # program_map: true               # with program_reader: the call map of a program (docs/deploy.md#program-map)
     # Assemble and disassemble on this system (docs/deploy.md#zos-jobs). Without this block it runs no job.
     # jobs:
     #   enabled: true

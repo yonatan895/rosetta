@@ -395,6 +395,13 @@ def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_th
         assert expected in systems_file.describe(given)
 
 
+def test_the_call_map_is_opened_for_one_connector(tmp_path):
+    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ").replace("    # program_map: ", "    program_map: ")
+    found = _objects(_values(tmp_path, text))
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_PROGRAM_MAP"] == "true"
+    assert zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$")).maps_read == ("SYST",)
+
+
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):
     without, off = _objects(_values(tmp_path)), _objects(_values(tmp_path, JOBS.replace("enabled: true", "enabled: false")))
     assert without == off

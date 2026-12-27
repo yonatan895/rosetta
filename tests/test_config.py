@@ -590,6 +590,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "zowe_mcp_spool_dds": "",
     "zowe_mcp_program_reader": False,
     "zowe_mcp_java_reader": False,
+    "zowe_mcp_program_map": False,
     "zos_systems": "",
     "goals_url": "",
     "goals_token": None,

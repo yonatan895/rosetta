@@ -25,11 +25,13 @@ from rosetta.agent.live_state import (
     ZosListing,
     ZosObservation,
     ZosProgram,
+    ZosProgramMap,
     dataset_request,
     java_request,
     job_request,
     library_request,
     lines_request,
+    map_request,
     output_request,
     pattern_request,
     program_request,
@@ -39,7 +41,7 @@ from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
 from rosetta.config import Settings
-from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import spool_dds
 from rosetta.zos_systems import TurnSystems
@@ -166,6 +168,18 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
         'hexadecimal digits, for place. place needs an offset.'
     )),
+    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's keys for programs and for call maps are on (ADR-0033).
+    MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
+        "- zos_program_map: says which programs one compiled program calls, which those call, and so on, up to 20 programs of z/OS "
+        "load libraries, with the DD names, DBRMs and CICS commands of each and with what could not be followed and why. Nothing of "
+        'them runs. Arguments: {"library": "<exact upper-case load library, for example HLQ.NAME.LOAD>", "member": "<program name>"}, '
+        'optionally "libraries": ["<exact load library>"], up to 8 in which the called programs are searched, in this order, as in '
+        "the job's STEPLIB or JOBLIB; without it only library is searched. Use it when a program that failed, or that must be "
+        "understood, calls others, before their texts are read one by one with zos_program_text."
+    ), usage=(
+        'zos_program_map takes "library", one exact load library without a member, and "member"; optionally "libraries", a list of '
+        "up to 8 different exact load libraries."
+    )),
     # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's key for Java classes is on (ADR-0031).
     JAVA_TOOL: ToolRecord(java_request, ZosJava, unsent=_BEFORE_LOGON | {"java_not_read"}, line=(
         "- zos_java_text: reads one compiled Java class from a z/OS UNIX file, a .class file or one class of a .jar, and says in "
@@ -274,7 +288,8 @@ def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, T
     tools = TOOLS
     if systems is not None:
         dds = systems.spool_dds
-        for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java)):
+        for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java),
+                                  (MAP_TOOL, "Call maps", systems.maps)):
             if there and set(there) != set(systems.systems):
                 tools = MappingProxyType({**tools, name: replace(
                     TOOLS[name], line=f"{TOOLS[name].line} {what} can be read on {' and '.join(there)} only.")})
