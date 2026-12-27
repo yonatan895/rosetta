@@ -270,7 +270,7 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
                 admitted.append(item)
                 continue
         refused.append(reason)
-    noted = tuple(refused) if cfg.per_step > 1 or cfg.replan or cfg.corrections else ()
+    noted = tuple(refused)
     if not admitted:
         if _plans_again(cfg, s, refused):
             return _struck(cfg, s), replace(effect, refused=noted)

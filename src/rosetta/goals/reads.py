@@ -25,6 +25,7 @@ from rosetta.agent.answer_research import screen_followup_query
 from rosetta.agent.answer_tools import (
     SOURCES,
     Action,
+    NamingTexts,
     gitlab_search_refused,
     project_named,
     validated_read,
@@ -46,7 +47,7 @@ from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, of, since
 from rosetta.goals.loop import Refused, Stop, Tool, room
 from rosetta.goals.refused import Statement
-from rosetta.goals.rests import FIRST, not_its_own
+from rosetta.goals.rests import FIRST, not_its_own, read_texts
 from rosetta.regexes import MSG_RE
 from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -150,6 +151,10 @@ class Sources:
             return await self.search(query)
 
 
+def _guide(sources: Sources, tools: Sequence[str], groups: Collection[str], goal: str, place: str) -> Guidance:
+    return Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups, place, (goal,)))
+
+
 async def first_look(sources: Sources, groups: Collection[str], goal: str, place: str = "") -> tuple[str, Hits]:
     """What code puts in front of the first turn of a goal: the site's names that fit its words, and what the manuals hold for them, with
     the passages that this shows."""
@@ -157,7 +162,7 @@ async def first_look(sources: Sources, groups: Collection[str], goal: str, place
     shown: Hits = ()
     if not tools:
         return "", shown
-    guide = Guidance(sources.settings, tools, (goal,), turn=sources.systems(groups, place, (goal,)))
+    guide = _guide(sources, tools, groups, goal, place)
     if "manuals_search" in tools:
         with contextlib.suppress(Refused):
             passages, shown = await searched(sources, goal[:FIRST_QUERY_CHARS])
@@ -277,7 +282,7 @@ class Reads:
             raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage + (texts.THE_REST if system else ""))
         if gitlab_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
-        if LIST_PROJECTS in sources.catalogue and not project_named(asked, [*said, *self._held()]):
+        if LIST_PROJECTS in sources.catalogue and "project" in asked.sent and not project_named(asked, self._naming_projects(said)):
             raise Refused(texts.WHICH_PROJECT)
         runs = self._runs()
         if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):
@@ -299,11 +304,11 @@ class Reads:
             raise Refused(f"Nothing was read: {seen.failure}.")
         return text
 
-    def _held(self) -> list[str]:
-        """What the conversation holds that the model did not write: the texts it began with, its user's words and the results."""
-        rows = self.log.rows(self.task)
-        begun = [*(of(rows, "start") or [[]])[0], *of(rows, "question", "message")]
-        return [str(one.get("content")) for one in begun if one["role"] != "assistant"]
+    def _naming_projects(self, said: Sequence[str]) -> NamingTexts:
+        """Of the whole task: what its user typed, what the reads brought and the site map that the goal began with."""
+        groups = self._groups()
+        guide = _guide(self.sources, self.sources.offered(groups, self.system), groups, said[0], self.system)
+        return NamingTexts(said, [one.text for one in read_texts(self.log.rows(self.task), "")], guide.map_section(()))
 
     def _room(self, call: str) -> int:
         """The characters that the loop leaves of the result of this call, which shares them with the others of its step."""

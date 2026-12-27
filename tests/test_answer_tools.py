@@ -534,6 +534,7 @@ async def test_a_bad_action_or_failed_planning_call_ends_the_loop_with_no_call_a
     assert dict(root_span.attributes) == {
         "rag.tool_research_steps": 1, "rag.tool_research_calls": 1,
         "rag.tool_research_searches": 0, "rag.tool_research_stop_reason": stop,
+        **({"rag.tool_research_refused": 1} if stop in ("unknown_tool", "invalid_arguments") else {}),
     }
     blob = repr([(s.name, dict(s.attributes), [e.name for e in s.events]) for s in spans])
     assert CANARY not in blob and CANARY not in caplog.text
@@ -2164,7 +2165,7 @@ async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_rec
     assert dict(next(s for s in spans if s.name == "root").attributes) == {
         "rag.tool_research_steps": 1, "rag.tool_research_calls": 0,
         "rag.tool_research_searches": 0 if stop == "packed_cap" else 1,
-        "rag.tool_research_stop_reason": stop,
+        "rag.tool_research_stop_reason": stop, **({"rag.tool_research_refused": 1} if stop == "packed_cap" else {}),
     }
     blob = repr([(s.name, dict(s.attributes), [e.name for e in s.events]) for s in spans])
     assert CANARY not in blob + caplog.text + (ledger.text() or "") + repr(ledger.summary())
@@ -3115,7 +3116,7 @@ async def test_at_twelve_templates_every_line_is_whole_and_a_wrong_call_ends_the
     model = ScriptedModel(_splunk_ask("feed_009"), AssertionError("a second plan"))
     ledger = await _run(model, Reads(), catalogue=("splunk_search",), splunk_offers=offers, settings=_splunk_settings())
     assert "Tools:\n" + splunk_tool.tool_line(offers) + "\n\n" in model.calls[0]["messages"][1].content  # type: ignore[index]
-    assert (ledger.stop_reason, ledger.refused) == ("invalid_arguments", ())
+    assert (ledger.stop_reason, ledger.refused) == ("invalid_arguments", ((1, "invalid_arguments"),))
 
 
 def test_the_whole_lines_follow_the_question_then_the_last_read_then_the_operators_order():
@@ -4473,6 +4474,72 @@ async def test_a_project_is_read_once_it_was_named_or_found_and_a_supposed_path_
     assert [read.outcome for read in ledger.observations] == ["not_found"]
 
 
+def words_of_the_model(path: str) -> list[tuple[str, dict[str, object]]]:
+    """A request of every GitLab tool with `path` in each of its arguments but the project, those that no text fits among
+    them, and one for a tool that does not exist."""
+    usual = {"project": "team/app", "file_path": "ci/build.yml", "job_id": 44, "pipeline_id": 40, "iid": 5, "query": "PAY1"}
+    return [(path, {}), *((tool, {**{name: usual[name] for name in needed}, field: path})
+                          for tool, (needed, more) in gitlab_tool._ARGUMENTS.items() for field in (*needed, *more) if field != "project")]
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["rows", "no rows"])
+async def test_no_word_of_the_model_names_a_project_whatever_field_it_stands_in(tmp_path: Path, found: bool):
+    """Kills: a list of what names a project that holds a target, a line of ours or a refusal, all of which repeat the request."""
+    gl = await _GitLab(tmp_path).start()
+    if not found:
+        gl.fake.routes.update({path: httpx2.Response(200, json=[]) for path, route in gl.fake.routes.items()
+                               if isinstance(route, httpx2.Response) and route.content.startswith(b"[") and path != _PROJECTS})
+    guess, let_through = _gitlab_ask("read_file", project="team/payroll", file_path="ci/build.yml"), []
+    earlier = ("- GitLab read_file project=team/app file=team/payroll, outcome: not_found",)
+    for tool, args in words_of_the_model("team/payroll"):
+        gl.fake.requests.clear()
+        ledger = await _run(
+            ScriptedModel(_gitlab_ask(tool, **args), guess, '{"done": true}'), gl, catalogue=gitlab_tool.TOOLS, gitlab_schemas=gl.schemas,  # type: ignore[arg-type]
+            searched=("What does ci/build.yml in team/app do?",), earlier=earlier,
+            settings=_gitlab_settings(tool_research_max_gitlab_calls=4, tool_research_max_steps=6, tool_research_guidance_enabled=True))
+        if "project_not_named" not in [reason for _, reason in ledger.refused] or any("/projects/team%2Fpayroll" in path for path in gl.fake.paths()):
+            let_through.append((tool, args))
+    assert not let_through
+
+
+async def test_a_project_is_named_by_what_its_user_typed_and_by_an_earlier_read_of_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """What a model read in a picture stands among the searched texts, and is no word of the user."""
+    gl = await _GitLab(tmp_path).start()
+    asked = _gitlab_ask("read_file", project="team/app", file_path="ci/build.yml")
+
+    async def reads(tool_research_guidance_enabled: bool = False, **given: object) -> int:
+        model = ScriptedModel(asked, '{"done": true}')
+        return len((await _run(model, gl, catalogue=("read_file", "list_projects"), gitlab_schemas=gl.schemas,  # type: ignore[arg-type]
+                               settings=_gitlab_settings(tool_research_guidance_enabled=tool_research_guidance_enabled), **given)).observations)  # type: ignore[arg-type]
+
+    seen = ("Why does this fail?\n\nteam/app: job failed",)
+    assert await reads(searched=seen) == 1 and await reads(searched=seen, said=("Why does this fail?",)) == 0
+    assert await reads(said=("Look at team/app.", "Why does this fail?")) == 1
+    before = "- GitLab {} project={} {}, outcome: complete, acquired_at 2026-12-27T10:00:00Z, 2 hours old"
+    assert await reads(said=("And now?",), earlier=(before.format("read_job_log", "team/app", "job=44"),)) == 1
+    assert await reads(said=("And now?",), earlier=(before.format("read_file", "team/other", "file=team/app"),)) == 0
+    # So does the site map, whose words are the operator's.
+    monkeypatch.setattr(tool_guidance.Guidance, "map_section", lambda *_: "Night jobs stand in team/app.")
+    assert await reads(said=("And now?",)) == 0 and await reads(said=("And now?",), tool_research_guidance_enabled=True) == 1
+
+
+async def test_with_several_systems_each_refused_request_is_counted_whatever_its_reason(tmp_path: Path):
+    """With the keys as shipped: the loop goes on after a request without a system, as after a supposed project."""
+    from tests.test_zos_systems import _SYSTEMS, _turn
+
+    gl = await _GitLab(tmp_path).start()
+    question = "What does ci/build.yml in team/app do, and what is in A.B(ONE) on SYSX?"
+    model = ScriptedModel(_ask("A.B(ONE)"), *(_gitlab_ask("read_file", project=path, file_path="ci/build.yml") for path in ("team/payroll", "team/app")),
+                          '{"done": true}')
+    ledger = await _run(model, gl, catalogue=("dataset_read", "read_file", "list_projects"), gitlab_schemas=gl.schemas,  # type: ignore[arg-type]
+                        settings=_gitlab_settings(zowe_mcp_enabled=True, zos_systems=json.dumps(_SYSTEMS), tool_research_max_steps=6),
+                        searched=(question,), systems=_turn(question))
+    assert [read.outcome for read in ledger.observations] == ["complete"] and ledger.summary()["refused_reads"] == 2
+    assert ledger.text().endswith(
+        "\nRequests by the model that were not carried out: 2. Reasons: it is not known which z/OS system is meant (1); the model asked "
+        "for a GitLab project whose path was neither named nor found by a search (1).")
+
+
 async def test_a_supposed_project_and_then_the_named_one_give_one_line_on_the_first_and_one_read(tmp_path: Path):
     """Kills: the unnamed project left out of the answer, counted twice, named there, or listed as a read."""
     gl = await _GitLab(tmp_path).start()
@@ -4511,10 +4578,10 @@ async def test_a_supposed_project_beside_another_refusal_is_told_once_and_never_
 @pytest.mark.parametrize(("text", "named"), [
     ("see team/app.", True), ("TEAM/APP/-/blob/main/x", True), ("https://git.example.test/team/app.git", True), ("team/app@main", True),
     ("git@git.example.test:team/app.git", True), ("my/team/app", False), ("team/app-two", False), ("team/app.two", False),
-    ("steam/app", False), ('1. list_projects projects=permitted text="team/app": complete', False)])
+    ("steam/app", False)])
 def test_a_project_is_named_by_its_whole_path_alone(text: str, named: bool):
     read = SourceRead("read_file", "project=team/app file=x", {"project": "team/app", "file_path": "x"})
-    assert answer_tools.project_named(read, ["other", text]) is named
+    assert answer_tools.project_named(read, answer_tools.NamingTexts(["other", text])) is named
 
 
 # --- the member listing (ADR-0017 D3, ADR-0012 D2, both as proposed): one exact library and an optional member prefix

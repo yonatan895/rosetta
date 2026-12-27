@@ -134,8 +134,8 @@ ledgers of earlier answers state, and never their text. So a follow-up can name 
   read. A data set on this list counts as named, with any member of it and on its own system only; of a pattern only the
   first qualifier counts. The heading had told the planner so, while the check refused the right read. The list names no
   job.
-- Chat history is not signed, so a forged ledger can name a data set. That read still has to pass the list of tools, the
-  name rules, the limits, the bridge's limits on refused names and the security product.
+- Chat history is not signed, so a forged ledger can name a data set or a project. That read still has to pass the list of
+  tools, the name rules, the limits, the bridge's limits on refused names or the gateway's list, and the security product.
 
 #### A reply cut by the length limit (proposed)
 
@@ -184,7 +184,7 @@ happened.
 - **R4.** Every new try is an ordinary step under the limits of D2. When a limit comes before its planning call, the loop
   ends for the reason of the step that made no call, as without the key, and never as `step_limit`. A planning call that
   was made and failed ends the loop for its own reason.
-- **R5.** With the key on, each refused read is recorded with its step and reason.
+- **R5.** Each refused read is recorded with its step and reason, whatever the keys (2026-12-27).
 
 While `TOOL_RESEARCH_GUIDANCE_ENABLED` is on, S21 and S22 stand in the place of what R2, R3 and R5 tell the planner, and
 this key has no effect. When that key becomes the default, this one goes.
@@ -598,7 +598,9 @@ D4 owns who sees what.
 1. It is the one read without a named target. Its ledger line says that the permitted projects were searched, and not for
    which words.
 2. A project that it shows counts as named. While it is listed, code checks that the path of every GitLab read stands in
-   the question or in a text that the turn holds. The words of a search are the model's and name nothing.
+   what the user typed, in what a source gave (an excerpt, the lines of a read that are its source's own) or in the site map.
+   A read that an earlier answer or round lists names its project and nothing more. No word of the model names one: not its
+   requests and replies, and not a line of ours that repeats them. `answer_tools.NamingTexts` is the one list of these texts.
 3. Any other path is not sent. The model is told so and plans once more, also without a key for that; a second time the
    loop ends with `project_not_named`. Investigations and goals refuse such a read and go on.
 4. Several matches are shown, those with the words in their name first. The model takes the one that the question fits

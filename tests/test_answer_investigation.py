@@ -16,7 +16,15 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import chat_compact, gitlab_tool, investigate, splunk_explore, splunk_tool
+from rosetta.agent import (
+    answer_tools,
+    chat_compact,
+    gitlab_tool,
+    investigate,
+    splunk_explore,
+    splunk_tool,
+    tool_guidance,
+)
 from rosetta.agent import investigation_log as log
 from rosetta.agent.answer_core import (
     WORD_SEARCH_ONLY_LINE,
@@ -756,6 +764,45 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(reads=[_read("LAB2.CNTL(B)")]), _reply(), message="more", zowe_mcp_security_product_decides="datasets",
         before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
     assert first.reads == ["LAB2.CNTL(A)"] and ran.reads == ["LAB2.CNTL(B)"]
+
+
+@pytest.mark.parametrize("rows", [1, 0], ids=["rows", "no rows"])
+@pytest.mark.anyio
+async def test_no_word_of_the_model_names_a_project_to_the_next_round_whatever_field_it_stands_in(rows, monkeypatch):
+    """The project of a read of the round before does: a search had found it."""
+    from tests.test_answer_tools import words_of_the_model
+
+    text = {"type": "object", "additionalProperties": False}
+    schemas = {tool: {**text, "properties": {name: {"type": "integer" if name in gitlab_tool._NUMBERS else "string"} for name in (*needed, *more)}}
+               for tool, (needed, more) in gitlab_tool._ARGUMENTS.items()}
+    looked, file = {"tool": "list_projects", "args": {"search": "app"}}, "project={} file=x"
+    texts = {file.format("team/app"): GitLabObservation("read_file", file.format("team/app"), "complete", None, _AT, JOB)}
+    found = GitLabProjects("list_projects", 'projects=permitted text="app"', "complete", None, _AT, '{"project": "team/app"}', rows=1)
+    guess, right = ({"tool": "read_file", "args": {"project": path, "file_path": "x"}} for path in ("team/payroll", "team/app"))
+    key = {"catalogue": ("dataset_read", *gitlab_tool.TOOLS), "schemas": schemas, "tool_research_gitlab_url": "http://gw",
+           "tool_research_gitlab_secret": "s" * 32, "tool_research_max_gitlab_calls": 6}
+    # The site map names one too: its words are the operator's.
+    with monkeypatch.context() as site:
+        site.setattr(tool_guidance.Guidance, "map_section", lambda *_, **__: "Night jobs stand in team/app.")
+        ran = await _investigate(_reply(causes=_CAUSES, reads=[guess, right]), _reply(), texts=texts, **key, tool_research_guidance_enabled=True)
+    assert ran.reads == [file.format("team/app")]
+    let_through, reached = [], 0
+    for tool, args in words_of_the_model("team/payroll"):
+        way, asked = {"tool": tool, "args": args}, validated_read(answer_tools.Action("tool", tool, args), gitlab_tool.TOOLS, (), schemas)
+        seen = {}
+        if isinstance(asked, SourceRead) and tool in gitlab_tool.ROW_TOOLS:
+            kind = GitLabProjects if tool == "list_projects" else GitLabRows
+            seen = {asked.key: kind(tool, asked.key, "complete", None, _AT, '{"path": "x"}' if rows else "Nothing found. Looked for: team/payroll", rows=rows)}
+        first = await _investigate(_reply(causes=_CAUSES, reads=[looked]), _reply(notes=[_note(1, 1, "A", "for")], reads=[right, way]),
+                                   _reply(notes=[_note(2, 1, "A", "for")], reads=[guess]), _reply(),
+                                   texts={found.target: found, **texts, **seen}, **key)
+        ran = await _investigate(_reply(reads=[guess, right]), _reply(), message="more", texts=texts, **key,
+                                 before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
+        reached += bool(seen) and next(iter(seen)) in first.reads
+        assert file.format("team/app") in first.reads and file.format("team/app") in ran.reads, (way, first.reads, ran.reads)
+        if file.format("team/payroll") in (*first.reads, *ran.reads):
+            let_through.append(way)
+    assert not let_through and reached > 10
 
 
 @pytest.mark.anyio
