@@ -29,6 +29,7 @@ import re
 import secrets
 import ssl
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, NamedTuple
@@ -236,7 +237,13 @@ NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation
 # put into the last frame of the newest answer: they stand in the data of that answer's closing status, which
 # Open WebUI keeps with the message. RAG_CHAT_WINDOW is the agent's LLM_MAX_MODEL_LEN for the first model, set by
 # the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: proposed 2026-12-27
-CONTEXT_COMMAND = "/context"
+_CONTEXT = re.compile(r"`*/context[!.,:;?\N{ARABIC QUESTION MARK}\N{FULLWIDTH QUESTION MARK}\N{INTERROBANG}]*(?=\s|`|\Z)(?P<rest>.*)",
+                      re.IGNORECASE | re.DOTALL)
+# While goals are reached (ADR-0029; the chart sets this with the agent's GOALS_URL) the line belongs to a task where its
+# code follows or the chat shows one, and the agent answers it. Both are read as the agent reads them (goal_orders.py).
+GOALS_ENV = "RAG_GOALS"
+_TASK_CODE = re.compile(r"\s*(?:task\s+)?[0-9a-f]{8}(?![\w#$@])", re.IGNORECASE)
+_TASK_HEAD = re.compile(r"\*\*Task [0-9a-f]{8} on \S+(?: as \S+)?: [a-z ]+\.\*\*.*")
 WINDOW_ENV = "RAG_CHAT_WINDOW"
 WINDOW_MAX_TOKENS = 1_048_576
 CONTEXT_PARTS = {"manuals": "Manuals", "conversation": "This conversation", "live": "Live sources",
@@ -1014,16 +1021,58 @@ def _effort_answer(chosen: dict[str, Any], level: str, *, wrong: bool) -> str:
             + "\n\n" + "\n".join(lines) + "\n\n" + EFFORT_HOW.format(commands=commands))
 
 
-def _asks_context(message: object) -> bool:
-    return (isinstance(message, dict) and message.get("role") == "user"
-            and [word.lower() for word in _text(message.get("content")).split(None, 1)[:1]] == [CONTEXT_COMMAND])
+def _visible(text: str) -> str:
+    """The text without the signs that cannot be seen, such as marks of the writing direction."""
+    return "".join(char for char in text if unicodedata.category(char) != "Cf").strip()
+
+
+def _context_rest(message: object) -> str | None:
+    """What follows /context in a user's message that begins with it; None for any other message."""
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    found = _CONTEXT.match(_visible(_text(message.get("content"))))
+    return None if found is None else found["rest"].strip(" \t\r\n`")
+
+
+def _shows_task(message: object) -> bool:
+    """Whether an answer has the head of a task's page, outside code blocks."""
+    fence = ""
+    for line in map(_visible, _text(message.get("content")).split("\n")) if (
+            isinstance(message, dict) and message.get("role") == "assistant") else ():
+        if fence:
+            fence = "" if line.startswith(fence) and not line.strip(fence[0]) else fence
+        elif line.startswith(_FENCES):
+            fence = line[:len(line) - len(line.lstrip(line[0]))]
+        elif _TASK_HEAD.fullmatch(line):
+            return True
+    return False
+
+
+def _context_of_task(messages: list[Any], rest: str, user_valves: object, limits: ChatLimits) -> bool:
+    """Whether the newest message, /context, is for a task. A page counts only where it is still sent: of any other the
+    agent knows no more."""
+    if os.environ.get(GOALS_ENV) != "true":
+        return False
+    if _TASK_CODE.match(rest):
+        return True
+    built, _ = _build(messages, user_valves, images_on=False, max_images=0, max_image_bytes=0, limits=limits)
+    sent = fit_chat(built, limits)[0] if isinstance(built, dict) else None
+    return sent is not None and any(map(_shows_task, sent["messages"]))
 
 
 def _without_context(messages: list[Any]) -> list[Any]:
-    """The chat without its /context messages and the reply to each."""
-    asked = [_asks_context(message) for message in messages]
-    return [message for message, mine, before in zip(messages, asked, [False, *asked[:-1]], strict=True)
-            if not mine and not (before and isinstance(message, dict) and message.get("role") == "assistant")]
+    """The chat without the /context messages that were answered here, and the reply to each. A task's page stays, as after
+    any other command."""
+    asked = [_context_rest(message) is not None for message in messages]
+    goals = os.environ.get(GOALS_ENV) == "true"
+    kept: list[Any] = []
+    for index, message in enumerate(messages):
+        if index and asked[index - 1] and isinstance(message, dict) and message.get("role") == "assistant":
+            if goals and _shows_task(message):
+                kept += [messages[index - 1], message]
+        elif not asked[index]:
+            kept.append(message)
+    return kept
 
 
 def _held(value: object) -> dict[str, Any] | None:
@@ -1713,13 +1762,14 @@ class Pipe:
                 if said is not None and (wrong or not said[1] and not _image_urls(messages[-1]["content"])):
                     return _effort_answer(chosen, level, wrong=wrong)
         if isinstance(messages, list) and messages:
-            if _asks_context(messages[-1]):
-                last = messages[-1]["content"]
-                told = await _context_answer(_without_context(messages), model_id, level, chat_limits(body.get("model"), 0).at,
-                                             __metadata__, (__user__ or {}).get("id"))
-                alone = len(_text(last).split()) == 1 and not _image_urls(last)
-                return told if alone else f"{told}\n\n{CONTEXT_ALONE}"
+            last, rest = messages[-1], _context_rest(messages[-1])
             messages = _without_context(messages)
+            if rest is not None:
+                limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
+                if not _context_of_task([*messages, last], rest, user_valves, limits):
+                    told = await _context_answer(messages, model_id, level, limits.at, __metadata__, (__user__ or {}).get("id"))
+                    return f"{told}\n\n{CONTEXT_ALONE}" if rest or _image_urls(last["content"]) else told
+                messages.append(last)
         images_on = chosen["images"] if chosen is not None else other_levels().get(
             level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)

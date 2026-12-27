@@ -263,6 +263,7 @@ Always on ([contract](../agent.md#context-command)).
 
 - **V3:** the Pipe answers it itself and keeps no state. It reads one thing from Open WebUI: the asker's own chat, for the numbers in the
   closing status of an answer, and checks them, because a person can write into the stored chat.
+- With goals on, the Pipe decides only who answers. What it takes for a task's page is judged again by the agent.
 
 *Refused:* the agent's log (no store, and it knows no owner); a memory in the agent (lost at a restart, and wrong with several pods);
 a table for the numbers (a second place that can disagree with the chat).

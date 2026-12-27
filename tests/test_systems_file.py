@@ -493,7 +493,10 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
     without, found = (_objects(_values(tmp_path, text, **over)) for text in (TWO_TEAMS.partition("\ngoals:")[0], TWO_TEAMS))
     new = {("PersistentVolumeClaim", "rag-goals-data"), ("Deployment", "rag-goals"), ("Service", "rag-goals"), ("NetworkPolicy", "rag-goals")}
     bridges = {("NetworkPolicy", f"rag-mcp-ftp-{name}") for name in ("prod", "test", "pay")}
-    assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {("Deployment", "rag-agent"), *bridges}
+    assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui"), *bridges}
+    switch = json.dumps({"name": "RAG_GOALS", "value": "true"})  # so the docs Pipe passes /context on for a task
+    assert [switch in json.dumps(one["Deployment", "rag-openwebui"]) for one in (without, found)] == [False, True]
     # Who may reach it, and that it may reach the connectors beside the agent.
     agent, worker = ({"podSelector": {"matchLabels": {"app": name}}} for name in ("rag-agent", "rag-goals"))
     assert found["NetworkPolicy", "rag-goals"]["spec"]["ingress"] == [{"from": [agent], "ports": [{"protocol": "TCP", "port": 8080}]}]

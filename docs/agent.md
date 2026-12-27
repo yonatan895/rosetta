@@ -1401,6 +1401,9 @@ of the newest answer's request in its window, what filled it, and when the chat 
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
 a 0 when it says nothing. The parts are estimates, scaled to the total.
 
+With [goals](#goals) on (`RAG_GOALS=true`) the Pipe passes the line on to the agent where the code of a task follows it, or where the
+part of the chat that is sent shows a task's page. That answer stays in the chat like every page of a task.
+
 The numbers come from `context` in the last frame of a streamed answer: `window`, `prompt_tokens` and `cached_tokens` (each absent when
 the server gives none), `manuals`, `conversation`, `live` and `other`. Open WebUI keeps them with the message, so they outlast a restart
 and only the chat's owner reads them. A temporary chat, an answer of an earlier release and one that was cut off have none; nor have a
@@ -2023,7 +2026,7 @@ operator still turns them off or points `TASK_MODEL_EXTERNAL` at another model.
 **Switches.** The chart sets these variables of the Open WebUI pod from the agent's own settings, so that both sides agree. A switch
 is on only when it is exactly `true`:
 `RAG_LEVELS`, `RAG_MENU`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_WINDOW`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
-`RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
+`RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_GOALS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
 `RAG_AGENT_TLS_URL`. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
 
 **Valves**, set by an admin in Open WebUI:

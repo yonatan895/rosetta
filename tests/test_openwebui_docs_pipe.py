@@ -884,6 +884,36 @@ def test_context_with_a_question_beside_it_says_that_only_the_command_was_read(s
     assert shown.endswith("Only /context was read. Send your question as a message of its own.") and not saved.agent.requests
 
 
+TASK_PAGE = "\n\n**Task 1a2b3c4d on SYST: at work.** Given 2026-12-27 10:00 UTC.\n\n> Count the keys."
+
+
+@pytest.mark.parametrize(("page", "line", "goals", "passes"), [
+    (TASK_PAGE, "/context", "true", True), (TASK_PAGE, "`/Context?`", "true", True), ("", "/context task 1A2B3C4D", "true", True),
+    ("", "/context", "true", False), ("", "\N{RIGHT-TO-LEFT MARK}/context?", "true", False),
+    ("", "/context 1a2b3c4d5", "true", False), (f"\n\n```text{TASK_PAGE}\n```", "/context", "true", False),
+    (TASK_PAGE, "/context 1a2b3c4d", "", False)],
+    ids=["a-task-shown", "quoted", "its-code", "no-task", "with-a-mark", "no-code", "in-a-block", "goals-off"])
+def test_context_goes_to_the_agent_for_a_task_alone_and_only_with_goals(saved, monkeypatch, page, line, goals, passes):
+    monkeypatch.setenv("RAG_GOALS", goals)
+    saved.ask("model.alpha", "Q1", HELD, block=page)
+    shown = saved.ask("model.alpha", line)
+    assert (shown.startswith("Answer."), len(saved.agent.requests)) == ((True, 2) if passes else (False, 1))
+    assert not passes or saved.agent.bodies()[-1]["messages"][-1] == {"role": "user", "content": line}
+    assert passes or shown.startswith("Model: Rosetta – Alpha, effort medium  \nContext: 118,000 of")
+
+
+def test_a_tasks_context_stays_in_the_chat_that_the_agent_reads(saved, monkeypatch):
+    """It can be all that shows the task there. A page that has left the chat shows none: the agent would know of none."""
+    monkeypatch.setenv("RAG_GOALS", "true")
+    monkeypatch.setenv("RAG_MENU", "")
+    saved.ask("standard", "/context 1a2b3c4d", block=TASK_PAGE)
+    saved.ask("standard", "/context")
+    asked, page, newest = (turn["content"] for turn in saved.agent.bodies()[-1]["messages"])
+    assert (asked, newest) == ("/context 1a2b3c4d", "/context") and page.endswith(TASK_PAGE)
+    saved.ask("standard", "Q" * 131_000)
+    assert saved.ask("standard", "/context").startswith("Answer level: medium") and len(saved.agent.requests) == 3
+
+
 def test_task_calls_from_any_level_never_reach_the_agent():
     fake = FakeAgent()
     content, _events = run_pipe(fake, task="title_generation",
@@ -1747,11 +1777,11 @@ def test_open_webui_pin_and_install_header():
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement; `asyncio` keeps the time of a second call.
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
-                       "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
+                       "secrets", "ssl", "time", "typing", "unicodedata", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GOALS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "WINDOW_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
