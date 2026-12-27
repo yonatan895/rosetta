@@ -3470,9 +3470,11 @@ def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operat
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
                    "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
-                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")
-GITLAB_NAMED = ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines or "
-                "list_pipeline_jobs")
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, "
+                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs (ADR-0017 D3); tool names are not shown")
+GITLAB_NAMED = ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines, "
+                "list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request or "
+                "get_merge_request_diffs")
 TOOLS_PIPE_REF = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
 
 

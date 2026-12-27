@@ -29,10 +29,8 @@ from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.excerpt_numbers import without_numbers
 from rosetta.agent.follow import Followed, fit, longest
 from rosetta.agent.gitlab_tool import (
-    SYSTEM_PROMPT_GITLAB_EXTENSION,
-    SYSTEM_PROMPT_GITLAB_LISTS,
     GitLabObservation,
-    GitLabRows,
+    gitlab_protocol,
 )
 from rosetta.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
@@ -2241,10 +2239,7 @@ def _build_prompt(
                 system_content += SYSTEM_PROMPT_SYSTEMS_EXTENSION
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += splunk_protocol(zos_blocks)
-        if any(observation.source == "gitlab" for observation in zos_blocks):
-            system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
-            if any(isinstance(observation, GitLabRows) for observation in zos_blocks):
-                system_content += SYSTEM_PROMPT_GITLAB_LISTS
+        system_content += gitlab_protocol(zos_blocks)
         # After the source protocols; priced below wherever the system prompt is.
         if evidence:
             system_content += SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION

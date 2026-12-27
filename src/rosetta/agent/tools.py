@@ -14,7 +14,17 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
+from rosetta.agent.gitlab_tool import (
+    GitLabChanges,
+    GitLabComments,
+    GitLabDiffs,
+    GitLabIssue,
+    GitLabIssues,
+    GitLabMerge,
+    GitLabObservation,
+    GitLabRows,
+    gitlab_request,
+)
 from rosetta.agent.live_state import (
     JOB_LOG_DDS,
     ZosDatasetList,
@@ -268,6 +278,78 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'list_pipeline_jobs takes "project" and "pipeline_id", the pipeline\'s number without quotes, '
         'and optionally "start", a whole number from 0.'
+    )),
+    # PROPOSED BYTES of 2026-12-27, PENDING THE MAINTAINER, each sent only while its tool is offered.
+    "list_issues": ToolRecord(partial(gitlab_request, "list_issues"), GitLabIssues, unsent=_UNCHECKED, line=(
+        "- list_issues: finds issues of one GitLab project, newest first: number (iid), title, state, labels, times and "
+        'how many comments. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"search": "<one to three words, for example PAYROLL1>", "state": "<one of opened, closed, all>" (all when '
+        'omitted), "labels": "<exact labels with commas between them>", "order_by": "<created_at or updated_at>" '
+        '(created_at when omitted) and "start": <number> for the next issues. Use it to find out whether a problem was '
+        "seen, decided or solved before. An issue is found when its title or its description holds every word; comments "
+        "are not searched. So search for one name or code first, and for another one when nothing is found. The number of "
+        "an issue it shows counts as named. A search that finds nothing shows only that these words found nothing there."
+    ), usage=(
+        'list_issues takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which is '
+        'opened, closed or all, "labels", "order_by", which is created_at or updated_at, and "start", a whole number from 0.'
+    )),
+    "get_issue": ToolRecord(partial(gitlab_request, "get_issue"), GitLabIssue, unsent=_UNCHECKED, line=(
+        "- get_issue: reads one issue of a GitLab project: title, state, labels, times and description, without its "
+        'comments. Arguments: {"project": "<exact project path, for example group/project>", "iid": <issue number, for '
+        "example 12>}. Use it for an issue named by its number in the query, an excerpt or an observation."
+    ), usage=(
+        'get_issue takes "project" and "iid", the issue\'s number without quotes.'
+    )),
+    "list_issue_notes": ToolRecord(partial(gitlab_request, "list_issue_notes"), GitLabComments, unsent=_UNCHECKED, line=(
+        "- list_issue_notes: reads the comments on one issue of a GitLab project, oldest first. Arguments: "
+        '{"project": "<exact project path, for example group/project>", "iid": <issue number, for example 12>}, '
+        'optionally "sort": "<asc or desc>" (desc: newest first) and "start": <number> for the next comments. Use it for '
+        "what was found out or done about an issue; how it ended often stands in the newest comments. One read brings up to "
+        "20 comments, and the answer is written from all of them, also where only the first ones are shown here. Read on "
+        "with the next start while more exist and the query needs the whole discussion."
+    ), usage=(
+        'list_issue_notes takes "project" and "iid", the issue\'s number without quotes, and optionally "sort", which is '
+        'asc or desc, and "start", a whole number from 0.'
+    )),
+    "list_commits": ToolRecord(partial(gitlab_request, "list_commits"), GitLabChanges, unsent=_UNCHECKED, line=(
+        "- list_commits: lists the commits of one GitLab project, newest first: id, title and time. "
+        'Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"ref": "<branch>" (the default branch when omitted), "path": "<one file or directory>", "since": '
+        '"<time, for example 2026-12-01T00:00:00Z>", "until": "<time>" and "start": <number> for the next commits. Use it '
+        "for what changed before something failed: give the path of the program or JCL when it is known, and the time of "
+        "the failure as until. The id of a commit it shows counts as named."
+    ), usage=(
+        'list_commits takes "project", and optionally "ref", "path", "since" and "until", each a time like '
+        '2026-12-01T00:00:00Z, and "start", a whole number from 0.'
+    )),
+    "list_merge_requests": ToolRecord(partial(gitlab_request, "list_merge_requests"), GitLabChanges, unsent=_UNCHECKED, line=(
+        "- list_merge_requests: finds merge requests of one GitLab project, newest first: number (iid), title, state, "
+        'branches and times. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"search": "<one to three words>", "state": "<one of opened, closed, merged, all>" (all when omitted), '
+        '"target_branch": "<branch it merges into>", "order_by": "<created_at or updated_at>" (created_at when omitted) '
+        'and "start": <number> for the next ones; or "commit": "<commit id>", without the others, for the one that a '
+        "commit came by. Use it for a change known by its subject or by a commit. By words one is found when its title or "
+        "its description holds every word. The number of a merge request it shows counts as named."
+    ), usage=(
+        'list_merge_requests takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which '
+        'is opened, closed, merged or all, "target_branch", "order_by", which is created_at or updated_at, and "start", a '
+        'whole number from 0; or "project" with "commit", a commit id of 7 to 64 digits and letters a to f, and "start" alone.'
+    )),
+    "get_merge_request": ToolRecord(partial(gitlab_request, "get_merge_request"), GitLabMerge, unsent=_UNCHECKED, line=(
+        "- get_merge_request: reads one merge request of a GitLab project: title, state, branches, times and description, "
+        'without the changed lines. Arguments: {"project": "<exact project path, for example group/project>", "iid": '
+        "<merge request number, for example 12>}. Use it for why something was changed."
+    ), usage=(
+        'get_merge_request takes "project" and "iid", the merge request\'s number without quotes.'
+    )),
+    "get_merge_request_diffs": ToolRecord(partial(gitlab_request, "get_merge_request_diffs"), GitLabDiffs, unsent=_UNCHECKED, line=(
+        "- get_merge_request_diffs: reads the lines that one merge request of a GitLab project changed, file by file. "
+        'Arguments: {"project": "<exact project path, for example group/project>", "iid": <merge request number, for '
+        'example 12>}, optionally "start": <number> for the next files. Use it for what exactly was changed. The answer is '
+        "written from all files of a read, also where only the first ones are shown here."
+    ), usage=(
+        'get_merge_request_diffs takes "project" and "iid", the merge request\'s number without quotes, and optionally '
+        '"start", a whole number from 0.'
     )),
     "manuals_search": ToolRecord(_query, None, line=(
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "

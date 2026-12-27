@@ -3203,6 +3203,51 @@ def test_a_question_that_names_only_a_job_ends_at_the_log_of_its_failed_run(gitl
     assert final["feedback_suppressed"] is True and gitlabbing.feedback.records == []
 
 
+def test_a_question_about_an_old_fault_ends_at_the_comments_of_the_issue_that_holds_it(gitlabbing, monkeypatch, caplog):
+    """ADR-0017 D3 (proposed amendment of 2026-12-27): a search by words finds the issue, which is read, and then its
+    comments, three calls of the agent and seven requests to GitLab. The ledger names the issue; the words of the search and
+    every text stay in the frame, and no log line holds one."""
+    import logging
+
+    import httpx2
+
+    from rosetta.agent.gitlab_tool import (
+        SYSTEM_PROMPT_GITLAB_EXTENSION,
+        SYSTEM_PROMPT_GITLAB_ISSUES,
+        TOOLS,
+    )
+
+    facts = {"iid": 12, "title": "PAYJOB1 ends with 0008", "state": "closed", "confidential": False,
+             "created_at": "2026-11-01T09:00:00Z", "closed_at": "2026-11-03T09:00:00Z", "user_notes_count": 1}
+    issues = "/api/v4/projects/7/issues"
+    gitlabbing.gitlab.routes.update({
+        issues: httpx2.Response(200, json=[facts]),
+        f"{issues}/12": httpx2.Response(200, json={**facts, "description": "The region was too small."}),
+        f"{issues}/12/notes": httpx2.Response(200, json=[{"id": 90, "body": "Solved with REGION=64M.", "author": {"username": "ann"}}])})
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", *TOOLS))
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_gitlab_calls", 3)
+    calls = [("list_issues", {"search": "PAYJOB1 0008"}), ("get_issue", {"iid": 12}), ("list_issue_notes", {"iid": 12})]
+    gitlabbing.plan(*(json.dumps({"tool": tool, "args": {"project": "team/app", **args}}) for tool, args in calls), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(gitlabbing, "Was the fault of PAYJOB1 in project team/app solved before?", True, tool_research=True)
+    assert [path.partition("/projects/")[2] for path in gitlabbing.gitlab.paths()] == [
+        "team%2Fapp", "7/issues", "team%2Fapp", "7/issues/12", "team%2Fapp", "7/issues/12/notes", "7/issues/12"]
+    prompts = [plan[-1].content for plan in gitlabbing.plans]
+    for name, found_by in (('{"iid": 12, "title": "PAYJOB1 ends with 0008"', 1), ("The region was too small.", 2),
+                           ("Solved with REGION=64M.", 3)):
+        assert [name in prompt for prompt in prompts] == [at >= found_by for at in range(4)], name
+    assert [(o["tool"], o["target"], o["outcome"], o.get("rows")) for o in final["observations"]] == [
+        ("list_issues", "project=team/app", "complete", 1), ("get_issue", "project=team/app issue=12", "complete", None),
+        ("list_issue_notes", "project=team/app issue=12", "complete", 1)]
+    assert "2. [GitLab observation] project=team/app issue=12: read from GitLab, acquired_at " in text
+    system, user = (message.content for message in (_final_prompt(gitlabbing, True)[at] for at in (0, -1)))
+    assert system.endswith(SYSTEM_PROMPT_GITLAB_EXTENSION + SYSTEM_PROMPT_GITLAB_ISSUES.format(number=5))
+    assert "title: PAYJOB1 ends with 0008\nstate: closed\n" in user and "Solved with REGION=64M." in user
+    assert [(a["tools"], a["targets"]) for a in _tool_audits(caplog)] == [([tool], []) for tool, _ in calls]
+    logged = [r.getMessage() for r in caplog.records if "live_fetch" in r.getMessage() or "gateway_call" in r.getMessage()]
+    assert len(logged) == 6 and not any(word in line for line in logged for word in ("PAYJOB1", "team/app", "REGION"))
+
+
 # Model-written GitLab arguments (ADR-0017 D4, D7): a path or ref is untrusted text. Hostile path
 # classes, described by class only: instruction-shaped ASCII words joined by the marks a path may
 # hold, and a run of a non-Latin script; each is cut into segments a real repository could hold

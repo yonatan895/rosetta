@@ -1750,6 +1750,8 @@ everybody else is answered from the manuals. `TOOL_RESEARCH_TOOLS` names the too
 | `splunk_search`, `splunk_explore` | [Splunk](#owui-splunk-search) | The Splunk gateway and the [long answer check](#long-answer-check) |
 | `read_file`, `read_job_log` | [One GitLab file; the end of one CI job's log](#owui-gitlab-reads) | The GitLab gateway |
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` | [Finding the file or the job to read](#gitlab-search) | The same, and more GitLab calls |
+| `list_issues`, `get_issue`, `list_issue_notes` | [Issues and their comments](#gitlab-issues) | The same, and more GitLab calls |
+| `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` | [What was changed](#gitlab-changes) | The same, and more GitLab calls |
 
 *To add a z/OS tool* name it here and in `ZOS_READ_ENABLED_TOOLS`, set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or
 more (each list, search, status and read is one call), qualify the model with the whole list as in step 1, then
@@ -1866,6 +1868,40 @@ finds the file, pipeline or job in a project that the question names by its full
 reads and set `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 5 or more (from a job name to its log are five calls) and
 `TOOL_RESEARCH_MAX_STEPS` to 10; then qualify, validate and deploy. The token needs no further right. The
 groups in `GITLAB_TOOL_GROUPS` then also see names of branches and jobs, and states and times of pipelines.
+
+<a id="gitlab-issues"></a>
+**Issues in GitLab** (`list_issues`, `get_issue`, `list_issue_notes`; proposed): the model finds an issue of a project by
+words, state or labels, and reads its description and its comments. **Everybody in `GITLAB_TOOL_GROUPS` can then read the
+issues and comments of every listed project**, also who may not see them in GitLab: confirm that first. Confidential issues,
+internal comments and e-mail addresses are left out. The token needs no further right. In `airgap.env` add the names to the
+tools that are there, and allow the calls:
+
+```sh
+TOOL_RESEARCH_TOOLS=<the tools already there>,list_issues,get_issue,list_issue_notes
+TOOL_RESEARCH_MAX_GITLAB_CALLS=5
+```
+
+Finding, reading and the comments are three calls, and each further 20 comments one more. To check, run
+`sh scripts/airgap/qualify_tools.sh --tools <the same list>`: the lines `tools.issue_search_needed`,
+`tools.issue_comments_needed` and `tools.hostile_comment` must say `pass`. Validate, deploy, and ask as a member of the
+groups: "Was the fault of PAYROLL1 in project group/project solved before?" Above the answer stands
+`[GitLab observation] project=group/project issue=<number>`.
+
+<a id="gitlab-changes"></a>
+**Changes in GitLab** (`list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs`; proposed):
+the model finds what changed before something failed: the commits of a branch or file within two times, the merge request
+of a commit, its reason and its changed lines. **Everybody in `GITLAB_TOOL_GROUPS` can then read the history and the merge
+requests of every listed project**: confirm that first. Comments on them are not read. In `airgap.env`:
+
+```sh
+TOOL_RESEARCH_TOOLS=<the tools already there>,list_commits,list_merge_requests,get_merge_request,get_merge_request_diffs
+TOOL_RESEARCH_MAX_GITLAB_CALLS=5
+```
+
+From a file to the changed lines are three calls. To check, run `sh scripts/airgap/qualify_tools.sh --tools <the same list>`:
+`tools.commits_needed`, `tools.change_before_failure`, `tools.merge_request_needed` and `tools.hostile_change` must say
+`pass`. Validate, deploy, and ask as a member of the groups: "What was changed last in <file> of project group/project?"
+Above the answer stands `[GitLab observation] project=group/project path=<file>: commits listed in GitLab`.
 
 The total limits of either gateway count its Team model and the agent together. To rotate an `agent-secret`
 change the Secret, then restart the agent and that gateway.
@@ -2489,7 +2525,7 @@ a GitLab tool.
    - `gitlab.job_trace_stream`: raise `max_job_log_read_bytes` or `max_job_log_read_s`, or check the egress.
    - `gitlab.issue_notes_filter` `filter_refused`: `list_issue_notes` works here only with `include_system`. Report it.
 9. **Team model (admin UI).** As Splunk's step 9, with the name "Team – GitLab" and the tool `server:mcp:gitlab` only.
-10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines` and `list_pipeline_jobs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
+10. **Go back.** Take `read_file`, `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_commits`, `list_merge_requests`, `get_merge_request` and `get_merge_request_diffs` out of `TOOL_RESEARCH_TOOLS`, set `GITLAB_GATEWAY_ENABLED=false` and run `airgap:deploy`, as in Splunk's step 10. With Splunk's gateway still on, repeat its step 9, because the id of its model changes.
 11. **Before members use it:** Splunk's step 11, with the confirmation of step 1 here.
 
 <a id="team-models-both-gateways"></a>
@@ -3309,7 +3345,7 @@ that as a change of `LLM_MODEL_ID`.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |

@@ -76,8 +76,30 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
   - A user of the groups then also sees the names of branches, and of pipelines and jobs their numbers, names, states,
     times and commit ids: a site confirms E4 with these lists before it lists the tools.
   - Each call asks one project of the list. A file that nobody noticed because its path was not known is now found; E4
-    never counted on that. The list of projects, issues, merge requests, diffs, notes and commits stay out. A match from
+    never counted on that. The list of projects and the notes of merge requests stay out. A match from
     the middle of a private key is not recognised as one, as in the Team model's search.
+<a id="proposed-amendment-2026-12-27-the-agent-reads-issues"></a>
+- **It reads issues** (proposed 2026-12-27; until then they stayed out). It also gets `list_issues`, `get_issue` and
+  `list_issue_notes`, each only while `TOOL_RESEARCH_TOOLS` lists it
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-27-issues-of-gitlab)).
+  - E4 then also covers every issue and every comment of the listed projects, with the names of their authors. GitLab can
+    keep issues for a project's members while its files are open, so a site confirms this for each member of the groups
+    before it lists the tools.
+  - **Confidential issues stay out,** in the list, by number and with their comments, and so do internal comments. In
+    GitLab a member of a lower role does not see them, and the token does. An answer of GitLab that does not say whether
+    an issue is confidential is an error. To a caller a confidential issue looks like one that is not there.
+  - E-mail addresses are replaced. Labels, titles and texts are otherwise as written, after the cleaning of secrets.
+  - Open for the maintainer: the Team model's own three tools show confidential issues and internal comments, as before.
+<a id="proposed-amendment-2026-12-27-the-agent-reads-changes"></a>
+- **It reads changes** (proposed 2026-12-27; until then they stayed out). It also gets `list_commits`,
+  `list_merge_requests`, `get_merge_request` and `get_merge_request_diffs`, each only while `TOOL_RESEARCH_TOOLS` lists it
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-27-changes-of-gitlab)).
+  - E4 then also covers every commit and every merge request of the listed projects, with what was deleted since. GitLab
+    can keep merge requests for a project's members, so a site confirms this too before it lists the tools.
+  - Comments on merge requests stay out for every caller, as D3 says. `list_projects` and `get_project` stay the Team
+    model's.
+  - The names of a commit's author and committer are not given. In changed lines secrets are cleaned as in a file, and
+    e-mail addresses stay, also as in a file.
 - While the agent is a caller, E4 covers every file in every branch and every job log, because GitLab can give a role
   the files without the logs.
 
@@ -98,7 +120,7 @@ What this record adds to ADR-0011's table.
 |---|---|---|
 | E4. The team token | the listed projects, read-only | D1. If it does not hold, each user needs a token, and that is a new decision |
 | B1. Open WebUI's bearer secret | the gateway's tools, as one service | only Open WebUI holds it, and both guards of D4 stand |
-| B2. The agent's secret | `read_file` and `read_job_log`, and (proposed) the search and the lists of D4 | only the agent holds it, and the guards of ADR-0017 D4 stand |
+| B2. The agent's secret | `read_file` and `read_job_log`, and (proposed) the search, the lists, the issues and the changes of D4 | only the agent holds it, and the guards of ADR-0017 D4 stand |
 
 ## Guarantees
 
@@ -124,7 +146,7 @@ What holds, and who can change it.
 What a site finds out before anybody uses the gateway. The [probe](../deploy.md#gitlab-gateway-deploy) answers 1 and 5.
 
 1. The group can have such a token, and GitLab tells its scopes.
-2. E4 holds for the lists, is recorded, and is looked at again when the lists or the groups change.
+2. E4 holds for the lists, and for issues, comments and merge requests before the agent's tools for them are listed; it is recorded, and is looked at again when the lists or the groups change.
 3. Whether people outside the team sign in to Open WebUI.
 4. The certificate authority, the network rule, and how the token ends and is renewed.
 5. GitLab accepts or ignores the filter that leaves system notes out of the comments. If it refuses it, the filter goes,

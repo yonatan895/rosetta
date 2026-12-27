@@ -56,9 +56,9 @@ from rosetta.agent.answer_tools import (
     _neutralize,
     _usable_hits,
     as_search,
-    code_search_refused,
     dataset_named,
     datasets_named,
+    gitlab_search_refused,
     held_text,
     job_named,
     read_once,
@@ -455,8 +455,8 @@ class _Round:
             return texts.REFUSED_NO_CALL
         if SOURCES[SOURCE_TOOLS[tool]].lane == "search":
             return screen_followup_query(checked.key, self.searched_keys, self.settings) or checked
-        if code_search_refused(checked, self.settings):
-            return "code_search_refused"
+        if unfit := gitlab_search_refused(checked, self.settings):
+            return unfit
         if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
                 and not datasets_named(checked, naming)):

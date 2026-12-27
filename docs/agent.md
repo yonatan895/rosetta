@@ -1444,6 +1444,13 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `list_repository_tree` (proposed) | the files and directories of one directory | `project`, optionally `path`, `ref`, `start` |
 | `list_pipelines` (proposed) | the CI pipelines of one project, newest first | `project`, optionally `ref`, `status`, `start` |
 | `list_pipeline_jobs` (proposed) | the jobs of one CI pipeline | `project`, `pipeline_id`, optionally `start` |
+| `list_issues` (proposed) | the issues of one project whose title or description holds all the words, newest first | `project`, optionally `search`, `state` (all when left out), `labels`, `order_by`, `start` |
+| `get_issue` (proposed) | one issue with its description | `project`, `iid` |
+| `list_issue_notes` (proposed) | the comments on one issue, up to 20 at a time | `project`, `iid`, optionally `sort`, `start` |
+| `list_commits` (proposed) | the commits of one project, newest first | `project`, optionally `ref`, `path`, `since`, `until`, `start` |
+| `list_merge_requests` (proposed) | the merge requests of one project whose title or description holds all the words, newest first, or that of a commit | `project`, optionally `search`, `state` (all when left out), `target_branch`, `order_by`, or `commit` alone, and `start` |
+| `get_merge_request` (proposed) | one merge request with its description | `project`, `iid` |
+| `get_merge_request_diffs` (proposed) | the lines one merge request changed, file by file | `project`, `iid`, optionally `start` |
 | `manuals_search` | the manuals, as a user's search does | `query` |
 
 `TOOL_RESEARCH_TOOLS` lists the tools a site wants. It takes only tools that have scenarios in the [qualification command](eval.md#tool-research-qualification); with any other name the agent does not start. A new tool also needs its own decision record, because it widens what a model can cause. Its name goes into `rosetta/tool_names.py`, and `scripts/airgap/operator_keys.py --write` writes it from there into the chart and the operator's files.
@@ -1520,11 +1527,11 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 | `system_not_known` | it is not known which [z/OS system](#several-zos-systems) is meant |
 | `screen_unsearchable`, `screen_trap`, `screen_too_long`, `duplicate_query` | a query that is not permitted, or was already searched |
 | `no_new_hits`, `search_failed` | a search of the manuals found nothing new, or failed |
-| `code_search_refused` | the text of a GitLab code search would not be permitted as a query |
+| `code_search_refused`, `issue_search_refused`, `merge_search_refused` | the text of a GitLab code search, or the words or labels of a search of issues or merge requests, would not be permitted as a query |
 
 ### Rules for names and read text
 
-- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines` and `search_code` look for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
+- **No command.** The model picks a tool and values and never writes a command or SPL. Only its queries to the manuals and the texts that `dataset_lines`, `search_code`, `list_issues` and `list_merge_requests` look for are words of its own. The agent checks every value, and the bridge or the gateway checks again and decides.
 - **No name is corrected.** It is taken as written: a corrected name would read something nobody asked for. Only the [site map](#optional-parts-of-tool-research) replaces a data set name, and the answer says so.
 - **Only names the turn holds.** A z/OS job must stand in the question, in an excerpt the planner saw or in the text of a read. So must a data set, though not its member, while [the bridge has no list](deploy.md#zos-no-lists). Otherwise nothing is sent (`invalid_arguments`): a guess reads what nobody asked for, and the bridge counts each refused name of a user.
 - **A name in a read permits nothing.** It is read only when the model asks for it, after the same checks.

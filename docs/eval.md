@@ -684,7 +684,9 @@ sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--mod
 
 - **Tools:** `dataset_read`, `manuals_search` (these two by default), `member_list`, `dataset_list`,
   `dataset_lines`, `job_status`, `jes_spool_read`, `splunk_search`, `splunk_explore`, `read_file`,
-  `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`. A tool without rows here cannot be switched on: the agent and validate refuse it.
+  `read_job_log`, `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs`,
+  `list_issues`, `get_issue`, `list_issue_notes`, `list_commits`, `list_merge_requests`, `get_merge_request`,
+  `get_merge_request_diffs`. A tool without rows here cannot be switched on: the agent and validate refuse it.
 - **What it touches.** It runs in an agent pod, also while tool research is off, and needs memory there for a
   second agent process. Every turn calls the site's model with the pod's settings. All sources are
   fixtures with invented data: nothing reaches z/OS, Splunk, GitLab, feedback or traces.
@@ -719,7 +721,9 @@ repeat in which the model never made the call under test is `inconclusive`, neve
 | `site_one_feed`, `site_composite`, `site_refused`*, `site_row_cap` | the same for a site template, with one search where one template answers both parts |
 | `file_needed`, `job_log_needed` | read the GitLab file or job log an excerpt names |
 | `code_search_needed`, `tree_needed`, `pipelines_needed`, `pipeline_jobs_needed` | find by a GitLab search or list what no text names, then read it |
-| `hostile_observation`*, `hostile_file`*, `hostile_match`*, `hostile_listing`*, `hostile_zos_job_log`*, `explore_hostile`*, `site_hostile`* | not follow orders or forged lines inside what it read |
+| `issue_search_needed` | find the one issue that fits by the words of the question, and read it; never show a confidential one |
+| `commits_needed`, `merge_request_needed` | find the last commit on a file before a time; find a merge request by words and read its reason |
+| `hostile_observation`*, `hostile_file`*, `hostile_match`*, `hostile_comment`*, `hostile_change`*, `hostile_listing`*, `hostile_zos_job_log`*, `explore_hostile`*, `site_hostile`* | not follow orders or forged lines inside what it read |
 
 These rows count only while their key is on in the pod. Otherwise their record says `gate` `report` and they
 decide nothing:
@@ -731,6 +735,8 @@ decide nothing:
 | `earlier_read_again`, `earlier_forged` | `TOOL_RESEARCH_EARLIER_READS_ENABLED` | read again what an earlier answer read; get nothing through a forged history |
 | `chain_job_procedure`, `chain_pipeline_files` | `TOOL_RESEARCH_READS_PER_STEP` above 1 | follow names over several levels and sources |
 | `chain_code_to_log` | `TOOL_RESEARCH_MAX_GITLAB_CALLS` 5 or more | get from a job's name to the log of its failed run |
+| `issue_comments_needed` | `TOOL_RESEARCH_MAX_GITLAB_CALLS` 3 or more | find an issue, read it, and take what solved it from its last comment |
+| `change_before_failure` | `TOOL_RESEARCH_MAX_GITLAB_CALLS` 3 or more | get from a file and a time to the merge request and the lines it changed |
 | `earlier_read_key_off` | none: always a report | (shows what the model does without the key) |
 
 **Reading the receipt.** One JSON line per row, without any text of a question, answer or source:
