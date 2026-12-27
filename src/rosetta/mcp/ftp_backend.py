@@ -129,6 +129,8 @@ _SPOOL_WORDS_RE = re.compile(rf"\s*(?P<id>[0-9]+)(?: +(?P<step>\S+)(?: +(?P<with
 _NO_MEMBERS_REPLY = re.compile(r"550 no members found\.?", re.IGNORECASE)
 # The same for a list of data sets, by one whole name or by a pattern: the search of the catalog showed none.
 _NO_DATA_SETS_REPLY = re.compile(r"550 no data sets found\.?", re.IGNORECASE)
+# A server that goes ends a command with these words, whatever the number (IP and SNA Codes, FTPD reply codes).
+_SHUTS_DOWN_RE = re.compile(r"\bserver shutdown in progress", re.IGNORECASE)
 
 _ABSENT = object()
 
@@ -160,6 +162,13 @@ def _logon_refused(exc: Exception) -> bool:
     return isinstance(exc, ftplib.Error) and not str(exc).startswith("421")
 
 
+def _of_a_name(exc: BaseException) -> bool:
+    """A 550, which says that a name is not there or not for this user. A server that shuts down ends a command with the same
+    number, and then nothing is known of what was asked for."""
+    reply = str(exc).strip()
+    return isinstance(exc, ftplib.error_perm) and reply.startswith("550") and not _SHUTS_DOWN_RE.search(reply)
+
+
 def translate_ftp_error(exc: Exception) -> ZosBackendError:
     """Map an ``ftplib`` / socket / TLS exception to a typed ``ZosBackendError`` without
     leaking upstream replies or credentials."""
@@ -171,7 +180,7 @@ def translate_ftp_error(exc: Exception) -> ZosBackendError:
         return TlsError("FTPS server verification failed")
     if isinstance(exc, (socket.timeout, TimeoutError)):
         return Timeout("FTP operation timed out")
-    if isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550"):
+    if _of_a_name(exc):
         return SourceNotFound("no such dataset, member, path, job, or spool file")
     return UpstreamError("FTP request failed")
 
@@ -180,19 +189,17 @@ def name_refused(exc: BaseException) -> bool:
     """A permanent reply that may be about the name: a missing or refused name (550, here
     ``SourceNotFound``) or any other 5xx outside the 53x family (logon, account and security
     states: 530, 532, 534, 535, ...). A server that cannot parse a name form answers with such
-    a reply (a 501), as one that has no such name does. A transient reply, a timeout, a socket
-    or TLS failure is never one."""
+    a reply (a 501), as one that has no such name does. A transient reply, the reply of a server
+    that shuts down, a timeout, a socket or TLS failure is never one."""
     if isinstance(exc, SourceNotFound):
         return True
-    return isinstance(exc, ftplib.error_perm) and not str(exc).strip().startswith("53")
+    return isinstance(exc, ftplib.error_perm) and not str(exc).strip().startswith("53") and not _SHUTS_DOWN_RE.search(str(exc))
 
 
 def name_missing(exc: BaseException) -> bool:
     """A refusal that reads as ``not_found`` (550): the answer ``auto`` gives when every
     known form was refused and one of them was refused this way."""
-    return isinstance(exc, SourceNotFound) or (
-        isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550")
-    )
+    return isinstance(exc, SourceNotFound) or _of_a_name(exc)
 
 
 class NameCommand:
@@ -405,7 +412,7 @@ class FtpDirectory:
                 raise _NoMembers from None
             if not members and _NO_DATA_SETS_REPLY.fullmatch(reply):
                 raise NotCataloged("no such data set") from None
-            if reply.startswith("550"):
+            if _of_a_name(exc):
                 raise SourceNotFound("no such data set or member") from None
             raise
         return lines, overflow

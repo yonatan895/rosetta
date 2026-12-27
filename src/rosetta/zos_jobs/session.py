@@ -392,7 +392,7 @@ class JobSession:
         try:
             reply = _list(self._ftp, f"LIST {number}", lines.append)
         except ftplib.error_perm as exc:
-            if _reply_code(exc) != "550":
+            if _reply_code(exc) != "550" or _GOES_AWAY_RE.match(str(exc)):
                 raise
             return None
         rows = [row for line in lines if (row := _parse_job_line(line)) and same_batch_job(row["job_id"], number)]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fnmatch
+import ftplib
 import io
 import itertools
 import json
@@ -461,6 +462,18 @@ def test_the_jobs_of_a_name_are_all_of_them_only_when_the_server_says_so(zos, us
             return
         assert session.named(name) == found
         assert replies or session.spool_job("JOB00008", "DEMO0001").ended  # a job of another name is found as before
+
+
+GOES = "550 LIST command terminated due to server shutdown in progress"
+
+
+@pytest.mark.parametrize("ask", [
+    lambda session: session.kept(), lambda session: session.under(PREFIX), lambda session: session.spool_job("JOB00007", "DEMO0001")], ids=["kept", "under", "job"])
+def test_a_list_that_a_server_which_shuts_down_did_not_give_is_no_empty_one(zos, user, ask):
+    zos.spool = {"JOB00007": OnSpool(name="DEMO0001")}
+    zos.replies = {"LIST": GOES}
+    with contextlib.closing(JobSession.open(service(zos, user)._system)) as session, pytest.raises((UpstreamError, ftplib.Error)):
+        ask(session)
 
 
 def test_no_filter_that_can_be_refused_is_asked_for_where_the_jobs_are_listed_without_it(zos, user):
