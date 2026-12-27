@@ -550,6 +550,8 @@ _TOLD = [
     "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: 1.",
     "This rests on the whole file, lines 1 to 24, up to the end of the job.",
 ]
+_EXIT_TABLE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
+               "a table that an exit wrote here is not read.")
 
 
 def test_a_read_of_a_jobs_log_first_says_how_each_step_ended_and_then_brings_what_it_brought() -> None:
@@ -571,7 +573,7 @@ def test_the_job_log_tells_abends_and_nothing_that_a_program_wrote_there(clock: 
     assert lines == [
         "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.",
         "RUN2.GO: cancelled, abend S222",
-        "Return codes, and steps that were not executed, do not stand in JESMSGLG but in JESYSMSG.",
+        _EXIT_TABLE,
         "This rests on the whole file, lines 1 to 6, up to the end of the job.", *log.splitlines()]
 
 
@@ -596,21 +598,66 @@ def test_a_log_without_its_end_never_reads_as_if_nothing_failed(lines: int, over
 @pytest.mark.parametrize(("dd", "log", "says"), [
     ("JESMSGLG", [" 02.14.12 JOB04711  IEF403I QTSTJOB - STARTED", " 02.14.13 JOB04711  IEF403I QTSTJOB - STARTED", " 02.14.14 JOB04711  $HASP395 QTSTJOB ENDED - RC=0008"], [
         "No message of z/OS in this file says how a step of job QTSTJOB ended.", "The job: ENDED - RC=0008 ($HASP395).",
-        "Return codes, and steps that were not executed, do not stand in JESMSGLG but in JESYSMSG.",
-        "The job was started 2 times in this file. The steps of every start are listed.", "The job has 2 files JESMSGLG. Only this one was read.",
+        _EXIT_TABLE,
+        "The job was started 2 times in this file.", "The job has 2 files JESMSGLG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 3, up to the end of the job."]),
+    ("JESMSGLG", [" 02.14.11 JOB04711  -STEPNAME PROCSTEP    RC   EXCP", " 02.14.11 JOB04711  -RUN1     GO          08     52",
+                  " 02.14.12 JOB04711  IEF450I QTSTJOB *OMVSEX - ABEND=SEC6 U0000 REASON=0000FF09", " 02.14.12 JOB04711  $HASP395 QTSTJOB ENDED - ABEND=SEC6"], [
+        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.", "*OMVSEX: abend SEC6",
+        "The job: ENDED - ABEND=SEC6 ($HASP395).", _EXIT_TABLE, "The job has 2 files JESMSGLG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 4, up to the end of the job."]),
+    ("JESYSMSG", [" IEF375I  JOB/QTSTJOB /START 2026361.0214", " IEF375I  JOB/QTSTJOB /START 2026361.0215", " IEF033I  JOB/QTSTJOB /STOP  2026361.0216"], [
+        "No message of z/OS in this file says how a step of job QTSTJOB ended.",
+        "The job was started 2 times in this file. The steps of every start are listed.", "The job has 2 files JESYSMSG. Only this one was read.",
         "This rests on the whole file, lines 1 to 3, up to the end of the job."]),
     ("JESMSGLG", [" 02:14:12  IEF452I QTSTJOB - JOB NOT RUN - JCL ERROR"], [
         "No message of z/OS in this file says how a step of job QTSTJOB ended.", "The job: JOB NOT RUN - JCL ERROR (IEF452I).",
-        "Return codes, and steps that were not executed, do not stand in JESMSGLG but in JESYSMSG.",
+        _EXIT_TABLE,
         "The job has 2 files JESMSGLG. Only this one was read.", "This rests on the whole file, lines 1 to 1, up to the end of the job."]),
     ("JESYSMSG", [" IAT4401 LOCATE FOR STEP=LOADIT DD=IN1 DSN=QTST.IN", " IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR"], [
         "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.",
         "LOADIT: refused before it began (IAT4404)", "The job has 2 files JESYSMSG. Only this one was read.",
         "This rests on the whole file, lines 1 to 2. They do not show the end of the job, so ends of steps may be missing."]),
-], ids=["started-twice", "jcl-error", "refused-by-JES3"])
+], ids=["started-twice", "table-of-an-exit", "started-twice-messages", "jcl-error", "refused-by-JES3"])
 def test_what_is_said_of_the_whole_job_is_quoted_and_a_second_log_is_named(dd: str, log: list[str], says: list[str]) -> None:
     result, opened = _output({2: (dd, "\n".join(log) + "\n"), 8: (dd, "B\n")}, over={"spool_dds": ()}, ddname=dd)
     assert result["content"][0]["text"].split("\n")[1:-1] == [*says, *log] and opened == ["2"]
+
+
+def _ran(*names: str, over: str | None = None, end: str = "IEF142I {} - STEP WAS EXECUTED - COND CODE 0000") -> str:
+    """The messages of one step, its procedure's step first; `over` is the name in the message that it is over."""
+    who = " ".join(("QTSTJOB", *names))
+    return f" IEF236I ALLOC. FOR {who}\n {end.format(who)}\n{_over(names[0] if over is None else over)}\n"
+
+
+_UNSHOWN = "a step whose name cannot be shown here"
+
+
+@pytest.mark.parametrize(("log", "rows"), [
+    # What BPXBATCH starts has no IEF236I.
+    ([_ran("STEP10"), f" IEF142I QTSTJOB *OMVSEX - STEP WAS EXECUTED - COND CODE 0127\n{_over('*OMVSEX')}\n", _ran("STEP20")],
+     ["STEP10: return code 0000", "*OMVSEX: return code 0127", "STEP20: return code 0000"]),
+    # A small letter is the sign @ in another code page. The second one is told as over only.
+    ([_ran("STEP10"), _ran("\xe0LOAD", end="IEF472I {} - COMPLETION CODE - SYSTEM=0C7 USER=0000"), f"{_over('\xe0COPY')}\n"],
+     ["STEP10: return code 0000", f"{_UNSHOWN}: abend S0C7", f"{_UNSHOWN}: ended, no message says how"]),
+    # A program writes such lines while STEP10 runs, and while a step runs whose own name cannot be shown.
+    ([_ran("STEP10", end=f"IEF142I QTSTJOB no-name - STEP WAS EXECUTED - COND CODE 0000\n{_over('no-name')}\n IEF142I {{}} - STEP WAS EXECUTED - COND CODE 0004")],
+     [f"{_UNSHOWN}: return code 0000 (not certain)", "STEP10: return code 0004"]),
+    ([_ran("\xe0LOAD", end=f"IEF142I QTSTJOB GHOST - STEP WAS EXECUTED - COND CODE 0000\n{_over('GHOST')}\n IEF142I {{}} - STEP WAS EXECUTED - COND CODE 0004")],
+     ["GHOST: return code 0000 (not certain)", f"{_UNSHOWN}: return code 0004"]),
+    # A procedure's step without a name: z/OS then names the calling step alone, and nobody where the step is over.
+    ([_ran("FIRST"), _ran("RUN2", over=""), _ran("LAST")], ["FIRST: return code 0000", "RUN2: return code 0000", "LAST: return code 0000"]),
+    ([_ran("FIRST"), _ran("RUN2", over="", end="IEF472I {} - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004")],
+     ["FIRST: return code 0000", "RUN2: abend S806"]),
+    ([_ran("RUN2", over="", end="IEF285I   QTST.DATA KEPT"), _ran("LAST")], ["RUN2: ended, no message says how", "LAST: return code 0000"]),
+], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend", "its-end-not-told"])
+def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[str], rows: list[str]) -> None:
+    text = "".join(log) + " IEF375I  JOB/QTSTJOB /START 2026361.0214\n IEF033I  JOB/QTSTJOB /STOP  2026361.0216\n"
+    said = _output({3: ("JESYSMSG", text)}, ddname="JESYSMSG")[0]["content"][0]["text"].split("\n")[1:]
+    unsure = sum("not certain" in row for row in rows)
+    assert said[0].endswith(f"Steps found: {len(rows)}{f', of these not certain: {unsure}' if unsure else ''}.")
+    assert said[1:len(rows) + 1] == rows
+    assert said[len(rows) + 1 + bool(unsure)] == f"This rests on the whole file, lines 1 to {text.count(chr(10))}, up to the end of the job."
 
 
 @pytest.mark.parametrize("asked", [{}, {"from_line": 1}, {"find": ["COND CODE"]}], ids=["window", "read-on", "search"])

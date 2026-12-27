@@ -24,6 +24,8 @@ _LINE_CHARS: Final = 400  # no message that is read here is longer
 # Fixed lines and words of a result (PROPOSED 2026-12-27).
 STEPS_LINE = "How the steps of job {job} ended, from the messages of z/OS in this file, in their order. Steps found: {n}{unsure}."
 UNSURE = ", of these not certain: {n}"
+NAMELESS = "a step without a name"
+NAME_NOT_SHOWN = "a step whose name cannot be shown here"
 NO_STEP_LINE = "No message of z/OS in this file says how a step of job {job} ended."
 RETURN_CODE = "return code {code:04d}"
 ABEND = "abend {code}"
@@ -41,8 +43,10 @@ KINDS: Final = ("{n} with an abend or an end that is not clear", "{n} with anoth
                 "{n} with return code 0000")
 REPLACED_LINE = "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: {n}."
 JOB_LINE = "The job: {words} ({id})."
-JOB_LOG_LINE = f"Return codes, and steps that were not executed, do not stand in {JOB_LOG} but in JESYSMSG."
-RUNS_LINE = "The job was started {n} times in this file. The steps of every start are listed."
+JOB_LOG_LINE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
+                "a table that an exit wrote here is not read.")
+RUNS_LINE = "The job was started {n} times in this file."
+RUNS_LISTED = " The steps of every start are listed."  # not in the job log, which tells abends only
 FILES_LINE = "The job has {n} files {dd}. Only this one was read."
 RUNNING_LINE = "z/OS lists the job as still running."
 TO_THE_END_LINE = "This rests on the whole file, lines 1 to {n}, up to the end of the job."
@@ -59,7 +63,7 @@ _ENDS: Final = frozenset({"IEF142I", "IEF272I", "IEF450I", "IEF472I"})
 
 _MESSAGE_RE = re.compile(rf"{BEFORE}(?P<id>\$HASP[0-9]{{3}}|IAT[0-9]{{4}}|IEF[AC]?[0-9]{{3}}I|IGD17[0-9]{{3}}I)\s+(?P<text>\S.*)")
 _CLOCK_RE = re.compile(r"[ 01-]? {0,3}[0-9]{2}[.:][0-9]{2}[.:][0-9]{2}")
-_NAME_RE = re.compile(r"(?![0-9])[^\s.,:;=()'\"*+/<>&\[\]-]{1,8}")
+_NAME_RE = re.compile(r"(?!.{9})\*?(?![0-9])[^\s.,:;=()'\"*+/<>&\[\]-]{1,8}")
 _WHOLE_CODE_RE = re.compile(r"COND CODE\s+[0-9]{4}(?![0-9])")
 _ABEND_CODE_RE = re.compile(r"S[0-9A-F]{3}|U[0-9]{4}")
 _JOB_CODE_RE = re.compile(r"ENDED\W+((?:RC|ABEND)=[SU]?[0-9A-F]{3,4})\b")
@@ -69,18 +73,20 @@ _LOCATE_RE = re.compile(r"LOCATE FOR STEP=([^,\s]+)")
 
 
 def _are_names(texts: Sequence[str]) -> bool:
-    """Whether each can be the name of a step. The signs # @ $ are other letters in some countries' code pages."""
+    """Whether each can be shown as the name of a step. The signs # @ $ are other letters in some countries' code pages, and z/OS names
+    with a * what BPXBATCH starts."""
     return all(_NAME_RE.fullmatch(text) and text.isprintable() and text == text.upper() for text in texts)
 
 
 class _End(NamedTuple):
-    names: tuple[str, ...]  # of the step that calls a procedure, and of the procedure's step
+    names: tuple[str, ...]  # of the step that calls a procedure, and of the procedure's step; text of the log, so only `str` shows them
     kind: int  # the place in KINDS: the order in which they get room
     how: str
     certain: bool = True
 
     def __str__(self) -> str:
-        return f"{'.'.join(self.names) or 'a step without a name'}: {self.how if self.certain else NOT_CERTAIN.format(end=self.how)}"
+        shown = ".".join(self.names) or NAMELESS if _are_names(self.names) else NAME_NOT_SHOWN
+        return f"{shown}: {self.how if self.certain else NOT_CERTAIN.format(end=self.how)}"
 
 
 class StepEnds:
@@ -161,7 +167,7 @@ class StepEnds:
         if self._running is not None and self._running not in self._told:
             return  # while a step runs, z/OS says nothing here of another one or of the job's end
         names = tuple(name for name in reversed(after[:2]) if name)
-        if number == "IEF236I" and self._dd != JOB_LOG and _are_names(names):
+        if number == "IEF236I" and self._dd != JOB_LOG:
             self._not_confirmed()
             self._began_surely = self._running is None
             self._running, self._begun, self._job_ended = names, True, False
@@ -181,8 +187,6 @@ class StepEnds:
 
     def _end(self, number: str, step: Step) -> None:
         names = tuple(name for name in (step.name, step.within) if name)
-        if not _are_names(names):
-            return
         self._known, self._begun, self._job_ended = True, True, False
         in_order = [*reversed(names)]
         ids = list(dict.fromkeys(one for one, after in self._about if one.startswith("IGD17") or (names and after[:len(names)] == in_order)))
@@ -209,10 +213,12 @@ class StepEnds:
         if len(parts) < 3 or parts[0].strip() != "STEP" or self._dd == JOB_LOG:
             return
         name = parts[1].strip()
-        if not _are_names([name] if name else []):
-            return
-        names = next((one for one in reversed(self._told) if name in one or not (name or one)), None)
-        its = self._running if self._running and name in self._running else (name,) if name else ()
+
+        def its_name(one: tuple[str, ...]) -> bool:
+            """A procedure's step without a name has none here, and in the other messages that of the calling step alone."""
+            return name in one if name else len(one) < 2
+        names = next((one for one in reversed(self._told) if its_name(one)), None)
+        its = self._running if self._running and its_name(self._running) else (name,) if name else ()
         end = self._told.pop(names) if names is not None else _End(its, 0, NO_WORD, its not in self._unsure)
         self._known, self._begun, self._job_ended, self._about = True, True, False, []
         self._not_confirmed()
@@ -243,7 +249,7 @@ class StepEnds:
         if self._dd == JOB_LOG and not any(end.kind in (1, 3) for end in self._ends):
             said.append(JOB_LOG_LINE)
         if self._starts > 1:
-            said.append(RUNS_LINE.format(n=self._starts))
+            said.append(RUNS_LINE.format(n=self._starts) + (RUNS_LISTED if self._dd != JOB_LOG else ""))
         if files > 1:
             said.append(FILES_LINE.format(n=files, dd=self._dd))
         if running and not self._job_ended:
