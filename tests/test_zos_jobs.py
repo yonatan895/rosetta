@@ -1311,12 +1311,11 @@ def test_an_output_that_goes_between_the_list_and_the_read_is_told_as_missing(zo
      State.READ, Reason.MISSING, "its output of messages are not visible to this service. Step ASM ended abnormally, code S806."),
     ({"files": [], "log": [], "completion": "ABEND=806"}, State.READ, Reason.MISSING, "The job ended abnormally, code S806. The job's log does not show how step ASM ended."),
     ({"files": [], "log": [], "completion": "ABEND=U0016"}, State.READ, Reason.MISSING, "The job ended abnormally, code U0016. "),
-    ({"files": LISTED[:1], "log": [], "completion": "ABEND=S222"}, State.READ, Reason.CANCELLED, "was cancelled on SYSA, job JOB04711. The job ended abnormally, code S222."),
     ({"files": LISTED, "status": "HELD", "completion": "", "done": False}, State.LATE, Reason.HELD, "is held on SYSA"),
     ({"files": LISTED, "status": "ACTIVE", "completion": "STEP=ASM", "done": False}, State.LATE, None, "no sign yet that it ended"),
     ({"files": LISTED, "name": "DEMOJOBB"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
     ({"files": LISTED, "of": "J7KZZZZZ"}, State.FINISHED, Reason.NOT_OURS, "so it is not shown."),
-], ids=["JCL error", "cancelled", "abend", "abend in the list only", "user abend in the list only", "cancelled in the list only", "held", "active", "another job's name", "another job's id"])
+], ids=["JCL error", "cancelled", "abend", "abend in the list only", "user abend in the list only", "held", "active", "another job's name", "another job's id"])
 def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, job, state, reason, words):
     zos.run = spooled(**job)
     report = service(zos, user, results="spool").assemble(SOURCE, within_s=5)
@@ -1325,6 +1324,13 @@ def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, 
     if state is not State.READ:
         assert (report.text, report.messages, report.steps) == ((), (), ())
     assert not any(command.startswith("DELE") for command in zos.commands)
+
+
+def test_a_job_that_the_list_shows_as_cancelled_keeps_its_return_code_where_its_listing_is_whole(zos, user):
+    zos.run = spooled(LISTED, log=(), completion="ABEND=S222")
+    report = service(zos, user, results="spool").assemble(SOURCE, within_s=5)
+    assert (report.state, report.reason, report.return_code, report.flagged) == (State.READ, None, 8, 1)
+    assert "return code 8, 1 statement flagged. The job ended abnormally, code S222." in told(report)
 
 
 @pytest.mark.parametrize("how, reason", [
