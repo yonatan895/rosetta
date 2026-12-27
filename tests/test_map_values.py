@@ -3892,11 +3892,11 @@ _HELD_BY_THE_MAPPER_ONLY = (
 )
 
 
-def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_other(tmp_path):
+def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_other(tmp_path, monkeypatch):
     import itertools
 
     from pydantic import ValidationError
-    from scripts.airgap import model_config, tunables
+    from scripts.airgap import key_forms, model_config, tunables
 
     from rosetta.config import Settings
 
@@ -3904,6 +3904,8 @@ def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_oth
     config.write_text(json.dumps(_smf_gateway_doc()))
     base = {**OWUI_ON, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
             "SPLUNK_GATEWAY_CONFIG_FILE": str(config), **_SPLUNK_TOOL}
+    # The mapper reads this file of the release up to 20 times for each combination; it does not change meanwhile.
+    monkeypatch.setattr(key_forms, "smf_data", functools.cache(key_forms.smf_data))
     one_sided = []
     started_by = {}  # the agent never sees the route: one start per other keys
     for combo in itertools.product(*_SWEEP_AXES.values()):
