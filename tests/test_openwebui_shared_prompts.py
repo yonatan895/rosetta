@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from rosetta.agent.goal_orders import COMMANDS
+from rosetta.agent.goal_orders import COMMANDS, OF_BOTH
 
 FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
@@ -343,7 +343,7 @@ def test_the_shipped_repository_files_are_valid():
     raw = (FILES / "prompts.json").read_bytes()
     assert isinstance(prompts.load_prompts(raw), list)
     goals = prompts.load_prompts((FILES / "goal_prompts.json").read_bytes())
-    assert [one["command"] for one in goals] == list(COMMANDS), "the menu offers what the agent reads"
+    assert [one["command"] for one in goals] == [name for name in COMMANDS if name != OF_BOTH], "the menu offers what the agent reads for tasks alone"
     # The menu puts the content into the field and opens again on a "/" without a blank behind it, so that Enter would never send.
     assert all(one["content"] == f"/{one['command']} " for one in goals)
 

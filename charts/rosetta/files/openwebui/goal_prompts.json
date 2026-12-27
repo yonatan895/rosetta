@@ -16,11 +16,6 @@
       "content": "/progress "
     },
     {
-      "command": "context",
-      "name": "Show how full the context is",
-      "content": "/context "
-    },
-    {
       "command": "stop",
       "name": "Stop the task",
       "content": "/stop "

@@ -2243,8 +2243,8 @@ more than 133 characters fails its test, where its end was cut off before and no
   from any chat. A task of somebody else is meant only with its code, and then takes a stop alone.
 - **A command begins the message** and never reaches the model that answers from the manuals. A slip such as `/stpo` is answered with the command that was meant. Every other text behind a slash, as the path `/u/abc/x`, is an ordinary question.
   `/effort` and `/model` belong to the chat, and so does `/context` where the chat shows no task and none is named. Without a streamed answer a command is refused with 422 and `invalid_request`.
-- **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets the nine entries up as [shared prompts](deploy.md#owui-shared-prompts) while
-  goals are on. Open WebUI's own commands come first there, and `/status` is one of them.
+- **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets eight entries up as [shared prompts](deploy.md#owui-shared-prompts) while
+  goals are on; `/context` is none of them, because ordinary chats have it too. Open WebUI's own commands come first there, and `/status` is one of them.
 - **What needs no command:** right under a question for which a task waits, every message but a question or a path is its answer. `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or waits
   for its turn, and `stop task CODE` stops with any words behind it. Other short lines under such a page are answered with the lines to write.
 - **A question orders nothing:** a question mark of any script in the user's own words keeps plain words from agreeing, stopping, deleting and going on, for tasks and for single programs. `Cancel: what does it do?` asks about the word.

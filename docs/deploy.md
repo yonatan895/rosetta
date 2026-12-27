@@ -2319,8 +2319,8 @@ deploy says so.
 plain text of up to 4,000 characters. Edit the file and deploy, which names an entry that breaks a rule; an
 empty list removes them all. Without the admin key it prints `shared prompts NOT provisioned`.
 
-With [goals](#goals) on, the deploy adds nine commands for tasks from `goal_prompts.json` beside it: `goal`,
-`steer`, `progress`, `context`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
+With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
+`steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
 
 Prompts that the deploy did not make are left alone, and one that already holds your command stops it, before
 anything changes: rename it under Workspace, then Prompts, and deploy again. Users
@@ -2978,7 +2978,7 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
    - `model: ID` (proposed 2026-12-27) names the model of the [models file](#models-file) that works on tasks. Without it, the first enabled one.
    - How much of its window a task uses is set for each model (proposed 2026-12-27): `task_window` in the models file, or `LLM_GOAL_WINDOW_TOKENS`. Every request carries the whole conversation, so with more each step takes longer and the
      20,000,000 tokens of a task are used up sooner; what comes from the model server's [cache](#goals-cache) counts a tenth. Nothing above 262,144 has been measured. The conversation is made shorter as late as it can be, or at `task_compact_at`. A task goes on under another model, also with a smaller window.
-4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB, and in the chat nine commands in the menu that opens at a slash ([shared prompts](#owui-shared-prompts)).
+4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB, and in the chat eight commands in the menu that opens at a slash ([shared prompts](#owui-shared-prompts)).
 5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
    `"action":"no_tool_calls"` means that it does not handle tool calls: ask the platform team to turn them on for this model. `"action":"model_not_checked"` has the `status` of its answer:
 
