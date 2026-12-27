@@ -96,10 +96,17 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-27-changes-of-gitlab)).
   - E4 then also covers every commit and every merge request of the listed projects, with what was deleted since. GitLab
     can keep merge requests for a project's members, so a site confirms this too before it lists the tools.
-  - Comments on merge requests stay out for every caller, as D3 says. `list_projects` and `get_project` stay the Team
-    model's.
+  - Comments on merge requests stay out for every caller, as D3 says. `get_project` stays the Team model's.
   - The names of a commit's author and committer are not given. In changed lines secrets are cleaned as in a file, and
     e-mail addresses stay, also as in a file.
+<a id="proposed-amendment-2026-12-27-the-agent-finds-projects"></a>
+- **It finds a project by its name** (proposed 2026-12-27; until then the list of projects stayed out). It also gets
+  `list_projects`, only while `TOOL_RESEARCH_TOOLS` lists it
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-27-projects-of-gitlab)).
+  - It gives only projects that pass D3's check of the list and that the token sees. Each row has the path, name,
+    description, default branch, last activity and whether it is archived. Secrets and e-mail addresses in a description
+    are replaced, and no owner or creator is given.
+  - E4 then also covers that these projects exist and what their descriptions say.
 - While the agent is a caller, E4 covers every file in every branch and every job log, because GitLab can give a role
   the files without the logs.
 
@@ -120,7 +127,7 @@ What this record adds to ADR-0011's table.
 |---|---|---|
 | E4. The team token | the listed projects, read-only | D1. If it does not hold, each user needs a token, and that is a new decision |
 | B1. Open WebUI's bearer secret | the gateway's tools, as one service | only Open WebUI holds it, and both guards of D4 stand |
-| B2. The agent's secret | `read_file` and `read_job_log`, and (proposed) the search, the lists, the issues and the changes of D4 | only the agent holds it, and the guards of ADR-0017 D4 stand |
+| B2. The agent's secret | `read_file` and `read_job_log`, and (proposed) the search, the lists, the issues, the changes and the projects of D4 | only the agent holds it, and the guards of ADR-0017 D4 stand |
 
 ## Guarantees
 

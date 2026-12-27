@@ -56,6 +56,7 @@ from rosetta.agent.gitlab_tool import (
     ISSUE_TOOLS,
     LIST_ISSUES,
     LIST_MERGES,
+    LIST_PROJECTS,
     ROW_TOOLS,
     SEARCH_CODE,
     GitLabObservation,
@@ -236,6 +237,8 @@ type ToolStopReason = Literal[
     "code_search_refused",
     "issue_search_refused",
     "merge_search_refused",
+    "project_search_refused",
+    "project_not_named",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
@@ -278,6 +281,12 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "merge_search_refused": (  # proposed 2026-12-27
         "the model asked for a GitLab merge request search with words that are not permitted"
     ),
+    "project_search_refused": (  # proposed 2026-12-27
+        "the model asked for a GitLab project search with words that are not permitted"
+    ),
+    "project_not_named": (  # proposed 2026-12-27
+        "the model asked for a GitLab project whose path was neither named nor found by a search"
+    ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
@@ -288,7 +297,7 @@ LEDGER_HEADER: Final = "Live reads for this answer:"
 REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
     "malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space", "repeated_action",
     "duplicate_query", "screen_unsearchable", "screen_too_long",
-    "source_call_limit", "search_limit", "packed_cap",
+    "source_call_limit", "search_limit", "packed_cap", "project_not_named",
 })
 NO_CALL_HEADING: Final = "Steps that made no call (nothing was read):"
 
@@ -349,20 +358,29 @@ PLAN_PLACES_RULE: Final = (
 PLAN_ISSUES_RULE: Final = PLAN_PLACES_RULE.replace("path, pipeline or job number", "path, pipeline, job or issue number")
 PLAN_CHANGES_RULE: Final = PLAN_ISSUES_RULE.replace("path, pipeline, job or issue", "path, commit, pipeline, job or merge request")
 PLAN_BOTH_RULE: Final = PLAN_CHANGES_RULE.replace("job or merge", "job, issue or merge")
+# After that sentence, where the search for projects is offered (proposed 2026-12-27).
+PLAN_PROJECTS_RULE: Final = (
+    "list_projects needs no named target: the path of a project it shows then counts as named, and a path that "
+    "you only suppose does not. "
+)
 
 
 def plan_system_prompt(
     reads_per_step: int = 1, notes: bool = False, places: bool = False, issues: bool = False, changes: bool = False,
+    projects: bool = False,
 ) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
     same bytes with the batch form for that many reads. With `notes` the form of a note
     (`plan_memory.NOTES_FORM`) stands before the sentence on other keys, and with `places` (a GitLab
     search or list is offered) the sentence on named targets says what such a call needs, with `issues`
-    and `changes` for the number of an issue and of a merge request too."""
+    and `changes` for the number of an issue and of a merge request too. With `projects` a sentence after it
+    says that the search for projects needs no named target."""
     prompt = PLAN_SYSTEM_PROMPT
     if places:
         prompt = prompt.replace(_PLAN_NAMED_RULE, (PLAN_BOTH_RULE if changes else PLAN_ISSUES_RULE) if issues else
                                 PLAN_CHANGES_RULE if changes else PLAN_PLACES_RULE, 1)
+    if projects:
+        prompt = prompt.replace(_PLAN_KEYS_RULE, PLAN_PROJECTS_RULE + _PLAN_KEYS_RULE, 1)
     if notes:
         prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
@@ -373,9 +391,9 @@ def plan_system_prompt(
 
 
 _PLAN_PROMPTS: Final = frozenset(
-    plan_system_prompt(most, notes, True, issues, changes) for most in range(1, MAX_READS_PER_STEP + 1)
-    for notes in (False, True) for issues in (False, True) for changes in (False, True)) | frozenset(
-    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
+    plan_system_prompt(most, notes, *kinds, projects) for most in range(1, MAX_READS_PER_STEP + 1)
+    for notes in (False, True) for projects in (False, True)
+    for kinds in ((False, False, False), *((True, issues, changes) for issues in (False, True) for changes in (False, True))))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -675,7 +693,8 @@ def validated_read(
 
 
 _SEARCH_REFUSED: Final[Mapping[str, ToolStopReason]] = MappingProxyType({
-    SEARCH_CODE: "code_search_refused", LIST_ISSUES: "issue_search_refused", LIST_MERGES: "merge_search_refused"})
+    SEARCH_CODE: "code_search_refused", LIST_ISSUES: "issue_search_refused", LIST_MERGES: "merge_search_refused",
+    LIST_PROJECTS: "project_search_refused"})
 
 
 def gitlab_search_refused(read: SourceRead, settings: Settings) -> ToolStopReason | None:
@@ -799,6 +818,21 @@ def dataset_named(name: str, held: Sequence[str]) -> bool:
 def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
     """`dataset_named` for every name that a read gives: a call map names several libraries."""
     return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
+
+
+_ASKED_WORDS_RE: Final = re.compile(r'\btext[= ]"(?:[^"\\]|\\.)*"')
+
+
+def project_named(read: SourceRead, held: Sequence[str]) -> bool:
+    """Whether the project of a GitLab read stands in `held`, in any case: alone, before more of a path, or in
+    an address of GitLab, but never as the end of a longer path, which is another project. Asked only where the
+    search for projects is offered, so that a path the model supposes is looked up and not tried. The words that
+    the model searched for stand in a list's own line (`text="..."`) and name nothing."""
+    if "project" not in read.sent:
+        return True
+    path = re.escape(read.sent["project"])
+    named = re.compile(rf"(?:(?<![\w./-])|://[^\s/]+/){path}(?![\w-]|\.(?!git\b)\w)", re.IGNORECASE | re.ASCII)
+    return any(named.search(_ASKED_WORDS_RE.sub(" ", text)) for text in held)
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -929,8 +963,9 @@ def build_plan_messages(
     sections.append("Reply with JSON only:")
     return [
         ChatMessage(role="system", content=plan_system_prompt(
-            reads_per_step, view is not None, any(name in ROW_TOOLS for name in catalogue),
-            any(name in ISSUE_TOOLS for name in catalogue), any(name in CHANGE_TOOLS for name in catalogue))),
+            reads_per_step, view is not None, any(name in ROW_TOOLS and name != LIST_PROJECTS for name in catalogue),
+            any(name in ISSUE_TOOLS for name in catalogue), any(name in CHANGE_TOOLS for name in catalogue),
+            LIST_PROJECTS in catalogue)),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1699,7 +1734,8 @@ async def run_tool_research(
             unlisted = (any(name in DATASET_TOOLS for name in catalogue)
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
-                       if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
+                       if unlisted or guide is not None or LIST_PROJECTS in catalogue
+                       or any(name in JOB_TOOLS for name in catalogue) else [])
             if holding and view is not None and view.not_shown:
                 # The newer excerpts this prompt showed name a target as the ones they replaced do.
                 holding += held_text((), view.hits, ())
@@ -1743,7 +1779,11 @@ async def run_tool_research(
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
                         unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
                     checked = checked.on(system)
-                    if unnamed:
+                    if LIST_PROJECTS in catalogue and not project_named(checked, [
+                            *naming, *(earlier if listed_earlier else ()),
+                            guide.map_section(observations) if guide is not None else ""]):
+                        refusal = "project_not_named"
+                    elif unnamed:
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(
@@ -1776,7 +1816,7 @@ async def run_tool_research(
                             and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"
                             and site_lines.brings_back(asked_for.args))
                     brought_back = brought_back or back
-                    if per_step > 1 or replan or guide is not None or back:
+                    if per_step > 1 or replan or guide is not None or back or refusal == "project_not_named":
                         refused.append((step, refusal))
                         note_refused(step, refusal)
                     if guide is not None and refusal in REPLANNED and not back:
@@ -1793,8 +1833,14 @@ async def run_tool_research(
                 step_span.set_attribute("rag.tool_step_action", "refused")
                 # Once only: no z/OS tool is offered after it.
                 asks_which = "system_not_known" in turned_down and "system_not_known" not in earlier_stops
+                # Once in a turn without a key too: the next prompt says so, and a search finds the path.
+                supposed = "project_not_named" in turned_down and "project_not_named" not in earlier_stops
                 earlier_stops.update(turned_down)
                 if brought_back or asks_which or _planned_again(step, turned_down):
+                    continue
+                if supposed:
+                    no_call.append((step, "project_not_named"))
+                    pending = "project_not_named"
                     continue
                 return _finish(turned_down[0])
             in_a_row = False

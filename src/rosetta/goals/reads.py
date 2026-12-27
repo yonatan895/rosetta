@@ -22,8 +22,14 @@ import httpx2
 
 from rosetta.agent import splunk_explore, splunk_tool
 from rosetta.agent.answer_research import screen_followup_query
-from rosetta.agent.answer_tools import SOURCES, Action, gitlab_search_refused, validated_read
-from rosetta.agent.gitlab_tool import GitLabIssue, GitLabObservation, GitLabRows
+from rosetta.agent.answer_tools import (
+    SOURCES,
+    Action,
+    gitlab_search_refused,
+    project_named,
+    validated_read,
+)
+from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabIssue, GitLabObservation, GitLabRows
 from rosetta.agent.live_reads import LiveClients, read_live
 from rosetta.agent.live_state import audit_call
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
@@ -271,6 +277,8 @@ class Reads:
             raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage + (texts.THE_REST if system else ""))
         if gitlab_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
+        if LIST_PROJECTS in sources.catalogue and not project_named(asked, [*said, *self._held()]):
+            raise Refused(texts.WHICH_PROJECT)
         runs = self._runs()
         if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):
             raise Refused(texts.A_RUN)
@@ -290,6 +298,12 @@ class Reads:
         if not text:
             raise Refused(f"Nothing was read: {seen.failure}.")
         return text
+
+    def _held(self) -> list[str]:
+        """What the conversation holds that the model did not write: the texts it began with, its user's words and the results."""
+        rows = self.log.rows(self.task)
+        begun = [*(of(rows, "start") or [[]])[0], *of(rows, "question", "message")]
+        return [str(one.get("content")) for one in begun if one["role"] != "assistant"]
 
     def _room(self, call: str) -> int:
         """The characters that the loop leaves of the result of this call, which shares them with the others of its step."""

@@ -74,7 +74,7 @@ NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
 # `service:openwebui`, so per-caller limits are instance-wide.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
-# The agent as a second caller (ADR-0017 D4): its own secret, thirteen of the tools with exact
+# The agent as a second caller (ADR-0017 D4): its own secret, fourteen of the tools with exact
 # arguments only, and for itself the bearer-mode sizing; the gateway-wide caps count both callers.
 AGENT_SECRET_ENV: Final = "GITLAB_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
@@ -84,11 +84,12 @@ AGENT_TOOLS: Final = (
     "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
     # Proposed 2026-12-27 in the same places, with handlers of their own (`agent_tools`).
     "list_issues", "list_issue_notes", "list_commits", "list_merge_requests", "get_merge_request_diffs",
-    "get_issue", "get_merge_request",
+    "list_projects", "get_issue", "get_merge_request",
 )
 # Arguments of these tools that are not the agent's: how much of a log's end is read, a list of
-# a whole tree instead of one directory, the size of a page of comments, and system notes.
-_NOT_THE_AGENTS: Final = frozenset({"tail_bytes", "recursive", "per_page", "include_system"})
+# a whole tree instead of one directory, the size of a page of comments, system notes, and a page of
+# each group's projects.
+_NOT_THE_AGENTS: Final = frozenset({"tail_bytes", "recursive", "per_page", "include_system", "page"})
 
 # Descriptions and note bodies are long documents (runbooks): 32768 characters per
 # string, and a 128 KiB result cap that holds a full field of up to three-byte characters.
@@ -590,6 +591,31 @@ def _rows(items: object, keys: Sequence[str]) -> list[dict[str, Any]]:
     return [_pick(item, keys) for item in items]
 
 
+# --- projects for the agent ----------------------------------------------------------------
+
+# The most projects GitLab gives for one request, and how much of a description a row shows.
+PROJECTS_PAGE: Final = 100
+PROJECT_TEXT_CHARS: Final = 200
+_WORD_MIN: Final = 3
+
+
+def _found_by(search: str, *texts: object) -> bool:
+    """Whether GitLab's search finds a project by one of `texts`: each word of three letters or more is a part
+    of it, in any case; shorter ones are passed over, and where all are short the whole must be equal."""
+    asked = search.lower().replace('"', " ").split()
+    words = [word for word in asked if len(word) >= _WORD_MIN]
+    said = [str(text or "").lower() for text in texts]
+    return any(all(word in text for word in words) if words else text == " ".join(asked) for text in said)
+
+
+def _project_row(item: Mapping[str, Any]) -> dict[str, Any]:
+    row = _agents_row(item, ("name", "description", "default_branch", "last_activity_at", "archived"))
+    text = " ".join(str(row["description"] or "").split())
+    if len(text) > PROJECT_TEXT_CHARS:
+        text = f"{text[:PROJECT_TEXT_CHARS]} ..."
+    return {"project": item["path_with_namespace"], **row, "description": text}
+
+
 _PROJECT_KEYS: Final = (
     "path_with_namespace",
     "name",
@@ -712,6 +738,29 @@ class GitLabTools:
         of `per_page` rows."""
         return self.backend.max_page * self.backend.per_page - 1
 
+    async def _page(
+        self, ctx: ToolContext, path: str, params: Mapping[str, str | int], start: int, size: int,
+    ) -> tuple[list[Any], bool, int | None, int, int]:
+        """GitLab's page that holds row `start`: its rows, whether more follow, their total where GitLab says
+        it, the place of its first row and the size it was asked for."""
+        while True:
+            page = start // size + 1
+            try:
+                items, more, total = await self.client.get_json_page(
+                    ctx.principal, path, {**params, "per_page": size, "page": page}
+                )
+                break
+            except GatewayError as exc:
+                # A page of long rows can pass max_response_bytes: `start` does
+                # not depend on the page size, so ask for fewer rows (20, 5, 1).
+                if exc.code != "upstream_too_large" or size == 1:
+                    raise
+                size = max(1, size // 4)
+        if not isinstance(items, list):
+            raise GatewayError("upstream_error")
+        # Without a usable header a full page may have a next one.
+        return items, len(items) >= size if more is None else more, total, (page - 1) * size, size
+
     async def _list(
         self,
         ctx: ToolContext,
@@ -731,26 +780,8 @@ class GitLabTools:
         shown. GitLab pages by number, so the page holding `start` is read and earlier
         rows skipped; rows `keep` drops still count, so the remainder is "up to", and with
         `numbered` each row says the `start` it stands at."""
-        size = per_page or self.backend.per_page
         start = int(args.get("start", 0))
-        while True:
-            page = start // size + 1
-            first = (page - 1) * size
-            try:
-                items, more, total = await self.client.get_json_page(
-                    ctx.principal, path, {**params, "per_page": size, "page": page}
-                )
-                break
-            except GatewayError as exc:
-                # A page of long rows can pass max_response_bytes: `start` does
-                # not depend on the page size, so ask for fewer rows (20, 5, 1).
-                if exc.code != "upstream_too_large" or size == 1:
-                    raise
-                size = max(1, size // 4)
-        if not isinstance(items, list):
-            raise GatewayError("upstream_error")
-        if more is None:  # no usable header: a full page may have a next one
-            more = len(items) >= size
+        items, more, total, first, size = await self._page(ctx, path, params, start, per_page or self.backend.per_page)
         indexed = [
             (first + index, item)
             for index, item in enumerate(items)
@@ -811,6 +842,63 @@ class GitLabTools:
                     raise
                 rows.append(_pick(doc, _PROJECT_KEYS))
         return ToolOutput(rows=rows)
+
+    async def agents_projects(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
+        """`list_projects` for the agent: the permitted projects that the words find, archived ones too, by one
+        request for each group and each single project. Those found by their name or path stand before those
+        found by their description, and in both the last active first."""
+        search = str(args.get("search", ""))
+        params: dict[str, str | int] = {
+            "include_subgroups": "true", "with_shared": "false", "order_by": "last_activity_at", "sort": "desc",
+            **({"search": search} if search else {})}
+        found: dict[str, Mapping[str, Any]] = {}
+        more = False
+        for group in sorted(self.backend.allowed_groups):
+            try:
+                items, goes_on, *_ = await self._page(ctx, f"/groups/{_enc(group)}/projects", params, 0, PROJECTS_PAGE)
+            except GatewayError as exc:
+                if exc.code != "not_found":
+                    raise
+                continue  # the token does not see this group
+            more = more or goes_on
+            for item in items:
+                path = item.get("path_with_namespace") if isinstance(item, Mapping) else None
+                if not isinstance(path, str):
+                    raise GatewayError("upstream_error")
+                if _PROJECT_RE.fullmatch(path) and self.backend.allows(path):
+                    found[path.lower()] = item
+        for path in sorted(self.backend.allowed_projects):
+            if any(path.startswith(f"{group}/") for group in self.backend.allowed_groups):
+                continue  # its group was searched
+            try:
+                _, doc = await self._project(ctx, path)
+            except GatewayError as exc:
+                if exc.code not in ("not_found", "project_not_allowed"):
+                    raise
+                continue
+            if not search or _found_by(search, *self._called(doc), doc.get("description")):
+                found[str(doc["path_with_namespace"]).lower()] = doc
+        items = sorted(found.values(), key=lambda item: str(item.get("last_activity_at") or ""), reverse=True)
+        items.sort(key=lambda item: not _found_by(search, *self._called(item)))
+        start = int(args.get("start", 0))
+        rows = [{"at": at, **_project_row(item)} for at, item in enumerate(items) if at >= start]
+
+        def continuation(shown: int) -> str | None:
+            following = start + shown
+            if following < len(items) and following <= self.max_start:
+                return CONTINUE_LINE.format(
+                    count=f"{len(items) - following} ", noun="projects", tool="list_projects", start=following)
+            if following < len(items) or more:
+                limit = max(0, min(self.max_start, len(items) - 1))
+                return CONTINUE_PAST_LIMIT.format(noun="projects", limit=limit, tool="list_projects")
+            return None
+
+        return ToolOutput(rows=rows, continuation=continuation)
+
+    @staticmethod
+    def _called(item: Mapping[str, Any]) -> tuple[object, str]:
+        """A project's name and the last part of its path, which is all of the path that GitLab searches."""
+        return item.get("name"), str(item.get("path_with_namespace")).rpartition("/")[2]
 
     async def get_project(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         _, doc = await self._project(ctx, args["project"])
@@ -1292,10 +1380,12 @@ class Gateway:
 def agent_tools(served: GitLabTools) -> list[Tool]:
     """The agent's tools as listed but for the arguments it is not given (`_NOT_THE_AGENTS`: the
     gateway's default applies), so the listed schema is the agent's exact-argument contract. Its
-    issue tools leave out what not every reader of a project may see, and its lists can be asked for by
-    more than the Team model's."""
+    issue tools leave out what not every reader of a project may see, its lists can be asked for by
+    more than the Team model's, and its projects come as one list over all groups."""
     order = {"type": "string", "enum": ["created_at", "updated_at"], "description": "Which date, newest first"}
+    start = next(tool for tool in served.tools() if tool.name == "list_issues").input_schema["properties"]["start"]
     own: dict[str, tuple[Handler, dict[str, Any]]] = {
+        "list_projects": (served.agents_projects, {"start": start}),
         "list_issues": (served.agents_issues, {"order_by": order}),
         "get_issue": (served.agents_issue, {}), "list_issue_notes": (served.agents_issue_notes, {}),
         "list_commits": (served.agents_commits, {

@@ -3324,7 +3324,7 @@ TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=fals
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
                    "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
                    "list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, "
-                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs (ADR-0017 D3); "
+                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -4202,7 +4202,7 @@ _GITLAB_TOOL = {
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
 }
 _GITLAB_NAMED = ("read_file, read_job_log, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, "
-                 "get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request or get_merge_request_diffs")
+                 "get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs or list_projects")
 _GITLAB_REMOVE = f"or remove {_GITLAB_NAMED.replace(' or ', ' and ')} from TOOL_RESEARCH_TOOLS"
 _GITLAB_PATHS = ("the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 "
                  f"guard (c)); change it, {_GITLAB_REMOVE}")

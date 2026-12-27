@@ -101,7 +101,7 @@ def _marked_row() -> tq.Scenario:
     return tq.Scenario(
         id="every_tool", proves="every tool kind once", tools=tq.TOOLS_ON_MAIN,
         question=f"Job QBMPAY4 stopped after {MARK}Q. What does the message it wrote last mean?",
-        passages=(tq.Passage("QBMPAY4", "QBMPAY4", f"QBMPAY4 writes QBM412W ({MARK}P1).", "2-1"),
+        passages=(tq.Passage("QBMPAY4", "QBMPAY4", f"QBMPAY4 of project qbm/batch writes QBM412W ({MARK}P1).", "2-1"),
                   tq.Passage("QBM412W", "QBM412W", f"QBM412W: the queue is held ({MARK}P2).", "2-2")),
         members={"QBMQ.PARMLIB(QBMPAY4)": f"CLASS=B\nNOTE={MARK}D1\n",
                  "QBMQ.PROCLIB(ZQMARKM)": f"X={MARK}D2\n"},

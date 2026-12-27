@@ -37,6 +37,7 @@ from rosetta.agent.gitlab_tool import (
     GitLabIssues,
     GitLabMerge,
     GitLabObservation,
+    GitLabProjects,
     GitLabRows,
 )
 from rosetta.agent.identifier_lookups import LookupOutcome
@@ -471,7 +472,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
                                                "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
                                                "list_issue_notes", "list_commits", "list_merge_requests",
-                                               "get_merge_request", "get_merge_request_diffs"))}
+                                               "get_merge_request", "get_merge_request_diffs", "list_projects"))}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():
@@ -738,6 +739,17 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=maps), _THIRD, _ANSWER, message=f"investigate Why did {_NIGHT} fail? See LAB1.MORE.", zowe_mcp_security_product_decides="datasets",
         catalogue=("dataset_read", "zos_program_map"), tool_research_tools="dataset_read", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
     assert len(ran.reads) == 1 and "LAB1.MORE" in ran.reads[0] and "its name stands in no text that is held" in ran.prompts[1]
+    # A GitLab project too, where projects can be searched for; the words of a search name none.
+    found = GitLabProjects("list_projects", 'projects=permitted text="pay"', "complete", None, _AT, '{"project": "team/pay"}', rows=1)
+    guess, right = ({"tool": "list_commits", "args": {"project": path}} for path in ("team/payroll", "team/pay"))
+    looked = {"tool": "list_projects", "args": {"search": "team/payroll"}}
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=[looked, guess, right]), _reply(reads=[guess, right]), _THIRD, _ANSWER,
+        texts={**_TEXTS, 'projects=permitted text="team/payroll"': found}, catalogue=("dataset_read", "list_commits", "list_projects"),
+        schemas={**_SCHEMAS, "list_projects": {"type": "object", "additionalProperties": False, "properties": {"search": {"type": "string"}}}},
+        tool_research_gitlab_url="http://gw", tool_research_gitlab_secret="s" * 32)
+    assert ran.reads == ['projects=permitted text="team/payroll"', "project=team/pay"], ran.reads
+    assert all("its name stands in no text that is held" in prompt for prompt in ran.prompts[1:3])
     # What the log of the round before says was read counts as named, with any member of its library.
     first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
     ran = await _investigate(
@@ -783,6 +795,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
     GitLabRows: {"tool": "search_code", "target": 'project=t/a text="PAY1"'},
     GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
+    GitLabProjects: {"tool": "list_projects", "target": 'projects=permitted text="PAY1"'},
     GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},
     GitLabComments: {"tool": "list_issue_notes", "target": "project=t/a issue=12"},
     GitLabChanges: {"tool": "list_commits", "target": "project=t/a ref=main"},

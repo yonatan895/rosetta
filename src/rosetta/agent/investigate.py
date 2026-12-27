@@ -61,6 +61,7 @@ from rosetta.agent.answer_tools import (
     gitlab_search_refused,
     held_text,
     job_named,
+    project_named,
     read_once,
     systems_said,
     systems_section,
@@ -70,7 +71,7 @@ from rosetta.agent.answer_tools import (
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import GitLabRows
+from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabRows
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.live_state import NAME_REFUSED, ZosObservation
@@ -457,6 +458,9 @@ class _Round:
             return screen_followup_query(checked.key, self.searched_keys, self.settings) or checked
         if unfit := gitlab_search_refused(checked, self.settings):
             return unfit
+        if LIST_PROJECTS in self.catalogue and not project_named(checked, [
+                *naming, self.guide.map_section(self._observations()) if self.guide is not None else ""]):
+            return texts.REFUSED_UNNAMED
         if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
                 and not datasets_named(checked, naming)):
