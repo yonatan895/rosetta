@@ -85,9 +85,9 @@ spec:
             - name: GOALS_KEEP_READS
               value: "true"
             {{- end }}
-            {{- with .Values.goals.windowTokens }}
-            - name: GOALS_WINDOW_TOKENS
-              value: {{ int . | quote }}
+            {{- with .Values.goals.model }}
+            - name: GOALS_MODEL
+              value: {{ . | quote }}
             {{- end }}
             # A key of its own, so that a goal uses up nothing of the chat's.
             - name: LLM_API_KEY

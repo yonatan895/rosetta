@@ -4779,7 +4779,7 @@ Nothing is removed from the extension surface.
 ## 2026-12-27 A goal fetches a file once, off by default (proposed 2026-12-27)
 
 - With `keep_reads: true` in the `goals` block of the systems file a task looks again at [what it has read](agent.md#goals-kept-reads) without a new transfer.
-- With `window_tokens` it uses more or less of the model's window. Read first [what that costs](deploy.md#goals).
-- You do nothing if you want neither.
+- `model` there names the model for tasks, and `task_window` in the models file how much of its window a task uses. Read first [what that costs](deploy.md#goals).
+- Without them only this changes: a long task is [compacted later](agent.md#goals), and keeps its newest steps.
 
 Nothing is removed from the extension surface.

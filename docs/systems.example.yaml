@@ -71,7 +71,7 @@ connectors:
 #   enabled: true
 #   secret: rosetta-goals             # Secret with the keys goals-token and llm-api-key: the model's key for this work alone
 #   keep_reads: true                  # what a task read of a file stays with it and is looked at there; off without this line
-#   window_tokens: 262144             # how much of the model's window a task may use, at most LLM_MAX_MODEL_LEN; read what more costs first
+#   model: large                      # the id of the model of models.yaml that works on tasks; without this line the first enabled one
 
 # A language for programs that only you have (docs/deploy.md#site-languages). This one is invented: an interpreter that reads a program from SYSIN.
 # src/rosetta/coding_loop/languages/cobol.yaml explains each field and has a compiler and a binder. Of a language of ours, such as cobol, write

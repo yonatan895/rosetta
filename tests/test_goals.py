@@ -728,6 +728,7 @@ def test_a_compaction_leaves_the_newest_steps_and_what_code_knows_whatever_the_m
     assert stay[0]["role"] == "assistant" and "BIG 02301" in str(stay) and "BIG 00001" not in str(stay) and "BIG 00001" in str(before)
     assert [asks["id"] for one in stay for asks in one.get("tool_calls", ())] == [one["tool_call_id"] for one in stay if one["role"] == "tool"]
     assert SECRET not in "".join([*first.model.sent, *second.model.sent]) and "1 lines are left out" in str(stay)
+    assert "Nobody checked it: where it says something else than the rest, the rest is right" in begins["content"]
     code, _, summary = begins["content"].partition(texts.SUMMARY.partition("{")[0])
     assert lie in summary and lie not in code and "The last check found:" in code and "A=2" in code and "SITE.BIG: complete; kept, lines 1 to 3000" in code
     assert last["content"].startswith(texts.FROM_HERE.partition("{")[0]) and "SYSA and nowhere else, and may change only this: nothing besides" in last["content"]

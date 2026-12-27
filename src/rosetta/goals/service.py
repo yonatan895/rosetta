@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from rosetta.agent import live_reads
 from rosetta.agent.gitlab_gateway import GitLabGateway
+from rosetta.agent.served_models import other_model_settings
 from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.zowe_mcp import build_zowe_mcp
 from rosetta.config import Settings, load_settings
@@ -127,6 +128,26 @@ async def reading(settings: Settings, client: httpx2.AsyncClient) -> AsyncIterat
             zowe.close()
 
 
+def its_model(settings: Settings) -> Settings:
+    """The settings with the model that works on goals: one of the served ones by its id, or the first."""
+    if settings.goals_model in ("", settings.llm_model_id):
+        return settings
+    others = other_model_settings(settings)
+    if settings.goals_model not in others:
+        raise RuntimeError("GOALS_MODEL names none of the served models")
+    return others[settings.goals_model][1]
+
+
+def limits_for(settings: Settings) -> Limits:
+    """What a goal may take with this model."""
+    limits = Limits()
+    limits = replace(limits, window=settings.llm_goal_window_tokens or min(limits.window, settings.llm_max_model_len),
+                     compact_at=settings.llm_goal_compact_at_tokens, thinking=settings.llm_thinking_reserve_tokens_complex)
+    if limits.compact_at and not 32_768 <= limits.compact_at <= limits.fits:
+        raise RuntimeError(f"LLM_GOAL_COMPACT_AT_TOKENS must be 0 or from 32768 to {limits.fits}, so that an answer and its results still fit")
+    return limits
+
+
 @asynccontextmanager
 async def working(settings: Settings) -> AsyncIterator[Worker]:
     """The worker of this deployment, on the connectors of the systems where programs are written."""
@@ -134,9 +155,7 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
     if config is None or not config.programs:
         raise RuntimeError("ZOS_SYSTEMS names no system on which programs are written, so there is nothing for the goals")
     tokens = {one.id: os.environ.get(one.token_variable, "").strip() for one in config.connectors}
-    limits = Limits()
-    limits = replace(limits, window=settings.goals_window_tokens or min(limits.window, settings.llm_max_model_len),
-                     thinking=settings.llm_thinking_reserve_tokens_complex)
+    limits = limits_for(mine := its_model(settings))
     async with httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(retries=settings.http_connect_retries)) as client:
         def place(system: str) -> Place:
             connector = config.connector_of(system)
@@ -146,7 +165,7 @@ async def working(settings: Settings) -> AsyncIterator[Worker]:
         async with reading(settings, client) as sources:
             rows = Log(settings.goals_store_path)
             try:
-                yield Worker(rows, sources, limits, GoalModel(settings, client), place)
+                yield Worker(rows, sources, limits, GoalModel(mine, client), place)
             finally:
                 rows.close()
 

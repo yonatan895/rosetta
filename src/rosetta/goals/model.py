@@ -100,7 +100,7 @@ class GoalModel:
         self._url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
         self._name, self._args = settings.llm_model_reasoning, settings.model_request_args()
         self.silent_since: float | None = None  # when the gateway stopped to answer
-        self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, (settings.goals_window_tokens or settings.llm_max_model_len) * 3 // 20)
+        self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, (settings.llm_goal_window_tokens or settings.llm_max_model_len) * 3 // 20)
 
     async def once(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
         settings = self._settings

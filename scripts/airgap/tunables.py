@@ -710,6 +710,19 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=32000, maximum=1000000,
             unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",
             model_field="compact_at", lifecycle="capacity"),
+    # The window of a goal (docs/deploy.md#goals); the worker of the goals reads them of the model that works on goals.
+    Tunable("LLM_GOAL_WINDOW_TOKENS", "int", 0, _AGENT, "operational",
+            "Tokens of this model's window that a goal may use (docs/deploy.md#goals), at most LLM_MAX_MODEL_LEN. No existing key "
+            "does this: LLM_MAX_MODEL_LEN is the chat's window too. No value above 262144 has been measured.",
+            minimum=65536, maximum=1000000,
+            unset_means="uses the window up to 262144",
+            model_field="task_window", lifecycle="capacity"),
+    Tunable("LLM_GOAL_COMPACT_AT_TOKENS", "int", 0, _AGENT, "operational",
+            "Tokens at which the conversation of a goal is made shorter, if earlier than it must be. The highest value leaves room "
+            "for the longest answer, the results of a step and a summary; validate names it. CHAT_COMPACT_AT_TOKENS is for the chat only.",
+            minimum=32768, maximum=900000,
+            unset_means="waits until a longer conversation would no longer fit",
+            model_field="task_compact_at", lifecycle="capacity"),
     # The caller's model key (docs/agent.md#caller-model-keys); the chart also serves the agent on
     # TLS and turns on Open WebUI's encryption of stored settings from the switch.
     Tunable("CALLER_MODEL_KEYS_ENABLED", "bool", False, _AGENT, "operational",
