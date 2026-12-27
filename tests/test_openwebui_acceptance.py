@@ -2257,7 +2257,8 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     # for no pattern. Nor the search inside a data set: the lane reads one short member. Nor the job
     # tools: the lane's bridge registers no JES prefix list, so it would deny every job.
     lane_cannot_list = ("splunk_search", "read_file", "read_job_log", "member_list", "job_status", "jes_spool_read", "splunk_explore",
-                        "dataset_list", "dataset_lines", "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs")
+                        "dataset_list", "dataset_lines", "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
+                        "list_issues", "get_issue", "list_issue_notes")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     assert config.Settings.model_fields["tool_research_stage_budget_s"].default == checks.TOOL_STAGE_BUDGET_S

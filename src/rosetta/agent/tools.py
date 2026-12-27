@@ -14,7 +14,14 @@ from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows, gitlab_request
+from rosetta.agent.gitlab_tool import (
+    GitLabComments,
+    GitLabIssue,
+    GitLabIssues,
+    GitLabObservation,
+    GitLabRows,
+    gitlab_request,
+)
 from rosetta.agent.live_state import (
     JOB_LOG_DDS,
     ZosDatasetList,
@@ -268,6 +275,38 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'list_pipeline_jobs takes "project" and "pipeline_id", the pipeline\'s number without quotes, '
         'and optionally "start", a whole number from 0.'
+    )),
+    # PROPOSED BYTES of 2026-12-27, PENDING THE MAINTAINER, each sent only while its tool is offered.
+    "list_issues": ToolRecord(partial(gitlab_request, "list_issues"), GitLabIssues, unsent=_UNCHECKED, line=(
+        "- list_issues: finds issues of one GitLab project, newest first: number (iid), title, state, labels, times and "
+        'how many comments. Arguments: {"project": "<exact project path, for example group/project>"}, optionally '
+        '"search": "<one to three words, for example PAYROLL1>", "state": "<one of opened, closed, all>" (all when '
+        'omitted), "labels": "<exact labels with commas between them>", "order_by": "<created_at or updated_at>" '
+        '(created_at when omitted) and "start": <number> for the next issues. Use it to find out whether a problem was '
+        "seen, decided or solved before. An issue is found when its title or its description holds every word; comments "
+        "are not searched. So search for one name or code first, and for another one when nothing is found. The number of "
+        "an issue it shows counts as named. A search that finds nothing shows only that these words found nothing there."
+    ), usage=(
+        'list_issues takes "project", and optionally "search", a plain text of 2 to 200 characters, "state", which is '
+        'opened, closed or all, "labels", "order_by", which is created_at or updated_at, and "start", a whole number from 0.'
+    )),
+    "get_issue": ToolRecord(partial(gitlab_request, "get_issue"), GitLabIssue, unsent=_UNCHECKED, line=(
+        "- get_issue: reads one issue of a GitLab project: title, state, labels, times and description, without its "
+        'comments. Arguments: {"project": "<exact project path, for example group/project>", "iid": <issue number, for '
+        "example 12>}. Use it for an issue named by its number in the query, an excerpt or an observation."
+    ), usage=(
+        'get_issue takes "project" and "iid", the issue\'s number without quotes.'
+    )),
+    "list_issue_notes": ToolRecord(partial(gitlab_request, "list_issue_notes"), GitLabComments, unsent=_UNCHECKED, line=(
+        "- list_issue_notes: reads the comments on one issue of a GitLab project, oldest first. Arguments: "
+        '{"project": "<exact project path, for example group/project>", "iid": <issue number, for example 12>}, '
+        'optionally "sort": "<asc or desc>" (desc: newest first) and "start": <number> for the next comments. Use it for '
+        "what was found out or done about an issue; how it ended often stands in the newest comments. One read brings up to "
+        "20 comments, and the answer is written from all of them, also where only the first ones are shown here. Read on "
+        "with the next start while more exist and the query needs the whole discussion."
+    ), usage=(
+        'list_issue_notes takes "project" and "iid", the issue\'s number without quotes, and optionally "sort", which is '
+        'asc or desc, and "start", a whole number from 0.'
     )),
     "manuals_search": ToolRecord(_query, None, line=(
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "

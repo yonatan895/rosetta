@@ -21,7 +21,7 @@ import httpx2
 
 from rosetta.agent import splunk_explore, splunk_tool
 from rosetta.agent.answer_research import screen_followup_query
-from rosetta.agent.answer_tools import SOURCES, Action, code_search_refused, validated_read
+from rosetta.agent.answer_tools import SOURCES, Action, gitlab_search_refused, validated_read
 from rosetta.agent.live_reads import LiveClients, read_live
 from rosetta.agent.live_state import audit_call
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
@@ -266,7 +266,7 @@ class Reads:
         asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
         if not isinstance(asked, SourceRead):
             raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage + (texts.THE_REST if system else ""))
-        if code_search_refused(asked, sources.settings):
+        if gitlab_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
         runs = self._runs()
         if source == "zos" and any(word in runs or RUN_ID_RE.fullmatch(word) for word in names_in(_json(asked.sent))):

@@ -29,7 +29,13 @@ from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_read
 from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
+from rosetta.agent.gitlab_tool import (
+    GitLabComments,
+    GitLabIssue,
+    GitLabIssues,
+    GitLabObservation,
+    GitLabRows,
+)
 from rosetta.agent.identifier_lookups import LookupOutcome
 from rosetta.agent.investigate import MODEL_CALLS_MAX, Report, run_investigation, start_of
 from rosetta.agent.investigation import (
@@ -460,7 +466,8 @@ def test_a_read_line_no_writer_makes_is_passed_over():
                                               "zos_program_text", "zos_java_text", "zos_program_map")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")),
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
-                                               "list_pipelines", "list_pipeline_jobs"))}
+                                               "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
+                                               "list_issue_notes"))}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():
@@ -765,6 +772,9 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
     GitLabRows: {"tool": "search_code", "target": 'project=t/a text="PAY1"'},
+    GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
+    GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},
+    GitLabComments: {"tool": "list_issue_notes", "target": "project=t/a issue=12"},
 }
 
 
@@ -859,6 +869,8 @@ def test_a_search_that_ran_whole_is_never_called_a_part():
     listed = partial(GitLabRows, "search_code", 'project=t/a text="PAY1"', "complete", None, _AT)
     assert _not_checked(listed("Nothing found.")) == ["- project=t/a: nothing was found"]
     assert _not_checked(listed('{"path": "jcl/a.jcl"}', rows=1)) == []
+    issues = GitLabIssues("list_issues", 'project=t/a state=opened text="PAY1"', "complete", None, _AT, "No issue found.")
+    assert _not_checked(issues) == ["- project=t/a: no issue found, state: opened"]
 
 
 def test_a_list_with_names_left_out_is_a_part_and_its_pattern_shows_as_typed():

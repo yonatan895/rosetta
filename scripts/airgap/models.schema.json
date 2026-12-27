@@ -376,7 +376,10 @@
         "search_code",
         "list_repository_tree",
         "list_pipelines",
-        "list_pipeline_jobs"
+        "list_pipeline_jobs",
+        "list_issues",
+        "get_issue",
+        "list_issue_notes"
        ]
       }
      },

@@ -145,7 +145,7 @@ _SPLUNK_FAILED: Final = re.compile(
 
 _GITLAB_READ: Final = re.compile(
     rf"{re.escape(gitlab_tool.GITLAB_OBSERVATION_MARKER)} "
-    r"(?P<target>project=(?P<project>[^ ]+) (?:file=(?P<file>[^ ]+)|job=(?P<job>[^ ]+))): "
+    r"(?P<target>project=(?P<project>[^ ]+) (?:file=(?P<file>[^ ]+)|job=(?P<job>[^ ]+)|issue=(?P<issue>[^ ]+))): "
     rf"read from GitLab{_WHEN}, "
     r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
     re.ASCII,
@@ -256,7 +256,7 @@ def _splunk_ok(
 
 
 def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]] | None) -> bool:
-    """A project and a file path or job id that pass the gateway's listed schema and the agent's
+    """A project and a file path, job id or issue number that pass the gateway's listed schema and the agent's
     grammar exactly as a planner's own arguments do (gitlab_tool.gitlab_request); a shown path
     cut after SHOWN_VALUE_MAX characters is checked as its kept part, so a schema pattern the kept
     part does not meet drops the line."""
@@ -273,11 +273,12 @@ def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]]
         # A cut path is checked as its kept part; one cut just after a "/" as the part before it.
         args = {"project": project, "file_path": kept.removesuffix("/") if cut else kept}
     else:
-        tool = gitlab_tool.READ_JOB_LOG
-        if _JOB.fullmatch(job) is None:
+        tool, name = (gitlab_tool.READ_JOB_LOG, "job_id") if job is not None else (gitlab_tool.GET_ISSUE, "iid")
+        number = job or match.group("issue")
+        if _JOB.fullmatch(number) is None:
             return False
         cut = False
-        args = {"project": project, "job_id": int(job)}
+        args = {"project": project, name: int(number)}
     asked = gitlab_tool.gitlab_request(tool, args, (), schemas)
     return asked is not None and (cut or asked.key == match.group("target"))
 
@@ -359,7 +360,8 @@ def parse_line(
     if match is not None:
         if not _gitlab_ok(match, gitlab_schemas) or not _cut_matches(match):
             return None
-        tool = gitlab_tool.READ_FILE if match.group("file") is not None else gitlab_tool.READ_JOB_LOG
+        tool = {"file": gitlab_tool.READ_FILE, "job": gitlab_tool.READ_JOB_LOG, "issue": gitlab_tool.GET_ISSUE}[
+            next(kind for kind in ("file", "job", "issue") if match.group(kind) is not None)]
         return _shown(EarlierRead("gitlab", tool, match.group("target"), match.group("outcome"), match.group("at")))
     return None
 

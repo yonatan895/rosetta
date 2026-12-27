@@ -26,7 +26,7 @@ from rosetta.agent import (
 )
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
-from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
+from rosetta.agent.gitlab_tool import GitLabComments, GitLabObservation, GitLabRows
 from rosetta.agent.live_state import ZosDatasetList, ZosListing, ZosObservation
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -52,7 +52,8 @@ _OFFERS = (*splunk_tool.offers_from_registered(
 _VALUES = {"mvs_name": "Q$#@1", "mvs_dataset": "A.B-1.C$"}
 _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": ["project"],
                    "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
-                                  "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1}}}
+                                  "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1},
+                                  "iid": {"type": "integer", "minimum": 1}}}
             for name in gitlab_tool.TOOLS}
 
 
@@ -141,7 +142,7 @@ def _every_writer_line() -> list[tuple[object, int]]:
                          ("read_file", "project=a:b=c file=d%/e+f@g#h$i,j~k=l.yml"),
                          ("read_file", f"project=grp/x file={long_path}"),
                          ("read_file", "project=g/p file=כלים/ריצה.yml"),
-                         ("read_job_log", "project=grp/proj job=123456")):
+                         ("read_job_log", "project=grp/proj job=123456"), ("get_issue", "project=grp/proj issue=12")):
         made += [(GitLabObservation(tool, target, "complete", None, _AT, "x\n", 2), 0),
                  (GitLabObservation(tool, target, "truncated", "byte_cap", _AT, "x\n", 2), 0),
                  (GitLabObservation(tool, target, "complete", None, _AT, "x\n", 2), 1)]
@@ -157,8 +158,8 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
         if isinstance(obs, ZosObservation | SplunkObservation) or obs.has_content:  # type: ignore[union-attr]
             line = obs.ledger_line(omitted)  # type: ignore[union-attr]
             assert _parse(line) == _fields(obs, omitted), line
-    # The same lines numbered under the ledger's header, in call order, among the searches, a GitLab
-    # list and the stop sentence the list never takes; a GitLab read without text names no target.
+    # The same lines numbered under the ledger's header, in call order, among the searches, GitLab
+    # lists and the stop sentence the list never takes; a GitLab read without text names no target.
     calls = [obs for obs, _ in made]
     cuts = [omitted for obs, omitted in made if obs.has_content]  # type: ignore[attr-defined]
     for start in range(0, len(calls), 12):
@@ -166,8 +167,9 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
         chunk_cuts = tuple(c for obs, c in made[start:start + 12] if obs.has_content)  # type: ignore[attr-defined]
         searched = [*chunk[:2], answer_tools.ManualsSearch(2, "complete", 5, 2),
                     answer_tools.ManualsSearch(2, "unavailable"), *chunk[2:],
-                    GitLabRows("search_code", 'project=grp/proj text="A"', "complete", None, _AT, "{}", 2, rows=1)]
-        text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0))
+                    GitLabRows("search_code", 'project=grp/proj text="A"', "complete", None, _AT, "{}", 2, rows=1),
+                    GitLabComments("list_issue_notes", "project=grp/proj issue=12", "complete", None, _AT, "x", 1, rows=1)]
+        text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0, 0))
         want = [_fields(obs, c) for obs, c in made[start:start + 12]
                 if not (isinstance(obs, GitLabObservation) and not obs.has_content)]
         assert _answer(text + "\n\nThe answer.") == want
@@ -247,6 +249,7 @@ def test_names_with_every_character_the_grammars_allow_round_trip(qualifiers, me
     # A job id no writer can emit (the schema's minimum is 1; the grammar takes none below 1).
     "[GitLab observation] project=grp/proj job=0: read from GitLab, outcome: complete.",
     "[GitLab observation] project=grp/proj job=-5: read from GitLab, outcome: complete.",
+    "[GitLab observation] project=grp/proj issue=0: read from GitLab, outcome: complete.",
     # Splunk: a template this request does not offer, a parameter its template does not take, a
     # window past its template's bound, a site window without the lag its offer states.
     "[Splunk observation] other-template job=A days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1).",
