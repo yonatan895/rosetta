@@ -74,6 +74,7 @@ STOPS: dict[str, tuple[str, bool]] = {
     "duplicate_query": ("reply", True),
     "code_search_refused": ("reply", True),
     "issue_search_refused": ("reply", True),
+    "merge_search_refused": ("reply", True),
     "no_new_hits": ("made", True),
     "search_failed": ("top", True),
 }
@@ -98,7 +99,8 @@ def _struck(cfg: Config, s: State) -> State:
 
 # Endings this model never produces (see the header): their example tests stay.
 NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
-                          "system_not_known", "code_search_refused", "issue_search_refused"})
+                          "system_not_known", "code_search_refused", "issue_search_refused",
+                          "merge_search_refused"})
 
 
 def replace[T](one: T, **changes: object) -> T:

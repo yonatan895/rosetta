@@ -30,6 +30,10 @@ SOURCES: Mapping[str, str] = MappingProxyType({
     "list_issues": "gitlab",
     "get_issue": "gitlab",
     "list_issue_notes": "gitlab",
+    "list_commits": "gitlab",
+    "list_merge_requests": "gitlab",
+    "get_merge_request": "gitlab",
+    "get_merge_request_diffs": "gitlab",
 })
 JOB_TOOLS = ("job_status", "jes_spool_read")
 # The program reader (ADR-0030) is no name of an operator's list: its own key adds it to the tools of the site.

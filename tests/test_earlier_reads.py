@@ -142,7 +142,7 @@ def _every_writer_line() -> list[tuple[object, int]]:
                          ("read_file", "project=a:b=c file=d%/e+f@g#h$i,j~k=l.yml"),
                          ("read_file", f"project=grp/x file={long_path}"),
                          ("read_file", "project=g/p file=כלים/ריצה.yml"),
-                         ("read_job_log", "project=grp/proj job=123456"), ("get_issue", "project=grp/proj issue=12")):
+                         ("read_job_log", "project=grp/proj job=123456"), ("get_issue", "project=grp/proj issue=12"), ("get_merge_request", "project=grp/proj merge_request=12")):
         made += [(GitLabObservation(tool, target, "complete", None, _AT, "x\n", 2), 0),
                  (GitLabObservation(tool, target, "truncated", "byte_cap", _AT, "x\n", 2), 0),
                  (GitLabObservation(tool, target, "complete", None, _AT, "x\n", 2), 1)]
@@ -250,6 +250,7 @@ def test_names_with_every_character_the_grammars_allow_round_trip(qualifiers, me
     "[GitLab observation] project=grp/proj job=0: read from GitLab, outcome: complete.",
     "[GitLab observation] project=grp/proj job=-5: read from GitLab, outcome: complete.",
     "[GitLab observation] project=grp/proj issue=0: read from GitLab, outcome: complete.",
+    "[GitLab observation] project=grp/proj merge_request=0: read from GitLab, outcome: complete.",
     # Splunk: a template this request does not offer, a parameter its template does not take, a
     # window past its template's bound, a site window without the lag its offer states.
     "[Splunk observation] other-template job=A days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1).",

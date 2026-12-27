@@ -52,8 +52,10 @@ from rosetta.agent.follow import (
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import (
+    CHANGE_TOOLS,
     ISSUE_TOOLS,
     LIST_ISSUES,
+    LIST_MERGES,
     ROW_TOOLS,
     SEARCH_CODE,
     GitLabObservation,
@@ -233,6 +235,7 @@ type ToolStopReason = Literal[
     "duplicate_query",
     "code_search_refused",
     "issue_search_refused",
+    "merge_search_refused",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
@@ -271,6 +274,9 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     ),
     "issue_search_refused": (  # proposed 2026-12-27
         "the model asked for a GitLab issue search with words that are not permitted"
+    ),
+    "merge_search_refused": (  # proposed 2026-12-27
+        "the model asked for a GitLab merge request search with words that are not permitted"
     ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
@@ -339,19 +345,24 @@ PLAN_PLACES_RULE: Final = (
     "named in the query, an excerpt or an observation; a GitLab search or list needs only its project "
     "to be named there, and a path, pipeline or job number it shows then counts as named. "
 )
-# The same where an issue tool is offered beside them (proposed 2026-12-27).
+# The same where the tools of issues, of changes or of both are offered beside them (proposed 2026-12-27).
 PLAN_ISSUES_RULE: Final = PLAN_PLACES_RULE.replace("path, pipeline or job number", "path, pipeline, job or issue number")
+PLAN_CHANGES_RULE: Final = PLAN_ISSUES_RULE.replace("path, pipeline, job or issue", "path, commit, pipeline, job or merge request")
+PLAN_BOTH_RULE: Final = PLAN_CHANGES_RULE.replace("job or merge", "job, issue or merge")
 
 
-def plan_system_prompt(reads_per_step: int = 1, notes: bool = False, places: bool = False, issues: bool = False) -> str:
+def plan_system_prompt(
+    reads_per_step: int = 1, notes: bool = False, places: bool = False, issues: bool = False, changes: bool = False,
+) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
     same bytes with the batch form for that many reads. With `notes` the form of a note
     (`plan_memory.NOTES_FORM`) stands before the sentence on other keys, and with `places` (a GitLab
     search or list is offered) the sentence on named targets says what such a call needs, with `issues`
-    for the number of an issue too."""
+    and `changes` for the number of an issue and of a merge request too."""
     prompt = PLAN_SYSTEM_PROMPT
     if places:
-        prompt = prompt.replace(_PLAN_NAMED_RULE, PLAN_ISSUES_RULE if issues else PLAN_PLACES_RULE, 1)
+        prompt = prompt.replace(_PLAN_NAMED_RULE, (PLAN_BOTH_RULE if changes else PLAN_ISSUES_RULE) if issues else
+                                PLAN_CHANGES_RULE if changes else PLAN_PLACES_RULE, 1)
     if notes:
         prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
@@ -362,8 +373,9 @@ def plan_system_prompt(reads_per_step: int = 1, notes: bool = False, places: boo
 
 
 _PLAN_PROMPTS: Final = frozenset(
-    plan_system_prompt(most, notes, places, issues) for most in range(1, MAX_READS_PER_STEP + 1)
-    for notes in (False, True) for places, issues in ((False, False), (True, False), (True, True)))
+    plan_system_prompt(most, notes, True, issues, changes) for most in range(1, MAX_READS_PER_STEP + 1)
+    for notes in (False, True) for issues in (False, True) for changes in (False, True)) | frozenset(
+    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -662,16 +674,20 @@ def validated_read(
     return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
 
 
-def gitlab_search_refused(read: SourceRead, settings: Settings) -> Literal["code_search_refused", "issue_search_refused"] | None:
+_SEARCH_REFUSED: Final[Mapping[str, ToolStopReason]] = MappingProxyType({
+    SEARCH_CODE: "code_search_refused", LIST_ISSUES: "issue_search_refused", LIST_MERGES: "merge_search_refused"})
+
+
+def gitlab_search_refused(read: SourceRead, settings: Settings) -> ToolStopReason | None:
     """Whether `read` is a GitLab search for a text that the screens of a model-written manuals search
     refuse (ADR-0013 D3): it is the model's own text as that query is, and leaves the agent too. The
     labels of issues are such a text."""
-    if read.tool not in (SEARCH_CODE, LIST_ISSUES):
+    if read.tool not in _SEARCH_REFUSED:
         return None
     words = [read.sent[name] for name in ("query", "search", "labels") if name in read.sent]
     if all(screen_followup_query(text, set(), settings) is None for text in words):
         return None
-    return "code_search_refused" if read.tool == SEARCH_CODE else "issue_search_refused"
+    return _SEARCH_REFUSED[read.tool]
 
 
 # Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
@@ -914,7 +930,7 @@ def build_plan_messages(
     return [
         ChatMessage(role="system", content=plan_system_prompt(
             reads_per_step, view is not None, any(name in ROW_TOOLS for name in catalogue),
-            any(name in ISSUE_TOOLS for name in catalogue))),
+            any(name in ISSUE_TOOLS for name in catalogue), any(name in CHANGE_TOOLS for name in catalogue))),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 

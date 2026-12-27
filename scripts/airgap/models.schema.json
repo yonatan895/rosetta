@@ -379,7 +379,11 @@
         "list_pipeline_jobs",
         "list_issues",
         "get_issue",
-        "list_issue_notes"
+        "list_issue_notes",
+        "list_commits",
+        "list_merge_requests",
+        "get_merge_request",
+        "get_merge_request_diffs"
        ]
       }
      },

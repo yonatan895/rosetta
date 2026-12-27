@@ -30,9 +30,12 @@ from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.gitlab_tool import (
+    GitLabChanges,
     GitLabComments,
+    GitLabDiffs,
     GitLabIssue,
     GitLabIssues,
+    GitLabMerge,
     GitLabObservation,
     GitLabRows,
 )
@@ -467,7 +470,8 @@ def test_a_read_line_no_writer_makes_is_passed_over():
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")),
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
                                                "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
-                                               "list_issue_notes"))}
+                                               "list_issue_notes", "list_commits", "list_merge_requests",
+                                               "get_merge_request", "get_merge_request_diffs"))}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():
@@ -775,6 +779,9 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
     GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},
     GitLabComments: {"tool": "list_issue_notes", "target": "project=t/a issue=12"},
+    GitLabChanges: {"tool": "list_commits", "target": "project=t/a ref=main"},
+    GitLabMerge: {"tool": "get_merge_request", "target": "project=t/a merge_request=12"},
+    GitLabDiffs: {"tool": "get_merge_request_diffs", "target": "project=t/a merge_request=12"},
 }
 
 
