@@ -262,7 +262,7 @@ from rosetta.retrieve.name_sweep import sweep as name_sweep
 from rosetta.retrieve.query import SearchHit, embedded_texts
 from rosetta.retrieve.query import async_search as retrieve_search
 from rosetta.retrieve.rerank import build_reranker, probe_reranker
-from rosetta.tool_names import PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 from rosetta.tracing import (
     bind_module_tracer,
     parent_context,
@@ -1402,8 +1402,9 @@ async def _attach_tool_research(
         return
     systems, _ = await asyncio.to_thread(_turn_systems, owner, core_input, facts, core_input.query) \
         if any(SOURCE_TOOLS[name] == "zos" for name in catalogue) else (None, "")
-    if systems is not None and not systems.programs:
-        catalogue = tuple(name for name in catalogue if name != PROGRAM_TOOL)
+    if systems is not None:
+        nowhere = {name for name, there in ((PROGRAM_TOOL, systems.programs), (JAVA_TOOL, systems.java)) if not there}
+        catalogue = tuple(name for name in catalogue if name not in nowhere)
     if facts.level is not None and facts.level.plan_steps is not None:
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
@@ -4664,8 +4665,10 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
             order = program_orders.order(newest.content, before, programs, tag or "")
     if order is None:
         allowed, refusal = permitted, job_orders.NOT_OPEN
-        found = job_orders.read(newest.content, permitted)
-        order = job_orders.prepare(found, before, permitted) if isinstance(found, job_orders.Order) else found
+        read_there = systems.dumps
+        dumps = tuple(name for name, place in owner.job_systems.items() if place in read_there)
+        found = job_orders.read(newest.content, permitted, dumps if read_there else None)
+        order = job_orders.prepare(found, before, permitted, dumps) if isinstance(found, job_orders.Order) else found
     if order is None and settings.goals_url and tag:
         return goal_orders.meant(newest.content, before, tag, groups)
     if order is None or allowed or isinstance(order, goal_orders.Order):
@@ -4770,7 +4773,7 @@ async def _ask_connector(owner: _RequestSpan, call: job_orders.Call, most_s: flo
     left = owner.remaining()
     within_s = most_s if left is None else min(most_s, left - JOB_REPLY_S - 2.0)
     action, place = call.request["action"], owner.job_systems.get(call.system, call.system)
-    sends = action in ("assemble", "disassemble")
+    sends = action in ("assemble", "disassemble", "dump")
     outcome, reply, text = "not_sent", {}, ""
     if settings.zowe_mcp_dry_run:
         text = job_orders.DRY_RUN

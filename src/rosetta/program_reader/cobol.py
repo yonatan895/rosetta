@@ -210,6 +210,11 @@ def base_word(name: str, at: int) -> Value:
     return ("ext", f"({name}+{at:X})", 0) if is_table(name) and at >= BASES else None
 
 
+def is_record(value: Value) -> bool:
+    """Whether it is what a routine of a file leaves in register 1: the address of a record, and no place that a word was loaded from."""
+    return bool(value and value[0] == "from" and isinstance(value[1], tuple) and value[1][1] == "record")
+
+
 def stops_run(value: Value) -> bool:
     return value == ("ext", "COBVEC+224", 0)
 
@@ -269,7 +274,7 @@ class Names:
 
     def block(self, value: Value) -> tuple[str, int] | None:
         """The file whose block holds that address, and where in the block."""
-        if value and value[0] == "from":
+        if value and value[0] == "from" and not is_record(value):
             name, at = value[1] if isinstance(value[1], tuple) else next(((b, value[1] - b) for b in self.blocks if isinstance(b, int) and b <= value[1] < b + 0x100), (None, 0))
             if name in self.blocks:
                 return self.blocks[name], at

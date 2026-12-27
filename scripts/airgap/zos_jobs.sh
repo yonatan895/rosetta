@@ -1,7 +1,7 @@
 #!/bin/sh
 # The operator's look at the jobs of one z/OS test system (docs/deploy.md#zos-jobs).
 #
-#   CONNECTOR=<its name in the systems file> CHECK=jcl [KIND=assemble|disassemble|program] sh scripts/airgap/zos_jobs.sh
+#   CONNECTOR=<its name in the systems file> CHECK=jcl [KIND=assemble|disassemble|dump|program] sh scripts/airgap/zos_jobs.sh
 #   CONNECTOR=<its name in the systems file> CHECK=self-test sh scripts/airgap/zos_jobs.sh
 #
 # jcl prints the finished job as z/OS would get it, with an example id, and sends nothing. self-test writes, reads and deletes one
@@ -31,8 +31,8 @@ case "$CONNECTOR" in
     ''|*[!a-z0-9-]*) refused "CONNECTOR must be the name of an entry in the systems file" ;;
 esac
 case "$KIND" in
-    assemble|disassemble|program) ;;
-    *) refused "KIND must be assemble, disassemble or program" ;;
+    assemble|disassemble|dump|program) ;;
+    *) refused "KIND must be assemble, disassemble, dump or program" ;;
 esac
 case "$CHECK" in
     jcl) set -- jcl "$KIND" ;;

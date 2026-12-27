@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, Final, get_args
 
@@ -25,7 +25,23 @@ MARGIN_S: Final = 1.0  # of the call's deadline, for what follows the reading
 # The part of its time after which an overview begins with no further section of the program.
 BEGIN_SHARE: Final = 0.4
 _CHILD: Final = Path(request.__file__).with_name("child.py")
-_ONE_AT_A_TIME = threading.Lock()
+# Programs read beside each other: as many as the pod's memory holds, each its process (child.py MEMORY_MAX) and its bytes.
+AT_ONCE_MAX: Final = 4
+_EACH: Final = 320 << 20
+_CONNECTOR: Final = 192 << 20
+_POD_MEMORY: Final = Path("/sys/fs/cgroup/memory.max")
+
+
+def at_once(pod_memory: Path = _POD_MEMORY) -> int:
+    """512Mi: 1, 1Gi: 2, 2Gi and more: 4. One where the pod's limit is not known."""
+    try:
+        room = int(pod_memory.read_text(encoding="ascii")) - _CONNECTOR
+    except (OSError, ValueError):
+        return 1
+    return min(AT_ONCE_MAX, max(1, room // _EACH))
+
+
+READERS = threading.BoundedSemaphore(at_once())
 
 # What the bridge answers of a member that is not read (PROPOSED 2026-12-26). The agent has its own words for each code.
 MESSAGES: Final[Mapping[bridge.ProgramErrorCode, str]] = {
@@ -40,32 +56,33 @@ def refused(code: bridge.ProgramErrorCode) -> dict[str, Any]:
     return bridge._tool_error(code, MESSAGES[code])
 
 
-def read_apart(data: bytes, order: Mapping[str, Any], within_s: float) -> dict[str, Any]:
+def read_apart(data: bytes, order: Mapping[str, Any], within_s: float, *, child: Path | None = None,
+               codes: Collection[str] = get_args(bridge.ProgramErrorCode), too_large: str = "program_too_large") -> dict[str, Any]:
     """What the reading process says of these bytes: {"text", "whole"}, or {"code"}. It has no environment, and it is
     ended when its time is over."""
     line = json.dumps({**order, "seconds": within_s * BEGIN_SHARE}).encode() + b"\n"
     try:
-        done = subprocess.run([sys.executable, "-I", str(_CHILD)], input=line + data, capture_output=True, env={},
+        done = subprocess.run([sys.executable, "-I", str(child or _CHILD)], input=line + data, capture_output=True, env={},
                               timeout=within_s, check=False)
     except subprocess.TimeoutExpired:
-        return {"code": "program_too_large"}
+        return {"code": too_large}
     try:
         answer = json.loads(done.stdout)
     except ValueError:
         answer = None
     if done.returncode == 0 and isinstance(answer, dict) and (
-            isinstance(answer.get("text"), str) or answer.get("code") in get_args(bridge.ProgramErrorCode)):
+            isinstance(answer.get("text"), str) or answer.get("code") in codes):
         return answer
     # Its limits ended it, or a fault of its own: only the number, since what it wrote can hold text of the program.
     print(f"mcp bridge: the program reader ended with code {done.returncode} and no answer", file=sys.stderr, flush=True)
-    return {"code": "program_too_large"}
+    return {"code": too_large}
 
 
 def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """The text that `args` ask for of one permitted member. The library's own entry is looked at first, so that no
-    text, no program object and nothing that would be recalled is transferred. One program at a time."""
+    text, no program object and nothing that would be recalled is transferred. At most `at_once` programs at a time, Java files included."""
     try:
         dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
         wanted = request.asked(args)
@@ -83,8 +100,8 @@ def program_text(
         def left() -> float:
             return READ_MAX_S if call is None else call.remaining() - MARGIN_S
 
-        if not _ONE_AT_A_TIME.acquire(timeout=max(0.0, left())):
-            raise TimeoutError("another program is being read")
+        if not READERS.acquire(timeout=max(0.0, left())):
+            raise TimeoutError("other programs are being read")
         try:
             data = bytearray()
 
@@ -92,7 +109,7 @@ def program_text(
                 data.extend(chunk)
                 return len(data) <= MEMBER_MAX_BYTES
 
-            ended = backend.stream_dataset(dsn, member, take, deadline=clock() + config.spool_stream_max_s,
+            ended = backend.stream_dataset(dsn, member, take, deadline=clock() + min(config.spool_stream_max_s, left()),
                                            timeout_s=config.timeout_s, clock=clock, binary=True)
             if ended == "stopped":
                 return refused("program_too_large")
@@ -104,7 +121,7 @@ def program_text(
             answer = read_apart(bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
                                               "offset": wanted.offset, "there": wanted.there, "room": body_room // 2}, within_s)
         finally:
-            _ONE_AT_A_TIME.release()
+            READERS.release()
         if "code" in answer:
             return refused(answer["code"])
         target = bridge.canonical_dataset_name(dsn, member)

@@ -27,6 +27,7 @@ from rosetta.mcp.backend import (
     ZosBackendError,
 )
 from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen, current_call_deadline
+from rosetta.zos_jobs import ipcs
 from rosetta.zos_jobs.connection import (
     LINK_ERRORS,
     RECORD_CHARS,
@@ -59,7 +60,16 @@ from rosetta.zos_jobs.reports import (
     Stage,
     State,
 )
-from rosetta.zos_jobs.results import MADE, DataSetOutput, Output, SpoolOutput, outcome, page, whole
+from rosetta.zos_jobs.results import (
+    MADE,
+    DataSetOutput,
+    Output,
+    SpoolOutput,
+    dump_page,
+    outcome,
+    page,
+    whole,
+)
 from rosetta.zos_jobs.system import JobSystem
 from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, JobTemplate
 from rosetta.zos_names import batch_job_number
@@ -80,10 +90,11 @@ _BASE36 = string.digits + string.ascii_uppercase
 _SLOT = timedelta(minutes=4)
 _ID_RE = re.compile(r"J([0-9][0-9A-Z])[A-Z][0-9A-Z]{4}")
 # The letter in the middle of an id says what the job is for. A letter, so that no id reads as a job number, J and seven digits.
-_LETTER: dict[Kind, str] = {"assemble": "A", "disassemble": "D"}
-_TEST_LETTER = "T"
+_LETTER: dict[Kind, str] = {"assemble": "A", "disassemble": "D", "dump": "T"}
+_TEST_LETTER = "S"
 # The data sets each template makes, besides the finished record.
-_MADE: dict[Kind, tuple[str, ...]] = {"assemble": ("SRC", "LIST", "MSGS"), "disassemble": ("SRC", "LIST", "DSM", "OK")}
+_MADE: dict[Kind, tuple[str, ...]] = {"assemble": ("SRC", "LIST", "MSGS"), "disassemble": ("SRC", "LIST", "DSM", "OK"),
+                                      "dump": ("SRC", "LIST", "MSGS")}
 _KEPT_RE = re.compile(
     rf"\.D([0-9]{{5}})\.({_ID_RE.pattern})\.(SRC|LIST|MSGS|DSM|OK|DONE|JOB[0-9]{{5}}|J[0-9]{{7}})")
 # The output file that the self-test's job writes.
@@ -106,11 +117,6 @@ class _Kept:
     def number(self) -> str | None:
         """The job's number, where a data set keeps it or the job was found."""
         return next((kind for kind in self.kinds if batch_job_number(kind) is not None), self.found)
-
-    @property
-    def kind(self) -> Kind | None:
-        """What the job is for. Its JCL on the spool cannot say: MSGLEVEL can leave the steps out there."""
-        return next((kind for kind, letter in _LETTER.items() if letter == self.job_id[3]), None)
 
     def in_order(self) -> list[str]:
         """The kinds in the order they are deleted in. The source first: a job without it is being deleted, and nothing is told
@@ -191,18 +197,31 @@ class JobService:
                                          (FINISHED,) if spool else (FINISHED, RETURN_CODE_0)),
             "self-test": JobTemplate.read(TEMPLATE_DIR / "self-test.jcl"),
         }
+        if system.dumps is not None:
+            self._templates["dump"] = JobTemplate.read(TEMPLATE_DIR / f"dump{route}.jcl")
         # A configured value that does not fit is an error now, not at the first job.
         longest = "A2345678." * 4 + "A2345678"
         for template in self._templates:
-            self._jcl(template, "26001", "J00A0000", {"MACLIBS": (longest,), "LIBRARY": longest})
+            self._jcl(template, "26001", "J00A0000", {"MACLIBS": (longest,), "LIBRARY": longest}, ipcs.look(longest))
 
     @property
     def name(self) -> str:
         return self._system.name
 
+    @property
+    def reads_dumps(self) -> bool:
+        return self._system.dumps is not None
+
+    def _kind(self, job_id: str) -> Kind | None:
+        """What a job was for, whatever this system runs now; None for the self-test and for a kind that this release does not know.
+        Its JCL on the spool cannot say: MSGLEVEL can leave the steps out there."""
+        return next((kind for kind, letter in _LETTER.items() if letter == job_id[3:4]), None)
+
     def jcl(self, kind: Kind, *, library: str | None = None, macro_libraries: Sequence[str] | None = None) -> list[str]:
         """The finished job as it would be submitted now, with an example id. Nothing is sent. `ValueError` for a name
-        that is none."""
+        that is none, and for a kind that this system has not."""
+        if kind not in self._templates:
+            raise ValueError("this system runs no such job")
         dsn = library_name("EXAMPLE.LOAD" if library is None else library)
         try:
             if dsn is None:
@@ -211,7 +230,7 @@ class JobService:
                 "MACLIBS": self._macro_libraries(macro_libraries), "LIBRARY": dsn}
         except Refused as exc:
             raise ValueError("one of the names is not a valid z/OS name") from exc
-        return self._jcl(kind, self._now().strftime("%y%j"), f"J00{_LETTER[kind]}0000", names)
+        return self._jcl(kind, self._now().strftime("%y%j"), f"J00{_LETTER[kind]}0000", names, ipcs.look("EXAMPLE.DUMP"))
 
     def assemble(self, source: str, *, within_s: float, macro_libraries: Sequence[str] | None = None) -> JobReport:
         """Assemble `source`. `macro_libraries` replaces the system's default ones, in the caller's order."""
@@ -232,6 +251,17 @@ class JobService:
         if dsn is None or name is None or csect is None:
             return self._refusal(Refused(Reason.BAD_NAME))
         return self._run("disassemble", [f"{name} {csect}".rstrip()], {"LIBRARY": dsn}, (), within_s)
+
+    def dump(self, name: str, section: str | None = None, *, address: str | None = None, asid: str | None = None, length: int | None = None,
+             within_s: float) -> JobReport:
+        """Let IPCS read a dump: a first look, or one report of `ipcs.SECTIONS` (ADR-0032). `ValueError` where no dump is read."""
+        if not self.reads_dumps:
+            raise ValueError("this system reads no dumps")
+        try:
+            look = ipcs.look(name, section, address, asid, length)
+        except Refused as refusal:
+            return replace(self._refusal(refusal), kind="dump")
+        return replace(self._run("dump", [look.record()], {}, (), within_s, look), kind="dump")
 
     def _macro_libraries(self, named: Sequence[str] | None) -> tuple[str, ...]:
         named = self._system.macro_libraries if named is None else named
@@ -263,6 +293,8 @@ class JobService:
                 output = self._output(session, self._find(session, wanted))
                 if not output.has(kind) or number < 1:
                     raise Refused(Reason.MISSING)
+                if self._kind(wanted) not in ("assemble", "disassemble"):  # what is not known can hold a dump
+                    return PartReport(*dump_page(output, kind, number, wanted))
                 notes: tuple[str, ...] = () if kind != "DSM" or output.ended_with_0() else (_MAYBE_INCOMPLETE,)
                 lines, more = page(output, kind, number)
                 return PartReport(lines, more, notes=notes)
@@ -280,7 +312,7 @@ class JobService:
             return JobList(self._system.name, reason=refusal.reason)
         except LINK_ERRORS as exc:
             return JobList(self._system.name, reason=_why(exc, None))
-        rows = [JobRow(entry.job_id, entry.kind, self._now() - self._age(entry) - _SLOT, entry.number,
+        rows = [JobRow(entry.job_id, "self-test" if entry.job_id[3] == _TEST_LETTER else self._kind(entry.job_id), self._now() - self._age(entry) - _SLOT, entry.number,
                        "ended" if "DONE" in entry.kinds else "no_end" if self._age(entry) >= LOST_AFTER else "waiting")
                 for entry in kept]
         return JobList(self._system.name, tuple(sorted(rows, key=lambda row: row.sent, reverse=True)), self._system.max_kept)
@@ -486,10 +518,14 @@ class JobService:
     def _name(self, kept: _Kept, kind: str) -> str:
         return f"{self._system.prefix}.D{kept.day}.{kept.job_id}.{kind}"
 
-    def _jcl(self, template: str, day: str, job_id: str, names: Mapping[str, str | tuple[str, ...]]) -> list[str]:
+    def _jcl(self, template: str, day: str, job_id: str, names: Mapping[str, str | tuple[str, ...]],
+             look: ipcs.Look | None = None) -> list[str]:
         system = self._system
         values: dict[str, str | tuple[str, ...]] = {
             "ID": job_id, "WORK": f"{system.prefix}.D{day}", "VOL": system.volume, "STEPLIBS": system.step_libraries}
+        if system.dumps is not None and look is not None:
+            values |= {"PREFIX": system.prefix, "MIGLIBS": system.dumps.miglib, "PARMLIBS": system.dumps.parmlib, "DUMP": look.dump,
+                       "REPORTS": look.commands(job_id)}
         return [*system.job_statement.render(system.job_name(job_id), job_id),
                 *self._templates[template].render({**values, **names})]
 
@@ -646,12 +682,12 @@ class JobService:
     # One job
 
     def _run(self, kind: Kind, lines: list[str], names: dict[str, str | tuple[str, ...]], notes: tuple[str, ...],
-             within_s: float) -> JobReport:
+             within_s: float, look: ipcs.Look | None = None) -> JobReport:
         known = _Known()
         deadline = CallDeadline(time.monotonic() + within_s)
         try:
             with deadline.running():
-                known.report = self._job(kind, lines, names, notes, deadline, known)
+                known.report = self._job(kind, lines, names, notes, deadline, known, look)
         except Refused as refusal:
             if known.report is None:
                 return self._refusal(refusal)
@@ -666,7 +702,7 @@ class JobService:
         return report
 
     def _job(self, kind: Kind, lines: list[str], names: dict[str, str | tuple[str, ...]], notes: tuple[str, ...],
-             deadline: CallDeadline, known: _Known) -> JobReport:
+             deadline: CallDeadline, known: _Known, look: ipcs.Look | None) -> JobReport:
         with contextlib.ExitStack() as stack, contextlib.ExitStack() as turn:
             turn.enter_context(self._one_at_a_time(deadline))
             try:
@@ -675,9 +711,11 @@ class JobService:
                 entry, notes = self._write(session, _LETTER[kind], lines, notes)
             except (NotSent, *LINK_ERRORS) as exc:
                 raise Refused(_why(exc, deadline)) from exc
+            if look is not None:
+                notes = ()  # of the volume of a source, and there is none
             stack.enter_context(self._reading(entry.job_id))
             written = JobReport(State.WRITTEN, self._system.name, job_id=entry.job_id, notes=notes)
-            jcl = self._jcl(kind, entry.day, entry.job_id, names)
+            jcl = self._jcl(kind, entry.day, entry.job_id, names, look)
             kinds = _MADE[kind] if self._system.results == "data_sets" else ("SRC",)
             # From here on the job may be there, until something says otherwise.
             sent = replace(written, state=State.ACCEPTED, submitted="unknown", reason=Reason.REPLY_LOST)
@@ -837,14 +875,14 @@ class JobService:
         return replace(report, state=State.LOST if self._age(kept) >= LOST_AFTER else State.LATE)
 
     def _outcome(self, session: JobConnection, kept: _Kept, job: SpoolJob | None, report: JobReport) -> JobReport:
-        kind = kept.kind
+        kind = self._kind(kept.job_id)
         if kind is None:
             return replace(report, reason=Reason.NO_KIND)
         try:
             if job is None and not set(MADE[kind]) <= set(kept.kinds):
                 kept = self._find(session, kept.job_id)  # the list can be older than the job's end
             output: Output = self._own_output(session, kept, job) if job else self._output(session, kept)
-            report = outcome(output, kind, report)
+            report = replace(outcome(output, kind, report), look_again=self._system.dumps is not None)
         except Refused as refusal:
             return replace(report, reason=refusal.reason)
         except LINK_ERRORS as exc:

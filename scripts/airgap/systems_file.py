@@ -61,6 +61,7 @@ FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
     "token_secret": ("ZOS_BRIDGE_TOKEN_SECRET", _TEXT),
     "spool_dds": ("ZOS_READ_SPOOL_DDS", {"type": "array", "minItems": 1, "items": _TEXT}),
     "program_reader": ("ZOS_READ_PROGRAM_READER", {"type": "boolean"}),
+    "java_reader": ("ZOS_READ_JAVA_READER", {"type": "boolean"}),
     "ftp.host": ("ZOS_FTP_HOST", _TEXT),
     "ftp.host_ip": ("ZOS_FTP_HOST_IP", _TEXT),
     "ftp.port": ("ZOS_FTP_PORT", _PORT),
@@ -206,6 +207,30 @@ def _programs(node: models_file.Node, where: str, jobs: Mapping[str, Any], descr
     return held
 
 
+def _dumps(node: models_file.Node, where: str) -> dict[str, Any]:
+    """A dumps block (docs/deploy.md#zos-dumps), judged by the rules of the service that has the dumps read, also while it is off."""
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
+    held: dict[str, Any] = {"miglib": [], "parmlib": []}
+    lines = {}
+    for key, value in models_file.fields(node, where):
+        name, place = key.text, f"{where}.{key.text}"
+        lines[name] = value.line
+        if name == "enabled":
+            held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name in held:
+            held[name] = [models_file.leaf(one, _TEXT, f"each entry of {place}") for one in _entries(value, place, _JOBS_LIBRARIES_MAX)]
+        else:
+            raise models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#zos-dumps lists them)")
+    if "enabled" not in lines:
+        raise models_file.Refused(node.line, f"{where} must set enabled")
+    try:
+        job_form.check_dumps(miglib=held["miglib"], parmlib=held["parmlib"])
+    except job_form.FormError as exc:
+        raise models_file.Refused(lines[exc.field], f"{where}.{exc}") from None
+    return held
+
+
 def ours(language: str) -> dict[str, Any]:
     """The description of a language that this release has as a file; {} for any other."""
     file = _OURS / f"{language}.yaml"
@@ -240,6 +265,8 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str,
             held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
         elif name == "programs":
             programs = value
+        elif name == "dumps":
+            held[name] = _dumps(value, place)
         elif name == "system":
             held[name] = _system(value, place)
         elif name == "groups":
@@ -508,6 +535,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
         return []
     lines = [f"z/OS systems from {held['file']} (sha256 {held['digest']}): {len(connectors(values))} connectors"
              + (f", default {held['default']}" if held["default"] else "")]
+    # Tool research gives the readers of programs and Java classes only beside a listed tool.
+    once = ("" if values.get("TOOL_RESEARCH_ENABLED") == "true" and values.get("TOOL_RESEARCH_TOOLS", "").strip(", \t\r\n") else
+            ", once tool research is on with at least one tool in TOOL_RESEARCH_TOOLS")
     for entry in held["connectors"]:
         own = entry["settings"]
         reached = f"{own.get('ZOS_FTP_HOST')} port {own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}"
@@ -522,12 +552,20 @@ def describe(values: Mapping[str, str]) -> list[str]:
                                                           else ", once ZOS_READ_ENABLED_TOOLS names jes_spool_read"))
         if entry["enabled"] and own.get("ZOS_READ_PROGRAM_READER") == "true":
             lines.append(f"    programs: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the load modules "
-                         "that the z/OS user may read")
+                         f"that the z/OS user may read{once}")
+        if entry["enabled"] and own.get("ZOS_READ_JAVA_READER") == "true":
+            lines.append(f"    Java classes: everybody in the groups {own[GROUPS_KEY]} can read as text, with the constants in them, the Java "
+                         f"classes and jars in z/OS UNIX that the z/OS user may read{once}")
         if jobs := entry.get("jobs"):
             lines.append(f"    jobs on {jobs['system']}: " + (
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+            if dumps := jobs.get("dumps"):
+                given = "; ".join(f"{name} {', '.join(dumps[name])}" for name in ("miglib", "parmlib") if dumps[name])
+                lines.append("    dumps read by IPCS: " + (
+                    "ON for the same groups, who can read the storage in every dump that the z/OS user may read"
+                    f"{f'; {given}' if given else ''}" if dumps_of(entry) else "off (enabled: false)"))
             card = jobstatement.JobStatement.parse(jobs["job_card"])
             where = jobs["system"]
             if programs := jobs.get("programs"):
@@ -575,6 +613,13 @@ def programs_of(entry: Mapping[str, Any]) -> dict[str, Any] | None:
     jobs: dict[str, Any] = entry.get("jobs") or {}
     held: dict[str, Any] = jobs.get("programs") or {}
     return held if jobs.get("enabled") and held.get("enabled") else None
+
+
+def dumps_of(entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The libraries for IPCS of a connector that has dumps read."""
+    jobs: dict[str, Any] = entry.get("jobs") or {}
+    held: dict[str, Any] = jobs.get("dumps") or {}
+    return {name: held[name] for name in ("miglib", "parmlib")} if jobs.get("enabled") and held.get("enabled") else None
 
 
 def main(argv: list[str]) -> int:

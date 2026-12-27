@@ -1901,8 +1901,17 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 <a id="program-reader"></a>
 **Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
-that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research).
+that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
+
+A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
+and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
+
+<a id="java-reader"></a>
+**Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
+[systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
+the classes that the z/OS user may read, with their constants;** a password that nothing marks as one is shown. No list limits the paths, also where data
+sets have lists. Needs [tool research](#owui-tool-research) with at least one tool listed. Files over 16 MiB are refused. Try one class first.
 
 <a id="dataset-list"></a>
 **Finding a library by a pattern** (`dataset_list`). The model may ask for the names that fit a pattern such as
@@ -2516,6 +2525,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
 | `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
+| `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2706,8 +2716,9 @@ or stopped stops no other.
 | `hints` | Up to 12 names (44 characters) with what the site says of them (160 characters). The model prefers them, and everybody in the groups can read them. They refuse nothing |
 | `spool_dds` | [Dumps and output of programs](#job-output) to read |
 | `program_reader` | `true`: [load modules as text](#program-reader) |
+| `java_reader` | `true`: [Java classes as text](#java-reader) |
 | `enabled` | `false` leaves the connector out of the next deploy and touches no other |
-| `jobs` | [Jobs on a test system](#zos-jobs), and with `programs` in it [programs written](#zos-programs) there |
+| `jobs` | [Jobs on a test system](#zos-jobs), with `programs` in it [programs written](#zos-programs) and with `dumps` [dumps read](#zos-dumps) there |
 
 - **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
@@ -2762,6 +2773,68 @@ A permitted user writes "assemble this on SYST" with a source, or "disassemble m
 - **A refused logon** stops jobs and reads of the entry together. In a dry run no order reaches z/OS.
 - **Log:** the agent's `"action":"job_order"` with outcome, system, id and audit tag; the connector's `zos jobs: …` with system, id, job number and state. Never source or output.
 - **To turn it off,** delete the jobs in the chat, then set `enabled: false` or remove the block, and deploy. Afterwards nobody deletes their data sets.
+
+<a id="zos-dumps"></a>
+**Dumps read by IPCS on that system** (proposed 2026-12-26, [ADR-0032](adr/0032-dumps-read-by-ipcs.md)).
+Off without `dumps` in the [`jobs` block](#zos-jobs). A user of the block's groups names a dump and gets the abend, its place, the registers and the traceback, then
+[sections on request](agent.md#zos-dumps). It was tested with a stand-in, never with a real z/OS system, so begin with a dump made on purpose.
+
+1. **Decide who may see it.** These groups can then read storage, which can hold data of customers, in every dump that the entry's z/OS user may read. The security product alone decides
+   which these are. With `results: data_sets` the reading groups of the entry can read the listings too.
+2. **Make a dump.** Submit this on the test system behind your own JOB statement, with a data set name that the entry's z/OS user may read. Its last step must end with `S0C7`, and the log
+   must say `IEA993I SYSMDUMP TAKEN TO`. If assembler or binder is not in the link list, add a `STEPLIB`.
+
+   ```text
+   //ASM      EXEC PGM=ASMA90,PARM='OBJECT,NODECK'
+   //SYSLIB   DD DISP=SHR,DSN=SYS1.MACLIB
+   //SYSUT1   DD UNIT=SYSDA,SPACE=(CYL,(1,1))
+   //SYSPRINT DD SYSOUT=*
+   //SYSLIN   DD DSN=&&OBJ,DISP=(NEW,PASS),UNIT=SYSDA,SPACE=(TRK,(5,5)),
+   //            RECFM=FB,LRECL=80
+   //SYSIN    DD *
+   DUMPTEST CSECT
+   DUMPTEST AMODE 31
+   DUMPTEST RMODE ANY
+            STM   14,12,12(13)
+            LR    12,15
+            USING DUMPTEST,12
+            L     5,=F'5'
+            L     6,=X'0C0FFEE0'
+            AP    TOTAL,AMOUNT        AMOUNT is no number: S0C7
+            LM    14,12,12(13)
+            SR    15,15
+            BR    14
+   TOTAL    DC    PL4'0'
+   AMOUNT   DC    CL4'OOPS'
+            END   DUMPTEST
+   /*
+   //BIND     EXEC PGM=IEWL,COND=(0,NE)
+   //SYSPRINT DD SYSOUT=*
+   //SYSLIN   DD DSN=&&OBJ,DISP=(OLD,DELETE)
+   //SYSLMOD  DD DSN=&&LOAD(DUMPTEST),DISP=(NEW,PASS),UNIT=SYSDA,
+   //            SPACE=(TRK,(5,5,1))
+   //GO       EXEC PGM=*.BIND.SYSLMOD,COND=(0,NE)
+   //SYSMDUMP DD DSN=DEMO.DUMPTEST.DUMP,DISP=(NEW,CATLG,CATLG),
+   //            UNIT=SYSDA,SPACE=(CYL,(200,100),RLSE),
+   //            RECFM=FBS,LRECL=4160
+   ```
+
+3. **Give the entry's z/OS user** what it lacks: TSO/E in batch (`IKJEFT01`) and IPCS, read access to the dumps, and a VSAM data set `DDIR` under the prefix, about 10 cylinders on `volume`.
+   A `TIME` or `REGION` on the JOB statement limits this job too: it asks for 5 minutes and 128 MB.
+4. **Add `dumps: {enabled: true}`** to the block, run `airgap:validate`, then `airgap:deploy`.
+5. **Look at the job; nothing is sent:** `CONNECTOR=test KIND=dump CHECK=jcl sh scripts/airgap/zos_jobs.sh`.
+6. **In the chat** write `read dump DEMO.DUMPTEST.DUMP on SYST`. It must say abend code 0C7, load module `DUMPTEST`, a PSW address 14 (hexadecimal) behind its entry point, 00000005 in register 5 and 0C0FFEE0 in
+   register 6, and that there is no traceback, because this program does not use Language Environment. Then order the section `where` that the answer names, and a dump that does not exist.
+   If something is missing, `listing of ID` shows the reports: tell the maintainers which heading differs.
+7. **Then a COBOL or C program** that failed with a `SYSMDUMP`: its answer must have the traceback.
+
+| Field of `dumps` | Default | What it is |
+|---|---|---|
+| `enabled` | must be set | `false` keeps the block and reads no dump |
+| `miglib`, `parmlib` | none | Only when an answer says that the levels differ: copies of `SYS1.MIGLIB` and `SYS1.PARMLIB` of the system that wrote the dumps |
+
+- **One dump at a time.** A second job waits for the first and holds an initiator meanwhile.
+- **Only dumps for IPCS:** `SYSMDUMP`, SVC dumps and transaction dumps. What `SYSUDUMP`, `SYSABEND` and `CEEDUMP` write is text; [`spool_dds`](#job-output) lets it be read.
 
 <a id="zos-programs"></a>
 **Programs that a model writes, runs on that system and corrects** (proposed 2026-12-24, [ADR-0028](adr/0028-coding-loop.md)).

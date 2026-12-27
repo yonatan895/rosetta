@@ -110,6 +110,33 @@ def _refused_at(folder, text, block, old, new, at, says):
     assert str(refused.value).startswith(f"systems.yaml line {line}: ") and says in str(refused.value)
 
 
+# The dumps block in it switched on too.
+DUMPS = JOBS.replace("      # dumps: {enabled: true} ", "      dumps: {enabled: true, miglib: [LEVEL.MIGLIB]} ")
+
+
+@pytest.mark.parametrize(("old", "new", "says"), [
+    ("enabled: true, miglib", "enabled: true, tasklib", "a field that connectors.test.jobs.dumps does not take (docs/deploy.md#zos-dumps"),
+    ("enabled: true, miglib", "miglib", "connectors.test.jobs.dumps must set enabled"),
+    ("[LEVEL.MIGLIB]", "[LEVEL.MIGLIB(X)]", "connectors.test.jobs.dumps.miglib must hold data set names"),
+], ids=["a-field", "neither-on-nor-off", "library"])
+def test_a_dumps_block_is_judged_by_the_rules_of_what_reads_them(tmp_path, old, new, says):
+    _refused_at(tmp_path, DUMPS, "dumps:", old, new, "dumps:", says)
+
+
+def test_dumps_are_read_only_where_the_file_says_so_and_the_operator_is_told_who_sees_them(tmp_path):
+    jobs = _objects(_values(tmp_path, JOBS))
+    assert jobs == _objects(_values(tmp_path, DUMPS.replace("{enabled: true, m", "{enabled: false, m")))
+    found = _objects(_values(tmp_path, DUMPS))
+    assert {name for name in jobs if found[name] != jobs[name]} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    bridge, agent = _env(found["Deployment", "rag-mcp-ftp-test"]), _env(found["Deployment", "rag-agent"])
+    assert json.loads(bridge["MCP_JOBS"].replace("$$", "$"))["dumps"] == {"miglib": ["LEVEL.MIGLIB"], "parmlib": []}
+    assert zos_systems.load(agent["ZOS_SYSTEMS"].replace("$$", "$")).dumps == {"SYST"}
+    assert "ZOS_SYSTEMS" in _env(jobs["Deployment", "rag-agent"]) and "dumps" not in _env(jobs["Deployment", "rag-agent"])["ZOS_SYSTEMS"]
+    shown = "\n".join(systems_file.describe(_selected(tmp_path, DUMPS)))
+    assert ("dumps read by IPCS: ON for the same groups, who can read the storage in every dump that the z/OS user may read; "
+            "miglib LEVEL.MIGLIB") in shown
+
+
 # The programs block in it switched on too.
 PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("      #   ", "        ").replace(
     "\n    # enabled: false", "\n      max_sessions: 2\n    # enabled: false")
@@ -261,6 +288,11 @@ def test_two_accounts_that_write_under_one_path_of_a_system_are_refused(tmp_path
     _selected(tmp_path, _pay_with(*changes, ("    # enabled: false", "    enabled: false")))
 
 
+def test_the_path_of_a_later_entry_may_not_hold_that_of_an_earlier_one(tmp_path):
+    with pytest.raises(ValueError, match="connectors.pay.jobs.prefix and connectors.test.jobs.prefix are the same path, or one lies inside"):
+        _selected(tmp_path, _pay_with().replace("DEMO.WORK", "PAY.WORK.T"))
+
+
 def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
     text = PROGRAMS.replace("results: data_sets ", "results: spool ")
     _selected(tmp_path, text)
@@ -345,15 +377,22 @@ def test_the_output_of_programs_is_opened_for_one_connector_and_the_deploy_names
                 _selected(tmp_path, text))
 
 
-def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path):
-    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ")
+@pytest.mark.parametrize(("field", "variable", "kind", "what"), [
+    ("program_reader", "MCP_PROGRAM_READER", "programs", "load modules"),
+    ("java_reader", "MCP_JAVA_READER", "Java classes", "Java classes and jars in z/OS UNIX")])
+def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_them(tmp_path, field, variable, kind, what):
+    text = EXAMPLE.replace(f"    # {field}: ", f"    {field}: ")
     without, found = _objects(_values(tmp_path)), _objects(_values(tmp_path, text))
     assert {key for key in found if found[key] != without.get(key)} == {("Deployment", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
-    assert _env(found["Deployment", "rag-mcp-ftp-test"])["MCP_PROGRAM_READER"] == "true"
+    assert _env(found["Deployment", "rag-mcp-ftp-test"])[variable] == "true"
     systems = zos_systems.load(_env(found["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("$$", "$"))
-    assert [one.program_reader for one in systems.connectors] == [False, True]
-    assert ("    programs: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the load modules that the "
-            "z/OS user may read") in systems_file.describe(_selected(tmp_path, text))
+    assert [getattr(one, field) for one in systems.connectors] == [False, True]
+    line = (f"    {kind}: everybody in the groups zos-test,docs-admins can read as text, with the constants in them, the {what} that the "
+            "z/OS user may read")
+    later = f"{line}, once tool research is on with at least one tool in TOOL_RESEARCH_TOOLS"
+    for on, tools, expected in (("", "", later), ("true", " , ", later), ("", "dataset_read", later), ("true", "dataset_read", line)):
+        given = _selected(tmp_path, text) | {"TOOL_RESEARCH_ENABLED": on, "TOOL_RESEARCH_TOOLS": tools}
+        assert expected in systems_file.describe(given)
 
 
 def test_only_a_system_with_a_jobs_block_gets_jobs_and_everything_else_stays_as_it_was(tmp_path):

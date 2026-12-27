@@ -17,7 +17,7 @@
 3. **A cut transfer is never read.** A load module says how long each record is and which is the last. If one is missing or runs over the end, nothing is shown.
 4. **The library's entry decides first.** Only a library with undefined record format on disk is read. A program object, which a PDSE holds, is refused: only z/OS's own
    programs know its layout. An overlay program and an object deck are refused too.
-5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text, one at a time. When it
+5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text; as many at once as the pod has memory for, four at most. When it
    fails or takes too long, the answer is a refusal.
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
    there, is said and never replaced by another place. With the bytes at the PSW the answer says whether this is the program that ran.
@@ -32,6 +32,11 @@
 7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
    the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
    key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
+8. **A COBOL program is told as COBOL,** if a compiler from COBOL/370 to Enterprise COBOL 4 made it: paragraphs, conditions, files by DD name, fields by offset and type, CICS
+   commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`;
+   what only the books tell has a `?` too, and no way of telling a line leaves it out.
+   A program on which this reader fails is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
+   something is missing.
 
 *Refused:* a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
@@ -39,5 +44,7 @@ enough); the bytes for the model; the names of the sections alone (they do not l
 ## Consequences
 
 - The table of instructions comes from LLVM and is recorded with [its licence](../../licenses/vendored/llvm/LICENSE).
+- How the COBOL compilers make their code was learned from public programs with their source. What none of them shows comes from IBM's public *CICS Transaction Server User
+  Exit Reference* and from the compiler listings of `bec-denmark/becut` (MIT); the text marks such a statement. Only facts were taken, nothing of these programs or texts.
 - The text is no source: names of fields are missing, those of z/OS's own blocks too (block and offset stand there), and a program that was changed while it ran looks different.
 - Program objects stay closed. A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.

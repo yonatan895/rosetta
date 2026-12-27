@@ -4733,6 +4733,22 @@ Nothing is removed from the extension surface.
 
 - New key `ZOS_READ_PROGRAM_READER`, or `program_reader` in the systems file, off by default: the model can look into a compiled program and find the place that
   failed. Read first [who can then read what](deploy.md#program-reader).
+- A program by a COBOL compiler before version 5 is told as COBOL, with offsets for the names, which are not in it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 IPCS can read a dump on a test system, off by default (proposed 2026-12-26)
+
+- With `dumps` in the `jobs` block of the systems file a user writes "read dump PAY.DUMP.D361 on SYST" and gets the abend, its place, the registers and the traceback.
+- Read first [who can then see storage](deploy.md#zos-dumps), and begin with the dump made on purpose there: no real z/OS system has run this.
+- You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-26 Java classes can be read as text (proposed 2026-12-26)
+
+- New key `ZOS_READ_JAVA_READER`, or `java_reader` in the systems file, off by default: the model can look into a compiled Java class in z/OS UNIX and find
+  the line of a stack trace. Read first [who can then read what](deploy.md#java-reader).
 - You do nothing.
 
 Nothing is removed from the extension surface.

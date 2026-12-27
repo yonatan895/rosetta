@@ -12,6 +12,7 @@ import json
 import resource
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -20,15 +21,16 @@ SECONDS_MAX: Final = 60  # of the processor; the connector ends the process earl
 
 
 def answer(data: bytes, name: str, show: str, section: str, offset: int, there: str, seconds: float, room: int) -> dict[str, Any]:
-    """`seconds`: after which an overview looks through no further section. `room`: characters of the answer."""
+    """`seconds`: after which an overview looks through no further section; after twice as many a COBOL program is told
+    as far as it was read. `room`: characters of the answer."""
     from rosetta.program_reader.load_module import Refused, read
     from rosetta.program_reader.text import Text
 
-    until = time.monotonic() + seconds
+    now = time.monotonic()
     try:
-        program = Text(read(data))
+        program = Text(read(data), now + 2 * seconds)
         if show == "overview":
-            text, whole = program.overview(name, until)
+            text, whole = program.overview(name, now + seconds)
         elif show == "place":
             text, whole = program.place(section, offset, bytes.fromhex(there)), True
         else:
@@ -40,7 +42,7 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
     return {"text": text[:room], "whole": whole and len(text) <= room}
 
 
-def main() -> None:
+def main(answer: Callable[..., dict[str, Any]] = answer) -> None:
     for what, most in ((resource.RLIMIT_AS, MEMORY_MAX), (resource.RLIMIT_CPU, SECONDS_MAX), (resource.RLIMIT_FSIZE, 0),
                        (resource.RLIMIT_CORE, 0), (resource.RLIMIT_NPROC, 0)):
         resource.setrlimit(what, (most, most))

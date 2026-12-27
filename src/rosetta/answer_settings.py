@@ -65,6 +65,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "investigation_reads",
     "tool_research_max_splunk_calls", "tool_research_max_splunk_templates", "tool_research_max_gitlab_calls",
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader",
+    "zowe_mcp_java_reader",
     # Whose turns may use a live source: they decide what such a turn read.
     "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "zos_systems",
     # Prompt, packing and the model call.

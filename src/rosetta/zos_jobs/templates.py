@@ -3,7 +3,7 @@
 A value goes in only in the form of its name below, so JCL comes from a template and the JOB statement only: source text
 never enters one, and a finished line never passes column 71. A placeholder that holds libraries stands on a DD line of its own,
 which is written once for each library, the later ones without the DD name, and left out when there is none. One that holds tests of
-COND, or the lines of an IF statement, stands on a line of its own too.
+COND, or the lines of an IF statement, stands on a line of its own too, and so does the one for the reports of a dump (`ipcs.LINE`).
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from rosetta.zos_jobs import ipcs
 from rosetta.zos_jobs.form import UNIX_PATH
 from rosetta.zos_jobs.jobstatement import JCL_LAST_COLUMN
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, ZOS_SYSTEM
@@ -22,6 +23,8 @@ _DSN = rf"(?=.{{1,44}}\Z){MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+"
 _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "ID": r"J[0-9][0-9A-Z][A-Z][0-9A-Z]{4}",
     "WORK": _DSN,
+    "PREFIX": _DSN,
+    "DUMP": _DSN,
     "VOL": r"[A-Z0-9#$@]{1,6}",
     "LIBRARY": _DSN,
     # Of a run of a program under test (rosetta.coding_loop): what stands between apostrophes holds none, and no ampersand, which would
@@ -36,7 +39,8 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "JAVA_SDK": UNIX_PATH,
     "JAVA_DIRECTORY": UNIX_PATH,
 }.items()}
-_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")} | {
+_LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS", "MIGLIBS", "PARMLIBS")} | {
+    "REPORTS": ipcs.LINE,
     "FAILED": re.compile(rf"\([0-9]{{1,4}},LT,{MVS_MEMBER}\)"),
     "MADE": re.compile(rf"(?:IF \(| {{4}}){MVS_MEMBER}\.RC <= [0-9]{{1,4}}(?: &|\) THEN)"), "ENDIF": re.compile("ENDIF")}
 _PLACE_RE = re.compile(r"@([A-Z_]+)@")

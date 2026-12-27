@@ -28,7 +28,7 @@ from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_jobs.reports import JobReport, Kind, Part
 from rosetta.zos_jobs.service import JobService
 from rosetta.zos_jobs.session import JobSession
-from rosetta.zos_jobs.system import JobSystem, ServiceUser
+from rosetta.zos_jobs.system import DumpSettings, JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import (
     next_page,
     rows_of,
@@ -63,7 +63,8 @@ def job_system(text: str, config: FTPConfig, breaker: LogonBreaker, sessions: Se
             prefix=held["prefix"], volume=held["volume"], job_prefix=held["job_prefix"],
             job_statement=JobStatement.parse(held["job_card"]), results=held["results"], code_page=held["code_page"],
             macro_libraries=tuple(held["macro_libraries"]), step_libraries=tuple(held["step_libraries"]),
-            volume_hints=held["volume_hints"], max_kept=held["max_kept"])
+            volume_hints=held["volume_hints"], max_kept=held["max_kept"],
+            dumps=DumpSettings(tuple(held["dumps"]["miglib"]), tuple(held["dumps"]["parmlib"])) if "dumps" in held else None)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("MCP_JOBS is not the jobs block that the deployment renders") from exc
 
@@ -87,7 +88,7 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
         return value
 
     def kind() -> Kind:
-        if asked["kind"] not in ("assemble", "disassemble"):
+        if asked["kind"] not in ("assemble", "disassemble", *(["dump"] if service.reads_dumps else [])):
             raise ValueError("kind")
         return cast(Kind, asked["kind"])
 
@@ -101,6 +102,10 @@ def order(service: JobService, asked: Mapping[str, Any], programs: Programs | No
         case "disassemble":
             library, module, section = named("library"), named("module"), named("section") if asked.get("section") else None
             return lambda: _reported(service.disassemble(library, module, section, within_s=within_s))
+        case "dump" if service.reads_dumps:
+            name, section, address, asid = named("dump"), *(named(key) if asked.get(key) else None for key in ("section", "address", "asid"))
+            length = int(asked["length"]) if asked.get("length") is not None else None
+            return lambda: _reported(service.dump(name, section, address=address, asid=asid, length=length, within_s=within_s))
         case "result":
             job_id = named("id")
             return lambda: _reported(service.result(job_id, within_s=within_s))

@@ -151,6 +151,34 @@ def test_an_order_of_who_has_a_system_with_two_accounts_says_which_or_does_nothi
     assert "looks like an order" in asked(f"assemble this on SYST as pay{code_block}")
 
 
+# proposed 2026-12-26
+@pytest.mark.parametrize("message, expected", [
+    ("Read dump pay.dump.d361 on SYST", {}),
+    ("dump PAY.DUMP.D361 on syst, section trace", {"section": "trace"}),
+    ("look at the dump PAY.DUMP.D361, section trace on SYST.", {"section": "trace"}),
+    ("read dump PAY.DUMP.D361 on SYST section where 1b2042dc asid 44", {"section": "where", "address": "1B2042DC", "asid": "44"}),
+    ("read dump PAY.DUMP.D361 on SYST, section storage 1B2042DC asid 0044 length 64",
+     {"section": "storage", "address": "1B2042DC", "asid": "0044", "length": 64}),
+    ("read dump PAY.DUMP.D361", "On which system? Nothing was sent. Write the order again and name one of: SYST."),
+    ("read dump PAY.DUMP.D361 on SYSU", "No dump is read for you on SYSU. Nothing was sent. Dumps are read for you on: SYST."),
+    ("read dump PAY.DUMP.D361 on SYST and tell me why it failed", job_orders.NOT_A_DUMP_ORDER.format(system="SYST")),
+    ("read dump PAY.DUMP.D361 on SYST\n\nThanks", job_orders.NOT_A_DUMP_ORDER.format(system="SYST")),
+    ("read dump PAY.DUMP.D361 on SYST, section storage 0 asid 1 length 64 with IP LIST", job_orders.NOT_A_DUMP_ORDER.format(system="SYST")),
+    ("How do I read dump PAY.DUMP.D361 on SYST?", None),
+])
+def test_an_order_to_read_a_dump_is_one_only_where_dumps_are_read(message, expected):
+    systems = ("SYST", "SYSU")
+    order = job_orders.read(message, systems, ("SYST",))
+    if isinstance(order, job_orders.Order):
+        order = job_orders.prepare(order, [], systems, ("SYST",))
+    if isinstance(expected, dict):
+        assert (order.system, order.request) == ("SYST", {"action": "dump", "dump": "PAY.DUMP.D361"} | expected)
+    else:
+        assert order == expected
+    # At a site that has none read, each of these messages is a question like any other.
+    assert job_orders.read(message, systems) is None
+
+
 # None of these is an order of its writer in the newest message.
 NO_ORDERS = [
     "Now I assemble this on SYSA and it fails. How do I assemble this on a z/OS system?",
@@ -174,7 +202,8 @@ class Site:
         self.bridge, _ = connector(self.system, tmp_path, block)
         self.config = {"default": "SYSA", "connectors": [
             {"id": name[-1].lower(), "url": f"http://{name.lower()}", "systems": [system], "groups": ["readers"], "hints": []}
-            | ({"jobs": {"system": system, "groups": [group]} | ({"programs": spoken} if programs else {})} if name in runs else {})
+            | ({"jobs": {"system": system, "groups": [group]} | ({"programs": spoken} if programs else {})
+                | ({"dumps": True} if "dumps" in block and name == "SYSA" else {})} if name in runs else {})
             for name, group, system in (("SYSA", "builders", "SYSA"), ("SYSB", "others", second))]}
         for one in "AB":
             monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{one}", "t" * 32)
@@ -247,6 +276,33 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert "ASMA044E Undefined symbol" in str(prompts) and len(site.system.jobs) == 1 and tools.feedback.records == []
     held = reading_age.chat_readings([ChatMessage(role="assistant", content=text)], None)
     assert [(one.source, one.target, one.age_s is not None) for one in held.readings] == [("zos", f"SYSA:{name}", True)]
+
+
+def test_a_dump_is_read_from_the_chat_and_the_next_question_may_be_about_it(tools, monkeypatch, tmp_path):  # noqa: F811
+    from tests.test_zos_dump_jobs import FIRST, Ipcs
+
+    site = Site(monkeypatch, tmp_path, block=BLOCK | {"dumps": {"miglib": [], "parmlib": []}})
+    site.system.run = Ipcs(FIRST)
+    ordered = _chat_payload("read dump PAY.DUMP.D361 on SYSA", level="medium")
+    response, prompts = _post_as(tools, ["builders"], ordered)
+    text, final = _shown(response, True)
+    name = site.sent[0][1] and text.split()[2].rstrip(":").removeprefix("SYSA:")
+    assert (len(site.sent), prompts, final["job"]) == (1, [], True)
+    assert f"You ordered a look at the dump PAY.DUMP.D361 on SYSA. Its id is {name}." in text and "Abend code (system): 0C7" in text
+    # The step that the docs Pipe never asks again was stated before the job was sent.
+    assert frames_of(response)[0]["progress"] == {"step": 1, "kind": "job", "state": "started"}
+    asked_next = _chat_payload("What does the abend code mean?", history=[*ordered["messages"], {"role": "assistant", "content": text}])
+    _, prompts = _post_as(tools, ["builders"], asked_next)
+    assert "Abend code (system): 0C7" in str(prompts) and len(site.sent) == 1
+    # Others have their own jobs, on a system where no dump is read, and no job of the model's is one.
+    refused, _ = _shown(_post_as(tools, ["others"], _chat_payload("read dump PAY.DUMP.D361 on SYSB"))[0], True)
+    assert refused == job_orders.NOT_OPEN and len(site.system.jobs) == 1
+
+    def lost(*_):
+        raise ZoweMCPError("unknown", "the connector gave no answer")
+    monkeypatch.setattr(app_mod.zowe_mcp, "order_job", lost)
+    assert _shown(_post_as(tools, ["builders"], ordered)[0], True)[0] == job_orders.NO_ANSWER.format(system="SYSA")
+    site.system.close()
 
 
 def test_each_of_two_teams_orders_jobs_on_one_system_with_its_own_account(tools, monkeypatch, tmp_path, caplog):  # noqa: F811

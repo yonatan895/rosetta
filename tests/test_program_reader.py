@@ -3,7 +3,11 @@ What a finding means for the model stands with the other tools (test_answer_tool
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -15,6 +19,9 @@ from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, program_text, server
 from rosetta.mcp.backend import DatasetAttributes
+from rosetta.program_reader import child
+from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
+from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.load_module import read as read_module
 from rosetta.program_reader.statements import SAYS, SIZES, TERM, flow, instructions
 from rosetta.program_reader.text import Text
@@ -23,8 +30,10 @@ from tests.load_modules import (
     MAIN,
     STATEMENTS,
     TABLE,
+    cobol_call,
     cobol_program,
     ebcdic,
+    enterprise_cobol,
     failing_program,
     load_module,
     overlay,
@@ -97,6 +106,227 @@ routine L002C, return address in R14, called at 0022; it comes back behind the c
 Fields: name, length, what stands there at first:
  D0038 4: 0; set at 002C
  D0040 16: X'000F0000' C'REPORT DONE'"""
+
+
+# L of the control block, two MVI, L and BASR: READ; CLI, BNE, ST, B: read; CLI, BE, CLI, BE, B, MVI: AT END; L, MVC from the record.
+READS = """58409134 920040C9 920040B3 58F0403C 0D5F 950040C9 4770B044 50109138 47F0B05C 951040C9 4780B058 950040C9 4780B05C 47F0B05C
+           92E88010 58209138 D20780182000"""
+
+
+def test_a_part_of_a_cobol_program_is_told_as_cobol_with_the_fields_it_names() -> None:
+    text, result, _ = _call(enterprise_cobol(), show="part", section="QTSTCOBL")
+    assert result["structuredContent"] == {"truncated": False}
+    assert text[text.index("P-0222:"):text.index("\n--- END")] == """\
+P-0222:
+0222 MOVE 'REPORT01' TO W+020(X8)
+0228 IF L1+000(X1) = 'Y'
+0230   ADD L1+001(P3) TO W+010(P4)
+     END-IF
+0236 PERFORM P-0268
+0248 CALL 'QTSTSUB' USING W+010(X*)
+0264 GOBACK
+
+P-0268:  performed at 0236
+0268 MOVE 'DONE  ' TO W+028(X6)
+END P-0268
+
+Fields in these lines, with the value they have at first; it can be another one by then:
+ W+010(P4)
+ W+010(X*)
+ W+020(X8)
+ W+028(X6)
+ L1+000(X1)
+ L1+001(P3)"""
+
+
+@pytest.mark.parametrize(("programs", "asked", "said"), [
+    (1, {}, ("COBOL program QTSTCOBL, Enterprise COBOL for z/OS 4.1.0, compiled 2020-12-31 23:59.", "counted 7 statements; the text has 7 lines, 0 of them with ?",
+             "Calls: 'QTSTSUB' at 0248", "P-0222, 6 lines: PERFORM P-0268; CALL 'QTSTSUB'; GOBACK", "P-0268, 1 line, performed at 0236:")),
+    (1, {"show": "place", "offset": "236"}, (
+        ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
+        " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement that sets it was found, nor one that sets its address\n",
+        "\nIt stands in P-0222, with which the program begins.\n")),
+    (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
+    (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
+    (2, {"show": "place", "offset": "636"}, ("\n>>  0630   ADD L1+001(P3) TO W+010(P4)\n",)),
+    (2, {"show": "part"}, ("Lines from 0 to before 400 of 800; ask for the part from offset 400 for the next ones.", "\n0268 MOVE 'DONE  '")),
+    (2, {"show": "part", "offset": "400"}, ("\n0622 MOVE 'REPORT01' TO W+020(X8)\n",)),
+], ids=["overview", "place", "part-inside-an-if", "two-in-a-section", "place-in-the-second", "part-ends-with-the-first", "part-of-the-second"])
+def test_a_cobol_program_is_told_by_its_paragraphs_and_fields(programs: int, asked: dict[str, str], said: tuple[str, ...]) -> None:
+    text, _, _ = _call(enterprise_cobol(programs), **asked)
+    assert [one for one in said if one not in text] == [], text
+
+
+@pytest.mark.parametrize("asked", [{}, {"show": "part", "offset": "230"}, {"show": "place", "offset": "236"}], ids=["overview", "part", "place"])
+def test_a_cobol_program_that_contradicts_itself_is_told_as_instructions(asked: dict[str, str]) -> None:
+    text, result, _ = _call(enterprise_cobol(statements=0x300), **asked)
+    assert not result["isError"] and "the reader for COBOL does not understand this program: it is told as instructions." in text
+    assert "P-0" not in text and ("QTSTSUB" if not asked else "0230") in text
+
+
+@pytest.mark.parametrize(("show", "error", "line"), [("overview", KeyError, "QTSTSUB"), ("part", RuntimeError, "0230 packed("), ("place", limit.TimeUp, "0230 AP")])
+def test_a_question_on_which_the_cobol_reader_fails_is_answered_from_the_instructions(show: str, error: type[BaseException], line: str, monkeypatch) -> None:
+    def failing(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr(views.Compiled, show, failing)
+    text = child.answer(enterprise_cobol(), "QTSTCOBL", show, "QTSTCOBL", 0x230, "", 8.0, 9000)["text"]
+    assert "the reader for COBOL does not understand this program: it is told as instructions." in text and line in text
+
+
+def test_a_damaged_cobol_program_gets_an_answer_whichever_byte_is_wrong() -> None:
+    data = enterprise_cobol(still=0x80, code=READS)
+    for at in range(data.index(bytes.fromhex("47F0F028")), len(data), 37):
+        wrong = data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1:]
+        for show in ("overview", "part", "place"):
+            told = child.answer(wrong, "QTSTCOBL", show, "", 0x230, "", 8.0, 9000)
+            assert told.get("text") or told.get("code"), (at, told)
+
+
+def test_a_damaged_cobol_program_may_call_and_go_to_the_address_of_a_record(monkeypatch) -> None:
+    """A routine of a file leaves that address in register 1. No compiler does more with it than to keep it."""
+    monkeypatch.setattr(enterprise_cobol_reader, "is_yours", lambda *_: False)
+    data = enterprise_cobol(still=0x80, code="58409134 58F0403C 0D5F 0DE1 58F0403C 0D5F 07F1")  # READ, BASR 14,1; READ, BR 1
+    overview, part, place = (child.answer(data, "QTSTCOBL", show, "QTSTCOBL", at, "", 8.0, 9000)["text"]
+                             for show, at in (("overview", 0), ("part", 0x222), ("place", 0x234)))
+    assert "READ INPUT1 ×2 at 022A, 0232" in overview and " an address not known here: QTSTCOBL+22C" in overview, overview
+    for text in (part, place):
+        assert "BASR  R14,R1  ; calls an address not known here" in text and "BR    R1  ; to an address not known here" in text, text
+
+
+def test_an_empty_section_in_front_of_a_cobol_program_is_not_taken_for_it() -> None:
+    module = read_module(enterprise_cobol())
+    (cobol,) = module.sections.values()
+    module.sections = {2: dataclasses.replace(cobol, number=2, name="QTSTNONE", length=0), 1: cobol}
+    text, _ = Text(module).overview("QTSTPGM", float("inf"))
+    assert "P-0222, 6 lines" in text and "does not understand" not in text, text
+
+
+@pytest.mark.parametrize("show", ["part", "place"])
+def test_what_optimize_can_change_is_said_in_every_part_of_a_cobol_program(show: str) -> None:
+    text, _, _ = _call(enterprise_cobol(optimize=True), show=show, offset="230")
+    assert "\n? OPTIMIZE lets the compiler put performed paragraphs in line" in text and "learned it from one program by compiler 2.2 only" in text
+    assert "ADD L1+001(P3) TO W+010(P4)\n" in text, text
+
+
+@pytest.mark.parametrize(("code", "constants", "said"), [
+    # A pattern; EDMK; if negative, a minus sign in front of the first digit; MVC.
+    ("D208D180A00E 4110D188 DF08D1808010 47B0B03C 0610 92601000 D2088018D180", "402020206B20202120", "MOVE W+010(P4) TO W+018(X9) edited ----,---9\n"),
+    # Two numbers to work fields; routine C0 of the runtime with their places and that of the result; the result.
+    ("F8F3D1808010 F8F3D1908014 5830905C 58F030C0 4110A00E 05EF F8778018D188", "0000000040 3D005800000180 3D005800000190 3D005800000180 00000000",
+     "COMPUTE W+018(P8) = W+010(P4) ** W+014(P4)\n"),
+    # The same with a routine that this reader does not know.
+    ("F8F3D1808010 F8F3D1908014 5830905C 58F031A4 4110A00E 05EF F8778018D188", "0000000040", "MOVE ? TO W+018(X8) ?\n"),
+    # An item is loaded, given to a CALL that can change it, and then stored.
+    ("58208010 41308010 5030D1C0 9680D1C0 4110D1C0 58F0C008 05EF 50208020", "", "MOVE W+010(B4) TO W+020(B4) ?\n"),
+], ids=["floating-sign", "power", "unknown-routine", "read-before-a-call"])
+def test_a_statement_of_a_cobol_program_is_told_by_the_pattern_of_its_instructions(code: str, constants: str, said: str) -> None:
+    text, _, _ = _call(enterprise_cobol(code=code, constants=constants), show="part")
+    assert said in text, text
+
+
+def test_an_item_that_stands_in_the_module_is_named_and_not_told_by_its_first_value() -> None:
+    # MOVE; DISPLAY, IF and CALL, which find the address of the item among the constants; MOVE of the item.
+    code = "D2078010A000 5830905C 58F0302C 4110A018 05EF 5860A010 D5036000A008 4770B054 4110A014 58F0C008 05EF D20780186000"
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=code, constants="0000 0000000000000000 01 080000000000000808000030 0000 FF"), show="part")
+    assert """
+0222 MOVE 'REPORT01' TO W+010(X8)
+0228 DISPLAY W+010(X8)
+0236 IF W+010(X4) = 'DONE'
+0244   CALL 'QTSTSUB' USING W+010(X*)
+024E   MOVE W+010(X8) TO W+018(X8)
+     END-IF
+""" in text and "\n W+010(X8) VALUE 'NOT RUN '\n" in text and text.count("NOT RUN") == 1, text
+
+
+@pytest.mark.parametrize(("called", "code"), [
+    ("", ""),
+    # CALL 'QTSTSUB' USING BY CONTENT ADDRESS OF the item: the program that is called can change it.
+    ("QTSTSUB", "41208010 5020D1D0" + cobol_call("4120D1D0")),
+], ids=["nothing-writes-it", "its-address-is-passed-on"])
+def test_a_first_value_is_never_called_constant(called: str, code: str) -> None:
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=code + "D20780188010", constants="0008", called=called), show="part")
+    assert " W+010(X8) VALUE 'NOT RUN '\n" in text and "with the value they have at first; it can be another one by then:" in text and "constant" not in text, text
+
+
+CICS_LINE = "F0F0F3F0F6F04040"  # the number of the line, behind the code of a command
+
+
+@pytest.mark.parametrize(("called", "code", "constants", "said"), [
+    # AP
+    ("", "FA3280107001", "", " W+010(P4)\n    no other statement that sets it was found\n"),
+    # SET ADDRESS OF, by L and ST; MOVE from the item.
+    ("", "58208010 50209134 58709134 D20780207000", "", " L1+000(X8)\n    0222 SET ADDRESS OF L1 TO W+010(B4)\n"),
+    ("DFHEI1", "D2108000A00E" + cobol_call("41208000", "41208018", "41209134") + "58709134 D20780207000", "0602F0000701000000" + CICS_LINE,
+     " L1+000(X8)\n    0222 EXEC CICS READ DATASET(W+018(X8)) SET(ADDRESS OF L1) END-EXEC ?\n"),
+    ("DSNHLI", cobol_call("41208018") + "D20780208010", "", " W+010(X8)\n    no statement that sets it was found\n"),
+], ids=["the-statement-itself", "set-address-of", "cics-set-address-of", "beside-unread-sql"])
+def test_what_can_set_an_item_of_a_cobol_program_is_told_or_left_open(called: str, code: str, constants: str, said: str) -> None:
+    text, _, _ = _call(enterprise_cobol(code=code, constants=constants, called=called), show="place", offset=f"{0x222 + len(bytes.fromhex(code)):X}")
+    assert said in text, text
+
+
+@pytest.mark.parametrize(("called", "constants", "line", "listed", "book"), [
+    ("DFHEI1", "0402C0000700000014000040000000" + CICS_LINE, "0222 EXEC CICS RECEIVE INTO(W+018(X*)) LENGTH(W+028(B2)) END-EXEC", "EXEC CICS: RECEIVE at 0222", ""),
+    ("DFHEI1", "0E02C0000700000000" + CICS_LINE, "0222 EXEC CICS LINK PROGRAM(W+018(X8)) COMMAREA(W+028(X*)) END-EXEC ?", "EXEC CICS: LINK W+018(X8) ? at 0222", "EXEC CICS LINK"),
+    ("DSNHLI", "00280000001E" + ebcdic("QTSTDB2 ").hex() + 8 * "01" + "0001" + 24 * "0" + "0059 0003", "0222 EXEC SQL OPEN SECTION 1 STATEMENT 89 OF QTSTDB2 END-EXEC ?",
+     "): OPEN ? at 0222", "EXEC SQL"),
+], ids=["seen", "from-the-book", "sql"])
+def test_what_only_the_book_tells_of_a_cobol_program_is_marked_in_every_view(called: str, constants: str, line: str, listed: str, book: str) -> None:
+    data = enterprise_cobol(code="D2278000A00E" + cobol_call("41208000", "41208018", "41208028"), constants=constants, called=called)
+    overview, part, place = (_call(data, **asked)[0] for asked in ({}, {"show": "part"}, {"show": "place", "offset": "222"}))
+    assert listed in overview and line + "\n" in part and line + "\n" in place, overview + part + place
+    remarks = [f"\n{indent}? FROM THE BOOK, NOT SEEN in a program with its source: {book}" for indent in (" ", "", "")]
+    assert [remark in text for remark, text in zip(remarks, (overview, part, place), strict=True)] == [bool(book)] * 3
+
+
+def test_a_doubt_stays_where_a_long_line_of_a_cobol_program_is_cut() -> None:
+    # Routine 98 of the runtime, STRING, with nine items by size; the first byte of the list is one that this reader does not know.
+    items = "05 0800 0000 00000050 0900 012C 0050" + "".join(f"EEEE 00000001 0800 0000 00000008 0900 012C {8 * n:04X}" for n in range(9)) + "FF"
+    data = enterprise_cobol(code="5830905C 58F03098 4110A00E 05EF", constants=items)
+    for show in ("part", "place"):
+        line = next(line for line in _call(data, show=show, offset="222")[0].splitlines() if "0222 STRING" in line)
+        assert line.endswith(" ... ?"), line
+
+
+def test_the_end_of_a_file_is_told_where_a_cobol_program_reads_it() -> None:
+    text, _, _ = _call(enterprise_cobol(still=0x80, code=READS), show="part")
+    assert """
+0222 READ F:QTSTIN
+       AT END
+0258     MOVE 'Y' TO W+010(X1)
+     END-READ
+025C MOVE F:QTSTIN+000(X8) TO W+018(X8)
+0300 GOBACK
+
+""" in text, text
+
+
+def test_a_doubtful_call_of_a_cobol_program_is_doubtful_in_the_lists_too() -> None:
+    text, _, _ = _call(enterprise_cobol(code="5830905C 58F031A4 4110A00E 05EF", constants="0000000040"))
+    assert "\n Calls: runtime ? at 0222\n" in text, text
+
+
+def test_the_time_of_a_cobol_program_may_end_at_any_look_at_the_clock(monkeypatch) -> None:
+    """Behind the last statement stands no GOBACK: the reader adds it from what the compiler wrote down."""
+    data, left = enterprise_cobol(code="FA3280107001"), [0]
+
+    def over(self: limit.Limit) -> bool:
+        left[0] -= 1
+        return self.until is not None and left[0] < 0
+
+    monkeypatch.setattr(limit.Limit, "over", over)
+    for looks in range(40):
+        left[0] = looks
+        text = child.answer(data, "QTSTCOBL", "part", "QTSTCOBL", 0x222, "", 1000.0, 9000)["text"]
+        assert "0222 " in text and "does not understand" not in text, (looks, text)
+
+
+@pytest.mark.parametrize(("show", "line"), [("part", "\n0222 instructions 0222 MVC "), ("place", "\n>>->0222 instructions 0222 MVC ")], ids=["part", "place"])
+def test_a_cobol_program_whose_time_is_over_is_told_as_far_as_it_was_read(show: str, line: str) -> None:
+    told = child.answer(enterprise_cobol(), "QTSTCOBL", show, "QTSTCOBL", 0x230, "", 0.0, 9000)["text"]
+    assert "\n? THE TIME of 0 seconds was over: from 0222 on the code stands as instructions\n" in told, told
+    assert line in told and " constant\n" not in told, told
 
 
 @pytest.mark.parametrize(("asked", "mask", "said"), [
@@ -359,6 +589,20 @@ def test_an_instruction_behind_a_key_word_is_told_as_it_stands() -> None:
     assert "The bytes given stand at this place." in place and "->  0022 LA    R1,D0030" in place and "Hidden" not in part + place
 
 
+def test_a_cobol_program_hides_the_value_behind_a_key_word_and_not_the_statements() -> None:
+    """One key word stands in front of the constant of the first MOVE, one right in front of the first instruction."""
+    data = enterprise_cobol()
+    for behind in (ebcdic("REPORT01DONE"), bytes.fromhex("18D158C0")):
+        at = data.index(behind)
+        data = data[:at - 9] + ebcdic("PASSWORD=") + data[at:]
+    asked: tuple[dict[str, str], ...] = ({}, {"show": "part", "section": "QTSTCOBL"}, {"show": "place", "offset": "200", "bytes_at_psw": "18D158C090E8"}, {"show": "place", "offset": "228"})
+    overview, part, at_start, move = (_call(data, **one)[0] for one in asked)
+    clean = _call(enterprise_cobol(), show="part", section="QTSTCOBL")[0]
+    assert "REPORT01" in clean and [line for line in clean.splitlines() if line not in part and "REPORT01" not in line and "DONE" not in line] == []
+    assert [text for text in (overview, part, at_start, move) if "REPORT" in text or "D9C5D7" in text or "bytes 0120 to 012B." not in text] == []
+    assert "The bytes given stand at this place." in at_start and "0222 MOVE ALL '*' TO W+020(X8)" in part
+
+
 def test_an_address_behind_a_key_word_is_told_as_it_stands() -> None:
     body = bytes.fromhex("07FE0000") + ebcdic("PASSWORD   :") + (0x4C).to_bytes(4, "big") + bytes(0x38) + bytes.fromhex("90ECD00C 98ECD00C 07FE")
     text, _, _ = _call(load_module({"QTSTMAIN": body}, addresses=(0x10,)), show="place", offset="10")
@@ -400,6 +644,52 @@ def test_a_member_longer_than_the_limit_is_not_taken_in(monkeypatch) -> None:
     monkeypatch.setattr(program_text, "MEMBER_MAX_BYTES", 100)
     text, result, _ = _call(failing_program())
     assert result["isError"] and text.startswith("program_too_large: ")
+
+
+@pytest.mark.parametrize(("limit", "programs"), [
+    (str(512 << 20), 1), (str(1 << 30), 2), (str(2 << 30), 4), (str(64 << 30), 4), (str(64 << 20), 1), ("max", 1), (None, 1),
+], ids=["512Mi", "1Gi", "2Gi", "64Gi", "64Mi", "no-limit", "no-file"])
+def test_the_pods_memory_says_how_many_programs_are_read_at_once(limit: str | None, programs: int, tmp_path) -> None:
+    if limit is not None:
+        (tmp_path / "memory.max").write_text(limit + "\n")
+    assert program_text.at_once(tmp_path / "memory.max") == programs
+
+
+def test_a_slow_transfer_ends_with_the_time_of_its_call(monkeypatch) -> None:
+    ends: list[float] = []
+    stream = MockZosBackend.stream_dataset
+
+    def seen(self: MockZosBackend, *args: Any, deadline: float, **more: Any) -> Any:
+        ends.append(deadline - time.monotonic())
+        return stream(self, *args, deadline=deadline, **more)
+
+    monkeypatch.setattr(MockZosBackend, "stream_dataset", seen)
+    monkeypatch.setattr(program_text, "READ_MAX_S", 3.0)
+    _call(failing_program())
+    assert len(ends) == 1 and ends[0] <= 3.0
+
+
+@pytest.mark.parametrize("programs", [1, 2])
+def test_programs_are_read_beside_each_other_up_to_that_number_and_never_mixed(programs: int, monkeypatch) -> None:
+    here, most, turn, met = 0, 0, threading.Lock(), threading.Event()
+
+    def read_apart(data: bytes, *_: Any, **__: Any) -> dict[str, Any]:
+        nonlocal here, most
+        with turn:
+            here += 1
+            most = max(most, here)
+            if here == 2:
+                met.set()
+        met.wait(0.3)
+        with turn:
+            here -= 1
+        return {"text": f"program {data.decode()}", "whole": True}
+
+    monkeypatch.setattr(program_text, "READERS", threading.BoundedSemaphore(programs))
+    monkeypatch.setattr(program_text, "read_apart", read_apart)
+    with ThreadPoolExecutor(3) as pool:
+        said = [text for text, _, _ in pool.map(_call, [b"ONE", b"TWO", b"THREE"])]
+    assert most == programs and ["program ONE" in said[0], "program TWO" in said[1], "program THREE" in said[2]] == [True] * 3
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------

@@ -177,6 +177,23 @@ class MockZosBackend:
                 return "stopped"
         return "complete"
 
+    def stream_file(
+        self, path: str, on_chunk: Callable[[bytes], bool], *, deadline: float, timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        del timeout_s
+        self.calls.append(("stream_file", path))
+        self._maybe_raise("stream_file")
+        if path not in self._uss_files:
+            raise SourceNotFound("no such path")
+        raw = self._to_bytes(self._uss_files[path])
+        for pos in range(0, len(raw), self._chunk_size):
+            if clock() >= deadline:
+                return "deadline"
+            if not on_chunk(raw[pos : pos + self._chunk_size]):
+                return "stopped"
+        return "complete"
+
     def close(self) -> None:
         self.calls.append(("close",))
         self.closed = True

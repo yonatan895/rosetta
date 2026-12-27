@@ -1434,6 +1434,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`), `section`, `offset`, `bytes_at_psw` |
+| `zos_java_text` (proposed) | [one Java class](#java-reader) of a z/OS UNIX file, as text | `path`, optionally `class`, `method`, and `line` or `offset` |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
 | `read_file` | one file of a GitLab project | `project`, `file_path`, optionally `ref` |
@@ -2125,6 +2126,13 @@ A permitted user can order an assembly or a disassembly on a z/OS test system in
 - **The answer** is written by code: the mark of a z/OS read with `SYST:ID`, fixed sentences, then listing or messages as data. It is not recorded or rated. It has an [age](#reading-age) like any live read, and its chat gets no [state of play](#state-of-play). The last chunk has `job: true` and the [orders](#task-buttons) that fit next.
 - **Log.** `job_order` has `outcome` and, when the order was complete, `order`, `system`, `job`, `submitted` and the audit tag; a user without permission is a `tool_permission` line with source `zos_jobs`. No source and no listing is logged.
 
+<a id="zos-dumps"></a>
+**Dumps** (proposed 2026-12-26, [ADR-0032](adr/0032-dumps-read-by-ipcs.md), off without [`dumps`](deploy.md#zos-dumps) in the `jobs` block). `read dump PAY.DUMP.D361 on SYST` is one more order like those above. IPCS makes the reports, and code tells the abend and reason code, module, CSECT, PSW, registers and the traceback of Language Environment.
+
+- **Sections:** the same order with `, section NAME` behind it, one job each: `trace`, `blocks`, `conditions`, `stack`, `cobol`, `pli`, `c`, `errors`, `console`, and at an address `where 1B2042DC asid 0044`, `code` and `storage`, these two also with `length 64`, up to 256. Longer ones have pages: `listing of ID page 2`.
+- **Storage** of the program shows only in a section that was asked for, screened for passwords.
+- **What IPCS could not do is said:** another level than the dump's, a dump that it cannot read, a report that is missing, an abnormal end by its code. No value is guessed.
+
 <a id="programs"></a>
 ### Programs for a z/OS test system
 
@@ -2326,13 +2334,15 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
 | `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of one of its files |
 | `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
+| `zos_java_text` (proposed) | one binary `RETR` of the path |
 
 - **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
 - **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
 - **No recall.** With `ZOS_READ_DATASET_ATTRIBUTES=true` (proposed), and always where the security product decides, the bridge looks at the data set's entry first. It reads nothing that is not proven to be on disk (`not_online`), has an undefined record format (`not_text`) or is a library named without a member (`is_library`). Without that look a read can recall a migrated data set.
 - **Size.** A read keeps the start of the text. A job log over the limit keeps a start, a quarter of the limit, and its end, with a mark where the middle is missing. One too long to receive whole (16 MiB or 8 s) keeps only its start ([limits](deploy.md#limits-file)).
 - <a id="job-output"></a>**Output of programs** (proposed), where the site [lists DD names](deploy.md#job-output). Without `ddname` the answer lists these files with number, step, procedure step and size, and counts the others. Several files of one name bring that list and none is read: each can be another step's. A file comes as its first 150 and last 50 lines, with the places of a dump's headings; `from_line` or `find` bring others, within the same limits.
-- <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, what is called, files and messages; `place` the instructions around an offset and where their fields were set; `part` the lines from an offset on, for an assembler program as statements. An offset counts in the section named, else in the program. A line with `?` only looks like an instruction. A program object, a member that did not arrive whole or one that is too large is refused with its own code.
+- <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, calls, files and messages; `place` what stands around an offset and what set its fields; `part` the lines from an offset on. Assembler is told in statements, COBOL before version 5 as COBOL with offsets for names. An offset counts in the section named, else in the program. `?` marks a line that is not certain. Program objects, incomplete members and too large ones are refused with own codes.
+- <a id="java-reader"></a>**Java classes** (proposed, [ADR-0031](adr/0031-java-reader.md)), where the site [switched it on](deploy.md#java-reader). `path` alone shows what a class holds, or which classes are in a jar; `line` the instructions of a source line and what they call; `method` those of a method, which `offset` continues. A class without line numbers says so. Only the form of the path is checked here: z/OS decides, and each refused path counts as a [refused name](deploy.md#zos-no-lists). A file that is no class, is damaged or is too large is refused with its own code.
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 

@@ -5,6 +5,7 @@ program of a run reads or changes.
 
 from __future__ import annotations
 
+import functools
 import json
 import shutil
 import subprocess
@@ -46,10 +47,17 @@ class Stand:
         self.lacks = ""  # why no program starts now
         self.word = ""  # for how a run ended, in place of the one that is known
         self.asked: list[tuple[str, str]] = []
-        self.app = FastAPI()
+
+    @functools.cached_property
+    def app(self) -> FastAPI:
+        app = FastAPI()
         for method, path, answer in (("POST", "/runs", self.start), ("POST", "/runs/look", self.look), ("DELETE", "/runs/{run}", self.delete),
                                      ("GET", "/runs/left", self.left), ("GET", "/runs", self.about)):
-            self.app.add_api_route(path, answer, methods=[method])
+            app.add_api_route(path, answer, methods=[method])
+        return app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self.app(scope, receive, send)  # built at the first request: many workers of the tests send none
 
     def started(self) -> list[str]:
         """The id of every start of a program, in order."""

@@ -162,6 +162,9 @@
 {{- with .programs }}
 {{- $_ := set $jobs "programs" .languages }}
 {{- end }}
+{{- if .dumps }}
+{{- $_ := set $jobs "dumps" true }}
+{{- end }}
 {{- $_ := set $entry "jobs" $jobs }}
 {{- end }}
 {{- with .spoolDds }}
@@ -169,6 +172,9 @@
 {{- end }}
 {{- if .programReader }}
 {{- $_ := set $entry "program_reader" true }}
+{{- end }}
+{{- if .javaReader }}
+{{- $_ := set $entry "java_reader" true }}
 {{- end }}
 {{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
@@ -193,6 +199,10 @@
 {{- end }}
 {{- if .Values.zosRead.programReader }}
 - name: ZOWE_MCP_PROGRAM_READER
+  value: "true"
+{{- end }}
+{{- if .Values.zosRead.javaReader }}
+- name: ZOWE_MCP_JAVA_READER
   value: "true"
 {{- end }}
 {{- end }}

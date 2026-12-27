@@ -81,3 +81,62 @@ def cobol_program(cells_end: int = 0x140, storage: int = 0x100) -> bytes:
         body[at:at + len(piece)] = piece
     return load_module({"QTSTCOB": bytes(body)}, {0xF0: "QTSTINIT"}, (0x40, 0x4C))
 
+
+# Addresses inside a program of Enterprise COBOL 4 as this file makes it: where they stand in it, and to which offset of it they lead.
+_COBOL_4 = {0x40: 0x290, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x290: 0x2A0, 0x294: 0x2C8, 0x298: 0x300, 0x3E8: 0x100}
+_COBOL_4_NORENT = {0x40: 0x300, 0x4C: 0x200, 0x100: 0x120, 0x104: 0x200, 0x190: 0x1F8, 0x3E8: 0x100, 0x428: 0x470}
+
+
+def cobol_call(*arguments: str) -> str:
+    """The code of a CALL as COBOL makes it; each argument is the instruction that loads its address into register 2."""
+    stored = "".join(f"{load}5020D{0x1C0 + 4 * n:03X}" for n, load in enumerate(arguments))
+    return stored + f"9680D{0x1BC + 4 * len(arguments):03X} 4110D1C0 58F0C008 05EF"
+
+
+def enterprise_cobol(programs: int = 1, statements: int = 0x200, optimize: bool = False, code: str = "", constants: str = "", still: int = 0,
+                     called: str = "QTSTSUB") -> bytes:
+    """A program with the frame of Enterprise COBOL 4: MOVE 'REPORT01'; IF 'Y' ADD an amount of the caller; PERFORM a
+    paragraph; CALL QTSTSUB; GOBACK. `programs`: so many of them in one section. `statements`: where the head says that
+    they begin; elsewhere than at 200 the program contradicts itself. `optimize`: whether the head says OPTIMIZE.
+    `code`, `constants`: other statements from 222 on instead of these, and their constants behind the two words. `called`: the program of the CALL.
+    `still`: NORENT with so many bytes of WORKING-STORAGE at 480, 'NOT RUN ' 70 before its end and the address of that at 130 and 134; and a
+    file QTSTIN, whose control block and record the two cells behind the last one for WORKING-STORAGE lead to: 134 and 138 where 4 K are enough."""
+    body = bytearray(0x400)
+    for at, piece in {
+        0x00: bytes.fromhex("47F0F02800C3C5C5 00000200"), 0x14: b"\x98\xce", 0x28: bytes.fromhex("90ECD00C 4110F038 98EFF04C 07FF"),
+        0x68: ebcdic("20201231235959040100"), 0x84: bytes([0x20, 2 * optimize, 0x40, 0x40]), 0x94: b"\x08", 0x9C: bytes.fromhex("00000005 00000007"), 0xAC: b"\0\x08" + ebcdic("QTSTCOBL"),
+        0x10C: b"\0\0\0\x01", 0x120: ebcdic("REPORT01DONE  "),
+        # LR; L 12, 10, 11, 8, 7: tables, constants, code, WORKING-STORAGE, the caller's item; ICM, TM, OI: called before?
+        0x200: bytes.fromhex("18D1 58C090E8 58A0C000 58B0C004 5880912C 58709134 BF2F90F0 914090F4 964090F4"
+                             # MVC; CLI, BNE, AP; MVC, LA, ST, B, MVC: PERFORM; LA, ST, OI, LA, L, BALR: CALL.
+                             "D2078020A000 95E87000 4770B036 FA3280107001 D203D11CD108 4120B048 5020D108 47F0B068 D203D108D11C"
+                             "41208010 5020D1C0 9680D1C0 4110D1C0 58F0C008 05EF 47F0B076"
+                             # The paragraph: MVC, and back by the address in the save area. The way out: L, S, L, LM, BR 14.
+                             "D2058028A008 5820D108 07F2 0000 582090F0 5B20C00C 58D0D004 98ECD00C 07FE"),
+        # Three areas and their lengths; the routine that fills in their addresses.
+        0x2A4: b"\0\x03", 0x2B5: bytes.fromhex("0000000138 0000000028 0000000030"),
+        0x2C8: bytes.fromhex("58102000 D2FF10003000 58402004 50401128 58402008 5040112C 07FE"),
+    }.items():
+        body[at:at + len(piece)] = piece
+    if code:
+        new = bytes.fromhex(code) + body[0x28E:0x2A0]
+        body[0x222:0x2A0] = new.ljust(0x7E, b"\0")
+        body[0x12E:0x12E + len(bytes.fromhex(constants))] = bytes.fromhex(constants)
+    places = _COBOL_4
+    if still:
+        item, block, cell = 0x410 + still, 0x480 + still, 0x434 + (still - 1) // 4096 * 4
+        body[0x86], body[0x290:], body[0x348:0x34C] = 0, bytes(0x340 + still), ebcdic("3TGT")
+        body[item:item + 8] = ebcdic("NOT RUN ")
+        body[0x158:0x178] = ebcdic("FIB") + b"\0\x01\0" + ebcdic("QTSTIN  ") + b"\0\x84\x80" + bytes(14) + b"\x50"
+        body[0x1DA:0x1E0], body[block:block + 3] = ebcdic("INPUT1"), ebcdic("FCB")
+        body[0x384:0x388] = (cell + 8 - 0x300).to_bytes(4, "big")
+        body[0x1F8:0x1FC] = b"\0\x09" + (cell + 4 - 0x300).to_bytes(2, "big")
+        places = {**_COBOL_4_NORENT, 0x130: item, 0x134: 0x80000000 + item, **{0x42C + at // 1024: 0x480 + at for at in range(0, still, 4096)},
+                  cell: block, cell + 4: block + 0x100, block + 0xA4: 0x158}
+    whole = b""
+    for n in range(programs):
+        for at, to in places.items():
+            body[at:at + 4] = ((statements if at == 0x4C else to) + n * len(body)).to_bytes(4, "big")
+        whole += body
+    return load_module({"QTSTCOBL": whole}, {n * len(body) + at: name for n in range(programs) for at, name in ((0x50, "QTSTINIT"), (0x108, called))},
+                       tuple(n * len(body) + at for n in range(programs) for at in places))

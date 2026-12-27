@@ -1,5 +1,5 @@
 """What a person is told of a job, one fixed sentence for each outcome (ADR-0027; every text accepted 2026-12-25, but
-those that only z/OSMF leads to, which are proposed and marked so).
+those that only z/OSMF leads to, which are proposed and marked so, and those about dumps, all proposed 2026-12-26).
 
 No text holds a server's reply. A sentence says what was seen, and a cause only where it was seen too. A job whose
 submit was not confirmed is never told as one that did not run.
@@ -11,8 +11,10 @@ from dataclasses import replace
 from typing import Any
 
 from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
+from rosetta.zos_jobs.ipcs import FIRST, LENGTH_MAX, SECTIONS
 from rosetta.zos_jobs.reports import (
     DeleteReport,
+    Dump,
     JobList,
     JobReport,
     Part,
@@ -22,7 +24,7 @@ from rosetta.zos_jobs.reports import (
     Stage,
     State,
 )
-from rosetta.zos_jobs.results import RESULT_MAX_MB, STEP
+from rosetta.zos_jobs.results import LONGER, RESULT_MAX_MB, STEP
 
 _REFUSED: dict[Reason, str] = {
     Reason.EMPTY: "There is no source to assemble.",
@@ -47,6 +49,8 @@ _REFUSED: dict[Reason, str] = {
     Reason.NO_SPACE: "There is no space in the work area of {system}. This request sent no job.",
     Reason.WRITE_FAILED: "{system} did not store the source. This request sent no job.",
     Reason.READ_BACK_DIFFERS: "The source arrived changed on {system}, first in line {line}. This request sent no job.",
+    Reason.BAD_SECTION: f"A section of a dump is one of: {', '.join(SECTIONS)}. where, code and storage need an address and an asid in "
+                        f"hexadecimal, and code and storage take a length up to {LENGTH_MAX}. Nothing was sent.",
 }
 
 _NO_OUTCOME: dict[Reason | None, str] = {
@@ -70,8 +74,93 @@ _NOT_SHOWN: dict[Reason | None, str] = {
 }
 
 
+_LEVEL = ("The dump is of z/OS {its}, and this IPCS is of z/OS {own}: what it shows can be wrong or missing. An operator can give it the "
+          "libraries of that level.")
+_SAYS = {
+    "BLS18451I": "IPCS cannot say what lies at this address.",
+    "BLS18100I": "Some storage that IPCS looked for is not in the dump.",
+    "BLS21101I": "The directory that IPCS needs was in use.",
+}
+_NO_REPORT = (" It can be that the data set is not there, that this service may not read it, or that it is no dump for IPCS: the output of "
+              "SYSUDUMP, SYSABEND and CEEDUMP is text, to be read as the output of its job.")
+_NO_DIRECTORY = (" z/OS reported an error with the directory that IPCS needs, a VSAM data set under the prefix of this service. Show the "
+                 "message to an operator.")
+_NO_IPCS = " z/OS did not find the command IPCS. Show this to an operator."
+# What the code of an abnormal end means, and what can be done.
+_NO_TIME = (" Its processor time was used up. The step asks for 5 minutes; a TIME on the JOB statement can allow less. Show this to an "
+            "operator.")
+_NO_STORAGE = (" z/OS had not enough storage for it. The step asks for 128 MB; a REGION on the JOB statement can allow less. Show this to an "
+               "operator.")
+_ABENDS = {"S322": _NO_TIME, "S80A": _NO_STORAGE, "S822": _NO_STORAGE, "S878": _NO_STORAGE}
+
+
+def _ended_abnormally(report: JobReport) -> str:
+    """Of a job that read a dump: what ended abnormally, and what can be done. Empty where nothing says so."""
+    command, code = (report.dump.stopped if report.dump else None) or ("", "")
+    if text := _abends(report):
+        code = next((step.abend for step in report.steps if step.name == STEP["dump"] and step.abend), "")
+    elif command:
+        text = f" The command {command} ended abnormally{f', code {code}' if code else ''}."
+    more = " Ask: log of {id}." if report.log_read else " The job's own log may say more."
+    return text and text + _ABENDS.get(code, more)
+
+
+def _why_nothing(report: JobReport, dump: Dump) -> str:
+    """Why IPCS made no report: what is known, and only where nothing is, what can be."""
+    if ended := _ended_abnormally(report):
+        return ended
+    if dump.cut:
+        return f" {LONGER}something can be missing."
+    if "BLS21101I" in dump.codes:  # its sentence says it
+        return " Order it again in a few minutes." if report.look_again else ""
+    if any(code.startswith("IDC3") for code in dump.codes):
+        return _NO_DIRECTORY
+    if dump.no_ipcs:
+        return _NO_IPCS
+    if any(step.name == STEP["dump"] and step.code is None for step in report.steps):
+        return f"{_step(report)} Ask: log of {{id}}."
+    if dump.section:
+        return "" if any(code in _SAYS for code in dump.codes) else _step(report)
+    return _step(report) + _NO_REPORT
+
+
+def _dump(report: JobReport, job: str) -> str:
+    """What a job that read a dump found, before the facts themselves (ADR-0032)."""
+    dump = report.dump
+    assert dump is not None
+    name = f" {dump.name}" if dump.name else ""
+    says = [_SAYS[code] for code in dump.codes if code in _SAYS]
+    if dump.level == "differs":
+        says.append(_LEVEL.format(its=dump.its_level or "another level", own=dump.ipcs_level or "its own level"))
+    if dump.nothing:
+        what = f"no report of {dump.missing[0]} from" if dump.section else "no report of"
+        listed = " What it said is below." if report.text else " It left no message."
+        return " ".join([f"IPCS made {what} the dump{name} on {{system}}{job}.{listed}", *says]) + _why_nothing(report, dump)
+    if dump.level is None:
+        says.append("IPCS does not say whether its level fits the dump.")
+    if not dump.whole:
+        says.append((f"{LONGER}something can be missing." if dump.cut else
+                     "The output stops before the end of the IPCS session, so something can be missing.") + _ended_abnormally(report))
+    if dump.section:
+        customer = " It can hold data of customers." if dump.storage else ""
+        return " ".join([f"The section {dump.section} of the dump{name} on {{system}}{job}.{customer}", *says])
+    if not dump.abend:
+        says.append(f"It names no abend code{': a dump that an operator or a trap asked for has none' if dump.whole else ''}.")
+    if dump.missing:
+        says.append(f"IPCS made no report of {' and '.join(dump.missing)}." + (
+            " Only a program under Language Environment has a traceback." if dump.whole and FIRST["CEEDUMP"].says in dump.missing else ""))
+    if report.look_again and dump.at and dump.asid and dump.name:
+        says.append(f"What lies at the address of the PSW: read dump {dump.name} on {{system}}, section where {dump.at} asid {dump.asid}.")
+    if report.look_again:
+        says.append(f"More sections: {', '.join(SECTIONS)}.")
+    return " ".join([f"First look at the dump{name} on {{system}}{job}.", *says, "The reports themselves: listing of {id}."])
+
+
 def told(report: JobReport) -> str:
-    text = _outcome(report).format(system=report.system, line=report.line, id=report.job_id)
+    text = _outcome(report)
+    if report.kind == "dump":
+        text = text.replace("The source", "The order").replace("the source", "the order")
+    text = text.format(system=report.system, line=report.line, id=report.job_id)
     return " ".join([text, *report.notes])
 
 
@@ -99,7 +188,8 @@ def _outcome(report: JobReport) -> str:
         case State.FINISHED:
             return f"The job {{id}} ended on {{system}}{job}, but its result was not read to the end. Ask again: result of {{id}}."
         case State.READ if report.reason is Reason.CANCELLED:
-            return f"The job {{id}} was cancelled on {{system}}{job}.{_abends(report)}"
+            again = " If nobody meant to cancel it, order it again." if report.kind == "dump" and report.look_again else ""
+            return f"The job {{id}} was cancelled on {{system}}{job}.{_abends(report)}{again}"
         case State.READ if report.reason is Reason.JCL_ERROR:
             return (f"The job {{id}} did not run as a whole on {{system}}{job}: the system reports a JCL error. It uses the same words "
                     "for a job that was cancelled while it waited. Ask: log of {id}.")
@@ -107,10 +197,13 @@ def _outcome(report: JobReport) -> str:
             return (f"The job {{id}} ended on {{system}}{job} and left a disassembled source, but there is no sign that the disassembler "
                     f"ended with return code 0, so the source may be incomplete.{_step(report)}{_listing(report)}")
         case State.READ if report.reason is Reason.MISSING:
-            return (f"The job {{id}} ended on {{system}}{job}, but {_not_visible(report)}.{_may_be_gone(report)}{_step(report)}"
+            return (f"The job {{id}} ended on {{system}}{job}, but {_not_visible(report)}.{_may_be_gone(report)}"
+                    f"{(report.dump and _ended_abnormally(report)) or _step(report)}"
                     f"{_listing(report) if report.text else ''}")
         case State.READ if report.reason in _NO_OUTCOME:
             return f"The job {{id}} ended on {{system}}{job}, {_NO_OUTCOME[report.reason]}{_listing(report)}{_step(report)}"
+        case State.READ if report.dump is not None:
+            return _dump(report, job)
         case State.READ if report.return_code is None:
             return f"Disassembled on {{system}}{job}.{_also_missing(report)}"
         case State.READ:
@@ -223,7 +316,7 @@ def told_part(report: PartReport, system: str, job_id: str, part: Part, number: 
 
 
 _ENDS = {"ended": "ended", "waiting": "no sign of its end yet", "no_end": "no sign of its end after 30 minutes"}
-_KINDS = {"assemble": "assembly", "disassemble": "disassembly", None: "self-test"}
+_KINDS = {"assemble": "assembly", "disassemble": "disassembly", "dump": "dump", "self-test": "self-test", None: "another kind of job"}
 
 
 def rows_of(jobs: JobList) -> list[dict[str, Any]] | None:

@@ -10,7 +10,7 @@ from typing import Literal
 from rosetta.zos_jobs.joblog import Step
 from rosetta.zos_jobs.messages import AssemblerMessage
 
-type Kind = Literal["assemble", "disassemble"]
+type Kind = Literal["assemble", "disassemble", "dump"]
 type Part = Literal["LIST", "MSGS", "DSM", "LOG"]
 
 
@@ -70,6 +70,8 @@ class Reason(StrEnum):
     INCOMPLETE = "incomplete"  # a disassembled source without a proof that the disassembler ended with 0
     JCL_ERROR = "jcl_error"
     CANCELLED = "cancelled"
+    BAD_SECTION = "bad_section"  # an order for a report of a dump that is none
+    NO_REPORT = "no_report"  # IPCS made none of the reports that were asked for
 
 
 class Refused(Exception):
@@ -79,6 +81,29 @@ class Refused(Exception):
         super().__init__(reason.value)
         self.reason = reason
         self.line = line
+
+
+@dataclass(frozen=True, slots=True)
+class Dump:
+    """What a job's look at a dump led to (ADR-0032). `missing` and `codes`: the reports that IPCS did not make, in words, and the
+    numbers of the messages it gave."""
+
+    name: str | None
+    section: str | None  # None: the first look
+    level: str | None  # "same" or "differs", as IPCS says it; None where it says neither
+    its_level: str
+    ipcs_level: str
+    codes: tuple[str, ...]
+    missing: tuple[str, ...]
+    nothing: bool  # none of the reports
+    whole: bool  # the session came to its end
+    storage: bool  # it was asked for a report that can show storage
+    abend: bool
+    at: str  # the address in the PSW of the error, and its address space
+    asid: str
+    stopped: tuple[str, str] | None = None  # the command that ended abnormally within the step, and its code or ""
+    no_ipcs: bool = False  # TSO knows no such command
+    cut: bool = False  # the listing goes on behind the most that is read
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +130,8 @@ class JobReport:
     text: tuple[str, ...] = ()  # a disassembly's source, or a listing or job log that has to tell the outcome: its first part
     more: bool = False  # `part` has more of `text`
     looked_at: datetime | None = None
+    dump: Dump | None = None
+    look_again: bool = True  # this system reads dumps now, so another look can be ordered
 
 
 class Stage(StrEnum):
@@ -151,7 +178,7 @@ class PartReport:
 @dataclass(frozen=True, slots=True)
 class JobRow:
     job_id: str
-    kind: Kind | None  # None: the self-test's
+    kind: Kind | Literal["self-test"] | None  # None: one that this release does not know
     sent: datetime
     job: str | None  # the number JES gave, where it is kept
     state: Literal["ended", "waiting", "no_end"]
