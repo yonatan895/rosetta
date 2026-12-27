@@ -423,7 +423,7 @@ IN_PARTS: Final = ("The task went on with a model that can hold less at once, so
 # The answer to /context, one line each (proposed 2026-12-27)
 CONTEXT_MODEL: Final = "Model: {model}, effort {effort}"
 CONTEXT_SIZE: Final = "Context: {now} of {window} tokens ({share} %)"
-CONTEXT_ABOUT: Final = "Context: about {now} of {window} tokens ({share} %). This is an estimate: the model server has not counted this conversation"
+CONTEXT_ABOUT: Final = "Context: about {now} of {window} tokens ({share} %). This is an estimate: the model server has not counted this conversation yet"
 CONTEXT_NONE: Final = "Context: empty, because nothing was sent to the model yet"
 CONTEXT_COMPACTS: Final = "Compacts at about {at}. Compacted so far: {n} {times}"
 CONTEXT_PARTS: Final = "What fills it, estimated: {parts}"

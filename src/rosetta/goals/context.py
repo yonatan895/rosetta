@@ -22,7 +22,7 @@ def lines(rows: Sequence[Row], limits: Limits, model: tuple[str, str]) -> list[s
     found = [texts.CONTEXT_MODEL.format(model=model[0], effort=model[1])]
     if of(rows, "start"):
         sent, counted = _newest_request(rows)
-        now = counted or int(size(sent)) + _tools(rows)
+        now = counted or round(int(size(sent)) + _tools(rows), -2)
         found += [(texts.CONTEXT_SIZE if counted else texts.CONTEXT_ABOUT).format(now=f"{now:,}", window=f"{limits.window:,}", share=now * 100 // limits.window),
                   texts.CONTEXT_COMPACTS.format(at=f"{limits.conversation // 1000 * 1000:,}", n=(n := len(of(rows, "start")) - 1), times="time" if n == 1 else "times")]
         if parts := _parts(sent, now, _tools(rows)):

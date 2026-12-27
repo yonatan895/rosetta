@@ -336,6 +336,7 @@ def test_a_full_window_goes_on_from_what_was_written_down(tmp_path: Path) -> Non
     rig = Rig(tmp_path, Script(*lines), Limits(window=65_536, **SMALL))
     assert rig.play(new) == ["passed"]
     start = "\n".join(one["content"] for one in of(rig.rows(), "start")[-1])
+    assert texts.HAS_PASSED not in start and texts.HAS_PASSED in begins_of(rig)[0]
     assert start.count(GOAL) == 1 and "print o[i] \"=\"" in start and "names of reports" in start
     assert "1. An empty key is counted" in start and "Held back from you: 1." in start and SECRET not in "".join(rig.model.sent)
 
@@ -821,8 +822,8 @@ def test_a_long_task_keeps_its_plan_its_question_and_every_word_of_its_user_thro
     site = Site({"SITE.BIG": member("BIG"), "SITE.NAMES": f"REPORT KEYS\nleft {SECRET} 1\nthe end"})
     names, ordered = call("dataset_read", {"dataset": "SITE.NAMES"}), ["keep the order", "leave empty lines out", "tell me the time"]
 
-    def meanwhile(text: str) -> Callable[[], dict[str, Any]]:
-        return lambda: line(names) if rig.order("steer", text=text) else line()
+    def meanwhile(text: str, size_: int = 1_000) -> Callable[[], dict[str, Any]]:
+        return lambda: line(names, size=size_) if rig.order("steer", text=text) else line()
 
     class Hurried(Log):
         def add(self, task: str, *rows: Any) -> None:
@@ -834,7 +835,7 @@ def test_a_long_task_keeps_its_plan_its_question_and_every_word_of_its_user_thro
         PLANS[0], line(call("plan", {**PLAN, "assumed": ["An empty key is counted"]})), line(names, call("dataset_read", {"dataset": "SITE.BIG"})), meanwhile(ordered[0]),
         line(WRONG, RUN), line(call("report", {"report": "It is for the lists.", "rests_on": ["BIG 00001"], "not_checked": ["The night before."]})),
         line(call("ask_user", {"question": "In which order?", "meanwhile": "As they came."})), line(call("run_test", {"test": "two keys"}), size=60_000),
-        line(WHOLE), meanwhile("without all together"), line(names, size=60_000), line(text="Done."), does=[lambda: rig.order("steer", text=ordered[1])])
+        line(WHOLE), meanwhile("without all together"), meanwhile("say it once", 60_000), line(names), line(text="Done."), does=[lambda: rig.order("steer", text=ordered[1])])
     script.note = f"MY NOTE\nIt prints {SECRET} 1 somewhere.\nTHE END"
     rig = Rig(tmp_path, script, Limits(window=65_536, **SMALL), log=Hurried(str(tmp_path / "goals.db")), **keeping(site))
     assert rig.play(new) == ["passed"] and len(of(rig.rows(), "start")) == 3 and SECRET not in "".join(rig.model.sent)
@@ -850,12 +851,13 @@ def test_a_long_task_keeps_its_plan_its_question_and_every_word_of_its_user_thro
         "1. An empty key is counted", "Held back from you: 1.", "test all together", "In which order? - As they came.", "It is for the lists.", 'print o[i] "="',
         "SITE.BIG: complete") if one not in code]
     assert steps[0]["role"] == "assistant" and 'line 1 of OUT is' in steps[-1]["content"], "what the newest step brought"
-    said_last = second[-1]["content"]
-    assert new_words not in said_last and [said_last.count(one) for one in ordered] == [1, 1, 1]
+    said_last, _, unread = second[-1]["content"].partition(new_words)
+    assert unread == "- say it once" and str(second).count(unread[2:]) == 1, "it came with the reply that filled the window"
+    assert [said_last.count(one) for one in ordered] == [1, 1, 1]
     assert sorted([*ordered, "all together"], key=said_last.index) == [*ordered, "all together"]
     assert "test all together" not in second[1]["content"] and "In which order?" not in second[1]["content"], "the test is out and the question is answered"
     assert len(site.asked) == 3, "each file once, and the one of z/OS once more after a run"
-    assert sum(texts.HEAR_FIRST in text for text in tool_texts(rig)) == 2
+    assert sum(texts.HEAR_FIRST in text for text in tool_texts(rig)) == 3
 
 
 def test_a_stop_while_it_sums_up_holds_and_a_new_worker_goes_on_from_there(tmp_path: Path) -> None:
