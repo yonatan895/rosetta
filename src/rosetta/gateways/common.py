@@ -50,11 +50,7 @@ from rosetta.mcp.server import (
 from rosetta.mcp.tool_auth import (
     AgentCallerMiddleware,
     ASGIApp,
-    GatewayAuthMiddleware,
-    JwksCache,
     Principal,
-    ServiceBearerMiddleware,
-    TokenExchanger,
     audit_tag_from_scope,
     investigation_from_scope,
     principal_from_scope,
@@ -66,14 +62,12 @@ log = logging.getLogger("gateway")
 CONFIG_ENV: Final = "GATEWAY_CONFIG_FILE"
 HEALTH_PATH: Final = "/healthz"
 MCP_PATH: Final = "/mcp"
-AUTH_MODES: Final = ("oidc", "bearer")
 _NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 def load_config(
     gateway: str,
     environ: Mapping[str, str] | None = None,
     *,
-    require_auth: bool = True,
     limit_defaults: Mapping[str, Any] | None = None,
 ) -> GatewayConfig:
     """Read the file named by `GATEWAY_CONFIG_FILE` (a mounted ConfigMap)."""
@@ -87,17 +81,7 @@ def load_config(
         raise GatewayConfigError("the configuration file is unreadable") from None
     except ValueError:
         raise GatewayConfigError("the configuration file is not JSON") from None
-    return config_from_document(
-        doc, gateway, require_auth=require_auth, limit_defaults=limit_defaults
-    )
-
-
-def auth_mode(environ: Mapping[str, str], name: str) -> str:
-    """How this gateway's callers prove who they are, from its variable `name`: oidc unless it says bearer."""
-    mode = environ.get(name, "oidc").strip().lower() or "oidc"
-    if mode not in AUTH_MODES:
-        raise GatewayConfigError(f"{name} must be oidc or bearer")
-    return mode
+    return config_from_document(doc, gateway, limit_defaults=limit_defaults)
 
 
 # --- tools and argument validation ----------------------------------------------------
@@ -110,7 +94,7 @@ def _no_more() -> bool:
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler knows about its call. There are deliberately no headers:
-    identity comes only from the verified token."""
+    identity comes only from the verified secret and the audit tag."""
 
     gateway: str
     principal: Principal
@@ -121,7 +105,7 @@ class ToolContext:
     ends_at: float | None = None
     # Set once nobody waits for the result any more.
     abandoned: asyncio.Event = field(default_factory=asyncio.Event)
-    # Whether this call may ask the backend once more now; asking counts it (`UserLimiter.again`).
+    # Whether this call may ask the backend once more now; asking counts it (`CallLimiter.again`).
     again: Callable[[], bool] = _no_more
 
 
@@ -629,30 +613,37 @@ def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = 
     return text[low:]
 
 
-# --- per-user limits -------------------------------------------------------------------
+# --- limits ----------------------------------------------------------------------------
 
 
 # A call that finds no free slot waits for one, no longer than this share of the time its caller
 # gives it, so at least as much is left for the call itself.
 QUEUE_WAIT_SHARE: Final = 0.5
-# Calls one caller may have waiting, for each slot it may hold; with a gateway-wide cap, twice as
-# many for each of those slots over all callers. A call past either is refused at once.
+# Calls that may wait for each slot of the gateway's own size; for each slot of a site's cap, twice
+# as many. A call past either is refused at once.
 QUEUE_PER_SLOT: Final = 3
 # A caller that states its time is answered this much before that time is over, so it reads the
 # gateway's own reason and not its own timeout.
 ANSWER_MARGIN_S: Final = 0.5
-# Repeated backend calls in one minute, over all callers. Each counts under the per-minute rates
+# Repeated backend calls in one minute. Each counts under the per-minute rate
 # too, so this is the part of them that repeats may take: a third of the Splunk gateway's.
 AGAIN_PER_MINUTE: Final = 20
+
+
+@dataclass(frozen=True)
+class CallLimits:
+    """What a gateway takes from its caller at most, sized to its backend; a site's caps
+    (`Limits.max_concurrent_total`, `rate_per_minute_total`) can only lower it."""
+
+    max_concurrent: int
+    rate_per_minute: int
 
 
 @dataclass(eq=False)
 class _Waiting:
     """One call in the queue; `granted` carries its slot, or None when the call gave up its place."""
 
-    sub: str
     turn: str
-    own: Limits
     granted: asyncio.Future[Slot | None]
     spares_one: bool = False
 
@@ -660,65 +651,64 @@ class _Waiting:
 class Slot:
     """One call's place among the calls in flight, given back once."""
 
-    def __init__(self, limiter: UserLimiter, sub: str, turn: str) -> None:
-        self._limiter: UserLimiter | None = limiter
-        self._sub = sub
+    def __init__(self, limiter: CallLimiter, turn: str) -> None:
+        self._limiter: CallLimiter | None = limiter
         self._turn = turn
 
     def release(self) -> None:
         limiter, self._limiter = self._limiter, None
         if limiter is not None:
-            limiter._released(self._sub, self._turn)
+            limiter._released(self._turn)
 
 
-class UserLimiter:
-    """Per-`sub` concurrency cap and sliding one-minute rate, in memory (one replica),
-    plus the optional gateway-wide caps: the one place that counts every call to the backend,
-    whichever pod or user it came from. A call over a concurrency cap waits in a bounded queue;
-    one over a rate is refused at once, a waiting call counted as made. A refused call counts
-    against no rate; idle users are forgotten, so memory follows active users only."""
+class CallLimiter:
+    """The calls in flight and the calls of the last minute, in memory (one replica): the one place
+    that counts every call to the backend, whichever user it was made for. A call over the
+    concurrency cap waits in a bounded queue; one over the rate is refused at once, a waiting call
+    counted as made. A refused call counts against no rate."""
 
-    def __init__(self, limits: Limits, *, clock: Callable[[], float] = time.monotonic) -> None:
-        self._limits = limits
+    def __init__(
+        self, limits: Limits, own: CallLimits, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._total = total = limits.max_concurrent_total
+        self._slots = own.max_concurrent if total is None else min(own.max_concurrent, total)
+        self._places = QUEUE_PER_SLOT * own.max_concurrent
+        if total is not None:
+            self._places = min(self._places, 2 * QUEUE_PER_SLOT * total)
+        self._rate = own.rate_per_minute
+        if limits.rate_per_minute_total is not None:
+            self._rate = min(self._rate, limits.rate_per_minute_total)
         self._clock = clock
-        self._calls: dict[str, deque[float]] = {}
-        self._active: dict[str, int] = {}
-        self._total_calls: deque[float] = deque()
-        self._total_active = 0
-        self._turns: dict[tuple[str, str], int] = {}
+        self._calls: deque[float] = deque()
+        self._active = 0
+        self._turns: dict[str, int] = {}
         self._waiting: list[_Waiting] = []
         self._again: deque[float] = deque()
 
     async def acquire(
         self,
-        sub: str,
-        caller_limits: Limits | None = None,
-        *,
         turn: str = "",
+        *,
         wait_s: float = 0.0,
         gone: asyncio.Future[None] | None = None,
         spares_one: bool = False,
     ) -> Slot:
         """One call's slot, waiting at most `wait_s` for one (then `busy`) and no longer than
-        its caller stays (`gone` done: `_Disconnected`). `caller_limits` replaces the per-caller
-        bounds for a caller with limits of its own (the agent at a gateway, ADR-0017 D4); the
-        gateway-wide caps are always this limiter's, so every caller shares them. A free slot
-        goes to the waiting caller with the fewest calls in flight, within it to the `turn` (the
-        user a call was made for) with the fewest, of these to the longest waiting call. A
-        full queue takes a call in the place of the newest waiting call of the turn that holds
-        the most, running and waiting, while that is at least two more than the call's own
-        turn holds: no caller and no turn that asks for many reads at once holds the others
-        out, and the call that gives up its place is `busy`. A call that `spares_one` (a search of
-        an investigation) takes a slot only while another one stays free under the gateway-wide
-        cap; with a cap of one it is `busy` at once."""
-        own = caller_limits or self._limits
-        self._check_rates(sub, own)
-        if self._free(sub, own, spares_one):
-            return self._take(sub, turn)
-        never = spares_one and self._limits.max_concurrent_total == 1
-        if wait_s <= 0 or never or not self._place(sub, turn, own):
+        its caller stays (`gone` done: `_Disconnected`). A free slot goes to the `turn` (the user
+        a call was made for) with the fewest calls in flight, of these to the longest waiting call.
+        A full queue takes a call in the place of the newest waiting call of the turn that holds
+        the most, running and waiting, while that is at least two more than the call's own turn
+        holds: no turn that asks for many reads at once holds the others out, and the call that
+        gives up its place is `busy`. A call that `spares_one` (a search of an investigation)
+        takes a slot only while another one stays free under the site's cap; with a cap of one it
+        is `busy` at once."""
+        self._check_rate()
+        if self._free(spares_one):
+            return self._take(turn)
+        never = spares_one and self._total == 1
+        if wait_s <= 0 or never or not self._place(turn):
             raise GatewayError("busy")
-        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future(), spares_one)
+        mine = _Waiting(turn, asyncio.get_running_loop().create_future(), spares_one)
         self._waiting.append(mine)
         kept = False
         try:
@@ -741,45 +731,33 @@ class UserLimiter:
             elif not kept and (left := mine.granted.result()) is not None:
                 left.release()  # granted as its caller left
 
-    def _held(self, sub: str, turn: str) -> int:
-        waiting = sum(1 for w in self._waiting if (w.sub, w.turn) == (sub, turn))
-        return self._turns.get((sub, turn), 0) + waiting
+    def _held(self, turn: str) -> int:
+        return self._turns.get(turn, 0) + sum(1 for w in self._waiting if w.turn == turn)
 
-    def _place(self, sub: str, turn: str, own: Limits) -> bool:
+    def _place(self, turn: str) -> bool:
         """Whether the queue has a place for a call, made free when need be (`acquire`)."""
-        full = [w for w in self._waiting if w.sub == sub]
-        if len(full) < QUEUE_PER_SLOT * own.max_concurrent_per_user:
-            full = self._waiting
-            total = self._limits.max_concurrent_total
-            if total is None or len(full) < 2 * QUEUE_PER_SLOT * total:
-                return True
-        most = max(self._held(w.sub, w.turn) for w in full)
-        if most < self._held(sub, turn) + 2:
+        if len(self._waiting) < self._places:
+            return True
+        most = max(self._held(w.turn) for w in self._waiting)
+        if most < self._held(turn) + 2:
             return False
-        last = [w for w in full if self._held(w.sub, w.turn) == most][-1]
+        last = [w for w in self._waiting if self._held(w.turn) == most][-1]
         self._waiting.remove(last)
         last.granted.set_result(None)
         return True
 
-    def _check_rates(self, sub: str, own: Limits) -> None:
+    def _check_rate(self) -> None:
         now = self._clock()
-        window = self._calls.setdefault(sub, deque())
-        while window and now - window[0] >= 60.0:
-            window.popleft()
-        if len(window) + sum(1 for w in self._waiting if w.sub == sub) >= own.rate_per_minute:
-            raise GatewayError("rate_limited")
-        total = self._total_calls
-        while total and now - total[0] >= 60.0:
-            total.popleft()
-        cap = self._limits.rate_per_minute_total
-        if cap is not None and len(total) + len(self._waiting) >= cap:
+        while self._calls and now - self._calls[0] >= 60.0:
+            self._calls.popleft()
+        if len(self._calls) + len(self._waiting) >= self._rate:
             raise GatewayError("rate_limited")
 
-    def again(self, sub: str, own: Limits) -> bool:
-        """Whether a call that holds its slot may ask the backend once more: inside the rates,
+    def again(self) -> bool:
+        """Whether a call that holds its slot may ask the backend once more: inside the rate,
         where it counts as a call, and inside the limit of repeats."""
         try:
-            self._check_rates(sub, own)
+            self._check_rate()
         except GatewayError:
             return False
         now = self._clock()
@@ -788,56 +766,39 @@ class UserLimiter:
         if len(self._again) >= AGAIN_PER_MINUTE:
             return False
         self._again.append(now)
-        self._calls[sub].append(now)
-        if self._limits.rate_per_minute_total is not None:
-            self._total_calls.append(now)
+        self._calls.append(now)
         return True
 
-    def _free(self, sub: str, own: Limits, spares_one: bool) -> bool:
-        total = self._limits.max_concurrent_total
-        return self._active.get(sub, 0) < own.max_concurrent_per_user and (
-            total is None or self._total_active < total - spares_one
+    def _free(self, spares_one: bool) -> bool:
+        return self._active < self._slots and (
+            self._total is None or self._active < self._total - spares_one
         )
 
-    def _take(self, sub: str, turn: str) -> Slot:
-        now = self._clock()
-        self._calls.setdefault(sub, deque()).append(now)
-        if self._limits.rate_per_minute_total is not None:
-            self._total_calls.append(now)
-        self._active[sub] = self._active.get(sub, 0) + 1
-        self._turns[sub, turn] = self._turns.get((sub, turn), 0) + 1
-        self._total_active += 1
-        return Slot(self, sub, turn)
+    def _take(self, turn: str) -> Slot:
+        self._calls.append(self._clock())
+        self._turns[turn] = self._turns.get(turn, 0) + 1
+        self._active += 1
+        return Slot(self, turn)
 
-    def _released(self, sub: str, turn: str) -> None:
-        self._total_active -= 1
-        self._active[sub] -= 1
-        if not self._active[sub]:
-            del self._active[sub]
-        self._turns[sub, turn] -= 1
-        if not self._turns[sub, turn]:
-            del self._turns[sub, turn]
+    def _released(self, turn: str) -> None:
+        self._active -= 1
+        self._turns[turn] -= 1
+        if not self._turns[turn]:
+            del self._turns[turn]
         # Every slot a waiting call can take is given now, so none is free for a call that
         # arrives later while an earlier one could have had it.
-        while ready := [w for w in self._waiting if self._free(w.sub, w.own, w.spares_one)]:
-            first = min(ready, key=lambda w: (self._active.get(w.sub, 0), self._turns.get((w.sub, w.turn), 0)))
+        while ready := [w for w in self._waiting if self._free(w.spares_one)]:
+            first = min(ready, key=lambda w: self._turns.get(w.turn, 0))
             self._waiting.remove(first)
-            first.granted.set_result(self._take(first.sub, first.turn))
-        self._forget_idle(self._clock())
-
-    def _forget_idle(self, now: float) -> None:
-        for sub in [s for s, w in self._calls.items() if not w or now - w[-1] >= 60.0]:
-            if sub not in self._active:
-                del self._calls[sub]
+            first.granted.set_result(self._take(first.turn))
 
 
 # --- identity helpers and the decision log -------------------------------------------------
 
 
 def sub_hash(sub: str) -> str:
-    """A stable caller label (ADR-0010 TD5): the first 16 hex digits of
-    SHA-256 over a fixed prefix and `sub`. Not a secret against someone
-    holding the list of users."""
+    """A stable label for the calls a check on the bastion makes itself: the first 16 hex digits
+    of SHA-256 over a fixed prefix and `sub`."""
     return hashlib.sha256(b"mainframe-rag-gateway-sub\x00" + sub.encode("utf-8")).hexdigest()[:16]
 
 
@@ -856,22 +817,22 @@ def _log_call(
     decision: str,
     stats: RenderStats | None,
     elapsed_ms: int,
-    caller_hash: str | None = None,
-    extra: Mapping[str, object] | None = None,
+    caller_hash: str,
+    extra: Mapping[str, object],
 ) -> None:
     line = {
         "action": "gateway_call",
         "gateway": gateway,
         "request_id": request_id,
         "sub": principal.sub,
-        "sub_hash": sub_hash(principal.sub) if caller_hash is None else caller_hash,
+        "sub_hash": caller_hash,
         "tool": tool,
         "decision": decision,
         "rows": stats.rows if stats else 0,
         "bytes_out": stats.bytes_out if stats else 0,
         "truncated": stats.truncated if stats else False,
         "elapsed_ms": elapsed_ms,
-        **(extra or {}),
+        **extra,
     }
     log.log(logging.INFO if decision == "ok" else logging.WARNING, json.dumps(line))
 
@@ -1257,10 +1218,8 @@ class GatewayApp:
         gateway: str,
         tools: Sequence[Tool],
         limits: Limits,
-        limiter: UserLimiter,
+        limiter: CallLimiter,
         version: str,
-        caller_limits: Limits | None = None,
-        require_tag: bool = False,
         finish_abandoned: bool = False,
     ) -> None:
         names = [t.name for t in tools]
@@ -1270,9 +1229,6 @@ class GatewayApp:
         self.tools = {t.name: t for t in tools}
         self.limits = limits
         self.limiter = limiter
-        self.caller_limits = caller_limits
-        # The agent's app (ADR-0017 D4): no tool call without the user's forwarded audit tag.
-        self.require_tag = require_tag
         # True where a dropped call may run on at the backend (a Splunk search): a call nobody
         # waits for any more keeps its slot until the backend call itself has ended. Else it is
         # cancelled and its slot is free at once.
@@ -1359,7 +1315,8 @@ class GatewayApp:
         if method == "tools/call":
             name = params.get("name")
             tool = self.tools.get(name) if isinstance(name, str) else None
-            if self.require_tag and audit_tag_from_scope(scope) is None:
+            tag = audit_tag_from_scope(scope)
+            if tag is None:  # no tool call without the user's (ADR-0017 D4)
                 log.warning(json.dumps({
                     "action": "gateway_call", "gateway": self.gateway,
                     "sub": principal_from_scope(scope).sub, "tool": None, "decision": "untagged",
@@ -1382,7 +1339,7 @@ class GatewayApp:
                 msg_id,
                 await self._call(
                     principal_from_scope(scope), tool, params.get("arguments") or {},
-                    audit_tag_from_scope(scope), time_left_from_scope(scope), gone,
+                    tag, time_left_from_scope(scope), gone,
                     investigation_from_scope(scope),
                 ),
             )
@@ -1398,7 +1355,7 @@ class GatewayApp:
         assert ctx.ends_at is not None
         clock = asyncio.get_running_loop().time
         slot = await self.limiter.acquire(
-            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone, spares_one=spares_one
+            turn, wait_s=wait_s, gone=gone, spares_one=spares_one
         )
         call_parts.enter("source")
         limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
@@ -1435,12 +1392,12 @@ class GatewayApp:
         raise GatewayError("upstream_timeout")
 
     async def _call(
-        self, principal: Principal, tool: Tool, arguments: object, tag: str | None,
+        self, principal: Principal, tool: Tool, arguments: object, tag: str,
         time_left_s: float | None, gone: asyncio.Future[None], spares_one: bool,
     ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
         # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
-        caller_hash = sub_hash(principal.sub) if tag is None else tag_hash(tag)
+        caller_hash = tag_hash(tag)
         started = time.monotonic()
         stats: RenderStats | None = None
         decision = "ok"
@@ -1455,8 +1412,7 @@ class GatewayApp:
                 time_s = min(time_s, max(time_left_s - ANSWER_MARGIN_S, time_left_s / 2))
             ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits,
                               ends_at=asyncio.get_running_loop().time() + time_s,
-                              again=lambda: self.limiter.again(
-                                  principal.sub, self.caller_limits or self.limits))
+                              again=self.limiter.again)
             with call_parts.measured(parts):
                 output = await self._run(principal, tool, args, ctx, caller_hash,
                                          time_s * QUEUE_WAIT_SHARE, gone, spares_one)
@@ -1499,48 +1455,33 @@ class GatewayApp:
         if decision == "caller_left":
             raise _Disconnected
         reply = result if decision == "ok" else error_result(decision)
-        # Where the time went, for the agent's own record; any other caller gets the result alone.
-        return reply if tag is None else {**reply, "_meta": meta}
+        # Where the time went, for the agent's own record.
+        return {**reply, "_meta": meta}
+
+
+# The agent's caller name at a gateway (ADR-0017 D4): its calls are `service:rag-agent`.
+AGENT_CALLER: Final = "rag-agent"
 
 
 def create_gateway_app(
     config: GatewayConfig,
     tools: Sequence[Tool],
     *,
-    jwks: JwksCache | None = None,
-    exchanger: TokenExchanger | None = None,
-    limiter: UserLimiter | None = None,
+    agent_secret: str,
+    call_limits: CallLimits,
     version: str = "0.1.0",
-    bearer_secret: str | None = None,
-    bearer_caller: str = "openwebui",
-    agent_secret: str | None = None,
-    agent_tools: Sequence[Tool] = (),
-    agent_limits: Limits | None = None,
     finish_abandoned: bool = False,
 ) -> ASGIApp:
-    """`GatewayApp` behind exactly one caller check: `GatewayAuthMiddleware`, or with
-    `bearer_secret` `ServiceBearerMiddleware` (ADR-0014). `/healthz` is the only exempt
-    path; `X-OpenWebUI-*` headers are always stripped. With `agent_secret` the agent is a
-    second caller checked before that one (ADR-0017 D4, `AgentCallerMiddleware`): it is served
-    `agent_tools` and nothing else, under `agent_limits` for itself and the same limiter, so the
-    gateway-wide caps count both callers. `finish_abandoned`: see `GatewayApp`."""
+    """`GatewayApp` behind its caller check (`AgentCallerMiddleware`): the agent is the one caller
+    (ADR-0017 D4), and `/healthz` the only path without a check. `finish_abandoned`: see
+    `GatewayApp`."""
     if not _NAME_RE.fullmatch(config.gateway):
         raise GatewayConfigError("the gateway name is a lower-case identifier")
-    limiter = limiter or UserLimiter(config.limits)
-    caller_app = _caller_app(config, tools, jwks, exchanger, limiter, version,
-                             bearer_secret, bearer_caller, finish_abandoned)
-    if agent_secret is None:
-        return caller_app
-    if agent_secret == bearer_secret:
-        raise GatewayConfigError("the agent's secret must differ from the bearer secret")
-    agent_app = GatewayApp(
-        config.gateway, agent_tools, config.limits, limiter, version, agent_limits, require_tag=True,
-        finish_abandoned=finish_abandoned,
-    )
+    app = GatewayApp(config.gateway, tools, config.limits, CallLimiter(config.limits, call_limits), version,
+                     finish_abandoned=finish_abandoned)
     try:
         return AgentCallerMiddleware(
-            agent_app,
-            caller_app,
+            app,
             gateway=config.gateway,
             secret=agent_secret,
             caller=AGENT_CALLER,
@@ -1548,54 +1489,6 @@ def create_gateway_app(
         )
     except ValueError as exc:  # the message names the rule, never the value
         raise GatewayConfigError(str(exc)) from None
-
-
-# The agent's caller name at a gateway (ADR-0017 D4): its calls are `service:rag-agent`.
-AGENT_CALLER: Final = "rag-agent"
-
-
-def _caller_app(
-    config: GatewayConfig,
-    tools: Sequence[Tool],
-    jwks: JwksCache | None,
-    exchanger: TokenExchanger | None,
-    limiter: UserLimiter,
-    version: str,
-    bearer_secret: str | None,
-    bearer_caller: str,
-    finish_abandoned: bool,
-) -> ASGIApp:
-    """The gateway's own caller mode around its `GatewayApp`."""
-    inner = GatewayApp(config.gateway, tools, config.limits, limiter, version,
-                       finish_abandoned=finish_abandoned)
-    app: ASGIApp = inner
-    if bearer_secret is not None:
-        if jwks is not None or exchanger is not None:
-            raise GatewayConfigError("bearer mode takes no JWKS or token exchange")
-        try:
-            return ServiceBearerMiddleware(
-                app,
-                gateway=config.gateway,
-                secret=bearer_secret,
-                caller=bearer_caller,
-                exempt_paths=frozenset({HEALTH_PATH}),
-                strip_openwebui_headers=True,
-            )
-        except ValueError as exc:  # the message names the rule, never the value
-            raise GatewayConfigError(str(exc)) from None
-    if config.auth is None:
-        raise GatewayConfigError("auth is required unless the gateway runs in bearer mode")
-    jwks = jwks or JwksCache(config.auth)
-    if exchanger is None and config.exchange is not None:
-        exchanger = TokenExchanger(config.exchange)
-    return GatewayAuthMiddleware(
-        app,
-        config.auth,
-        jwks,
-        exempt_paths=frozenset({HEALTH_PATH}),
-        exchanger=exchanger,
-        strip_openwebui_headers=True,
-    )
 
 
 # HTTP client libraries log every request URL at INFO, and the URL carries the

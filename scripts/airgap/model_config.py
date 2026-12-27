@@ -469,7 +469,7 @@ def _splunk_backend(keys: Keys):  # type: ignore[no-untyped-def]
         raise tunables.Refusals(faults)
     doc = json.loads(text)
     try:
-        return rules.backend_from_document(doc, mode, rules.agent_templates_max(keys.raw))
+        return rules.backend_from_document(doc, rules.agent_templates_max(keys.raw))
     except rules.GatewayConfigError as exc:
         said = str(exc)
     if said.startswith(rules.AGENT_TEMPLATES_ENV):

@@ -3089,8 +3089,7 @@ def test_a_chat_holding_a_site_template_line_is_refused_a_state_of_play_and_neve
 @pytest.fixture
 def gitlabbing(tools, monkeypatch, tmp_path):
     """The `tools` client with read_file and read_job_log listed beside `dataset_read`: the
-    agent's own gateway client is the real GitLab gateway app (in process, bearer mode, the agent
-    its second caller) over the gateway suite's fake GitLab; `gitlab` is that fake."""
+    agent's own gateway client is the real GitLab gateway app (in process) over the gateway suite's fake GitLab; `gitlab` is that fake."""
     import asyncio
 
     import httpx2

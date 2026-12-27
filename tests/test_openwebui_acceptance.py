@@ -1399,8 +1399,9 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
         config["backend"].update(base_url=f"https://localhost:{port}", ca_file=str(pki / "ca.crt"))
         path = tmp_path / "gateway.json"
         path.write_text(json.dumps(config))
-        env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_MCP_TOKEN": token,
-               "SPLUNK_GATEWAY_BEARER_SECRET": "b" * 40}
+        (names := tmp_path / "smf.json").write_text("{}")
+        env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_MCP_TOKEN": token, "SPLUNK_GATEWAY_AGENT_SECRET": "a" * 40,
+               "SPLUNK_SMF_NAMES_FILE": str(names)}
         with pytest.MonkeyPatch.context() as mp:
             for key, value in env.items():
                 mp.setenv(key, value)

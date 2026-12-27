@@ -39,7 +39,7 @@ _VERSION_RE = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 # Bytes held during the read, then dropped: the probe never keeps log text.
 JOB_TAIL_KEEP_BYTES = 1024
 NOTES_PAGE_ROWS = 100
-_PRINCIPAL = Principal(sub="site-probe", groups=frozenset())
+_PRINCIPAL = Principal(sub="site-probe")
 
 
 @dataclass(frozen=True, slots=True)

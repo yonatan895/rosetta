@@ -36,7 +36,7 @@ SHOWN_ROWS: Final = 20
 # A field counts as indexed when the index knows it for this share of the events that hold it. Two
 # searches are never of one moment: on a busy feed events arrive and leave the window between them.
 INDEXED_SHARE: Final = 0.9
-_CALLER: Final = Principal(sub="template-check", groups=frozenset())
+_CALLER: Final = Principal(sub="template-check")
 # What to do about a fault, by a part of its message.
 _HINTS: Final[Mapping[str, str]] = {
     "tstats template may not call a macro": "Write the macro's text in the pipeline, or use an ordinary template.",

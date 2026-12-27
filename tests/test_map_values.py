@@ -2321,8 +2321,6 @@ _CA_SHAPE = ("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
     ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_TOOL_GROUPS": None}, None, None, _groups_unset("splunk")),
     (_SPLUNK_OIDC, _gateway_doc(auth={**SPLUNK_AUTH, "allowed_groups": ["splunk-users", PRIVATE_MARKER]}), None,
      _wider_gateway("splunk")),
-    (_SPLUNK_OIDC, _gateway_doc(auth={"issuer": PRIVATE_MARKER, "audience": "a", "jwks_url": "https://idp.example.test/keys"}),
-     None, "the gateway refuses to start with this file: auth.allowed_groups must name at least one group"),
     ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, None, None, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
     ({"SPLUNK_EGRESS_CIDRS": "192.0.2.300/32"}, None, None, "SPLUNK_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
     ({"TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24,198.51.100.0/24"}, None, None,
@@ -2820,7 +2818,6 @@ def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
     assert fields["max_job_log_read_s"].default == model_config.GITLAB_JOB_LOG_READ_DEFAULT
     assert common.Limits.__dataclass_fields__["tool_timeout_s"].default == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
     assert "tool_timeout_s" not in gitlab.LONG_TEXT_LIMIT_DEFAULTS
-    assert "tool_timeout_s" not in gitlab.BEARER_LIMIT_DEFAULTS
 
 
 # --- z/OS dataset-read pilot (ADR-0012): default off ---

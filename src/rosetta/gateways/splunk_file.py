@@ -33,11 +33,8 @@ SPLUNK_MAX_EVENTS: Final = 1000
 
 # Splunk's run-query fails a search past one minute, so the backend timeout stays
 # below 60 s and under the tool deadline. All searches share the token user's
-# `srchJobsQuota` (3 by default): 3 in flight and 60/min across callers, per pod (ADR-0015 D10).
+# `srchJobsQuota` (3 by default): 3 in flight and 60/min, per pod (ADR-0015 D10).
 LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rate_per_minute_total": 60}
-# Bearer mode: every Open WebUI user is the one caller `service:openwebui`, so
-# per-caller limits are instance-wide, sized to the same quota.
-BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 _IDENTIFIER_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # z/OS names: a job or program name, and a data set name of up to 44 characters without a
 # member. Upper case only; '#', '$' and '@' are national
@@ -1056,11 +1053,6 @@ def backend_from_doc(given: Mapping[str, Any], most: int = AGENT_TEMPLATES_DEFAU
     return SplunkBackend(**doc)
 
 
-def limit_defaults(mode: str) -> dict[str, float]:
-    """The limits a file that leaves them out gets, for the caller mode it is served in."""
-    return {**LIMIT_DEFAULTS, **(BEARER_LIMIT_DEFAULTS if mode == "bearer" else {})}
-
-
 def checked_backend(config: GatewayConfig, most: int) -> SplunkBackend:
     """The `backend` section, and what holds between it and the limits."""
     backend = backend_from_config(config, most)
@@ -1072,9 +1064,9 @@ def checked_backend(config: GatewayConfig, most: int) -> SplunkBackend:
     return backend
 
 
-def backend_from_document(doc: object, mode: str, most: int) -> SplunkBackend:
-    """The whole file as the gateway takes it at its start in `mode`, or the GatewayConfigError it
+def backend_from_document(doc: object, most: int) -> SplunkBackend:
+    """The whole file as the gateway takes it at its start, or the GatewayConfigError it
     stops with. What only the running pod can see is not checked here: its secrets, the site names,
     the Splunk server and the macros."""
     return checked_backend(config_from_document(
-        doc, GATEWAY, require_auth=mode == "oidc", limit_defaults=limit_defaults(mode)), most)
+        doc, GATEWAY, limit_defaults=LIMIT_DEFAULTS), most)

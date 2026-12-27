@@ -1544,7 +1544,7 @@ def test_the_row_with_nothing_read_finds_the_splunk_limit_spent_however_long_the
     from rosetta.gateways import common
 
     now = [1000.0]
-    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": lambda: now[0]})
+    monkeypatch.setattr(common.CallLimiter.__init__, "__kwdefaults__", {"clock": lambda: now[0]})
 
     class Slow(Scripted):
         async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
@@ -1608,7 +1608,7 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
         now[0] += 61.0
         return now[0]
 
-    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": clock})
+    monkeypatch.setattr(common.CallLimiter.__init__, "__kwdefaults__", {"clock": clock})
     blocks: list[str] = []
     for cls in (live_state.ZosObservation, gitlab_tool.GitLabObservation):
         def recorded(self, budget, escape=lambda text: text, _real=cls.prompt_block):

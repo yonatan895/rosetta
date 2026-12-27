@@ -46,7 +46,7 @@ from tests.test_answer_tools import (
     _splunk_obs,
     _splunk_settings,
 )
-from tests.test_gateway_splunk import AGENT_SECRET, BEARER, TAG, _agent_env, _agent_run, _listed
+from tests.test_gateway_splunk import AGENT_SECRET, TAG, _agent_env, _agent_run, _listed
 
 ZONE = "EST5EDT,M3.2.0,M11.1.0"
 CATALOGUE: dict[str, Any] = {
@@ -350,11 +350,10 @@ def _step(ago_s: int, **fields: str) -> dict[str, Any]:
     return {**event, "_raw": " ".join(map(str, fields.values()))}
 
 
-def test_only_a_gateway_with_a_catalogue_offers_the_search_and_only_to_the_agent(tmp_path: Path) -> None:
+def test_only_a_gateway_with_a_catalogue_offers_the_search(tmp_path: Path) -> None:
     with_one, _ = _gateway(tmp_path, [])
     agent = {"Authorization": f"Bearer {AGENT_SECRET}"}
     assert "splunk_explore" in _listed(with_one.app, agent)
-    assert "splunk_explore" not in _listed(with_one.app, {"Authorization": f"Bearer {BEARER}"})
     without = splunk.build_gateway(_agent_env(tmp_path), transport=FakeSplunkMcp().transport())
     assert "splunk_explore" not in _listed(without.app, agent)
 
