@@ -856,6 +856,7 @@ def test_a_task_that_began_with_the_only_account_of_its_system_goes_on_with_that
                                line(call("run_test", {"test": "all together"})), line(text="Done.")), **zos(lambda: "KEYS"))
     two_teams(rig, ["pay"], BOTH)
     assert rig.play(lambda rig: rig.order("new", text=GOAL, system="SYSA", groups=("billers",))) == ["proposes"]
+    assert [body["source"] for body in of(rig.rows(), "read") if body["tool"] == "dataset_read"] == ["zos SYSA as pay"], "the account too, while there is only one"
 
     async def until_a_run_is_at_work() -> None:
         async with asyncio.timeout(20), rig.working():
