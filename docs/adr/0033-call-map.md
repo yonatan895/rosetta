@@ -13,7 +13,7 @@
 2. **It opens no program that the reader could not.** Each one goes through the checks of `zos_program_text`: the connector's lists where it has them, else z/OS alone, with a caller and
    [the limit of refused names](../deploy.md#zos-no-lists). There is no list of programs or libraries that it leaves out. New is that it lists the members of the libraries named, also where
    `member_list` is not offered; the map tells of a list only whether a program that is called stands in it.
-3. **Where a program is looked for.** In the libraries that the request names, up to 8, and in the first program's own, in that order. The map cannot know the STEPLIB or the link list
+3. **Where a program is looked for.** In the first program's own library, then in those that the request names, up to 8, in their order; where the request names the first one too, in that order alone. The map cannot know the STEPLIB or the link list
    of a job, and names the libraries it was given and those it did not search. It lists each library once and reads only what stands in the list; of a list that was cut it asks for the one
    name, in the same session.
 
@@ -26,7 +26,7 @@
    found behind a library that could not be searched.
 
    "Called by" counts the programs of this map, with `?` where no certain call leads there. A call that is not followed stays in the map, with the reason, and a section that was not read to
-   its end is named. A map that left anything out reads `truncated`.
+   its end is named. A map that was cut, by a limit, the time or a refusal over FTP, reads `truncated`. A library that z/OS did not give is named at the top, and alone does not make it so.
 6. **What a program does not hold** is not guessed: DB2 tables stand in the DBRM and in DB2, so the map gives the DBRM. The run-time libraries, CICS and DB2 are named on one line and not followed.
 
 *Refused:* a stored map of the whole site (it would be old, and shared between people with different rights); reading in several sessions at once (the site's limit of sessions is for
