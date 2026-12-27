@@ -921,33 +921,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
 
     # --- Team tools: Splunk gateway (default OFF) ---
     OperatorKey(
-        "TEAM_MODEL_EGRESS_CIDRS", _SEC_TEAM, "str", "",
-        "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's Team model: set, the Team model is on and "
-        "Open WebUI calls the gateways itself; empty, only the agent calls them (then tool research must list a tool of each).",
-        _EX_MAP, helm_path="teamTools.model.egress.cidrs",
-        acts_with="SPLUNK_GATEWAY_ENABLED|GITLAB_GATEWAY_ENABLED", form="cidrs", lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "TEAM_MODEL_EGRESS_PORT", _SEC_TEAM, "int", 443,
-        "TCP port of the LiteLLM endpoint for Open WebUI's team model egress (1..65535).",
-        _EX_MAP, helm_path="teamTools.model.egress.port", min_value=1, max_value=65535,
-        acts_with="SPLUNK_GATEWAY_ENABLED|GITLAB_GATEWAY_ENABLED TEAM_MODEL_EGRESS_CIDRS", form="port", lifecycle="site-fact",
-    ),
-    OperatorKey(
         "SPLUNK_GATEWAY_ENABLED", _SEC_TEAM, "bool", False,
-        "Deploy the Splunk gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
+        "Deploy the Splunk gateway, which the agent searches through (requires a Splunk tool in TOOL_RESEARCH_TOOLS).",
         _EX_MAP, helm_path="teamTools.splunk.enabled",
         lifecycle="switch",
     ),
     OperatorKey(
-        "SPLUNK_GATEWAY_AUTH_MODE", _SEC_TEAM, "enum", "oidc",
-        "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0015 B2).",
-        _EX_MAP, helm_path="teamTools.splunk.authMode", allowed_values=("oidc", "bearer"),
-        lifecycle="interlock",
-    ),
-    OperatorKey(
         "SPLUNK_GATEWAY_SECRET", _SEC_TEAM, "secret-ref", "",
-        "Operator-created Secret name: splunk-mcp-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
+        "Operator-created Secret name, data key splunk-mcp-token.",
         _EX_MAP, helm_path="teamTools.splunk.secretName",
         lifecycle="site-fact",
     ),
@@ -976,18 +957,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         form="port", lifecycle="site-fact",
     ),
     OperatorKey(
-        "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM, "str", "",
-        "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
-        _EX_MAP, helm_path="teamTools.splunk.idpEgress.cidrs",
-        acts_with="SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_AUTH_MODE=oidc", form="cidrs", lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "SPLUNK_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM, "int", 443,
-        "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
-        _EX_MAP, helm_path="teamTools.splunk.idpEgress.port", min_value=1, max_value=65535,
-        acts_with="SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_AUTH_MODE=oidc", form="port", lifecycle="site-fact",
-    ),
-    OperatorKey(
         "SPLUNK_GATEWAY_CPU_REQUEST", _SEC_TEAM, "str", "50m",
         "Site sizing override for the gateway container CPU request.",
         _EX_MAP, helm_path="teamTools.splunk.resources.requests.cpu",
@@ -1012,22 +981,16 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         form="bytes", lifecycle="capacity",
     ),
 
-    # --- Team tools: GitLab gateway (default OFF; shares the Team model keys above) ---
+    # --- Team tools: GitLab gateway (default OFF) ---
     OperatorKey(
         "GITLAB_GATEWAY_ENABLED", _SEC_TEAM_GITLAB, "bool", False,
-        "Deploy the read-only GitLab gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
+        "Deploy the GitLab gateway, which the agent reads through (requires a GitLab tool in TOOL_RESEARCH_TOOLS).",
         _EX_MAP, helm_path="teamTools.gitlab.enabled",
         lifecycle="switch",
     ),
     OperatorKey(
-        "GITLAB_GATEWAY_AUTH_MODE", _SEC_TEAM_GITLAB, "enum", "oidc",
-        "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0014 B1).",
-        _EX_MAP, helm_path="teamTools.gitlab.authMode", allowed_values=("oidc", "bearer"),
-        lifecycle="interlock",
-    ),
-    OperatorKey(
         "GITLAB_GATEWAY_SECRET", _SEC_TEAM_GITLAB, "secret-ref", "",
-        "Operator-created Secret name: gitlab-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
+        "Operator-created Secret name, data key gitlab-token.",
         _EX_MAP, helm_path="teamTools.gitlab.secretName",
         lifecycle="site-fact",
     ),
@@ -1054,18 +1017,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TCP port of the GitLab HTTPS endpoint for the gateway egress (1..65535).",
         _EX_MAP, helm_path="teamTools.gitlab.gitlabEgress.port", min_value=1, max_value=65535,
         form="port", lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
-        "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
-        _EX_MAP, helm_path="teamTools.gitlab.idpEgress.cidrs",
-        acts_with="GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_AUTH_MODE=oidc", form="cidrs", lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "GITLAB_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
-        "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
-        _EX_MAP, helm_path="teamTools.gitlab.idpEgress.port", min_value=1, max_value=65535,
-        acts_with="GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_AUTH_MODE=oidc", form="port", lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CPU_REQUEST", _SEC_TEAM_GITLAB, "str", "50m",
@@ -1344,7 +1295,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="toolResearch.auditKey.key",
         form="data key", lifecycle="derived",
     ),
-    # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's second caller, and the site
+    # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's one caller, and the site
     # names of the gateway's fixed SMF templates. No default: unset, a source's templates are
     # not offered; the names are site facts, so no refusal shows them.
     OperatorKey(
@@ -1398,7 +1349,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         exit_evidence="no site's airgap.env sets it",
         review_by="2027-06-01",
     ),
-    # The GitLab tools (ADR-0017 D4): the agent as the GitLab gateway's second caller.
+    # The GitLab tools (ADR-0017 D4): the agent as the GitLab gateway's one caller.
     OperatorKey(
         "TOOL_RESEARCH_GITLAB_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
         "Operator-created Secret name holding the agent's own bearer for the GitLab gateway (key agent-secret, at "

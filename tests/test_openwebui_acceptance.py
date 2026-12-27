@@ -1395,7 +1395,6 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
                     break
             time.sleep(0.1)
         config = json.loads((ROOT / "deploy" / "gateways" / "splunk-gateway.example.json").read_text())
-        config.pop("auth")
         config["backend"].update(base_url=f"https://localhost:{port}", ca_file=str(pki / "ca.crt"))
         path = tmp_path / "gateway.json"
         path.write_text(json.dumps(config))

@@ -3115,7 +3115,7 @@ def gitlabbing(tools, monkeypatch, tmp_path):
 
 def test_tool_research_reads_a_gitlab_file_through_its_gateway_as_an_untrusted_observation(gitlabbing, caplog):
     """ADR-0017 D4, D5, D7, C9: the planner names a project and a file; the agent reads it as the
-    gateway's second caller with the turn's tag; the text reaches the answer prompt in the GitLab
+    gateway's caller with the turn's tag; the text reaches the answer prompt in the GitLab
     frame under the GitLab protocol; the ledger names the target; the turn and the chat's next
     turn are never recorded; the audit line names the tool, never the project or the path."""
     import logging

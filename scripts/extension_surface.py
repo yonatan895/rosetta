@@ -97,14 +97,6 @@ MAXIMAL_INPUT = {
     "OPENWEBUI_OIDC_CLIENT_ID": "client", "OPENWEBUI_OIDC_ALLOWED_ROLES": "users",
     "OPENWEBUI_OIDC_ADMIN_ROLES": "admins", "OPENWEBUI_IDP_EGRESS_CIDRS": "192.0.2.0/24",
     "OPENWEBUI_RATINGS_ENABLED": "true",
-    "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_SECRET": "splunk",
-    "SPLUNK_TOOL_GROUPS": "splunk-users,admins", "GITLAB_TOOL_GROUPS": "gitlab-users,admins",
-    "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",
-    "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "192.0.2.20/32", "SPLUNK_GATEWAY_IDP_EGRESS_PORT": "443",
-    "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_SECRET": "gitlab",
-    "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.40/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
-    "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "192.0.2.20/32", "GITLAB_GATEWAY_IDP_EGRESS_PORT": "443",
-    "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "TEAM_MODEL_EGRESS_PORT": "443",
     "LLM_BASE_URL": "http://llm.example.invalid/v1", "LLM_MODEL_REASONING": "reasoner",
     "AIRGAP_MODELS": ('{"keys": ["LLM_MODEL_REASONING"], "models": [{"id": "reasoner", "label": "Reasoner", "settings": {}}, '
                       '{"id": "second", "label": "Second", "settings": {"LLM_MODEL_REASONING": "second"}}]}'),
@@ -136,8 +128,8 @@ MAXIMAL_INPUT = {
 }
 
 
-# z/OS reads (ADR-0012) refuse extra agent namespaces, so a second input turns them off
-# and selects every z/OS block.
+# The live sources (ADR-0012, ADR-0017 D4) refuse extra agent namespaces, so a second input turns
+# them off and selects every block of z/OS and of the gateways.
 ZOS_INPUT = {
     "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "",
     "ZOS_READ_ENABLED": "true", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos",
@@ -150,18 +142,22 @@ ZOS_INPUT = {
     "ZOS_FTP_ENCODING": "latin-1", "ZOS_BRIDGE_NODES": "worker-a",
     "ZOS_FTP_DATASET_FORM": "'{dsn}'", "ZOS_FTP_MEMBER_FORM": "'{dsn}({member})'",
     "ZOS_FTP_MAX_SESSIONS": "2",
-    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+    "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,read_file,splunk_search",
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
-    # splunk_search's keys, written whenever set (the tool itself is not listed: the mapper refuses
-    # it until ADR-0017 D6's deadline can be set): the agent's own gateway Secret, the paced-check
-    # record and every SMF source's site names.
+    # splunk_search's keys: the agent's own gateway Secret, the record and the deadline of ADR-0017 D6,
+    # and every SMF source's site names.
     "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true",
     "TOOL_RESEARCH_SPLUNK_SMF30": ("index=main,sourcetype=s,retention_days=1,job=a,step=b,procstep=c,program=d,"
                                    "completion=e,abend=f,subtype=g"),
     "TOOL_RESEARCH_SPLUNK_SMF14_15": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
     "TOOL_RESEARCH_SPLUNK_SMF62_64": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
-    # The agent's own GitLab gateway Secret, written whenever set (no GitLab read listed).
+    "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301",
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+    "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk",
+    "SPLUNK_TOOL_GROUPS": "splunk-users,admins", "GITLAB_TOOL_GROUPS": "gitlab-users,admins",
+    "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",
+    "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_SECRET": "gitlab",
+    "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.40/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
     # With z/OS reads on the entry's audit-tag key is the read's, named again.
     "TOOL_RESEARCH_AUDIT_SECRET": "zos-audit", "TOOL_RESEARCH_AUDIT_SECRET_KEY": "audit-key",
     # The mode's start-up bound: the mapper refuses the maximal input's 200 s with the mode on.

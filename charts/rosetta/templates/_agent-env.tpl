@@ -293,8 +293,8 @@
       name: {{ . }}
 {{- end }}
 {{- if include "rosetta.toolResearchSplunk" . }}
-# splunk_search (ADR-0017 D4): the agent is the Splunk gateway's second caller,
-# with a bearer of its own, never Open WebUI's.
+# splunk_search (ADR-0017 D4): the agent is the Splunk gateway's one caller,
+# with a bearer of its own.
 - name: TOOL_RESEARCH_SPLUNK_URL
   value: "http://rag-splunk-gateway:8080"
 - name: TOOL_RESEARCH_SPLUNK_SECRET
@@ -305,7 +305,7 @@
 {{- end }}
 {{- if include "rosetta.toolResearchGitlab" . }}
 # The GitLab tools (ADR-0017 D4): the agent is the GitLab gateway's
-# second caller, with a bearer of its own, never Open WebUI's.
+# one caller, with a bearer of its own.
 - name: TOOL_RESEARCH_GITLAB_URL
   value: "http://rag-gitlab-gateway:8080"
 - name: TOOL_RESEARCH_GITLAB_SECRET

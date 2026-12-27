@@ -1,13 +1,5 @@
 {
   "gateway": "splunk",
-  "auth": {
-    "issuer": "https://idp.example.invalid/adfs",
-    "audience": "urn:splunk",
-    "jwks_url": "https://idp.example.invalid/keys",
-    "allowed_groups": [
-      "splunk-users"
-    ]
-  },
   "backend": {
     "base_url": "https://splunk.example.invalid:8089",
     "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt",

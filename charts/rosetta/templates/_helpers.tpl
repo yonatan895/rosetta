@@ -380,15 +380,8 @@ true
 
 
 {{/*
-Team-tool gateways (ADR-0010): one switch helper per gateway; teamGateways
-lists the enabled ones as JSON specs that the shared templates range over.
-*/}}
-{{- define "rosetta.splunkGatewayConfigPath" -}}/etc/mainframe-rag/splunk-gateway{{- end -}}
-
-{{/*
 Who may use a live source (docs/agent.md#tool-groups): the operator's *_TOOL_GROUPS tunable, as a
-JSON list. The agent permits a source to these groups only, and a Team model's tool server is
-granted to them. Refused here: a source that is on with no group named, an Open WebUI admin role
+JSON list. The agent permits a source to these groups only. Refused here: a source that is on with no group named, an Open WebUI admin role
 outside the groups (an admin can install code in that pod), and no signed group statement, without
 which the agent permits nobody. Sign-in may be wider. Messages name keys, never groups or roles.
 Arguments: root (the chart context), source (zos, splunk or gitlab), switch (its enabling value).
@@ -437,213 +430,65 @@ true
 {{- end -}}
 {{- end -}}
 
-{{- define "rosetta.splunkGatewayEnabled" -}}
-{{- $t := .Values.teamTools | default dict -}}
-{{- $s := $t.splunk | default dict -}}
+{{/*
+The gateways between the agent and Splunk or GitLab (ADR-0015, ADR-0014). The agent is the one
+caller of each. "true" while gateway `name` (splunk or gitlab) is on; refused here: a gateway
+without its inputs, without a tool that reads through it, or with a configuration that is not tied
+to this render (the gateway checks the rest at start; exit 2 names the key).
+Arguments: root (the chart context), name.
+*/}}
+{{- define "rosetta.gatewayEnabled" -}}
+{{- $v := .root.Values -}}
+{{- $name := .name -}}
+{{- $at := printf "teamTools.%s" $name -}}
+{{- $s := get ($v.teamTools | default dict) $name | default dict -}}
 {{- if $s.enabled -}}
-{{- if not .Values.openwebui.enabled -}}
-{{- fail "teamTools.splunk.enabled=true requires openwebui.enabled=true: the gateway is offered only through an Open WebUI Team model (ADR-0010 TD1)" -}}
+{{- $off := printf "leave the gateway off (%s_GATEWAY_ENABLED=false in airgap.env)" (upper $name) -}}
+{{- if not $v.openwebui.enabled -}}
+{{- fail (printf "%s.enabled=true requires openwebui.enabled=true: the agent permits a source by the user's groups, which Open WebUI states (docs/agent.md#tool-groups)" $at) -}}
 {{- end -}}
-{{- $mode := $s.authMode | default "" -}}
-{{- if not (has $mode (list "oidc" "bearer")) -}}
-{{- fail "teamTools.splunk.authMode must be oidc or bearer" -}}
+{{- $_ := include "rosetta.toolGroups" (dict "root" .root "source" $name "switch" (printf "%s.enabled" $at)) -}}
+{{- if not (get (fromJson (include "rosetta.toolsBySource" .root)) $name) -}}
+{{- fail (printf "%s.enabled=true without a tool in toolResearch.tools that reads through it: the agent is the gateway's one caller (docs/deploy.md#tool-groups). List one (TOOL_RESEARCH_TOOLS in airgap.env), or %s" $at $off) -}}
 {{- end -}}
-{{- $groups := include "rosetta.toolGroups" (dict "root" . "source" "splunk" "switch" "teamTools.splunk.enabled") | fromJsonArray -}}
-{{- $model := $t.model | default dict -}}
+{{- $egress := get $s (printf "%sEgress" $name) | default dict -}}
 {{- $missing := list -}}
-{{- if not $s.secretName }}{{ $missing = append $missing "teamTools.splunk.secretName" }}{{ end -}}
-{{- if not ($s.config | default "" | trim) }}{{ $missing = append $missing "teamTools.splunk.config" }}{{ end -}}
-{{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.splunk.caBundle" }}{{ end -}}
-{{- if not ($s.splunkEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.splunk.splunkEgress.cidrs" }}{{ end -}}
-{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.splunk.idpEgress.cidrs" }}{{ end -}}
-{{- /* The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none. */ -}}
-{{- $listed := (.Values.toolResearch | default dict).tools | default list -}}
-{{- if not (or ($model.egress | default dict).cidrs (has "splunk_search" $listed)) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
-{{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
-{{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
-{{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
+{{- if not $s.secretName }}{{ $missing = append $missing (printf "%s.secretName" $at) }}{{ end -}}
+{{- if not ($s.config | default "" | trim) }}{{ $missing = append $missing (printf "%s.config" $at) }}{{ end -}}
+{{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing (printf "%s.caBundle" $at) }}{{ end -}}
+{{- if not $egress.cidrs }}{{ $missing = append $missing (printf "%s.%sEgress.cidrs" $at $name) }}{{ end -}}
+{{- if not $v.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
 {{- if $missing -}}
-{{- fail (printf "teamTools.splunk.enabled=true but required inputs are missing: %s. Set them, or leave the gateway off (SPLUNK_GATEWAY_ENABLED=false in airgap.env)." (join ", " $missing)) -}}
+{{- fail (printf "%s.enabled=true but required inputs are missing: %s. Set them, or %s." $at (join ", " $missing) $off) -}}
 {{- end -}}
-{{- $shape := list -}}
-{{- if not ($s.splunkEgress | default dict).port }}{{ $shape = append $shape "teamTools.splunk.splunkEgress.port" }}{{ end -}}
-{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).port) }}{{ $shape = append $shape "teamTools.splunk.idpEgress.port" }}{{ end -}}
-{{- if not ($model.egress | default dict).port }}{{ $shape = append $shape "teamTools.model.egress.port" }}{{ end -}}
-{{- if not ($model.apiKeySecretKey | default "") }}{{ $shape = append $shape "teamTools.model.apiKeySecretKey" }}{{ end -}}
-{{- if $shape -}}
-{{- fail (printf "Team-tool settings must not be empty or null: %s (a null port would open the egress rule to every TCP port)." (join ", " $shape)) -}}
-{{- end -}}
-{{- /* ADR-0010 TD3: the Team model reads Open WebUI's own per-leg key, never the
-shared key or another leg's. */ -}}
-{{- if has ($model.apiKeySecretKey | default "") (compact (list .Values.gateway.apiKeySecretKey "llm-api-key" "embed-api-key" "rerank-api-key" "context-llm-api-key")) -}}
-{{- fail "teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared gateway.apiKeySecretKey or another model leg's key" -}}
-{{- end -}}
-{{- if and .Values.gateway.caConfigMapName (.Values.openwebui.oidc | default dict).caBundle -}}
-{{- fail "teamTools.splunk.enabled=true with gateway.caConfigMapName: Open WebUI then trusts that complete bundle to reach LiteLLM, so put the IdP CA into it and leave openwebui.oidc.caBundle unset (OPENWEBUI_IDP_CA_FILE)" -}}
+{{- if not $egress.port -}}
+{{- fail (printf "Team-tool settings must not be empty or null: %s.%sEgress.port (a null port would open the egress rule to every TCP port)." $at $name) -}}
 {{- end -}}
 {{- if not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $s.caBundle)) -}}
-{{- fail "teamTools.splunk.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" -}}
+{{- fail (printf "%s.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" $at) -}}
 {{- end -}}
-{{- /* The configuration is the site's file; the chart checks only what ties it
-to this render. The gateway checks the rest at start (exit 2 names the key). */ -}}
 {{- $cfg := fromJson (toString $s.config) -}}
 {{- if or (not (kindIs "map" $cfg)) (hasKey $cfg "Error") -}}
-{{- fail "teamTools.splunk.config must be one JSON object (the gateway configuration file); the value is not shown" -}}
+{{- fail (printf "%s.config must be one JSON object (the gateway configuration file); the value is not shown" $at) -}}
 {{- end -}}
-{{- if ne (toString $cfg.gateway) "splunk" -}}
-{{- fail "teamTools.splunk.config: key gateway must be \"splunk\"" -}}
+{{- if ne (toString $cfg.gateway) $name -}}
+{{- fail (printf "%s.config: key gateway must be %q" $at $name) -}}
 {{- end -}}
 {{- $backend := $cfg.backend | default dict -}}
 {{- if not (kindIs "map" $backend) }}{{ $backend = dict }}{{ end -}}
-{{- if ne (toString $backend.ca_file) (printf "%s/ca-bundle.crt" (include "rosetta.splunkGatewayConfigPath" .)) -}}
-{{- fail (printf "teamTools.splunk.config: backend.ca_file must be %s/ca-bundle.crt, where the chart mounts teamTools.splunk.caBundle" (include "rosetta.splunkGatewayConfigPath" .)) -}}
-{{- end -}}
-{{- if and (eq $mode "oidc") (not $cfg.auth) -}}
-{{- fail "teamTools.splunk.config: key auth is required in oidc mode" -}}
-{{- end -}}
-{{- if eq $mode "oidc" -}}
-{{- range $name := (($cfg.auth).allowed_groups | default list) -}}
-{{- if not (has (toString $name) $groups) -}}
-{{- fail "teamTools.splunk.config: auth.allowed_groups must name only groups of tunables.agent.SPLUNK_TOOL_GROUPS: the gateway would admit others by their own token; names are not shown" -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- with $cfg.token_exchange -}}
-{{- if ne (toString (. | default dict).client_secret_env) "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
-{{- fail "teamTools.splunk.config: token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET (the chart feeds it from the Secret's token-exchange-client-secret)" -}}
-{{- end -}}
+{{- $ca := printf "%s/ca-bundle.crt" (include "rosetta.gatewayConfigPath" $name) -}}
+{{- if ne (toString $backend.ca_file) $ca -}}
+{{- fail (printf "%s.config: backend.ca_file must be %s, where the chart mounts %s.caBundle" $at $ca $at) -}}
 {{- end -}}
 true
 {{- end -}}
 {{- end -}}
 
-{{- define "rosetta.gitlabGatewayConfigPath" -}}/etc/mainframe-rag/gitlab-gateway{{- end -}}
+{{- define "rosetta.gatewayConfigPath" -}}/etc/mainframe-rag/{{ . }}-gateway{{- end -}}
 
-{{- define "rosetta.gitlabGatewayEnabled" -}}
-{{- $t := .Values.teamTools | default dict -}}
-{{- $s := $t.gitlab | default dict -}}
-{{- if $s.enabled -}}
-{{- if not .Values.openwebui.enabled -}}
-{{- fail "teamTools.gitlab.enabled=true requires openwebui.enabled=true: the gateway is offered only through an Open WebUI Team model (ADR-0010 TD1)" -}}
-{{- end -}}
-{{- $mode := $s.authMode | default "" -}}
-{{- if not (has $mode (list "oidc" "bearer")) -}}
-{{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
-{{- end -}}
-{{- $groups := include "rosetta.toolGroups" (dict "root" . "source" "gitlab" "switch" "teamTools.gitlab.enabled") | fromJsonArray -}}
-{{- $model := $t.model | default dict -}}
-{{- $missing := list -}}
-{{- if not $s.secretName }}{{ $missing = append $missing "teamTools.gitlab.secretName" }}{{ end -}}
-{{- if not ($s.config | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.config" }}{{ end -}}
-{{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.caBundle" }}{{ end -}}
-{{- if not ($s.gitlabEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.gitlab.gitlabEgress.cidrs" }}{{ end -}}
-{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.gitlab.idpEgress.cidrs" }}{{ end -}}
-{{- /* The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none. */ -}}
-{{- if not (or ($model.egress | default dict).cidrs (fromJson (include "rosetta.toolsBySource" .)).gitlab) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
-{{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
-{{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
-{{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
-{{- if $missing -}}
-{{- fail (printf "teamTools.gitlab.enabled=true but required inputs are missing: %s. Set them, or leave the gateway off (GITLAB_GATEWAY_ENABLED=false in airgap.env)." (join ", " $missing)) -}}
-{{- end -}}
-{{- $shape := list -}}
-{{- if not ($s.gitlabEgress | default dict).port }}{{ $shape = append $shape "teamTools.gitlab.gitlabEgress.port" }}{{ end -}}
-{{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).port) }}{{ $shape = append $shape "teamTools.gitlab.idpEgress.port" }}{{ end -}}
-{{- if not ($model.egress | default dict).port }}{{ $shape = append $shape "teamTools.model.egress.port" }}{{ end -}}
-{{- if not ($model.apiKeySecretKey | default "") }}{{ $shape = append $shape "teamTools.model.apiKeySecretKey" }}{{ end -}}
-{{- if $shape -}}
-{{- fail (printf "Team-tool settings must not be empty or null: %s (a null port would open the egress rule to every TCP port)." (join ", " $shape)) -}}
-{{- end -}}
-{{- /* ADR-0010 TD3: the Team model reads Open WebUI's own per-leg key, never the
-shared key or another leg's. */ -}}
-{{- if has ($model.apiKeySecretKey | default "") (compact (list .Values.gateway.apiKeySecretKey "llm-api-key" "embed-api-key" "rerank-api-key" "context-llm-api-key")) -}}
-{{- fail "teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared gateway.apiKeySecretKey or another model leg's key" -}}
-{{- end -}}
-{{- if and .Values.gateway.caConfigMapName (.Values.openwebui.oidc | default dict).caBundle -}}
-{{- fail "teamTools.gitlab.enabled=true with gateway.caConfigMapName: Open WebUI then trusts that complete bundle to reach LiteLLM, so put the IdP CA into it and leave openwebui.oidc.caBundle unset (OPENWEBUI_IDP_CA_FILE)" -}}
-{{- end -}}
-{{- if not (regexMatch "^\\s*(-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----\\s*)+$" (toString $s.caBundle)) -}}
-{{- fail "teamTools.gitlab.caBundle must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" -}}
-{{- end -}}
-{{- /* The configuration is the site's file; the chart checks only what ties it
-to this render. The gateway checks the rest at start (exit 2 names the key). */ -}}
-{{- $cfg := fromJson (toString $s.config) -}}
-{{- if or (not (kindIs "map" $cfg)) (hasKey $cfg "Error") -}}
-{{- fail "teamTools.gitlab.config must be one JSON object (the gateway configuration file); the value is not shown" -}}
-{{- end -}}
-{{- if ne (toString $cfg.gateway) "gitlab" -}}
-{{- fail "teamTools.gitlab.config: key gateway must be \"gitlab\"" -}}
-{{- end -}}
-{{- $backend := $cfg.backend | default dict -}}
-{{- if not (kindIs "map" $backend) }}{{ $backend = dict }}{{ end -}}
-{{- if ne (toString $backend.ca_file) (printf "%s/ca-bundle.crt" (include "rosetta.gitlabGatewayConfigPath" .)) -}}
-{{- fail (printf "teamTools.gitlab.config: backend.ca_file must be %s/ca-bundle.crt, where the chart mounts teamTools.gitlab.caBundle" (include "rosetta.gitlabGatewayConfigPath" .)) -}}
-{{- end -}}
-{{- if and (eq $mode "oidc") (not $cfg.auth) -}}
-{{- fail "teamTools.gitlab.config: key auth is required in oidc mode" -}}
-{{- end -}}
-{{- if eq $mode "oidc" -}}
-{{- range $name := (($cfg.auth).allowed_groups | default list) -}}
-{{- if not (has (toString $name) $groups) -}}
-{{- fail "teamTools.gitlab.config: auth.allowed_groups must name only groups of tunables.agent.GITLAB_TOOL_GROUPS: the gateway would admit others by their own token; names are not shown" -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- with $cfg.token_exchange -}}
-{{- if ne (toString (. | default dict).client_secret_env) "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
-{{- fail "teamTools.gitlab.config: token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET (the chart feeds it from the Secret's token-exchange-client-secret)" -}}
-{{- end -}}
-{{- end -}}
-true
-{{- end -}}
-{{- end -}}
+{{- define "rosetta.splunkGatewayEnabled" -}}{{ include "rosetta.gatewayEnabled" (dict "root" . "name" "splunk") }}{{- end -}}
 
-{{- define "rosetta.teamGateways" -}}
-{{- $out := list -}}
-{{- if include "rosetta.splunkGatewayEnabled" . -}}
-{{- $s := .Values.teamTools.splunk -}}
-{{- $out = append $out (dict
-  "name" "splunk"
-  "title" "Splunk"
-  "description" "Read-only Splunk searches from site templates (team gateway)"
-  "module" "rosetta.gateways.splunk"
-  "configPath" (include "rosetta.splunkGatewayConfigPath" .)
-  "authMode" $s.authMode
-  "authModeEnv" "SPLUNK_AUTH_MODE"
-  "tokenEnv" "SPLUNK_MCP_TOKEN"
-  "tokenKey" "splunk-mcp-token"
-  "bearerEnv" "SPLUNK_GATEWAY_BEARER_SECRET"
-  "exchangeEnv" "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
-  "secretName" $s.secretName
-  "config" $s.config
-  "caBundle" $s.caBundle
-  "backendEgress" $s.splunkEgress
-  "idpEgress" $s.idpEgress
-  "resources" $s.resources) -}}
-{{- end -}}
-{{- if include "rosetta.gitlabGatewayEnabled" . -}}
-{{- $s := .Values.teamTools.gitlab -}}
-{{- $out = append $out (dict
-  "name" "gitlab"
-  "title" "GitLab"
-  "description" "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"
-  "module" "rosetta.gateways.gitlab"
-  "configPath" (include "rosetta.gitlabGatewayConfigPath" .)
-  "authMode" $s.authMode
-  "authModeEnv" "GITLAB_AUTH_MODE"
-  "tokenEnv" "GITLAB_TOKEN"
-  "tokenKey" "gitlab-token"
-  "bearerEnv" "GITLAB_GATEWAY_BEARER_SECRET"
-  "exchangeEnv" "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
-  "secretName" $s.secretName
-  "config" $s.config
-  "caBundle" $s.caBundle
-  "backendEgress" $s.gitlabEgress
-  "idpEgress" $s.idpEgress
-  "resources" $s.resources) -}}
-{{- end -}}
-{{- toJson $out -}}
-{{- end -}}
+{{- define "rosetta.gitlabGatewayEnabled" -}}{{ include "rosetta.gatewayEnabled" (dict "root" . "name" "gitlab") }}{{- end -}}
 
 {{/*
 The one owner of the chart's z/OS render refusals (ADR-0012 D3-D7); messages name keys,
@@ -956,8 +801,8 @@ true
 {{/*
 splunk_search's render guards (ADR-0017 D4), the mapper's in model_config.tool_research_config
 in the same order; messages name keys and rules, never values (the SMF names are site facts).
-The agent is the Splunk gateway's second caller: the gateway is deployed, the agent has a
-bearer Secret of its own (never Open WebUI's, the mode's or a z/OS read's), the gateway's
+The agent is the Splunk gateway's one caller: the gateway is deployed, the agent has a
+bearer Secret of its own (never the gateway's, the mode's or a z/OS read's), the gateway's
 fixed SMF templates have their site names (no default) on indexes the gateway may search
 (it refuses to start otherwise). Who may use the tool is SPLUNK_TOOL_GROUPS, which the
 gateway's own guard requires (rosetta.toolGroups). Renders nothing.
@@ -968,7 +813,7 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- $team := (.Values.teamTools | default dict).splunk | default dict -}}
 {{- $z := .Values.zosRead | default dict -}}
 {{- if not (include "rosetta.splunkGatewayEnabled" .) -}}
-{{- fail "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true: the tool reads through the Splunk gateway (ADR-0017 D4; ADR-0015). Deploy the gateway (SPLUNK_GATEWAY_ENABLED=true in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- /* ADR-0017 D4: the caller paths of ADR-0012 D3 guard (c) are closed for this tool too. */ -}}
 {{- $paths := "the agent's callers are limited to this namespace while it can search Splunk (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
@@ -980,7 +825,7 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- end -}}
 {{- $secret := toString ($s.secretName | default "") -}}
 {{- if not $secret -}}
-{{- fail "toolResearch.tools names splunk_search without toolResearch.splunk.secretName: the agent calls the Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_SPLUNK_SECRET in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names splunk_search without toolResearch.splunk.secretName: the agent calls the Splunk gateway with a bearer secret of its own (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_SPLUNK_SECRET in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- $others := list (toString ($team.secretName | default "")) (toString (($t.pipeSecret | default dict).secretName | default "")) (toString (($t.auditKey | default dict).secretName | default "")) (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString (($z.auditKey | default dict).secretName | default "")) -}}
 {{- if has $secret (compact $others) -}}
@@ -1081,9 +926,9 @@ true
 {{/*
 The GitLab reads' render guards (ADR-0017 D4), the mapper's in
 model_config.tool_research_config in the same order; messages name keys, never values. The
-agent is the GitLab gateway's second caller (ADR-0014 D4 as amended): the gateway is deployed,
+agent is the GitLab gateway's one caller (ADR-0014 D4 as amended): the gateway is deployed,
 the agent's callers are closed to this namespace, the agent has a bearer Secret of its own
-(never Open WebUI's, the Splunk tool's, the mode's or a z/OS read's) and sign-in roles are listed.
+(never the gateway's, the Splunk tool's, the mode's or a z/OS read's) and sign-in roles are listed.
 Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requires
 (rosetta.toolGroups). Renders nothing.
 */}}
@@ -1095,7 +940,7 @@ Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requi
 {{- $named := printf "toolResearch.tools names %s" $names.or.gitlab -}}
 {{- $remove := printf "or remove %s from TOOL_RESEARCH_TOOLS" $names.and.gitlab -}}
 {{- if not (include "rosetta.gitlabGatewayEnabled" .) -}}
-{{- fail (printf "%s without teamTools.gitlab.enabled=true: the tools read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Deploy the gateway (GITLAB_GATEWAY_ENABLED=true in airgap.env), %s" $named $remove) -}}
+{{- fail (printf "%s without teamTools.gitlab.enabled=true: the tools read through the GitLab gateway (ADR-0017 D4; ADR-0014). Deploy the gateway (GITLAB_GATEWAY_ENABLED=true in airgap.env), %s" $named $remove) -}}
 {{- end -}}
 {{- $paths := printf "the agent's callers are limited to this namespace while it can read GitLab (ADR-0017 D4; ADR-0012 D3 guard (c)); change it, %s" $remove -}}
 {{- if not .Values.networkPolicy.enabled -}}
@@ -1106,7 +951,7 @@ Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requi
 {{- end -}}
 {{- $secret := toString (($t.gitlab | default dict).secretName | default "") -}}
 {{- if not $secret -}}
-{{- fail (printf "%s without toolResearch.gitlab.secretName: the agent calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), %s" $named $remove) -}}
+{{- fail (printf "%s without toolResearch.gitlab.secretName: the agent calls the GitLab gateway with a bearer secret of its own (ADR-0017 D4). Create the Secret (key agent-secret) and set it (TOOL_RESEARCH_GITLAB_SECRET in airgap.env), %s" $named $remove) -}}
 {{- end -}}
 {{- $others := list (toString ($team.secretName | default "")) (toString (($t.splunk | default dict).secretName | default "")) (toString (($t.pipeSecret | default dict).secretName | default "")) (toString (($t.auditKey | default dict).secretName | default "")) (toString ($z.secretName | default "")) (toString (($z.bridgeToken | default dict).secretName | default "")) (toString (($z.pipeSecret | default dict).secretName | default "")) (toString (($z.auditKey | default dict).secretName | default "")) -}}
 {{- if has $secret (compact $others) -}}

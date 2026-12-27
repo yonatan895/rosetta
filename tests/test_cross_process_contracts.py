@@ -556,10 +556,8 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
             "gateway": {"apiKeySecretName": "gw-keys"},
             "route": {"timeoutSeconds": 400, "destinationCA": FAKE_CA},
             "teamTools": {
-                "model": {"egress": {"cidrs": ["198.51.100.1/32"], "port": 443}},
                 "splunk": {
                     "enabled": True,
-                    "authMode": "bearer",
                     "secretName": "splunk-gw-secret",
                     "config": splunk_cfg,
                     "caBundle": VALID_PEM_CA,
@@ -567,7 +565,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                 },
                 "gitlab": {
                     "enabled": True,
-                    "authMode": "bearer",
                     "secretName": "gitlab-gw-secret",
                     "config": gitlab_cfg,
                     "caBundle": VALID_PEM_CA,

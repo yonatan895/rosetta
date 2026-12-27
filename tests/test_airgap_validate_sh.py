@@ -34,7 +34,6 @@ from tests.helpers_airgap import (
 
 IMAGE_SHA = "b" * 40
 
-SPLUNK_GOOD_BEARER = "Ab0_-" * 7  # 35 characters of the allowed set
 GITLAB_GOOD_TOKEN = "glpat-Gt4_" * 4
 GROUP_STATEMENT = "Gs5_-" * 7
 ZOS_GOOD_TOKEN = "Zq7_-" * 7
@@ -44,8 +43,7 @@ TOOLS_GOOD_AGENT = "Sa7_-" * 8  # the agent's own bearer at a gateway
 # The values the namespace's Secrets hold, "<Secret>/<data key>". Every other key of a Secret is present, with nothing to read.
 _HELD = {
     "openobserve-credentials/root-user-email": "ops@example.test", "openobserve-credentials/root-user-password": "Test-pass1",
-    "rag-group-statement/statement-key": GROUP_STATEMENT, "splunk-gw/bearer-secret": SPLUNK_GOOD_BEARER,
-    "gitlab-gw/bearer-secret": SPLUNK_GOOD_BEARER, "gitlab-gw/gitlab-token": GITLAB_GOOD_TOKEN,
+    "rag-group-statement/statement-key": GROUP_STATEMENT, "gitlab-gw/gitlab-token": GITLAB_GOOD_TOKEN,
     "zos-bridge/bridge-token": ZOS_GOOD_TOKEN, "zos-pipe/pipe-secret": ZOS_GOOD_PIPE,
     "tools-pipe/pipe-secret": TOOLS_GOOD_ENTRY, "tools-splunk/agent-secret": TOOLS_GOOD_AGENT,
     "tools-gitlab/agent-secret": TOOLS_GOOD_AGENT,
@@ -242,11 +240,9 @@ def test_validate_with_every_optional_part_on_reports_each_and_shows_no_secret(t
     What such a user cannot see is said, not refused, and not called absent."""
     dry, live = _dry_then_live(tree, {
         **_splunk_on(tree, indexes=("idx_a",)), **_gitlab_on(tree), **_ZOS_ON, **_TOOLS_ON,
-        "TOOL_RESEARCH_SPLUNK_SMF30": ("index=idx_a,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,program=F2,"
-                                       "completion=F2,abend=F2,subtype=F2"),
         "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "fb-secret",
-        "GATEWAY_API_KEY_SECRET_KEY": "shared-key", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search,read_file,read_job_log",
-        "TOOL_RESEARCH_SPLUNK_SECRET": "tools-splunk", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+        "GATEWAY_API_KEY_SECRET_KEY": "shared-key", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search,splunk_search,read_file,read_job_log",
+        "TOOL_RESEARCH_AUDIT_SECRET": "",
         "METRICS_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true", "RERANK_ENDPOINT_ORDER": "rerank_first",
         # Two more spellings of the one boolean parser (model_config.parse_strict_bool).
         "CONTEXTUAL_EMBED_ENABLED": "YES", "LLM_STREAM": "no",
@@ -263,15 +259,11 @@ def test_validate_with_every_optional_part_on_reports_each_and_shows_no_secret(t
     assert "Open WebUI pin recorded; matches the chart\n" in dry.out
     assert "stand-in CA" not in live.out and "Namespace service CA readable (PEM bundle)" in live.out
     assert "ROUTE_DESTINATION_CA_FILE" not in dry.err + live.err
-    # The gateways. Bearer mode has no IdP egress, and the shared key that everything names does not stand in the way of Open WebUI's own.
-    assert ("Splunk gateway:    on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode, "
-            "Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
-            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in dry.out
-    assert ("GitLab gateway:    on: Deployment rag-gitlab-gateway (1 replica, agent image), bearer mode, "
-            "Secret gitlab-gw; permitted to the groups in GITLAB_TOOL_GROUPS; Team model on ") in dry.out
-    assert "IDP_EGRESS" not in dry.out
-    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in live.out
-    assert "GitLab gateway Secret 'gitlab-gw' has the keys bearer mode reads" in live.out
+    for title, name, token, egress in (("Splunk", "splunk", "splunk-mcp-token", "SPLUNK_EGRESS_CIDRS"),
+                                       ("GitLab", "gitlab", "gitlab-token", "GITLAB_GATEWAY_EGRESS_CIDRS")):
+        assert (f"{title} gateway:    on: Deployment rag-{name}-gateway (1 replica, agent image), Secret {name}-gw; only the "
+                f"agent calls it, for the groups in {name.upper()}_TOOL_GROUPS; egress only to DNS and {egress}") in dry.out
+        assert f"{title} gateway Secret '{name}-gw' has key {token}" in live.out
     assert "Group statement Secret 'rag-group-statement' is present, well formed and no other Secret's value" in live.out
     assert "Feedback Secret 'fb-secret' has a nonempty service-token key" in live.out
     # z/OS reads and tool research.
@@ -279,7 +271,7 @@ def test_validate_with_every_optional_part_on_reports_each_and_shows_no_secret(t
     assert "ServiceMonitor:    not rendered" in dry.out
     assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in dry.out
     assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in live.out
-    assert ("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search,read_file,read_job_log; "
+    assert ("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search,splunk_search,read_file,read_job_log; "
             in dry.out)
     assert dry.calls == []
     for run in (dry, live):
@@ -2209,33 +2201,39 @@ def _gateway(tree, name, config, **env):
     shutil.copy(REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem", ca)
     key = f"{name.upper()}_GATEWAY_"
     return {
-        **OWUI_OPERATOR_ENV, f"{key}ENABLED": "true", f"{key}AUTH_MODE": "bearer", f"{key}SECRET": f"{name}-gw",
+        **OWUI_OPERATOR_ENV, f"{key}ENABLED": "true", f"{key}SECRET": f"{name}-gw",
         f"{key}CONFIG_FILE": str(path), f"{key}CA_FILE": str(ca),
-        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
-        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
+        f"TOOL_RESEARCH_{name.upper()}_SECRET": f"tools-{name}",
         # The groups that may use the source: the admin role, and a team narrower than the sign-in role.
         f"{name.upper()}_TOOL_GROUPS": f"{name}-users,docs-admins", **env,
     }
 
 
-def _splunk_on(tree, indexes=("main",), auth=None, **env):
+def _splunk_on(tree, indexes=("main",), **env):
     config = {"backend": {"allowed_indexes": [*indexes], "templates": [
         {"name": "errors", "description": "Errors.", "indexes": [*indexes], "search": "error"}]}}
-    return _gateway(tree, "splunk", {**config, **(auth or {})}, **{"SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", **env})
+    return _gateway(tree, "splunk", config, **{
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TOOL_RESEARCH_TOOLS": "splunk_search",
+        "TOOL_RESEARCH_SPLUNK_SMF30": (f"index={indexes[0]},sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                       "program=F2,completion=F2,abend=F2,subtype=F2"),
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "TOOL_RESEARCH_DEADLINE_S": "301", "ROUTE_TIMEOUT_S": "600", **env})
 
 
-def _gitlab_on(tree, auth=None, **env):
-    return _gateway(tree, "gitlab", {"backend": {"allowed_groups": ["team-example"]}, **(auth or {})},
-                    **{"GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", **env})
+def _gitlab_on(tree, **env):
+    return _gateway(tree, "gitlab", {"backend": {"allowed_groups": ["team-example"]}},
+                    **{"GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TOOL_RESEARCH_TOOLS": "read_file", **env})
 
 
-# validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
-# checks and the unreadable CA file).
+# validate's wiring of each refusal with no other owner (the switch and
+# missing-input checks and the unreadable CA file).
 @pytest.mark.parametrize(("env", "message"), [
     # The selection's refusals are test_map_values.py's team-tools table; the link row is the groups
-    # row further down. The switch value and auth mode are also the shell's own checks.
+    # row further down. The switch value is also the shell's own check.
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # An airgap.env of the release before.
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "bearer-7731"}, "SPLUNK_GATEWAY_AUTH_MODE (retired in "),
     # An unreadable CA file has no other test.
     pytest.param({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable",
                  id="env6-SPLUNK_GATEWAY_CA_FILE is unreadable"),
@@ -2252,9 +2250,7 @@ def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message
 
 @pytest.mark.parametrize(("env", "message"), [
     # The selection's refusals are test_map_values.py's GitLab table; the link row is the groups
-    # row further down. The auth mode is also the shell's own check.
-    pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
-                 id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # row further down.
     # An unreadable CA file has no other test.
     pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
                  id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
@@ -2304,47 +2300,25 @@ def test_validate_refuses_a_gitlab_gateway_without_its_groups_key(tree):
 
 def test_validate_takes_gateways_that_are_off_without_groups(tree):
     r = _summary(tree, {**_splunk_on(tree), **_gitlab_on(tree), "SPLUNK_GATEWAY_ENABLED": "false", "SPLUNK_TOOL_GROUPS": "",
-                        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_TOOL_GROUPS": ""}, "validate_model_config\n")
+                        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_TOOL_GROUPS": "",
+                        "TOOL_RESEARCH_TOOLS": "manuals_search"}, "validate_model_config\n")
     assert r.returncode == 0, r.stderr
     assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
     assert "GitLab gateway:    off (GITLAB_GATEWAY_ENABLED=false)" in r.stdout
 
 
-def test_validate_takes_both_gateways_in_oidc_mode(tree):
-    splunk = _splunk_on(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", auth={
-        "auth": {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
-                 "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]}})
-    gitlab = _gitlab_on(tree, GITLAB_GATEWAY_AUTH_MODE="oidc", GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
-                        auth={"auth": {"allowed_groups": ["gitlab-users"]}})
-    r = _summary(tree, {**splunk, **gitlab}, "validate_model_config\n")
-    assert r.returncode == 0, r.stderr
-    for line in ("Splunk gateway:    on: ", "GitLab gateway:    on: "):
-        (shown,) = [row for row in r.stdout.splitlines() if line in row]
-        assert "oidc mode" in shown
-
-
-@pytest.mark.parametrize(("name", "env", "bearer", "message"), [
-    ("splunk", _fails("get secret splunk-gw"), None, "Secret 'splunk-gw' not found"),
-    ("splunk", _fails("get secret splunk-gw", text=FORBIDDEN), None, "may not read Secret 'splunk-gw'"),
-    ("splunk", {"MISSING_KEY": "splunk-mcp-token"}, None, "required Secret key is missing or empty: splunk-mcp-token"),
-    ("splunk", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
-    ("splunk", {}, "short-secret-7731", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
-    ("splunk", {}, SPLUNK_GOOD_BEARER + "\n", "E_SPLUNK_GATEWAY_BEARER_SECRET"),
-    ("splunk", {}, SPLUNK_GOOD_BEARER + '"}', "E_SPLUNK_GATEWAY_BEARER_SECRET"),
-    ("gitlab", _fails("get secret gitlab-gw"), None, "Secret 'gitlab-gw' not found in namespace"),
-    ("gitlab", _fails("get secret gitlab-gw", text=FORBIDDEN), None, "may not read Secret 'gitlab-gw'"),
-    ("gitlab", {"MISSING_KEY": "gitlab-token"}, None, "required Secret key is missing or empty: gitlab-token"),
-    ("gitlab", {"MISSING_KEY": "bearer-secret"}, None, "required Secret key is missing or empty: bearer-secret"),
-    ("gitlab", {}, "short-secret-7731", "E_GITLAB_GATEWAY_BEARER_SECRET"),
-    ("gitlab", {}, SPLUNK_GOOD_BEARER + "\n", "E_GITLAB_GATEWAY_BEARER_SECRET"),
+@pytest.mark.parametrize(("name", "env", "message"), [
+    ("splunk", _fails("get secret splunk-gw"), "Secret 'splunk-gw' not found"),
+    ("splunk", _fails("get secret splunk-gw", text=FORBIDDEN), "may not read Secret 'splunk-gw'"),
+    ("splunk", {"MISSING_KEY": "splunk-mcp-token"}, "required Secret key is missing or empty: splunk-mcp-token"),
+    ("gitlab", _fails("get secret gitlab-gw"), "Secret 'gitlab-gw' not found in namespace"),
+    ("gitlab", _fails("get secret gitlab-gw", text=FORBIDDEN), "may not read Secret 'gitlab-gw'"),
+    ("gitlab", {"MISSING_KEY": "gitlab-token"}, "required Secret key is missing or empty: gitlab-token"),
 ])
-def test_validate_live_gateway_secret_problems_fail(tree, name, env, bearer, message):
-    if bearer is not None:
-        _hold(tree, {f"{name}-gw/bearer-secret": bearer})
+def test_validate_live_gateway_secret_problems_fail(tree, name, env, message):
     r = _live(tree, **{"splunk": _splunk_on, "gitlab": _gitlab_on}[name](tree), **env)
     assert r.returncode != 0
     assert message in r.stderr
-    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr and "short-secret-7731" not in r.stdout + r.stderr
 
 
 # ------------------------------------------- read-only z/OS bridge (ADR-0012)
@@ -2558,8 +2532,6 @@ DEPLOY_ONLY_PREFLIGHT = {
                            "names it: the pipeline must pass validate to build the new generation first",
     "select_release_images": "names the roles for deploy's registry read-back and rollout check; "
                              "it sets two variables and cannot refuse",
-    "release_runs": "asks select_release_images' list whether this release runs a role, for the notice that "
-                    "names the two Team models; a predicate that reads one variable and cannot refuse",
 }
 DEPLOY_FIRST_CHANGE = 'echo "==> Namespace: $NAMESPACE"\n'
 
@@ -2784,12 +2756,7 @@ def test_validate_live_tool_research_secret_problems_fail(tree, env, entry, mess
 # prepares the Secret before it lists a tool.
 def _agent_secret(tree, name, **env):
     on = {"splunk": _splunk_on, "gitlab": _gitlab_on}[name](tree)
-    return _live(tree, **{**on, **_TOOLS_ALONE, f"TOOL_RESEARCH_{name.upper()}_SECRET": f"tools-{name}", **env})
-
-
-def _agent_secret_reused(name, key, holder):
-    return (f"E_TOOL_RESEARCH_{name.upper()}_SECRET_REUSED: Secret tools-{name} key agent-secret holds the value of Secret "
-            f"{name}-gw key {key}: the agent's bearer at the {holder}; neither value is shown")
+    return _live(tree, **{**on, **env})
 
 
 @pytest.mark.parametrize(("name", "env", "agent", "message"), [
@@ -2798,20 +2765,17 @@ def _agent_secret_reused(name, key, holder):
       "TOOL_RESEARCH_SPLUNK_SECRET")),
     ("splunk", {"MISSING_KEY": "agent-secret"}, None, "required Secret key is missing or empty: agent-secret"),
     ("splunk", {}, "short-agent-7731", f"E_TOOL_RESEARCH_SPLUNK_SECRET: Secret tools-splunk key agent-secret {_NOT_SHOWN}"),
-    ("splunk", {}, SPLUNK_GOOD_BEARER,
-     _agent_secret_reused("splunk", "bearer-secret", "Splunk gateway is its own, never Open WebUI's (ADR-0017 D4)")),
     ("gitlab", _fails("get secret tools-gitlab"), None,
      ("Secret 'tools-gitlab' not found in namespace 'mainframe-rag' — create it (key agent-secret), or unset "
       "TOOL_RESEARCH_GITLAB_SECRET")),
     ("gitlab", _fails("get secret tools-gitlab", text=FORBIDDEN), None, "this identity may not read Secret 'tools-gitlab'"),
     ("gitlab", {"MISSING_KEY": "agent-secret"}, None, "required Secret key is missing or empty: agent-secret"),
     ("gitlab", {}, "short-agent-7731", f"E_TOOL_RESEARCH_GITLAB_SECRET: Secret tools-gitlab key agent-secret {_NOT_SHOWN}"),
-    ("gitlab", {}, SPLUNK_GOOD_BEARER,
-     _agent_secret_reused("gitlab", "bearer-secret", "GitLab gateway is its own, never Open WebUI's (ADR-0017 D4)")),
-    # The agent never holds the GitLab token, in either mode: only the gateway does.
+    # The agent never holds the GitLab token: only the gateway does.
     ("gitlab", {}, GITLAB_GOOD_TOKEN,
-     _agent_secret_reused("gitlab", "gitlab-token",
-                          "GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; ADR-0014 D3)")),
+     ("E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret tools-gitlab key agent-secret holds the value of Secret gitlab-gw key "
+      "gitlab-token: the agent's bearer at the GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; ADR-0014 D3); "
+      "neither value is shown")),
 ])
 def test_validate_live_refuses_a_bad_agent_secret_at_a_gateway(tree, name, env, agent, message):
     if agent is not None:
@@ -2819,13 +2783,15 @@ def test_validate_live_refuses_a_bad_agent_secret_at_a_gateway(tree, name, env, 
     r = _agent_secret(tree, name, **env)
     assert r.returncode != 0
     assert message in r.stderr
-    for value in (TOOLS_GOOD_AGENT, SPLUNK_GOOD_BEARER, GITLAB_GOOD_TOKEN, "short-agent-7731"):
+    for value in (TOOLS_GOOD_AGENT, GITLAB_GOOD_TOKEN, "short-agent-7731"):
         assert value not in r.stdout + r.stderr, value
 
 
 @pytest.mark.parametrize("name", ["splunk", "gitlab"])
 def test_validate_live_reads_nothing_of_an_agent_secret_that_is_not_named(tree, name):
+    """A gateway that is off, prepared all but the agent's Secret."""
     r = _agent_secret(tree, name, **{f"TOOL_RESEARCH_{name.upper()}_SECRET": "", "MISSING_KEY": "agent-secret",
+                                     f"{name.upper()}_GATEWAY_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search",
                                      **_fails(f"get secret tools-{name}")})
     assert r.returncode == 0, r.stderr
 

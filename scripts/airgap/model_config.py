@@ -192,8 +192,7 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     (
         "TEAM_TOOLS_GROUP_ID",
         "d22cca9",
-        ("set SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS to group names, not ids, and remove it; a Team model's tool "
-         "server is granted to the same groups"),
+        "set SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS to group names, not ids, and remove it",
     ),
     (
         "ARGOCD_PROJECT",
@@ -201,6 +200,29 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         ("remove it: every deploy goes through Helm now; if Argo CD deployed this namespace, first go back to Helm "
          "with the release that did (argo-cd in its own docs/deploy.md)"),
     ),
+    (
+        "TEAM_MODEL_EGRESS_CIDRS",
+        "5bdb9d9",
+        ("remove it; Open WebUI has no Team model any more: the docs model reads Splunk and GitLab with the tools in "
+         "TOOL_RESEARCH_TOOLS, for the groups in SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS (docs/deploy.md#one-agent)"),
+    ),
+    ("TEAM_MODEL_EGRESS_PORT", "5bdb9d9", "remove it with TEAM_MODEL_EGRESS_CIDRS"),
+    (
+        "SPLUNK_GATEWAY_AUTH_MODE",
+        "65a8628",
+        ("remove it; the agent is the gateway's one caller, with the Secret that TOOL_RESEARCH_SPLUNK_SECRET names "
+         "(docs/deploy.md#one-agent)"),
+    ),
+    ("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", "65a8628", "remove it; the gateway verifies no user's token and never calls the IdP"),
+    ("SPLUNK_GATEWAY_IDP_EGRESS_PORT", "65a8628", "remove it with SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"),
+    (
+        "GITLAB_GATEWAY_AUTH_MODE",
+        "65a8628",
+        ("remove it; the agent is the gateway's one caller, with the Secret that TOOL_RESEARCH_GITLAB_SECRET names "
+         "(docs/deploy.md#one-agent)"),
+    ),
+    ("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", "65a8628", "remove it; the gateway verifies no user's token and never calls the IdP"),
+    ("GITLAB_GATEWAY_IDP_EGRESS_PORT", "65a8628", "remove it with GITLAB_GATEWAY_IDP_EGRESS_CIDRS"),
 )
 
 
@@ -360,7 +382,7 @@ def site_eval_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return block(values, "siteEval.").get("siteEval")
 
 
-# --- team tools: the Splunk and GitLab gateways behind Open WebUI (ADR-0015, ADR-0014) ---
+# --- the gateways between the agent and Splunk or GitLab (ADR-0015, ADR-0014) ---
 # The chart mounts a gateway's configuration and CA at fixed paths, which the configuration must name. The checks
 # that a gateway makes when it starts are repeated here, so that a refusal stops before any cluster change, not
 # as a crash-looping pod. No text shows a value.
@@ -406,7 +428,7 @@ def _positive_number(value: object) -> bool:
             and math.isfinite(value) and value > 0)
 
 
-def _gateway_file(name: str, text: str, mode: str) -> Iterator[str]:
+def _gateway_file(name: str, text: str) -> Iterator[str]:
     """What the site's configuration must say for the chart to run this gateway."""
     key, gateway = f"{name}_GATEWAY_CONFIG_FILE", GATEWAYS[name]
     try:
@@ -431,12 +453,6 @@ def _gateway_file(name: str, text: str, mode: str) -> Iterator[str]:
     elif not _positive_number(seconds) or not gateway.within(seconds) or not seconds < tool_timeout:
         yield (f"{key} backend.{gateway.field} must be above 0, {gateway.bound} and below limits.tool_timeout_s "
                f"(defaults {gateway.seconds} and {gateway.tool_timeout_s})")
-    if mode == "oidc" and not isinstance(doc.get("auth"), dict):
-        yield f'{key} must have an "auth" object in oidc mode ({name}_GATEWAY_AUTH_MODE)'
-    exchange, variable = doc.get("token_exchange"), f"{name}_GATEWAY_TOKEN_EXCHANGE_SECRET"
-    if exchange is not None and (not isinstance(exchange, dict) or exchange.get("client_secret_env") != variable):
-        yield (f"{key} token_exchange.client_secret_env must be {variable} (the only variable the chart sets, from Secret "
-               "key token-exchange-client-secret)")
 
 
 def _splunk_file():  # type: ignore[no-untyped-def]
@@ -461,11 +477,11 @@ def _splunk_backend(keys: Keys):  # type: ignore[no-untyped-def]
     of the template it is about. Not checked here: what only the running gateway sees, the Splunk
     server and the definitions of the macros."""
     key, rules = "SPLUNK_GATEWAY_CONFIG_FILE", _splunk_file()
-    text, mode = keys[key], keys["SPLUNK_GATEWAY_AUTH_MODE"]
+    text = keys[key]
     if len(text.encode("utf-8")) > SPLUNK_CONFIG_MAX_BYTES:
         raise ValueError(f"{key} is larger than {SPLUNK_CONFIG_MAX_BYTES} bytes, more than the "
                          "cluster keeps in one ConfigMap: use fewer templates, or shorter searches and value lists")
-    if faults := list(_gateway_file("SPLUNK", text, mode)):
+    if faults := list(_gateway_file("SPLUNK", text)):
         raise tunables.Refusals(faults)
     doc = json.loads(text)
     try:
@@ -515,8 +531,7 @@ def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
 
 def _groups_are_named(keys: Keys, switch: str, key: str) -> Iterator[str]:
     """Who may use the live source that `switch` turns on (docs/agent.md#tool-groups): `key` alone states it for the
-    agent, which asks for the user's groups on every request, and for the Team model's tool server. Sign-in may be wider,
-    but an Open WebUI admin can install code in that pod. The chart repeats both rules (rosetta.toolGroups)."""
+    agent, which asks for the user's groups on every request. Sign-in may be wider, but an Open WebUI admin can install code in that pod. The chart repeats both rules (rosetta.toolGroups)."""
     if not keys.given(key):
         yield (f"{switch}=true refused without {key}: a live source is permitted only to the Open WebUI groups the operator "
                f"names, and to nobody by default. Set {key} to those groups, or keep {switch}=false (docs/deploy.md#tool-groups)")
@@ -541,34 +556,28 @@ def _agent_calls(keys: Keys, *tools: str) -> bool:
     return any(tool in keys["TOOL_RESEARCH_TOOLS"] for tool in tools)
 
 
+def _gateway_has_its_caller(keys: Keys, name: str) -> Iterator[str]:
+    """No tool that reads through it: nobody could use it, as after an upgrade from a release whose Team model did."""
+    if not _agent_calls(keys, *GATEWAYS[name].tools):
+        yield (f"{name}_GATEWAY_ENABLED=true without {tool_names.listed(GATEWAYS[name].tools, 'or')} in TOOL_RESEARCH_TOOLS: the "
+               f"agent is the gateway's one caller. List one, or keep {name}_GATEWAY_ENABLED=false (docs/deploy.md#one-agent)")
+
+
 def _gateway_is_whole(keys: Keys, name: str) -> Iterator[str]:
-    gateway, mode = GATEWAYS[name], keys[f"{name}_GATEWAY_AUTH_MODE"]
-    missing = keys.missing(
-        f"{name}_GATEWAY_SECRET", f"{name}_GATEWAY_CONFIG_FILE", f"{name}_GATEWAY_CA_FILE", gateway.egress,
-        # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
-        *(() if _agent_calls(keys, *gateway.tools) else ("TEAM_MODEL_EGRESS_CIDRS",)), "LLM_MODEL_REASONING",
-        *(() if keys.given("GATEWAY_BASE_URL") else ("LLM_BASE_URL",)), "GATEWAY_API_KEY_SECRET",
-        *((f"{name}_GATEWAY_IDP_EGRESS_CIDRS",) if mode == "oidc" else ()))
+    missing = keys.missing(f"{name}_GATEWAY_SECRET", f"{name}_GATEWAY_CONFIG_FILE", f"{name}_GATEWAY_CA_FILE",
+                           GATEWAYS[name].egress, "LLM_MODEL_REASONING")
     if missing:
-        said = ", ".join(missing).replace("LLM_BASE_URL", "LLM_BASE_URL (or GATEWAY_BASE_URL)")
-        yield (f"{name}_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: {said}. "
+        yield (f"{name}_GATEWAY_ENABLED=true but required inputs are missing: {', '.join(missing)}. "
                f"Set them, or keep {name}_GATEWAY_ENABLED=false")
 
 
-def _gateway_starts(keys: Keys, name: str) -> Iterator[str]:
-    """With the site's configuration. In oidc mode it admits by the token's groups, no wider than the key that names them."""
-    text, mode = keys[f"{name}_GATEWAY_CONFIG_FILE"], keys[f"{name}_GATEWAY_AUTH_MODE"]
-    if not text:
-        return
-    if name == "SPLUNK":
+def _gateway_starts(keys: Keys, name: str) -> Iterable[str]:
+    """With the site's configuration."""
+    text = keys[f"{name}_GATEWAY_CONFIG_FILE"]
+    if text and name == "SPLUNK":
         _splunk_backend(keys)
-    elif faults := list(_gateway_file(name, text, mode)):
-        raise tunables.Refusals(faults)
-    if mode == "oidc" and keys.given(f"{name}_TOOL_GROUPS"):
-        admitted, groups = json.loads(text)["auth"].get("allowed_groups"), keys[f"{name}_TOOL_GROUPS"].split(",")
-        if not isinstance(admitted, list) or any(group not in groups for group in admitted):
-            yield (f"{name}_GATEWAY_CONFIG_FILE auth.allowed_groups must name only groups of {name}_TOOL_GROUPS: "
-                   "the gateway would admit others by their own token; names are not shown")
+        return ()
+    return _gateway_file(name, text) if text else ()
 
 
 def _while_on(switch: str, texts: Callable[..., Iterable[str]], *of: str) -> Check:
@@ -577,13 +586,27 @@ def _while_on(switch: str, texts: Callable[..., Iterable[str]], *of: str) -> Che
 
 TEAM_CHECKS = (own_at("teamTools."), *(sized(f"{name}_GATEWAY") for name in GATEWAYS), *(
     _while_on(f"{name}_GATEWAY_ENABLED", texts, name) for name in GATEWAYS for texts in (
-        _gateway_has_openwebui, _gateway_has_groups, _gateway_is_whole, _gateway_starts)))
+        _gateway_has_openwebui, _gateway_has_groups, _gateway_has_its_caller, _gateway_is_whole, _gateway_starts)))
 
 
 def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     """The chart's `teamTools` values, or None while every gateway is off."""
     require(values, *TEAM_CHECKS)
     return block(values, "teamTools.").get("teamTools")
+
+
+def gateway_keys_not_read(values: Mapping[str, str]) -> Iterator[str]:
+    """What validate says of a gateway's file that still holds what an earlier release read for a second caller."""
+    keys = Keys(values)
+    for name in GATEWAYS:
+        if not keys[f"{name}_GATEWAY_ENABLED"]:
+            continue
+        _splunk_file()
+        import config_file  # loaded with the gateway's rules just now
+
+        if unread := config_file.unread_keys(json.loads(keys[f"{name}_GATEWAY_CONFIG_FILE"])):
+            yield (f"{name}_GATEWAY_CONFIG_FILE holds {', '.join(unread)}, which the gateway does not read: who may use it is "
+                   f"{name}_TOOL_GROUPS alone. The release before reads them: remove them when you no longer need the way back")
 
 
 # --- reads from z/OS (ADR-0012 D3 (b)(c), D5 and D7, repeated by the chart) ---
@@ -888,7 +911,7 @@ TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 TOOL_RESEARCH_QUALIFIED_TOOLS = tunables.QUALIFIED_TOOLS
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
-# read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
+# read through a gateway as its one caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
 # rule closes them (ADR-0012 D3(c)); the manuals search is the agent's own retrieval. A source
 # missing here closes them.
 TOOL_RESEARCH_SOURCE_CLOSES_CALLERS = {"zos": False, "manuals": False, "splunk": True, "gitlab": True}
@@ -1152,7 +1175,7 @@ def _tools_are_qualified(keys: Keys) -> Iterator[str]:
                "shown. Remove it from TOOL_RESEARCH_TOOLS")
 
 
-# ADR-0017 D4's guards of the tools that read through a gateway, whose second caller the agent is. Who may use them are the
+# ADR-0017 D4's guards of the tools that read through a gateway, whose one caller the agent is. Who may use them are the
 # groups that the gateway's own rules require (_gateway_has_groups).
 
 
@@ -1165,8 +1188,8 @@ def _names_and_remedy(name: str) -> tuple[str, str]:
 def _tools_have_their_gateway(keys: Keys, name: str) -> Iterator[str]:
     gateway, (named, remove) = GATEWAYS[name], _names_and_remedy(name)
     if not keys[f"{name}_GATEWAY_ENABLED"]:
-        yield (f"{named} without {name}_GATEWAY_ENABLED=true: the {gateway.reads} through the {gateway.title} gateway, as its "
-               f"second caller (ADR-0017 D4; {gateway.adr}). Set {name}_GATEWAY_ENABLED=true, {remove}")
+        yield (f"{named} without {name}_GATEWAY_ENABLED=true: the {gateway.reads} through the {gateway.title} gateway "
+               f"(ADR-0017 D4; {gateway.adr}). Set {name}_GATEWAY_ENABLED=true, {remove}")
 
 
 def _tools_callers_are_ours(keys: Keys, name: str) -> Iterator[str]:
@@ -1185,8 +1208,8 @@ def _agent_has_its_bearer(keys: Keys, name: str) -> Iterator[str]:
     others = (f"{name}_GATEWAY_SECRET", *(("TOOL_RESEARCH_SPLUNK_SECRET",) if name == "GITLAB" else ()),
               "TOOL_RESEARCH_PIPE_SECRET", "TOOL_RESEARCH_AUDIT_SECRET")
     if not keys[key]:
-        yield (f"{named} without {key}: the agent calls the {GATEWAYS[name].title} gateway with a bearer secret of its own, never "
-               f"Open WebUI's (ADR-0017 D4). Create the Secret (key agent-secret) and set it, {remove}")
+        yield (f"{named} without {key}: the agent calls the {GATEWAYS[name].title} gateway with a bearer secret of its own "
+               f"(ADR-0017 D4). Create the Secret (key agent-secret) and set it, {remove}")
     elif keys[key] in [keys.raw.get(other) for other in (*others, *_ZOS_SECRETS)]:
         yield (f"{key} must differ from {', '.join(others)} and every z/OS read Secret: the "
                "agent's gateway secret has its own Secret, rotation and readers")
@@ -1223,8 +1246,7 @@ def _splunk_has_a_search(keys: Keys) -> Iterator[str]:
 
 
 def _smf_is_admitted(keys: Keys) -> Iterator[str]:
-    """The gateway searches only its allowed indexes and refuses to start with an SMF index outside them (one replica: the
-    Team model's tools would go down with it)."""
+    """The gateway searches only its allowed indexes and refuses to start with an SMF index outside them."""
     backend = _splunk_searches(keys)
     sources = {key: keys[key] for key in keys.readable(*key_forms.SMF_KEYS.values()) if keys[key]}
     if backend is None:
@@ -1791,7 +1813,7 @@ def main(argv: list[str] | None = None) -> int:
                 require_chat_compact_fits, require_answer_window, require_splunk_templates_fit,
                 limits_file.require_limits_fit, require_every_model_starts, qdrant_sizing, sized("INGEST"), sized("AGENT"))
         lines = [f"Notice: {said}" for said in (
-            smf_not_offered(values), unreached_models(values), *answer_window_notices(values)) if said]
+            *gateway_keys_not_read(values), smf_not_offered(values), unreached_models(values), *answer_window_notices(values)) if said]
         lines += [f"WARNING: {said}" for said in disabled_window_warnings(values)]
         of_limits = [said for own_values in (values, *(own_values for _, own_values in other_model_values(values)))
                      for said in limits_file.notices(own_values)]

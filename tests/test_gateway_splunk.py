@@ -1637,7 +1637,7 @@ def test_site_probe_reports_each_macro_without_its_definition(tmp_path: Path, mo
     assert detail["site_private_detail"]["macros"]["app_errors"]["readable"] is False
 
 
-# --- the agent as a second caller, and the SMF templates (ADR-0017 D3, D4) --------------------------
+# --- the agent as the one caller, and the SMF templates (ADR-0017 D3, D4) --------------------------
 
 SMF_NAMES: dict[str, Any] = {
     "smf30": {"index": "smf_a", "sourcetype": "st:a", "retention_days": 30, "job": "F_JOB", "step": "F_STEP",

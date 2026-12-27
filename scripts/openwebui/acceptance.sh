@@ -176,7 +176,6 @@ import json, sys
 team, image, group, pod_cidr, example, ca = sys.argv[1:7]
 with open(example, encoding="utf-8") as fh:
     config = json.load(fh)
-config.pop("auth")
 config["backend"]["base_url"] = "https://fake-splunk.owui-splunk.svc:8089"
 if "@" in image:
     repo, digest = image.split("@", 1)
@@ -199,7 +198,7 @@ print(json.dumps({
                      "auditKey": {"secretName": "rag-tools-audit"},
                      "splunk": {"secretName": "rag-tools-splunk", "pacedCheck": True}},
     "teamTools": {
-        "splunk": {"enabled": True, "authMode": "bearer", "secretName": "rag-splunk-gateway",
+        "splunk": {"enabled": True, "secretName": "rag-splunk-gateway",
                    "config": json.dumps(config, indent=1), "caBundle": ca_pem,
                    # NetworkPolicy matches the pod address and port after Service translation.
                    "splunkEgress": {"cidrs": [pod_cidr], "port": 8089}},
@@ -237,7 +236,7 @@ team_tools() {
     team_pki "$team_dir"
     # The Secret values: files, mode 600, never argv.
     ( umask 077
-      for name in splunk-mcp-token bearer-secret agent-secret; do
+      for name in splunk-mcp-token agent-secret; do
           $PY -I -c 'import secrets; print(secrets.token_hex(24), end="")' > "$team_dir/$name"
       done )
     set -- $(kind_net)
@@ -253,7 +252,7 @@ team_tools() {
         --from-file="$REPO/scripts/ci/fake_splunk_mcp_server.py" --dry-run=client -o yaml | k apply -f - >/dev/null
     # The site procedure's two Secrets: the gateway's own, and the one it shares with the agent.
     k -n "$APP_NS" create secret generic rag-splunk-gateway --from-file="$team_dir/splunk-mcp-token" \
-        --from-file="$team_dir/bearer-secret" --dry-run=client -o yaml | k apply -f - >/dev/null
+        --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-tools-splunk --from-file="$team_dir/agent-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n owui-splunk rollout status deploy/fake-splunk --timeout=300s
