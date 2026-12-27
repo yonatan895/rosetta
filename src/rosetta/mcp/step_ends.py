@@ -218,7 +218,7 @@ class StepEnds:
             """A procedure's step without a name has none here, and in the other messages that of the calling step alone."""
             return name in one if name else len(one) < 2
         names = next((one for one in reversed(self._told) if its_name(one)), None)
-        its = self._running if self._running and its_name(self._running) else (name,) if name else ()
+        its = self._running if self._running and name in self._running else (name,) if name else ()
         end = self._told.pop(names) if names is not None else _End(its, 0, NO_WORD, its not in self._unsure)
         self._known, self._begun, self._job_ended, self._about = True, True, False, []
         self._not_confirmed()

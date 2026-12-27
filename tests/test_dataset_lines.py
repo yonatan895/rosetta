@@ -651,8 +651,7 @@ _UNSHOWN = "a step whose name cannot be shown here"
     ([_ran("FIRST"), _ran("RUN2", over=""), _ran("LAST")], ["FIRST: return code 0000", "RUN2: return code 0000", "LAST: return code 0000"]),
     ([_ran("FIRST"), _ran("RUN2", over="", end="IEF472I {} - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004")],
      ["FIRST: return code 0000", "RUN2: abend S806"]),
-    ([_ran("RUN2", over="", end="IEF285I   QTST.DATA KEPT"), _ran("LAST")], ["RUN2: ended, no message says how", "LAST: return code 0000"]),
-], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend", "its-end-not-told"])
+], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend"])
 def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[str], rows: list[str]) -> None:
     text = "".join(log) + " IEF375I  JOB/QTSTJOB /START 2026361.0214\n IEF033I  JOB/QTSTJOB /STOP  2026361.0216\n"
     said = _output({3: ("JESYSMSG", text)}, ddname="JESYSMSG")[0]["content"][0]["text"].split("\n")[1:]
@@ -660,6 +659,18 @@ def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[st
     assert said[0].endswith(f"Steps found: {len(rows)}{f', of these not certain: {unsure}' if unsure else ''}.")
     assert said[1:len(rows) + 1] == rows
     assert said[len(rows) + 1 + bool(unsure)] == f"This rests on the whole file, lines 1 to {text.count(chr(10))}, up to the end of the job."
+
+
+@pytest.mark.parametrize(("log", "status", "rows"), [
+    (" IEF236I ALLOC. FOR QTSTJOB S1\n IEF373I STEP/        /START 2026361.0214\n", "ACTIVE", ["S1: began, no message says how it ended"]),
+    # So a procedure's step without a name whose end no message tells is in doubt too, with what comes after it.
+    (_ran("RUN2", over="", end="IEF285I   QTST.DATA KEPT") + _ran("LAST"), "OUTPUT",
+     ["LAST: return code 0000 (not certain)", "RUN2: began, no message says how it ended"]),
+], ids=["copied-by-a-program", "its-end-not-told"])
+def test_a_nameless_message_alone_does_not_end_the_step_that_runs(log: str, status: str, rows: list[str]) -> None:
+    said = _output({3: ("JESYSMSG", log)}, ddname="JESYSMSG", status=status)[0]["content"][0]["text"].split("\n")[1:]
+    assert said[0].endswith(f"Steps found: {len(rows) + 1}, of these not certain: {len(rows)}.")
+    assert said[1:len(rows) + 2] == ["a step without a name: ended, no message says how (not certain)", *rows]
 
 
 @pytest.mark.parametrize("asked", [{}, {"from_line": 1}, {"find": ["COND CODE"]}], ids=["window", "read-on", "search"])
