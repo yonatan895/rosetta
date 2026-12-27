@@ -122,6 +122,17 @@ async def test_stream_tolerates_usage_only_and_finish_only_frames():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("details", "cached"), [
+    ('{"cached_tokens": 2}', 2), ('{"cached_tokens": 0}', 0), ("null", None), ("{}", None), ('{"cached_tokens": null}', None)])
+async def test_the_cached_part_of_a_prompt_is_known_only_when_the_server_names_it(details, cached):
+    llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=_stream_lines([
+        'data: {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}',
+        f'data: {{"choices": [], "usage": {{"prompt_tokens": 3, "prompt_tokens_details": {details}}}}}', "data: [DONE]"]))
+    usage = [item async for item in llm.chat_stream(_msgs())][-1]["usage"]
+    assert usage.cached_tokens == cached and "cached_tokens" not in usage.model_dump()
+
+
+@pytest.mark.anyio
 async def test_stream_without_usage_chunk_yields_zero_usage():
     """Documents the silent failure when a server ignores stream_options:
     no usage chunk means zero TokenUsage — no error, no retry. Trial

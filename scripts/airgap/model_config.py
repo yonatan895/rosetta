@@ -17,7 +17,15 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import key_forms, key_values, limits_file, models_file, presets, systems_file, tunables
+    from scripts.airgap import (
+        key_forms,
+        key_values,
+        limits_file,
+        models_file,
+        presets,
+        systems_file,
+        tunables,
+    )
     from scripts.airgap.key_table import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
     from scripts.airgap.key_values import (
         Check,
@@ -1769,6 +1777,7 @@ def menu_entries(values: Mapping[str, str]) -> list[dict[str, Any]]:
         "id": name, "name": f"Rosetta \N{EN DASH} {served[name]['label']}",
         "images": served[name]["settings"].get("CHAT_IMAGES_ENABLED") == "true",
         "compact_at": int(served[name]["settings"].get("CHAT_COMPACT_AT_TOKENS") or 0),
+        "window": int(served[name]["settings"]["LLM_MAX_MODEL_LEN"]),
         "levels": {level.name: {"effort": level.effort, "sent": _sent_efforts(served[name]["settings"], level.effort),
                                 **({} if level.plan_steps is None else {"plan_steps": level.plan_steps})}
                    for level in levels.values()},

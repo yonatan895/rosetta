@@ -4783,3 +4783,10 @@ Nothing is removed from the extension surface.
 - You do nothing if you do not want it. The settings digest of every answer changes once, because a setting was added.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 `/context` shows how full a chat is (proposed 2026-12-27)
+
+- The `/` menu has one entry more, for the [window, what fills it, and the next summary](agent.md#context-command) of a chat.
+- Rename a shared prompt `/context` of your own before the deploy, which stops otherwise. Older answers have no numbers.
+
+Nothing is removed from the extension surface.

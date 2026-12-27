@@ -43,6 +43,7 @@ from rosetta.agent.answer import (
     PreparedPrompt,
     PromptBudgetExceeded,
     PromptEvidence,
+    PromptParts,
     SuppliedExcerpt,
     TruncatedStreamError,
     VerificationState,
@@ -709,6 +710,7 @@ class AnswerCoreOutput:
     turns_omitted: int = 0
     # The part of that prompt that is this turn's live reads, which no later question sends again.
     live_share: float = 0.0
+    parts: PromptParts | None = None
     # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
     summary_cut: bool = False
     # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
@@ -1004,6 +1006,7 @@ def _finalize_answer(
         prompt_tokens=prepared.prompt_tokens,
         turns_omitted=prepared.turns_omitted,
         live_share=prepared.live_share,
+        parts=prepared.parts,
         summary_cut=prepared.summary_cut,
         # A decline cites nothing, so it lists nothing either.
         excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),

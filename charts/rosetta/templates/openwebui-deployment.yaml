@@ -373,6 +373,12 @@ spec:
             - name: RAG_STATE_OF_PLAY
               value: "true"
             {{- end }}
+            {{- with .Values.models.reasoning.maxModelLen }}
+            # The window of the first model, which /context shows (docs/agent.md#context-command). The agent's
+            # LLM_MAX_MODEL_LEN is the same chart value.
+            - name: RAG_CHAT_WINDOW
+              value: {{ int64 . | quote }}
+            {{- end }}
             {{- with dig "agent" "CHAT_COMPACT_AT_TOKENS" 0 (.Values.tunables | default dict) }}
             # Chat auto-compact (docs/agent.md#chat-auto-compact): the docs Pipe sends a long chat
             # whole. The agent's CHAT_COMPACT_AT_TOKENS is the same site tunable, the first model's own
@@ -409,6 +415,9 @@ spec:
             {{- $found := dict "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true") }}
             {{- with .settings.CHAT_COMPACT_AT_TOKENS }}
             {{- $found = set $found "compact_at" (int64 .) }}
+            {{- end }}
+            {{- with .settings.LLM_MAX_MODEL_LEN }}
+            {{- $found = set $found "window" (int64 .) }}
             {{- end }}
             {{- $levels = set $levels $name $found }}
             {{- end }}

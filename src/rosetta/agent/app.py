@@ -1571,6 +1571,22 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     return {"turns_omitted": output.turns_omitted}
 
 
+def _context_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
+    """What filled the window at this answer, for a chat's /context (docs/agent.md#context-command): the model
+    server's own count of the answer call and of what it took from its cache, each absent when the server gave none,
+    and the estimated parts scaled to that count, or without one to the prompt builder's."""
+    if output.parts is None:
+        return {}
+    said, (manuals, conversation, live, whole) = output.usage.prompt_tokens, output.parts
+    total = said or output.prompt_tokens or whole
+    scale = total / max(1, whole, manuals + conversation + live)
+    parts = {"manuals": int(manuals * scale), "conversation": int(conversation * scale), "live": int(live * scale)}
+    return {"context": {
+        "window": model_settings.llm_max_model_len, **({"prompt_tokens": said} if said else {}),
+        **({} if output.usage.cached_tokens is None else {"cached_tokens": output.usage.cached_tokens}),
+        **parts, "other": total - sum(parts.values())}}
+
+
 def _needs_high_fields(facts: TurnFacts) -> dict:
     """That the message asked for an investigation at a level that makes none, for the docs Pipe's
     note (docs/agent.md#investigation); absent otherwise. The answer and its record do not hold it."""
@@ -3945,7 +3961,7 @@ def _chat_final_frames(
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
                   **_stage_fields(owner, output), **_reading_fields(owner),
-                  **_omitted_fields(output, _settings_of(facts.model)),
+                  **_omitted_fields(output, _settings_of(facts.model)), **_context_fields(output, _settings_of(facts.model)),
                   **_same_code_fields(output), **_needs_high_fields(facts)}
     if images is not None:
         extra_meta.update(images.final_fields())

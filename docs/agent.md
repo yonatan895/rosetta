@@ -1395,6 +1395,17 @@ the next line is answered at once. The Pipe answers these lines itself and store
 chat counts, also after an edit. Neither they nor their replies reach the agent. Without one the level is medium, also when the model
 does not offer the level chosen; the closing status names the level. The three old entries keep their fixed level.
 
+<a id="context-command"></a>
+**`/context` (proposed 2026-12-27)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
+of the newest answer's request in its window, what filled it, and when the chat is [summarised](#chat-auto-compact). The Pipe answers it
+itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
+a 0 when it says nothing. The parts are estimates, scaled to the total.
+
+The numbers come from `context` in the last frame of a streamed answer: `window`, `prompt_tokens` and `cached_tokens` (each absent when
+the server gives none), `manuals`, `conversation`, `live` and `other`. Open WebUI keeps them with the message, so they outlast a restart
+and only the chat's owner reads them. A temporary chat, an answer of an earlier release and one that was cut off have none; nor have a
+state of play and an investigation, which are several requests.
+
 **What was read decides what the turn is.** Without a live reading it is an ordinary answer: no list of reads, the ordinary deadline,
 [recorded](#answer-feedback) and ratable. With one, the rules of [tool research](#tool-directed-research) hold. The log line has
 `answer_level`, and a line `tool_permission` for a source that the user's groups did not allow.
@@ -2011,7 +2022,7 @@ operator still turns them off or points `TASK_MODEL_EXTERNAL` at another model.
 
 **Switches.** The chart sets these variables of the Open WebUI pod from the agent's own settings, so that both sides agree. A switch
 is on only when it is exactly `true`:
-`RAG_LEVELS`, `RAG_MENU`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
+`RAG_LEVELS`, `RAG_MENU`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_WINDOW`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
 `RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
 `RAG_AGENT_TLS_URL`. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
 

@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from tests.helpers_openwebui import docs_pipe
+
 FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
 USER_KEY = "sk-synthetic-user-key"
@@ -339,7 +341,9 @@ def test_an_invalid_repository_file_is_refused_before_the_key_is_used(owui, raw,
 
 def test_the_shipped_repository_file_is_valid():
     raw = (FILES / "prompts.json").read_bytes()
-    assert isinstance(prompts.load_prompts(raw), list)
+    held = {prompt["command"]: prompt["content"] for prompt in prompts.load_prompts(raw)}
+    # The blank after it, or Enter would open the "/" menu again.
+    assert held["context"] == f"{docs_pipe.CONTEXT_COMMAND} "
 
 
 def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):

@@ -393,6 +393,8 @@ class TokenUsage(BaseModel):
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
+    # The part of the prompt that the server took from its cache; None when it names none. In no reply or record.
+    cached_tokens: int | None = Field(default=None, exclude=True)
 
 
 class ChatResult(BaseModel):

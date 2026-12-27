@@ -231,6 +231,25 @@ EFFORT_NOTE = "Effort: {level}"
 EFFORT_NOT_OFFERED = "Effort: medium, because this model does not offer {level}"
 NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation needs /effort high."
 
+# A message that begins with /context (docs/agent.md#context-command) is answered here, with or without a menu,
+# and leaves the chat with its reply before that is counted, summarised or sent. Its numbers are those the agent
+# put into the last frame of the newest answer: they stand in the data of that answer's closing status, which
+# Open WebUI keeps with the message. RAG_CHAT_WINDOW is the agent's LLM_MAX_MODEL_LEN for the first model, set by
+# the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: proposed 2026-12-27
+CONTEXT_COMMAND = "/context"
+WINDOW_ENV = "RAG_CHAT_WINDOW"
+WINDOW_MAX_TOKENS = 1_048_576
+CONTEXT_PARTS = {"manuals": "Manuals", "conversation": "This conversation", "live": "Live sources",
+                 "other": "Instructions and your question"}
+CONTEXT_COMPACTS = "Compacts at about {at:,} tokens, live sources not counted. Compacted so far: {times}"
+CONTEXT_NEVER = "This model's chats are not compacted: when there is no room, the oldest messages are left out"
+CONTEXT_COUNTED = "Counted by the model server for the newest answer. Your next question adds to it."
+CONTEXT_COMPACTED = "The chat was compacted after that answer, so your next question starts smaller."
+CONTEXT_NO_ANSWER = "No answer in this chat has a count yet. The next answer brings one."
+CONTEXT_TEMPORARY = "A temporary chat keeps no counts, so what fills it cannot be shown."
+CONTEXT_GONE = "a model that is not offered any more"
+CONTEXT_ALONE = "Only /context was read. Send your question as a message of its own."
+
 # Follow-up searches of the manuals (ADR-0013) at the high level: the agent reports their count.
 RESEARCH_MAX_SEARCHES = 7  # the agent's ceiling, first search included
 RESEARCH_NOTE = "Searched the documentation {count} times"
@@ -732,11 +751,11 @@ class ChatLimits(NamedTuple):
     at: int
 
 
-def _threshold(value: object) -> int:
-    """An auto-compact threshold as the chart writes it; 0 for none and for anything else."""
+def _threshold(value: object, most: int = COMPACT_MAX_TOKENS) -> int:
+    """An auto-compact threshold, or a window, as the chart writes it; 0 for none and for anything else."""
     text = str(value)
     tokens = int(text) if re.fullmatch(r"[1-9][0-9]{0,6}", text, re.ASCII) else 0
-    return tokens if tokens <= COMPACT_MAX_TOKENS else 0
+    return tokens if tokens <= most else 0
 
 
 def chat_limits(model: object, max_body_chars: int) -> ChatLimits:
@@ -915,7 +934,8 @@ def asks_state_of_play(messages: object) -> bool:
 def other_levels() -> dict[str, dict[str, Any]]:
     """The levels whose model is not the first one, by name."""
     try:
-        return {str(level): {"images": found.get("images") is True, "compact_at": _threshold(found.get("compact_at"))}
+        return {str(level): {"images": found.get("images") is True, "compact_at": _threshold(found.get("compact_at")),
+                             "window": _threshold(found.get("window"), WINDOW_MAX_TOKENS)}
                 for level, found in json.loads(os.environ.get(LEVELS_ENV) or "{}").items()}
     except (ValueError, AttributeError):
         return {}
@@ -926,6 +946,7 @@ def menu_models() -> dict[str, dict[str, Any]]:
     try:
         return {str(one["id"]): {"name": str(one["name"]), "images": one["images"] is True,
                                  "compact_at": _threshold(one["compact_at"]),
+                                 "window": _threshold(one.get("window"), WINDOW_MAX_TOKENS),
                                  "levels": {name: one["levels"][name] for name in LEVEL_NAMES if name in one["levels"]}}
                 for one in json.loads(os.environ.get(MENU_ENV) or "[]")}
     except (ValueError, KeyError, TypeError):
@@ -991,6 +1012,92 @@ def _effort_answer(chosen: dict[str, Any], level: str, *, wrong: bool) -> str:
     commands = f"{', '.join(names[:-1])} or {names[-1]}" if len(names) > 1 else names[0]
     return (f"{EFFORT_SET}**{level}** ({chosen['name']})." + (f" {EFFORT_WRONG}" if wrong else "")
             + "\n\n" + "\n".join(lines) + "\n\n" + EFFORT_HOW.format(commands=commands))
+
+
+def _asks_context(message: object) -> bool:
+    return (isinstance(message, dict) and message.get("role") == "user"
+            and [word.lower() for word in _text(message.get("content")).split(None, 1)[:1]] == [CONTEXT_COMMAND])
+
+
+def _without_context(messages: list[Any]) -> list[Any]:
+    """The chat without its /context messages and the reply to each."""
+    asked = [_asks_context(message) for message in messages]
+    return [message for message, mine, before in zip(messages, asked, [False, *asked[:-1]], strict=True)
+            if not mine and not (before and isinstance(message, dict) and message.get("role") == "assistant")]
+
+
+def _held(value: object) -> dict[str, Any] | None:
+    """What the agent said of a request's size, or None for anything that is not that: a person can write into
+    the stored chat."""
+    if not isinstance(value, dict):
+        return None
+    held = {name: value.get(name) for name in ("window", "prompt_tokens", "cached_tokens", *CONTEXT_PARTS) if name in value}
+    if not {"window", *CONTEXT_PARTS} <= held.keys() or any(
+            type(count) is not int or not (name in ("window", "prompt_tokens")) <= count <= 2 * WINDOW_MAX_TOKENS
+            for name, count in held.items()):
+        return None
+    return held
+
+
+async def _newest_held(metadata: object, user_id: object) -> dict[str, Any] | None:
+    """The numbers of the newest answer above this message that has any, from the asker's own saved chat."""
+    if not isinstance(metadata, dict) or _temporary_chat(metadata) is not False or not isinstance(user_id, str):
+        return None
+    try:
+        from open_webui.models.chats import Chats  # type: ignore[import-not-found]
+
+        history = (await Chats.get_chat_by_id_and_user_id(metadata["chat_id"], user_id)).chat["history"]
+        messages, at = history["messages"], metadata.get("message_id")
+        at = at if at in messages else history.get("currentId")
+        for _ in range(len(messages)):
+            for status in reversed(messages[at].get("statusHistory") or []):
+                if held := _held(status.get("context")):
+                    model_id, level = (status["context"].get(name) for name in ("model_id", "level"))
+                    return {**held, "model_id": model_id if model_id is None else str(model_id), "level": level} \
+                        if level in LEVEL_NAMES else None
+            at = messages[at]["parentId"]
+    except Exception:  # noqa: BLE001 - no such chat, the first message, Open WebUI's database or a changed interface
+        return None
+    return None
+
+
+async def _context_answer(messages: list[Any], model_id: str | None, level: str, at: int, metadata: object,
+                          user_id: object) -> str:
+    """What /context says of the model chosen now and of the newest answer that has numbers."""
+    menu = menu_models()
+    first = {"window": _threshold(os.environ.get(WINDOW_ENV, ""), WINDOW_MAX_TOKENS)}
+    window = (menu.get(model_id or "") or other_levels().get(level, first))["window"]
+    held = await _newest_held(metadata, user_id)
+    lines = [f"Model: {menu[model_id]['name']}, effort {level}" if model_id else f"Answer level: {level}"]
+    size = f"Context window: {window:,} tokens" if window else ""
+    if held:
+        said, total = "prompt_tokens" in held, held.get("prompt_tokens", sum(held[name] for name in CONTEXT_PARTS))
+        tokens = f"{total:,} tokens" if said else f"about {total:,} tokens"
+        if held["model_id"] == model_id and (model_id or held["level"] == level):
+            window = window or held["window"]
+            size = (f"Context: {tokens.removesuffix(' tokens')} of {window:,} tokens ({100 * total / window:.0f} %)"
+                    + ("" if said else ", estimated: the model server does not say"))
+        else:
+            writer = (f"the answer level {held['level']}" if held["model_id"] is None else
+                      menu[held["model_id"]]["name"] if held["model_id"] in menu else CONTEXT_GONE)
+            size += (". " if size else "") + f"The newest answer came from {writer}: {tokens}" + ("" if said else ", estimated")
+    blocks = [_take_compact(_text(message.get("content")))[1] for message in messages
+              if isinstance(message, dict) and message.get("role") == "assistant"]
+    times = sum(_compact_covers(block) is not None for block in blocks)
+    lines += [*([size] if size else []), CONTEXT_COMPACTS.format(at=at, times=f"{times} time" + "s" * (times != 1)) if at else CONTEXT_NEVER]
+    told = ["  \n".join(lines)]
+    if held:
+        told.append("What fills it (estimated):\n" + "\n".join(
+            f"- {name}: {held[part]:,} tokens" for part, name in CONTEXT_PARTS.items()))
+        if "cached_tokens" in held:
+            told.append(f"Taken from the model server's cache: {held['cached_tokens']:,} tokens")
+        if blocks and _compact_covers(blocks[-1]):
+            told.append(CONTEXT_COMPACTED)
+        elif said:
+            told.append(CONTEXT_COUNTED)
+    else:
+        told.append(CONTEXT_TEMPORARY if _temporary_chat(metadata) else CONTEXT_NO_ANSWER)
+    return "\n\n".join(told)
 
 
 def _progress_text(progress: object) -> str | None:
@@ -1605,6 +1712,14 @@ class Pipe:
                 effort = (EFFORT_NOTE if word in (None, level) else EFFORT_NOT_OFFERED).format(level=word or level)
                 if said is not None and (wrong or not said[1] and not _image_urls(messages[-1]["content"])):
                     return _effort_answer(chosen, level, wrong=wrong)
+        if isinstance(messages, list) and messages:
+            if _asks_context(messages[-1]):
+                last = messages[-1]["content"]
+                told = await _context_answer(_without_context(messages), model_id, level, chat_limits(body.get("model"), 0).at,
+                                             __metadata__, (__user__ or {}).get("id"))
+                alone = len(_text(last).split()) == 1 and not _image_urls(last)
+                return told if alone else f"{told}\n\n{CONTEXT_ALONE}"
+            messages = _without_context(messages)
         images_on = chosen["images"] if chosen is not None else other_levels().get(
             level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
@@ -1712,7 +1827,9 @@ class Pipe:
         async def status(text: str, done: bool) -> None:
             nonlocal last_status
             last_status = text
-            await event({"type": "status", "data": {"description": text, "done": done}})
+            held = {"context": {**found, "model_id": request.get("model_id"), "level": request["level"]}} \
+                if done and (found := _held(final.get("context"))) else {}
+            await event({"type": "status", "data": {"description": text, "done": done, **held}})
 
         async def step(text: str) -> None:
             # The Pipe's own first status already states the first step: neither it nor the status
@@ -1724,6 +1841,7 @@ class Pipe:
         verdict: str | None = None  # stated already, before the wait for a summary
         started, turn_s = time.monotonic(), _turn_seconds()
         steps: set[str] = set()
+        final: dict[str, Any] = {}
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1732,7 +1850,6 @@ class Pipe:
             # A state of play searches nothing: no first status.
             if not draft:
                 await status(WORKING, False)
-            final: dict[str, Any] = {}
             end: float | None = None  # when the turn's time is over; set for the second call
             while True:
                 agent_list: list[str] = []

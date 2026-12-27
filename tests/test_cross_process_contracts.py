@@ -798,7 +798,9 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
         assert owui_env["RAG_TOOL_RESEARCH"]["value"] == "true"
         # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
         assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
-        assert docs_pipe.other_levels() == {"high": {"images": bool(last % 2), "compact_at": 32_000 + last}}
+        windows = {name: found.llm_max_model_len for name, found in models.items()}
+        assert docs_pipe.other_levels() == {"high": {"images": bool(last % 2), "compact_at": 32_000 + last, "window": windows[f"m{last}"]}}
+        assert owui_env["RAG_CHAT_WINDOW"]["value"] == str(windows[f"m{served[0]}"]) and len(set(windows.values())) == len(served)
         # The Pipe and the agent hold a chat to the same threshold and size, for each model.
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", owui_env["RAG_CHAT_COMPACT_AT_TOKENS"]["value"])
         for entry, index in (("quick", served[0]), ("standard", served[0]), ("thorough", last)):
@@ -812,10 +814,10 @@ def test_the_menu_of_the_models_file_is_one_list_for_the_agent_and_the_pipe(tmp_
         tmp_path, 0, 1, menu={"m1": {"low": {"plan_steps": 6}, "medium": None}, "m0": None})
     assert owui_env["RAG_MENU"] == {"name": "RAG_MENU", "value": agent_env["LLM_MENU"]["value"]}
     assert json.loads(owui_env["RAG_MENU"]["value"]) == [
-        {"id": "m1", "name": "Rosetta – Model: 1", "images": True, "compact_at": 32001, "levels": {
+        {"id": "m1", "name": "Rosetta – Model: 1", "images": True, "compact_at": 32001, "window": models["m1"].llm_max_model_len, "levels": {
             "low": {"effort": "quick", "sent": ["high"], "plan_steps": 6},
             "medium": {"effort": "standard", "sent": ["medium", "high"]}}},
-        {"id": "m0", "name": "Rosetta – Model: 0", "images": False, "compact_at": 32000, "levels": {
+        {"id": "m0", "name": "Rosetta – Model: 0", "images": False, "compact_at": 32000, "window": models["m0"].llm_max_model_len, "levels": {
             "low": {"effort": "quick", "sent": ["medium"], "plan_steps": 2},
             "medium": {"effort": "standard", "sent": ["low", "medium"]},
             "high": {"effort": "thorough", "sent": ["low"], "plan_steps": 5}}}]
