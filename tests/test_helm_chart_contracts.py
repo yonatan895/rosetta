@@ -4287,6 +4287,9 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
     monkeypatch.setattr(sn, "SiteIdentity", Identity)
     monkeypatch.setattr(sn, "SiteGenerator", Generator)
     monkeypatch.setattr(sn, "SiteAgents", Agents)
+    # The launcher looks twice a second whether the agent is up: here twenty times.
+    pause = sn.time.sleep
+    monkeypatch.setattr(sn.time, "sleep", lambda seconds: pause(min(seconds, 0.05)))
     monkeypatch.setattr(sn.SiteAgent, "ask", lambda self, row: {"verdict": "pass", "seconds": 1.0})
     root, receipt = tmp_path / "lab", tmp_path / "termination"
     assert sn._main(root, receipt, env) == 0
