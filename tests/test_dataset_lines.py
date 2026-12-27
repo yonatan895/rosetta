@@ -614,10 +614,12 @@ def test_a_log_without_its_end_never_reads_as_if_nothing_failed(lines: int, over
         "No message of z/OS in this file says how a step of job QTSTJOB ended.", "The job: JOB NOT RUN - JCL ERROR (IEF452I).",
         _EXIT_TABLE,
         "The job has 2 files JESMSGLG. Only this one was read.", "This rests on the whole file, lines 1 to 1, up to the end of the job."]),
-    ("JESYSMSG", [" IAT4401 LOCATE FOR STEP=LOADIT DD=IN1 DSN=QTST.IN", " IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR"], [
-        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.",
-        "LOADIT: refused before it began (IAT4404)", "The job has 2 files JESYSMSG. Only this one was read.",
-        "This rests on the whole file, lines 1 to 2. They do not show the end of the job, so ends of steps may be missing."]),
+    ("JESYSMSG", [" IAT4401 LOCATE FOR STEP=LOADIT DD=IN1 DSN=QTST.IN", " IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR",
+                  " IAT4401 LOCATE FOR STEP=\xe0LOAD DD=IN1 DSN=QTST.IN", " IAT4405 LOCATE ERROR"], [
+        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 2.",
+        "LOADIT: refused before it began (IAT4404)", "a step whose name cannot be shown here: refused before it began (IAT4405)",
+        "The job has 2 files JESYSMSG. Only this one was read.",
+        "This rests on the whole file, lines 1 to 4. They do not show the end of the job, so ends of steps may be missing."]),
 ], ids=["started-twice", "table-of-an-exit", "started-twice-messages", "jcl-error", "refused-by-JES3"])
 def test_what_is_said_of_the_whole_job_is_quoted_and_a_second_log_is_named(dd: str, log: list[str], says: list[str]) -> None:
     result, opened = _output({2: (dd, "\n".join(log) + "\n"), 8: (dd, "B\n")}, over={"spool_dds": ()}, ddname=dd)

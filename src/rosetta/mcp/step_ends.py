@@ -234,7 +234,7 @@ class StepEnds:
 
     def _not_located(self, number: str, text: str) -> None:
         """JES3 looks for the data sets of all steps before it starts a job. A job that started all the same was not refused."""
-        if number in ("IAT4404", "IAT4405") and self._locate and _are_names([self._locate]):
+        if number in ("IAT4404", "IAT4405") and self._locate:
             self._refused[_End((self._locate,), 0, REFUSED.format(ids=number))] = None
         step = _LOCATE_RE.match(text) if number == "IAT4401" else None
         self._locate = step[1] if step else ""
