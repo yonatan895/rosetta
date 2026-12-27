@@ -21,7 +21,7 @@ class Limits:
     # tries before the first check, and once 94 with one check in between.
     jobs: int = 200
     hand_ins: int = 6  # of files that changed, between two words of its user
-    tokens: int = 20_000_000  # sent and answered, over all model calls of the goal
+    tokens: int = 20_000_000  # sent and answered, over all model calls of the goal; what came from the server's cache counts a tenth
     # Tokens: the model's window, or this much of a larger one; task_window in the models file sets another. What a conversation may
     # hold and what the second writer hears of the site grow with it; one result, the newest steps and what a compaction says of the files do not.
     window: int = WINDOW

@@ -42,7 +42,16 @@ from rosetta.goals.copies import standing
 from rosetta.goals.door import heard
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, newest, of, since
-from rosetta.goals.loop import Refused, Stop, Tool, args_of, calls_of, fit, unheard
+from rosetta.goals.loop import (
+    Refused,
+    Stop,
+    Tool,
+    args_of,
+    calls_of,
+    fit,
+    taken_up,
+    unheard,
+)
 from rosetta.goals.place import (
     COUNTED,
     NOT_KNOWN,
@@ -719,8 +728,9 @@ class Goal:
                 f"Held back from you: {len(proposal.held)}.", *(["The last check found:", *faults] if faults else [])]
 
     def _told_so_far(self, rows: list[Row]) -> list[tuple[str, str]]:
-        """What the user was asked and has not answered, with what the model takes as true until then, and the report that they have."""
-        asked_ = [f"- {body['question']} - {body['meanwhile']}" for body in of(since(rows, "question"), "asked") if body.get("meanwhile")]
+        """What the user was asked and has not answered, with what the model takes as true until then, and the report that they have. Words that no
+        reply has taken up may be the answer, so the question stands beside them."""
+        asked_ = [f"- {body['question']} - {body['meanwhile']}" for body in of(since(taken_up(rows), "question"), "asked") if body.get("meanwhile")]
         report = reported(rows)
         return [*([(texts.YOU_ASKED, "\n".join(asked_))] if asked_ else []), *([(texts.YOU_REPORTED, report["report"])] if report else [])]
 
@@ -741,7 +751,7 @@ class Goal:
                 break
             lines.append(line)
         older = [texts.OLDER_READS.format(n=len(last) - len(lines))] if len(lines) < len(last) else []
-        return ["What was read:", *older, *reversed(lines)] if last else []
+        return [texts.READS_LISTED, *older, *reversed(lines)] if last else []
 
 
 def _each(said: Sequence[str], most: int) -> list[str]:

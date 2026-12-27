@@ -16,6 +16,7 @@ from typing import Any
 from rosetta.coding_loop.evidence import Evidence, Ran
 from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Case, Proposal, Rests, proposal_from
+from rosetta.goals.context import lines as context_of
 from rosetta.goals.goal import (
     case_of,
     files,
@@ -85,7 +86,8 @@ def state_of(rows: Sequence[Row]) -> str:
 
 def seen(rows: Sequence[Row]) -> bool:
     """Whether its user has given an order since it came to rest, and so knows how it stands."""
-    return next(row.kind for row in reversed(rows) if row.kind in LAST) == "order" or state_of(rows) == "stopped"
+    last = next(row for row in reversed(rows) if row.kind in LAST and not (row.kind == "order" and row.body["what"] == "context"))
+    return last.kind == "order" or state_of(rows) == "stopped"
 
 
 def sources(rows: Sequence[Row]) -> list[str]:
@@ -110,13 +112,8 @@ def line(code: str, rows: Sequence[Row], sees: bool, waits: bool = False) -> dic
 
 def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits, waits: bool = False) -> Page:
     """All of it, for a user who may see this task. Who does not own it is told of one order that changes something, to stop it."""
-    head = line(code, rows, sees, waits)
-    state, system = head["state"], head["system"]
-    out = Page(task={name: head[name] for name in ("code", "system", "state", "at", "sources", "about")})
-    rests = "" if state == "works" else texts.RESTS.format(at=when(next(row.at for row in reversed(rows) if row.kind in ("end", "stopped"))))
-    out.say(texts.HEAD.format(code=code, system=system, state=head["said"], at=when(rows[0].at), rests=rests))
-    if sees:
-        out.say(f"> {about(rows)}")  # a quotation: these are the words of its user
+    out = _begun(code, rows, sees, waits)
+    state, system = out.task["state"], out.task["system"]
     if not sees:
         read = ", ".join(map(texts.source_name, sources(rows))) or "nothing so far"
         out.say(texts.NOT_FOR_YOU.format(system=system, sources=read) if owns or of(rows, "job") else texts.NOT_YET)
@@ -152,7 +149,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         _so_far(out, rows, proposal, state, (newest(now, "cannot") or {}).get("why", ""), told, owns)
     if of(rows, "in_parts"):
         out.say(texts.IN_PARTS)
-    used_up = [name for name, took in used.items() if took >= getattr(limits, name)] if state in ENDED else []
+    used_up = _used_up(rows, state, limits)
     if used_up or state in (*ENDED, "paused"):
         out.say(texts.USED.format(calls=f"{used['calls']:,} of {limits.calls:,}", jobs=f"{used['jobs']:,} of {limits.jobs:,}"))
     refused, names = no_access(of(rows, "ran"))
@@ -164,6 +161,29 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
         out.say(texts.WHO_SEES.format(system=system))
     _ways(out, code, state, rows, owns, used_up)
     return out
+
+
+def context(code: str, rows: Sequence[Row], owns: bool, limits: Limits, model: tuple[str, str], waits: bool) -> Page:
+    """How full its conversation is, for a user who may see this task."""
+    out = _begun(code, rows, True, waits)
+    out.say("\n".join(f"- {one}" for one in context_of(rows, limits, model)))
+    _ways(out, code, out.task["state"], rows, owns, _used_up(rows, out.task["state"], limits))
+    return out
+
+
+def _begun(code: str, rows: Sequence[Row], sees: bool, waits: bool) -> Page:
+    """Which task it is and how it stands."""
+    head = line(code, rows, sees, waits)
+    out = Page(task={name: head[name] for name in ("code", "system", "state", "at", "sources", "about")})
+    rests = "" if head["state"] == "works" else texts.RESTS.format(at=when(next(row.at for row in reversed(rows) if row.kind in ("end", "stopped"))))
+    out.say(texts.HEAD.format(code=code, system=head["system"], state=head["said"], at=when(rows[0].at), rests=rests))
+    if sees:
+        out.say(f"> {about(rows)}")  # a quotation: these are the words of its user
+    return out
+
+
+def _used_up(rows: Sequence[Row], state: str, limits: Limits) -> list[str]:
+    return [name for name, took in _used(rows).items() if took >= getattr(limits, name)] if state in ENDED else []
 
 
 def _runs_left(rows: Sequence[Row], system: str) -> str:

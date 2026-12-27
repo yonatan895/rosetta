@@ -97,6 +97,7 @@ class Script:
         self.offered: list[list[str]] = []  # the names of the tools with each request
 
     silent_since: float | None = None
+    called = "large", "medium"
     note = "MY NOTE"
 
     async def check(self) -> None:

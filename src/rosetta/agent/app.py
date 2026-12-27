@@ -4644,7 +4644,7 @@ def _job_order(req: ChatRequest, owner: _RequestSpan, groups: frozenset[str], se
     leads here. The user's groups are asked at each order and each reading of a result, by the jobs permission alone."""
     systems = settings.several_systems()
     # A command about a task never reaches the model that answers from the manuals, whatever keeps it from being one.
-    command = bool(settings.goals_url) and req.messages[-1].role == "user" and goal_orders.is_command(req.messages[-1].content)
+    command = bool(settings.goals_url) and req.messages[-1].role == "user" and goal_orders.is_command(req.messages[-1].content, req.messages[:-1])
     if command and not req.stream:
         raise AppError(422, *goal_orders.STREAM_ONLY)
     if systems is None or not any(one.jobs for one in systems.connectors):

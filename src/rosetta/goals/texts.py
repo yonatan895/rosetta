@@ -215,6 +215,7 @@ NEW_WORDS: Final = "\n- What the user wrote since your last step. You have not t
 WORDS_CUT: Final = " [... {n} characters are left out ...] "
 ONLY_THIS: Final = "The programs run on {system} and nowhere else, and may change only what your plan names: {may_touch}"
 NOTHING_RUNS: Final = "Nothing runs on {system} before you have made a plan."
+READS_LISTED: Final = "What was read:"
 OLDER_READS: Final = "- (older reads that are not listed: {n}; the same call brings each again)"
 TOO_MUCH_AT_ONCE: Final = ("this conversation was made shorter twice, and in between you only read again what you had read before, so what you need at "
                            "once does not fit")
@@ -419,6 +420,17 @@ WHY_ENDED: Final = {
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 IN_PARTS: Final = ("The task went on with a model that can hold less at once, so a part of what the model had read and tried before is only in the list of its steps. "
                    "The plan, the files and the test runs are all there.")
+# The answer to /context, one line each (proposed 2026-12-27)
+CONTEXT_MODEL: Final = "Model: {model}, effort {effort}"
+CONTEXT_SIZE: Final = "Context: {now} of {window} tokens ({share} %)"
+CONTEXT_ABOUT: Final = "Context: about {now} of {window} tokens ({share} %). This is an estimate: the model server has not counted this conversation"
+CONTEXT_NONE: Final = "Context: empty, because nothing was sent to the model yet"
+CONTEXT_COMPACTS: Final = "Compacts at about {at}. Compacted so far: {n} {times}"
+CONTEXT_PARTS: Final = "What fills it, estimated: {parts}"
+CONTEXT_PART: Final = {"reads": "manuals, files and logs that were read", "steps": "newest steps", "rules": "plan, rules and your words", "summary": "summary of earlier work"}
+CONTEXT_TOOK: Final = "Tokens of this task: {sent} sent{cached}, {written} written. {unsaid}Counted: {counted} of {most}"
+CONTEXT_CACHED: Final = ", {least}{share} % from the cache, which counts a tenth"
+CONTEXT_UNSAID: Final = "The model server does not say how much came from its cache, so everything counts in full. "
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 
 LEFT: Final = ("Data of a test run could not be deleted ({names}), because {why}. No other run starts until they are gone, because a held-back test could be "

@@ -2231,6 +2231,7 @@ more than 133 characters fails its test, where its end was cut off before and no
 | `/goal TEXT`, or `/goal on SYST TEXT` where there are several test systems | the work starts at once: Rosetta reads, writes, runs and corrects until it can report, all tests pass in one last check, it says why it cannot, or a limit ends it |
 | `/steer TEXT` | a wish, a correction or an answer, read before the next step; `1: …` corrects the first assumption; under a line `tests:` stand tests of the user; `/steer without TEST, TEST` takes out wrong ones |
 | `/progress` | how far the task is, or its result, with what was not tested or checked first |
+| `/context` | how full the model's context is, what fills it, when it is compacted, and the [tokens that the task took](#goals-context) |
 | `/stop`, `/resume` | no further run starts, and the page names what is not deleted yet; the task is taken up again |
 | `/tasks`, or `/tasks on SYST` | the user's own tasks, or those of everybody there |
 | `/delete` | all that is kept of a task that is not at work goes |
@@ -2241,8 +2242,8 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **Which task is meant:** in the chat of a task its own. Where the chat shows several, the one that the command fits; else the answer lists them with their codes, and nothing is done. `/stop 1a2b3c4d` and `/steer 1a2b3c4d: …` name one
   from any chat. A task of somebody else is meant only with its code, and then takes a stop alone.
 - **A command begins the message** and never reaches the model that answers from the manuals. A slip such as `/stpo` is answered with the command that was meant. Every other text behind a slash, as the path `/u/abc/x`, is an ordinary question.
-  `/effort` and `/model` belong to the chat. Without a streamed answer a command is refused with 422 and `invalid_request`.
-- **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets the eight entries up as [shared prompts](deploy.md#owui-shared-prompts) while
+  `/effort` and `/model` belong to the chat, and so does `/context` where the chat shows no task and none is named. Without a streamed answer a command is refused with 422 and `invalid_request`.
+- **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets the nine entries up as [shared prompts](deploy.md#owui-shared-prompts) while
   goals are on. Open WebUI's own commands come first there, and `/status` is one of them.
 - **What needs no command:** right under a question for which a task waits, every message but a question or a path is its answer. `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or waits
   for its turn, and `stop task CODE` stops with any words behind it. Other short lines under such a page are answered with the lines to write.
@@ -2268,6 +2269,11 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **A conversation that gets full is compacted** (proposed 2026-12-27, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
   what code knows (the plan and whether it passed, the files, the last findings, open questions, the report, the list of reads, the user's words) and the model's own summary, marked as unchecked. What the user wrote since the
   last reply, also during the compaction, stands apart at the end. If the model then twice only reads again what it had read, the task ends and says so.
+<a id="goals-context"></a>
+- **`/context`** (proposed 2026-12-27, `goals/context.py`) asks no model. The size is what the server counted of the newest request; until it has counted one since the last compaction, an estimate that says so. Nobody counts the parts, so they
+  are estimates scaled to that size. Who may not see what a task read sees no sizes.
+- **Tokens of a task** (proposed 2026-12-27, `goals/loop.py`): the limit of 20,000,000 counts what was sent and written, and of what came from the model server's cache a tenth. Where the server does not say how much that was, all counts in
+  full, and `/context` says so. Where it says so only for some requests, the share is "at least" ([how an operator sees it](deploy.md#goals-cache)).
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.
 - **What code looks up for the model:** first the words of the goal and the site's names for them. Later, for each finding, its messages, its abend code and the statements that the form check, the

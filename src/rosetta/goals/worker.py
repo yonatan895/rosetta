@@ -54,6 +54,7 @@ from rosetta.goals.page import (
     SMALL,
     Page,
     about,
+    context,
     line,
     page,
     seen,
@@ -78,7 +79,7 @@ class Order(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["new", "steer", "resume", "result", "stop", "delete", "mine", "list"]
+    action: Literal["new", "steer", "resume", "result", "context", "stop", "delete", "mine", "list"]
     owner: str = Field(pattern=r"^[0-9a-f]{64}$")
     groups: tuple[str, ...] = Field(default=(), max_length=1000)
     system: str = Field(default="", max_length=28)  # as its user names it: with the entry behind it who has it with several accounts
@@ -210,20 +211,20 @@ class Worker:
             return order.code, None
         mine = {task: state_of(self.log.rows(task, *SMALL)) for task in self._own(order.owner)}
         here = [task for task in dict.fromkeys(order.among) if task in mine]
-        others = [task for task in dict.fromkeys(order.among) if task not in mine and order.action in ("result", "stop") and (
+        others = [task for task in dict.fromkeys(order.among) if task not in mine and order.action in ("result", "context", "stop") and (
             rows := self.log.rows(task)) and self._may(rows, order.groups)]
         live = [task for task in here if mine[task] in LIVE]
         if order.action == "stop":
             fits = live or [*others, *(task for task, state in mine.items() if state in LIVE)]
         elif order.action == "resume":
             fits = [task for task in here if mine[task] in RESUMES]
-        elif order.action == "result":
+        elif order.action in ("result", "context"):
             fits = (live or here or others)[:1]
         else:
             fits = here if order.action == "delete" or live != here[:1] else live
         if not fits:
             return (here[0], None) if here else ("", _said(texts.NO_TASK_HERE))
-        if len(fits) == 1 and fits[0] in mine and (fits[0] in here or not order.among) or order.action == "result":
+        if len(fits) == 1 and fits[0] in mine and (fits[0] in here or not order.among) or order.action in ("result", "context"):
             return fits[0], None
         lines = {"steer": "/steer {}: <your words>"}.get(order.action, f"/{order.action} {{}}")
         page_ = _said(texts.WHICH_TASK)
@@ -301,7 +302,7 @@ class Worker:
             return unclear
         rows = self.log.rows(task)
         owns = bool(rows) and rows[0].body["owner"] == order.owner
-        if not owns and not (rows and order.action in ("result", "stop") and self._may(rows, order.groups)):
+        if not owns and not (rows and order.action in ("result", "context", "stop") and self._may(rows, order.groups)):
             return _said(texts.NO_TASK.format(code=task, days=self.limits.keep_days))
         state = state_of(rows)
         if order.action in ("steer", "resume"):
@@ -324,6 +325,8 @@ class Worker:
                 self._left.set()
         elif owns and state != "stopped":
             self.log.add(task, order.row())  # the user's groups as they are now
+        if order.action == "context" and self._sees(rows, order):
+            return context(task, self._named_for(self.log.rows(task), order), owns, self.limits, self.model.called, self._waits(task, rows))
         return self._page(task, order)
 
     def _drop(self, tasks: Sequence[str]) -> None:

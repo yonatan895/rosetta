@@ -27,11 +27,12 @@ from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
+from rosetta.goals.context import lines as context_lines
 from rosetta.goals.door import Door, heard
 from rosetta.goals.goal import Goal, judged, passed, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
-from rosetta.goals.loop import Reply, Stop, size
+from rosetta.goals.loop import Reply, Stop, size, tokens_of
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
@@ -800,6 +801,82 @@ def test_a_compaction_leaves_the_newest_steps_and_what_code_knows_whatever_the_m
     assert len(site.asked) == 2 and "Not read again" in told[0] and texts.SAME_RUN.partition("{")[0] in told[1]
 
 
+class Meanwhile(Script):
+    """Its user does something while it sums up, each time the next thing."""
+
+    def __init__(self, *lines: Any, does: Sequence[Callable[[], object]] = ()) -> None:
+        super().__init__(*lines)
+        self.does = list(does)
+
+    async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool, most: int = 0) -> Reply:
+        if messages[-1]["content"] == texts.SUM_UP and self.does:
+            self.does.pop(0)()
+            await asyncio.sleep(0)  # as a server, whose answer takes its time
+        return await super().ask(messages, tools, may_call, most)
+
+
+def test_a_long_task_keeps_its_plan_its_question_and_every_word_of_its_user_through_two_compactions(tmp_path: Path) -> None:
+    """A word that comes while it sums up, and one right after, stand in the next request, once, as not taken up yet. The next compaction has all of them in
+    their order. A held-back test is in no request, though a read, its copy and the summary hold it."""
+    site = Site({"SITE.BIG": member("BIG"), "SITE.NAMES": f"REPORT KEYS\nleft {SECRET} 1\nthe end"})
+    names, ordered = call("dataset_read", {"dataset": "SITE.NAMES"}), ["keep the order", "leave empty lines out", "tell me the time"]
+
+    def meanwhile(text: str) -> Callable[[], dict[str, Any]]:
+        return lambda: line(names) if rig.order("steer", text=text) else line()
+
+    class Hurried(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            super().add(task, *rows)
+            if any(kind == "start" for kind, _ in rows) and len(self.rows(task, "start")) == 2:
+                rig.order("steer", text=ordered[2])
+
+    script = Meanwhile(
+        PLANS[0], line(call("plan", {**PLAN, "assumed": ["An empty key is counted"]})), line(names, call("dataset_read", {"dataset": "SITE.BIG"})), meanwhile(ordered[0]),
+        line(WRONG, RUN), line(call("report", {"report": "It is for the lists.", "rests_on": ["BIG 00001"], "not_checked": ["The night before."]})),
+        line(call("ask_user", {"question": "In which order?", "meanwhile": "As they came."})), line(call("run_test", {"test": "two keys"}), size=60_000),
+        line(WHOLE), meanwhile("without all together"), line(names, size=60_000), line(text="Done."), does=[lambda: rig.order("steer", text=ordered[1])])
+    script.note = f"MY NOTE\nIt prints {SECRET} 1 somewhere.\nTHE END"
+    rig = Rig(tmp_path, script, Limits(window=65_536, **SMALL), log=Hurried(str(tmp_path / "goals.db")), **keeping(site))
+    assert rig.play(new) == ["passed"] and len(of(rig.rows(), "start")) == 3 and SECRET not in "".join(rig.model.sent)
+    first, second = ([json.loads(sent) for sent in rig.model.sent][at + 1] for at, sent in enumerate(rig.model.sent) if json.loads(sent)[-1]["content"] == texts.SUM_UP)
+    new_words = texts.NEW_WORDS.partition("{")[0]
+    system, facts, *steps, last, hurry = first
+    assert system["role"] == "system" and hurry["content"] == ordered[2] and str(first).count(ordered[1]) == str(first).count(ordered[2]) == 1
+    old, _, unread = last["content"].partition(new_words)
+    assert unread == f"- {ordered[1]}" and [one for one in (GOAL, *ordered) if one in old] == [GOAL, ordered[0]] and old.index(GOAL) < old.index(ordered[0])
+    code, _, note = facts["content"].partition(texts.SUMMARY.partition("{")[0])
+    assert "MY NOTE" in note and "THE END" in note and "MY NOTE" not in code
+    assert not [one for one in (
+        "1. An empty key is counted", "Held back from you: 1.", "test all together", "In which order? - As they came.", "It is for the lists.", 'print o[i] "="',
+        "SITE.BIG: complete") if one not in code]
+    assert steps[0]["role"] == "assistant" and 'line 1 of OUT is' in steps[-1]["content"], "what the newest step brought"
+    said_last = second[-1]["content"]
+    assert new_words not in said_last and [said_last.count(one) for one in ordered] == [1, 1, 1]
+    assert sorted([*ordered, "all together"], key=said_last.index) == [*ordered, "all together"]
+    assert "test all together" not in second[1]["content"] and "In which order?" not in second[1]["content"], "the test is out and the question is answered"
+    assert len(site.asked) == 3, "each file once, and the one of z/OS once more after a run"
+    assert sum(texts.HEAR_FIRST in text for text in tool_texts(rig)) == 2
+
+
+def test_a_stop_while_it_sums_up_holds_and_a_new_worker_goes_on_from_there(tmp_path: Path) -> None:
+    lines = (*PLANS, line(WRONG, RUN), line(call("run_test", {"test": "two keys"}), size=60_000), line(WHOLE), line(text="Done."))
+    first = Rig(tmp_path, Meanwhile(*lines, does=[lambda: first.order("stop")]), Limits(window=65_536, **SMALL))
+    assert first.play(new) == ["stopped"] and len(of(first.rows(), "start")) == 1 and not first.model.does
+    first.log.close()
+    second = Rig(tmp_path, Script(*lines), Limits(window=65_536, **SMALL))
+    assert second.play(resume) == ["passed"] and len(of(second.rows(), "start")) == 2 and len(second.stand.started()) == 4
+    assert json.loads(second.model.sent[1])[-1]["content"].endswith(f"{texts.NEW_WORDS.partition('{')[0]}- {texts.GOES_ON}")
+
+
+def test_long_words_of_a_user_are_cut_in_themselves_and_drop_no_other(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(line(text="No.")))
+    new(rig)
+    for text in ("a word before", "long " * 6_000, "a word after"):
+        rig.order("steer", text=text)
+    _, behind = begins_of(rig, room=65_536)
+    assert behind.index("a word before") < behind.index("long long") < behind.index("a word after") and "characters are left out" in behind and len(behind) < 65_536 // 8 + 600
+
+
 @pytest.mark.parametrize(("window", "compact_at", "state"), [(65_536, 0, "not_finished"), (262_144, 32_768, "not_finished"), (262_144, 0, "asks")])
 def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_read_for_ever(tmp_path: Path, window: int, compact_at: int, state: str) -> None:
     """Three long files, each needed in whole: it reads one, loses another, and reads that again. Each compaction leaves room, and none leaves more than the one before."""
@@ -820,6 +897,7 @@ def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_re
     page, sizes = said(rig.order("result")), [len(str(row.body[1])) for row in begun]
     assert (texts.WHY_ENDED["together"] in page) == bool(begun) and sizes[-1:] == sizes[-2:-1] and len(files_read(rig)) < 80, "the newest two say the same"
     if begun:  # its user can go on with it
+        assert all(one in page for one in ("with `/steer <your words>`, or give a smaller goal with `/goal`", "- To go on with it: `/resume`")) and "/resume" in rig.order("result")["orders"]
         rig.order("steer", text="Only the first file matters.")
         assert "Only the first file matters." in str(rig.rows()[-1].body)
 
@@ -830,18 +908,26 @@ def test_a_task_goes_on_with_a_model_that_can_hold_less(tmp_path: Path) -> None:
     site = Site({"SITE.BIG": member("BIG", 14_000)})
 
     def rig(window: int, *lines: dict[str, Any]) -> Rig:
-        model = Honest(*looks, *lines)
+        model = Honest(*lines)
         model.window = window
         return Rig(tmp_path, model, Limits(window=window, **SMALL), **keeping(site))
-    first = rig(400_000, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
+    first = rig(400_000, *PLANS, *looks, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
     assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 250_000
     first.log.close()
-    second, fetched = rig(262_144, *[line(text="Then this.")] * 9), len(site.asked)
+    second, fetched = rig(262_144, *PLANS, *looks, *[line(text="Then this.")] * 9), len(site.asked)
     assert second.play(steer("The first.")) == ["not_finished"] and len(of(second.rows(), "start")) == 2
     asked = json.loads(second.model.sent[0])
     assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 10751" in str(asked[2:]) and "BIG 00001" not in str(asked)
     assert "MY NOTE" in str(second.model.sent[1]) and "The first." in json.loads(second.model.sent[1])[-1]["content"] and len(site.asked) == fetched
     assert texts.IN_PARTS in said(second.order("result")) and size(second.rows()) < second.worker.limits.conversation
+    second.log.close()
+    third = rig(65_536, *[line(text="And this.")] * 9)
+    third.model.note = "A NEWER NOTE"
+    assert third.play(steer("Make it short.")) == ["not_finished"] and len(of(third.rows(), "start")) == 3 and size(third.rows()) < third.worker.limits.conversation
+    assert "MY NOTE" in third.model.sent[0], "what it wrote before is there when it sums up again"
+    _, facts, *_, last = json.loads(third.model.sent[1])
+    assert f"The plan {of(third.rows(), 'proposal')[-1]['code']}:" in facts["content"] and "A NEWER NOTE" in facts["content"]
+    assert last["content"].index("The first.") < last["content"].index(texts.NEW_WORDS.partition("{")[0]) < last["content"].index("Make it short.")
 
 
 def test_a_copy_never_passes_for_what_stands_there_now(tmp_path: Path) -> None:
@@ -892,9 +978,29 @@ def test_a_copy_is_for_its_task_alone_and_for_whoever_may_read_its_source_now(tm
     assert rig.task != one and "Not read again" not in tool_texts(rig)[0] and len(site.asked) == 2
     for task in (one, rig.task):
         assert len(rig.log._db.execute("SELECT 1 FROM row WHERE task = ? AND kind LIKE 'copy %'", (task,)).fetchall()) == 1
-    rig.worker._drop([one, rig.task])
+    rig.order("delete", code=one)
+    rig.order("delete", owner=OTHER)
     assert not rig.log._db.execute("SELECT 1 FROM row WHERE kind LIKE 'copy %'").fetchall()
     assert not any(b"THE KEYS" in file.read_bytes() for file in tmp_path.glob("goals.db*")) and "THE KEYS" not in caplog.text
+
+
+def test_others_see_of_a_copy_only_what_they_may_read_and_only_from_the_first_run_on(tmp_path: Path) -> None:
+    site, read = Site({"SITE.NAMES": "THE KEYS"}), call("dataset_read", {"dataset": "SITE.NAMES"})
+
+    def seen(*groups: str) -> str:
+        return json.dumps(rig.order("result", owner=OTHER, groups=groups))
+
+    pages: list[str] = []
+
+    def before_the_run() -> dict[str, Any]:
+        pages.append(seen("ops"))
+        return line(call("run_test", {"test": "two keys"}))
+
+    report = {"report": "They are there.", "rests_on": ["THE KEYS"], "not_checked": ["The night before."]}
+    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, RUN), line(read), line(read), before_the_run, line(call("report", report)), line(text="Done.")), **keeping(site))
+    rig.play(new)
+    assert "Not read again" in tool_texts(rig)[-3] and "THE KEYS" in (may := seen("ops")) and "looked at again in what was kept" in may
+    assert not [one for one in ("KEYS", "SITE.NAMES", "looked at") for page in (*pages, seen("audit")) if one in page]
 
 
 @pytest.mark.parametrize(("written", "fresh", "fetched"), [(True, False, 1), (True, True, 1), (False, False, 2)])
@@ -1828,10 +1934,10 @@ def test_a_plan_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path)
 TOOL = {"type": "function", "function": {"name": "t", "description": "", "parameters": {}}}
 
 
-def stream(*deltas: dict[str, Any], finish: str = "stop") -> httpx2.Response:
+def stream(*deltas: dict[str, Any], finish: str = "stop", **usage: Any) -> httpx2.Response:
     chunks = [{"choices": [{"delta": delta}]} for delta in deltas] + [
         {"choices": [{"delta": {}, "finish_reason": finish}]}, {"choices": [], "usage": {
-            "prompt_tokens": 9, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 8}}}]
+            "prompt_tokens": 9, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 8}, **usage}}]
     return httpx2.Response(200, text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + ": a comment\n\ndata: [DONE]\n\n")
 
 
@@ -1865,11 +1971,78 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
     reply = asyncio.run(model.ask(asked, [TOOL], True))
     assert reply == Reply({"content": "", "reasoning_content": "hm", "tool_calls": [
         {"id": "call_0", "type": "function", "function": {"name": "echo", "arguments": '{"word":"ok"}'}}]}, False, 9, 8, 3)
+    named = [asyncio.run(served(stream({"content": "ok"}, prompt_tokens_details=details))[0].ask(asked, [TOOL], True)).cached_tokens
+             for details in ({"cached_tokens": 0}, {"cached_tokens": None}, {}, None)]
+    assert named == [0, None, None, None], "0 is a number, and no number is none"
     assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
     with pytest.raises(Stop) as stop:
         asyncio.run(model.ask(asked, [TOOL], False, 500))
     assert bodies[-1]["max_tokens"] == 500 and bodies[0]["max_tokens"] == 32_000 + 8_192 - 871, "3/20 of the window at most"
     assert stop.value.reason == "model" and "code 400" in stop.value.text and bodies[-1]["tools"] == [TOOL] and bodies[-1]["tool_choice"] == "none"
+
+
+def used(sent: int, answered: int, **more: int) -> Row:
+    return Row("used", {"in": sent, "out": answered, **more}, 0.0)
+
+
+@pytest.mark.parametrize(("rows", "counted", "line_"), [
+    ([used(1_000_000, 50_000, from_cache=0), used(3_100_000, 150_000, from_cache=3_731_000 - 1_000_000)], 1_842_100,
+     "4.1 million sent, 66 % from the cache, which counts a tenth, 0.2 million written. Counted: 1.84 of 20 million"),
+    ([used(100_000, 0, from_cache=99_999)], 10_001, "0.1 million sent, 99 % from the cache, which counts a tenth, 0 written. Counted: 10,001 of 20 million"),
+    ([used(50_000, 9, from_cache=70_000)], 5_009, "50,000 sent, 100 % from the cache, which counts a tenth, 9 written. Counted: 5,009 of 20 million"),
+    ([used(50_000, 9, from_cache=0)], 50_009, "50,000 sent, 0 % from the cache, which counts a tenth, 9 written. Counted: 50,009 of 20 million"),
+    ([used(50_000, 9, cached=0), used(50_000, 0)], 100_009, "0.1 million sent, 9 written. The model server does not say how much came from its cache, so everything counts in full. Counted: 0.1 of 20 million"),
+    ([used(50_000, 0, cached=40_000), used(50_000, 0, from_cache=40_000)], 64_000,
+     "0.1 million sent, at least 40 % from the cache, which counts a tenth, 0 written. Counted: 64,000 of 20 million"),
+    ([], 0, "0 sent, 0 written. Counted: 0 of 20 million")])
+def test_what_came_from_the_cache_counts_a_tenth_and_only_where_the_server_said_it(rows: list[Row], counted: int, line_: str) -> None:
+    assert tokens_of(rows) == counted and context_lines(rows, Limits(), ("m", "low"))[-1] == f"Tokens of this task: {line_}"
+
+
+def test_the_context_is_what_the_server_counted_and_its_parts_are_scaled_to_it() -> None:
+    """By hand: each of the four parts is made 25 or 50 of 200 parts long, and the server says 100,000."""
+    def user(text: str) -> Row:
+        return Row("question", {"role": "user", "content": text}, 0.0)
+
+    def filled(one: dict[str, Any], tokens: int) -> dict[str, Any]:
+        """The message so long that its estimate is so many tokens."""
+        return {**one, "content": one["content"] + "x" * (int(tokens * 2.5) - len(json.dumps(one)))}
+
+    asks = Row("message", {"role": "assistant", "content": "", "tool_calls": [call("dataset_read", {}) | {"id": "c0"}, call("run_test", {}) | {"id": "c1"}]}, 0.0)
+    begun = [Row("start", [filled({"role": "system", "content": ""}, 4_000)], 0.0), user("goal"), used(5_000, 10, heard=1, tools=1_000), asks,
+             Row("read", {"call": "c0", "source": "zos SYSA", "tool": "dataset_read", "what": "A", "came": [], "got": True, "at": "", "ours": []}, 0.0)]
+    results = [Row("message", filled({"role": "tool", "tool_call_id": one, "content": ""}, tokens), 0.0) for one, tokens in (("c0", 10_000), ("c1", 5_000))]
+    reply = Row("message", {"role": "assistant", "content": "Done."}, 0.0)
+    rows = [*begun, *results, used(100_000, 10, heard=1, tools=1_000), reply, used(77_777, 1)]  # the last one is the second writer's
+    model, size_, compacts, parts, _ = context_lines(rows, Limits(), ("large", "medium"))
+    assert (model, size_, compacts) == ("Model: large, effort medium", "Context: 100,000 of 262,144 tokens (38 %)", "Compacts at about 174,000. Compacted so far: 0 times")
+    assert parts == "What fills it, estimated: manuals, files and logs that were read 50,000; newest steps 25,000; plan, rules and your words 25,000"
+    facts = texts.GO_ON.format(state="The plan.", note=texts.SUMMARY.format(note="n" * 25_000))
+    again = [*rows, Row("start", [filled({"role": "system", "content": ""}, 9_000), {"role": "user", "content": facts}, {"role": "user", "content": texts.FROM_HERE.format(may="", words="")}], 0.0)]
+    _, size_, compacts, parts, _ = context_lines(again, Limits(), ("large", "medium"))
+    assert re.fullmatch(r"Context: about 20,\d{3} of 262,144 tokens \(7 %\)\. This is an estimate: .+", size_) and compacts.endswith("Compacted so far: 1 time")
+    assert parts == "What fills it, estimated: plan, rules and your words 10,000; summary of earlier work 10,000"
+    unsaid = [*begun, *results, used(0, 0, heard=1, tools=1_000), reply]
+    assert "about" in context_lines(unsaid, Limits(), ("m", "low"))[1] and "0 %" not in context_lines(unsaid, Limits(), ("m", "low"))[1]
+
+
+def test_context_tells_of_the_task_at_work_and_at_rest_and_no_size_to_who_may_not_see_its_reads(tmp_path: Path) -> None:
+    pages: list[str] = []
+
+    def at_work() -> dict[str, Any]:
+        pages.append(said(rig.order("context")))
+        return line(text="Done.")
+
+    rig = Rig(tmp_path, Script(*PLANS, line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(WHOLE, RUN), at_work), **zos(lambda: "KEYS"))
+    asked = len(rig.model.sent)
+    assert said(rig.order("new", text=GOAL, system="SYSA")) and texts.CONTEXT_NONE in said(rig.order("context"))
+    assert rig.play(lambda _: None) == ["passed"]
+    ended, sent = rig.order("context"), len(rig.model.sent)
+    assert "at work" in pages[0] and all("Model: large, effort medium\n- Context: 1,000 of 262,144 tokens (0 %)" in one for one in (pages[0], said(ended)))
+    assert "- To ask, or to have something changed: `/steer" in said(ended) and ended["task"]["state"] == "passed" and len(rig.model.sent) == sent > asked
+    assert "tokens" not in said(rig.order("result"))
+    for owner, groups, sees in ((OTHER, ("ops",), True), (OTHER, ("audit",), False), (OWNER, ("audit",), False)):
+        assert ("Tokens of this task" in said(rig.order("context", owner=owner, groups=groups))) is sees, (owner[:1], groups)
 
 
 def test_a_conversation_that_the_server_never_answers_waits_for_a_person_and_a_silent_server_does_not() -> None:

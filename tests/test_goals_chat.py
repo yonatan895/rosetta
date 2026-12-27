@@ -58,6 +58,8 @@ TASKS_HOW = goal_orders.TASKS_HOW.format(system="SYSA", systems="SYSA")
     ("/goal", FORM), ("/goal on SYSA", FORM), (f"/goal {'x' * 100_001}", goal_orders.TOO_LONG.format(n=100_001, most=100_000)),
     ("/steer yes, it has 'one'.\nAnd two?", order("steer", text="yes, it has 'one'.\nAnd two?")), (f"/steer {CODE.upper()}: which file?", order("steer", CODE, "which file?")),
     ("/steer", texts.NOTHING_SAID), ("/progress", order("result")), (f"/progress {CODE} on SYSA", order("result", CODE)), ("/resume", order("resume")),
+    # A command of the chat where that shows no task and none is named: another reader answers it, and no word of ours does.
+    (f"/context {CODE}", order("context", CODE)), *((line, None) for line in ("/context", "/Context?", "/context please")),
     ("/resume and sort them", goal_orders.NO_WORDS.format(name="resume", instead=goal_orders.INSTEAD["resume"])),
     (f"/delete task {CODE}.", order("delete", CODE)), ("/delete the old members", goal_orders.NO_WORDS.format(name="delete", instead=goal_orders.INSTEAD["delete"])),
     *((line, order("stop")) for line in ("/stop", "/Stop!", "`/stop`", "/stop\nit changes my data", "/stop it now, what does it do?")),
@@ -144,6 +146,8 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
     ("stop", ["works", BEGUN, (f"result of program {OF_ONE.code}", MANUALS)], lines("works")),
     ("/stop", [BEGUN], lines(more=AT_WORK)), ("/stop", ["passed", BEGUN], lines(more=AT_WORK)), ("/stop", ["works", BEGUN], order("stop", among=(CODE,))),
     ("/stop", [page("works"), OTHER], order("stop", among=("5a6b7c8d", CODE))), (f"/stop {OF_ONE.code}", [], goal_orders.MEANT.format(shown=f"- `stop program {OF_ONE.code}`")),
+    *(("/context", [state], order("context", among=(CODE,))) for state in ("works", "asks", "passed")), ("/context?", ["works"], HELP), ("/context", ["works", MANUALS], order("context", among=(CODE,))),
+    ("/context", [BEGUN], None), ("/context", [MANUALS], None),
     ("go on", ["paused"], lines("paused")), ("go on", ["stopped"], lines("stopped")), ("IEC141I", ["stopped"], None), ("thanks", ["passed"], None),
     (f"how about {CODE}", ["works", MANUALS], lines("works")), (f"how is task {CODE}?", ["passed", MANUALS], lines("passed")),
     (f"how is task {CODE[::-1]}?", ["paused", MANUALS], None)])
@@ -352,7 +356,7 @@ def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_i
         response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert bool(prompts) is not goals, message
         assert not goals or _shown(response, True)[1]["job"] is True
-    assert _post_as(tools, ["ops"], _chat_payload("/u/abc/x what is this file?"))[1], "a path is a question"
+    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/context")), "a path and a command of the chat itself pass"
     if goals:
         response = tools.post("/v1/chat", json=_chat_payload("/stop", stream=False))
         assert (response.status_code, response.json()["code"]) == (422, "invalid_request")

@@ -87,8 +87,8 @@ async def _reply(chunks: AsyncIterator[Mapping[str, Any]]) -> Reply:
     message: Message = {"content": "".join(content), **{key: "".join(parts) for key, parts in thinking.items() if any(parts)}}
     if calls:
         message["tool_calls"] = [{"id": f"call_{at}", "type": "function", "function": call} for at, call in sorted(calls.items())]
-    return Reply(message, finish == "length", usage.get("prompt_tokens") or 0,
-                 (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0, usage.get("completion_tokens") or 0)
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    return Reply(message, finish == "length", usage.get("prompt_tokens") or 0, cached if isinstance(cached, int) else None, usage.get("completion_tokens") or 0)
 
 
 class GoalModel:
@@ -99,6 +99,7 @@ class GoalModel:
         self._settings, self._client, self._sleep = settings, client, sleep
         self._url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
         self._name, self._args = settings.llm_model_reasoning, settings.model_request_args()
+        self.called = settings.llm_model_id or settings.llm_model_reasoning, settings.llm_reasoning_effort_complex  # for its user
         self.silent_since: float | None = None  # when the gateway stopped to answer
         self._answer = min(ANSWER_TOKENS + settings.llm_thinking_reserve_tokens_complex, (settings.llm_goal_window_tokens or settings.llm_max_model_len) * 3 // 20)
 

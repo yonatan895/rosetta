@@ -65,12 +65,13 @@ class Reply:
     message: Message
     cut: bool = False  # it ended at the length limit
     prompt_tokens: int = 0
-    cached_tokens: int = 0  # of the prompt, where the server says it
+    cached_tokens: int | None = None  # of the prompt; None where the server does not say it, which is not 0
     answer_tokens: int = 0
 
     @property
     def used(self) -> tuple[str, dict[str, int]]:
-        return "used", {"in": self.prompt_tokens, "cached": self.cached_tokens, "out": self.answer_tokens}
+        named = {} if self.cached_tokens is None else {"from_cache": self.cached_tokens}
+        return "used", {"in": self.prompt_tokens, "out": self.answer_tokens, **named}
 
 
 # The messages, the tools, whether it may call one, and the most tokens of the answer where that is fewer than always, else 0.
@@ -110,6 +111,12 @@ def unheard(rows: Sequence[Row]) -> list[Message]:
     """What its user wrote since the last request, which the model has to read before anything else is done."""
     heard = next((one["heard"] for one in reversed(of(rows, "used")) if "heard" in one), None)
     return [] if heard is None else of(rows, "question")[heard:]
+
+
+def taken_up(rows: Sequence[Row]) -> list[Row]:
+    """The rows without what `unheard` gives: as the last reply knew them, and what came of it."""
+    new = unheard(rows)
+    return [row for row in rows if not any(row.body is one for one in new)]
 
 
 def args_of(call: Message) -> dict[str, Any] | str:
@@ -159,12 +166,20 @@ def broken_off(rows: Sequence[Row]) -> list[tuple[str, Message]]:
     return [_result(call, texts.NOT_MADE) for call in unanswered(messages(rows))]
 
 
+def cached_of(rows: Sequence[Row]) -> int:
+    """What the server took from its cache, over all model calls of the goal: never more than was sent, and nothing where it did not say it. A row
+    of an earlier release says it nowhere, because there "not said" and 0 were the same."""
+    return sum(min(one.get("from_cache", 0), one["in"]) for one in of(rows, "used"))
+
+
 def tokens_of(rows: Sequence[Row]) -> int:
-    """Sent and answered, over all model calls of the goal."""
-    return sum(one["in"] + one["out"] for one in of(rows, "used"))
+    """Sent and answered, over all model calls of the goal; what came from the cache counts a tenth."""
+    whole: int = sum(one["in"] + one["out"] for one in of(rows, "used"))
+    return whole - cached_of(rows) * 9 // 10
 
 
-def _tokens(said: object) -> float:
+def estimated(said: object) -> float:
+    """About how many tokens it takes."""
     return len(json.dumps(said, ensure_ascii=False)) / CHARS_A_TOKEN
 
 
@@ -178,7 +193,7 @@ def size(rows: Sequence[Row]) -> float:
         elif kind == "message" and body["role"] == "assistant" and used["in"]:
             found = used["in"] + used["out"]
         elif kind in ("start", "question", "message"):
-            found = (0 if kind == "start" else found) + _tokens(body)
+            found = (0 if kind == "start" else found) + estimated(body)
     return found
 
 
@@ -233,7 +248,7 @@ def newest_steps(sent: Sequence[Message], most: float) -> list[Message]:
     the newest step alone is larger, its results are cut as every long result is."""
     said = [one for one in sent if one["role"] != "user" or not str(one["content"]).startswith(_REMINDS)]
     begins = [at for at, one in enumerate(said) if one["role"] == "assistant"]
-    fitting = [at for at in begins if _tokens(said[at:]) <= most]
+    fitting = [at for at in begins if estimated(said[at:]) <= most]
     if fitting or not begins:
         return said[fitting[0]:] if fitting else []
     step = said[begins[-1]:]
@@ -241,7 +256,7 @@ def newest_steps(sent: Sequence[Message], most: float) -> list[Message]:
     for share in (1, 2, 4, 8):
         each = int(max(most, 0) * CHARS_A_TOKEN) // (share * max(1, results))
         cut = [{**one, "content": fit(one["content"], each)} if one["role"] == "tool" else one for one in step]
-        if _tokens(cut) <= most:
+        if estimated(cut) <= most:
             return cut
     return []
 
@@ -254,32 +269,32 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
     most = limits.window - limits.summary - WORDS_TOKENS  # of a conversation that can still be summed up
 
     def used(reply: Reply, rows: Sequence[Row]) -> tuple[str, dict[str, int]]:
-        return "used", {**reply.used[1], "heard": len(of(rows, "question"))}
+        return "used", {**reply.used[1], "heard": len(of(rows, "question")), "tools": int(estimated(specs))}
 
     async def asked(rows: Sequence[Row], may_call: bool) -> Reply:
         """The only way to the model. It takes rows, so that no text goes around the door."""
-        left = max(limits.summary, int(limits.window - size(rows) - _tokens(specs)) - WORDS_TOKENS)
+        left = max(limits.summary, int(limits.window - size(rows) - estimated(specs)) - WORDS_TOKENS)
         return await model([_readable(one) for one in messages(rows, door)], specs, may_call, left if left < limits.answer else 0)
 
     async def compacted(rows: Sequence[Row], sent: Sequence[Message]) -> list[tuple[str, Any]]:
         """The rows that begin a shorter conversation. One that does not fit any more, because the task went on with a smaller window, is summed up
         from how it began and its newest steps. What its user wrote since the last reply, also while it is summed up, no reply has taken up: it
         does not stand among the steps, and `begins` puts it at the end."""
-        asks, summary, new = [*rows, Row("message", _user(texts.SUM_UP), 0.0)], None, unheard(rows)
-        if new:
-            sent = messages([row for row in rows if not any(row.body is one for one in new)])
+        asks, summary = [*rows, Row("message", _user(texts.SUM_UP), 0.0)], None
+        if unheard(rows):
+            sent = messages(taken_up(rows))
         if parts := size(rows) > most:
             head = sent[: next((at for at, one in enumerate(sent) if one["role"] == "assistant"), len(sent))]
-            each = int((most / 2 - _tokens([one for one in head if one["role"] == "system"]) - _tokens(specs)) * CHARS_A_TOKEN) // len(head)
+            each = int((most / 2 - estimated([one for one in head if one["role"] == "system"]) - estimated(specs)) * CHARS_A_TOKEN) // len(head)
             head = [one if one["role"] == "system" else {**one, "content": fit(one["content"], max(0, each))} for one in head]
-            left = most - _tokens([head, specs])
+            left = most - estimated([head, specs])
             asks = [*rows, Row("start", [*head, *newest_steps(sent, left), _user(texts.SUM_UP)], 0.0)] if left > 0 else []
         if asks:
             summary = await asked(asks, False)
         system = [one for one in sent if one["role"] == "system"]
-        left = limits.compacted - _tokens([system, specs])
+        left = limits.compacted - estimated([system, specs])
         before, behind = begins((summary.message.get("content") if summary else "") or "", int(left * CHARS_A_TOKEN))
-        stay = newest_steps(sent, min(NEWEST_TOKENS, left - _tokens([before, behind])))
+        stay = newest_steps(sent, min(NEWEST_TOKENS, left - estimated([before, behind])))
         said = [_user(before), *stay, _user(behind)] if stay else [_user(f"{before}\n\n{behind}")]
         return [*([summary.used] if summary else []), ("start", [*system, *said]), *([("in_parts", None)] if parts else [])]
 

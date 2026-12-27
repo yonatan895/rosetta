@@ -59,7 +59,8 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    up each line that a report names; nobody judges its conclusions, and it is never called "passed". "It cannot be done, because" is a good end too. A question to the user holds nothing up: the model says
    with which assumption it goes on, and corrects what the answer changes. It rests only where nothing can be done without the answer.
 
-   Counted are calls, runs, hand-ins and tokens. Runs for the last check are kept back. At a limit the model writes once more what is shown and what is open. Before that only a person's stop ends a task. What lets it
+   Counted are calls, runs, hand-ins and tokens. Of the tokens that the server took from its cache a tenth counts, because they cost it little: the maintainer, on 2026-12-27: *"On the cached tokens- let's say yes."*
+   What the server does not name counts in full. Runs for the last check are kept back. At a limit the model writes once more what is shown and what is open. Before that only a person's stop ends a task. What lets it
    wait, and when a model that gets nowhere ends its turn, stands in [the contract](../agent.md#goals).
 7. **A read is the chat's read:** the same tools, checks and audit line, with the groups that the user had at the newest order. After 24 hours without an order the task waits, because it
    acts with a person's rights. Code makes three steps itself, since a model forgets them: a first look for the words of the goal; after a failure the manuals' words on its
