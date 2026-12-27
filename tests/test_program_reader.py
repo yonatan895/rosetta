@@ -18,7 +18,7 @@ from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, program_text, server
-from rosetta.mcp.backend import DatasetAttributes
+from rosetta.mcp.backend import DatasetAttributes, LogonFailed, SourceNotFound
 from rosetta.program_reader import child
 from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
 from rosetta.program_reader.enterprise_cobol import limit, views
@@ -46,11 +46,23 @@ LOAD = DatasetAttributes("online", "U", 0, 32760, "PO")
 TOOL = "zos_program_text"
 
 
-def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM", over: dict[str, Any] | None = None, **asked: Any) -> tuple[str, dict[str, Any], MockZosBackend]:
-    backend = MockZosBackend(datasets={f"{LIBRARY}({member})": data}, attributes={LIBRARY: entry})
-    cfg = bridge.FTPConfig(host="h", user="u", password="p", library_allowlist=(LIBRARY,), program_reader=True, **(over or {}))
+@pytest.fixture(autouse=True)
+def _nothing_kept(monkeypatch) -> None:
+    """Each test reads its programs itself."""
+    monkeypatch.setattr(program_text, "KEPT", program_text.Kept(1 << 20))
+
+
+def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM", over: dict[str, Any] | None = None, errors: dict[str, Exception] | None = None,
+          meta: dict[str, str] | None = None, **asked: Any) -> tuple[str, dict[str, Any], MockZosBackend]:
+    backend = MockZosBackend(datasets={f"{LIBRARY}({member})": data}, attributes={LIBRARY: entry}, errors=errors)
+    cfg = bridge.FTPConfig(**{"host": "h", "user": "u", "password": "p", "library_allowlist": (LIBRARY,), "program_reader": True, **(over or {})})
+
+    def connect(_: Any) -> MockZosBackend:
+        backend._maybe_raise("connect")
+        return backend
+
     reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": TOOL, "arguments": {"library": LIBRARY, "member": member, **asked}}}, cfg, lambda _cfg: backend)
+        "name": TOOL, "arguments": {"library": LIBRARY, "member": member, **asked}, **({"_meta": meta} if meta else {})}}, cfg, connect)
     assert reply is not None
     return reply["result"]["content"][0]["text"], reply["result"], backend
 
@@ -690,6 +702,45 @@ def test_programs_are_read_beside_each_other_up_to_that_number_and_never_mixed(p
     with ThreadPoolExecutor(3) as pool:
         said = [text for text, _, _ in pool.map(_call, [b"ONE", b"TWO", b"THREE"])]
     assert most == programs and ["program ONE" in said[0], "program TWO" in said[1], "program THREE" in said[2]] == [True] * 3
+
+
+@pytest.mark.parametrize(("then", "readings", "said"), [
+    ({}, 1, "read"),
+    ({"zapped": True}, 2, "read"),  # the directory entry stays the same
+    ({"refused": True}, 1, "not_found: "),
+    ({"asked": {"show": "part"}}, 2, "read"),
+    ({"member": "OTHER"}, 2, "read"),
+    ({"over": {"user": "u2"}}, 2, "read"),
+    ({"over": {"host": "h2"}}, 2, "read"),
+    ({"over": {"systems": ("SYSA",)}, "meta": {"rosetta/system": "SYSA"}}, 2, "read"),
+    ({"later": program_text.KEPT_S}, 2, "read"),
+    ({"logon": LogonFailed("no")}, 2, "read"),
+    ({"first": {"text": "read", "whole": False}}, 2, "read"),
+    ({"first": {"code": "program_too_large"}}, 2, "read"),
+    ({"slow": True}, 2, "read"),
+    ({"room": 3}, 2, "read"),
+    ({"room": 7, "between": b"TWO"}, 3, "read"),
+], ids=["same", "zapped", "refused-now", "other-question", "other-member", "other-user", "other-host", "other-system", "later", "logon-refused", "cut", "failed", "out-of-time", "no-room", "room-taken"])
+def test_a_text_is_used_again_only_after_z_os_sent_the_same_program_to_the_same_user(then: dict[str, Any], readings: int, said: str, monkeypatch) -> None:
+    now, answers = [0.0], [then.get("first", {"text": "read", "whole": True}), {"text": "read", "whole": True}]
+    began: list[bytes] = []
+
+    def read_apart(data: bytes, *_: Any, **__: Any) -> dict[str, Any]:
+        began.append(data)
+        now[0] += program_text.READ_MAX_S * program_text.BEGIN_SHARE if then.get("slow") else 0
+        return answers[min(len(began) - 1, 1)]
+
+    monkeypatch.setattr(program_text, "KEPT", program_text.Kept(then.get("room", 1000), clock=lambda: now[0]))
+    monkeypatch.setattr(program_text, "read_apart", read_apart)
+    _call(b"ONE")
+    if "between" in then:
+        _call(then["between"])
+    now[0] += then.get("later", 0)
+    if "logon" in then:
+        assert _call(b"ONE", errors={"connect": then["logon"]})[0].startswith("logon_failed: ")
+    text, _, backend = _call(b"0NE" if then.get("zapped") else b"ONE", member=then.get("member", "QTSTPGM"), over=then.get("over"), meta=then.get("meta"),
+                             errors={"stream_dataset": SourceNotFound("no")} if then.get("refused") else None, **then.get("asked", {}))
+    assert said in text and len(began) == readings and [call[0] for call in backend.calls].count("stream_dataset") == 1
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------

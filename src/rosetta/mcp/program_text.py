@@ -4,12 +4,14 @@ the bytes, and the text that this process gives back. The bytes stay in memory a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Collection, Hashable, Mapping
 from pathlib import Path
 from typing import Any, Final, get_args
 
@@ -42,6 +44,47 @@ def at_once(pod_memory: Path = _POD_MEMORY) -> int:
 
 
 READERS = threading.BoundedSemaphore(at_once())
+KEPT_S: Final = 600.0
+_KEPT_ROOM: Final = 8 << 20  # characters, for each program that is read beside the others
+
+
+class Kept:
+    """What the reading process said a short time ago, in memory alone: the finished texts, never a program's bytes.
+    The key holds the digest of the bytes, so nothing is found here for anybody to whom z/OS did not send the same
+    program just before. The directory entry would prove neither that a program is unchanged (AMASPZAP leaves it as it
+    is) nor that this user may read it."""
+
+    def __init__(self, room: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self._room, self.clock, self._turn = room, clock, threading.Lock()
+        self._held: OrderedDict[Hashable, tuple[float, dict[str, Any]]] = OrderedDict()  # until when; the oldest first
+
+    def _drop_old(self, more: int = 0) -> None:
+        now, size = self.clock(), sum(len(answer["text"]) for _, answer in self._held.values()) + more
+        while self._held:
+            until, answer = next(iter(self._held.values()))
+            if until > now and size <= self._room:
+                return
+            size -= len(answer["text"])
+            self._held.popitem(last=False)
+
+    def get(self, key: Hashable) -> dict[str, Any] | None:
+        with self._turn:
+            self._drop_old()
+            return self._held[key][1] if key in self._held else None
+
+    def put(self, key: Hashable, answer: dict[str, Any]) -> None:
+        with self._turn:
+            self._held.pop(key, None)
+            self._drop_old(len(answer["text"]))
+            if len(answer["text"]) <= self._room:
+                self._held[key] = self.clock() + KEPT_S, answer
+
+    def clear(self) -> None:
+        with self._turn:
+            self._held.clear()
+
+
+KEPT = Kept(at_once() * _KEPT_ROOM)
 
 # What the bridge answers of a member that is not read (PROPOSED 2026-12-26). The agent has its own words for each code.
 MESSAGES: Final[Mapping[bridge.ProgramErrorCode, str]] = {
@@ -78,11 +121,26 @@ def read_apart(data: bytes, order: Mapping[str, Any], within_s: float, *, child:
     return {"code": too_large}
 
 
+def told(config: bridge.FTPConfig, target: str, data: bytes, order: Mapping[str, Any], within_s: float, **how: Any) -> dict[str, Any]:
+    """`read_apart` of a program that z/OS sent for this request, or what it said of the same bytes, question and
+    account a short time ago. An answer that is cut, or that its time may have cut, is not kept."""
+    key = (config.host, config.port, config.user, config.systems, target, str(how.get("child") or _CHILD),
+           json.dumps(order, sort_keys=True), hashlib.sha256(data).digest())
+    if (kept := KEPT.get(key)) is not None:
+        return kept
+    began = KEPT.clock()
+    answer = read_apart(data, order, within_s, **how)
+    if answer.get("whole") is True and KEPT.clock() - began < within_s * BEGIN_SHARE:
+        KEPT.put(key, answer)
+    return answer
+
+
 def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """The text that `args` ask for of one permitted member. The library's own entry is looked at first, so that no
-    text, no program object and nothing that would be recalled is transferred. At most `at_once` programs at a time, Java files included."""
+    text, no program object and nothing that would be recalled is transferred. The member is transferred for every request: only that
+    proves what it holds now and that z/OS lets this user read it. At most `at_once` programs at a time, Java files included."""
     try:
         dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
         wanted = request.asked(args)
@@ -95,6 +153,7 @@ def program_text(
             return refused("not_a_program")
         if entry["dsorg"] == "PO-E":
             return refused("program_object")
+        target = bridge.canonical_dataset_name(dsn, member)
         call = bridge.current_call_deadline()
 
         def left() -> float:
@@ -118,13 +177,12 @@ def program_text(
             if (within_s := left()) < MARGIN_S:
                 raise TimeoutError("no time is left to read the program")
             body_room, _, _ = bridge._spool_budget(config.max_bytes)
-            answer = read_apart(bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
+            answer = told(config, target, bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
                                               "offset": wanted.offset, "there": wanted.there, "room": body_room // 2}, within_s)
         finally:
             READERS.release()
         if "code" in answer:
             return refused(answer["code"])
-        target = bridge.canonical_dataset_name(dsn, member)
         return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
                 "structuredContent": {"truncated": answer["whole"] is not True}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes

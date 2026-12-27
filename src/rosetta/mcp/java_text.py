@@ -56,7 +56,7 @@ def java_text(
                 raise TimeoutError("no time is left to read the file")
             order = {"cls": wanted.cls, "method": wanted.method, "line": wanted.line, "offset": wanted.offset,
                      "room": bridge._spool_budget(config.max_bytes)[0] // 2}
-            answer = program_text.read_apart(bytes(data), order, within_s, child=_CHILD, codes=MESSAGES, too_large="java_too_large")
+            answer = program_text.told(config, wanted.path, bytes(data), order, within_s, child=_CHILD, codes=MESSAGES, too_large="java_too_large")
         finally:
             program_text.READERS.release()
         if "code" in answer:

@@ -25,13 +25,12 @@ from opentelemetry import trace
 
 from rosetta import call_parts, zos_lines
 from rosetta import tracing as tracing_mod
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, program_text
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.mcp.java_text import java_text
 from rosetta.mcp.job_output import job_output
-from rosetta.mcp.program_text import program_text
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
 from rosetta.tool_names import JAVA_TOOL, PROGRAM_TOOL
 
@@ -342,7 +341,7 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         return dataset_lines(
             backend, config, parsed_args["dataset"], parsed_args["find"], parsed_args["from_line"])
     if name == PROGRAM_TOOL:
-        return program_text(backend, config, parsed_args)
+        return program_text.program_text(backend, config, parsed_args)
     if name == JAVA_TOOL:
         return java_text(backend, config, parsed_args)
     raise KeyError(name)
@@ -607,6 +606,8 @@ def handle_request(
                         session_call=session_call, deadline=deadline, caller=_caller(params),
                         system=_system(params),
                     )
+                    if isinstance(result, bridge.ToolError) and result.code == bridge.LOGON_FAILED:
+                        program_text.KEPT.clear()
                     result = bridge.in_words_of(config, result)
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
