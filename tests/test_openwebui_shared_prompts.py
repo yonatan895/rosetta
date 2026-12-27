@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from rosetta.agent.goal_orders import COMMANDS
+
 FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
 USER_KEY = "sk-synthetic-user-key"
@@ -337,9 +339,29 @@ def test_an_invalid_repository_file_is_refused_before_the_key_is_used(owui, raw,
     assert state.requests == []
 
 
-def test_the_shipped_repository_file_is_valid():
+def test_the_shipped_repository_files_are_valid():
     raw = (FILES / "prompts.json").read_bytes()
     assert isinstance(prompts.load_prompts(raw), list)
+    goals = prompts.load_prompts((FILES / "goal_prompts.json").read_bytes())
+    assert [one["command"] for one in goals] == list(COMMANDS), "the menu offers what the agent reads"
+    # The menu puts the content into the field and opens again on a "/" without a blank behind it, so that Enter would never send.
+    assert all(one["content"] == f"/{one['command']} " for one in goals)
+
+
+def test_the_commands_for_tasks_come_with_goals_go_without_them_and_take_no_ones_place(owui):
+    state, client, _ = owui
+    goals = _doc(("goal", "Give a task", "/goal "))
+    digest = hashlib.sha256(goals).hexdigest()
+    assert "3 managed (3 created" in prompts.provision(client, SET_A, SET_A_SHA, (goals, digest))[0]
+    assert "3 unchanged" in prompts.provision(client, SET_A, SET_A_SHA, (goals, digest))[0]
+    assert _stored(state)["goal"] == ("Give a task", "/goal ", [PUBLIC_READ], True, True)
+    assert "1 removed, 2 unchanged" in prompts.provision(client, SET_A, SET_A_SHA)[0] and _stored(state) == EXPECTED_A
+    state.add("goal", managed=False)
+    held, writes = _stored(state), len(_writes(state))
+    for more, reason in ((goals, "taken by a prompt this installer does not manage"), (_doc(("alpha", "N", "C")), "belongs to the tasks"), (goals + b" ", "goal_prompts.json differs")):
+        with pytest.raises(prompts.ProvisionError, match=reason):
+            prompts.provision(client, SET_A, SET_A_SHA, (more, digest if more[-1:] == b" " else hashlib.sha256(more).hexdigest()))
+    assert _stored(state) == held and len(_writes(state)) == writes
 
 
 def test_a_mounted_file_that_is_not_this_release_is_refused_with_a_rerun_message(owui):
@@ -407,6 +429,9 @@ def test_main_checks_both_hashes_and_reads_the_key_from_stdin_only(owui, capsys,
     assert prompts.main([SET_A_SHA, "0" * 64]) == 1
     err = capsys.readouterr().err
     assert "installer" in err and "wait a minute, then re-run airgap:deploy" in err
+    assert state.requests == []
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    assert prompts.main([SET_A_SHA, installer_sha, SET_A_SHA]) == 1 and "goal_prompts.json is missing" in capsys.readouterr().err
     assert state.requests == []
     monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
     assert prompts.main([SET_A_SHA, installer_sha]) == 0

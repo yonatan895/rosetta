@@ -1,7 +1,8 @@
 """Converge Open WebUI's shared prompt templates (chat `/` commands) to the repository file.
 
-Run in the pod by deploy.sh: provision_prompts.py PROMPTS_SHA256 INSTALLER_SHA256, admin key on
-stdin. Manages only prompts marked "mainframe_rag_managed"; contract: docs/deploy.md "Shared
+Run in the pod by deploy.sh: provision_prompts.py PROMPTS_SHA256 INSTALLER_SHA256
+[GOAL_PROMPTS_SHA256], admin key on stdin. The third file holds the commands for tasks, where
+goals are on. Manages only prompts marked "mainframe_rag_managed"; contract: docs/deploy.md "Shared
 prompts". Output: fixed text, HTTP status and counts; never bodies, key or template text."""
 from __future__ import annotations
 
@@ -224,12 +225,18 @@ def _id(item: dict) -> str:
     return pid
 
 
-def provision(client: Client, raw: bytes, expected: str) -> list[str]:
-    """Converge the managed prompts to the repository file; return fixed status lines."""
-    if sha256_hex(raw) != expected:
-        raise ProvisionError("the mounted prompts.json differs from this release's repository file "
-                             f"(the ConfigMap mount can trail the release); nothing was changed: {RERUN}")
-    wanted = load_prompts(raw)
+def provision(client: Client, raw: bytes, expected: str, goals: tuple[bytes, str] | None = None) -> list[str]:
+    """Converge the managed prompts to the repository file, and to that of the commands for tasks
+    where goals are on; return fixed status lines."""
+    wanted: list[dict] = []
+    for name, held, digest in (("prompts.json", raw, expected), *([("goal_prompts.json", *goals)] if goals else [])):
+        if sha256_hex(held) != digest:
+            raise ProvisionError(f"the mounted {name} differs from this release's repository file "
+                                 f"(the ConfigMap mount can trail the release); nothing was changed: {RERUN}")
+        wanted += load_prompts(held)
+    if len({want["command"] for want in wanted}) != len(wanted):
+        raise ProvisionError("prompts.json has a command that belongs to the tasks (goal_prompts.json); "
+                             "rename it in prompts.json; nothing was changed")
     _prove_admin(client)
     current = _list(client)
     by_command: dict[str, list[dict]] = {}
@@ -295,9 +302,9 @@ def _is_sha(value: str) -> bool:
 
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) != 2 or not all(_is_sha(a) for a in argv):
+        if len(argv) not in (2, 3) or not all(_is_sha(a) for a in argv):
             raise ProvisionError("usage: provision_prompts.py PROMPTS_SHA256 INSTALLER_SHA256 "
-                                 "(admin API key on stdin)")
+                                 "[GOAL_PROMPTS_SHA256] (admin API key on stdin)")
         try:
             own = SELF.read_bytes()
         except OSError:
@@ -309,8 +316,14 @@ def main(argv: list[str]) -> int:
             raw = (MOUNT / "prompts.json").read_bytes()
         except OSError:
             raise ProvisionError(f"the mounted prompts.json is missing; nothing was changed: {RERUN}") from None
-        # Installer hash checked above; provision() checks the prompts.json hash before the
-        # key is sent anywhere.
+        goals = None
+        if len(argv) == 3:
+            try:
+                goals = (MOUNT / "goal_prompts.json").read_bytes(), argv[2]
+            except OSError:
+                raise ProvisionError(f"the mounted goal_prompts.json is missing; nothing was changed: {RERUN}") from None
+        # Installer hash checked above; provision() checks the hashes of the prompt files before
+        # the key is sent anywhere.
         key = sys.stdin.readline().strip()
         if not key:
             raise ProvisionError("no admin API key on stdin")
@@ -318,7 +331,7 @@ def main(argv: list[str]) -> int:
             pinned = leaf_der(CERT.read_text(encoding="ascii"))
         except (OSError, UnicodeDecodeError, ValueError):
             raise ProvisionError("cannot read the serving certificate") from None
-        for line in provision(Client(key, pinned, HOST, PORT), raw, argv[0]):
+        for line in provision(Client(key, pinned, HOST, PORT), raw, argv[0], goals):
             print(line)
     except ProvisionError as exc:
         print(f"FAIL: shared prompt provisioning refused: {exc}", file=sys.stderr)
