@@ -17,19 +17,19 @@ from rosetta.goals.loop import cached_of, estimated, messages, size, tokens_of
 _GO_ON, _SUMMARY, _FROM_HERE = (text.partition("{")[0] for text in (texts.GO_ON, texts.SUMMARY, texts.FROM_HERE))
 
 
-def lines(rows: Sequence[Row], limits: Limits, model: tuple[str, str]) -> list[str]:
-    """What /context tells of a goal, to whoever may see what it read."""
-    found = [texts.CONTEXT_MODEL.format(model=model[0], effort=texts.CONTEXT_EFFORT.format(effort=model[1]) if model[1] else "")]
+def told(rows: Sequence[Row], limits: Limits, model: tuple[str, str]) -> list[str]:
+    """What /context tells of a goal, to whoever may see what it read: its paragraphs."""
+    found, filled = [texts.CONTEXT_MODEL.format(model=model[0], effort=texts.CONTEXT_EFFORT.format(effort=model[1]) if model[1] else "")], list[str]()
     if of(rows, "start"):
         sent, counted = _newest_request(rows)
         now = counted or round(int(size(sent)) + _tools(rows), -2)
         found += [(texts.CONTEXT_SIZE if counted else texts.CONTEXT_ABOUT).format(now=f"{now:,}", window=f"{limits.window:,}", share=now * 100 // limits.window),
                   texts.CONTEXT_COMPACTS.format(at=f"{limits.conversation // 1000 * 1000:,}", n=(n := len(of(rows, "start")) - 1), times="time" if n == 1 else "times")]
         if parts := _parts(sent, now, _tools(rows)):
-            found.append(texts.CONTEXT_PARTS.format(parts="; ".join(f"{texts.CONTEXT_PART[name]} {tokens:,}" for name, tokens in parts.items())))
+            filled = ["\n".join([texts.CONTEXT_PARTS, *(texts.CONTEXT_ONE_PART.format(name=texts.CONTEXT_PART[name], tokens=f"{tokens:,}") for name, tokens in parts.items())])]
     else:
         found.append(texts.CONTEXT_NONE)
-    return [*found, _took(rows, limits)]
+    return ["  \n".join(found), *filled, _took(rows, limits)]
 
 
 def _newest_request(rows: Sequence[Row]) -> tuple[Sequence[Row], int]:

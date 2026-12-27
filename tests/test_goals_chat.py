@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 import httpx2
 import pytest
 from starlette.testclient import TestClient
@@ -26,6 +27,7 @@ from rosetta.goals import texts
 from rosetta.goals.service import create_app
 from rosetta.ports import ChatMessage
 from tests.helpers_goals import GOAL, OWNER, SECRET, SYSTEMS, WAY, Rig, Script
+from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
     _permit,
@@ -35,6 +37,7 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     tools,
     zos,
 )
+from tests.test_openwebui_docs_pipe import run_pipe
 
 CODE = "1a2b3c4d"
 OFFER = "- To stop it: `/stop`"
@@ -58,8 +61,8 @@ TASKS_HOW = goal_orders.TASKS_HOW.format(system="SYSA", systems="SYSA")
     ("/goal", FORM), ("/goal on SYSA", FORM), (f"/goal {'x' * 100_001}", goal_orders.TOO_LONG.format(n=100_001, most=100_000)),
     ("/steer yes, it has 'one'.\nAnd two?", order("steer", text="yes, it has 'one'.\nAnd two?")), (f"/steer {CODE.upper()}: which file?", order("steer", CODE, "which file?")),
     ("/steer", texts.NOTHING_SAID), ("/progress", order("result")), (f"/progress {CODE} on SYSA", order("result", CODE)), ("/resume", order("resume")),
-    # A command of the chat where that shows no task and none is named: another reader answers it, and no word of ours does.
-    (f"/context {CODE}", order("context", CODE)), *((line, None) for line in ("/context", "/Context?", "/context please")),
+    # Where the chat shows no task and none is named the docs Pipe answers it; one that comes here all the same still reaches no model.
+    (f"/context {CODE}", order("context", CODE)), ("/context", order("context")), ("/Context?", HELP),
     ("/resume and sort them", goal_orders.NO_WORDS.format(name="resume", instead=goal_orders.INSTEAD["resume"])),
     (f"/delete task {CODE}.", order("delete", CODE)), ("/delete the old members", goal_orders.NO_WORDS.format(name="delete", instead=goal_orders.INSTEAD["delete"])),
     *((line, order("stop")) for line in ("/stop", "/Stop!", "`/stop`", "/stop\nit changes my data", "/stop it now, what does it do?")),
@@ -147,7 +150,7 @@ PROGRAM, AT_WORK = (f"{A_PROGRAM[one].format(system='SYSA')}\n\n- `{one} {OF_ONE
     ("/stop", [BEGUN], lines(more=AT_WORK)), ("/stop", ["passed", BEGUN], lines(more=AT_WORK)), ("/stop", ["works", BEGUN], order("stop", among=(CODE,))),
     ("/stop", [page("works"), OTHER], order("stop", among=("5a6b7c8d", CODE))), (f"/stop {OF_ONE.code}", [], goal_orders.MEANT.format(shown=f"- `stop program {OF_ONE.code}`")),
     *(("/context", [state], order("context", among=(CODE,))) for state in ("works", "asks", "passed")), ("/context?", ["works"], HELP), ("/context", ["works", MANUALS], order("context", among=(CODE,))),
-    ("/context", [BEGUN], None), ("/context", [MANUALS], None),
+    ("/context", [BEGUN], order("context")), ("/context", [MANUALS], order("context")),
     ("go on", ["paused"], lines("paused")), ("go on", ["stopped"], lines("stopped")), ("IEC141I", ["stopped"], None), ("thanks", ["passed"], None),
     (f"how about {CODE}", ["works", MANUALS], lines("works")), (f"how is task {CODE}?", ["passed", MANUALS], lines("passed")),
     (f"how is task {CODE[::-1]}?", ["paused", MANUALS], None)])
@@ -349,6 +352,35 @@ def test_a_goal_goes_from_the_chat_to_programs_and_the_chat_asks_no_model(tools,
     assert "SYSA: stopped.**" in say("Stop it, please!")[0]
 
 
+def test_context_is_the_tasks_or_the_chats_own_through_the_docs_pipe_and_reaches_no_model(tools, rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    asked: list[bool] = []  # of each message that came to the agent, whether a model had it
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        response, prompts = _post_as(tools, ["ops"], json.loads(request.content))
+        asked.append(bool(prompts))
+        return httpx.Response(200, content=response.content, headers={"content-type": "text/event-stream"})
+
+    def say(chat: list[dict[str, str]], line: str) -> str:
+        chat.append({"role": "user", "content": line})
+        text, _ = run_pipe(None, transport=httpx.MockTransport(forward), messages=chat)
+        chat.append({"role": "assistant", "content": text})
+        return text
+
+    monkeypatch.setenv("RAG_GOALS", "true")
+    with_task: list[dict[str, str]] = []
+    code = re.findall(r"\*\*Task (\w{8}) on SYSA", say(with_task, f"/goal {GOAL}"))[0]
+    own, without = "Answer level: medium", [{"role": "user", "content": "What is IEA500I?"}, {"role": "assistant", "content": "A message."}]
+    for chat, line in ((with_task, "/context"), (with_task, f"/context {code}"), (without, f"/context {code}"), (without, "/context")):
+        shown = say(chat, line)
+        assert shown.startswith(f"**Task {code} on SYSA: ") and "\nCompacts at about 174,000 tokens. Compacted so far: 0 times" in shown, line
+    assert say([], "/context").startswith(own) and asked == [False] * 5
+    monkeypatch.setenv("RAG_GOALS", "")
+    assert say(with_task, f"/context {code}").startswith(own) and len(asked) == 5
+    # What both say they say alike.
+    assert docs_pipe.CONTEXT_FILLS == texts.CONTEXT_PARTS and texts.CONTEXT_ABOUT.endswith(f"({{share}} %){docs_pipe.CONTEXT_ABOUT}")
+    assert docs_pipe.CONTEXT_COMPACTS.format(at=1, times="0 times").replace(", live sources not counted", "") == texts.CONTEXT_COMPACTS.format(at=1, n=0, times="times")
+
+
 @pytest.mark.parametrize("goals", [True, False])
 def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_is_a_question(tools, rig: Rig, monkeypatch: pytest.MonkeyPatch, goals: bool) -> None:  # noqa: F811
     monkeypatch.setattr(app_mod.settings, "goals_url", "http://goals" if goals else "")
@@ -356,9 +388,10 @@ def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_i
         response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert bool(prompts) is not goals, message
         assert not goals or _shown(response, True)[1]["job"] is True
-    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/context")), "a path and a command of the chat itself pass"
+    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/effort high")), "a path and a command of the chat itself pass"
     if goals:
-        response = tools.post("/v1/chat", json=_chat_payload("/stop", stream=False))
-        assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
+        for line in ("/stop", "/context"):
+            response = tools.post("/v1/chat", json=_chat_payload(line, stream=False))
+            assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
         monkeypatch.setattr(app_mod.ChatRequest, "images", property(lambda _: ("a picture",)))
         assert goal_orders.NO_PICTURE in _post_as(tools, ["ops"], _chat_payload("/stop"))[0].text

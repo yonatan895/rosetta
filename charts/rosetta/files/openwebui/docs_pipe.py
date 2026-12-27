@@ -248,6 +248,8 @@ WINDOW_ENV = "RAG_CHAT_WINDOW"
 WINDOW_MAX_TOKENS = 1_048_576
 CONTEXT_PARTS = {"manuals": "Manuals", "conversation": "This conversation", "live": "Live sources",
                  "other": "Instructions and your question"}
+CONTEXT_ABOUT = ", estimated: the model server has not counted it"
+CONTEXT_FILLS = "What fills it (estimated):"
 CONTEXT_COMPACTS = "Compacts at about {at:,} tokens, live sources not counted. Compacted so far: {times}"
 CONTEXT_NEVER = "This model's chats are not compacted: when there is no room, the oldest messages are left out"
 CONTEXT_COUNTED = "Counted by the model server for the newest answer. Your next question adds to it."
@@ -1120,12 +1122,12 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
     lines = [f"Model: {menu[model_id]['name']}, effort {level}" if model_id else f"Answer level: {level}"]
     size = f"Context window: {window:,} tokens" if window else ""
     if held:
-        said, total = "prompt_tokens" in held, held.get("prompt_tokens", sum(held[name] for name in CONTEXT_PARTS))
+        said, total = "prompt_tokens" in held, held.get("prompt_tokens", round(sum(held[name] for name in CONTEXT_PARTS), -2))
         tokens = f"{total:,} tokens" if said else f"about {total:,} tokens"
         if held["model_id"] == model_id and (model_id or held["level"] == level):
             window = window or held["window"]
-            size = (f"Context: {tokens.removesuffix(' tokens')} of {window:,} tokens ({100 * total / window:.0f} %)"
-                    + ("" if said else ", estimated: the model server does not say"))
+            size = (f"Context: {tokens.removesuffix(' tokens')} of {window:,} tokens ({100 * total // window} %)"
+                    + ("" if said else CONTEXT_ABOUT))
         else:
             writer = (f"the answer level {held['level']}" if held["model_id"] is None else
                       menu[held["model_id"]]["name"] if held["model_id"] in menu else CONTEXT_GONE)
@@ -1136,8 +1138,10 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
     lines += [*([size] if size else []), CONTEXT_COMPACTS.format(at=at, times=f"{times} time" + "s" * (times != 1)) if at else CONTEXT_NEVER]
     told = ["  \n".join(lines)]
     if held:
-        told.append("What fills it (estimated):\n" + "\n".join(
-            f"- {name}: {held[part]:,} tokens" for part, name in CONTEXT_PARTS.items()))
+        # Rounded, because they are estimates; what then is nothing is left out.
+        parts = {name: round(held[part], -3 if held[part] >= 10_000 else -2) for part, name in CONTEXT_PARTS.items()}
+        if any(parts.values()):
+            told.append("\n".join([CONTEXT_FILLS, *(f"- {name}: {tokens:,} tokens" for name, tokens in parts.items() if tokens)]))
         if "cached_tokens" in held:
             told.append(f"Taken from the model server's cache: {held['cached_tokens']:,} tokens")
         if blocks and _compact_covers(blocks[-1]):
@@ -1850,7 +1854,7 @@ class Pipe:
         readings, searches = _readings_note(final), _research_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {searches}" if searches else "")
-                + (f" · {effort}" if effort else "")
+                + (f" · {effort}" if effort and final.get("job") is not True else "")  # a task has a model and an effort of its own
                 + (f" · {NEEDS_EFFORT_HIGH if effort else NEEDS_HIGH}" if final.get("investigation_needs_high") is True else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")

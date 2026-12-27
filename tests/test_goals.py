@@ -27,7 +27,7 @@ from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
 from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
-from rosetta.goals.context import lines as context_lines
+from rosetta.goals.context import told as context_told
 from rosetta.goals.door import Door, heard
 from rosetta.goals.goal import Goal, judged, passed, proposal_of
 from rosetta.goals.limits import Limits
@@ -1977,7 +1977,7 @@ def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_p
              for details in ({"cached_tokens": 0}, {"cached_tokens": None}, {}, None)]
     assert named == [0, None, None, None], "0 is a number, and no number is none"
     called = [served(llm_model_id=name, llm_effort_transport=way)[0].called for name, way in (("qwen", "top_level"), ("", "none"))]
-    assert called[0] == ("qwen", "medium") and called[1][1] == "" and context_lines([], Limits(), called[1])[0] == f"Model: {called[1][0]}"
+    assert called[0] == ("qwen", "medium") and called[1][1] == "" and context_told([], Limits(), called[1])[0].startswith(f"Model: {called[1][0]}  \n")
     assert waits == list(WAITS_S[:4]) and bodies[0]["tools"] == [TOOL] and bodies[0]["tool_choice"] == "auto"
     with pytest.raises(Stop) as stop:
         asyncio.run(model.ask(asked, [TOOL], False, 500))
@@ -1991,16 +1991,16 @@ def used(sent: int, answered: int, **more: int) -> Row:
 
 @pytest.mark.parametrize(("rows", "counted", "line_"), [
     ([used(1_000_000, 50_000, from_cache=0), used(3_100_000, 150_000, from_cache=3_731_000 - 1_000_000)], 1_842_100,
-     "4.1 million sent, 66 % from the cache, which counts a tenth, 0.2 million written. Counted: 1.84 of 20 million"),
-    ([used(100_000, 0, from_cache=99_999)], 10_001, "0.1 million sent, 99 % from the cache, which counts a tenth, 0 written. Counted: 10,001 of 20 million"),
-    ([used(50_000, 9, from_cache=70_000)], 5_009, "50,000 sent, 100 % from the cache, which counts a tenth, 9 written. Counted: 5,009 of 20 million"),
-    ([used(50_000, 9, from_cache=0)], 50_009, "50,000 sent, 0 % from the cache, which counts a tenth, 9 written. Counted: 50,009 of 20 million"),
+     "4.1 million sent, 66 % from the model server's cache, which counts a tenth, 0.2 million written. Counted: 1.84 of 20 million"),
+    ([used(100_000, 0, from_cache=99_999)], 10_001, "0.1 million sent, 99 % from the model server's cache, which counts a tenth, 0 written. Counted: 10,001 of 20 million"),
+    ([used(50_000, 9, from_cache=70_000)], 5_009, "50,000 sent, 100 % from the model server's cache, which counts a tenth, 9 written. Counted: 5,009 of 20 million"),
+    ([used(50_000, 9, from_cache=0)], 50_009, "50,000 sent, 0 % from the model server's cache, which counts a tenth, 9 written. Counted: 50,009 of 20 million"),
     ([used(50_000, 9, cached=0), used(50_000, 0)], 100_009, "0.1 million sent, 9 written. The model server does not say how much came from its cache, so everything counts in full. Counted: 0.1 of 20 million"),
     ([used(50_000, 0, cached=40_000), used(50_000, 0, from_cache=40_000)], 64_000,
-     "0.1 million sent, at least 40 % from the cache, which counts a tenth, 0 written. Counted: 64,000 of 20 million"),
+     "0.1 million sent, at least 40 % from the model server's cache, which counts a tenth, 0 written. Counted: 64,000 of 20 million"),
     ([], 0, "0 sent, 0 written. Counted: 0 of 20 million")])
 def test_what_came_from_the_cache_counts_a_tenth_and_only_where_the_server_said_it(rows: list[Row], counted: int, line_: str) -> None:
-    assert tokens_of(rows) == counted and context_lines(rows, Limits(), ("m", "low"))[-1] == f"Tokens of this task: {line_}"
+    assert tokens_of(rows) == counted and context_told(rows, Limits(), ("m", "low"))[-1] == f"Tokens of this task: {line_}"
 
 
 def test_the_context_is_what_the_server_counted_and_its_parts_are_scaled_to_it() -> None:
@@ -2018,16 +2018,18 @@ def test_the_context_is_what_the_server_counted_and_its_parts_are_scaled_to_it()
     results = [Row("message", filled({"role": "tool", "tool_call_id": one, "content": ""}, tokens), 0.0) for one, tokens in (("c0", 10_000), ("c1", 5_000))]
     reply = Row("message", {"role": "assistant", "content": "Done."}, 0.0)
     rows = [*begun, *results, used(100_000, 10, heard=1, tools=1_000), reply, used(77_777, 1)]  # the last one is the second writer's
-    model, size_, compacts, parts, _ = context_lines(rows, Limits(), ("large", "medium"))
-    assert (model, size_, compacts) == ("Model: large, effort medium", "Context: 100,000 of 262,144 tokens (38 %)", "Compacts at about 174,000. Compacted so far: 0 times")
-    assert parts == "What fills it, estimated: manuals, files and logs that were read 50,000; newest steps 25,000; plan, rules and your words 25,000"
+    head, parts, _ = context_told(rows, Limits(), ("large", "medium"))
+    assert head == ("Model: large, effort medium  \nContext: 100,000 of 262,144 tokens (38 %)  \n"
+                    "Compacts at about 174,000 tokens. Compacted so far: 0 times")
+    assert parts == ("What fills it (estimated):\n- Manuals, files and logs that were read: 50,000 tokens\n- Newest steps: 25,000 tokens\n"
+                     "- Instructions, plan and your words: 25,000 tokens")
     facts = texts.GO_ON.format(state="The plan.", note=texts.SUMMARY.format(note="n" * 25_000))
     again = [*rows, Row("start", [filled({"role": "system", "content": ""}, 9_000), {"role": "user", "content": facts}, {"role": "user", "content": texts.FROM_HERE.format(may="", words="")}], 0.0)]
-    _, size_, compacts, parts, _ = context_lines(again, Limits(), ("large", "medium"))
-    assert re.fullmatch(r"Context: about 20,\d{3} of 262,144 tokens \(7 %\)\. This is an estimate: .+", size_) and compacts.endswith("Compacted so far: 1 time")
-    assert parts == "What fills it, estimated: plan, rules and your words 10,000; summary of earlier work 10,000"
+    head, parts, _ = context_told(again, Limits(), ("large", "medium"))
+    assert re.search(r"\nContext: about 20,\d{3} of 262,144 tokens \(7 %\), estimated: .+  \n", head) and head.endswith("Compacted so far: 1 time")
+    assert parts == "What fills it (estimated):\n- Instructions, plan and your words: 10,000 tokens\n- Summary of earlier work: 10,000 tokens"
     unsaid = [*begun, *results, used(0, 0, heard=1, tools=1_000), reply]
-    assert "about" in context_lines(unsaid, Limits(), ("m", "low"))[1] and "0 %" not in context_lines(unsaid, Limits(), ("m", "low"))[1]
+    assert "about" in (head := context_told(unsaid, Limits(), ("m", "low"))[0]) and "0 %" not in head
 
 
 def test_context_tells_of_the_task_at_work_and_at_rest_and_no_size_to_who_may_not_see_its_reads(tmp_path: Path) -> None:
@@ -2042,7 +2044,7 @@ def test_context_tells_of_the_task_at_work_and_at_rest_and_no_size_to_who_may_no
     assert said(rig.order("new", text=GOAL, system="SYSA")) and texts.CONTEXT_NONE in said(rig.order("context"))
     assert rig.play(lambda _: None) == ["passed"]
     ended, sent = rig.order("context"), len(rig.model.sent)
-    assert "at work" in pages[0] and all("Model: large, effort medium\n- Context: 1,000 of 262,144 tokens (0 %)" in one for one in (pages[0], said(ended)))
+    assert "at work" in pages[0] and all("Model: large, effort medium  \nContext: 1,000 of 262,144 tokens (0 %)" in one for one in (pages[0], said(ended)))
     assert "- To ask, or to have something changed: `/steer" in said(ended) and ended["task"]["state"] == "passed" and len(rig.model.sent) == sent > asked
     assert "tokens" not in said(rig.order("result"))
     for owner, groups, sees in ((OTHER, ("ops",), True), (OTHER, ("audit",), False), (OWNER, ("audit",), False)):

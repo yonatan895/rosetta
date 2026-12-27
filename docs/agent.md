@@ -1399,7 +1399,7 @@ does not offer the level chosen; the closing status names the level. The three o
 **`/context` (proposed 2026-12-27)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
 of the newest answer's request in its window, what filled it, and when the chat is [summarised](#chat-auto-compact). The Pipe answers it
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
-a 0 when it says nothing. The parts are estimates, scaled to the total.
+a 0 when it says nothing. The parts are estimates, scaled to the total and rounded; one of nothing is left out.
 
 With [goals](#goals) on (`RAG_GOALS=true`) the Pipe passes the line on to the agent where the code of a task follows it, or where the
 part of the chat that is sent shows a task's page. That answer stays in the chat like every page of a task.
@@ -2269,7 +2269,7 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **Which task is meant:** in the chat of a task its own. Where the chat shows several, the one that the command fits; else the answer lists them with their codes, and nothing is done. `/stop 1a2b3c4d` and `/steer 1a2b3c4d: …` name one
   from any chat. A task of somebody else is meant only with its code, and then takes a stop alone.
 - **A command begins the message** and never reaches the model that answers from the manuals. A slip such as `/stpo` is answered with the command that was meant. Every other text behind a slash, as the path `/u/abc/x`, is an ordinary question.
-  `/effort` and `/model` belong to the chat, and so does `/context` where the chat shows no task and none is named. Without a streamed answer a command is refused with 422 and `invalid_request`.
+  `/effort` and `/model` belong to the chat, and `/context` where the chat shows no task and none is named: there the [docs Pipe](#context-command) answers it. Without a streamed answer a command is refused with 422 and `invalid_request`.
 - **In the chat a slash opens Open WebUI's own menu,** which filters as one types: Enter puts the command into the field, and a second Enter sends it. The deployment sets eight entries up as [shared prompts](deploy.md#owui-shared-prompts) while
   goals are on; `/context` is none of them, because ordinary chats have it too. Open WebUI's own commands come first there, and `/status` is one of them.
 - **What needs no command:** right under a question for which a task waits, every message but a question or a path is its answer. `stop` or its like in words alone stops the task whose page came last, as long as that says that it works or waits
@@ -2298,7 +2298,7 @@ more than 133 characters fails its test, where its end was cut off before and no
   last reply, also during the compaction, stands apart at the end. If the model then twice only reads again what it had read, the task ends and says so.
 <a id="goals-context"></a>
 - **`/context`** (proposed 2026-12-27, `goals/context.py`) asks no model. The size is what the server counted of the newest request; until it has counted one since the last compaction, an estimate that says so. Nobody counts the parts, so they
-  are estimates scaled to that size. Who may not see what a task read sees no sizes.
+  are estimates scaled to that size. Words and order are those of the answer for a [chat](#context-command). Who may not see what a task read sees no sizes.
 - **Tokens of a task** (proposed 2026-12-27, `goals/loop.py`): the limit of 20,000,000 counts what was sent and written, and of what came from the model server's cache a tenth. Where the server does not say how much that was, all counts in
   full, and `/context` says so. Where it says so only for some requests, the share is "at least" ([how an operator sees it](deploy.md#goals-cache)).
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that

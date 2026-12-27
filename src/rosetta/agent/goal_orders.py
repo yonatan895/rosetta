@@ -45,7 +45,6 @@ _STOP: Final = "(?:STOP|CANCEL|KILL|ABORT|END|HALT|ת?עצור|ת?עצרי|הפ�
 COMMANDS: Final[Mapping[str, Action | None]] = {
     "goal": "new", "steer": "steer", "progress": "result", "context": "context", "stop": "stop", "resume": "resume", "tasks": "list", "delete": "delete", "help": None}
 NOT_OURS: Final = ("effort", "model")  # commands of the chat itself, which pass here untouched, whatever its last page shows
-OF_BOTH: Final = "context"  # of a task where the chat shows one or its code is named, else of the chat itself
 # A word behind a slash at the very start. In a path another sign stands behind the word, so it is none.
 _SLASH: Final = re.compile(r"(?P<quote>`*)/(?P<name>[a-z]{2,12})(?P<mark>[!.,:;?\N{ARABIC QUESTION MARK}\N{FULLWIDTH QUESTION MARK}\N{INTERROBANG}]*)(?=\s|`|\Z)(?P<rest>.*)", re.IGNORECASE | re.DOTALL)
 _PATH: Final = re.compile(r"\s*/(?![/*])")  # no line of JCL and no comment, which can be an answer
@@ -167,14 +166,9 @@ def slash(message: str) -> re.Match[str] | None:
     return _SLASH.match("".join(char for char in message.replace("\r\n", "\n") if unicodedata.category(char) != "Cf").strip())
 
 
-def is_command(message: str, before: Sequence[ChatMessage]) -> bool:
-    return (found := slash(message)) is not None and found["name"].lower() in COMMANDS and not _of_the_chat(found, before)
-
-
-def _of_the_chat(found: re.Match[str], before: Sequence[ChatMessage]) -> bool:
-    """Whether a command passes here untouched, because it is one of the chat itself."""
-    name = found["name"].lower()
-    return name in NOT_OURS or name == OF_BOTH and not _OF_ONE_TASK.fullmatch(found["rest"]) and not any(one.task for one in _shown(before))
+def is_command(message: str) -> bool:
+    """Of `/context` only what is for a task comes here: in an ordinary chat the docs Pipe answers it."""
+    return (found := slash(message)) is not None and found["name"].lower() in COMMANDS
 
 
 def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], owner: str, groups: Collection[str]) -> Order | str | None:
@@ -182,8 +176,6 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
     `systems`; what to answer where it lacks something; None when it is a question like any other."""
     if found := slash(message):
         name = found["name"].lower()
-        if _of_the_chat(found, before):
-            return None
         if name in COMMANDS:
             return _commanded(name, found["mark"], found["rest"].rstrip("`") if found["quote"] else found["rest"], before, systems, owner, groups)
         close = "progress" if name == "status" else next(iter(get_close_matches(name, COMMANDS, 1, 0.75)), "")
@@ -274,7 +266,7 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
     under a page that works or waits, tests, and "go on" after a stop get the lines that are."""
     said, codes = job_orders.said(message.split("\n")), set(_NAMES_ONE.findall(message.lower()))
     shown = _shown(before)
-    if not said or not shown or (other := slash(message)) and _of_the_chat(other, before):
+    if not said or not shown or (other := slash(message)) and other["name"].lower() in NOT_OURS:
         return None
     # A held-back test may stand in a message that brings tests, whatever signs it holds, so no model reads it.
     brings, asked = proposal.holds_tests(message), program_orders.asks(message, _is_order)

@@ -420,17 +420,18 @@ WHY_ENDED: Final = {
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 IN_PARTS: Final = ("The task went on with a model that can hold less at once, so a part of what the model had read and tried before is only in the list of its steps. "
                    "The plan, the files and the test runs are all there.")
-# The answer to /context, one line each (proposed 2026-12-27)
+# The answer to /context, in the words and the order of the docs Pipe's answer for an ordinary chat (proposed 2026-12-27)
 CONTEXT_MODEL: Final = "Model: {model}{effort}"
 CONTEXT_EFFORT: Final = ", effort {effort}"
 CONTEXT_SIZE: Final = "Context: {now} of {window} tokens ({share} %)"
-CONTEXT_ABOUT: Final = "Context: about {now} of {window} tokens ({share} %). This is an estimate: the model server has not counted this conversation yet"
+CONTEXT_ABOUT: Final = "Context: about {now} of {window} tokens ({share} %), estimated: the model server has not counted it"
 CONTEXT_NONE: Final = "Context: empty, because nothing was sent to the model yet"
-CONTEXT_COMPACTS: Final = "Compacts at about {at}. Compacted so far: {n} {times}"
-CONTEXT_PARTS: Final = "What fills it, estimated: {parts}"
-CONTEXT_PART: Final = {"reads": "manuals, files and logs that were read", "steps": "newest steps", "rules": "plan, rules and your words", "summary": "summary of earlier work"}
+CONTEXT_COMPACTS: Final = "Compacts at about {at} tokens. Compacted so far: {n} {times}"
+CONTEXT_PARTS: Final = "What fills it (estimated):"
+CONTEXT_PART: Final = {"reads": "Manuals, files and logs that were read", "steps": "Newest steps", "rules": "Instructions, plan and your words", "summary": "Summary of earlier work"}
+CONTEXT_ONE_PART: Final = "- {name}: {tokens} tokens"
 CONTEXT_TOOK: Final = "Tokens of this task: {sent} sent{cached}, {written} written. {unsaid}Counted: {counted} of {most}"
-CONTEXT_CACHED: Final = ", {least}{share} % from the cache, which counts a tenth"
+CONTEXT_CACHED: Final = ", {least}{share} % from the model server's cache, which counts a tenth"
 CONTEXT_UNSAID: Final = "The model server does not say how much came from its cache, so everything counts in full. "
 KEPT_UNTIL: Final = "Kept until {at}. Nothing was put into a library, so copy what you need before that."
 

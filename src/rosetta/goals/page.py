@@ -16,7 +16,7 @@ from typing import Any
 from rosetta.coding_loop.evidence import Evidence, Ran
 from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Case, Proposal, Rests, proposal_from
-from rosetta.goals.context import lines as context_of
+from rosetta.goals.context import told as context_of
 from rosetta.goals.goal import (
     case_of,
     files,
@@ -166,7 +166,7 @@ def page(code: str, rows: Sequence[Row], sees: bool, owns: bool, limits: Limits,
 def context(code: str, rows: Sequence[Row], owns: bool, limits: Limits, model: tuple[str, str], waits: bool) -> Page:
     """How full its conversation is, for a user who may see this task."""
     out = _begun(code, rows, True, waits)
-    out.say("\n".join(f"- {one}" for one in context_of(rows, limits, model)))
+    out.say(*context_of(rows, limits, model))
     _ways(out, code, out.task["state"], rows, owns, _used_up(rows, out.task["state"], limits))
     return out
 

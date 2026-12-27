@@ -458,3 +458,10 @@ def test_main_checks_both_hashes_and_reads_the_key_from_stdin_only(owui, capsys,
     out = capsys.readouterr().out
     assert out.startswith("shared prompts converged: 2 managed (2 created,")
     assert KEY not in out and "Synthetic template" not in out
+    # The commands for tasks and the entry of a menu of models come side by side.
+    goals = _doc(("goal", "Give a task", "/goal "))
+    (tmp_path / "goal_prompts.json").write_bytes(goals)
+    monkeypatch.setenv(prompts.MENU_ENV, '[{"levels": {"low": {}}}]')
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    assert prompts.main([SET_A_SHA, installer_sha, hashlib.sha256(goals).hexdigest()]) == 0
+    assert set(state.by_command()) == {"alpha", "beta-two", "goal", "effort"}
