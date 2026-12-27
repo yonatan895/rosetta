@@ -8,12 +8,14 @@ import functools
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx2
 
 from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.goal import proposal_of
@@ -24,8 +26,12 @@ from rosetta.goals.page import state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Sources
 from rosetta.goals.worker import Order, Worker
+from rosetta.mcp import bridge
+from rosetta.mcp.backend import JobDetail, JobRecord, SpoolFileInfo
+from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.regexes import MSG_RE
 from tests.fake_runs import Stand
+from tests.mock_zos_backend import MockZosBackend
 
 OWNER, OTHER = "a" * 64, "b" * 64
 SYSTEMS = {"default": "", "connectors": [
@@ -120,6 +126,26 @@ class Zowe:
     def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
         self.asked.append(arguments)
         return {"content": [{"type": "text", "text": self.text()}]}
+
+
+class Site(Zowe):
+    """The connector as it is, over data sets and job logs (JESMSGLG) in memory, which a test may change at any time."""
+
+    def __init__(self, files: dict[str, str], logs: dict[str, str] | None = None) -> None:
+        super().__init__(lambda: "")
+        self.files, self.logs = files, logs or {}
+
+    def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
+        self.asked.append({"tool": name, **arguments})
+        details = {job: JobDetail(job=JobRecord("PAYROLL", job, "READER", "OUTPUT"), spool_files=[SpoolFileInfo(2, "JESMSGLG")]) for job in self.logs}
+        system = MockZosBackend(datasets=dict(self.files), job_details=details, spools={(job, "2"): log for job, log in self.logs.items()})
+        config = bridge.FTPConfig(host="h", user="u", password="p", dataset_allowlist=("SITE.NAMES", *self.files), jes_jobname_prefixes=("PAY",), jes_owner_prefixes=("READER",))
+        does = {"dataset_read": partial(bridge.dataset_read, system, config=config), "dataset_lines": partial(dataset_lines, system, config),
+                "jes_spool_read": partial(bridge.jes_spool_read, system, config=config)}
+        result = does[name](**arguments)
+        if result["isError"]:
+            raise ZoweMCPError(*_classify_tool_error(result["content"]))
+        return result
 
 
 async def search(query: str) -> Sequence[Mapping[str, Any]]:

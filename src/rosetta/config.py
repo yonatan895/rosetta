@@ -1354,6 +1354,8 @@ class Settings(BaseSettings):
     goals_token: str | None = None
     goals_store_path: str = "/data/goals.sqlite3"
     goals_search_url: str = ""
+    # What a goal reads of a file is kept with it and looked at there (ADR-0029, decision 11; goals/copies.py).
+    goals_keep_reads: bool = False
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

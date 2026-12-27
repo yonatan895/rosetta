@@ -26,7 +26,7 @@ from rosetta.coding_loop.agreement import (
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
-from rosetta.goals import texts
+from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import (
     PIECES_MAX,
     Case,
@@ -37,6 +37,7 @@ from rosetta.goals.agreement import (
     proposal_from,
     test_of,
 )
+from rosetta.goals.copies import standing
 from rosetta.goals.door import heard
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Log, Row, newest, of, since
@@ -632,7 +633,10 @@ class Goal:
                 parts.append(f"{one.name} ({one.language}): {one.does}.{text}")
             if (found := verdict(rows, proposal)) and (faults := faults_of(found)):
                 parts += ["The last check found:", *faults]
-        reads = [f"- {body['at']} {bare(body['source'])}, {body['tool']} {body['what']}: {'; '.join(body['came'])}" for body in of(rows, "read")]
+        copies = [one for reads in standing(rows).values() for one in reads]
+        reads = [f"- {body['at']} {bare(body['source'])}, {body['tool']} {body['what']}: {'; '.join(body['came'])}"
+                 + (copy_texts.IS_KEPT.format(first=(kept := body["kept"])["first"], last=kept["first"] + kept["lines"] - 1) if body in copies else "")
+                 for body in of(rows, "read") if "copy" not in body]
         return "\n".join(parts + (["What was read:", *reads] if reads else []))
 
 

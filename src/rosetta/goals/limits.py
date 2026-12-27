@@ -21,11 +21,20 @@ class Limits:
     tasks_at_once: int = 3  # of all users, one of each
     rights_hours: float = 24.0  # after the user's last order the task rests, because it acts with their rights
     keep_days: int = 30
+    # Of what is read once and kept with its task (goals/copies.py), in characters. No connector gives more than the first in one read, and 5 GiB
+    # hold some hundred tasks that are full. What is beyond is shown and not kept.
+    copy_chars: int = 1_000_000
+    copies_chars: int = 10_000_000  # of one task, with those that a later read took the place of
 
     @property
     def one_result(self) -> int:
         """Characters of one result, and twice that for all of one step; the model asks for the rest by line."""
         return self.window * 3 // 20
+
+    @property
+    def first_view(self) -> int:
+        """Characters that a long text shows at first when it is kept: the rest is looked up."""
+        return self.one_result // 3
 
     @property
     def conversation(self) -> int:

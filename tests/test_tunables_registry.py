@@ -946,7 +946,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader", "zowe_mcp_java_reader", "zowe_mcp_program_map", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
-        "llm_levels", "goals_url", "goals_store_path", "goals_search_url",
+        "llm_levels", "goals_url", "goals_store_path", "goals_search_url", "goals_keep_reads",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

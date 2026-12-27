@@ -25,7 +25,7 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.coding_loop.agreement import AgreedTest
 from rosetta.config import Settings
-from rosetta.goals import texts
+from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
 from rosetta.goals.door import Door, heard
 from rosetta.goals.goal import Goal, judged, proposal_of
@@ -36,7 +36,7 @@ from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
 from rosetta.goals.page import state_of
 from rosetta.goals.place import Language, Place, Seen, Spoken, evidence_of
-from rosetta.goals.reads import first_look
+from rosetta.goals.reads import Reads, first_look
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import read_texts, with_source
 from rosetta.goals.worker import AGAIN_S, DAY_S
@@ -56,6 +56,7 @@ from tests.helpers_goals import (
     WRONG,
     Rig,
     Script,
+    Site,
     Zowe,
     agree,
     call,
@@ -454,7 +455,8 @@ class Keeps:
 
 
 def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever_adds_a_text(tmp_path: Path) -> None:
-    """Plays of random steps, results and answers, each with a window so small that new conversations begin all the time."""
+    """Plays of random steps, results and answers, each with a window so small that new conversations begin all the time; every second one keeps
+    what it reads."""
     theirs, own, name, prose = "SECRET.KEY", "OWNERS.KEY", "a case of the second writer", "PROSE OF THE SECOND WRITER"
     second = f"{prose}\n```\ntest {name}, held back\ninput:\n|{theirs}\n|\n|{theirs}\noutput:\n|REPORT KEYS\n|{theirs} 2\n```\n{prose}"
     mine = f"tests:\ntest mine, held back\ninput:\n|{own}\noutput:\n|REPORT KEYS\n|{own} 1"
@@ -467,7 +469,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
         return [{"cite": "BOOK, p. 1", "title": "Book", "heading": "Keys", "text": f"Such as {own}.\nThe end."}]
 
     def played(seed: int) -> Rig:
-        dice = random.Random(seed)
+        dice, keeps = random.Random(seed), seed % 2 == 1
         place = Keeps(dice)
 
         class AnyStep(Script):
@@ -485,7 +487,8 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
                 if held and dice.random() < 0.1:
                     rig.log.add(rig.task, ("message", {"role": "user", "content": "\n".join(["A text of a later release.", *(f"This test: {one}" for one in held), "The end."])}))
                 write = [call("write_file", {"name": one, "text": f"# {n}"}) for one in ("COUNT", "RUN")]
-                propose, read = call("propose", {**PROPOSAL, "goal": f"Count the keys, {n}."}), call("dataset_read", {"dataset": "SITE.NAMES"})
+                look = dice.choice([{}, {}, {"from_line": 2}, {"find": ["KEY", "ran as"]}, {"fresh": True}]) if keeps else {}
+                propose, read = call("propose", {**PROPOSAL, "goal": f"Count the keys, {n}."}), call("dataset_read", {"dataset": "SITE.NAMES", **look})
                 todo = dice.choice([[propose], [propose], [read]] if not of(rig.rows(), "proposal") else [
                     write, write, [], [], [], [read], [call("run_test", {"test": "two keys"})], [call("run_test", {"input": f"Z{n}"})], [call("manuals_search", {"query": "keys"})],
                     [call("ask_user", {"question": "Which?"})], [propose] if n % 5 == 0 else []])
@@ -500,7 +503,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
             return rig.order("answer", text=f"Do it, {n}." + dice.choice(("", f"\n{mine.replace('mine', f'mine {n}').replace(' 1', f' 1{n}')}")))
 
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=10_000, look_s=0.0, calls=20),
-                  **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])))
+                  **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])), goals_keep_reads=keeps)
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
         rig.play(*[step] * 6)
         return rig
@@ -622,6 +625,214 @@ def test_reads_are_made_with_the_groups_of_the_last_order(tmp_path: Path) -> Non
     assert rig.play(new) == ["not_finished"]
     assert "KEYS" in tool_texts(rig)[0] and tool_texts(rig)[1] == texts.NO_RIGHT
     assert len(rig.sources.clients.zowe.asked) == 1 and "No right." in said(rig.order("result"))  # type: ignore[union-attr]
+
+
+def keeping(site: Zowe, on: bool = True, **more: Any) -> dict[str, Any]:
+    """A worker that keeps what it reads of a file."""
+    return {**zos(lambda: ""), "clients": LiveClients(zowe=site), "catalogue": ("dataset_read", "dataset_lines", "jes_spool_read"), "goals_keep_reads": on} | more
+
+
+def files_read(rig: Rig) -> list[Any]:
+    return [body for body in of(rig.rows(), "read") if body["tool"] != "manuals_search"]
+
+
+def member(name: str, lines: int = 3000) -> str:
+    return "\n".join(f"{name} {n:05} " + "x" * 48 for n in range(1, lines + 1))
+
+
+def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two_conversations(tmp_path: Path) -> None:
+    names = [f"SITE.LIB({one})" for one in ("ONE", "TWO", "THREE")]
+
+    class Counting(Script):
+        def said(self, messages: Sequence[Any]) -> int:
+            return super().said(messages) + (2 if "MY NOTE" in messages[1]["content"] else 0)
+
+    def looks(tool: str, **wanted: Any) -> list[dict[str, Any]]:
+        return [call(tool, {"dataset": name, **wanted}) for name in names]
+
+    pages: list[str] = []
+
+    def at_work() -> dict[str, Any]:
+        pages.append(said(rigs[-1].order("result")))
+        return line(text="That is all.")
+
+    rigs: list[Rig] = []
+
+    def played(keeps: bool) -> tuple[Rig, Site]:
+        again, site = "dataset_read" if keeps else "dataset_lines", Site({name: member(name[9:-1]) for name in names})
+        rig = Rig(tmp_path / str(keeps), Counting(
+            line(*looks("dataset_read")), line(*looks(again, from_line=1500), size=200_000), line(*looks(again, find=["02000 X"])),
+            line(*looks(again, find=["02990 x"], from_line=2900)), at_work), **keeping(site, keeps))
+        rigs.append(rig)
+        rig.play(new)
+        return rig, site
+
+    (now, once), (today, each) = played(True), played(False)
+    assert [len(site.asked) for site in (once, each)] == [3, 12]
+    for rig in (now, today):
+        texts_ = tool_texts(rig)
+        assert len(texts_) == 12 and all(f"{one} 02000 x" in text and f"{one} 02003" in text and f"{one} 02004" not in text
+                                         for one, text in zip(("ONE", "TWO", "THREE"), texts_[6:9], strict=True))
+    assert all("Not read again: this is what was read at 20" in text for text in tool_texts(now)[3:])
+    assert 3 * sum(map(len, tool_texts(now)[:3])) < 1.1 * sum(map(len, tool_texts(today)[:3])), "a third of a long file stands in the conversation"
+    begins = of(now.rows(), "start")[-1][1]["content"]
+    assert "SITE.LIB(TWO): complete; kept, lines 1 to 3000" in begins and begins.count("SITE.LIB(TWO)") == 1
+    assert pages[0].count("looked again, without a new read, at what was read 20") == 9 and "looked" not in pages[1]
+
+
+def test_a_copy_never_passes_for_what_stands_there_now(tmp_path: Path) -> None:
+    """After a run, on request, after a read that brought nothing, and of a job that goes on, the source is asked; the log of a job that ended stays."""
+    running, over = "12.00.01 JOB00001  IEF403I PAYROLL - STARTED\n12.00.02 JOB00001 +IEF404I SAID BY A PROGRAM", "12.00.09 JOB00002  IEF404I PAYROLL - ENDED"
+    site = Site({"SITE.NAMES": "KEYS 1"}, {"JOB00001": running, "JOB00002": over})
+    read, anew = (call("dataset_read", {"dataset": "SITE.NAMES", **more}) for more in ({}, {"fresh": True}))
+    goes_on, ended = (call("jes_spool_read", {"job_id": job, "ddname": "JESMSGLG"}) for job in ("JOB00001", "JOB00002"))
+
+    def then(names: dict[str, str], *calls: dict[str, Any]) -> Callable[[], dict[str, Any]]:
+        def change() -> dict[str, Any]:
+            site.files = names
+            return line(*calls)
+        return change
+
+    rig = Rig(tmp_path, Script(
+        *PROPOSES, then({"SITE.NAMES": "KEYS 2"}, read, anew, read, goes_on, goes_on, ended), then({}, anew, read), then({"SITE.NAMES": "KEYS 3"}, read, read),
+        line(RIGHT, RUN), line(call("run_test", {"test": "two keys"})), then({"SITE.NAMES": "KEYS 4"}, read, read, ended), line(WHOLE), line(text="Done.")), **keeping(site))
+    before = Rig(tmp_path / "before", Script(line(read, read), line(text="It is so."), line(read), line(text="It was so.")), **keeping(Site({"SITE.NAMES": "KEYS 1"})))
+    before.play(new, answer("Is it still so?"))
+    assert ["Not read again" in text for text in tool_texts(before)] == [False, True, True]
+    assert ["ago, and the user has written since then." in text for text in tool_texts(before)] == [False, False, True]
+    assert rig.play(new, agree) == ["proposes", "passed"]
+    found = [(re.findall(r"KEYS \d|IEF40.I|Nothing was read", text)[-1], "Not read again" in text) for text in tool_texts(rig) if re.search("KEYS \\d|IEF40|Nothing", text)]
+    assert found == [("KEYS 2", False), ("KEYS 2", False), ("KEYS 2", True), ("IEF404I", False), ("IEF404I", False), ("IEF404I", False),
+                     ("Nothing was read", False), ("Nothing was read", False), ("KEYS 3", False), ("KEYS 3", True),
+                     ("KEYS 4", False), ("KEYS 4", True), ("IEF404I", True)]
+    assert sum("does not show that its job has ended" in text for text in tool_texts(rig)) == 2
+    page = said(rig.order("result"))
+    assert "z/OS SYSA, looked at again in what was kept, without a new read:" in page and re.search(r"SITE.NAMES, as read 20.{14} UTC \(times: \d\)", page)
+
+
+def test_a_copy_is_for_its_task_alone_and_for_whoever_may_read_its_source_now(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    site, read = Site({"SITE.NAMES": "THE KEYS"}), call("dataset_read", {"dataset": "SITE.NAMES"})
+
+    def after_the_groups_changed() -> dict[str, Any]:
+        rig.order("result", groups=("audit",))
+        return line(read)
+
+    rig = Rig(tmp_path, Script(line(read), line(read), after_the_groups_changed, line(call("stop_here", {"why": "No right."})), line(text="I stop.")), **keeping(site))
+    rig.play(new)
+    first, again, refused = tool_texts(rig)[:3]
+    assert "THE KEYS" in first and "THE KEYS" in again and refused == texts.NO_RIGHT and len(site.asked) == 1
+    one = rig.task
+    rig.model.lines = (line(read), line(text="That is all."))
+    rig.play(lambda rig: rig.order("new", text="Another goal.", system="SYSA", owner=OTHER))
+    assert rig.task != one and "Not read again" not in tool_texts(rig)[0] and len(site.asked) == 2
+    for task in (one, rig.task):
+        assert len(rig.log._db.execute("SELECT 1 FROM row WHERE task = ? AND kind LIKE 'copy %'", (task,)).fetchall()) == 1
+    rig.worker._drop([one, rig.task])
+    assert not rig.log._db.execute("SELECT 1 FROM row WHERE kind LIKE 'copy %'").fetchall()
+    assert not any(b"THE KEYS" in file.read_bytes() for file in tmp_path.glob("goals.db*")) and "THE KEYS" not in caplog.text
+
+
+@pytest.mark.parametrize(("written", "fresh", "fetched"), [(True, False, 1), (True, True, 1), (False, False, 2)])
+def test_a_worker_that_is_killed_while_it_keeps_a_file_has_all_of_it_or_nothing(tmp_path: Path, written: bool, fresh: bool, fetched: int) -> None:
+    class Dying(Log):
+        def add(self, task: str, *rows: Any) -> None:
+            of_the_file = rows[0][0] == "read" and rows[0][1]["tool"] == "dataset_read"
+            if written or not of_the_file:
+                super().add(task, *rows)
+            if of_the_file:
+                raise sqlite3.OperationalError("killed")
+
+    site, lines = Site({"SITE.NAMES": member("ONE")}), (line(call("dataset_read", {"dataset": "SITE.NAMES", "fresh": fresh})), line(text="That is all."))
+    first = Rig(tmp_path, Script(*lines), log=Dying(str(tmp_path / "goals.db")), **keeping(site))
+    new(first)
+    with pytest.raises(ExceptionGroup, match="unhandled"):
+        asyncio.run(first.worker.run())
+    first.log.close()
+    second = Rig(tmp_path, Script(*lines), **keeping(site))
+    second.play(lambda rig: None)
+    [text] = tool_texts(second)
+    assert len(site.asked) == fetched and "ONE 00001" in text and "Lines 1 to 3000 are here." in text and "Not read again" not in text
+    assert len(files_read(second)) == 1
+
+
+def test_what_did_not_come_whole_says_so_and_goes_on_at_its_source(tmp_path: Path) -> None:
+    """A file beyond one transfer is read on from its next line, whose lines are kept too; a search of it asks the source; a task keeps only so much."""
+    site = Site({"SITE.BIG": member("BIG", 6000), "SITE.NAMES": "KEYS"})
+
+    def read(name: str = "SITE.BIG", **wanted: Any) -> dict[str, Any]:
+        return call("dataset_read", {"dataset": name, **wanted})
+
+    rig = Rig(tmp_path, Script(line(read()), line(read(from_line=4000)), line(read(from_line=5000)), line(read(from_line=5010)), line(read(find=["05900 x"])),
+                               line(read("SITE.NAMES")), line(read("SITE.NAMES")), line(read(from_line="x")), line(text="That is all.")),
+              Limits(copies_chars=400_000, **SMALL), **keeping(site))
+    rig.play(new)
+    first, near, further, there, found, small, again, wrong = tool_texts(rig)
+    kept = files_read(rig)[0]["kept"]
+    assert not kept["ends"] and 4000 < kept["lines"] < 5000 and kept["lines"] + 1 != 5000
+    assert f"Only a part of the file came, so what is not here may stand in the rest. The rest is read when you call again with from_line {kept['lines'] + 1}," in first
+    assert "BIG 04000 x" in near and "BIG 05000 x" in further and "BIG 05010 x" in there and "Not read again" in there and "BIG 05900 x" in found
+    assert [one["tool"] for one in site.asked] == ["dataset_read", "dataset_lines", "dataset_lines", "dataset_read"]
+    assert "KEYS" in small and "Not read again" in again and wrong.startswith("Not read: beside its own arguments dataset_read takes")
+    full = Rig(tmp_path / "full", Script(line(read()), line(read()), line(text="That is all.")), Limits(copies_chars=1000, **SMALL), **keeping(site))
+    full.play(new)
+    assert all("this goal keeps too much already" in text and "BIG 00001 x" in text for text in tool_texts(full))
+    assert not full.log._db.execute("SELECT 1 FROM row WHERE kind LIKE 'copy %'").fetchall()
+
+
+def test_no_look_at_a_copy_shows_a_held_back_test_or_its_run(tmp_path: Path) -> None:
+    """Also where only the middle of a very long line is shown, and where the run came after the file."""
+    site = Site({})
+    read = call("dataset_read", {"dataset": "SITE.NAMES"})
+
+    def look(**wanted: Any) -> dict[str, Any]:
+        return call("dataset_read", {"dataset": "SITE.NAMES", **wanted})
+
+    def kept() -> dict[str, Any]:
+        runs = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+        site.files = {"SITE.NAMES": "\n".join(["REPORT KEYS", f"left {SECRET} 1", "y" * 990 + f"{SECRET} 1" + "z" * 1500, *(f"{one} was here" for one in runs), "the end"])}
+        return line(read)
+
+    rig = Rig(tmp_path, Script(*PROPOSES, line(WHOLE, RUN), line(text="Done."), kept, line(look(find=["y" * 20])), line(look(find=["was here", SECRET[:4]])),
+                               line(look(from_line=2)), line(text="Done.")), **keeping(site))
+    assert rig.play(new, agree, answer("Look once more.")) == ["proposes", "passed", "passed"]
+    first, long, runs, rest = tool_texts(rig)[-4:]
+    assert len(site.asked) == 1 and all("lines are left out" in one and "the end" in one for one in (first, runs, rest)) and "yyyy" not in long
+    held = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
+    assert held and not [one for one in (SECRET, *held) for sent in rig.model.sent if one in sent]
+
+
+def test_files_and_ended_logs_of_gitlab_are_kept_and_a_new_conversation_knows_their_names(tmp_path: Path) -> None:
+    from tests.test_answer_tools import _GitLab
+
+    gl = _GitLab(tmp_path)
+    logs = {44: "all the work\nJob succeeded\n", 45: "Job succeeded\nstill at work\n"}
+    for job, log in logs.items():
+        gl.fake.routes[f"/api/v4/projects/7/jobs/{job}/trace"] = httpx2.Response(200, content=log.encode())
+    asyncio.run(gl.start())
+    file, *jobs = call("read_file", {"project": "team/app", "file_path": "ci/build.yml"}), *(call("read_job_log", {"project": "team/app", "job_id": job}) for job in logs)
+    rig = Rig(tmp_path, Script(line(file, *jobs), line(file, *jobs), line(text="That is all.")), clients=LiveClients(gitlab=gl.client, schemas=gl.schemas),  # type: ignore[arg-type]
+              catalogue=("read_file", "read_job_log"), gitlab_tool_groups="ops", goals_keep_reads=True)
+    rig.play(new)
+    assert ["Not read again" in text for text in tool_texts(rig)] == [False] * 3 + [True, True, False]
+    paths = [path for path in gl.fake.paths() if path.endswith(("raw", "trace"))]
+    assert len(paths) == 4 and "team/app" in files_read(rig)[0]["what"] and "ci/build.yml" in files_read(rig)[0]["what"]
+
+
+def test_without_its_key_nothing_is_kept_and_no_word_of_it_is_said(tmp_path: Path) -> None:
+    site = Site({"SITE.NAMES": member("ONE")})
+    rig = Rig(tmp_path, Script(line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(call("dataset_read", {"dataset": "SITE.NAMES"})), line(text="That is all.")),
+              **keeping(site, on=False))
+    rig.play(new)
+    words = [text.partition("{")[0].strip("( ") for name, text in vars(copy_texts).items() if name.isupper()]
+    everything = "".join(rig.model.sent) + said(rig.order("result"))
+    assert len(site.asked) == 2 and not [one for one in words if len(one) > 8 and one in everything]
+    tools = Reads(rig.sources, rig.log, rig.task, "SYSA", Limits()).tools()
+    assert {name: list(tool.parameters["properties"]) for name, tool in tools.items() if name.startswith("data")} == {
+        "dataset_read": ["dataset", "system"], "dataset_lines": ["dataset", "find", "from_line", "system"]}
+    assert {tuple(body) for body in files_read(rig)} == {
+        ("call", "tool", "source", "what", "came", "got", "at", "ours", "held")}
+    assert not rig.log._db.execute("SELECT 1 FROM row WHERE kind LIKE 'copy %'").fetchall()
 
 
 def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Path) -> None:
