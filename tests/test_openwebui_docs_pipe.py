@@ -842,13 +842,14 @@ def test_context_after_a_change_of_model_says_which_one_was_counted(saved):
 def test_context_says_so_when_the_server_gives_no_count_or_a_summary_came_after_it(saved):
     from rosetta.agent import chat_compact
 
-    silent = {name: value for name, value in HELD.items() if name != "prompt_tokens"}
+    silent = {name: value for name, value in HELD.items() if name != "prompt_tokens"} | {"manuals": 72_284, "live": 40}
     summary = chat_compact.render(chat_compact.Block("Goal: x", 1, 1, "0" * 64, 32_000))
     saved.ask("model.alpha", "Q1", silent, block=summary)
     shown = saved.ask("model.alpha", "/context")
-    assert "\nContext: about 118,000 of 262,144 tokens (45 %), estimated: the model server does not say  \n" in shown
+    assert "\nContext: about 120,300 of 262,144 tokens (45 %), estimated: the model server has not counted it  \n" in shown
     assert "Compacted so far: 1 time\n" in shown and "cache" not in shown
-    assert shown.endswith(f"{FILLS}\n\nThe chat was compacted after that answer, so your next question starts smaller.")
+    fills = FILLS.replace("60,000", "72,000").replace("- Live sources: 10,000 tokens\n", "")
+    assert shown.endswith(f"{fills}\n\nThe chat was compacted after that answer, so your next question starts smaller.")
 
 
 @pytest.mark.parametrize(("asked", "says"), [
@@ -882,6 +883,13 @@ def test_context_without_a_menu_names_the_level_and_its_models_window(saved, mon
 def test_context_with_a_question_beside_it_says_that_only_the_command_was_read(saved):
     shown = saved.ask("model.alpha", "/context\nWhat is IEA500I?")
     assert shown.endswith("Only /context was read. Send your question as a message of its own.") and not saved.agent.requests
+
+
+@pytest.mark.parametrize("line", ["`/Context?`", "\N{RIGHT-TO-LEFT MARK}/context", "/context 1a2b3c4d"], ids=["quoted", "with-a-mark", "of-a-task"])
+def test_context_tells_of_the_chat_in_whatever_form_and_also_under_a_task(saved, line):
+    saved.ask("model.alpha", "Q1", HELD, block="\n\n**Task 1a2b3c4d on SYST: at work.** Given 2026-12-27 10:00 UTC.")
+    shown = saved.ask("model.alpha", line)
+    assert shown.startswith("Model: Rosetta – Alpha, effort medium  \nContext: 118,000 of") and len(saved.agent.requests) == 1
 
 
 def test_task_calls_from_any_level_never_reach_the_agent():
@@ -1747,7 +1755,7 @@ def test_open_webui_pin_and_install_header():
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement; `asyncio` keeps the time of a second call.
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
-                       "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
+                       "secrets", "ssl", "time", "typing", "unicodedata", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
@@ -1870,17 +1878,18 @@ def stored(monkeypatch) -> list[tuple[Any, ...]]:
 @pytest.mark.parametrize("metadata, keeps", [
     ({"chat_id": SAVED_CHAT, "message_id": "m1"}, True), ({"chat_id": f"local:{SAVED_CHAT}", "message_id": "m1"}, False), ({"chat_id": ""}, False)],
     ids=["saved", "temporary", "no-chat"])
-def test_the_orders_that_fit_an_answer_become_its_buttons_and_stay_in_a_saved_chat(stored, metadata, keeps):
+def test_the_orders_that_fit_an_answer_become_its_buttons_and_stay_in_a_saved_chat(stored, monkeypatch, metadata, keeps):
     """A press sends the text in the user's name, so only a whole order that agrees, shows or stops is one. A stop is never the first,
     which Open WebUI writes into the empty field on Tab."""
     good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "agree 3f9a1c2b", "result of task 3f9a1c2b", "result of J1AA0001 on SYSA"]
     bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "result of task 3F9A1C2B", "/reset", 7]
     fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, *good, "stop task 3f9a1c2b"])))
-    content, events = run_pipe(fake, metadata=metadata)
+    monkeypatch.setenv("RAG_MENU", MENU)
+    content, events = run_pipe(fake, metadata=metadata, body_extra={"model": f"{FUNCTION_ID}.model.alpha"})
     shown = [*good[1:], good[0]]
     assert [event["data"] for event in events if event["type"] == "chat:message:follow_ups"] == [{"follow_ups": shown}]
     assert stored == ([(SAVED_CHAT, "m1", {"followUps": shown}, False)] if keeps else [])
-    assert content.startswith("Text.") and _final_status(events) == docs_pipe.JOB_ANSWERED
+    assert content.startswith("Text.") and _final_status(events) == docs_pipe.JOB_ANSWERED, "no effort: that of the chat is not a task's"
 
 
 @pytest.mark.parametrize("orders", [None, [], "agree 3f9a1c2b", ["Tell me more"]])

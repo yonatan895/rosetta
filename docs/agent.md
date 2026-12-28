@@ -1399,7 +1399,9 @@ does not offer the level chosen; the closing status names the level. The three o
 **`/context` (proposed 2026-12-27)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
 of the newest answer's request in its window, what filled it, and when the chat is [summarised](#chat-auto-compact). The Pipe answers it
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
-a 0 when it says nothing. The parts are estimates, scaled to the total.
+a 0 when it says nothing. The parts are estimates, scaled to the total and rounded; one of nothing is left out.
+
+In the chat of a [task](#goals) it tells of the ordinary answers there, and nothing of the task.
 
 The numbers come from `context` in the last frame of a streamed answer: `window`, `prompt_tokens` and `cached_tokens` (each absent when
 the server gives none), `manuals`, `conversation`, `live` and `other`. Open WebUI keeps them with the message, so they outlast a restart

@@ -343,7 +343,7 @@ def test_the_shipped_repository_file_is_valid():
     raw = (FILES / "prompts.json").read_bytes()
     held = {prompt["command"]: prompt["content"] for prompt in prompts.load_prompts(raw)}
     # The blank after it, or Enter would open the "/" menu again.
-    assert held["context"] == f"{docs_pipe.CONTEXT_COMMAND} "
+    assert held["context"] == "/context " and docs_pipe._context_rest({"role": "user", "content": held["context"]}) == ""
 
 
 def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):

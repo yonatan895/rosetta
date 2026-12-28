@@ -29,6 +29,7 @@ import re
 import secrets
 import ssl
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, NamedTuple
@@ -236,11 +237,14 @@ NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation
 # put into the last frame of the newest answer: they stand in the data of that answer's closing status, which
 # Open WebUI keeps with the message. RAG_CHAT_WINDOW is the agent's LLM_MAX_MODEL_LEN for the first model, set by
 # the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: proposed 2026-12-27
-CONTEXT_COMMAND = "/context"
+_CONTEXT = re.compile(r"`*/context[!.,:;?\N{ARABIC QUESTION MARK}\N{FULLWIDTH QUESTION MARK}\N{INTERROBANG}]*(?=\s|`|\Z)(?P<rest>.*)",
+                      re.IGNORECASE | re.DOTALL)
 WINDOW_ENV = "RAG_CHAT_WINDOW"
 WINDOW_MAX_TOKENS = 1_048_576
 CONTEXT_PARTS = {"manuals": "Manuals", "conversation": "This conversation", "live": "Live sources",
                  "other": "Instructions and your question"}
+CONTEXT_ABOUT = ", estimated: the model server has not counted it"
+CONTEXT_FILLS = "What fills it (estimated):"
 CONTEXT_COMPACTS = "Compacts at about {at:,} tokens, live sources not counted. Compacted so far: {times}"
 CONTEXT_NEVER = "This model's chats are not compacted: when there is no room, the oldest messages are left out"
 CONTEXT_COUNTED = "Counted by the model server for the newest answer. Your next question adds to it."
@@ -1014,14 +1018,22 @@ def _effort_answer(chosen: dict[str, Any], level: str, *, wrong: bool) -> str:
             + "\n\n" + "\n".join(lines) + "\n\n" + EFFORT_HOW.format(commands=commands))
 
 
-def _asks_context(message: object) -> bool:
-    return (isinstance(message, dict) and message.get("role") == "user"
-            and [word.lower() for word in _text(message.get("content")).split(None, 1)[:1]] == [CONTEXT_COMMAND])
+def _visible(text: str) -> str:
+    """The text without the signs that cannot be seen, such as marks of the writing direction."""
+    return "".join(char for char in text if unicodedata.category(char) != "Cf").strip()
+
+
+def _context_rest(message: object) -> str | None:
+    """What follows /context in a user's message that begins with it; None for any other message."""
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    found = _CONTEXT.match(_visible(_text(message.get("content"))))
+    return None if found is None else found["rest"].strip(" \t\r\n`")
 
 
 def _without_context(messages: list[Any]) -> list[Any]:
     """The chat without its /context messages and the reply to each."""
-    asked = [_asks_context(message) for message in messages]
+    asked = [_context_rest(message) is not None for message in messages]
     return [message for message, mine, before in zip(messages, asked, [False, *asked[:-1]], strict=True)
             if not mine and not (before and isinstance(message, dict) and message.get("role") == "assistant")]
 
@@ -1071,12 +1083,12 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
     lines = [f"Model: {menu[model_id]['name']}, effort {level}" if model_id else f"Answer level: {level}"]
     size = f"Context window: {window:,} tokens" if window else ""
     if held:
-        said, total = "prompt_tokens" in held, held.get("prompt_tokens", sum(held[name] for name in CONTEXT_PARTS))
+        said, total = "prompt_tokens" in held, held.get("prompt_tokens", round(sum(held[name] for name in CONTEXT_PARTS), -2))
         tokens = f"{total:,} tokens" if said else f"about {total:,} tokens"
         if held["model_id"] == model_id and (model_id or held["level"] == level):
             window = window or held["window"]
-            size = (f"Context: {tokens.removesuffix(' tokens')} of {window:,} tokens ({100 * total / window:.0f} %)"
-                    + ("" if said else ", estimated: the model server does not say"))
+            size = (f"Context: {tokens.removesuffix(' tokens')} of {window:,} tokens ({100 * total // window} %)"
+                    + ("" if said else CONTEXT_ABOUT))
         else:
             writer = (f"the answer level {held['level']}" if held["model_id"] is None else
                       menu[held["model_id"]]["name"] if held["model_id"] in menu else CONTEXT_GONE)
@@ -1087,8 +1099,10 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
     lines += [*([size] if size else []), CONTEXT_COMPACTS.format(at=at, times=f"{times} time" + "s" * (times != 1)) if at else CONTEXT_NEVER]
     told = ["  \n".join(lines)]
     if held:
-        told.append("What fills it (estimated):\n" + "\n".join(
-            f"- {name}: {held[part]:,} tokens" for part, name in CONTEXT_PARTS.items()))
+        # Rounded, because they are estimates; what then is nothing is left out.
+        parts = {name: round(held[part], -3 if held[part] >= 10_000 else -2) for part, name in CONTEXT_PARTS.items()}
+        if any(parts.values()):
+            told.append("\n".join([CONTEXT_FILLS, *(f"- {name}: {tokens:,} tokens" for name, tokens in parts.items() if tokens)]))
         if "cached_tokens" in held:
             told.append(f"Taken from the model server's cache: {held['cached_tokens']:,} tokens")
         if blocks and _compact_covers(blocks[-1]):
@@ -1713,13 +1727,12 @@ class Pipe:
                 if said is not None and (wrong or not said[1] and not _image_urls(messages[-1]["content"])):
                     return _effort_answer(chosen, level, wrong=wrong)
         if isinstance(messages, list) and messages:
-            if _asks_context(messages[-1]):
-                last = messages[-1]["content"]
-                told = await _context_answer(_without_context(messages), model_id, level, chat_limits(body.get("model"), 0).at,
-                                             __metadata__, (__user__ or {}).get("id"))
-                alone = len(_text(last).split()) == 1 and not _image_urls(last)
-                return told if alone else f"{told}\n\n{CONTEXT_ALONE}"
+            last, rest = messages[-1], _context_rest(messages[-1])
             messages = _without_context(messages)
+            if rest is not None:
+                told = await _context_answer(messages, model_id, level, chat_limits(body.get("model"), 0).at, __metadata__,
+                                             (__user__ or {}).get("id"))
+                return f"{told}\n\n{CONTEXT_ALONE}" if rest or _image_urls(last["content"]) else told
         images_on = chosen["images"] if chosen is not None else other_levels().get(
             level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
@@ -1800,7 +1813,7 @@ class Pipe:
         readings, searches = _readings_note(final), _research_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {searches}" if searches else "")
-                + (f" · {effort}" if effort else "")
+                + (f" · {effort}" if effort and final.get("job") is not True else "")  # a task has a model and an effort of its own
                 + (f" · {NEEDS_EFFORT_HIGH if effort else NEEDS_HIGH}" if final.get("investigation_needs_high") is True else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
