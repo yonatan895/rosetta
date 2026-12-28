@@ -33,8 +33,8 @@ MENU_ENV = "RAG_MENU"
 GRANTS_OF = f"{PIPE_ID}.standard"
 # In a row's meta: a note on its grants that this installer no longer keeps.
 OLD_NOTE = "mainframe_rag_grants"
-NOBODY = ("Notice: no group may use Rosetta \N{EN DASH} Medium or a model of the menu yet, so only admins see a model. Grant it "
-          "(docs/deploy.md#owui-model-rows) and deploy again")
+NOBODY = ("Notice: no group may use Rosetta \N{EN DASH} Medium yet, so the new models of the menu are not set up and nobody sees "
+          "them. Give Medium a group (docs/deploy.md#owui-model-rows) and deploy again")
 MOUNT = Path("/opt/rosetta/openwebui")
 CERT = Path("/etc/tls/private/tls.crt")
 HOST = "127.0.0.1"
