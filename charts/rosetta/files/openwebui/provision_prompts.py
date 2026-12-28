@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import re
 import ssl
 import sys
@@ -32,6 +33,11 @@ MAX_COMMAND = 32
 MAX_NAME = 80
 MAX_CONTENT = 4000
 MAX_PAGES = 100
+# With a menu of models (docs_pipe.py MENU_ENV) /effort stands in the "/" menu, and asks for the level. The blank at
+# the end is needed: without it the text is a command again, and Enter opens the menu in place of sending.
+MENU_ENV = "RAG_MENU"
+EFFORT_NAME = "Set the effort of this chat"  # proposed 2026-12-27
+EFFORT_CONTENT = '/effort {{{{effort | select:options={options}:default="medium"}}}} '
 RERUN = "wait a minute, then re-run airgap:deploy"
 
 
@@ -104,6 +110,17 @@ class Client:
             return status, json.loads(raw)
         except ValueError:
             raise ProvisionError(f"{method} {path} returned a non-JSON body") from None
+
+
+def effort_prompt(menu: str) -> list[dict]:
+    """The /effort entry with the levels that a model of the menu offers; nothing without a menu."""
+    try:
+        offered = {name for one in json.loads(menu or "[]") for name in one["levels"]}
+    except (ValueError, KeyError, TypeError):
+        raise ProvisionError("the menu of models in this pod is not the one the chart writes; "
+                             "nothing was changed") from None
+    options = json.dumps([name for name in ("low", "medium", "high") if name in offered], separators=(",", ":"))
+    return [{"command": "effort", "name": EFFORT_NAME, "content": EFFORT_CONTENT.format(options=options)}] if offered else []
 
 
 def _text_ok(value: str, *, newlines: bool) -> bool:
@@ -224,12 +241,12 @@ def _id(item: dict) -> str:
     return pid
 
 
-def provision(client: Client, raw: bytes, expected: str) -> list[str]:
-    """Converge the managed prompts to the repository file; return fixed status lines."""
+def provision(client: Client, raw: bytes, expected: str, own: list[dict] | None = None) -> list[str]:
+    """Converge the managed prompts to the repository file and the pod's `own`; return fixed status lines."""
     if sha256_hex(raw) != expected:
         raise ProvisionError("the mounted prompts.json differs from this release's repository file "
                              f"(the ConfigMap mount can trail the release); nothing was changed: {RERUN}")
-    wanted = load_prompts(raw)
+    wanted = [*load_prompts(raw), *(own or [])]
     _prove_admin(client)
     current = _list(client)
     by_command: dict[str, list[dict]] = {}
@@ -318,7 +335,7 @@ def main(argv: list[str]) -> int:
             pinned = leaf_der(CERT.read_text(encoding="ascii"))
         except (OSError, UnicodeDecodeError, ValueError):
             raise ProvisionError("cannot read the serving certificate") from None
-        for line in provision(Client(key, pinned, HOST, PORT), raw, argv[0]):
+        for line in provision(Client(key, pinned, HOST, PORT), raw, argv[0], effort_prompt(os.environ.get(MENU_ENV, ""))):
             print(line)
     except ProvisionError as exc:
         print(f"FAIL: shared prompt provisioning refused: {exc}", file=sys.stderr)

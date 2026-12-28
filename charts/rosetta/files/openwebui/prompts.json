@@ -19,6 +19,11 @@
       "command": "define",
       "name": "Define a term",
       "content": "Define this term or keyword and say where the documentation describes it.\n\nTerm: "
+    },
+    {
+      "command": "context",
+      "name": "Show how full the context is",
+      "content": "/context "
     }
   ]
 }

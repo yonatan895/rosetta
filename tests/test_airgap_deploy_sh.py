@@ -593,6 +593,25 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
                 if "qualify_tools.sh" in line]
 
 
+def test_a_deploy_says_what_each_effort_of_the_menu_comes_to(monkeypatch):
+    from scripts.airgap import models_report
+
+    settings = {"LLM_MODEL_REASONING": "m", "LLM_MAX_MODEL_LEN": "4096"}
+    models = [{"id": "a", "label": "Alpha", "settings": settings},
+              {"id": "b", "label": "Beta", "settings": {**settings, "LLM_EFFORT_TRANSPORT": "none"}}]
+    monkeypatch.setenv("AIRGAP_MODELS", json.dumps({
+        "file": "models.yaml", "digest": "0", "models": models, "levels": {}, "unreached": [],
+        "menu": {"b": {"medium": None}, "a": {"low": {"plan_steps": 6}, "medium": None, "high": None}}}))
+    lines = models_report.settings_lines({"LLM_MODEL_ID": "a", **settings, "LLM_MODELS": json.dumps({"models": models[1:]})}, None)
+    at = lines.index("Menu: Rosetta – Beta (b), for new chats")
+    assert lines[at + 1:at + 6] == [
+        "    /effort medium: no reasoning effort sent, the site's number of planning steps",
+        "Menu: Rosetta – Alpha (a)",
+        "    /effort low: reasoning effort low, at most 6 planning steps",
+        "    /effort medium: reasoning effort medium, the site's number of planning steps",
+        "    /effort high: reasoning effort xhigh, the site's number of planning steps"]
+
+
 @pytest.mark.parametrize(("card", "models", "run", "says"), [
     ({"max_model_len": 262143}, MODEL_B, _window, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
     ([{"max_model_len": 262144}, {"max_model_len": 2048}], MODEL_B, _window,

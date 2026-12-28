@@ -15,8 +15,9 @@ The YAML is taken strictly: plain mappings, lists and scalars, one document, no 
 merge key or tag, no repeated or unknown field, and no value whose type the text only suggests
 (`on`, `1e6`, `010`). A refusal names the line, the field and its key, never a value.
 
-The optional `levels` block says what the answer levels low, medium and high mean. Its rule is
-src/rosetta/levels.py, which the agent reads the same block with.
+The optional `levels` block says what the answer levels low, medium and high mean, and the optional `menu`
+block which models a user chooses from, at which levels. The rule of both is src/rosetta/levels.py, which
+the agent reads them with.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ import os
 import re
 import shlex
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeVar
 
 try:
     from scripts.airgap import presets
@@ -46,6 +48,7 @@ import levels as level_rule
 
 sys.path.remove(str(_RULE.parent))
 
+_Read = TypeVar("_Read")
 SELECT_KEY = "LLM_MODELS_FILE"
 MAX_BYTES, MAX_DEPTH = 65536, 12
 # No slash: a name cannot spell a path. One form, so that .gitignore covers every such file.
@@ -246,29 +249,46 @@ def model_keys(schema: Mapping[str, object]) -> list[str]:
     return [key for sub in below.values() if isinstance(sub, dict) for key in model_keys(sub)]  # type: ignore[attr-defined]
 
 
-def read_levels(node: Node | None, served: Sequence[str]) -> tuple[dict[str, object], list[str]]:
-    """The `levels` block as JSON holds it ({} without one), checked, and the served models that
-    no level uses."""
-    if node is None:
-        return {}, level_rule.unreached(level_rule.DEFAULTS, served)
-    block = _json_value(node, "levels")
+def _menu_value(node: Node, where: str) -> object:
+    """The `menu` block as JSON holds it: a model or a level with nothing after it has null."""
+    if node.kind == "mapping":
+        return {key.text: _menu_value(value, where) for key, value in fields(node, where)}
+    return None if node.kind == "scalar" and node.plain and node.text == "" else _json_value(node, where)
+
+
+def _ruled(node: Node, name: str, read: Callable[[], _Read]) -> _Read:
+    """What levels.py reads in a block of the file; its refusal with the line of the block's entry."""
     try:
-        return block, level_rule.unreached(level_rule.read(block, served), served)  # type: ignore[return-value]
+        return read()
     except ValueError as exc:
-        lines = {f"levels.{key.text}": key.line for key, _ in node.pairs}
-        raise Refused(next((line for name, line in lines.items() if str(exc).startswith((f"{name}.", f"{name} "))),
+        lines = {f"{name}.{key.text}": key.line for key, _ in node.pairs}
+        raise Refused(next((line for entry, line in lines.items() if str(exc).startswith((f"{entry}.", f"{entry} "))),
                            node.line), str(exc)) from None
 
 
-def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], Node | None]:
+def read_choices(blocks: Mapping[str, Node], served: Sequence[str]) -> dict[str, object]:
+    """The `levels` and `menu` blocks as JSON holds them ({} without one), checked, and the served models
+    that neither reaches."""
+    said: dict[str, object] = {"levels": {}, "menu": {}}
+    levels, menu = dict(level_rule.DEFAULTS), {}
+    if (node := blocks.get("levels")) is not None:
+        said["levels"] = found = _json_value(node, "levels")
+        levels = _ruled(node, "levels", lambda: level_rule.read(found, served))
+    if (node := blocks.get("menu")) is not None:
+        said["menu"] = offered = _menu_value(node, "menu")
+        menu = _ruled(node, "menu", lambda: level_rule.read_menu(offered, served, levels))
+    return {**said, "unreached": level_rule.unreached(levels, served, menu)}
+
+
+def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], dict[str, Node]]:
     """Each model's settings by operator key, in the file's order, the first enabled one being the
-    default; and the `levels` block, unread."""
+    default; and the other blocks, unread."""
     models: Mapping[str, object] = schema["properties"]["models"]  # type: ignore[index]
     root = tree(text)
     blocks = {key.text: value for key, value in fields(root, "the file")} if root.kind == "mapping" else {}
-    if "models" not in blocks or not set(blocks) <= {"models", "levels"}:
-        raise Refused(root.line, "the file must hold models and may hold levels, and nothing else")
-    entries = blocks["models"]
+    if "models" not in blocks or not set(blocks) <= {"models", "levels", "menu"}:
+        raise Refused(root.line, "the file must hold models and may hold levels and menu, and nothing else")
+    entries = blocks.pop("models")
     if entries.kind != "mapping" or not entries.pairs:
         raise Refused(entries.line, "models must map each model's id to its settings")
     most = int(models["maxProperties"])  # type: ignore[call-overload]
@@ -283,7 +303,7 @@ def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], Nod
         _group(value, models["additionalProperties"], f"models.{key.text}", settings)  # type: ignore[arg-type]
         found[key.text] = Model(settings.pop("label", key.text), settings, settings.pop("description", ""),
                                 settings.pop("enabled", "true") == "true")
-    return found, blocks.get("levels")
+    return found, blocks
 
 
 def read_bytes(directory: Path, name: str, key: str = SELECT_KEY, stem: str = "models") -> bytes:
@@ -321,9 +341,9 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     data = read_bytes(Path(env_file).parent if env_file else Path("."), name)
     try:
-        models, block = load(data.decode("utf-8"), schema)
+        models, blocks = load(data.decode("utf-8"), schema)
         served = {key: model for key, model in models.items() if model.enabled}
-        levels, unreached = read_levels(block, list(served)) if served else ({}, [])
+        choices = read_choices(blocks, list(served)) if served else {}
     except UnicodeDecodeError:
         raise ValueError(f"{name}: not UTF-8 text") from None
     except Refused as exc:
@@ -349,7 +369,7 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
                    for key, model in models.items() if model.enabled is on] for on in (True, False)}
     resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(), "keys": model_keys(schema),
                 "models": listed[True], "disabled": listed[False], "first": next(iter(models)),
-                "levels": levels, "unreached": unreached,
+                **choices,
                 "descriptions": {key: model.description for key, model in models.items() if model.description}}
     lines = [f"{key}={shlex.quote(value)}" for key, value in default.items()]
     lines += [f"_AIRGAP_ENV_MODEL_KEYS={shlex.quote(' '.join(written))}",

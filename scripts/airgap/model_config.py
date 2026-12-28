@@ -17,7 +17,15 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import key_forms, key_values, limits_file, presets, systems_file, tunables
+    from scripts.airgap import (
+        key_forms,
+        key_values,
+        limits_file,
+        models_file,
+        presets,
+        systems_file,
+        tunables,
+    )
     from scripts.airgap.key_table import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
     from scripts.airgap.key_values import (
         Check,
@@ -36,6 +44,7 @@ except ModuleNotFoundError:
     import key_forms  # type: ignore[no-redef]
     import key_values  # type: ignore[no-redef]
     import limits_file  # type: ignore[no-redef]
+    import models_file  # type: ignore[no-redef]
     import presets  # type: ignore[no-redef]
     import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
@@ -1755,7 +1764,7 @@ def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, s
 
 
 def unreached_models(values: Mapping[str, str]) -> str | None:
-    """The served models of the models file that no answer level uses, None without one."""
+    """The served models of the models file that no answer level uses and its menu does not offer, None without one."""
     names = models_of(values).get("unreached")
     if not names:
         return None
@@ -1763,6 +1772,40 @@ def unreached_models(values: Mapping[str, str]) -> str | None:
             "levels in the models file, or give it enabled: false" if len(names) == 1 else
             f"no answer level uses {', '.join(names)}, so nobody can reach them from the model picker. Name them under "
             "levels in the models file, or give them enabled: false")
+
+
+def _sent_efforts(settings: Mapping[str, str], effort: str) -> list[str]:
+    """What an answer level's `effort` comes to in this model's requests: one reasoning effort, two where the
+    question's complexity chooses, none for a model that is sent none."""
+    def of(key: str) -> str:
+        return settings.get(key) or str(OPERATOR_KEYS_BY_NAME[key].default)
+
+    if of("LLM_EFFORT_TRANSPORT") == "none":
+        return []
+    offered = [word for word in key_forms.REASONING_EFFORTS if word in of("LLM_REASONING_EFFORTS").split(",")]
+    one = models_file.level_rule.depth_effort(
+        effort, offered, of("LLM_REASONING_EFFORT_QUICK"), of("LLM_REASONING_EFFORT_THOROUGH"))
+    return [one] if one is not None else list(dict.fromkeys(
+        (of("LLM_REASONING_EFFORT_SIMPLE"), of("LLM_REASONING_EFFORT_COMPLEX"))))
+
+
+def menu_entries(values: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The models file's `menu` as both pods get it: each model in the list's order, with its shown name, what
+    the docs Pipe needs of it, and its levels, each with the reasoning efforts that are really `sent`."""
+    document, rule = models_of(values), models_file.level_rule
+    if not document.get("menu"):
+        return []
+    served = {model["id"]: model for model in document["models"]}
+    meaning = rule.read(document["levels"], served) if document.get("levels") else rule.DEFAULTS
+    return [{
+        "id": name, "name": f"Rosetta \N{EN DASH} {served[name]['label']}",
+        "images": served[name]["settings"].get("CHAT_IMAGES_ENABLED") == "true",
+        "compact_at": int(served[name]["settings"].get("CHAT_COMPACT_AT_TOKENS") or 0),
+        "window": int(served[name]["settings"]["LLM_MAX_MODEL_LEN"]),
+        "levels": {level.name: {"effort": level.effort, "sent": _sent_efforts(served[name]["settings"], level.effort),
+                                **({} if level.plan_steps is None else {"plan_steps": level.plan_steps})}
+                   for level in levels.values()},
+    } for name, levels in rule.read_menu(document["menu"], served, meaning).items()]
 
 
 def _disabled_models(values: Mapping[str, str]) -> set[str]:

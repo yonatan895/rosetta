@@ -21,7 +21,7 @@ import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, get_args
 from unittest.mock import Mock
 
@@ -671,6 +671,217 @@ def test_images_follow_the_model_of_the_level(monkeypatch):
     run_pipe(fake, messages=image, body_extra={"model": f"{FUNCTION_ID}.thorough"})
     assert "image_url" in json.dumps(fake.bodies())
     assert run_pipe(None, messages=image, body_extra={"model": f"{FUNCTION_ID}.standard"})[0] == IMAGES_OFF_TEXT
+
+
+# --- The menu of models and /effort (docs/agent.md#model-menu) ----------------
+
+MENU = json.dumps([
+    {"id": "alpha", "name": "Rosetta – Alpha", "images": True, "compact_at": 100000, "window": 262144, "levels": {
+        "high": {"effort": "thorough", "sent": ["xhigh"]}, "low": {"effort": "quick", "sent": ["low"], "plan_steps": 2},
+        "medium": {"effort": "standard", "sent": ["low", "medium"]}}},
+    {"id": "beta", "name": "Rosetta – Beta", "images": False, "compact_at": 0, "window": 32768, "levels": {
+        "low": {"effort": "quick", "sent": ["medium"], "plan_steps": 1}, "medium": {"effort": "standard", "sent": []}}}])
+HOW_ALPHA = "To change it, write `/effort low`, `/effort medium` or `/effort high`. A question on the next line is answered at once."
+LEVELS_ALPHA = ("- low: reasoning effort low, at most 2 planning steps for live sources\n"
+                "- medium: reasoning effort low or medium, by the question\n- **high**: reasoning effort xhigh")
+BETA = ("- low: reasoning effort medium, at most 1 planning step for live sources\n"
+        "- **medium**: this model is sent no reasoning effort\n\n"
+        "To change it, write `/effort low` or `/effort medium`. A question on the next line is answered at once.")
+
+
+def _talk(*turns: tuple[str, Any]) -> tuple[list[str], list[dict[str, Any]], str]:
+    """A chat in which each (entry, message) is sent in turn: every reply, the bodies the agent got, the last status."""
+    fake, messages, replies, events = FakeAgent(), [], [], []
+    for entry, text in turns:
+        messages.append({"role": "user", "content": text})
+        reply, events = run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.{entry}"},
+                                 metadata={"chat_id": "temporary:1"})
+        messages.append({"role": "assistant", "content": reply})
+        replies.append(reply)
+    return replies, fake.bodies(), _final_status(events) if events else ""
+
+
+@pytest.mark.parametrize(("turns", "sent", "note"), [
+    ([("model.alpha", "Q1")], ("alpha", "medium"), "Effort: medium"),
+    ([("model.alpha", "/effort high"), ("model.alpha", "Q1")], ("alpha", "high"), "Effort: high"),
+    ([("model.alpha", " /Effort  LOW \n\nQ1")], ("alpha", "low"), "Effort: low"),
+    ([("model.alpha", "/effort high"), ("model.alpha", "/effort low"), ("model.alpha", "Q1")], ("alpha", "low"), "Effort: low"),
+    ([("model.alpha", "/effort high"), ("model.beta", "Q1")], ("beta", "medium"),
+     "Effort: medium, because this model does not offer high"),
+    # What was refused changes nothing, and neither does a look at what is set.
+    ([("model.beta", "/effort low"), ("model.beta", "/effort high\nQ0"), ("model.beta", "/effort"), ("model.beta", "Q1")],
+     ("beta", "low"), "Effort: low"),
+    ([("quick", "/effort high"), ("model.alpha", "Q1")], ("alpha", "high"), "Effort: high"),
+], ids=["no-word", "set", "with-a-question", "the-last-one", "not-offered", "refused", "set-on-an-old-entry"])
+def test_the_last_effort_of_the_chat_is_sent_by_name_and_its_line_never(monkeypatch, turns, sent, note):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    _replies, bodies, status = _talk(*turns)
+    assert bodies == [{"messages": [{"role": "user", "content": "Q1"}], "stream": True, "temporary_chat": True,
+                       "model_id": sent[0], "level": sent[1]}]
+    assert status == f"{SOURCE_MATCHED} · {note}"
+
+
+def test_effort_alone_is_answered_by_the_pipe_with_what_is_really_sent(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    replies, bodies, _ = _talk(("model.alpha", "/effort high"), ("model.alpha", "/effort"), ("model.alpha", "/effort turbo now"),
+                               ("model.beta", "/effort"), ("standard", "/effort low\nQ1"))
+    now = "Effort for this chat: **high** (Rosetta – Alpha)."
+    assert replies[0] == replies[1] == f"{now}\n\n{LEVELS_ALPHA}\n\n{HOW_ALPHA}"
+    assert replies[2] == f"{now} This model has no such effort, so nothing was changed.\n\n{LEVELS_ALPHA}\n\n{HOW_ALPHA}"
+    assert replies[3] == f"Effort for this chat: **medium** (Rosetta – Beta).\n\n{BETA}"
+    assert replies[4] == ("Effort for this chat: fixed by its entry in the model list. Choose a model with /model first; "
+                          "/effort then holds for the rest of the chat.")
+    assert bodies == []
+
+
+def test_a_line_whose_reply_was_deleted_and_the_answers_around_it_keep_their_places(monkeypatch):
+    """The chat as the page shows it counts: here the reader deleted the Pipe's reply, and went on with an old entry."""
+    monkeypatch.setenv("RAG_MENU", MENU)
+    fake = FakeAgent()
+    run_pipe(fake, messages=_messages(("user", "Q1"), ("assistant", "A1"), ("user", "/effort high"), ("user", "/effort low\nQ2"),
+                                      ("assistant", "A2"), ("user", "What does /effort do?")),
+             body_extra={"model": f"{FUNCTION_ID}.thorough"})
+    (body,) = fake.bodies()
+    assert [turn["content"] for turn in body["messages"]] == ["Q1", "A1", "Q2", "A2", "What does /effort do?"]
+    assert body["level"] == "high" and "model_id" not in body
+
+
+def test_a_model_that_left_the_menu_is_never_replaced_without_a_word(monkeypatch):
+    for menu in (MENU, ""):
+        monkeypatch.setenv("RAG_MENU", menu)
+        replies, bodies, _ = _talk(("model.gone", QUESTION))
+        assert bodies == [] and replies == [
+            "This model is not offered any more. Choose another Rosetta model to go on with this chat."]
+
+
+def test_images_follow_the_model_of_the_menu_and_need_no_question_after_an_effort(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    image = [{"type": "text", "text": "/effort low"}, _image(PNG_URL)]
+    replies, (body,), _ = _talk(("model.alpha", image), ("model.beta", image))
+    assert body["messages"] == [{"role": "user", "content": [_image(PNG_URL)]}] and body["level"] == "low"
+    assert replies[1] == IMAGES_OFF_TEXT
+
+
+def test_without_a_menu_effort_is_a_word_like_any_other(monkeypatch):
+    _replies, (body,), status = _talk(("quick", "/effort high"))
+    assert (body["messages"][0]["content"], body["level"], status) == ("/effort high", "low", SOURCE_MATCHED)
+
+
+# --- /context (docs/agent.md#context-command) ----------------------------------
+
+HELD = {"window": 262144, "prompt_tokens": 118000, "manuals": 60000, "conversation": 40000,
+        "live": 10000, "other": 8000}
+FILLS = ("What fills it (estimated):\n- Manuals: 60,000 tokens\n- This conversation: 40,000 tokens\n- Live sources: 10,000 tokens\n"
+         "- Instructions and your question: 8,000 tokens")
+COUNTED = "Counted by the model server for the newest answer. Your next question adds to it."
+UNCOUNTED = "No answer in this chat has a count yet. The next answer brings one."
+
+
+class _Saved:
+    """A chat as Open WebUI keeps it: the event emitter's statuses with each answer, read back for its owner alone."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.messages, self.shown, self.agent, self.at = {}, [], FakeAgent(), None
+        monkeypatch.setitem(sys.modules, "open_webui", ModuleType("open_webui"))
+        monkeypatch.setitem(sys.modules, "open_webui.models", ModuleType("open_webui.models"))
+        module = ModuleType("open_webui.models.chats")
+        module.Chats = SimpleNamespace(get_chat_by_id_and_user_id=self.read)
+        monkeypatch.setitem(sys.modules, "open_webui.models.chats", module)
+
+    async def read(self, chat_id, user_id):
+        return SimpleNamespace(chat={"history": {"messages": self.messages, "currentId": self.at}}) if (
+            chat_id, user_id) == (SAVED_CHAT, "u1") else None
+
+    def ask(self, entry, text, held=None, *, user="u1", chat=SAVED_CHAT, block="", **final) -> str:
+        self.agent.frames = _frames("Answer.", meta=_final_meta(**({"context": held} if held else {}), **final))
+        self.shown.append({"role": "user", "content": text})
+        mine, number = f"a{len(self.messages)}", len(self.messages)
+        self.messages[f"q{number}"] = {"role": "user", "content": text, "parentId": self.at}
+        self.messages[mine] = {"role": "assistant", "content": "", "parentId": f"q{number}"}
+        reply, events = run_pipe(self.agent, messages=self.shown, body_extra={"model": f"{FUNCTION_ID}.{entry}"},
+                                 user={"id": user}, metadata={"chat_id": chat, "message_id": mine})
+        self.messages[mine]["statusHistory"] = json.loads(json.dumps(_statuses(events)))
+        self.shown.append({"role": "assistant", "content": reply + block})
+        self.at = mine
+        return reply
+
+
+@pytest.fixture
+def saved(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    return _Saved(monkeypatch)
+
+
+def test_context_shows_the_newest_answers_request_and_reaches_no_model(saved):
+    """It counts what the model that is chosen now takes; the line and its reply are in no later request."""
+    assert saved.ask("model.alpha", "/context") == (
+        "Model: Rosetta – Alpha, effort medium  \nContext window: 262,144 tokens  \n"
+        f"Compacts at about 100,000 tokens, live sources not counted. Compacted so far: 0 times\n\n{UNCOUNTED}")
+    saved.ask("model.alpha", "Q1", {**HELD, "prompt_tokens": 5, "manuals": 5, "conversation": 0, "live": 0, "other": 0})
+    saved.ask("model.alpha", "/effort high\nQ2", {**HELD, "cached_tokens": 90000})
+    asked = len(saved.agent.requests)
+    assert saved.ask("model.alpha", " /Context ") == (
+        "Model: Rosetta – Alpha, effort high  \nContext: 118,000 of 262,144 tokens (45 %)  \n"
+        "Compacts at about 100,000 tokens, live sources not counted. Compacted so far: 0 times\n\n"
+        f"{FILLS}\n\nTaken from the model server's cache: 90,000 tokens\n\n{COUNTED}")
+    assert len(saved.agent.requests) == asked
+    saved.ask("model.alpha", "Q3")
+    assert [turn["content"] for turn in saved.agent.bodies()[-1]["messages"][::2]] == ["Q1", "Q2", "Q3"]
+    assert saved.agent.bodies()[-1]["level"] == "high" and "Compacts" not in json.dumps(saved.agent.bodies())
+
+
+def test_context_after_a_change_of_model_says_which_one_was_counted(saved):
+    saved.ask("model.alpha", "Q1", HELD)
+    assert saved.ask("model.beta", "/context") == (
+        "Model: Rosetta – Beta, effort medium  \nContext window: 32,768 tokens. The newest answer came from "
+        "Rosetta – Alpha: 118,000 tokens  \n"
+        "This model's chats are not compacted: when there is no room, the oldest messages are left out\n\n"
+        f"{FILLS}\n\n{COUNTED}")
+
+
+def test_context_says_so_when_the_server_gives_no_count_or_a_summary_came_after_it(saved):
+    from rosetta.agent import chat_compact
+
+    silent = {name: value for name, value in HELD.items() if name != "prompt_tokens"}
+    summary = chat_compact.render(chat_compact.Block("Goal: x", 1, 1, "0" * 64, 32_000))
+    saved.ask("model.alpha", "Q1", silent, block=summary)
+    shown = saved.ask("model.alpha", "/context")
+    assert "\nContext: about 118,000 of 262,144 tokens (45 %), estimated: the model server does not say  \n" in shown
+    assert "Compacted so far: 1 time\n" in shown and "cache" not in shown
+    assert shown.endswith(f"{FILLS}\n\nThe chat was compacted after that answer, so your next question starts smaller.")
+
+
+@pytest.mark.parametrize(("asked", "says"), [
+    ({"user": "u2"}, UNCOUNTED), ({"chat": "local:1"}, "A temporary chat keeps no counts, so what fills it cannot be shown."),
+], ids=["another-users-chat", "temporary"])
+def test_context_reads_the_askers_own_saved_chat_alone(saved, asked, says):
+    saved.ask("model.alpha", "Q1", HELD)
+    shown = saved.ask("model.alpha", "/context", **asked)
+    assert shown.endswith(f"\n\n{says}") and "118,000" not in shown
+
+
+@pytest.mark.parametrize("stored", [
+    {**HELD, "manuals": "<b>"}, {**HELD, "prompt_tokens": 0}, {**HELD, "live": -1}, {"window": 1}, ["x"]])
+def test_context_shows_no_stored_data_that_is_not_the_agents(saved, stored):
+    saved.ask("model.alpha", "Q1", stored)
+    assert saved.ask("model.alpha", "/context").endswith(UNCOUNTED)
+
+
+def test_context_without_a_menu_names_the_level_and_its_models_window(saved, monkeypatch):
+    for name, value in (("RAG_MENU", ""), ("RAG_CHAT_WINDOW", "262144"), ("RAG_CHAT_COMPACT_AT_TOKENS", "100000"),
+                        ("RAG_LEVELS", '{"high": {"images": false, "compact_at": 32000, "window": 65536}}')):
+        monkeypatch.setenv(name, value)
+    saved.ask("standard", "Q1", HELD)
+    assert saved.ask("standard", "/context").startswith(
+        "Answer level: medium  \nContext: 118,000 of 262,144 tokens (45 %)  \nCompacts at about 100,000 tokens")
+    assert saved.ask("thorough", "/context").startswith(
+        "Answer level: high  \nContext window: 65,536 tokens. The newest answer came from the answer level medium: "
+        "118,000 tokens  \nCompacts at about 32,000 tokens")
+
+
+def test_context_with_a_question_beside_it_says_that_only_the_command_was_read(saved):
+    shown = saved.ask("model.alpha", "/context\nWhat is IEA500I?")
+    assert shown.endswith("Only /context was read. Send your question as a message of its own.") and not saved.agent.requests
 
 
 def test_task_calls_from_any_level_never_reach_the_agent():
@@ -1538,10 +1749,10 @@ def test_open_webui_pin_and_install_header():
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
                        "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
-        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "WINDOW_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -1961,6 +2172,14 @@ def test_an_investigation_that_needs_high_is_said_in_the_status_and_not_in_the_a
     note = "This was answered as an ordinary question: an investigation needs Rosetta – High."
     assert sum(note in json.dumps(event, ensure_ascii=False) for event in events) == shown == (note in _final_status(events))
     assert note not in _content and "Rosetta – High" in [entry.name for entry in docs_pipe.ENTRIES]
+
+
+def test_with_a_menu_that_note_names_the_effort(monkeypatch):
+    monkeypatch.setenv("RAG_MENU", MENU)
+    _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(investigation_needs_high=True))),
+                                body_extra={"model": f"{FUNCTION_ID}.model.alpha"})
+    assert _final_status(events).endswith(
+        " · Effort: medium · This was answered as an ordinary question: an investigation needs /effort high.")
 
 
 def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):
@@ -3471,6 +3690,8 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
     shown = [e["data"]["description"] if e["type"] == "status" else e["type"] for e in events]
     assert shown[-3:] == ["source", f"{SOURCE_MATCHED} · Summarising the earlier part of this chat…",
                           f"{SOURCE_MATCHED} · Summarised the earlier part of this chat"]
+    # Open WebUI keeps the statuses of an answer: the agent's numbers for /context stand in each that closes it.
+    assert [s["context"]["prompt_tokens"] for s in _statuses(events) if s["done"]] == [COMPACT_AT] * 2
     assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\nAnswer reference: `")
     # The answer, its list, reference, sources and verdict are all out before the summary starts.
     assert re.search(r"\n\nAnswer reference: `[0-9a-f]{12}`\n\n<details>\n[^<]*<summary>", content)

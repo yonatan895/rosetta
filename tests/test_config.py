@@ -331,6 +331,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_model_id": "",
     "llm_models": "",
     "llm_levels": "",
+    "llm_menu": "",
     "llm_max_concurrent": 0,
     "llm_reasoning_effort_quick": "lowest",
     "llm_reasoning_effort_thorough": "highest",

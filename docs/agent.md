@@ -57,7 +57,7 @@ core. It serves no page (`/ui` is a 404), has no login of its own, and nothing i
 | `messages` | roles `system`, `user`, `assistant`. The last user message is the question. System messages and everything after the question never reach the model, but they count for the size limit |
 | `product`, `version`, `splunk_context`, `temperature`, `stream` | as on `/v1/answer`; `temperature` is 0 to 2 |
 | `level` | `low`, `medium` or `high` ([levels](#answer-levels)); excludes the next five fields, which it decides |
-| `model_id` | one of [several models](#served-models) |
+| `model_id` | one of [several models](#served-models); beside `level` only with a [menu](#model-menu) |
 | `reasoning_effort` | an effort of `LLM_REASONING_EFFORTS`, sent as it is |
 | `reasoning_depth` | `quick` is the lowest offered effort, `thorough` the highest, `standard` the configured one; not together with `reasoning_effort` |
 | `research_mode`, `tool_research` | [research mode](#research-mode); [tool research](#tool-directed-research), streams only |
@@ -1383,6 +1383,29 @@ manuals otherwise, without a word about it:
 about permission: a user who gets an answer from the manuals can name the job, the system or the time and ask again. A data set that is
 named in the question is read in any case, as in an ordinary turn.
 
+<a id="model-menu"></a>
+**A menu of models (proposed 2026-12-27).** With a [`menu`](deploy.md#model-menu) the list of Open WebUI has one entry for each model, and a
+request may name `model_id` and `level` together. A model outside the menu is refused with `model_not_served`, a level that this model
+does not offer with `unsupported_reasoning_effort`. Window, summary, images and tools are those of the model that answers, so a chat that
+moves to a smaller window is [summarised](#chat-auto-compact) or shortened for it. `/model` is Open WebUI's own command and works in the
+middle of a chat.
+
+**`/effort`** as the first line of a message sets the level of the chat; alone it shows what is set and what each level sends. A question on
+the next line is answered at once. The Pipe answers these lines itself and stores nothing: the last valid one among the messages of the
+chat counts, also after an edit. Neither they nor their replies reach the agent. Without one the level is medium, also when the model
+does not offer the level chosen; the closing status names the level. The three old entries keep their fixed level.
+
+<a id="context-command"></a>
+**`/context` (proposed 2026-12-27)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
+of the newest answer's request in its window, what filled it, and when the chat is [summarised](#chat-auto-compact). The Pipe answers it
+itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
+a 0 when it says nothing. The parts are estimates, scaled to the total.
+
+The numbers come from `context` in the last frame of a streamed answer: `window`, `prompt_tokens` and `cached_tokens` (each absent when
+the server gives none), `manuals`, `conversation`, `live` and `other`. Open WebUI keeps them with the message, so they outlast a restart
+and only the chat's owner reads them. A temporary chat, an answer of an earlier release and one that was cut off have none; nor have a
+state of play and an investigation, which are several requests.
+
 **What was read decides what the turn is.** Without a live reading it is an ordinary answer: no list of reads, the ordinary deadline,
 [recorded](#answer-feedback) and ratable. With one, the rules of [tool research](#tool-directed-research) hold. The log line has
 `answer_level`, and a line `tool_permission` for a source that the user's groups did not allow.
@@ -1909,7 +1932,7 @@ This section says what happens to a pasted screenshot. Images are off by default
 <a id="openwebui-docs-pipe"></a><a id="docs-pipe"></a>
 ## Open WebUI docs Pipe (front end)
 
-The Pipe is the Open WebUI function that gives the users the agent as three chat models. It translates between Open WebUI and
+The Pipe is the Open WebUI function that gives the users the agent as chat models. It translates between Open WebUI and
 the agent's streaming `POST /v1/chat` and keeps no state of its own. The only copy is
 `charts/rosetta/files/openwebui/docs_pipe.py`. The chart ships it, and `airgap:deploy` installs it and compares its SHA-256
 (`provision_pipe.py`). There is no other chat: while Open WebUI is down, users have none
@@ -1939,6 +1962,7 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
 |---|---|
 | `messages` | the text of user and assistant turns; system prompts, files and tool turns are dropped. The last must be a user turn with text, else the user gets a hint and no call is made |
 | `level` | `quick` is low, `standard` medium, `thorough` high ([levels](#answer-levels)). Chats and grants store these ids, so they never change. An old `research` is high, any other unknown id medium |
+| `model_id` | the model, from an entry of a [menu](#model-menu); `level` is then the chat's `/effort` |
 | `product`, `version` | when the user entered them in the function's own settings |
 | `state_of_play` | `true` when the message is only "State of play" and [the feature](#state-of-play) is on |
 | `temporary_chat`, `X-Rosetta-Chat` | whether the turn may be [recorded](#temporary-chats) |
@@ -1999,7 +2023,7 @@ operator still turns them off or points `TASK_MODEL_EXTERNAL` at another model.
 
 **Switches.** The chart sets these variables of the Open WebUI pod from the agent's own settings, so that both sides agree. A switch
 is on only when it is exactly `true`:
-`RAG_LEVELS`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
+`RAG_LEVELS`, `RAG_MENU`, `RAG_TURN_SECONDS`, `RAG_CHAT_MAX_BODY_CHARS`, `RAG_CHAT_COMPACT_AT_TOKENS`, `RAG_CHAT_WINDOW`, `RAG_CHAT_IMAGES`, `RAG_STATE_OF_PLAY`,
 `RAG_ANSWER_REFERENCE`, `RAG_ZOS_SYSTEMS`, `RAG_ZOS_JOBS`, `RAG_TOOL_RESEARCH`, `RAG_ZOS_AUDIT_TAG`, `RAG_GROUP_STATEMENT_KEY`,
 `RAG_AGENT_TLS_URL`. Keys and secrets come from Secrets and never from a valve, which Open WebUI's database would store.
 

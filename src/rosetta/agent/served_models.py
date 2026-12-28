@@ -21,7 +21,7 @@ import httpx2
 from rosetta import levels
 from rosetta.agent.admission import AdmissionController
 from rosetta.config import Settings, bearer_auth_headers
-from rosetta.levels import Level
+from rosetta.levels import Level, Menu
 from rosetta.logs import error_type, json_log
 from rosetta.ports import LLMClient, Tokenizer
 
@@ -93,6 +93,19 @@ def configured_levels(base: Settings, others: Collection[str]) -> Mapping[str, L
         return levels.read(json.loads(base.llm_levels), [base.llm_model_id, *others])
     except ValueError:
         raise RuntimeError("LLM_LEVELS is not the block the deployment renders") from None
+
+
+def configured_menu(base: Settings, others: Collection[str]) -> Menu:
+    """The models a request may name together with a level, each with what that level means for it: LLM_MENU
+    by the rule of the models file's `menu` block; empty without one."""
+    if not base.llm_menu:
+        return {}
+    try:
+        block = {item["id"]: {name: {field: own[field] for field in ("effort", "plan_steps") if field in own}
+                              for name, own in item["levels"].items()} for item in json.loads(base.llm_menu)}
+        return levels.read_menu(block, [base.llm_model_id, *others], levels.DEFAULTS)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise RuntimeError("LLM_MENU is not the list the deployment renders") from None
 
 
 def require_answer_window(models: Sequence[Settings]) -> None:

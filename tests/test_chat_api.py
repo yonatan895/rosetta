@@ -6323,6 +6323,25 @@ def test_a_long_chat_is_whole_until_the_threshold_then_its_older_part_is_a_summa
     assert len(chat.llm.summaries) == 1
 
 
+def test_the_last_frame_says_what_filled_the_window_as_the_model_server_counted_it(compacting):
+    """The parts add up to the server's count of the answer call; without one they add up to the prompt builder's,
+    and no count is claimed. The summary that follows an answer is not in that answer's numbers."""
+    chat = compacting()
+
+    def shown(question, at):
+        chat.ask(question, at=at)
+        (last,) = [f["choices"][0] for f in answer_frames(chat.raw) if f["choices"] and f["choices"][0]["finish_reason"]]
+        return last["context"]
+
+    counted = shown("What is IEA500I?", AT)
+    assert chat.llm.summaries and set(counted) == {"window", "prompt_tokens", "manuals", "conversation", "live", "other"}
+    assert (counted["window"], counted["prompt_tokens"], counted["live"]) == (app_mod.settings.llm_max_model_len, AT, 0)
+    assert counted["manuals"] + counted["conversation"] + counted["other"] == AT
+    assert 0 < counted["manuals"] < counted["other"] < counted["conversation"]
+    silent = shown("and now", 0)
+    assert "prompt_tokens" not in silent and 0 < silent["conversation"] < counted["conversation"]
+
+
 def test_a_compacted_chat_is_compacted_again_and_keeps_what_the_first_summary_held(compacting):
     """The second summary call gets the first summary and only the messages after it; names and
     covered count add up even when the model drops them from its text."""

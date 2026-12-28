@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from tests.helpers_openwebui import docs_pipe
+
 FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
 USER_KEY = "sk-synthetic-user-key"
@@ -339,7 +341,26 @@ def test_an_invalid_repository_file_is_refused_before_the_key_is_used(owui, raw,
 
 def test_the_shipped_repository_file_is_valid():
     raw = (FILES / "prompts.json").read_bytes()
-    assert isinstance(prompts.load_prompts(raw), list)
+    held = {prompt["command"]: prompt["content"] for prompt in prompts.load_prompts(raw)}
+    # The blank after it, or Enter would open the "/" menu again.
+    assert held["context"] == f"{docs_pipe.CONTEXT_COMMAND} "
+
+
+def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):
+    """The levels that some model of the menu offers, in their order. The text ends in a blank, or Enter would open
+    the "/" menu again; no file entry may have markup or a second blank rule for it."""
+    state, client, _ = owui
+    menu = json.dumps([{"levels": {"medium": {}, "low": {}}}, {"levels": {"high": {}, "medium": {}}}])
+    own = prompts.effort_prompt(menu)
+    prompts.provision(client, SET_A, SET_A_SHA, own)
+    assert state.by_command()["effort"]["content"] == '/effort {{effort | select:options=["low","medium","high"]:default="medium"}} '
+    assert prompts.load_prompts(json.dumps({"prompts": own}).encode()) == own
+    state.requests.clear()
+    prompts.provision(client, SET_A, SET_A_SHA, own)
+    assert _writes(state) == []
+    assert prompts.effort_prompt("") == []
+    prompts.provision(client, SET_A, SET_A_SHA, prompts.effort_prompt(""))
+    assert set(state.by_command()) == {"alpha", "beta-two"}
 
 
 def test_a_mounted_file_that_is_not_this_release_is_refused_with_a_rerun_message(owui):

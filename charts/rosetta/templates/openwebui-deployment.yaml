@@ -10,6 +10,7 @@ the nginx allow-list sidecar `proxy` (8443) is the pod's one listener.
 {{- $o := .Values.openwebui }}
 {{- $idpCA := $o.oidc.caBundle }}
 {{- $turn := int (include "rosetta.longestTurnSeconds" .) }}
+{{- $menu := .Values.models.reasoning.menu }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -299,7 +300,19 @@ spec:
             {{- with include "rosetta.limitsEnv" (dict "pod" "openwebui" "ctx" $) }}
             {{- trim . | nindent 12 }}
             {{- end }}
+            {{- with $menu }}
+            # The models a user chooses with /model, each with the levels of /effort (docs/agent.md#model-menu).
+            # The agent's LLM_MENU is the same chart value.
+            - name: RAG_MENU
+              value: {{ toJson . | quote }}
+            {{- end }}
             {{- if include "rosetta.chatImages" . }}
+            {{- if $menu }}
+            # With a menu an entry is hidden in the list unless its own row says otherwise: the three
+            # answer levels still answer the chats that have them.
+            - name: DEFAULT_MODEL_METADATA
+              value: {{ dict "hidden" true | toJson | quote }}
+            {{- end }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
             # test pins them): 5 MiB, 3 per message, 2048 px downscale.
@@ -320,8 +333,12 @@ spec:
             {{- else }}
             # Chat images off: every model is declared not image-capable, so Open WebUI
             # refuses a paste up front instead of the Pipe dropping it.
+            {{- $all := dict "capabilities" (dict "vision" false) }}
+            {{- if $menu }}
+            {{- $all = set $all "hidden" true }}
+            {{- end }}
             - name: DEFAULT_MODEL_METADATA
-              value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
+              value: {{ toJson $all | quote }}
             {{- with include "rosetta.conversationNotice" . | fromJsonArray }}
             - name: WEBUI_BANNERS
               value: {{ . | toJson | quote }}
@@ -343,6 +360,12 @@ spec:
             # the docs Pipe for the draft. The agent's STATE_OF_PLAY_ENABLED is the same site tunable.
             - name: RAG_STATE_OF_PLAY
               value: "true"
+            {{- end }}
+            {{- with .Values.models.reasoning.maxModelLen }}
+            # The window of the first model, which /context shows (docs/agent.md#context-command). The agent's
+            # LLM_MAX_MODEL_LEN is the same chart value.
+            - name: RAG_CHAT_WINDOW
+              value: {{ int64 . | quote }}
             {{- end }}
             {{- with dig "agent" "CHAT_COMPACT_AT_TOKENS" 0 (.Values.tunables | default dict) }}
             # Chat auto-compact (docs/agent.md#chat-auto-compact): the docs Pipe sends a long chat
@@ -381,6 +404,9 @@ spec:
             {{- with .settings.CHAT_COMPACT_AT_TOKENS }}
             {{- $found = set $found "compact_at" (int64 .) }}
             {{- end }}
+            {{- with .settings.LLM_MAX_MODEL_LEN }}
+            {{- $found = set $found "window" (int64 .) }}
+            {{- end }}
             {{- $levels = set $levels $name $found }}
             {{- end }}
             {{- end }}
@@ -391,10 +417,10 @@ spec:
             - name: RAG_LEVELS
               value: {{ toJson . | quote }}
             {{- end }}
-            # The answer level medium (docs_pipe.py ENTRIES): new chats and chats whose
-            # stored model id is gone use it.
+            # The answer level medium (docs_pipe.py ENTRIES), or the first model of the menu: new
+            # chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS
-              value: "mainframe_rag_docs.standard"
+              value: {{ if $menu }}{{ printf "mainframe_rag_docs.model.%s" (first $menu).id | quote }}{{ else }}"mainframe_rag_docs.standard"{{ end }}
             # Task calls off: the docs model is never a task model (V2).
             - name: TASK_MODEL
               value: ""
@@ -491,15 +517,21 @@ spec:
             - name: OAUTH_ADMIN_ROLES
               value: {{ $o.oidc.adminRoles | quote }}
             # The installers need one admin API key (docs/deploy.md): users cannot create
-            # keys, and a key works only on /api/v1/functions and /api/v1/prompts.
+            # keys, and a key works only on /api/v1/functions and /api/v1/prompts, with a menu also on
+            # /api/v1/models, for the rows of its entries.
             - name: ENABLE_API_KEYS
               value: "true"
             - name: USER_PERMISSIONS_FEATURES_API_KEYS
               value: "false"
             - name: ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS
               value: "true"
+            {{- if not $menu }}
             - name: API_KEYS_ALLOWED_ENDPOINTS
               value: /api/v1/functions,/api/v1/prompts
+            {{- else }}
+            - name: API_KEYS_ALLOWED_ENDPOINTS
+              value: /api/v1/functions,/api/v1/prompts,/api/v1/models
+            {{- end }}
             - name: OAUTH_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
