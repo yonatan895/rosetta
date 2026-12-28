@@ -595,6 +595,24 @@ def check_search_audit(log_text: str, good_tag: str, failed_tag: str) -> Verdict
               other_outcomes=sorted(map(str, others[0])) if len(others) == 1 else None)
 
 
+MENU_MODELS = tuple(f"{DOCS_FUNCTION}.model.{one}" for one in ("large", "small"))  # acceptance.sh operator menu-file
+
+
+def check_menu(shown: list[str], default_models: object, commands: list[str], turns: dict[str, dict],
+               statuses: dict[str, list[str]]) -> Verdict:
+    """A menu of models (docs/deploy.md#model-menu) as an ordinary user has it: the picker shows its models and no
+    answer level, new chats take the first, /effort and /context stand in the `/` menu, and a turn of each model, the
+    second at the level that /effort named, and one of a chat from before the menu are answered."""
+    effort = {name: [text for text in lines if "Effort: " in text] for name, lines in statuses.items()}
+    said = {name: lines[-1].split("Effort: ")[1].split()[0] if lines else None for name, lines in effort.items()}
+    answered = {name: check_answer(turn).ok for name, turn in turns.items()}
+    ok = (sorted(shown) == sorted(MENU_MODELS) and default_models == MENU_MODELS[0]
+          and {"effort", "context"} <= set(commands) and answered == {"first": True, "second": True, "older": True}
+          and said.get("second") == "low")
+    return _v("model-menu", ok, shown=shown, default_first=default_models == MENU_MODELS[0], commands=sorted(commands),
+              answered=answered, effort=said)
+
+
 BLOCKED_OK = ("proxy-403", "sidecar-nul-400")
 
 

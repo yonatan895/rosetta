@@ -16,7 +16,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import wraps
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import anyio
 import httpx2
@@ -1335,6 +1335,16 @@ def _supplied_excerpts(
     return tuple(out)
 
 
+class PromptParts(NamedTuple):
+    """The estimated tokens of a prompt: its excerpts, the chat before the question with its summary, this turn's
+    live reads, and the whole of it."""
+
+    manuals: int
+    conversation: int
+    live: int
+    whole: int
+
+
 @dataclass
 class PreparedPrompt:
     """Final prompt messages plus the manifest of excerpts supplied in them. `budget_verified`
@@ -1363,6 +1373,8 @@ class PreparedPrompt:
     summary_cut: bool = False
     # With auto-compact on: the part of the prompt that is this turn's live reads, 0 to 1.
     live_share: float = 0.0
+    # What fills the prompt, for the reader (docs/agent.md#context-command); nothing is decided on it.
+    parts: PromptParts | None = None
 
 
 @dataclass(frozen=True)
@@ -2148,7 +2160,7 @@ def _build_prompt(
     older_turns: list[list[ChatMessage]] = history_turns[:-1]
     turns_given = len(older_turns)
     whole_turn = antecedent
-    summary_cut = False
+    summary_cut, entry = False, ""
     if compacted is not None:
         # The reads and the question are sized as they are without the key.
         antecedent = compacted.last_turn
@@ -2686,6 +2698,10 @@ def _build_prompt(
         summary_cut=summary_cut,
         live_share=(_least_share(live_texts, [m.content for m in final])
                     if live_texts and settings is not None and settings.chat_compact_at_tokens else 0.0),
+        parts=PromptParts(*(sum(map(estimate_tokens, texts)) for texts in (
+            ["\n".join(excerpt.render()) for excerpt in packed],
+            [entry, *(m.content for m in (*(m for turn in older_turns for m in turn), *antecedent))],
+            [text for text in live_texts if text in context_entries], [m.content for m in final]))),
     )
 
 
@@ -2762,7 +2778,9 @@ def _token_usage_from_dict(usage_data: dict[str, Any]) -> TokenUsage:
         or (usage_data.get("completion_tokens_details") or {}).get("reasoning_tokens")
         or 0
     )
+    cached = (usage_data.get("prompt_tokens_details") or {}).get("cached_tokens")
     return TokenUsage(
+        cached_tokens=None if cached is None else int(cached),
         prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
         completion_tokens=int(usage_data.get("completion_tokens") or 0),
         reasoning_tokens=int(reasoning_tokens),

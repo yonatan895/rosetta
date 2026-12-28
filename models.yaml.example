@@ -123,3 +123,8 @@ models:
 #   low: {effort: quick, plan_steps: 2}
 #   medium: {effort: standard}
 #   high: {effort: thorough}
+# Let users choose a model with /model, and low, medium or high with /effort (docs/deploy.md#model-menu).
+# A model alone has all three levels; a level alone is what it is above:
+# menu:
+#   large:
+#   small: {low: {plan_steps: 6}, medium: }

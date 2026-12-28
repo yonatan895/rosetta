@@ -151,6 +151,8 @@ spec:
           imagePullPolicy: Never
           args: [nginx, -c, /etc/router/conf/nginx.conf, -g, "daemon off;"]
           ports: [{containerPort: 8443, name: https}]
+          # "Rolled out" means that nginx listens: a port-forward ends for good at the first refused connection.
+          readinessProbe: {tcpSocket: {port: 8443}, periodSeconds: 1}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

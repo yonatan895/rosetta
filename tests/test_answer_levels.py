@@ -29,9 +29,35 @@ def test_a_level_keeps_the_default_of_what_the_block_leaves_out():
     assert levels.unreached(found, ["small", "large", "other"]) == ["other"]
 
 
+def test_a_menu_has_the_files_order_and_the_levels_meaning_but_for_what_it_says_itself():
+    meaning = levels.read({"low": {"plan_steps": 4}, "high": {"model": "small"}}, ["large", "small"])
+    found = levels.read_menu({"small": {"medium": None, "low": {"plan_steps": 6, "effort": "standard"}}, "large": None},
+                             ["large", "small", "other"], meaning)
+    assert list(found) == ["small", "large"]  # the first one is for new chats
+    assert found == {
+        "small": {"low": levels.Level("low", "small", "standard", 6), "medium": levels.Level("medium", "small", "standard", None)},
+        "large": {"low": levels.Level("low", "large", "quick", 4), "medium": levels.Level("medium", "large", "standard", None),
+                  "high": levels.Level("high", "large", "thorough", None)}}
+    assert list(found["small"]) == ["low", "medium"]
+    assert levels.unreached(meaning, ["large", "small", "other"], ["other"]) == []
+
+
 def test_a_level_may_ask_for_as_many_planning_steps_as_the_site_key_takes():
     (ceiling,) = [rule.le for rule in Settings.model_fields["tool_research_max_steps"].metadata if hasattr(rule, "le")]
     assert ceiling == levels.PLAN_STEPS_MAX  # the schema's: tests/test_helm_chart_contracts.py
+
+
+@pytest.mark.parametrize(("block", "named"), [
+    ({}, "menu must"),
+    ({"absent": None}, "menu must"),
+    ({"small": {"low": None}}, "menu.small takes .* medium must be one of them"),
+    ({"small": {"medium": None, "middle": None}}, "menu.small takes"),
+    ({"small": {"medium": {"model": "small"}}}, "menu.small.medium takes effort and plan_steps"),
+    ({"small": {"medium": {"plan_steps": 0}}}, "menu.small.medium.plan_steps"),
+], ids=["empty", "model", "no-medium", "level", "field", "steps"])
+def test_a_wrong_menu_is_refused_by_the_name_of_its_field(block, named):
+    with pytest.raises(ValueError, match=f"^{named}"):
+        levels.read_menu(block, ["small"], levels.DEFAULTS)
 
 
 @pytest.mark.parametrize(("block", "named"), [

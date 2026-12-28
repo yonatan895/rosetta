@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import random
 import re
 import signal
 import sqlite3
@@ -16,6 +17,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -60,8 +62,9 @@ def _cert(tmp_path, name):
 
 USER_KEY = "sk-synthetic-user-key"
 # What an API key may call (ADR-0007), as the chart sets it: Open WebUI answers 403 to any other path.
-KEY_ENDPOINTS = re.findall(r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
-    FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8"))[0].split(",")
+KEY_ENDPOINTS, KEY_ENDPOINTS_WITH_A_MENU = (found.split(",") for found in re.findall(
+    r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
+        FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8")))
 
 
 class FakeOpenWebUI:
@@ -77,6 +80,24 @@ class FakeOpenWebUI:
         self.absent_status = 401
         self.functions_disabled = False  # ENABLE_FUNCTIONS=false: both listings are []
         self.beyond_the_key: list[str] = []  # calls that the chart's limit on API keys refuses
+        self.endpoints = KEY_ENDPOINTS
+        self.rows: dict[str, dict] = {}  # model rows; the form's grants count at creation alone
+        self.fail_at = ""  # the end of a path whose write fails
+
+    def grant(self, row, *groups):
+        self.rows.setdefault(row, {"id": row, "name": row, "params": {}, "meta": {"description": None}})["access_grants"] = [
+            {"id": uuid.uuid4().hex, "principal_type": "group", "principal_id": group, "permission": "read"} for group in groups]
+
+    def groups(self, row):
+        return [grant["principal_id"] for grant in self.rows[row]["access_grants"]]
+
+    def create(self, body):
+        """The call that makes a row writes its grants too; no update of the row touches them."""
+        self.rows[body["id"]] = {**body, "meta": {"description": None, **body["meta"]}, "access_grants": [
+            {**grant, "id": uuid.uuid4().hex} for grant in body["access_grants"]]}
+
+    def update(self, body):
+        self.rows[body["id"]].update(name=body["name"], meta=body["meta"], params=body["params"])
 
 
 def _server(state, key_file, cert_file):
@@ -97,7 +118,7 @@ def _server(state, key_file, cert_file):
             state.requests.append((method, self.path, auth))
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
-            if not any(self.path == at or self.path.startswith(f"{at}/") for at in KEY_ENDPOINTS):
+            if not any(self.path == at or self.path.startswith(f"{at}/") for at in state.endpoints):
                 state.beyond_the_key.append(f"{method} {self.path}")
                 return self._reply(403, {"detail": "UPSTREAM-SECRET-TEXT"})
             if state.status_override:
@@ -110,6 +131,18 @@ def _server(state, key_file, cert_file):
                 return self._reply(200, listing)
             if auth != f"Bearer {KEY}":
                 return self._reply(401, {"detail": "UPSTREAM-SECRET-TEXT"})
+            if state.fail_at and self.path.endswith(state.fail_at):
+                return self._reply(500, {"detail": "UPSTREAM-SECRET-TEXT"})
+            if method == "GET" and self.path == "/api/v1/models/base":
+                return self._reply(200, list(state.rows.values()))
+            if self.path == "/api/v1/models/create":
+                if body["id"] in state.rows:
+                    return self._reply(401, {"detail": "id taken"})
+                state.create(body)
+                return self._reply(200, state.rows[body["id"]])
+            if self.path == "/api/v1/models/model/update":
+                state.update(body)
+                return self._reply(200, state.rows[body["id"]])
             prefix = "/api/v1/functions/id/"
             if method == "GET" and self.path == "/api/v1/functions/list":
                 return self._reply(200, listing)
@@ -310,6 +343,132 @@ def test_installer_main_reads_the_key_from_stdin_only(owui, capsys, monkeypatch)
     out = capsys.readouterr().out
     assert out == f"docs Pipe installed: Function mainframe_rag_docs active, sha256 {PIPE_SHA}\n"
     assert KEY not in out and PIPE not in out
+    # With a menu, after an update: the rows are written, so nobody need rename one by hand.
+    _state.functions["mainframe_rag_docs"]["content"], _state.endpoints = "old", KEY_ENDPOINTS_WITH_A_MENU
+    _state.grant(OLD, "readers")
+    monkeypatch.setenv("RAG_MENU", json.dumps(MENU))
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    assert provision.main([PIPE_SHA]) == 0
+    assert capsys.readouterr().out == (f"docs Pipe updated: Function mainframe_rag_docs active, sha256 {PIPE_SHA}\n"
+                                       "model menu: 2 entries (2 written, 0 unchanged)\n")
+
+
+# ------------------------------------------------- the rows of the menu
+
+MENU = [{"id": "alpha", "name": "Rosetta – Alpha", "images": True}, {"id": "beta", "name": "Rosetta – Beta", "images": False}]
+ALPHA, BETA, OLD = (f"mainframe_rag_docs.{entry}" for entry in ("model.alpha", "model.beta", "standard"))
+
+
+@pytest.fixture
+def menu(owui):
+    state, client, _ = owui
+    state.endpoints = KEY_ENDPOINTS_WITH_A_MENU
+
+    def deploy(entries=MENU):
+        state.requests.clear()
+        lines = provision.provision_menu(client, entries)
+        return lines, [path.removeprefix("/api/v1/models/") for _, path in _writes(state)]
+    return state, deploy
+
+
+def test_the_menus_rows_have_the_name_the_images_and_the_readers_of_medium(menu):
+    state, deploy = menu
+    state.grant(OLD, "readers", "builders")
+    assert deploy() == (["model menu: 2 entries (2 written, 0 unchanged)"], ["create", "create"])
+    assert {row: (state.rows[row]["name"], state.rows[row]["meta"]["hidden"], state.rows[row]["meta"]["capabilities"],
+                  state.groups(row)) for row in (ALPHA, BETA)} == {
+        ALPHA: ("Rosetta – Alpha", False, {"vision": True}, ["readers", "builders"]),
+        BETA: ("Rosetta – Beta", False, {"vision": False}, ["readers", "builders"])}
+    assert deploy() == (["model menu: 2 entries (0 written, 2 unchanged)"], [])
+    # A new label; Medium's readers change; an admin has hidden Beta, whose row still holds a note on its grants.
+    state.grant(OLD, "others")
+    state.rows[BETA]["meta"] |= {"hidden": True, "description": "ours", provision.OLD_NOTE: {"grants": []}}
+    renamed = [{**MENU[0], "name": "Rosetta – A"}, MENU[1]]
+    assert deploy(renamed)[1] == ["model/update", "model/update"] and deploy(renamed)[1] == []
+    assert (state.rows[ALPHA]["name"], state.groups(ALPHA), state.groups(BETA)) == ("Rosetta – A", *[["readers", "builders"]] * 2)
+    assert provision.OLD_NOTE not in state.rows[BETA]["meta"]
+    assert (state.rows[BETA]["meta"]["hidden"], state.rows[BETA]["meta"]["description"]) == (True, "ours")
+    # A model that leaves the menu keeps its row for its return, and without a menu nothing is asked.
+    assert deploy(MENU[:1])[1] == ["model/update"] and BETA in state.rows
+    assert deploy([]) == ([], []) and state.requests == []
+
+
+def test_while_nobody_may_use_medium_no_row_is_made_and_the_deploy_says_so(menu):
+    state, deploy = menu
+    assert deploy() == (["model menu: 2 entries (0 written, 0 unchanged)", provision.NOBODY], []) and not state.rows
+    state.grant(BETA, "experts")  # by an admin, who need not wait
+    assert deploy() == (["model menu: 2 entries (1 written, 0 unchanged)", provision.NOBODY], ["model/update"])
+    state.grant(OLD, "readers")
+    assert deploy() == (["model menu: 2 entries (1 written, 1 unchanged)"], ["create"])
+    assert (state.groups(ALPHA), state.groups(BETA)) == (["readers"], ["experts"])
+
+
+@pytest.mark.parametrize("write", ["/create", "/model/update"])
+def test_a_refused_write_of_a_row_is_said_without_the_answers_text(menu, write):
+    state, deploy = menu
+    state.grant(OLD, "readers")
+    if write == "/model/update":
+        deploy()
+        state.rows[ALPHA]["name"] = "Old"
+    state.fail_at = write
+    with pytest.raises(provision.ProvisionError, match=r"^cannot write a model row of the menu \(HTTP 500\)$"):
+        deploy()
+
+
+class _Rows:
+    """The installer's client on the rows alone. The deploy ends at its write number `stop`: before it, or after it with the
+    answer lost."""
+
+    def __init__(self, state, stop, after):
+        self.state, self.stop, self.after, self.made = state, stop, after, []
+
+    def call(self, method, path, body=None):
+        if method == "GET":
+            return 200, json.loads(json.dumps(list(self.state.rows.values())))
+        self.stop -= 1
+        if self.stop != -1 or self.after:
+            write = {"/api/v1/models/create": self.state.create, "/api/v1/models/model/update": self.state.update}[path]
+            assert ("access_grants" in body) is path.endswith("/create")  # an update never names groups
+            write(json.loads(json.dumps(body)))
+            self.made += [body["id"]] if path.endswith("/create") else []
+        return (500, None) if self.stop == -1 else (200, {})
+
+
+def test_no_deploy_changes_the_groups_of_a_row_that_exists():
+    """Drawn orders of an admin's changes, changes of Medium and of the menu, and deploys that end before or after any of
+    their writes. A row has Medium's groups when a deploy makes it; every row that a deploy finds keeps the very grants it has."""
+    drawn, kept, made, whole = random.Random(20261228), 0, 0, 0
+    choices = [[], ["experts"], ["readers"], ["experts", "readers"], ["everyone"]]
+    menus = [MENU, MENU[:1], MENU[1:], [{**MENU[0], "name": "Rosetta – A", "images": False}, MENU[1]]]
+    for _ in range(1500):
+        state = FakeOpenWebUI()
+        for _step in range(drawn.randrange(3, 14)):
+            what, row = drawn.choice(("medium", "medium", "admin", "deploy", "deploy", "stop", "stop")), drawn.choice((ALPHA, BETA))
+            if what == "medium":
+                state.grant(OLD, *drawn.choice(choices))
+            elif what == "admin":  # also a row that the admin makes, and one with a note of old
+                state.grant(row, *drawn.choice(choices))
+                state.rows[row]["meta"] |= drawn.choice([{}, {"hidden": True}, {provision.OLD_NOTE: {"grants": []}}])
+            else:
+                entries = drawn.choice(menus)
+                before = {rid: json.dumps(one["access_grants"]) for rid, one in state.rows.items()}
+                client = _Rows(state, drawn.randrange(2) if what == "stop" else -2, drawn.random() < 0.5)
+                try:
+                    lines = provision.provision_menu(client, entries)
+                except provision.ProvisionError:
+                    lines = None
+                assert {rid: json.dumps(state.rows[rid]["access_grants"]) for rid in before} == before
+                medium = state.groups(OLD) if OLD in state.rows else []
+                assert set(state.rows) - set(before) == set(client.made)
+                assert all(medium and state.groups(rid) == medium for rid in client.made)
+                kept, made = kept + len(set(before) & {ALPHA, BETA}), made + len(client.made)
+                if lines is not None:
+                    names = {f"mainframe_rag_docs.model.{one['id']}": one["name"] for one in entries}
+                    there = {rid: name for rid, name in names.items() if rid in before or medium}
+                    assert {rid: state.rows[rid]["name"] for rid in names if rid in state.rows} == there
+                    assert (provision.NOBODY in lines) is (there != names)
+                    whole += 1
+    assert min(kept, made, whole) > 1000
 
 
 # ------------------------------------------------- rating Action

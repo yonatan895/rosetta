@@ -502,18 +502,19 @@ def _operator_lane():
 def test_release_gate_open_webui_pass_is_the_ci_operator_lane_with_real_models():
     """The lab's Open WebUI steps are kind-openwebui-operator's: same subcommands and order
     (aside from the steps that need the mock model or the mock z/OS bridge: `paced`, and the
-    lane's closing tool-research turns under the slow model), same deploy-log assertions,
-    same flag edits."""
+    lane's closing tool-research turns under the slow model and menu of models), same deploy-log
+    assertions, same flag edits."""
     _job, steps = _operator_lane()
     ci = "\n".join(s["run"] for s in steps)
     ci_order = re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", ci)
-    mock_only = ("paced", "tools-prepare", "tools-env", "paced-tools")
+    mock_only = ("paced", "tools-prepare", "tools-env", "paced-tools", "menu-file", "menu")
     assert all(ci_order.count(c) == 1 for c in mock_only)
-    assert ci_order[-3:] == list(mock_only[1:]), "the tool-research turns close the lane"
+    assert ci_order[-5:] == list(mock_only[1:]), "the tool-research turns and the menu close the lane"
     doc_order = re.findall(r"^(?:SKOPEO_NATIVE=0 )?\$OWUI ([a-z-]+)", DOC, re.MULTILINE)
     assert doc_order == [c for c in ci_order if c not in mock_only]
     assert re.search(r'^OWUI="sh scripts/openwebui/acceptance\.sh operator"$', DOC, re.MULTILINE)
-    for marker in re.findall(r"grep -q '([^']+)'", ci):
+    mirrored = "\n".join(s["run"] for s in steps if "$OWUI menu" not in s["run"])
+    for marker in re.findall(r"grep -q '([^']+)'", mirrored):
         assert f"grep -q '{marker}'" in DOC, marker
     for flag in re.findall(r"sed -i '(s\|\^OPENWEBUI_ENABLED=[^']+)'", ci):
         assert f"sed -i '{flag}' \"$AIRGAP_ENV\"" in DOC, flag

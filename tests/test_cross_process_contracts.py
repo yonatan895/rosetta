@@ -48,7 +48,7 @@ from rosetta.agent import (
     zowe_mcp,
 )
 from rosetta.agent import serve as agent_serve
-from rosetta.agent.served_models import configured_levels, other_model_settings
+from rosetta.agent.served_models import configured_levels, configured_menu, other_model_settings
 from rosetta.agent.tools import TOOLS
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
@@ -721,7 +721,7 @@ def test_rendered_openwebui_and_agent_wiring_agree_on_url_images_and_secrets() -
     )
 
 
-def _models_yaml(*indexes: int) -> str:
+def _models_yaml(*indexes: int, **blocks: Any) -> str:
     """A models file of these models of tests/test_served_models.py, every field of the file set."""
     document: dict[str, Any] = {}
     for index in indexes:
@@ -738,7 +738,7 @@ def _models_yaml(*indexes: int) -> str:
         document[f"m{index}"] = entry
     # High is the last one's, where there are several.
     levels = {"levels": {"high": {"model": f"m{indexes[-1]}", "plan_steps": 5}}} if len(indexes) > 1 else {}
-    return yaml.safe_dump({"models": document, **levels}, sort_keys=False)
+    return yaml.safe_dump({"models": document, **levels, **blocks}, sort_keys=False)
 
 
 def _resolved_models(tmp_path: Path) -> dict[str, str]:
@@ -747,10 +747,10 @@ def _resolved_models(tmp_path: Path) -> dict[str, str]:
     return dict(word.split("=", 1) for word in shlex.split(assigned) if "=" in word)
 
 
-def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings], dict[str, Any], dict[str, Any]]:
+def _deployed_models(tmp_path: Path, *indexes: int, **blocks: Any) -> tuple[dict[str, Settings], dict[str, Any], dict[str, Any]]:
     """The models file through common.sh's resolver, the mapper and helm: each served model's
     Settings as the agent builds them, and the two pods' environments."""
-    (tmp_path / "models.yaml").write_text(_models_yaml(*indexes), encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(_models_yaml(*indexes, **blocks), encoding="utf-8")
     env = _resolved_models(tmp_path)
     base = {key: value for key, value in _base_zos_env(tmp_path).items() if not key.startswith("ZOS_")}
     out = tmp_path / "values.yaml"
@@ -765,7 +765,7 @@ def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings]
     first = Settings(_env_file=None, **{
         name.lower(): item["value"] for name, item in agent_env.items()
         if "value" in item and name.lower() in Settings.model_fields})
-    models = {name: found.model_copy(update={"llm_models": "", "llm_levels": ""}) for name, found in (
+    models = {name: found.model_copy(update={"llm_models": "", "llm_levels": "", "llm_menu": ""}) for name, found in (
         (first.llm_model_id, first), *((name, found) for name, (_, found) in other_model_settings(first).items()))}
     return models, agent_env, env_map(docs["Deployment", "rag-openwebui"], "openwebui")
 
@@ -777,7 +777,8 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
     alone = {}
     for index in range(5):
         models, agent_env, owui_env = _deployed_models(tmp_path, index)
-        assert {"LLM_MODELS", "LLM_LEVELS"}.isdisjoint(agent_env) and "RAG_LEVELS" not in owui_env
+        assert {"LLM_MODELS", "LLM_LEVELS", "LLM_MENU"}.isdisjoint(agent_env)
+        assert {"RAG_LEVELS", "RAG_MENU"}.isdisjoint(owui_env)
         alone.update(models)
     monkeypatch.delenv("RAG_LEVELS", raising=False)
     entries = docs_pipe.Pipe().pipes()
@@ -796,12 +797,44 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
         assert owui_env["RAG_TOOL_RESEARCH"]["value"] == "true"
         # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
         assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
-        assert docs_pipe.other_levels() == {"high": {"images": bool(last % 2), "compact_at": 32_000 + last}}
+        windows = {name: found.llm_max_model_len for name, found in models.items()}
+        assert docs_pipe.other_levels() == {"high": {"images": bool(last % 2), "compact_at": 32_000 + last, "window": windows[f"m{last}"]}}
+        assert owui_env["RAG_CHAT_WINDOW"]["value"] == str(windows[f"m{served[0]}"]) and len(set(windows.values())) == len(served)
         # The Pipe and the agent hold a chat to the same threshold and size, for each model.
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", owui_env["RAG_CHAT_COMPACT_AT_TOKENS"]["value"])
         for entry, index in (("quick", served[0]), ("standard", served[0]), ("thorough", last)):
             assert docs_pipe.chat_limits(f"docs.{entry}", 131_072) == (
                 8 * (32_000 + max(served[0], last)), 131_072, 32_000 + index)
+
+
+def test_the_menu_of_the_models_file_is_one_list_for_the_agent_and_the_pipe(tmp_path, monkeypatch) -> None:
+    """In the file's order and not the models'; each level with the efforts of its own model that are really sent."""
+    models, agent_env, owui_env = _deployed_models(
+        tmp_path, 0, 1, menu={"m1": {"low": {"plan_steps": 6}, "medium": None}, "m0": None})
+    assert owui_env["RAG_MENU"] == {"name": "RAG_MENU", "value": agent_env["LLM_MENU"]["value"]}
+    assert json.loads(owui_env["RAG_MENU"]["value"]) == [
+        {"id": "m1", "name": "Rosetta – Model: 1", "images": True, "compact_at": 32001, "window": models["m1"].llm_max_model_len, "levels": {
+            "low": {"effort": "quick", "sent": ["high"], "plan_steps": 6},
+            "medium": {"effort": "standard", "sent": ["medium", "high"]}}},
+        {"id": "m0", "name": "Rosetta – Model: 0", "images": False, "compact_at": 32000, "window": models["m0"].llm_max_model_len, "levels": {
+            "low": {"effort": "quick", "sent": ["medium"], "plan_steps": 2},
+            "medium": {"effort": "standard", "sent": ["low", "medium"]},
+            "high": {"effort": "thorough", "sent": ["low"], "plan_steps": 5}}}]
+    meant = configured_menu(Settings(_env_file=None, llm_model_id="m0", llm_menu=agent_env["LLM_MENU"]["value"]), models)
+    assert [(model, name, *level) for model, levels in meant.items() for name, level in levels.items()] == [
+        ("m1", "low", "low", "m1", "quick", 6), ("m1", "medium", "medium", "m1", "standard", None),
+        ("m0", "low", "low", "m0", "quick", 2), ("m0", "medium", "medium", "m0", "standard", None),
+        ("m0", "high", "high", "m0", "thorough", 5)]
+    # New chats begin with the first; the three old entries still answer and are not shown; the installer
+    # may write the rows of the new ones, and nothing else is opened to its key.
+    assert owui_env["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.model.m1"
+    assert json.loads(owui_env["DEFAULT_MODEL_METADATA"]["value"]) == {"hidden": True}  # a model reads images
+    assert owui_env["API_KEYS_ALLOWED_ENDPOINTS"]["value"] == "/api/v1/functions,/api/v1/prompts,/api/v1/models"
+    for name in ("RAG_MENU", "RAG_LEVELS", "RAG_CHAT_COMPACT_AT_TOKENS"):
+        monkeypatch.setenv(name, owui_env[name]["value"])
+    assert [entry["id"] for entry in docs_pipe.Pipe().pipes()] == ["model.m1", "model.m0", "quick", "standard", "thorough"]
+    for entry, at in (("model.m1", 32_001), ("model.m0", 32_000), ("standard", 32_000)):
+        assert docs_pipe.chat_limits(f"docs.{entry}", 131_072) == (8 * 32_001, 131_072, at)
 
 
 @pytest.mark.parametrize("model, own, says", [

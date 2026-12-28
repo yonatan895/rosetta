@@ -124,7 +124,7 @@ documentation service could not be reached. Retry; if it persists, contact the o
 <a id="slow-model-tools"></a>
 ### Slow model with tool research
 
-The last step of the operator lane: `acceptance.sh operator tools-prepare`, `tools-env` (prints the lines for `airgap.env`), the operator's
+The last step but one of the operator lane: `acceptance.sh operator tools-prepare`, `tools-env` (prints the lines for `airgap.env`), the operator's
 own `airgap:validate` and `airgap:deploy`, then `paced-tools`. Four slow turns run at once: a tool-research question through Open WebUI, and a
 tool-research, an ordinary and a research-mode turn straight at the agent. It proves:
 
@@ -132,6 +132,13 @@ tool-research, an ordinary and a research-mode turn straight at the agent. It pr
 - each search, read and planning step is shown when it starts and when it ends, in order, before the answer begins;
 - the answer arrives whole and cited, and no turn is sent twice;
 - when the first search fails, the user reads the fixed error text and `Request failed`, and the stream still ends properly.
+
+### A menu of models
+
+The last step of the operator lane: `acceptance.sh operator menu-file` prints a `models.yaml` with a [menu](deploy.md#model-menu) of two
+entries over the one stand-in model; after the operator's own `airgap:deploy`, `menu` proves that an ordinary user sees these two and no
+answer level, that `/effort` and `/context` stand in the `/` menu, and that each model, a level set with `/effort` and a chat from
+before the menu are answered.
 
 ### Not proven here
 

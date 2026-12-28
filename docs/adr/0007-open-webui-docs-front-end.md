@@ -247,6 +247,28 @@ the result or to stop, as buttons ([contract](../agent.md#task-buttons)).
 for a confirmation, unless its scripts get the rights of Open WebUI's own page); a sign or a word in place of the order
 (the user would not see what a press sends).
 
+## A menu of models and `/effort` (accepted 2026-12-28)
+
+Built and off without a `menu` in the operator's models file ([contract](../agent.md#model-menu)).
+
+- **V3:** the Pipe answers a line `/effort` itself, because it is about the chat and not a question. It reads the level from
+  the messages and keeps no state. The agent still decides what a level means.
+- **E1:** the installer writes the name and the readers of each entry, so an admin's API key then opens the model rows too.
+  That gives it no new power: whoever can write a Function can already do everything in Open WebUI.
+
+*Refused:* Open WebUI's own choice of the effort beside a model (its server does not allow it for a Pipe); an entry for each
+model and level (up to fifteen names in one list); a store for the level (a second place that can disagree with the chat).
+
+## `/context` (accepted 2026-12-28)
+
+Always on ([contract](../agent.md#context-command)).
+
+- **V3:** the Pipe answers it itself and keeps no state. It reads one thing from Open WebUI: the asker's own chat, for the numbers in the
+  closing status of an answer, and checks them, because a person can write into the stored chat.
+
+*Refused:* the agent's log (no store, and it knows no owner); a memory in the agent (lost at a restart, and wrong with several pods);
+a table for the numbers (a second place that can disagree with the chat).
+
 ## Refused
 
 - **The console alone:** no sign-in of the organisation and no groups.

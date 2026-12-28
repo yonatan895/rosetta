@@ -1,4 +1,5 @@
-"""Converge Open WebUI's Functions to the hash-checked docs Pipe and rating Action (ADR-0007 V2).
+"""Converge Open WebUI's Functions to the hash-checked docs Pipe and rating Action (ADR-0007 V2), and with a
+menu of models the row of each of its entries (docs/deploy.md#model-menu).
 
 Run in the pod by deploy.sh: provision_pipe.py EXPECTED_SHA256, the admin API key on stdin (never
 argv, environment or pod spec). Ratings install: docs/agent.md "Open WebUI ratings". Output is fixed
@@ -8,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import ssl
 import sys
 from pathlib import Path
@@ -15,7 +17,7 @@ from pathlib import Path
 PIPE_ID = "mainframe_rag_docs"
 PIPE_NAME = "Rosetta"
 PIPE_DESCRIPTION = "Documentation corpus through the rosetta agent"
-# After an update of the Pipe: this key may not touch model rows (ADR-0007), so an admin does it once.
+# After an update of the Pipe: without a menu this key may not touch model rows (ADR-0007), so an admin does it once.
 PICKER_NOTICE = (
     "Notice: Open WebUI keeps the model names that an earlier release gave. If the model picker does not show "
     "Rosetta \N{EN DASH} Low, Rosetta \N{EN DASH} Medium and Rosetta \N{EN DASH} High, an admin renames them once by "
@@ -25,6 +27,14 @@ ACTION_NAME = "Rosetta rating"
 ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback store only"
 # sha256 of rating_action.py (a test pins it): deploy.sh passes only the Pipe's hash.
 ACTION_SHA256 = "b50153f36a7f6a5ce610e8f22d806863c78fe4e537101059b1406a041167714f"
+# The menu of models as the Pipe reads it (docs_pipe.py MENU_ENV); the chart sets both for this container.
+MENU_ENV = "RAG_MENU"
+# The entry whose grants a menu entry gets when its row is made: who may ask at Rosetta - Medium may use each model.
+GRANTS_OF = f"{PIPE_ID}.standard"
+# In a row's meta: a note on its grants that this installer no longer keeps.
+OLD_NOTE = "mainframe_rag_grants"
+NOBODY = ("Notice: no group may use Rosetta \N{EN DASH} Medium yet, so the new models of the menu are not set up and nobody sees "
+          "them. Give Medium a group (docs/deploy.md#owui-model-rows) and deploy again")
 MOUNT = Path("/opt/rosetta/openwebui")
 CERT = Path("/etc/tls/private/tls.crt")
 HOST = "127.0.0.1"
@@ -216,6 +226,60 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
     return [*lines, PICKER_NOTICE] if pipe == "updated" else lines
 
 
+def _model_rows(client: Client) -> dict[str, dict]:
+    status, document = client.call("GET", "/api/v1/models/base")
+    if status != 200 or not isinstance(document, list):
+        raise ProvisionError(f"cannot list the model rows (HTTP {status})")
+    return {str(row["id"]): row for row in document if isinstance(row, dict) and "id" in row}
+
+
+def provision_menu(client: Client, menu: list[dict]) -> list[str]:
+    """Converge one row for each model of the menu: its name, that it is shown, and whether it reads images. The call
+    that makes a row gives it the grants of GRANTS_OF, so none is made while nobody has those; from then on its grants
+    are an admin's, and no run writes them. No row is removed: a model that leaves the menu has no entry, so its row is
+    not shown, and has its grants when it comes back."""
+    if not menu:
+        return []
+    rows = _model_rows(client)
+    grants = [{part: grant.get(part) for part in ("principal_type", "principal_id", "permission")}
+              for grant in rows.get(GRANTS_OF, {}).get("access_grants") or [] if isinstance(grant, dict)]
+    entries = {f"{PIPE_ID}.model.{one['id']}": one for one in menu}
+    waiting = [rid for rid in entries if rid not in rows and not grants]
+    changed = 0
+    for rid, one in entries.items():
+        if rid in waiting:
+            continue
+        row = rows.get(rid, {})
+        meta = row.get("meta") or {}
+        want = {**{key: value for key, value in meta.items() if key != OLD_NOTE}, "hidden": meta.get("hidden") is True,
+                "capabilities": {**(meta.get("capabilities") or {}), "vision": one["images"] is True}}
+        if (row.get("name"), meta) == (one["name"], want):
+            continue
+        # Only the call that makes a row takes grants: an update names none and leaves those of the row alone.
+        form = {"id": rid, "name": one["name"], "meta": want, "params": row.get("params") or {}}
+        path, body = ("model/update", form) if row else ("create", {**form, "access_grants": grants})
+        status, _ = client.call("POST", f"/api/v1/models/{path}", body)
+        if status != 200:
+            raise ProvisionError(f"cannot write a model row of the menu (HTTP {status})")
+        changed += 1
+    stored = _model_rows(client)
+    if any(stored.get(rid, {}).get("name") != one["name"] for rid, one in entries.items() if rid not in waiting):
+        raise ProvisionError("a model row of the menu is not as it was written")
+    unchanged = len(menu) - changed - len(waiting)
+    lines = [f"model menu: {len(menu)} entries ({changed} written, {unchanged} unchanged)"]
+    return [*lines, NOBODY] if waiting else lines
+
+
+def _menu() -> list[dict]:
+    try:
+        menu = json.loads(os.environ.get(MENU_ENV) or "[]")
+        if isinstance(menu, list) and all({"id", "name", "images"} <= set(one) for one in menu):
+            return menu
+    except (ValueError, TypeError):
+        pass
+    raise ProvisionError("the menu of models in this pod is not the one the chart writes")
+
+
 def main(argv: list[str]) -> int:
     try:
         if len(argv) != 1 or len(argv[0]) != 64 or any(c not in "0123456789abcdef" for c in argv[0]):
@@ -232,7 +296,9 @@ def main(argv: list[str]) -> int:
         except (OSError, UnicodeDecodeError, ValueError):
             raise ProvisionError("cannot read the mounted docs Pipe, rating Action or serving "
                                  "certificate") from None
-        for line in provision(Client(key, pinned, HOST, PORT), source, argv[0], action):
+        client, menu = Client(key, pinned, HOST, PORT), _menu()
+        lines = provision(client, source, argv[0], action)
+        for line in [*(line for line in lines if not menu or line != PICKER_NOTICE), *provision_menu(client, menu)]:
             print(line)
     except ProvisionError as exc:
         print(f"FAIL: docs Pipe provisioning refused: {exc}", file=sys.stderr)

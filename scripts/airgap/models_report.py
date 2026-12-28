@@ -107,6 +107,18 @@ def level_line(level: Any, labels: dict[str, str], first: str) -> str:
     return f"Level {level.name}: {labels[level.model or first]}, effort {level.effort}, {steps} planning steps"
 
 
+def menu_lines(entries: list[dict[str, Any]]) -> list[str]:
+    """The models a user chooses with /model, each level of /effort with what it comes to."""
+    lines = []
+    for place, one in enumerate(entries):
+        lines.append(f"Menu: {one['name']} ({one['id']})" + (", for new chats" if place == 0 else ""))
+        for name, own in one["levels"].items():
+            steps = f"at most {own['plan_steps']}" if "plan_steps" in own else "the site's number of"
+            sent = f"reasoning effort {' or '.join(own['sent'])}" if own["sent"] else "no reasoning effort sent"
+            lines.append(f"    /effort {name}: {sent}, {steps} planning steps")
+    return lines
+
+
 def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str]:
     source = json.loads(os.environ["AIRGAP_MODELS"])
     labels = {model["id"]: model["label"] for model in source["models"]}
@@ -129,6 +141,7 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
                      + (f"; the default is {next(iter(models))} instead)" if model["id"] == source["first"] else ")"))
     lines += [level_line(level, labels, next(iter(models)))
               for level in models_file.level_rule.read(source["levels"], labels).values()] if source.get("levels") else []
+    lines += menu_lines(model_config.menu_entries(os.environ))
     lines += [f"    Notice: {said}" for said in [model_config.unreached_models(os.environ)] if said is not None]
     lines += [f"    WARNING: {said}" for said in model_config.disabled_window_warnings(os.environ)]
     if live is None:
