@@ -1516,6 +1516,33 @@ jobs:
           fi
           $OWUI paced-tools
 
+      # docs/deploy.md#model-menu: the one step of any lane with a menu of models. The models file takes the
+      # place of the model's own keys, which are refused beside it.
+      - name: Open WebUI with a menu of models (operator lane)
+        if: matrix.lane == 'openwebui-operator'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
+          IMAGE_SHA: ${{ env.SHA }}
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          set -o pipefail
+          OWUI="sh rehearsal-infra/scripts/openwebui/acceptance.sh operator"
+          ENV_FILE=gapbox/qdrant-pdf-rag/airgap.env
+          $OWUI menu-file > gapbox/qdrant-pdf-rag/models.yaml
+          sed -i -e '/^LLM_MAX_MODEL_LEN=/d' -e 's|^LLM_MODEL_REASONING=.*|LLM_MODELS_FILE=models.yaml|' "$ENV_FILE"
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:deploy) 2>&1 | tee "$OWUI_STATE/logs/deploy-menu.log"
+          grep -q '^model menu: 2 entries (2 written, 0 unchanged)' "$OWUI_STATE/logs/deploy-menu.log"
+          $OWUI menu
+
       # Mock reasoning and embedding models behind the test gateway (no hash mode, no GPU), Kind
       # stand-ins for the route and IdP (docs/openwebui-dev.md). Zero-egress checks run behind the gate.
       - name: Open WebUI acceptance (ADR-0007 conditions, by execution)
@@ -1533,8 +1560,8 @@ jobs:
           sh rehearsal-infra/scripts/openwebui/acceptance.sh deploy
           sh rehearsal-infra/scripts/openwebui/acceptance.sh run
 
-      # Bearer-mode Splunk gateway against tests/fake_splunk_mcp.py on the lane's agent image.
-      - name: Team tools acceptance (Splunk gateway, ADR-0010 T4, by execution)
+      # The Splunk gateway against tests/fake_splunk_mcp.py on the lane's agent image; the agent alone calls it.
+      - name: Team tools acceptance (Splunk gateway, called by the agent alone, ADR-0010, by execution)
         if: matrix.lane == 'openwebui'
         env:
           KIND_NAME: gapbox
@@ -1696,8 +1723,13 @@ jobs:
             logs/pipeline-first-pass.log logs/deploy-second-pass.log logs/deploy-off.log logs/deploy-on.log \
             logs/owui-copy-out.log logs/copy-later.json logs/deploy-upgrade.log logs/owui-restore.log \
             logs/deploy-restored.log logs/restored.json logs/validate-tools.log logs/deploy-tools.log logs/paced-tools.json \
+            logs/deploy-menu.log logs/menu.json \
             images.txt node-images.txt render/openwebui.yaml render/platform.yaml render/pipe.sha256; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
+          done
+          # What kubectl said of the last phase's port-forwards.
+          for f in "$OWUI_STATE"/logs/forward-*.log; do
+            test ! -f "$f" || cp "$f" diagnostics/openwebui/
           done
           /usr/local/bin/kubectl -n "$NS" get pods,pvc,svc,networkpolicy -o wide > diagnostics/openwebui/workloads.txt 2>&1 || true
           /usr/local/bin/kubectl -n "$NS" describe deploy/rag-openwebui > diagnostics/openwebui/describe-rag-openwebui.txt 2>&1 || true

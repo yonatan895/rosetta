@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -757,7 +758,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
     text = "\n".join(s["run"] for _, s in own)
     assert "acceptance.sh deploy" not in text and "helm " not in text and "kubectl apply" not in text
     assert text.count("sh scripts/tools/run-task.sh airgap:pipeline") == 1
-    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 6
+    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 7
     order = []
     for i, step in own:
         order += re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", step["run"])
@@ -767,7 +768,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
             assert i > boundary and step["shell"] == GATED, step["name"]
     assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on",
                      "record", "copy-out", "copy-later", "restore", "restored",
-                     "tools-prepare", "tools-env", "paced-tools"]
+                     "tools-prepare", "tools-env", "paced-tools", "menu-file", "menu"]
     pipeline = next(s for _, s in own if "airgap:pipeline" in s["run"])
     assert names.index(pipeline["name"]) > names.index(next(s["name"] for _, s in own if "operator prepare" in s["run"]))
     # The chart-objects lane's deploy never runs in the operator lane, nor does the --skip-load pipeline.
@@ -2844,15 +2845,42 @@ operator_paced_tools
     assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', body)))
 
 
-def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keeps_its_evidence():
-    """The new turns run last in the operator lane, behind the gate, so every earlier step
-    keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
+def _menu(**over):
+    given = {"shown": list(checks.MENU_MODELS), "default_models": checks.MENU_MODELS[0], "commands": ["effort", "context", "define"],
+             "turns": {name: _saved() for name in ("first", "second", "older")},
+             "statuses": {"first": ["Effort: medium"], "second": ["Searching", "Effort: low"], "older": ["Sources: 1"]}}
+    return checks.check_menu(**{**given, **over})
+
+
+def test_a_menu_shows_its_models_only_and_answers_at_the_level_that_was_chosen():
+    assert _menu().ok
+    for bad in ({"shown": [*checks.MENU_MODELS, client.DOCS_MODEL]}, {"shown": []}, {"default_models": client.DOCS_MODEL},
+                {"commands": ["context"]}, {"turns": {"first": _saved(), "second": _saved(), "older": _saved(done=False)}},
+                {"statuses": {"second": ["Effort: medium"]}}, {"statuses": {}}):
+        assert not _menu(**bad).ok, bad
+
+
+def test_the_menu_file_is_a_models_file_the_products_reader_accepts(tmp_path):
+    from scripts.airgap import models_file
+
+    made = _acceptance(tmp_path, "operator", "menu-file")
+    assert made.returncode == 0, made.stderr
+    (tmp_path / "models.yaml").write_text(made.stdout)
+    words = shlex.split(models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", {}, []))
+    found = json.loads(dict(word.split("=", 1) for word in words if "=" in word)["AIRGAP_MODELS"])
+    assert tuple(f"{client.DOCS_FUNCTION}.model.{one}" for one in found["menu"]) == checks.MENU_MODELS
+
+
+def test_the_operator_lane_runs_tool_research_under_the_slow_model_then_the_menu_and_keeps_their_evidence():
+    """The new turns run after every other step but the menu's in the operator lane, behind the gate, so every
+    earlier step keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
     deadline stays the chart's), the operator's own deploy runs once more, and the job's
     timeout is what it was. The stand-in's planning settings fit the chart's deadline."""
     job = _kind_job()
     steps = job["steps"]
-    last = [s for s in steps if s.get("if") == OPERATOR_IF][-1]
+    last, menu = [s for s in steps if s.get("if") == OPERATOR_IF][-2:]
     assert last["name"] == "Open WebUI tool research under a slow model (operator lane, paced stand-in)"
+    assert menu["name"] == "Open WebUI with a menu of models (operator lane)" and menu["shell"] == GATED
     assert last["shell"] == GATED and job["timeout-minutes"] == 60
     run = last["run"]
     order = [run.index(part) for part in ("$OWUI tools-prepare", '$OWUI tools-env >> "$ENV_FILE"',
@@ -2877,5 +2905,6 @@ def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keep
     assert checks.check_paced_config(state, deadline).ok and checks.check_paced_planner(state, deadline).ok
     assert state == PLANNER
     evidence = next(s for s in steps if s.get("name", "").startswith("Open WebUI acceptance evidence"))
-    for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log"):
+    for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log", "logs/deploy-menu.log",
+                 "logs/menu.json", "/logs/forward-*.log"):
         assert kept in evidence["run"], kept

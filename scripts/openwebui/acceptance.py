@@ -909,12 +909,32 @@ class Acceptance:
         self.add(checks.check_search_audit(logs, good_tag, failed_tag))
         return checks.overall(self.verdicts)
 
+    def menu(self) -> bool:
+        """After acceptance.sh operator menu-file, LLM_MODELS_FILE and airgap:deploy: a menu of models in use."""
+        self.wait_ready()
+        self.s.login("docs-user")
+        _status, body = self.s.api("docs-user", "GET", "/api/models")
+        rows = {m["id"]: ((m.get("info") or {}).get("meta") or {}).get("hidden") for m in (body or {}).get("data", [])}
+        _status, config = self.s.api("docs-user", "GET", "/api/config")
+        _status, prompts = self.s.api("docs-user", "GET", "/api/v1/prompts/")
+        first, second = checks.MENU_MODELS
+        turns, statuses = {}, {}
+        for name, model, words in (("first", first, ""), ("second", second, "/effort low\n"), ("older", client.DOCS_MODEL, "")):
+            if model not in rows:
+                continue  # a turn of a model that is not there only ends at the client's limit
+            watch: dict = {}
+            turns[name] = self.s.chat("docs-user", model, words + self.question(self.canary1 + "m"), watch=watch)
+            statuses[name] = (watch.get("polls") or [(0, [])])[-1][1]
+        self.add(checks.check_menu([m for m, hidden in rows.items() if not hidden], (config or {}).get("default_models"),
+                                   [str(p.get("command")) for p in prompts or []], turns, statuses))
+        return checks.overall(self.verdicts)
+
 
 def main(argv: list[str]) -> int:
     run = Acceptance(argv[0])
     phases = {"checks": run.run, "first-pass": run.first_pass, "record": run.record,
               "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced,
-              "paced-tools": run.paced_tools,
+              "paced-tools": run.paced_tools, "menu": run.menu,
               "copy-later": run.copy_later, "restored": run.restored,
               "team-tools": run.team_tools, "zos-read": run.zos_read}
     phase = argv[1] if len(argv) > 1 else "checks"
