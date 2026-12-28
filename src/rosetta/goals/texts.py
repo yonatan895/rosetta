@@ -420,7 +420,7 @@ LIMIT_NAMES: Final = {"calls": "steps", "jobs": "test runs", "tokens": "what a m
 WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
     "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
-    # The first accepted, the second proposed 2026-12-28: for a row of three that was not all of this kind.
+    # Both accepted 2026-12-28. The second is for a row of three that was not all of this kind.
     "repeated": "It ended because the model server cut three replies in a row, in which the model repeated the same characters. `/resume` lets it try again.",
     "repeated_partly": ("It ended because three replies in a row brought neither a step nor finished programs. The model server cut {n} of them, in which the "
                         "model repeated the same characters."),
