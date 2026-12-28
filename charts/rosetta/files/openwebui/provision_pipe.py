@@ -31,7 +31,8 @@ ACTION_SHA256 = "b50153f36a7f6a5ce610e8f22d806863c78fe4e537101059b1406a041167714
 MENU_ENV = "RAG_MENU"
 # The entry whose grants a menu entry takes over: who may ask at Rosetta - Medium may use each model.
 GRANTS_OF = f"{PIPE_ID}.standard"
-# In a row's meta: the grants this installer gave it last. While the row still has them, it follows GRANTS_OF.
+# In a row's meta: the grants this installer gave it last. While the row still has them, it follows GRANTS_OF; once a
+# run found others there, this is empty and the grants are an admin's for good.
 GIVEN = "mainframe_rag_grants"
 NOBODY = ("Notice: no group may use Rosetta \N{EN DASH} Medium or a model of the menu yet, so only admins see a model. Grant it "
           "(docs/deploy.md#owui-model-rows) and deploy again")
@@ -232,6 +233,25 @@ def _grants(row: dict) -> list[list[str]]:
                   for grant in row.get("access_grants") or [] if isinstance(grant, dict))
 
 
+def _grant_ids(row: dict) -> list[str]:
+    """Open WebUI gives each grant a new id at every write of a row's grants."""
+    return sorted(str(grant.get("id")) for grant in row.get("access_grants") or [] if isinstance(grant, dict))
+
+
+def _follows(row: dict) -> bool:
+    """Whether the row has the grants that this installer gave it, and not an admin's. A run that stopped has noted what
+    it was about to give: then the row has that, or still the very grants of before, by their ids. Without a grant
+    there is no id to tell an untouched row from one that an admin closed, so it stays closed."""
+    note, now = (row.get("meta") or {}).get(GIVEN), _grants(row)
+    if isinstance(note, list):  # as the first form of this installer noted it, also [] where it had given nothing
+        return bool(note) and now == note
+    if not isinstance(note, dict) or not note:
+        return False
+    if "next" not in note:
+        return now == note.get("grants")
+    return now == note["next"] or bool(now) and (now, _grant_ids(row)) == (note.get("grants"), note.get("ids"))
+
+
 def _model_rows(client: Client) -> dict[str, dict]:
     status, document = client.call("GET", "/api/v1/models/base")
     if status != 200 or not isinstance(document, list):
@@ -252,8 +272,8 @@ def provision_menu(client: Client, menu: list[dict]) -> list[str]:
         rid = f"{PIPE_ID}.model.{one['id']}"
         row = rows.get(rid)
         meta = dict((row or {}).get("meta") or {})
-        follows = row is None or _grants(row) in (meta.get(GIVEN, []), source)
-        want = {**meta, "hidden": meta.get("hidden") is True, GIVEN: source if follows else meta.get(GIVEN, []),
+        follows = row is None or _follows(row)
+        want = {**meta, "hidden": meta.get("hidden") is True, GIVEN: {"grants": source} if follows else {},
                 "capabilities": {**(meta.get("capabilities") or {}), "vision": one["images"] is True}}
         form = {"id": rid, "name": one["name"], "meta": want, "params": (row or {}).get("params") or {}}
         grants = [dict(zip(("principal_type", "principal_id", "permission"), grant)) for grant in source]  # noqa: B905
@@ -261,10 +281,12 @@ def provision_menu(client: Client, menu: list[dict]) -> list[str]:
         if row is None:
             writes = [("create", {**form, "access_grants": grants})]
         else:
-            # The grants first: after a stop between the two the row has the source's, so the next run goes on.
+            # Open WebUI takes grants in a call of their own, so what is about to be given is noted before it.
             if follows and _grants(row) != source:
-                writes.append(("model/access/update", {"id": rid, "name": one["name"], "access_grants": grants}))
-            if (row.get("name"), meta) != (one["name"], want):
+                note = {"grants": _grants(row), "ids": _grant_ids(row), "next": source}
+                writes = [("model/update", {**form, "meta": {**want, GIVEN: note}}),
+                          ("model/access/update", {"id": rid, "name": one["name"], "access_grants": grants})]
+            if writes or (row.get("name"), meta) != (one["name"], want):
                 writes.append(("model/update", form))
         for path, body in writes:
             status, _ = client.call("POST", f"/api/v1/models/{path}", body)
