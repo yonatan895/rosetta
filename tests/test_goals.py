@@ -669,7 +669,7 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
                 todo = dice.choice([[propose], [propose], [read]] if not of(rig.rows(), "proposal") else [
                     write, write, [], [], [], [read], [call("run_test", {"test": "two keys"})], [call("run_test", {"input": f"Z{n}"})], [call("manuals_search", {"query": "keys"})],
                     [call("ask_user", {"question": "Which?"} | dice.choice(({}, {"meanwhile": "None."})))], [propose] if n % 5 == 0 else []])
-                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, dice.random() < 0.03, dice.choice((1000, 1000, 1000, 60_000)), answer_tokens=10)
+                return Reply({"content": "" if todo else "Done.", "tool_calls": todo}, "length" if dice.random() < 0.03 else "", dice.choice((1000, 1000, 1000, 60_000)), answer_tokens=10)
 
         def step(rig: Rig) -> object:
             if not rig.task:
@@ -1773,7 +1773,7 @@ def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> N
     def raw(name: str, arguments: str) -> dict[str, Any]:
         return {"id": "x", "type": "function", "function": {"name": name, "arguments": arguments}}
     # The second is what models write: the line ends of a file as they are, which strict JSON does not allow.
-    rig = Rig(tmp_path, Script(line(raw("dataset_lines", '{"dataset'), call("submit", {}), raw("write_file", '{"name": "A", "text": "B\nC"}')), line(WHOLE, cut=True), line(),
+    rig = Rig(tmp_path, Script(line(raw("dataset_lines", '{"dataset'), call("submit", {}), raw("write_file", '{"name": "A", "text": "B\nC"}')), line(WHOLE, cut="length"), line(),
                                line(call("ask_user", {"question": "Which?"})), line(text="I wait.")), **{**zos(lambda: ""), "catalogue": ("dataset_lines",)})
     assert rig.play(new) == ["asks"]
     wrong, unknown, no_file = tool_texts(rig)[:3]
@@ -1789,7 +1789,7 @@ def test_every_call_gets_an_answer_that_says_what_was_wrong(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(("brings", "told", "why"), [
     ([line(text="Now I will write the files.")] * 3, [texts.NOT_HANDED_IN.format(fault="COUNT, RUN are not written yet")] * 2, "idle"),
-    ([line()] * 3, [texts.EMPTY] * 2, "idle"), ([line(WHOLE, text="A beginning", cut=True), line()] * 2, [texts.CUT, texts.EMPTY, texts.CUT], "cut")])
+    ([line()] * 3, [texts.EMPTY] * 2, "idle"), ([line(WHOLE, text="A beginning", cut="length"), line()] * 2, [texts.CUT, texts.EMPTY, texts.CUT], "cut")])
 def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_turn_alone(
         tmp_path: Path, brings: Sequence[dict[str, Any]], told: Sequence[str], why: str) -> None:
     rig = Rig(tmp_path, Script(*PLANS, *brings[:3], line(WRONG, RUN), line(text="Done."), line(text="I have corrected it."), line(WHOLE),
@@ -2092,6 +2092,42 @@ def test_a_plan_is_refused_only_for_what_the_model_can_put_right(tmp_path: Path)
     assert "the same case - again - by a name that and mine get the same" in page and "`/steer without the same case - again - by a name that`" in page
 
 
+# In the words of the texts, because each names a cause.
+REPEATS = ("The model server cut your last reply because it repeated the same characters, so nothing of it was taken. Do not write out long rows of equal characters, "
+           "such as the blanks in a hex dump. Go on with the next call.")
+ALL_REPEATED = "It ended because the model server cut three replies in a row, in which the model repeated the same characters. `/resume` lets it try again."
+SOME_REPEATED = "It ended because three replies in a row brought neither a step nor finished programs. The model server cut {n} of them, in which the model repeated the same characters."
+RUNS_ON, TOO_LONG = line(WHOLE, text="40404040", cut="repetition"), line(WHOLE, text="A beginning", cut="length")
+
+
+@pytest.mark.parametrize(("brings", "told", "why"), [
+    ([RUNS_ON] * 3, [REPEATS] * 3, ALL_REPEATED),
+    ([RUNS_ON, line(), RUNS_ON], [REPEATS, texts.EMPTY, REPEATS], SOME_REPEATED.format(n=2)),
+    ([RUNS_ON, RUNS_ON, line()], [REPEATS, REPEATS], SOME_REPEATED.format(n=2)),
+    ([TOO_LONG, TOO_LONG, RUNS_ON], [texts.CUT, texts.CUT, REPEATS], SOME_REPEATED.format(n=1)),
+    ([RUNS_ON, TOO_LONG, TOO_LONG], [REPEATS, texts.CUT, texts.CUT], SOME_REPEATED.format(n=1))],
+    ids=["all three", "an empty one between", "an empty one at the end", "after two that were too long", "before two that were too long"])
+def test_a_reply_that_the_server_cut_because_it_repeated_itself_is_named_as_that_to_the_model_and_to_its_user(
+        tmp_path: Path, brings: Sequence[dict[str, Any]], told: Sequence[str], why: str) -> None:
+    rig = Rig(tmp_path, Script(*PLANS, *brings, line(WHOLE, RUN), line(text="Done.")))
+    assert rig.play(new) == ["not_finished"] and not of(rig.rows(), "file"), "the call in a cut reply is not made"
+    assert [body["content"] for body in of(rig.rows(), "message") if body["role"] == "user"] == told
+    page = said(rig.order("result"))
+    assert why in page and page.count("It ended because") == 1 and "40404040" not in page and "A beginning" not in page
+    assert rig.play(resume) == ["passed"] and "It ended because" not in said(rig.order("result"))
+
+
+def test_cut_replies_with_a_check_between_them_are_not_said_to_stand_in_a_row(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PLANS, line(WRONG, RUN), RUNS_ON, line(text="Done."), RUNS_ON, RUNS_ON))
+    assert rig.play(new) == ["not_finished"] and len(of(rig.rows(), "hand_in")) == 1
+    assert ALL_REPEATED not in (page := said(rig.order("result"))) and SOME_REPEATED.format(n=3) in page
+
+
+def test_a_call_begins_the_count_of_cut_replies_anew(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, Script(*PLANS, RUNS_ON, RUNS_ON, line(WHOLE, RUN), RUNS_ON, RUNS_ON, line(text="Done.")))
+    assert rig.play(new) == ["passed"] and "It ended because" not in said(rig.order("result"))
+
+
 # The model server
 
 TOOL = {"type": "function", "function": {"name": "t", "description": "", "parameters": {}}}
@@ -2127,13 +2163,19 @@ def served(*replies: httpx2.Response | Exception, **settings: Any) -> tuple[Goal
     return GoalModel(found, httpx2.AsyncClient(transport=httpx2.MockTransport(reply)), sleep), bodies, waits
 
 
+@pytest.mark.parametrize(("finish", "cut"), [("length", "length"), ("repetition", "repetition"), ("stop", ""), ("tool_calls", ""), ("content_filter", "")])
+def test_a_reply_says_why_the_server_cut_it(finish: str, cut: str) -> None:
+    model, _, _ = served(stream({"reasoning_content": "40404040"}, finish=finish))
+    assert asyncio.run(model.ask([{"role": "user", "content": "go"}], [TOOL], True)).cut == cut
+
+
 def test_the_model_is_asked_until_it_answers_and_a_refused_request_waits_for_a_person() -> None:
     broken = httpx2.Response(200, text='data: {"choices": [{"delta": {"content": "half"}}]}\n\n')
     model, bodies, waits = served(httpx2.Response(429), httpx2.ConnectError("no"), broken, httpx2.Response(503), a_call(), httpx2.Response(400))
     asked = [{"role": "user", "content": "go"}]
     reply = asyncio.run(model.ask(asked, [TOOL], True))
     assert reply == Reply({"content": "", "reasoning_content": "hm", "tool_calls": [
-        {"id": "call_0", "type": "function", "function": {"name": "echo", "arguments": '{"word":"ok"}'}}]}, False, 9, 8, 3)
+        {"id": "call_0", "type": "function", "function": {"name": "echo", "arguments": '{"word":"ok"}'}}]}, "", 9, 8, 3)
     named = [asyncio.run(served(stream({"content": "ok"}, prompt_tokens_details=details))[0].ask(asked, [TOOL], True)).cached_tokens
              for details in ({"cached_tokens": 0}, {"cached_tokens": None}, {}, None)]
     assert named == [0, None, None, None], "0 is a number, and no number is none"
@@ -2251,7 +2293,7 @@ def test_a_task_at_rest_says_its_own_reason_while_none_can_go_on_and_its_users_w
             if not self.ready:
                 raise NoTools
 
-    lines = (*PLANS, *[line(text="So", cut=True)] * (3 if ends == "not_finished" else 0), line(WHOLE, RUN), line(text="Done."))
+    lines = (*PLANS, *[line(text="So", cut="length")] * (3 if ends == "not_finished" else 0), line(WHOLE, RUN), line(text="Done."))
     first, no_space = Rig(tmp_path, Script(*lines)), {"code": "not_ready", "why": "no_space", "what": "write", "final": False}
     first.stand.refuse = no_space if ends == "paused" else None
     assert first.play(new) == [ends]

@@ -27,7 +27,8 @@ log_ = logging.getLogger("goals")
 IDLE_MOST, AGAIN_MOST = 3, 3
 CUT_LINE = "[... lines "  # begins the line that stands for those which a result leaves out
 _REMINDS = texts.FROM_HERE.partition("{")[0]
-_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN, texts.CUT))
+CUTS = {"length": texts.CUT, "repetition": texts.REPEATED}  # why a server ends a reply before its end, as it names it, and what the model is told
+_IDLE = tuple(text.partition("{")[0] for text in (texts.EMPTY, texts.NOT_HANDED_IN, *CUTS.values()))
 Message = dict[str, Any]
 
 
@@ -63,7 +64,7 @@ class Tool:
 @dataclass(frozen=True, slots=True)
 class Reply:
     message: Message
-    cut: bool = False  # it ended at the length limit
+    cut: str = ""  # one of `CUTS`, when the server ended it before its end
     prompt_tokens: int = 0
     cached_tokens: int | None = None  # of the prompt; None where the server does not say it, which is not 0
     answer_tokens: int = 0
@@ -211,10 +212,24 @@ def fit(text: str, most: int) -> str:
     return f"{head}\n{CUT_LINE}{first} to {last - 1} are not shown; ask for them by number or by a text they hold ...]\n{tail}"
 
 
+def _answered(turn: Sequence[Message]) -> list[str]:
+    """What code told the model since its last call."""
+    calls = [at for at, one in enumerate(turn) if one["role"] == "tool"]
+    return [str(one.get("content")) for one in turn[calls[-1] + 1 if calls else 0:] if one["role"] == "user"]
+
+
 def _idle(turn: Sequence[Message]) -> int:
     """How many replies in a row, since the last call, held neither a call nor finished files, or were cut."""
-    calls = [at for at, one in enumerate(turn) if one["role"] == "tool"]
-    return sum(str(one.get("content")).startswith(_IDLE) for one in turn[calls[-1] + 1 if calls else 0:])
+    return sum(text.startswith(_IDLE) for text in _answered(turn))
+
+
+def _end_of_idle(turn: Sequence[Message], newest: str) -> dict[str, Any]:
+    """Why a turn ends with a reply to which `newest` is the answer, the last of `IDLE_MOST` that brought nothing. That the server cut the
+    model's repetitions is named whenever it did, or the user would read that the model had nothing more to do."""
+    told = [*_answered(turn), newest]
+    if n := told.count(texts.REPEATED):
+        return {"why": "repeated" if told[-IDLE_MOST:] == [texts.REPEATED] * IDLE_MOST else "repeated_partly", "n": n}
+    return {"why": "cut" if newest == texts.CUT else "idle"}
 
 
 def _circles(rows: Sequence[Row]) -> bool:
@@ -341,7 +356,8 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             if missing is None or missing.startswith(_IDLE) and _idle(turn) + 1 >= IDLE_MOST:
                 if len(of(log.rows(task), "question")) > len(of(rows, "question")):  # it came while the last check ran
                     continue
-                log.add(task, ("end", {"why": "idle" if missing else "circles" if _circles(rows) else "together" if why == texts.TOO_MUCH_AT_ONCE else ""}))
+                log.add(task, ("end", _end_of_idle(turn, missing) if missing else {
+                    "why": "circles" if _circles(rows) else "together" if why == texts.TOO_MUCH_AT_ONCE else ""}))
                 return
             log.add(task, ("message", {"role": "user", "content": missing}))
             continue
@@ -357,8 +373,8 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             message.pop("tool_calls", None)
         if reply.cut and not why:
             message["content"] = message.get("content") or "(cut)"
-            ends = [("end", {"why": "cut"})] if _idle(turn) + 1 >= IDLE_MOST else []
-            log.add(task, used(reply, rows), ("message", message), ("message", {"role": "user", "content": texts.CUT}), *ends)
+            ends = [("end", _end_of_idle(turn, CUTS[reply.cut]))] if _idle(turn) + 1 >= IDLE_MOST else []
+            log.add(task, used(reply, rows), ("message", message), ("message", {"role": "user", "content": CUTS[reply.cut]}), *ends)
             if ends:
                 return
             continue

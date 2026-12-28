@@ -37,7 +37,7 @@ from rosetta.goals.goal import (
 )
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import TURN, Row, newest, of, since
-from rosetta.goals.loop import calls_of, tokens_of
+from rosetta.goals.loop import CUTS, calls_of, tokens_of
 from rosetta.goals.place import evidence_of
 from rosetta.zos_names import bare
 
@@ -197,7 +197,7 @@ def _told(now: Sequence[Row]) -> str:
     """The newest words of the model, but not of a reply that was cut, of which nothing is taken."""
     said = [*reversed(of(now, "message"))]
     return next((str(one["content"]) for one, then in zip(said, [{}, *said], strict=False) if one["role"] == "assistant" and one.get("content")
-                 and then.get("content") != texts.CUT), "")
+                 and then.get("content") not in CUTS.values()), "")
 
 
 def _used(rows: Sequence[Row]) -> dict[str, int]:
@@ -207,8 +207,9 @@ def _used(rows: Sequence[Row]) -> dict[str, int]:
 
 def _why_ended(now: Sequence[Row], limits: Limits) -> str:
     """Why a turn ended, where the model did not end it in its own words."""
-    why = (newest(now, "end") or {}).get("why") or ("hand_ins" if len(of(now, "hand_in")) >= limits.hand_ins else "")
-    return texts.WHY_ENDED[why] if why else ""
+    end = newest(now, "end") or {}
+    why = end.get("why") or ("hand_ins" if len(of(now, "hand_in")) >= limits.hand_ins else "")
+    return texts.WHY_ENDED[why].format(n=end.get("n")) if why else ""
 
 
 def _ways(out: Page, code: str, state: str, rows: Sequence[Row], owns: bool, used_up: Collection[str] | None) -> None:

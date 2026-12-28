@@ -192,6 +192,9 @@ OUR_FAULT: Final = "The call failed through a fault inside Rosetta, not through 
 LAST: Final = ("No more calls are possible now: {why}. Write for the user what is shown, and by which read or run, and what is still open. Not "
         "finishing is allowed.")
 CUT: Final = "Your last reply was cut at the length limit, so nothing of it was taken. Write it again, shorter, with one file in a reply."
+# accepted 2026-12-28
+REPEATED: Final = ("The model server cut your last reply because it repeated the same characters, so nothing of it was taken. Do not write out long rows of equal "
+                   "characters, such as the blanks in a hex dump. Go on with the next call.")
 EMPTY: Final = "Your last reply held neither a call nor words for the user. Call a tool, or write to the user."
 
 # Of a compaction (accepted 2026-12-28)
@@ -417,6 +420,10 @@ LIMIT_NAMES: Final = {"calls": "steps", "jobs": "test runs", "tokens": "what a m
 WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
     "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
+    # The first accepted, the second proposed 2026-12-28: for a row of three that was not all of this kind.
+    "repeated": "It ended because the model server cut three replies in a row, in which the model repeated the same characters. `/resume` lets it try again.",
+    "repeated_partly": ("It ended because three replies in a row brought neither a step nor finished programs. The model server cut {n} of them, in which the "
+                        "model repeated the same characters."),
     "circles": "It ended because the model went in circles: it asked for the very same again and again, and nothing had changed.",
     "together": ("It ended because what the model needed at the same time did not fit: twice it had to make room, and each time it only read again what it had "
                  "read before. Name the lines or the files that matter with `/steer <your words>`, or give a smaller goal with `/goal`."),

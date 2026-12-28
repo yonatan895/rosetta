@@ -20,7 +20,7 @@ import httpx2
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.goals import texts
 from rosetta.goals.limits import ANSWER_TOKENS
-from rosetta.goals.loop import Message, Reply, Stop
+from rosetta.goals.loop import CUTS, Message, Reply, Stop
 from rosetta.logs import error_type, json_log
 from rosetta.model_args import chat_request_body
 
@@ -88,7 +88,7 @@ async def _reply(chunks: AsyncIterator[Mapping[str, Any]]) -> Reply:
     if calls:
         message["tool_calls"] = [{"id": f"call_{at}", "type": "function", "function": call} for at, call in sorted(calls.items())]
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-    return Reply(message, finish == "length", usage.get("prompt_tokens") or 0, cached if isinstance(cached, int) else None, usage.get("completion_tokens") or 0)
+    return Reply(message, finish if finish in CUTS else "", usage.get("prompt_tokens") or 0, cached if isinstance(cached, int) else None, usage.get("completion_tokens") or 0)
 
 
 class GoalModel:

@@ -118,7 +118,7 @@ class Script:
         line_ = found() if callable(found) else found
         if not may_call:
             return Reply({"content": line_["text"] or "That is all."}, prompt_tokens=line_.get("size", 1000), answer_tokens=10)
-        return Reply({"content": line_["text"], "reasoning_content": "because", "tool_calls": line_["calls"]}, line_.get("cut", False),
+        return Reply({"content": line_["text"], "reasoning_content": "because", "tool_calls": line_["calls"]}, line_.get("cut", ""),
                      line_.get("size", 1000), answer_tokens=10)
 
     def said(self, messages: Sequence[Message]) -> int:
