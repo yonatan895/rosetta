@@ -1088,6 +1088,7 @@ oc get namespace "$NAMESPACE" -o jsonpath='{.metadata.annotations.openshift\.io/
 | Qdrant ports | 6333 works from an agent pod. 6333, 6334 and each peer's 6335 fail from a debug pod here and from another namespace. The placement check is healthy before and after one peer restarts. |
 | z/OS bridge, if on | From an agent pod `rag-mcp-ftp:8081/healthz` answers and `/mcp` without the token gives 401; a debug pod reaches nothing. The `EgressIP` selects only `app: rag-mcp-ftp`. The [probe's receipts](deploy.md#zos-read-deploy) are kept. |
 | Feedback, if on | From an agent pod `rag-feedback:8080/healthz` answers and a data request without the token gives 401. The ingest pod, a debug pod and another namespace reach nothing. |
+| Goals, if on | From an agent pod `rag-goals:8080/healthz` answers and an order to `/orders` without the token is refused. Nothing else reaches the pod. |
 | Site policies | `oc -n "$NAMESPACE" get networkpolicy` shows the release's policies, or `AGENT_NETWORK_POLICY=false` is a written decision. No other policy selects these pods and allows more: policies add up. |
 | Outgoing traffic | A public IP address answers from each kind of pod at first, and no longer once the namespace denies all but DNS, Qdrant, OpenObserve, sign-in and gateway. Ingest, streaming, search, tracing and sign-in still work. |
 | Image pulls | For an image that no node has, a pull from a public registry fails and a pull from the internal registry works. An image that is already on the node proves neither. |

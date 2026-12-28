@@ -146,6 +146,14 @@ PROGRAMS = JOBS.replace("      # programs: ", "      programs: ").replace("     
 GOALS = PROGRAMS.replace("\n# goals:", "\ngoals:").replace("\n#   enabled: true", "\n  enabled: true").replace("\n#   secret: rosetta-goals", "\n  secret: rosetta-goals")
 
 
+def one_system_with_goals() -> str:
+    """The same with one connector, for tests that run the scripts of a site: their cluster has one value for every token."""
+    file = yaml.safe_load(GOALS.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem"))
+    file["connectors"] = {"test": file["connectors"]["test"]}
+    file.pop("default_system", None)
+    return json.dumps(file, default=str)
+
+
 @pytest.mark.parametrize(("old", "new", "at", "says"), [
     ("tasks_a_day: 10", "rounds: 10", "rounds", "a field that connectors.test.jobs.programs does not take (docs/deploy.md#zos-programs"),
     ("        key_secret: zos-programs-key ", "        # none ", "enabled: true", "connectors.test.jobs.programs must set key_secret"),
