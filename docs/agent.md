@@ -1401,7 +1401,7 @@ of the newest answer's request in its window, what filled it, and when the chat 
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
 a 0 when it says nothing. The parts are estimates, scaled to the total and rounded; one of nothing is left out.
 
-"The newest answer" is the newest one with numbers. When newer ones have none, the last line says so (proposed 2026-12-28); after a
+"The newest answer" is the newest one with numbers. When newer ones have none, the last line says so (accepted 2026-12-28); after a
 summary since the counted answer it says that instead, for a model whose chats are summarised.
 
 With [goals](#goals) on (`RAG_GOALS=true`) the Pipe passes the line on to the agent where the code of a task follows it, or where the
