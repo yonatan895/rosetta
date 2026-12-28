@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import random
 import re
 import signal
 import sqlite3
@@ -16,6 +17,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -84,10 +86,21 @@ class FakeOpenWebUI:
 
     def grant(self, row, *groups):
         self.rows.setdefault(row, {"id": row, "name": row, "params": {}, "meta": {"description": None}})["access_grants"] = [
-            {"id": f"g{n}", "principal_type": "group", "principal_id": group, "permission": "read"} for n, group in enumerate(groups)]
+            {"id": uuid.uuid4().hex, "principal_type": "group", "principal_id": group, "permission": "read"} for group in groups]
 
     def groups(self, row):
         return [grant["principal_id"] for grant in self.rows[row]["access_grants"]]
+
+    def create(self, body):
+        self.rows[body["id"]] = {**body, "meta": {"description": None, **body["meta"]}}
+        self.give(body)
+
+    def update(self, body):
+        self.rows[body["id"]].update(name=body["name"], meta=body["meta"], params=body["params"])
+
+    def give(self, body):
+        """Every write of a row's grants makes new ones, also of the same groups."""
+        self.rows[body["id"]]["access_grants"] = [{**grant, "id": uuid.uuid4().hex} for grant in body["access_grants"]]
 
 
 def _server(state, key_file, cert_file):
@@ -128,13 +141,13 @@ def _server(state, key_file, cert_file):
             if self.path == "/api/v1/models/create":
                 if body["id"] in state.rows:
                     return self._reply(401, {"detail": "id taken"})
-                state.rows[body["id"]] = {**body, "meta": {"description": None, **body["meta"]}}
+                state.create(body)
                 return self._reply(200, state.rows[body["id"]])
             if self.path == "/api/v1/models/model/update":
-                state.rows[body["id"]].update(name=body["name"], meta=body["meta"], params=body["params"])
+                state.update(body)
                 return self._reply(200, state.rows[body["id"]])
             if self.path == "/api/v1/models/model/access/update":
-                state.rows[body["id"]]["access_grants"] = body["access_grants"]
+                state.give(body)
                 return self._reply(200, state.rows[body["id"]])
             prefix = "/api/v1/functions/id/"
             if method == "GET" and self.path == "/api/v1/functions/list":
@@ -378,7 +391,8 @@ def test_the_menus_rows_have_the_name_the_images_and_the_readers_of_medium(menu)
     state.grant(BETA, "builders")
     state.rows[BETA]["meta"] |= {"hidden": True, "description": "ours"}
     renamed = [{**MENU[0], "name": "Rosetta – A"}, MENU[1]]
-    assert deploy(renamed)[1] == ["model/access/update", "model/update"] and deploy(renamed)[1] == []
+    noted = ["model/update", "model/access/update", "model/update"]
+    assert deploy(renamed)[1] == [*noted, "model/update"] and deploy(renamed)[1] == []
     assert (state.rows[ALPHA]["name"], state.groups(ALPHA), state.groups(BETA)) == ("Rosetta – A", ["readers"], ["builders"])
     assert (state.rows[BETA]["meta"]["hidden"], state.rows[BETA]["meta"]["description"]) == (True, "ours")
     # A model that leaves the menu keeps its row for its return, and without a menu nothing is asked.
@@ -399,6 +413,100 @@ def test_a_stop_between_two_writes_of_a_row_is_made_good_by_the_next_run(menu):
     state.grant(OLD, "others")
     deploy()
     assert (state.groups(ALPHA), state.groups(BETA)) == (["others"], ["others"])
+
+
+def test_an_entry_that_an_admin_closes_after_a_stopped_run_stays_closed(menu):
+    state, deploy = menu
+    deploy()  # nobody may use Medium yet
+    state.grant(OLD, "readers")
+    client = _Rows(state)
+    client.stop = 2  # the note and the grants of Alpha
+    with pytest.raises(provision.ProvisionError):
+        provision.provision_menu(client, MENU)
+    assert state.groups(ALPHA) == ["readers"]
+    state.grant(ALPHA)
+    deploy()
+    assert (state.groups(ALPHA), state.groups(BETA)) == ([], ["readers"])
+
+
+class _Rows:
+    """The installer's client on the rows alone, which stops before its write number `stop`; what it gave each row."""
+
+    def __init__(self, state):
+        self.state, self.stop, self.gave = state, -1, {}
+
+    def call(self, method, path, body=None):
+        if method == "GET":
+            return 200, json.loads(json.dumps(list(self.state.rows.values())))
+        if self.stop == 0:
+            return 500, None
+        self.stop -= 1
+        write = path.removeprefix("/api/v1/models/")
+        {"create": self.state.create, "model/update": self.state.update, "model/access/update": self.state.give}[write](
+            json.loads(json.dumps(body)))
+        if write != "model/update":
+            self.gave[body["id"]] = self.state.groups(body["id"])
+        return 200, {}
+
+
+def test_an_entry_follows_medium_until_an_admin_gives_it_others_and_then_keeps_those():
+    """Drawn orders of an admin's changes, changes of Medium, stopped and whole deploys, against what must hold: groups
+    that an admin chose stay as they are, and an entry without a choice of an admin has Medium's after a whole deploy."""
+    drawn, held, followed = random.Random(20261228), 0, 0
+    choices = [[], ["experts"], ["readers"], ["experts", "readers"], ["everyone"]]
+    for _ in range(1500):
+        state = FakeOpenWebUI()
+        client = _Rows(state)
+        state.grant(OLD, *drawn.choice(choices))
+        # Of each entry: the groups an admin chose, None while there is no such choice, "open" where the installer cannot know.
+        chosen: dict[str, object] = {ALPHA: None, BETA: None}
+        found: set[str] = set()  # a whole deploy ran after the choice
+        about: list[list[str]] = []  # what stopped deploys were giving
+        for _step in range(drawn.randrange(3, 14)):
+            what, row = drawn.choice(("medium", "admin", "deploy", "deploy", "stop")), drawn.choice((ALPHA, BETA))
+            if what == "medium":
+                state.grant(OLD, *drawn.choice(choices))
+            elif what == "admin" and row in state.rows:
+                groups, before = drawn.choice(choices), state.groups(row)
+                state.grant(row, *groups)
+                if row in found or groups not in (client.gave[row], *about):
+                    chosen[row] = groups
+                elif chosen[row] is not None or groups != before or about:
+                    chosen[row] = "open"  # back to what the installer gave, before a deploy found another choice
+            elif what in ("deploy", "stop"):
+                client.stop = drawn.randrange(8) if what == "stop" else -1
+                try:
+                    provision.provision_menu(client, MENU)
+                    whole, about = True, []
+                except provision.ProvisionError:
+                    whole, about = False, [*about, state.groups(OLD)]
+                for one in (one for one in (ALPHA, BETA) if one in state.rows and chosen[one] != "open"):
+                    if chosen[one] is not None:
+                        assert state.groups(one) == chosen[one]
+                        held, found = held + 1, found | ({one} if whole else set())
+                    elif whole:
+                        assert state.groups(one) == state.groups(OLD)
+                        followed += 1
+                    elif not state.groups(one) and state.groups(OLD):
+                        chosen[one] = "open"  # stopped before it was opened: nothing tells it from a closed one
+    assert held > 1000 and followed > 1000
+
+
+@pytest.mark.parametrize(("note", "has", "after"), [
+    ([["group", "readers", "read"]], ["readers"], ["builders"]), ([["group", "readers", "read"]], ["builders"], ["builders"]),
+    ([["group", "readers", "read"]], ["experts"], ["experts"]), ([], [], []), (None, [], []), (None, ["readers"], ["readers"])],
+    ids=["given", "given-by-a-stopped-run", "an-admins", "nothing-given", "by-hand-and-closed", "by-hand"])
+def test_a_row_from_before_the_note_of_today_is_never_opened_further_than_its_note_allows(menu, note, has, after):
+    state, deploy = menu
+    state.grant(OLD, "builders")
+    state.grant(ALPHA, *has)
+    if note is not None:
+        state.rows[ALPHA]["meta"][provision.GIVEN] = note
+    deploy()
+    assert state.groups(ALPHA) == after
+    state.grant(OLD, "everyone")
+    deploy()
+    assert state.groups(ALPHA) == (["everyone"] if has == ["readers"] and note else after)
 
 
 def test_a_menu_that_nobody_may_use_is_said(menu):
