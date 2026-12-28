@@ -147,6 +147,9 @@ NOT_CHANGED: Final = "no file has changed since the last check, whose findings s
 HUNG: Final = ("the last test run of exactly these files did not end by itself. Correct them first; or, when they were not at fault, call run_test to "
               "see whether they end now")
 FAILED: Final = "Not finished. {faults}\nCorrect the files, try them, and hand in again."
+# Behind it when all that is known to be wrong is what the model expected itself (accepted 2026-12-28)
+OWN_FAILED: Final = ("\nEvery test of the user that you may see passed, and these that failed are your own: {names}. When the files are right and such a test "
+                     "cannot run here, or no source shows its output, plan again without it and say so under not_tested. The user is told that you dropped it.")
 HELD_FAILED: Final = ("{what} failed. You are not told more. Read the goal again: what does it ask of empty, wrong, repeated or unusual "
                       "input, and of all files together, that your files do not handle?")
 # The names stand on lines of their own, because whole lines are left out for the words of a held-back test.

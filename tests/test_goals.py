@@ -30,7 +30,7 @@ from rosetta.goals import copy_texts, texts
 from rosetta.goals.agreement import Rests, plain, proposal_from
 from rosetta.goals.context import told as context_told
 from rosetta.goals.door import Door, heard
-from rosetta.goals.goal import Goal, judged, passed, proposal_of
+from rosetta.goals.goal import Goal, judged, only_own_failed, passed, proposal_of
 from rosetta.goals.limits import Limits
 from rosetta.goals.log import Log, Row, of
 from rosetta.goals.loop import Reply, Stop, size, tokens_of
@@ -1933,6 +1933,47 @@ def test_a_test_of_the_user_that_comes_back_in_the_form_in_which_it_was_shown_is
     assert rig.play(lambda rig: rig.order("new", text=theirs, system="SYSA")) == ["not_finished"] and rig.names()[0] == "bars"
     plan = proposal_of(rig.rows())
     assert plan and (plan.cases[0].test.input, plan.cases[0].test.output) == (("|B 1",), ("|REPORT KEYS", "|B 1")) and "Left out of your tests" not in tool_texts(rig)[0]
+
+
+MINE, WISH = "test mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", {"name": "a wish", "input": "C 1", "output": "REPORT KEYS\nas on the old system"}
+HIDDEN = f"test unseen, held back\ninput:\n|{SECRET} 1\noutput:\n|REPORT KEYS\n|{SECRET} 1\n"
+ONLY_OWN = ("Every test of the user that you may see passed, and these that failed are your own: a wish. When the files are right and such a test cannot run here, "
+            "or no source shows its output, plan again without it and say so under not_tested. The user is told that you dropped it.")
+
+
+def _hands_in_with_a_wish(folder: Path, theirs: str, *then: dict[str, Any], second: str = SECOND) -> Rig:
+    plans = [line(call("plan", {**PLAN, "tests": [*PLAN["tests"][:1], *more]})) for more in ([WISH], [])]
+    rig = Rig(folder, Script(plans[0], line(WHOLE, RUN), line(text="Done."), *(then or (plans[1], line(text="Done now."))), second=[second]))
+    text = f"{GOAL}\n```\ntests:\n{theirs}```" if theirs else GOAL
+    assert rig.play(lambda rig: rig.order("new", text=text, system="SYSA")) == ["passed" if not then else "not_finished"]
+    return rig
+
+
+def test_when_only_its_own_tests_fail_beside_the_users_the_model_hears_that_it_may_drop_them_and_the_user_sees_it(tmp_path: Path) -> None:
+    rig = _hands_in_with_a_wish(tmp_path, MINE + HIDDEN)
+    failed = [body["content"] for body in of(rig.rows(), "message") if str(body.get("content")).startswith("Not finished.")]
+    assert len(failed) == 1 and failed[0].endswith(f"hand in again.\n{ONLY_OWN}") and "unseen" not in "".join(rig.model.sent)
+    assert rig.names() == ["two keys", "mine", "unseen"]
+    assert texts.OWN_CHANGED.format(names="a wish") in said(rig.order("result")), "it is true that the user is told"
+
+
+@pytest.mark.parametrize(("theirs", "second"), [
+    ("", SECOND),  # nothing but the word of the model itself would say that the files are right
+    (HIDDEN, SECOND),  # and a word on a test that it does not see would tell of that test
+    (MINE + MINE.replace("mine", "other").replace("A 1", "B 1").replace("KEYS\n|B 1", "KEYS\n|B 2"), SECOND),
+    (MINE, SECOND.replace("```\n", "```\ntest of the second\ninput:\n|D 1\noutput:\n|REPORT KEYS\n|D 2\n", 1))],
+    ids=["the user brought none", "only a held-back one", "one of the user failed", "one of the second writer failed"])
+def test_it_does_not_hear_so_when_anything_else_failed_or_the_user_brought_no_test_that_it_sees(tmp_path: Path, theirs: str, second: str) -> None:
+    rig = _hands_in_with_a_wish(tmp_path, theirs, *[line(text="I end.")] * 3, second=second)
+    assert "a wish" in (sent := "".join(rig.model.sent)) and "Not finished." in sent and "are your own" not in sent and "unseen" not in sent
+
+
+def test_a_test_of_the_user_that_did_not_run_has_not_passed(tmp_path: Path) -> None:
+    rows = _hands_in_with_a_wish(tmp_path, MINE, *[line(text="I end.")] * 3).rows()
+    proposal, found = proposal_of(rows), of(rows, "verdict")[0]
+    assert proposal and only_own_failed(rows, proposal, found) == ["a wish"]
+    found["results"] = [one | {"passed": None} if one["test"] == "mine" else one for one in found["results"]]
+    assert only_own_failed(rows, proposal, found) == []
 
 
 def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_stay(tmp_path: Path) -> None:

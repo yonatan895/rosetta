@@ -2311,6 +2311,8 @@ more than 133 characters fails its test, where its end was cut off before and no
   assembler, a compiler or the run refused: each as it stands and by its bare name, five passages of either, once in a conversation.
 - **What it says of tests:** unless the user brought them, the page says that Rosetta wrote these tests and nobody checked them. A second call of a model adds some from the user's words and from what was read, and the page names them; it writes
   new ones only after new words of the user. A case that the first model knows is not held back from it. Where no other can be found, a plan is refused once, and then the page says so.
+- **When only the model's own tests fail** and every shown test of the user passed, the model hears that it may plan again without one that cannot run here or whose output no source shows (accepted 2026-12-28). The page names each test
+  that it changed or dropped. Where the user brought no test that the model sees, it does not hear so.
 - **A test that is held back:** Rosetta never tells the writing model of it, but its user's words that model reads. If one fails twice, the task ends "not finished", and the user sees it and says whether it or the programs are wrong. Where
   two tests contradict each other, nothing can pass until one is corrected or taken out.
 - **Who sees a task:** before its first run its owner; after it also who may have programs written on its system and may use every source that it read. Others see its state, and after that run the names of the

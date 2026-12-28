@@ -239,6 +239,18 @@ def faults_of(found: Mapping[str, Any]) -> list[str]:
     return [one["why"] + one["more"] for one in found["results"] if one["passed"] is False and one["shown"]]
 
 
+def only_own_failed(rows: Sequence[Row], proposal: Proposal, found: Mapping[str, Any]) -> list[str]:
+    """The model's own tests that failed, when its user brought tests that it may see and all that others wrote passed. [] else: then nothing but the
+    model speaks for its files. A held-back test never counts, or the answer would tell of it."""
+    body: Mapping[str, Any] = newest(rows, "proposal") or {"own": 0, "users": 0}
+    own = {case.test.name for case in proposal.cases[:body["own"]]}
+    users = any(case.test.shown for case in proposal.cases[body["own"]:body["own"] + body["users"]])
+    shown = [one for one in found["results"] if one["shown"]]
+    if not users or not all(one["passed"] for one in shown if one["test"] not in own):
+        return []
+    return [one["test"] for one in shown if one["passed"] is False]
+
+
 def not_tested(evidence: Evidence, system: str = "") -> str:
     """Why a run tells nothing of the files: a fault of the place. "" when it does."""
     return {Ran.NOT_KNOWN: texts.NO_END, Ran.ELSEWHERE: texts.ELSEWHERE.format(system=system),
@@ -667,7 +679,8 @@ class Goal:
                 return None
             self.log.add(self.task, ("verdict", found))
         if faults := faults_of(found):
-            return texts.FAILED.format(faults=fit("\n\n".join(faults), self.limits.one_result)) if more else None
+            own = texts.OWN_FAILED.format(names=", ".join(names)) if (names := only_own_failed(rows, proposal, found)) else ""
+            return texts.FAILED.format(faults=fit("\n\n".join(faults), self.limits.one_result)) + own if more else None
         failed, times = held_failures(found), sum(one["agreed"] == proposal.code and bool(held_failures(one)) for one in of(self.rows(), "verdict"))
         if not failed or not more or times > 1:
             return None
