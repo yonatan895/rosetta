@@ -49,7 +49,7 @@ from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
 from rosetta.program_reader.java.asked import exact_path
-from rosetta.zos_names import ZOS_SYSTEM, split_system
+from rosetta.zos_names import ZOS_SYSTEM, exact_dataset_name, split_system
 
 log = logging.getLogger(__name__)
 
@@ -314,12 +314,12 @@ def parse_line(
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
     match = _ZOS_LINES.fullmatch(line)
     if match is not None:
-        if not live_state.exact_dataset_name(split_system(match.group("target"))[1]):
+        if not exact_dataset_name(split_system(match.group("target"))[1]):
             return None
         outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
         return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
                                   match.group("at") or match.group("read_at")))
-    for pattern, tool, named in ((_ZOS_PROGRAM, live_state.ZosProgram.tool, live_state.exact_dataset_name),
+    for pattern, tool, named in ((_ZOS_PROGRAM, live_state.ZosProgram.tool, exact_dataset_name),
                                  (_ZOS_JAVA, live_state.ZosJava.tool, exact_path)):
         match = pattern.fullmatch(line)
         if match is not None:

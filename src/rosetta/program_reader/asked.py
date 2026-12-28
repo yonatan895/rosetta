@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
+
+from rosetta.zos_names import MVS_MEMBER
 
 SHOWS: Final = ("overview", "place", "part")
 NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
@@ -41,18 +43,53 @@ class Asked:
 LIBRARIES_MAX: Final = 8
 
 
+_STEP: Final = re.compile(rf"{MVS_MEMBER}(?:\.{MVS_MEMBER})?")
+
+
+@dataclass(frozen=True, slots=True)
+class SiteFacts:
+    """What the agent adds of the site map for the one system that is read, never the model: system symbols, procedure libraries and
+    libraries of the link list in search order, and by load library those that hold the sources of its programs."""
+
+    symbols: Mapping[str, str] = field(default_factory=dict)
+    procedures: tuple[str, ...] = ()
+    link: tuple[str, ...] = ()
+    sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True)
 class MapAsked:
-    """The call map of one program: `libraries` are searched in this order for the programs that it calls."""
+    """The call map of one program: `libraries` are searched in this order for the programs that it calls. With `job`, the member
+    that holds JCL, the map of one of its steps instead; without `step` which steps it has."""
 
-    library: str
-    member: str
-    libraries: tuple[str, ...]
+    library: str = ""
+    member: str = ""
+    libraries: tuple[str, ...] = ()
+    job: str = ""
+    step: str = ""
+    site: SiteFacts = SiteFacts()
+
+
+def _site(given: Any) -> SiteFacts | None:
+    if not isinstance(given, dict) or not set(given) <= {"symbols", "procedures", "link", "sources"}:
+        return None
+    symbols, sources = given.get("symbols", {}), given.get("sources", {})
+    lists = [given.get("procedures", []), given.get("link", []), *(sources.values() if isinstance(sources, dict) else [None])]
+    if not isinstance(symbols, dict) or not all(isinstance(one, list) and all(isinstance(name, str) for name in one) for one in lists):
+        return None
+    return SiteFacts({str(name): str(text) for name, text in symbols.items()}, tuple(lists[0]), tuple(lists[1]),
+                     {library: tuple(names) for library, names in sources.items()})
 
 
 def map_asked(args: Mapping[str, Any]) -> MapAsked | None:
     """The call map that these arguments ask for; None when they ask for none. The program's own library is searched
     first unless the list names it at another place."""
+    if "job" in args:
+        job, step, site = args["job"], args.get("step", ""), _site(args.get("site", {}))
+        if (not set(args) <= {"job", "step", "site"} or not isinstance(job, str) or not isinstance(step, str) or site is None
+                or step and not _STEP.fullmatch(step)):
+            return None
+        return MapAsked(job=job, step=step, site=site)
     library, member, more = args.get("library"), args.get("member"), args.get("libraries", [])
     if (not set(args) <= {"library", "member", "libraries"} or not isinstance(library, str) or not isinstance(member, str) or not isinstance(more, list)
             or not all(isinstance(one, str) for one in more) or not 0 <= len(more) <= LIBRARIES_MAX or len(set(more)) != len(more)):

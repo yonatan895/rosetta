@@ -458,9 +458,9 @@ class ZosmfSession:
                 unread += 1
                 continue
             load = load or "amode" in item or "rmode" in item  # only a library of programs has them
-            changed, lines = f"{item.get('m4date')} {item.get('mtime')}", item.get("cnorc")
+            changed, lines, alias = f"{item.get('m4date')} {item.get('mtime')}", item.get("cnorc"), _text(item, "alias-of")
             known = re.fullmatch(r"\d{4}/\d\d/\d\d \d\d:\d\d", changed, re.ASCII) is not None
-            rows.append(MemberRow(name, changed if known else None, lines if known and type(lines) is int else None))
+            rows.append(MemberRow(name, changed if known else None, lines if known and type(lines) is int else None, alias if _MEMBER.fullmatch(alias) else None))
         total = len(items) + (unread - (len(items) - len(rows)))
         if not rows:
             return MemberListing("unrecognized" if unread else "empty", (), total, unread, more)

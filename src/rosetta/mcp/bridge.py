@@ -1556,7 +1556,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
         elif name == MAP_TOOL:
             if (wanted := program_request.map_asked(args)) is None:
                 raise _InvalidParamsError("no call map is asked for")
-            _check_dataset_policy(config, wanted.library, wanted.member)
+            _check_dataset_policy(config, *((wanted.job,) if wanted.job else (wanted.library, wanted.member)))
             if any(parse_dataset_target(library) != (library, None) for library in wanted.libraries):
                 raise _InvalidParamsError("libraries takes exact names")
         elif name == JAVA_TOOL:

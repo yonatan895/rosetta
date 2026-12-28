@@ -83,6 +83,7 @@ class Role:
     members: tuple[str, ...]
     libraries: tuple[tuple[str, tuple[str, ...]], ...]
     manual_names: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()  # of a kind of load library: the kinds that hold the sources of its programs
 
     def called(self, word: str) -> bool:
         return word.upper() in {name.upper() for name in (self.name, *self.other_names)}
@@ -281,7 +282,7 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
     for name, given in value.items():
         _text(name, "each key of roles", _ROLE, says)
         where = f"roles.{name}"
-        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names"), ("libraries",))
+        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names", "sources"), ("libraries",))
         others = tuple(_text(one, f"{where}.other_names", _ROLE, says) for one in (
             _list(body["other_names"], f"{where}.other_names", 8) if "other_names" in body else ()))
         called = {one.upper() for one in (name, *others)}
@@ -303,7 +304,10 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
         manuals = tuple(_text(one, f"{where}.manual_names", _DSN, "a library name in upper case, without a symbol") for one in (
             _list(body["manual_names"], f"{where}.manual_names", LIBRARIES_MAX) if "manual_names" in body else ()))
         purpose = _line(body["purpose"], f"{where}.purpose") if "purpose" in body else ""
-        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals))
+        sources = tuple(_list(body["sources"], f"{where}.sources", 8)) if "sources" in body else ()
+        if not set(map(str, sources)) <= set(value):
+            raise Refused(f"{where}.sources names a role the file does not have")
+        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals, sources))
     return tuple(roles)
 
 

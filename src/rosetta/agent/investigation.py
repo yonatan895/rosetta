@@ -48,11 +48,10 @@ from rosetta.agent.investigation_texts import (
     Reason,
     Verdict,
 )
-from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.read_parts import source_place
 from rosetta.agent.source_result import SourceRead, SourceResult
-from rosetta.zos_names import split_system
+from rosetta.zos_names import exact_dataset_name, split_system
 
 OTHER: Final = "Z"
 LETTERS: Final = "ABCDEFGHIJKLMNOPQRSTUVWXY"

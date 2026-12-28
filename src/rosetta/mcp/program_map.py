@@ -7,12 +7,12 @@ from __future__ import annotations
 import contextlib
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, cast
 
 from rosetta.mcp import bridge, program_text
-from rosetta.mcp.backend import MemberListing, ZosBackend
+from rosetta.mcp.backend import MemberListing, MemberRow, ZosBackend
 from rosetta.mcp.refused_names import AskedName
 from rosetta.program_reader import asked as request
 from rosetta.program_reader import links
@@ -57,6 +57,7 @@ TABLES: Final = "the tables stand in the DBRM and in DB2, not in the program"
 NO_ANSWER: Final = "its list is not whole, and the question for one name was not answered"
 # Why something was not asked for: nothing is known of it then, and the map is not whole.
 LIMIT: Final = "the limit of {most} programs was reached"
+FOREIGN: Final = "in {library}, for which no source library is known"
 NO_TIME: Final = "no time was left"
 STOPPED: Final = "not asked for: z/OS refused another name in this session"
 CLOSED: Final = "not asked for: z/OS did not give another program of this library"
@@ -68,7 +69,8 @@ _NOT_ASKED: Final = frozenset({NO_TIME, STOPPED, CLOSED, ENDED, WHY[bridge.NAMES
 class _Library:
     name: str
     why: str = ""  # it is not searched
-    members: frozenset[str] | None = None
+    members: dict[str, MemberRow] | None = None
+    text: bool = False  # it holds JCL or sources, no programs
     whole: bool = True
     asked: dict[str, bool | str] = field(default_factory=dict)  # of a list that is not whole: what was asked for by its name
     closed: str = ""  # no member of it is read, or no other one
@@ -91,6 +93,7 @@ class _Way:
     program: _Program | None = None
     why: str = ""
     unless: tuple[str, ...] = ()  # libraries in front of the program's own, of which nobody knows whether they have the name
+    library: str = ""  # where a program stands that was not read
 
 
 def _list_of(library: str) -> AskedName:
@@ -99,12 +102,15 @@ def _list_of(library: str) -> AskedName:
 
 
 class _Walk:
-    def __init__(self, backend: ZosBackend, config: bridge.FTPConfig, wanted: request.MapAsked, caller: str | None, clock: Callable[[], float]) -> None:
+    def __init__(self, backend: ZosBackend, config: bridge.FTPConfig, libraries: Iterable[str], caller: str | None, clock: Callable[[], float],
+                 own: Collection[str] = ()) -> None:
         self.backend, self.config, self.clock = backend, config, clock
         self.caller = caller if bridge.DATASETS in config.security_product_decides else None
         call = bridge.current_call_deadline()
         self.until = clock() + (program_text.READ_MAX_S if call is None else call.remaining() - program_text.MARGIN_S)
-        self.libraries = [_Library(bridge.parse_dataset_target(one)[0]) for one in wanted.libraries]
+        self.known: dict[str, _Library] = {}  # each library once, so that its directory is listed once
+        self.libraries = [self.library(bridge.parse_dataset_target(one)[0]) for one in libraries]
+        self.own = own  # libraries whose programs are followed; empty: all
         self.programs: list[_Program] = []
         self.found: dict[tuple[str, str], _Way] = {}
         self.over = ""  # why nothing more is asked of z/OS
@@ -112,6 +118,9 @@ class _Walk:
 
     def left(self) -> float:
         return self.until - self.clock()
+
+    def library(self, name: str) -> _Library:
+        return self.known.setdefault(name, _Library(name))
 
     def goes_on(self) -> bool:
         """Whether z/OS may be asked for more."""
@@ -162,19 +171,26 @@ class _Walk:
                 return STOPPED
             if not self.goes_on():
                 return self.over
-            library.asked[member] = self.named(library.name, member)
+            library.asked[member] = self.named(library, member)
         return library.asked[member]
 
-    def named(self, library: str, member: str) -> bool | str:
-        listing = self.ask(_list_of(library), lambda: self.backend.list_members(library, member, until=self.until))
+    def named(self, library: _Library, member: str) -> bool | str:
+        listing = self.ask(_list_of(library.name), lambda: self.backend.list_members(library.name, member, until=self.until))
         if isinstance(listing, bridge.ToolError):
             self.why(listing)
-        elif any(row.name == member for row in listing.rows):
+        elif rows := [row for row in listing.rows if row.name == member]:
+            library.members = {**(library.members or {}), member: rows[0]}
             return True
         elif not listing.stopped and not listing.left_out:
             return False
         self.cut = True
         return NO_ANSWER
+
+    def entry(self, library: _Library) -> dict[str, Any] | None:
+        """Why the members of a library are not listed; None for one of its kind on disk."""
+        if not library.text:
+            return program_text.no_load_library(self.backend, library.name)
+        return bridge.entry_for_read(self.config, self.backend, library.name, "ANY")[1]
 
     def look_into(self, library: _Library) -> None:
         name = library.name
@@ -190,7 +206,7 @@ class _Walk:
             return
 
         def look() -> tuple[str, MemberListing] | dict[str, Any]:
-            refusal = program_text.no_load_library(self.backend, name)
+            refusal = self.entry(library)
             code = getattr(refusal, "code", "")
             if refusal is not None and code != "program_object":
                 return refusal
@@ -201,7 +217,7 @@ class _Walk:
             library.why = NO_LIBRARY if seen.code == "not_a_program" else self.why(seen)
             return
         library.closed, listing = seen
-        library.members = frozenset(row.name for row in listing.rows)
+        library.members = {row.name: row for row in listing.rows}
         library.whole = not listing.stopped and not listing.left_out
 
     # --- the programs
@@ -246,9 +262,31 @@ class _Walk:
         self.cut |= answer.get("code") == "program_too_large"  # with more time it might have been read
         return program_text.refused(answer.get("code", "program_too_large"))
 
-    def follow(self, name: str) -> _Way:
+    def text_of(self, dsn: str, member: str) -> tuple[str, bool] | bridge.ToolError:
+        """The text of one member and whether that is all of it, or an error result."""
+        data, size = bytearray(), 0
+
+        def take(chunk: bytes) -> bool:
+            nonlocal size
+            size += len(chunk)
+            data.extend(chunk[:max(0, self.config.max_bytes - len(data))])
+            return True
+
+        def read() -> tuple[str, bool] | dict[str, Any]:
+            bridge._check_dataset_policy(self.config, dsn, member)
+            if (refused := bridge.entry_for_read(self.config, self.backend, dsn, member)[1]) is not None:
+                return refused
+            if self.backend.stream_dataset(dsn, member, take, deadline=self.clock() + min(self.config.spool_stream_max_s, self.left()),
+                                           timeout_s=self.config.timeout_s, clock=self.clock) != "complete":
+                raise TimeoutError("the member did not arrive in time")
+            whole = size == len(data)
+            return bridge.screen_zos_text(data.decode(self.config.encoding, errors="replace"), cut=not whole), whole
+
+        return self.ask(AskedName(bridge.canonical_dataset_name(dsn, member), dsn), read)
+
+    def follow(self, name: str, *, first: bool = False) -> _Way:
         """The program that a name leads to, read now if it was not yet; else why it is not followed. What is known
-        already is used, also when nothing more is asked for."""
+        already is used, also when nothing more is asked for. `first`: the program that a step runs, which is read wherever it is."""
         if not bridge._MEMBER_RE.fullmatch(name):
             return _Way(why=NO_MEMBER)
         unknown: dict[str, str] = {}
@@ -260,7 +298,10 @@ class _Walk:
                     unknown[library.name] = held
                 if held is not True:
                     continue
-                way = self.found[library.name, name] = self.begin(library, name)
+                assert library.members is not None
+                real = library.members[name].alias_of or name
+                way = self.found.get((library.name, real)) or self.begin(library, real, first)
+                self.found[library.name, name] = self.found[library.name, real] = way
             self.cut |= not _NOT_ASKED.isdisjoint((way.why, *unknown.values()))
             return replace(way, unless=tuple(unknown))
         if unasked := [why for why in unknown.values() if why in _NOT_ASKED]:
@@ -268,20 +309,23 @@ class _Walk:
             return _Way(why=unasked[0])
         return _Way(why=NOT_THERE + (f"; not searched for it: {', '.join(unknown)}" if unknown else ""))
 
-    def begin(self, library: _Library, name: str) -> _Way:
+    def begin(self, library: _Library, name: str, first: bool = False) -> _Way:
+        there = library.name
+        if self.own and not first and there not in self.own:
+            return _Way(why=FOREIGN.format(library=there), library=there)
         if library.closed or self.over:
-            return _Way(why=library.closed or self.over)
+            return _Way(why=library.closed or self.over, library=there)
         if len(self.programs) >= PROGRAMS_MAX:
             self.cut = True
-            return _Way(why=LIMIT.format(most=PROGRAMS_MAX))
+            return _Way(why=LIMIT.format(most=PROGRAMS_MAX), library=there)
         if not self.goes_on():
-            return _Way(why=self.over)
-        read = self.read(library.name, name)
+            return _Way(why=self.over, library=there)
+        read = self.read(there, name)
         if isinstance(read, bridge.ToolError):
             if read.code in (bridge.NOT_FOUND, bridge.NOT_READABLE):
                 library.closed = CLOSED
-            return _Way(why=self.why(read))
-        return _Way(self.add(name, library.name, read))
+            return _Way(why=self.why(read), library=there)
+        return _Way(self.add(name, there, read))
 
     def add(self, name: str, library: str, facts: dict[str, Any]) -> _Program:
         program = _Program(len(self.programs) + 1, name, library, facts)
@@ -395,7 +439,7 @@ def program_map(
             raise bridge._InvalidParamsError("no call map is asked for")
         dsn, member = bridge._check_dataset_policy(config, wanted.library, wanted.member)
         assert member is not None
-        walk = _Walk(backend, config, wanted, caller, clock)
+        walk = _Walk(backend, config, wanted.libraries, caller, clock)
         read = walk.read(dsn, member, look=True)
         if isinstance(read, bridge.ToolError):
             return read

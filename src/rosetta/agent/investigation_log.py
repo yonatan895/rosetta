@@ -42,10 +42,9 @@ from rosetta.agent.investigation import (
     name_after,
     one_line,
 )
-from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import OBSERVATION_MARKERS
 from rosetta.agent.source_result import Outcome, SourceResult
-from rosetta.zos_names import split_system
+from rosetta.zos_names import exact_dataset_name, split_system
 
 LOG_CLOSE: Final = "\n</details>\n"
 _CLOSE_LINE: Final = "</details>"

@@ -22,7 +22,6 @@ from rosetta import limits
 from rosetta.agent.live_state import (
     NAME_REFUSED,
     NOT_CATALOGED_TEXT,
-    exact_dataset_name,
     member_prefix,
 )
 from rosetta.agent.source_result import SourceRead, age_text
@@ -32,7 +31,14 @@ from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.tool_names import JAVA_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system, split_system
+from rosetta.zos_names import (
+    MVS_MEMBER,
+    MVS_QUALIFIER,
+    exact_dataset_name,
+    names_apart,
+    on_system,
+    split_system,
+)
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:

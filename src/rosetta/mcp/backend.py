@@ -103,6 +103,7 @@ class MemberRow:
     name: str
     changed: str | None = None
     lines: int | None = None
+    alias_of: str | None = None  # of a load library: the program that this is another name of
 
 
 @dataclass(frozen=True, slots=True)

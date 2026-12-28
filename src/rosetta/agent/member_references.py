@@ -16,9 +16,8 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Final, Literal
 
-from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.script_check import _JCL_OPERATIONS, _operand_end, _words
-from rosetta.zos_names import MVS_MEMBER
+from rosetta.zos_names import MVS_MEMBER, exact_dataset_name
 
 What = Literal["jcl", "procedure", "load", "ieasys", "rexx", "other"]
 # The closed reasons a name is not followed for. {detail} is a name in z/OS form. Approved 2026-12-24.
@@ -49,6 +48,7 @@ NOT_FOLLOWED: Final[Mapping[str, str]] = MappingProxyType({
     "data_set": "it is a data set without a member",
     "parameter": "no member is known for this parameter",
 })
+OPEN_END: Final = "the system's own libraries, which are not known here, were not searched"
 # Reasons that are the rule and no gap: stated in one line each, not one by one.
 BY_RULE: Final = frozenset({"program", "data_set", "parameter"})
 # Statements one follow call reads, in-stream procedures counted at each call: a bound on work.
@@ -122,6 +122,7 @@ class Statement:
     operands: tuple[Operand, ...]
     line: int
     complete: bool = True
+    data: list[str] = field(default_factory=list, compare=False, repr=False)  # the records behind DD * and DD DATA
 
     def value(self, *keys: str) -> Operand | None:
         return next((one for one in self.operands if one.key in keys), None)
@@ -173,6 +174,49 @@ class Given:
     line: int
 
 
+@dataclass(frozen=True)
+class Dd:
+    """One data set of a DD statement, its symbols filled in: `place` in the concatenation; `said` is what stands there instead of a
+    name, or why the name is not known. One with neither leaves what it overrides as it is."""
+
+    name: str
+    place: int
+    data_set: str = ""  # LIBRARY, LIBRARY(MEMBER) or a generation
+    said: str = ""
+    data: tuple[str, ...] | None = None  # the records behind DD *
+    found_in: str = ""
+    line: int = 0
+
+
+@dataclass
+class Step:
+    """One EXEC as it stands: of a program, or of a procedure, whose own steps are `inside`. `given` and `parms` are what this EXEC
+    of a procedure puts in place of the procedure's own, by its step ("": the first)."""
+
+    name: str
+    found_in: str
+    line: int
+    program: str = ""
+    procedure: str = ""
+    fault: str = ""  # why the name is not known
+    parm: str = ""
+    cond: str = ""
+    dds: list[Dd] = field(default_factory=list)
+    inside: list[Step] = field(default_factory=list)
+    given: list[tuple[str, Dd]] = field(default_factory=list)
+    parms: dict[str, str] = field(default_factory=dict)
+    unread: str = ""  # an INCLUDE among its DD statements that was not read in full
+
+
+@dataclass
+class Job:
+    """What one JOB statement holds: the DD statements before its first step, and its steps."""
+
+    name: str = ""
+    dds: list[Dd] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
+
+
 @dataclass
 class Call:
     """What the DD statements after one EXEC of a procedure put in place of the procedure's own data
@@ -218,10 +262,12 @@ class Scope:
     # The in-stream procedure of that call: its member, scope and body.
     waiting: tuple[str, Scope, tuple[Statement, ...]] | None = None
     changed: list[Changed] = field(default_factory=list)
+    jobs: list[Job] = field(default_factory=lambda: [Job()])
+    ran: list[Step] | None = None  # where the steps go that are read here; None: those of the job
     work: list[int] = field(default_factory=lambda: [STATEMENTS_MAX])
 
-    def called(self, given: dict[str, Given], of: Call, name: str = "") -> Scope:
-        return replace(self, symbols=dict(self.symbols), unusable=dict(self.unusable), given=given, of=of, open=None,
+    def called(self, given: dict[str, Given], of: Call, step: Step, name: str = "") -> Scope:
+        return replace(self, symbols=dict(self.symbols), unusable=dict(self.unusable), given=given, of=of, open=None, ran=step.inside,
                        waiting=None, in_stream=dict(self.in_stream), active=(*self.active, name) if name else self.active)
 
     def lose(self, include: str) -> None:
@@ -296,6 +342,7 @@ def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
                 end = None
                 continue
             if end or not record.startswith("//"):
+                found[-1].data.append(record)
                 continue
             end = None
         if record.startswith(("//*", "/*")):
@@ -374,9 +421,7 @@ def _filled(text: str, scope: Scope, site: Site, same: Collection[str] = ()) -> 
 
 def _data_set(written: str, scope: Scope, site: Site) -> tuple[str, str]:
     """(library, member) of a DSN= value that names one member, else _NoValue with the reason."""
-    if written.startswith("*."):
-        raise _NoValue("back")
-    name = _filled(written, scope, site)
+    name = _name_of(written, scope, site)
     if _GENERATION.fullmatch(name):
         raise _NoValue("generation")
     if not exact_dataset_name(name):
@@ -387,12 +432,19 @@ def _data_set(written: str, scope: Scope, site: Site) -> tuple[str, str]:
     return library, member[:-1]
 
 
+def _name_of(written: str, scope: Scope, site: Site) -> str:
+    if written.startswith("*."):
+        raise _NoValue("back")
+    return _filled(written, scope, site)
+
+
 class _Jcl:
     """One member's statements under a scope that its INCLUDEs share."""
 
     def __init__(self, found_in: str, site: Site, scope: Scope) -> None:
         self.found_in, self.site, self.scope = found_in, site, scope
         self.step, self.steps, self.dd, self.place = "", 0, "", 0
+        self.now: Step | None = None  # the step whose DD statements come
 
     def reference(self, how: str, written: str, line: int, fault: _NoValue | None = None, *, member: str = "",
                   libraries: tuple[str | None, ...] = (), what: What = "other", open_end: bool = False,
@@ -471,7 +523,10 @@ class _Jcl:
                 # A second job of the member starts with nothing of the first.
                 yield from self.finish()
                 self.scope.symbols, self.scope.unusable, self.scope.in_stream = {}, {}, {}
-                self.scope.order, self.scope.unread = (), ""
+                self.scope.order, self.scope.unread, self.now = (), "", None
+                self.scope.jobs.append(Job(one.name))
+            elif one.operation == "JOB":
+                self.scope.jobs[-1].name = one.name
             elif one.operation == "SET":
                 # Of one given twice the last holds, unlike on PROC and EXEC.
                 for name, value in self.values({operand.key: operand for operand in one.operands}).items():
@@ -529,21 +584,30 @@ class _Jcl:
         asked = self.searched("INCLUDE", named, "jcl")
         brought = yield asked
         if brought is None:
-            self.scope.lose(asked.member or asked.written)
+            self.lose(asked.member or asked.written)
             return
         inner = _Jcl(brought[0], self.site, self.scope)
-        inner.step, inner.steps, inner.dd, inner.place = self.step, self.steps, self.dd, self.place
+        inner.step, inner.steps, inner.dd, inner.place, inner.now = self.step, self.steps, self.dd, self.place, self.now
         yield from inner.read(statements(brought[1])[0])
-        self.step, self.steps, self.dd, self.place = inner.step, inner.steps, inner.dd, inner.place
+        self.step, self.steps, self.dd, self.place, self.now = inner.step, inner.steps, inner.dd, inner.place, inner.now
         if not brought[2]:
-            self.scope.lose(brought[0])
+            self.lose(brought[0])
+
+    def lose(self, include: str) -> None:
+        self.scope.lose(include)
+        if self.now is not None:
+            self.now.unread = include
 
     def execute(self, one: Statement) -> Reading:
         yield from self.finish()
         self.step, self.steps, self.dd, self.place = one.name, self.steps + 1, "", 0
         program = one.value("PGM")
+        step = self.now = Step(one.name, self.found_in, one.line, cond=self.told(one, "COND"))
+        (self.scope.jobs[-1].steps if self.scope.ran is None else self.scope.ran).append(step)
         if program is not None:
             back = program.value.startswith("*.")
+            step.program, step.fault = self.known(program.value)
+            step.parm = self.told(one, "PARM") or (f"in DD {self.told(one, 'PARMDD')}" if one.value("PARMDD") else "")
             yield self.reference("EXEC PGM", program.value, program.line, _NoValue("back" if back else "program"))
             return
         named = one.value("PROC") or (Operand("", one.first, one.line) if one.first else None)
@@ -553,25 +617,68 @@ class _Jcl:
         given = self.values(_first(operand for operand in one.operands
                                    if operand.key and "." not in operand.key and operand.key not in _EXEC_KEYS))
         call = Call()
-        try:
-            name = _filled(named.value, self.scope, self.site)
-        except _NoValue:
-            name = ""  # said by "searched"
+        step.procedure, step.fault = self.known(named.value)
+        step.parms = {operand.key[5:]: self.told(one, operand.key) for operand in one.operands if operand.key.startswith("PARM.")}
+        if one.value("PARM") is not None:
+            step.parms[""] = self.told(one, "PARM")
+        name = step.procedure if not step.fault else ""  # else said by "searched"
         # The job's own procedures come before every library.
         found_in, body = self.scope.in_stream.get(name, ("", None))
         if body is None:
-            yield self.searched("EXEC", named, "procedure", self.scope.called(given, call))
+            yield self.searched("EXEC", named, "procedure", self.scope.called(given, call, step))
         elif name in self.scope.active or len(self.scope.active) >= NESTED_MAX:
             yield self.reference("EXEC", named.value, named.line, _NoValue("statement"))
         else:
-            self.scope.waiting = found_in, self.scope.called(given, call, name), body
+            self.scope.waiting = found_in, self.scope.called(given, call, step, name), body
         self.scope.open = call
+
+    def known(self, written: str) -> tuple[str, str]:
+        """A name with its symbols filled in, and why it is not known; then the name is as it is written."""
+        try:
+            return _name_of(written, self.scope, self.site), ""
+        except _NoValue as fault:
+            return written, NOT_FOLLOWED[fault.reason].format(detail=fault.detail)
+
+    def told(self, one: Statement, key: str) -> str:
+        """An operand as z/OS passes it on: of a list its values with commas between them. A symbol that has no value here stays as it is
+        written, which z/OS does too inside apostrophes."""
+        def value(match: re.Match[str]) -> str:
+            return self.scope.symbols.get(match[1], self.site.symbols.get(match[1], match[0])) if match[2] is None else match[0]
+        operand = one.value(key)
+        if operand is None:
+            return ""
+        text = operand.value if key == "COND" else ",".join(_listed(operand.value)) if operand.value.startswith("(") else _plain(operand.value)
+        return text if "&&" in text else _SYMBOL.sub(value, text)
+
+    def keep(self, one: Statement) -> None:
+        """This DD statement as the step has it."""
+        dd, data_set, said, data = self.dd.rpartition(".")[2], one.value("DSN", "DSNAME"), "", None
+        name = ""
+        if one.first in ("*", "DATA"):
+            said, data = f"in the job, {len(one.data)} record{'s' if len(one.data) != 1 else ''}", tuple(one.data)
+        elif data_set is not None:
+            name, said = self.known(data_set.value)
+            if not said and not exact_dataset_name(name) and not _GENERATION.fullmatch(name):
+                said = NOT_FOLLOWED["form"] if name != "NULLFILE" else "no data set"
+            if said:
+                name, said = "", f"{name}: {said}"
+        elif one.operands:
+            shown = next((key for key in ("SYSOUT", "PATH", "SUBSYS", "DDNAME") if one.value(key)), "")
+            said = f"{shown}={self.told(one, shown)}" if shown else one.first or "no name is given"
+        kept = Dd(dd, self.place, name, said, data, self.found_in, one.line)
+        if self.scope.open is not None and self.now is not None:
+            self.now.given.append((self.scope.open.step, kept))
+        elif self.now is not None:
+            self.now.dds.append(kept)
+        else:
+            self.scope.jobs[-1].dds.append(kept)
 
     def allocate(self, one: Statement) -> Iterator[Reference]:
         if one.name:
             self.dd, self.place = one.name, 0
         else:
             self.place += 1
+        self.keep(one)
         data_set = one.value("DSN", "DSNAME")
         if data_set is None or _plain(data_set.value) == "NULLFILE":
             return

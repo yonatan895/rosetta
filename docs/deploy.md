@@ -1955,7 +1955,8 @@ and [several reads in one step](#reads-per-step); each may hold an FTP session o
 **The call map of a program** (proposed, [ADR-0033](adr/0033-call-map.md)). `ZOS_READ_PROGRAM_MAP=true`, or `program_map: true` in the
 [systems file](#systems-file), beside the program reader and without effect while that is off: one read says which programs one calls and those call.
 It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
-z/OS user, and lists those libraries.
+z/OS user, and lists those libraries. It can start at [a step of a job](agent.md#step-map) too, and then also reads up to 20 members of JCL and lists the
+[source libraries](#site-map-sources).
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
@@ -2124,6 +2125,13 @@ it.
 *Daily facts.* With `facts` in the file the model reads the members in which a job of yours stores the replies
 to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply is. Rosetta issues no command.
 The z/OS user needs READ to that library.
+
+<a id="site-map-sources"></a>
+*Sources of programs* (proposed 2026-12-28). `sources`, optional at a role of load libraries, names the roles
+whose libraries hold the sources of its programs, at most 8, the best first. The [map of a step](#program-map)
+then names the source members of each program, and it opens programs only from libraries with this field;
+programs of other libraries, for example a vendor's, are named and not opened. Without the field at any role
+every program is opened and no source is named.
 
 *Measure it:* [score the first read](eval.md#site-map-first-read) with your own questions before and after. Off:
 remove `SITE_MAP_FILE` and deploy.

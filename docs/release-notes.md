@@ -4845,3 +4845,11 @@ Nothing is removed from the extension surface.
 - Without them only this changes: a long task is [compacted later](agent.md#goals), and keeps its newest steps.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-28 The call map can start at a step of a job (proposed 2026-12-28)
+
+- Where the call map is switched on, a question about one step gives [its programs, their sources and its DD statements](agent.md#step-map), and what could not be found.
+- Write [`sources`](deploy.md#site-map-sources) into your site map first: without it no source is named.
+- A member that a job replaces by `SYSOUT=` is no longer read.
+
+Nothing is removed from the extension surface.

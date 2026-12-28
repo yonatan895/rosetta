@@ -325,7 +325,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
 | `zos_program_text` (proposed) | one exact load library and member, which text of it, a section and an offset | the same as for `dataset_read`. A key of its own offers it, not the list of tools ([ADR-0030](0030-program-reader.md)) |
 | `zos_java_text` (proposed) | one exact path of a z/OS UNIX file, the class in it, a method, a line or an offset | z/OS alone. A key of its own offers it ([ADR-0031](0031-java-reader.md)) |
-| `zos_program_map` (proposed) | one exact member of a load library, and up to 8 exact libraries | As `zos_program_text`, for each program it reads. A key of its own offers it beside that tool ([ADR-0033](0033-call-map.md)) |
+| `zos_program_map` (proposed) | one exact member of a load library, and up to 8 exact libraries; or one exact member with JCL, and a step's name | As `zos_program_text`, for each program it reads, and as `dataset_read` for each member of JCL. A key of its own offers it beside that tool ([ADR-0033](0033-call-map.md)) |
 | `splunk_search` | the name of a template and its typed parameters | the gateway writes the search ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md)) |
 | `splunk_explore` | a request of checked parts | the gateway writes the search (S46) |
 | `read_file`, `read_job_log` | an exact project with a path or a job number | the gateway: its project list, read-only ([ADR-0014](0014-gitlab-team-token-gateway.md)) |

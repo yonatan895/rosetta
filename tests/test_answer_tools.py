@@ -2354,7 +2354,7 @@ _TOOL_TEXTS_SHA256 = {
     "list_commits": "4fdfb0d8abf1adf4", "list_merge_requests": "fab98115bc344cee", "get_merge_request": "c0efb05add6c0d4e",
     "get_merge_request_diffs": "e9f56b4b3e3bfbc7", "list_projects": "0d311b13613b8690",
     "zos_program_text": "461a2ec04a2ce29e", "zos_java_text": "e1bfc4d390635e9b",
-    "zos_program_map": "705cec95078fed6a"}
+    "zos_program_map": "ed8e52cad28c61d8"}
 
 
 def test_every_tool_keeps_its_prompt_bytes_and_has_its_name_in_the_turn_record():

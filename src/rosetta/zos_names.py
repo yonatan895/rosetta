@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import TypeGuard
 
 MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 # A member, procedure or program name: one to eight characters, not starting with a digit.
@@ -21,6 +22,16 @@ MVS_NAME_RE = re.compile(
     rf"({MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+)(\({MVS_MEMBER}\))?"
 )
 MVS_DSN_MAX = 44
+
+
+def exact_dataset_name(name: object) -> TypeGuard[str]:
+    """Whether `name` is, as a whole and unchanged, one ASCII dataset or member name of the
+    ADR-0012 D2 grammar. Nothing is trimmed, unquoted or case-folded."""
+    if not isinstance(name, str) or not name.isascii():
+        return False
+    match = MVS_NAME_RE.fullmatch(name)
+    return match is not None and len(match.group(1)) <= MVS_DSN_MAX
+
 
 # Hebrew writes "in", "to", "from", "of", "the", "and" and "that" onto the next word, straight or with a
 # hyphen or a maqaf between, and an ending onto the word before it. A qualifier may hold a hyphen itself and
