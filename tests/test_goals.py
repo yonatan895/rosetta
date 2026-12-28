@@ -1920,6 +1920,21 @@ def test_the_second_writer_hears_the_users_tests_and_what_was_read_of_the_site(t
     assert [body["test"] for body in of(rig.rows(), "job")] == ["mine", name], "the user's own shown test is enough, and once"
 
 
+def test_a_test_of_the_user_that_comes_back_in_the_form_in_which_it_was_shown_is_a_copy_too(tmp_path: Path) -> None:
+    """Taken as it stands, no program could pass it, because no output begins with the | of that form."""
+    theirs = f"{GOAL}\n```\ntests:\ntest mine\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\ntest empty\ninput: none\noutput:\n|REPORT KEYS\n```"
+    shown = [{"name": "mine", "input": "|A 1\n", "output": "|REPORT KEYS\n|A 1\n"}, {"name": "empty", "input": "none", "output": "|REPORT KEYS"}]
+    rig = Rig(tmp_path / "copies", Script(line(call("plan", {**PLAN, "tests": shown})), line(WHOLE, RUN), line(text="Done."), second=[SECOND]))
+    assert rig.play(lambda rig: rig.order("new", text=theirs, system="SYSA")) == ["passed"]
+    assert rig.names() == ["mine", "empty", "blank lines"] and texts.COPIES.format(n=2) in tool_texts(rig)[0]
+    # Another case with such lines is a test of its own, and stays as it was written.
+    bars = {"name": "bars", "input": "|B 1", "output": "|REPORT KEYS\n|B 1"}
+    rig = Rig(tmp_path / "bars", Script(line(call("plan", {**PLAN, "tests": [bars]})), *[line(text="I end.")] * 3, second=[SECOND]))
+    assert rig.play(lambda rig: rig.order("new", text=theirs, system="SYSA")) == ["not_finished"] and rig.names()[0] == "bars"
+    plan = proposal_of(rig.rows())
+    assert plan and (plan.cases[0].test.input, plan.cases[0].test.output) == (("|B 1",), ("|REPORT KEYS", "|B 1")) and "Left out of your tests" not in tool_texts(rig)[0]
+
+
 def test_a_case_that_the_model_knows_is_not_held_back_from_it_and_the_others_stay(tmp_path: Path) -> None:
     known = SECOND.replace("```\n", "```\ntest the same, held back\ninput:\n|A 1\noutput:\n|REPORT KEYS\n|A 1\n", 1)
     rig = Rig(tmp_path / "same", Script(*PLANS, second=[known]))

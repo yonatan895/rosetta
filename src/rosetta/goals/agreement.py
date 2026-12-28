@@ -224,12 +224,13 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     if start not in names:
         raise NotUsable(f'"start" must name one of "files": {", ".join(sorted(names)) or "there is none"}')
     enough, cases, taken = any(any(test.output) for test in brought), [], set[str]()
+    theirs = {replace(test, name="") for test in brought}
     for number, one in enumerate(entries("tests", besides=len(brought)), 1):
         case = Case(str(one.get("start") or start).strip().upper(), _test(one, number))
         if case.start not in names:
             raise NotUsable(f"test {number} starts {case.start}, which is none of the files")
         check_test(case.test, number)
-        if case.start != start or replace(case.test, name="") not in [replace(test, name="") for test in brought]:  # else every check runs it twice
+        if case.start != start or theirs.isdisjoint(replace(test, name="") for test in (case.test, _out_of_its_form(case.test))):  # else each check runs it twice
             cases.append(replace(case, test=_named_apart(case.test, taken)))
             rests += pieces(cases[-1].test.name, one)
     if len(cases) > (most := LISTS["tests"][0]):
@@ -242,6 +243,13 @@ def drafted(args: Mapping[str, Any], system: str, languages: Mapping[str, Langua
     if cases and not enough and not any(case.start == start and any(case.test.output) for case in cases):
         raise NotUsable(f"at least one test must start {start}, the file that the user will start, and expect an output")
     return Proposal(system, goal, files, start, tuple(cases), touch, "\n".join(f"- {one}" for one in not_tested), assumed, tuple(rests))
+
+
+def _out_of_its_form(test: AgreedTest) -> AgreedTest:
+    """The test that a model means which copied the form in which it sees tests: each line behind a |, and "none" where there is no line."""
+    given, wants = (() if lines == ("none",) else tuple(line[1:] for line in lines) if all(line.startswith("|") for line in lines) else lines
+                    for lines in (test.input, test.output))
+    return replace(test, input=given, output=wants)
 
 
 def _test(one: Mapping[str, Any], number: int) -> AgreedTest:
