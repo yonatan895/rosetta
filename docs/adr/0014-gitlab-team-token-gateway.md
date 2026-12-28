@@ -69,7 +69,7 @@ Two ways for Open WebUI, chosen by `GITLAB_GATEWAY_AUTH_MODE`, and one for the a
 - **The agent** (2026-12-10) is a second caller in both ways, with a secret of its own that Open WebUI never holds. It
   gets `read_file` and `read_job_log` and no other tool, under limits of its own, and each call carries the user's audit
   tag.
-- **One caller** (proposed 2026-12-27, [ADR-0010](0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model)):
+- **One caller** (accepted 2026-12-28, [ADR-0010](0010-team-tools-on-open-webui.md#amendment-accepted-2026-12-28-one-agent-no-team-model)):
   both ways for Open WebUI, B1 and D6 end. The agent alone calls, guard (a) admits its pods alone, and G3 rests on
   `GITLAB_TOOL_GROUPS` as the agent checks it. `get_project`, which only the Team model had, goes too, and
   `list_projects` works as described for the agent below.

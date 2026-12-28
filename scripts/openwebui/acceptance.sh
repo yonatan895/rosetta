@@ -27,6 +27,8 @@
 #   ... operator paced-tools   after that deploy: mock mode on the deployed bridge, the entry's grant,
 #                          then the slow model for a tool-research turn and the agent's own streams
 #                          against mock_vllm.py MOCK_PACED_*
+#   ... operator menu-file|menu   the models.yaml of a site with a menu of models; after that deploy: the
+#                          picker, the `/` menu and one turn of each model
 #
 # Inputs (KIND_NAME, APP_NS, OWUI_STATE have no defaults, so a typo cannot touch another cluster):
 #   KIND_NAME   Kind cluster (node container $KIND_NAME-control-plane)
@@ -689,6 +691,17 @@ PY
     phase paced-tools
 }
 
+# docs/deploy.md#model-menu for the lane's one stand-in model, served under two names. The window is the
+# one that the lane's airgap.env gives.
+operator_menu_file() {
+    cat <<EOF
+models:
+  large: {label: Large, model: mock-reasoning, window: 32768}
+  small: {label: Small, model: mock-reasoning, window: 32768}
+menu: {large: , small: }
+EOF
+}
+
 operator_run() {
     prepare_state
     require_workspace
@@ -716,6 +729,8 @@ operator() {
         tools-prepare) operator_tools_prepare ;;
         tools-env) operator_tools_env ;;
         paced-tools) operator_paced_tools ;;
+        menu-file) operator_menu_file ;;
+        menu) prepare_state; require_workspace; admit_route; start_forwards; phase menu ;;
         *) sed -n '2,/^set -eu/p' "$0" | sed '$d' >&2; exit 2 ;;
     esac
 }

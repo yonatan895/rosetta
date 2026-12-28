@@ -2380,7 +2380,7 @@ next one would start the source again.
 ## One agent: upgrade from a release with Team models (decided 2026-12-27)
 
 A Team model was a second way to Splunk and GitLab: a plain model in Open WebUI that called a gateway past the agent. It is
-gone ([ADR-0010](adr/0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model)). Rosetta itself reads both sources, for the same
+gone ([ADR-0010](adr/0010-team-tools-on-open-webui.md#amendment-accepted-2026-12-28-one-agent-no-team-model)). Rosetta itself reads both sources, for the same
 groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, when they are set.
 
 **Before the upgrade,** in a copy of `airgap.env`; keep the old file with the old release:

@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -486,15 +487,8 @@ _CITED_CHAT = {"choices": [{"finish_reason": "stop", "message": {"content": "syn
                "citations": ["synthetic, p. 1"], "citations_inferred": False}
 
 
-@pytest.mark.parametrize("chat_status, chat_body, ok", [
-    (200, _CITED_CHAT, True),
-    (502, {"code": "upstream_error", "message": "answer failed"}, False),
-    (200, {**_CITED_CHAT, "citations": []}, False),
-    (200, {**_CITED_CHAT, "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]}, False),
-], ids=["answered", "upstream-error", "no-citations", "cut-off"])
-def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkeypatch, chat_status, chat_body, ok):
-    """The in-pod probe, run against a stand-in agent with no console mounted (every /ui path 404)."""
-    from tests.helpers_airgap import FakeHttpServer
+@pytest.fixture
+def acceptance(monkeypatch):
     monkeypatch.setenv("KIND_NAME", "unit")
     monkeypatch.setenv("APP_NS", "unit")
     # acceptance.py puts its directory on sys.path and imports bare checks/client: undo both at teardown.
@@ -504,7 +498,18 @@ def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkey
             monkeypatch.setitem(sys.modules, name, sys.modules[name])
         else:
             monkeypatch.delitem(sys.modules, name, raising=False)
-    acceptance = _load("acceptance")
+    return _load("acceptance")
+
+
+@pytest.mark.parametrize("chat_status, chat_body, ok", [
+    (200, _CITED_CHAT, True),
+    (502, {"code": "upstream_error", "message": "answer failed"}, False),
+    (200, {**_CITED_CHAT, "citations": []}, False),
+    (200, {**_CITED_CHAT, "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]}, False),
+], ids=["answered", "upstream-error", "no-citations", "cut-off"])
+def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkeypatch, acceptance, chat_status, chat_body, ok):
+    """The in-pod probe, run against a stand-in agent with no console mounted (every /ui path 404)."""
+    from tests.helpers_airgap import FakeHttpServer
 
     def respond(request):
         if (request["method"], request["path"]) == ("GET", "/healthz"):
@@ -753,7 +758,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
     text = "\n".join(s["run"] for _, s in own)
     assert "acceptance.sh deploy" not in text and "helm " not in text and "kubectl apply" not in text
     assert text.count("sh scripts/tools/run-task.sh airgap:pipeline") == 1
-    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 6
+    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 7
     order = []
     for i, step in own:
         order += re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", step["run"])
@@ -763,7 +768,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
             assert i > boundary and step["shell"] == GATED, step["name"]
     assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on",
                      "record", "copy-out", "copy-later", "restore", "restored",
-                     "tools-prepare", "tools-env", "paced-tools"]
+                     "tools-prepare", "tools-env", "paced-tools", "menu-file", "menu"]
     pipeline = next(s for _, s in own if "airgap:pipeline" in s["run"])
     assert names.index(pipeline["name"]) > names.index(next(s["name"] for _, s in own if "operator prepare" in s["run"]))
     # The chart-objects lane's deploy never runs in the operator lane, nor does the --skip-load pipeline.
@@ -2620,6 +2625,64 @@ def test_each_tool_turn_made_its_model_written_search_once_and_nothing_was_sent_
         assert not checks.check_search_audit("\n".join(bad), good, failed).ok, bad
 
 
+def test_the_tool_research_phase_passes_from_the_model_list_to_the_audit_lines(tmp_path, monkeypatch, acceptance):
+    """The whole phase, with stand-ins for kubectl and for Open WebUI's session: each step that runs only
+    on a cluster is reached here once, and the first verdict gets the ids of the docs user's models."""
+    import hashlib
+    from unittest.mock import create_autospec
+
+    good, failed, user = "", "", TAGS[2]
+    agent = _deployment("agent", REQUEST_DEADLINE_S="270", TOOL_RESEARCH_ENABLED="true",
+                        TOOL_RESEARCH_TOOLS="dataset_read,manuals_search")
+    pods = {"items": [{"metadata": {"name": "rag-agent-0"}}]}
+    plain = {k: v for k, v in _turn(ledger=False, progress=[]).items()
+             if k not in ("tool_research", "observations", "observation_outcomes")}
+    broken = _turn(progress=_turn()["progress"][:1], max_gap_s=0.9, error_frames=1, content_chars=0, finish=None,
+                   error_code=checks.STREAM_FAILURE["code"],
+                   error_message_sha256=hashlib.sha256(checks.STREAM_FAILURE["message"].encode()).hexdigest())
+
+    def probed(args) -> dict:
+        nonlocal good, failed
+        if args["mode"] != "tool":
+            return {**plain, "research_searches": 1} if args["mode"] == "research" else plain
+        if PLANNER["paced_fault_marker"] in args["question"]:
+            failed = args["tag"]
+            return broken
+        good = args["tag"]
+        return _turn()
+
+    def kc(*args, **_):
+        if args[:2] == ("exec", "deploy/vllm-mock"):
+            out = json.dumps(PLANNER)
+        elif args[:3] == ("exec", "-i", acceptance.ZOS_CLIENT):
+            out = "STREAM_PROBE " + json.dumps(probed(json.loads(args[-1])))
+        elif args[0] == "logs":
+            out = "\n".join([_catalogue(), *([_search_audit(good), _search_audit(user)] if good else [])])
+        else:
+            out = json.dumps({"rag-agent": agent, "rag-openwebui": _deployment("openwebui", RAG_TOOL_RESEARCH="true"),
+                              "-l": pods}[args[2]])
+        return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+    def chat(_user, _model, text, watch, **_):
+        fails = PLANNER["paced_fault_marker"] in text
+        shown = [*checks.pipe_step_texts(checks.TOOL_FAILED_STEPS), checks.PIPE_FAILED] if fails else _statuses()
+        watch.update(polls=[(3.0, shown[:-1]), (249.0, shown)],
+                     content_sha256=hashlib.sha256(checks.PIPE_FAILURE_TEXT.encode()).hexdigest())
+        return _saved(source_chips=0) if fails else _saved()
+
+    run = acceptance.Acceptance(str(tmp_path))
+    run._session = create_autospec(client.Session, instance=True)
+    run._session.login.return_value = {"signed_in": True}
+    run._session.api.return_value = (200, {"data": [{"id": i, "name": "shown"} for i in checks.DOCS_MODELS]})
+    run._session.chat.side_effect = chat
+    monkeypatch.setattr(acceptance, "kc", kc)
+    assert run.paced_tools(), [v.as_json() for v in run.verdicts if not v.ok]
+    names = [v.name for v in run.verdicts]
+    assert names[2] == "tool-research-on" and names[-3:] == [
+        "paced-agent-tool-failed", "paced-owui-tool-failed", "paced-tool-audit"] and failed not in ("", good)
+    run._session.api.assert_called_once_with("docs-user", "GET", "/api/models")
+
+
 def test_client_hands_the_saved_statuses_to_the_caller_and_keeps_them_out_of_its_result(tmp_path, monkeypatch):
     """A watched saved turn: the statuses seen at each poll and the hash of the saved text go
     to the caller's dict; the returned record stays counts and times."""
@@ -2782,15 +2845,42 @@ operator_paced_tools
     assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', body)))
 
 
-def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keeps_its_evidence():
-    """The new turns run last in the operator lane, behind the gate, so every earlier step
-    keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
+def _menu(**over):
+    given = {"shown": list(checks.MENU_MODELS), "default_models": checks.MENU_MODELS[0], "commands": ["effort", "context", "define"],
+             "turns": {name: _saved() for name in ("first", "second", "older")},
+             "statuses": {"first": ["Effort: medium"], "second": ["Searching", "Effort: low"], "older": ["Sources: 1"]}}
+    return checks.check_menu(**{**given, **over})
+
+
+def test_a_menu_shows_its_models_only_and_answers_at_the_level_that_was_chosen():
+    assert _menu().ok
+    for bad in ({"shown": [*checks.MENU_MODELS, client.DOCS_MODEL]}, {"shown": []}, {"default_models": client.DOCS_MODEL},
+                {"commands": ["context"]}, {"turns": {"first": _saved(), "second": _saved(), "older": _saved(done=False)}},
+                {"statuses": {"second": ["Effort: medium"]}}, {"statuses": {}}):
+        assert not _menu(**bad).ok, bad
+
+
+def test_the_menu_file_is_a_models_file_the_products_reader_accepts(tmp_path):
+    from scripts.airgap import models_file
+
+    made = _acceptance(tmp_path, "operator", "menu-file")
+    assert made.returncode == 0, made.stderr
+    (tmp_path / "models.yaml").write_text(made.stdout)
+    words = shlex.split(models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", {}, []))
+    found = json.loads(dict(word.split("=", 1) for word in words if "=" in word)["AIRGAP_MODELS"])
+    assert tuple(f"{client.DOCS_FUNCTION}.model.{one}" for one in found["menu"]) == checks.MENU_MODELS
+
+
+def test_the_operator_lane_runs_tool_research_under_the_slow_model_then_the_menu_and_keeps_their_evidence():
+    """The new turns run after every other step but the menu's in the operator lane, behind the gate, so every
+    earlier step keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
     deadline stays the chart's), the operator's own deploy runs once more, and the job's
     timeout is what it was. The stand-in's planning settings fit the chart's deadline."""
     job = _kind_job()
     steps = job["steps"]
-    last = [s for s in steps if s.get("if") == OPERATOR_IF][-1]
+    last, menu = [s for s in steps if s.get("if") == OPERATOR_IF][-2:]
     assert last["name"] == "Open WebUI tool research under a slow model (operator lane, paced stand-in)"
+    assert menu["name"] == "Open WebUI with a menu of models (operator lane)" and menu["shell"] == GATED
     assert last["shell"] == GATED and job["timeout-minutes"] == 60
     run = last["run"]
     order = [run.index(part) for part in ("$OWUI tools-prepare", '$OWUI tools-env >> "$ENV_FILE"',
@@ -2815,5 +2905,6 @@ def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keep
     assert checks.check_paced_config(state, deadline).ok and checks.check_paced_planner(state, deadline).ok
     assert state == PLANNER
     evidence = next(s for s in steps if s.get("name", "").startswith("Open WebUI acceptance evidence"))
-    for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log"):
+    for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log", "logs/deploy-menu.log",
+                 "logs/menu.json", "/logs/forward-*.log"):
         assert kept in evidence["run"], kept
