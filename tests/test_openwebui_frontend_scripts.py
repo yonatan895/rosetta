@@ -92,15 +92,12 @@ class FakeOpenWebUI:
         return [grant["principal_id"] for grant in self.rows[row]["access_grants"]]
 
     def create(self, body):
-        self.rows[body["id"]] = {**body, "meta": {"description": None, **body["meta"]}}
-        self.give(body)
+        """The call that makes a row writes its grants too; no update of the row touches them."""
+        self.rows[body["id"]] = {**body, "meta": {"description": None, **body["meta"]}, "access_grants": [
+            {**grant, "id": uuid.uuid4().hex} for grant in body["access_grants"]]}
 
     def update(self, body):
         self.rows[body["id"]].update(name=body["name"], meta=body["meta"], params=body["params"])
-
-    def give(self, body):
-        """Every write of a row's grants makes new ones, also of the same groups."""
-        self.rows[body["id"]]["access_grants"] = [{**grant, "id": uuid.uuid4().hex} for grant in body["access_grants"]]
 
 
 def _server(state, key_file, cert_file):
@@ -145,9 +142,6 @@ def _server(state, key_file, cert_file):
                 return self._reply(200, state.rows[body["id"]])
             if self.path == "/api/v1/models/model/update":
                 state.update(body)
-                return self._reply(200, state.rows[body["id"]])
-            if self.path == "/api/v1/models/model/access/update":
-                state.give(body)
                 return self._reply(200, state.rows[body["id"]])
             prefix = "/api/v1/functions/id/"
             if method == "GET" and self.path == "/api/v1/functions/list":
@@ -383,134 +377,98 @@ def test_the_menus_rows_have_the_name_the_images_and_the_readers_of_medium(menu)
     assert deploy() == (["model menu: 2 entries (2 written, 0 unchanged)"], ["create", "create"])
     assert {row: (state.rows[row]["name"], state.rows[row]["meta"]["hidden"], state.rows[row]["meta"]["capabilities"],
                   state.groups(row)) for row in (ALPHA, BETA)} == {
-        ALPHA: ("Rosetta – Alpha", False, {"vision": True}, ["builders", "readers"]),
-        BETA: ("Rosetta – Beta", False, {"vision": False}, ["builders", "readers"])}
+        ALPHA: ("Rosetta – Alpha", False, {"vision": True}, ["readers", "builders"]),
+        BETA: ("Rosetta – Beta", False, {"vision": False}, ["readers", "builders"])}
     assert deploy() == (["model menu: 2 entries (0 written, 2 unchanged)"], [])
-    # A new label; Medium's readers change; an admin has given Beta its own, and hidden it.
-    state.grant(OLD, "readers")
-    state.grant(BETA, "builders")
-    state.rows[BETA]["meta"] |= {"hidden": True, "description": "ours"}
+    # A new label; Medium's readers change; an admin has hidden Beta, whose row still holds a note on its grants.
+    state.grant(OLD, "others")
+    state.rows[BETA]["meta"] |= {"hidden": True, "description": "ours", provision.OLD_NOTE: {"grants": []}}
     renamed = [{**MENU[0], "name": "Rosetta – A"}, MENU[1]]
-    noted = ["model/update", "model/access/update", "model/update"]
-    assert deploy(renamed)[1] == [*noted, "model/update"] and deploy(renamed)[1] == []
-    assert (state.rows[ALPHA]["name"], state.groups(ALPHA), state.groups(BETA)) == ("Rosetta – A", ["readers"], ["builders"])
+    assert deploy(renamed)[1] == ["model/update", "model/update"] and deploy(renamed)[1] == []
+    assert (state.rows[ALPHA]["name"], state.groups(ALPHA), state.groups(BETA)) == ("Rosetta – A", *[["readers", "builders"]] * 2)
+    assert provision.OLD_NOTE not in state.rows[BETA]["meta"]
     assert (state.rows[BETA]["meta"]["hidden"], state.rows[BETA]["meta"]["description"]) == (True, "ours")
     # A model that leaves the menu keeps its row for its return, and without a menu nothing is asked.
     assert deploy(MENU[:1])[1] == ["model/update"] and BETA in state.rows
     assert deploy([]) == ([], []) and state.requests == []
 
 
-def test_a_stop_between_two_writes_of_a_row_is_made_good_by_the_next_run(menu):
+def test_while_nobody_may_use_medium_no_row_is_made_and_the_deploy_says_so(menu):
+    state, deploy = menu
+    assert deploy() == (["model menu: 2 entries (0 written, 0 unchanged)", provision.NOBODY], []) and not state.rows
+    state.grant(BETA, "experts")  # by an admin, who need not wait
+    assert deploy() == (["model menu: 2 entries (1 written, 0 unchanged)", provision.NOBODY], ["model/update"])
+    state.grant(OLD, "readers")
+    assert deploy() == (["model menu: 2 entries (1 written, 1 unchanged)"], ["create"])
+    assert (state.groups(ALPHA), state.groups(BETA)) == (["readers"], ["experts"])
+
+
+@pytest.mark.parametrize("write", ["/create", "/model/update"])
+def test_a_refused_write_of_a_row_is_said_without_the_answers_text(menu, write):
     state, deploy = menu
     state.grant(OLD, "readers")
-    deploy()
-    state.grant(OLD, "builders")
-    state.fail_at = "/model/update"
+    if write == "/model/update":
+        deploy()
+        state.rows[ALPHA]["name"] = "Old"
+    state.fail_at = write
     with pytest.raises(provision.ProvisionError, match=r"^cannot write a model row of the menu \(HTTP 500\)$"):
         deploy()
-    state.fail_at = ""
-    deploy()
-    state.grant(OLD, "others")
-    deploy()
-    assert (state.groups(ALPHA), state.groups(BETA)) == (["others"], ["others"])
-
-
-def test_an_entry_that_an_admin_closes_after_a_stopped_run_stays_closed(menu):
-    state, deploy = menu
-    deploy()  # nobody may use Medium yet
-    state.grant(OLD, "readers")
-    client = _Rows(state)
-    client.stop = 2  # the note and the grants of Alpha
-    with pytest.raises(provision.ProvisionError):
-        provision.provision_menu(client, MENU)
-    assert state.groups(ALPHA) == ["readers"]
-    state.grant(ALPHA)
-    deploy()
-    assert (state.groups(ALPHA), state.groups(BETA)) == ([], ["readers"])
 
 
 class _Rows:
-    """The installer's client on the rows alone, which stops before its write number `stop`; what it gave each row."""
+    """The installer's client on the rows alone. The deploy ends at its write number `stop`: before it, or after it with the
+    answer lost."""
 
-    def __init__(self, state):
-        self.state, self.stop, self.gave = state, -1, {}
+    def __init__(self, state, stop, after):
+        self.state, self.stop, self.after, self.made = state, stop, after, []
 
     def call(self, method, path, body=None):
         if method == "GET":
             return 200, json.loads(json.dumps(list(self.state.rows.values())))
-        if self.stop == 0:
-            return 500, None
         self.stop -= 1
-        write = path.removeprefix("/api/v1/models/")
-        {"create": self.state.create, "model/update": self.state.update, "model/access/update": self.state.give}[write](
-            json.loads(json.dumps(body)))
-        if write != "model/update":
-            self.gave[body["id"]] = self.state.groups(body["id"])
-        return 200, {}
+        if self.stop != -1 or self.after:
+            write = {"/api/v1/models/create": self.state.create, "/api/v1/models/model/update": self.state.update}[path]
+            assert ("access_grants" in body) is path.endswith("/create")  # an update never names groups
+            write(json.loads(json.dumps(body)))
+            self.made += [body["id"]] if path.endswith("/create") else []
+        return (500, None) if self.stop == -1 else (200, {})
 
 
-def test_an_entry_follows_medium_until_an_admin_gives_it_others_and_then_keeps_those():
-    """Drawn orders of an admin's changes, changes of Medium, stopped and whole deploys, against what must hold: groups
-    that an admin chose stay as they are, and an entry without a choice of an admin has Medium's after a whole deploy."""
-    drawn, held, followed = random.Random(20261228), 0, 0
+def test_no_deploy_changes_the_groups_of_a_row_that_exists():
+    """Drawn orders of an admin's changes, changes of Medium and of the menu, and deploys that end before or after any of
+    their writes. A row has Medium's groups when a deploy makes it; every row that a deploy finds keeps the very grants it has."""
+    drawn, kept, made, whole = random.Random(20261228), 0, 0, 0
     choices = [[], ["experts"], ["readers"], ["experts", "readers"], ["everyone"]]
+    menus = [MENU, MENU[:1], MENU[1:], [{**MENU[0], "name": "Rosetta – A", "images": False}, MENU[1]]]
     for _ in range(1500):
         state = FakeOpenWebUI()
-        client = _Rows(state)
-        state.grant(OLD, *drawn.choice(choices))
-        # Of each entry: the groups an admin chose, None while there is no such choice, "open" where the installer cannot know.
-        chosen: dict[str, object] = {ALPHA: None, BETA: None}
-        found: set[str] = set()  # a whole deploy ran after the choice
-        about: list[list[str]] = []  # what stopped deploys were giving
         for _step in range(drawn.randrange(3, 14)):
-            what, row = drawn.choice(("medium", "admin", "deploy", "deploy", "stop")), drawn.choice((ALPHA, BETA))
+            what, row = drawn.choice(("medium", "medium", "admin", "deploy", "deploy", "stop", "stop")), drawn.choice((ALPHA, BETA))
             if what == "medium":
                 state.grant(OLD, *drawn.choice(choices))
-            elif what == "admin" and row in state.rows:
-                groups, before = drawn.choice(choices), state.groups(row)
-                state.grant(row, *groups)
-                if row in found or groups not in (client.gave[row], *about):
-                    chosen[row] = groups
-                elif chosen[row] is not None or groups != before or about:
-                    chosen[row] = "open"  # back to what the installer gave, before a deploy found another choice
-            elif what in ("deploy", "stop"):
-                client.stop = drawn.randrange(8) if what == "stop" else -1
+            elif what == "admin":  # also a row that the admin makes, and one with a note of old
+                state.grant(row, *drawn.choice(choices))
+                state.rows[row]["meta"] |= drawn.choice([{}, {"hidden": True}, {provision.OLD_NOTE: {"grants": []}}])
+            else:
+                entries = drawn.choice(menus)
+                before = {rid: json.dumps(one["access_grants"]) for rid, one in state.rows.items()}
+                client = _Rows(state, drawn.randrange(2) if what == "stop" else -2, drawn.random() < 0.5)
                 try:
-                    provision.provision_menu(client, MENU)
-                    whole, about = True, []
+                    lines = provision.provision_menu(client, entries)
                 except provision.ProvisionError:
-                    whole, about = False, [*about, state.groups(OLD)]
-                for one in (one for one in (ALPHA, BETA) if one in state.rows and chosen[one] != "open"):
-                    if chosen[one] is not None:
-                        assert state.groups(one) == chosen[one]
-                        held, found = held + 1, found | ({one} if whole else set())
-                    elif whole:
-                        assert state.groups(one) == state.groups(OLD)
-                        followed += 1
-                    elif not state.groups(one) and state.groups(OLD):
-                        chosen[one] = "open"  # stopped before it was opened: nothing tells it from a closed one
-    assert held > 1000 and followed > 1000
-
-
-@pytest.mark.parametrize(("note", "has", "after"), [
-    ([["group", "readers", "read"]], ["readers"], ["builders"]), ([["group", "readers", "read"]], ["builders"], ["builders"]),
-    ([["group", "readers", "read"]], ["experts"], ["experts"]), ([], [], []), (None, [], []), (None, ["readers"], ["readers"])],
-    ids=["given", "given-by-a-stopped-run", "an-admins", "nothing-given", "by-hand-and-closed", "by-hand"])
-def test_a_row_from_before_the_note_of_today_is_never_opened_further_than_its_note_allows(menu, note, has, after):
-    state, deploy = menu
-    state.grant(OLD, "builders")
-    state.grant(ALPHA, *has)
-    if note is not None:
-        state.rows[ALPHA]["meta"][provision.GIVEN] = note
-    deploy()
-    assert state.groups(ALPHA) == after
-    state.grant(OLD, "everyone")
-    deploy()
-    assert state.groups(ALPHA) == (["everyone"] if has == ["readers"] and note else after)
-
-
-def test_a_menu_that_nobody_may_use_is_said(menu):
-    assert menu[1]()[0] == ["model menu: 2 entries (2 written, 0 unchanged)", provision.NOBODY]
+                    lines = None
+                assert {rid: json.dumps(state.rows[rid]["access_grants"]) for rid in before} == before
+                medium = state.groups(OLD) if OLD in state.rows else []
+                assert set(state.rows) - set(before) == set(client.made)
+                assert all(medium and state.groups(rid) == medium for rid in client.made)
+                kept, made = kept + len(set(before) & {ALPHA, BETA}), made + len(client.made)
+                if lines is not None:
+                    names = {f"mainframe_rag_docs.model.{one['id']}": one["name"] for one in entries}
+                    there = {rid: name for rid, name in names.items() if rid in before or medium}
+                    assert {rid: state.rows[rid]["name"] for rid in names if rid in state.rows} == there
+                    assert (provision.NOBODY in lines) is (there != names)
+                    whole += 1
+    assert min(kept, made, whole) > 1000
 
 
 # ------------------------------------------------- rating Action
