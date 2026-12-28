@@ -37,7 +37,7 @@ MAX_PAGES = 100
 # With a menu of models (docs_pipe.py MENU_ENV) /effort stands in the "/" menu, and asks for the level. The blank at
 # the end is needed: without it the text is a command again, and Enter opens the menu in place of sending.
 MENU_ENV = "RAG_MENU"
-EFFORT_NAME = "Set the effort of this chat"  # proposed 2026-12-27
+EFFORT_NAME = "Set the effort of this chat"  # accepted 2026-12-28
 EFFORT_CONTENT = '/effort {{{{effort | select:options={options}:default="medium"}}}} '
 RERUN = "wait a minute, then re-run airgap:deploy"
 

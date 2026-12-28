@@ -221,7 +221,7 @@ MENU_ENTRY = "model."
 LEVEL_NAMES = ("low", "medium", "high")
 # The level of such a chat is the word after /effort in the first line of its last message that has a valid one.
 # The Pipe answers a message of that line alone itself, and takes every such line and such an answer out of the
-# chat before it counts, summarises or sends it. All texts: proposed 2026-12-27
+# chat before it counts, summarises or sends it. All texts: accepted 2026-12-28
 EFFORT_COMMAND = "/effort"
 EFFORT_SET = "Effort for this chat: "  # opens each of these answers, which are known by it
 EFFORT_HOW = "To change it, write {commands}. A question on the next line is answered at once."
@@ -236,7 +236,7 @@ NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation
 # and leaves the chat with its reply before that is counted, summarised or sent. Its numbers are those the agent
 # put into the last frame of the newest answer: they stand in the data of that answer's closing status, which
 # Open WebUI keeps with the message. RAG_CHAT_WINDOW is the agent's LLM_MAX_MODEL_LEN for the first model, set by
-# the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: proposed 2026-12-27
+# the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: accepted 2026-12-28
 _CONTEXT = re.compile(r"`*/context[!.,:;?\N{ARABIC QUESTION MARK}\N{FULLWIDTH QUESTION MARK}\N{INTERROBANG}]*(?=\s|`|\Z)(?P<rest>.*)",
                       re.IGNORECASE | re.DOTALL)
 # While goals are reached (ADR-0029; the chart sets this with the agent's GOALS_URL) the line belongs to a task where its

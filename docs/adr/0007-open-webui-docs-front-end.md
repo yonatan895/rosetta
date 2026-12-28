@@ -247,7 +247,7 @@ the result or to stop, as buttons ([contract](../agent.md#task-buttons)).
 for a confirmation, unless its scripts get the rights of Open WebUI's own page); a sign or a word in place of the order
 (the user would not see what a press sends).
 
-## A menu of models and `/effort` (proposed)
+## A menu of models and `/effort` (accepted 2026-12-28)
 
 Built and off without a `menu` in the operator's models file ([contract](../agent.md#model-menu)).
 
@@ -259,7 +259,7 @@ Built and off without a `menu` in the operator's models file ([contract](../agen
 *Refused:* Open WebUI's own choice of the effort beside a model (its server does not allow it for a Pipe); an entry for each
 model and level (up to fifteen names in one list); a store for the level (a second place that can disagree with the chat).
 
-## `/context` (proposed)
+## `/context` (accepted 2026-12-28)
 
 Always on ([contract](../agent.md#context-command)).
 
