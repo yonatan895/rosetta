@@ -1384,7 +1384,7 @@ about permission: a user who gets an answer from the manuals can name the job, t
 named in the question is read in any case, as in an ordinary turn.
 
 <a id="model-menu"></a>
-**A menu of models (proposed 2026-12-27).** With a [`menu`](deploy.md#model-menu) the list of Open WebUI has one entry for each model, and a
+**A menu of models (accepted 2026-12-28).** With a [`menu`](deploy.md#model-menu) the list of Open WebUI has one entry for each model, and a
 request may name `model_id` and `level` together. A model outside the menu is refused with `model_not_served`, a level that this model
 does not offer with `unsupported_reasoning_effort`. Window, summary, images and tools are those of the model that answers, so a chat that
 moves to a smaller window is [summarised](#chat-auto-compact) or shortened for it. `/model` is Open WebUI's own command and works in the
@@ -1396,7 +1396,7 @@ chat counts, also after an edit. Neither they nor their replies reach the agent.
 does not offer the level chosen; the closing status names the level. The three old entries keep their fixed level.
 
 <a id="context-command"></a>
-**`/context` (proposed 2026-12-27)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
+**`/context` (accepted 2026-12-28)** shows how full the context is, with a menu or without: the model and level chosen now, the tokens
 of the newest answer's request in its window, what filled it, and when the chat is [summarised](#chat-auto-compact). The Pipe answers it
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
 a 0 when it says nothing. The parts are estimates, scaled to the total and rounded; one of nothing is left out.

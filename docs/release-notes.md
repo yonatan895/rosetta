@@ -4814,7 +4814,7 @@ Nothing is removed from the extension surface.
 - removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.cidrs`; retired by ADR-0010
 - removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.port`; retired by ADR-0010
 
-## 2026-12-27 Users choose model and effort in the chat, off by default (proposed 2026-12-27)
+## 2026-12-27 Users choose model and effort in the chat, off by default (accepted 2026-12-28)
 
 - With a `menu` in `models.yaml` the list shows your models, `/model` changes the model and `/effort` the level of a chat. Read first
   [what it hides and who sees it](deploy.md#model-menu).
@@ -4822,7 +4822,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-27 `/context` shows how full a chat is (proposed 2026-12-27)
+## 2026-12-27 `/context` shows how full a chat is (accepted 2026-12-28)
 
 - The `/` menu has one entry more, for the [window, what fills it, and the next summary](agent.md#context-command) of a chat.
 - Rename a shared prompt `/context` of your own before the deploy, which stops otherwise. Older answers have no numbers.

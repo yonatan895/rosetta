@@ -3299,7 +3299,7 @@ A level that names no model follows the first model of the file, also after you 
 that as a change of `LLM_MODEL_ID`.
 
 <a id="model-menu"></a>
-**A menu of models (proposed 2026-12-27).** Off without this block. With it people choose the model with `/model` or in
+**A menu of models (accepted 2026-12-28).** Off without this block. With it people choose the model with `/model` or in
 the list, and the level with [`/effort`](agent.md#model-menu):
 
 ```yaml
