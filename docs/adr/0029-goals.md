@@ -2,7 +2,7 @@
 
 - **Status:** proposed (2026-12-26). Built and off: without a `goals` block in the systems file nothing of `src/rosetta/goals/` is deployed, and
   every rendered object and prompt is as before; what changes in the loop for single programs stands in [its contract](../agent.md#goals). Its texts, limits and defaults await the maintainer.
-  Decisions 2, 3 and 6 were changed on 2026-12-27, with what follows from them in 4, 8 and 10, and 11 and 12 were added: proposed too. **No real model and no real z/OS
+  Decisions 2, 3 and 6 were changed on 2026-12-27, with what follows from them in 4, 5 and 8, and 11 and 12 were added: proposed too. **No real model and no real z/OS
   system has run it;** scripted models show what the code holds, not what a model can do.
 - **Context:** A person of the team has a goal, such as a report from a log, and it takes several programs in several languages. To reach it one
   reads manuals and the system, writes, tries and corrects. The [coding loop](0028-coding-loop.md) writes one program from a text and reads nothing;
