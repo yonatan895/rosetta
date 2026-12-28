@@ -1063,7 +1063,7 @@ def _forward_shell(tmp_path, kubectl_body, script):
     fake.chmod(0o755)
     (tmp_path / "logs").mkdir()
     prelude = (f'KUBECTL={fake}; KIND_NAME=t; STATE={tmp_path}\n'
-               'die() { echo "ERROR: $*" >&2; exit 1; }\n')
+               'say() { echo "==> $*"; }; die() { echo "ERROR: $*" >&2; exit 1; }\n')
     shell = shutil.which("dash") or "sh"
     return subprocess.run([shell, "-c", prelude + helpers + "\n" + script], capture_output=True, text=True,
                           check=False, timeout=30)
@@ -1080,10 +1080,45 @@ def test_stopping_the_forwards_ends_kubectl_itself_so_the_next_phase_can_bind(tm
         assert not Path(f"/proc/{pid}").exists(), "a port-forward outlived stop_forwards"
 
 
-def test_a_forward_that_exits_is_reported_at_once(tmp_path):
-    proc = _forward_shell(tmp_path, "exit 1\n", "forward ns a 1 2; sleep 0.5; forwards_alive; echo unreachable")
-    assert proc.returncode != 0 and "a port-forward exited" in proc.stderr and "unreachable" not in proc.stdout
+# start_forwards as every phase calls it, without its two seconds between tries; HEALTH stands in for client.py.
+def _start_forwards(tmp_path, router, health):
+    probe = tmp_path / "health"
+    probe.write_text("#!/bin/sh\n" + health)
+    probe.chmod(0o755)
+    body = f'echo "$8 $9" >> {tmp_path}/calls\ncase "$8" in svc/router)\n{router}\nesac\nexec sleep 300\n'
+    return _forward_shell(tmp_path, body, "OWUI_PORT=443; DEX_PORT=5556; sleep() { command sleep 0.02; }; "
+                                          f"PYH={probe}; start_forwards; echo connected")
 
+
+def test_a_forward_that_ends_while_the_start_waits_is_started_again(tmp_path):
+    """kubectl ends a forward when the pod refuses one connection, as it does before its program listens."""
+    proc = _start_forwards(tmp_path, f"""if [ ! -e {tmp_path}/once ]; then : > {tmp_path}/once; echo "error: lost connection to pod" >&2; exit 1; fi
+: > {tmp_path}/held ;;""", f"[ -e {tmp_path}/held ]\n")
+    assert proc.returncode == 0 and "connected" in proc.stdout, proc.stderr
+    assert "lost connection to pod" in proc.stderr  # why it ended: the log itself is written anew
+    assert (tmp_path / "calls").read_text().count("svc/router 443:8443") == 2
+
+
+def test_a_forward_that_always_ends_fails_after_the_tries_and_shows_its_log(tmp_path):
+    proc = _start_forwards(tmp_path, 'echo "error: lost connection to pod" >&2; exit 1 ;;', "exit 1\n")
+    assert proc.returncode != 0 and "connected" not in proc.stdout
+    *_, log, last = proc.stderr.strip().splitlines()
+    assert "lost connection to pod" in log and "not reachable through the port-forwards" in last
+    assert 2 < (tmp_path / "calls").read_text().count("svc/router") <= 60
+
+
+def test_a_port_that_cannot_be_taken_fails_at_once_and_is_named(tmp_path):
+    proc = _start_forwards(tmp_path, 'echo "Unable to listen on port 443: Listeners failed to create"; exit 1 ;;', "exit 1\n")
+    assert proc.returncode != 0 and "Unable to listen on port 443" in proc.stderr
+    assert (tmp_path / "calls").read_text().count("svc/router") == 1
+
+
+def test_the_router_is_rolled_out_only_when_it_listens():
+    """Every phase forwards to it right after its rollout, and one refused connection ends a forward."""
+    docs = yaml.safe_load_all(re.sub(r"@\w+@", "1", (DIR / "kind-support.yaml").read_text()))
+    router = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "router")
+    container = router["spec"]["template"]["spec"]["containers"][0]
+    assert container["readinessProbe"]["tcpSocket"]["port"] == container["ports"][0]["containerPort"]
 
 
 # ------------------------------------------------------------------ copy-out and restore
