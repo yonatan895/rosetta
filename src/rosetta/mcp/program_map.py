@@ -43,7 +43,6 @@ WHY: Final[Mapping[str, str]] = {
     bridge.NAMES_HELD: "too many names were refused a short time ago",
     bridge.NOT_ONLINE: "it is not on disk, or its entry does not say so",
     bridge.TIMEOUT: "the time for it was over",
-    "program_object": "it is a program object, whose layout is not published",
     "not_a_program": "it is no load module that can be read",
     "program_not_whole": "it did not arrive whole",
     "program_too_large": "it is too large, or the time was too short to read it",
@@ -73,7 +72,7 @@ class _Library:
     text: bool = False  # it holds JCL or sources, no programs
     whole: bool = True
     asked: dict[str, bool | str] = field(default_factory=dict)  # of a list that is not whole: what was asked for by its name
-    closed: str = ""  # no member of it is read, or no other one
+    closed: str = ""  # why no other member of it is read
 
 
 @dataclass(slots=True)
@@ -205,25 +204,20 @@ class _Walk:
         if not self.goes_on():
             return
 
-        def look() -> tuple[str, MemberListing] | dict[str, Any]:
-            refusal = self.entry(library)
-            code = getattr(refusal, "code", "")
-            if refusal is not None and code != "program_object":
-                return refusal
-            return WHY.get(code, ""), self.backend.list_members(name, None, until=self.until)
+        def look() -> MemberListing | dict[str, Any]:
+            return self.entry(library) or self.backend.list_members(name, None, until=self.until)
 
-        seen = self.ask(_list_of(name), look)
-        if isinstance(seen, bridge.ToolError):
-            library.why = NO_LIBRARY if seen.code == "not_a_program" else self.why(seen)
+        listing = self.ask(_list_of(name), look)
+        if isinstance(listing, bridge.ToolError):
+            library.why = NO_LIBRARY if listing.code == "not_a_program" else self.why(listing)
             return
-        library.closed, listing = seen
         library.members = {row.name: row for row in listing.rows}
         library.whole = not listing.stopped and not listing.left_out
 
     # --- the programs
 
-    def read(self, dsn: str, member: str, *, look: bool = False) -> dict[str, Any] | bridge.ToolError:
-        """The facts of one program, or an error result. `look`: at the library's own entry first."""
+    def read(self, dsn: str, member: str, *, look: bool = False) -> dict[str, Any] | str | bridge.ToolError:
+        """The facts of one program, why nothing of it is told, or an error result. `look`: at the library's own entry first."""
         try:
             bridge._check_dataset_policy(self.config, dsn, member)
             if not program_text.READERS.acquire(timeout=max(0.0, self.left())):
@@ -256,6 +250,8 @@ class _Walk:
             answer = program_text.told(self.config, bridge.canonical_dataset_name(dsn, member), bytes(data), {"name": member, **_ORDER}, max(self.left() / 2, STEP_S))
         finally:
             program_text.READERS.release()
+        if "why" in answer:
+            return str(answer["why"])
         if "code" not in answer:
             with contextlib.suppress(ValueError):  # longer than the room for it, so it was cut
                 return links.read(answer["text"])
@@ -321,11 +317,20 @@ class _Walk:
         if not self.goes_on():
             return _Way(why=self.over, library=there)
         read = self.read(there, name)
+        if isinstance(read, str):
+            return _Way(why=read, library=there)
         if isinstance(read, bridge.ToolError):
             if read.code in (bridge.NOT_FOUND, bridge.NOT_READABLE):
                 library.closed = CLOSED
+            elif read.code == bridge.UPSTREAM_ERROR and self.answers(library):
+                library.closed, self.cut = CLOSED, True
+                return _Way(why=FAILED, library=there)
             return _Way(why=self.why(read), library=there)
         return _Way(self.add(name, there, read))
+
+    def answers(self, library: _Library) -> bool:
+        """Whether z/OS still answers after a transfer that failed: then only the programs of that library are left out."""
+        return self.goes_on() and not isinstance(self.ask(_list_of(library.name), lambda: self.entry(library) or True), bridge.ToolError)
 
     def add(self, name: str, library: str, facts: dict[str, Any]) -> _Program:
         program = _Program(len(self.programs) + 1, name, library, facts)
@@ -443,8 +448,11 @@ def program_map(
         read = walk.read(dsn, member, look=True)
         if isinstance(read, bridge.ToolError):
             return read
+        target = bridge.canonical_dataset_name(dsn, member)
+        if isinstance(read, str):
+            return program_text.not_read(TOOL, target, read)
         walk.run(walk.add(member, dsn, read))
-        out = [HEAD.format(target=bridge.canonical_dataset_name(dsn, member), read=len(walk.programs), libraries=", ".join(one.name for one in walk.libraries)), LEGEND]
+        out = [HEAD.format(target=target, read=len(walk.programs), libraries=", ".join(one.name for one in walk.libraries)), LEGEND]
         out += [f"Not searched: {one.name}, {one.why}." for one in walk.libraries if one.why]
         out += [f"Not searched for every name: {one.name}, {NO_ANSWER}." for one in walk.libraries if NO_ANSWER in one.asked.values()]
         whole = not walk.cut
@@ -456,7 +464,7 @@ def program_map(
         text = "\n".join(out)
         if len(text) > room:
             whole, text = False, text[:room].rpartition("\n")[0]
-        return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=bridge.canonical_dataset_name(dsn, member)),
+        return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=target),
                 "structuredContent": {"truncated": not whole}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

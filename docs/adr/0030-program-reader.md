@@ -2,7 +2,7 @@
 
 - **Status:** accepted in direction 2026-12-26; this text, the texts for the model and the limits are proposed. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and D6. **No real z/OS system has sent it a program;** the transfers were tested with stand-ins, the
-  reading with public load modules.
+  reading with public programs. Amended 2026-12-28 (proposed): it reads program objects of formats 1 and 2 too (decision 10).
 - **Context:** When a program fails, a message or a dump gives an offset in it, and often neither its source nor its listing is at hand. What ran is in the load
   library, which `dataset_read` refuses because it holds no text.
 - **Decision:** One more read-only operation, `zos_program_text`, transfers one member of a load library as bytes and returns text about it: an overview, the
@@ -15,8 +15,7 @@
 2. **One switch, off,** for each connector: constants stand in a program, and what the z/OS user may read all its groups can then read. It is no word in the list of
    tools, because that list is one for all connectors.
 3. **A cut transfer is never read.** A load module says how long each record is and which is the last. If one is missing or runs over the end, nothing is shown.
-4. **The library's entry decides first.** Only a library with undefined record format on disk is read. A program object, which a PDSE holds, is refused: only z/OS's own
-   programs know its layout. An overlay program and an object deck are refused too.
+4. **The library's entry decides first.** Only a library with undefined record format on disk is read, a PDS or a PDSE. An overlay program and an object deck are refused.
 5. **A program is input that nobody vouches for.** A process of its own reads it, without environment, with limits on memory, time and text; as many at once as the pod has memory for, four at most. When it
    fails or takes too long, the answer is a refusal.
 6. **The text says how it knows.** What was reached from an entry is an instruction; what only looks like one is marked `?`. An offset outside, or a section that is not
@@ -43,8 +42,21 @@
      read itself is refused when the program would be.
    - Texts are kept, never the bytes: in the connector's memory alone, for 10 minutes, at most 8 MiB for each program that the pod reads at once. A refused logon empties it. An answer
      that is cut, or that ran near its time, is not kept.
+10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (proposed 2026-12-28). It was refused, because IBM does not publish its layout. But where a
+   site keeps its programs in PDSEs nothing was left to read, and a call map ended at its first program.
+   - **What is known of the layout.** IBM's book of data areas shows the attribute record inside an object, and marks the fields used here as no programming interface. The rest was learned
+     from 14 public objects of seven authors, with their sources or a listing: five of format 1, from COBOL, and nine of format 2, eight from the assembler and one from PL/I. No part of
+     them is kept here.
+   - **What the reader relies on instead.** An object says twice where its addresses stand: the loader's list gives each place with its value, the binder's gives it with the name it belongs
+     to. The two must have the same places, the values must stand in the program, and a constant for a call must hold the place of the entry it names, or zero for a name that is not there.
+     It was so at all 556 places and in all 178 constants for calls of these objects.
+   - **What stays refused,** with its format and the reason, and with nothing told of the program: every other format, an overlay, text in more than one part, names that the binder did
+     not keep, a kind of record or name that is not known, and whatever does not fit together. A program is told whole or not at all.
+   - **What is not proven.** No z/OS system has sent the member of a PDSE yet. No COBOL program of format 2 was at hand, and none that AMASPZAP had changed: the text says that one was, without
+     the date.
 
-*Refused:* reuse on the word of the directory; a job that lists the program on z/OS (this connector's reads submit nothing); a disassembler in an image of its own, or as a dependency (a table of the instructions is
+*Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects say
+that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
 
 ## Consequences
@@ -53,4 +65,6 @@ enough); the bytes for the model; the names of the sections alone (they do not l
 - How the COBOL compilers make their code was learned from public programs with their source. What none of them shows comes from IBM's public *CICS Transaction Server User
   Exit Reference* and from the compiler listings of `bec-denmark/becut` (MIT); the text marks such a statement. Only facts were taken, nothing of these programs or texts.
 - The text is no source: names of fields are missing, those of z/OS's own blocks too (block and offset stand there), and a program that was changed while it ran looks different.
-- Program objects stay closed. A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.
+- A later format of program object stays closed until objects of it prove its layout in the same way. Where z/OS does not send the member of a PDSE, only a copy of the library as a PDS is left,
+  which the site makes itself.
+- A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.

@@ -4853,3 +4853,10 @@ Nothing is removed from the extension surface.
 - A member that a job replaces by `SYSOUT=` is no longer read.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-28 Programs of a PDSE are read (proposed 2026-12-28)
+
+- Where the program reader is on, it and the call map now read [program objects of formats 1 and 2](agent.md#program-reader), the form in a PDSE. You change nothing.
+- One that is refused is named with format and reason. What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.
+
+Nothing is removed from the extension surface.

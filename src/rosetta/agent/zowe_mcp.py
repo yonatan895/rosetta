@@ -60,7 +60,6 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_on_spool": ("not_on_spool", "z/OS JES lists no such job"),
     "not_cataloged": ("not_cataloged", "z/OS catalog shows no such data set"),
     "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
-    "program_object": ("program_object", "z/OS program is a program object"),
     "not_a_program": ("not_a_program", "z/OS member is not a load module"),
     "program_not_whole": ("program_not_whole", "z/OS program did not arrive whole"),
     "program_too_large": ("program_too_large", "z/OS program is too large to be read"),

@@ -222,7 +222,7 @@ def test_a_request_in_another_form_reaches_no_server(asked: dict[str, Any]) -> N
     assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
 
 
-@pytest.mark.parametrize("child", ["import time; time.sleep(4)", "import sys; sys.exit('ZQ7KEY9')", "import json; print(json.dumps({'code': 'program_object'}))"],
+@pytest.mark.parametrize("child", ["import time; time.sleep(4)", "import sys; sys.exit('ZQ7KEY9')", "import json; print(json.dumps({'code': 'not_a_program'}))"],
                          ids=["hangs", "fails", "a-code-of-another-reader"])
 def test_a_reading_process_that_gives_no_answer_ends_as_a_refusal(child: str, monkeypatch, tmp_path, capfd) -> None:
     script = tmp_path / "child.py"

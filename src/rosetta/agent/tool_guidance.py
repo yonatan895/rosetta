@@ -121,10 +121,6 @@ NONE_CLOSE: Final = " The site gives no close name that is left to try."
 _NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(MEMBER)."
 # Of the program reader (ADR-0030), PROPOSED 2026-12-26, PENDING THE MAINTAINER.
 PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
-    "program_object": (
-        "it is a program object, whose layout is not published, so it was not read. Look for its source or its compile "
-        "listing. Else the answer can say that AMBLIST lists it, which a person has to run."
-    ),
     "not_a_program": (
         "it is not a load module. The load library stands in the job's STEPLIB or JOBLIB; a library of source, JCL or object "
         "decks is not one. dataset_read reads text."

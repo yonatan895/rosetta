@@ -467,9 +467,12 @@ class Text:
     def overview(self, name: str, until: float) -> tuple[str, bool]:
         """The text, and whether every section was looked through: after `until` it begins with no further one."""
         m, sections = self.m, list(self.m.sections.values())
-        out = [f"{name}: a load module of {len(m.text)} bytes in {len(sections)} sections{', bound ' + maker(m.binder) if m.binder else ''}."]
-        out.append("Entry: it stands only in the library's directory, which a transfer leaves out; "
-                   f"taken for it: the start of {sections[0].name or 'the first section'}.")
+        out = [f"{name}: {m.what} of {len(m.text)} bytes in {len(sections)} sections{', bound ' + maker(m.binder) if m.binder else ''}."]
+        if m.entry is None:
+            out.append("Entry: it stands only in the library's directory, which a transfer leaves out; "
+                       f"taken for it: the start of {sections[0].name or 'the first section'}.")
+        elif s := m.section_at(m.entry):
+            out.append(f"Entry: {self.entries.get(m.entry) or f'{_named(s)}+{m.entry - s.at:X}'}.")
         out += self.section_lines(sections)
         looked, left = self.look(sections, until)
         told = [s for s in looked if self.as_cobol(s.number)[0]]

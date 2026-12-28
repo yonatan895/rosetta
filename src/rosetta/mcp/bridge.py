@@ -148,7 +148,7 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 # Stable tool-error codes (client-visible; never exception or upstream text). `_tool_error` sends no
 # other word, so the agent's table of them is held against this type.
 # Of a member that the program reader does not read (mcp/program_text.py).
-ProgramErrorCode = Literal["program_object", "not_a_program", "program_not_whole", "program_too_large"]
+ProgramErrorCode = Literal["not_a_program", "program_not_whole", "program_too_large"]
 JavaErrorCode = Literal["not_java", "java_damaged", "java_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",

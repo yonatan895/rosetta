@@ -2,7 +2,7 @@
 
 - **Status:** proposed 2026-12-27, with the texts for the model and the limits; the direction was accepted that day. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and uses the process and the rules of [ADR-0030](0030-program-reader.md). **No real z/OS system has answered it;** stand-ins did.
-  Amended 2026-12-28 (proposed): it can start at a step of a job (decision 7).
+  Amended 2026-12-28 (proposed): it can start at a step of a job (decision 7), and a transfer that failed closes only its library (decision 3).
 - **Context:** A program that failed, or that must be understood, calls others. With `zos_program_text` the model reads them one by one, a step of its turn and a session for each,
   and nobody sees who calls whom.
 - **Decision:** One more read-only operation, `zos_program_map`, starts at one load module, reads those that it calls and those that these call, and returns who calls whom, with
@@ -18,8 +18,9 @@
    of a job; from a step it does (decision 7). It names the libraries it was given and those it did not search. It lists each library once and reads only what stands in the list; of a list that was cut it asks for the one
    name, in the same session.
 
-   Only what z/OS refused is told and counted as refused. After that no other program of that library is asked for; over FTP, after "not authorized", none in this session. After a session
-   that broke nothing is asked for. Each program left out for that has a reason of its own.
+   Only what z/OS refused is told and counted as refused. After that no other program of that library is asked for; over FTP, after "not authorized", none in this session. After a
+   transfer that failed the library's entry is asked for once more: if z/OS answers, only that library is closed, else nothing more is asked for. Each program left out for that has a reason of
+   its own.
 4. **Each program once,** so that loops end. At most 20 programs. No further one is begun when the time of the call is nearly over. One session, one program after the other, each in the
    process of ADR-0030, whose text for an unchanged program is given again (decision 9 there).
 5. **What is told as certain** is what stands in the program: a call of an address in the module, which stays in it, and a literal name that is looked for when the program runs. The kind of
@@ -43,5 +44,5 @@ everybody); a list of libraries of ours; a tool of its own for a step (two tools
 ## Consequences
 
 - A map costs a transfer for each program, also the second time.
-- Program objects are named and not followed. A call from a transaction or from inside a REXX exec is not in a load module, so no map shows it; an exec that a step starts is named.
+- A program object that the reader refuses is named, with its format and the reason, and not followed. A call from a transaction or from inside a REXX exec is not in a load module, so no map shows it; an exec that a step starts is named.
 - With the JCL reader the connector loads about 4 MB more; what checks a name stands in a file that both sides share, so that the agent's search does not come with it.

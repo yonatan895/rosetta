@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from tests.java_classes import failing_class
 from tests.load_modules import failing_program, load_module
+from tests.program_objects import program_object
 
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
@@ -122,7 +123,7 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
         DataSet("PROD.EMPTY.LIB", dsorg="PO"),
         DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()]),
                                                                           "QTSTSUB": Member([load_module({"QTSTSUB": bytes.fromhex("90ECD00C 07FE 0000")})])}),
-        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([b"IEWPLMH"])}),
+        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([program_object(2, failing_program())])}),
         DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
         DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),
         DataSet("PROD.VSAM", dsorg="VS", place="vsam"),

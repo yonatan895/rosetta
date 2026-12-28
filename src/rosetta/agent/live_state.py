@@ -182,8 +182,6 @@ _OUTCOMES: dict[str, OutcomeText] = {
                                    "no longer on the spool")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     # Only of the program reader (ADR-0030; proposed 2026-12-26).
-    "program_object": ("denied", ("this program is a program object, whose layout is not published, so it was not read; "
-                                  "AMBLIST can list it")),
     "not_a_program": ("denied", "this member is not a load module, so there is no program in it to read"),
     "program_not_whole": ("unavailable", "the program did not arrive whole, so nothing of it is shown"),
     "program_too_large": ("unavailable", "the program is too large or takes too long to be read"),
@@ -538,6 +536,10 @@ def ledger_target(name: str) -> str:
     return name[1:-1] if len(name) > 2 and name[0] == name[-1] == "`" else name
 
 
+# Ends the ledger line of a program that the connector did not read; what it says instead is why.
+NOTHING_TOLD: Final = " Nothing of the program is told."
+
+
 @dataclass(frozen=True, slots=True)
 class ZosObservation(SourceResult):
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
@@ -575,7 +577,7 @@ class ZosObservation(SourceResult):
         return cls(
             target=read.shown,
             outcome="truncated" if cut else "complete",
-            code="byte_cap" if cut else None,
+            code=stated_cut(result.facts.get("truncation")) if cut else None,
             acquired_at=result.acquired_at,
             body=body,
             byte_count=len(body.encode("utf-8", errors="replace")),
@@ -609,7 +611,7 @@ class ZosObservation(SourceResult):
         its text reached the prompt, else the outcome and its fixed text without the marker."""
         outcome = self.final_outcome(omitted_chars)
         if self.has_content:
-            cut = " Only part of the text was used." if outcome == "truncated" else ""
+            cut = "" if outcome != "truncated" else NOTHING_TOLD if self.code == "program_object" else " Only part of the text was used."
             return (
                 f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._read_words}{self._when}, "
                 f"outcome: {outcome}.{cut}"

@@ -224,7 +224,7 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
         "Offset 12 of the program is QTSTMAIN+12.", ">>  000C AP    D001C(4),D0020(3)")),
     "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
     "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
-    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
+    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("a program object (format 2) of 106 bytes",)),
     # Two programs and two lists in one session; the second library is searched and does not have it.
     "program, the call map": ({"library": "PROD.LOAD", "member": "QTSTPGM", "libraries": ["PROD.LOAD.OBJECTS"]}, (
         "CALL QTSTSUB, left open, at QTSTMAIN+000A ? -> 2", "2. QTSTSUB in PROD.LOAD, called by 1 ?.")),
