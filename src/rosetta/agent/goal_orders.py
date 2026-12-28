@@ -83,9 +83,9 @@ _OF_THE_TASK: Final = re.compile(
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
 _ITEM: Final = re.compile(r"\s*(?:(?:[-*>]|\d+\.)\s+)?")
 
-# The lines that the pages and the contract of that release told a user to write, as `job_orders.plain` leaves them: what each was, and what is written
-# now. In a question a line with a code counts only whole, because "agree" and the others also begin a sentence; one with a system never has more
-# behind it. Decided 2026-12-28 by the coordinator under the maintainer's delegation, as `FIRST` and `FIRST_TASK`.
+# The lines with the code of a task that the pages and the contract of that release told a user to write, as `job_orders.plain` leaves them: what each
+# was, and what is written now. In a question one counts only whole, because "agree" and the others also begin a sentence. Decided 2026-12-28 by the
+# coordinator under the maintainer's delegation, as `FIRST` and `FIRST_TASK`.
 _LABEL: Final = r"(?:- )?(?:(?:TO|IF) [^:]{1,60}: )?"  # before them on a page
 _MORE: Final = rf"(?: ON {ZOS_SYSTEM})?(?P<more>\W.*)?"
 _FIRST_LINES: Final = tuple((re.compile(form), was, now) for form, was, now in (
@@ -95,10 +95,7 @@ _FIRST_LINES: Final = tuple((re.compile(form), was, now) for form, was, now in (
     (rf"{_LABEL}ANSWER (?:TO )?{_TASK} {_CODE}(?:\W.*)?", "answer task {code}: …", "To say something to a task, write `/steer {code}: <your words>`."),
     (rf"{_LABEL}(?:RESULTS?|STATUS) (?:OF|FOR) {_TASK} {_CODE}{_MORE}", "result of task {code}", "To see how a task stands, write `/progress {code}`."),
     (rf"{_LABEL}(?:DELETE|REMOVE) {_TASK} {_CODE}{_MORE}", "delete task {code}", "To delete a task, write `/delete {code}`."),
-    (rf"{_LABEL}STOP TASK {_CODE}{_MORE}", "stop task {code}", "To stop a task, write `/stop {code}`."),
-    (rf"(?:(?:START|CREATE) )?(?:A )?(?:NEW TASK|משימה חדשה) (?:(?:ON|IN|FOR|על) |(?:על ה|[בל])(?:מערכת ?|[-־] ?)?)(?P<system>{ZOS_SYSTEM})(?: ?:.*)?",
-     "new task on {system}", "To start one, write `/goal on {system} <what you want to have>`."),
-    (rf"(?:LIST |STATUS (?:OF|FOR) )?(?:ALL )?(?:THE )?TASKS ON (?P<system>{ZOS_SYSTEM})", "tasks on {system}", "To see them, write `/tasks on {system}`.")))
+    (rf"{_LABEL}STOP TASK {_CODE}{_MORE}", "stop task {code}", "To stop a task, write `/stop {code}`.")))
 FIRST: Final = (
     "**Nothing was done:** `{was}` is a line of an earlier release of Rosetta. {now} A task that was started under that release can't go on in this one: "
     "give its goal again with `/goal`."
@@ -201,18 +198,14 @@ def is_command(message: str) -> bool:
 
 
 def first_line(message: str, systems: Sequence[str], question: bool) -> str:
-    """What to answer to a message with a line that was an order in the release before the commands, "" to every other one. Such a line reaches no
-    model: it would answer from the manuals as if it knew the task."""
-    for number, line in enumerate(job_orders.said(message.split("\n"))):
+    """What to answer to a message with a line that was an order about a task in the release before the commands, "" to every other one. Such a line
+    reaches no model: it would answer from the manuals as if it knew the task."""
+    for line in job_orders.said(message.split("\n")):
         plain = job_orders.plain(program_orders.one_mark(line))
         for form, was, now in _FIRST_LINES:
-            if (found := job_orders.taking(form, systems).fullmatch(plain)) is None:
-                continue
-            named = found.groupdict()
-            system, which = job_orders.place(named.get("system") or "", systems)
-            if "code" in named and not (question and (named.get("more") or "").strip(_AROUND + "?")) or number == 0 and (system in systems or which):
-                about = {"code": (named.get("code") or "").lower(), "system": system}
-                return FIRST.format(was=was.format(**about), now=now.format(**about))
+            if (found := job_orders.taking(form, systems).fullmatch(plain)) and not (question and (found.groupdict().get("more") or "").strip(_AROUND + "?")):
+                code = found["code"].lower()
+                return FIRST.format(was=was.format(code=code), now=now.format(code=code))
     return ""
 
 
