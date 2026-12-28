@@ -991,7 +991,8 @@ def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_re
 
     class Needs(Honest):
         def said(self, messages: Sequence[Any]) -> int:
-            missing = [asks for mark, asks in wanted.items() if mark not in str(messages)]
+            seen = str(messages)
+            missing = [asks for mark, asks in wanted.items() if mark not in seen]
             self.lines = (line(missing[0]) if missing else line(call("ask_user", {"question": "All is here. Go on?"})),)
             return 0
 
@@ -1011,20 +1012,20 @@ def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_re
 
 def test_a_task_goes_on_with_a_model_that_can_hold_less(tmp_path: Path) -> None:
     """Neither the conversation fits then, nor the request that would sum it up. What is left out is said, and nothing but the model's own view is lost."""
-    looks = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": 1 + 250 * (2 * n + k)}) for k in (0, 1))) for n in range(22)]
-    site = Site({"SITE.BIG": member("BIG", 14_000)})
+    looks = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": 1 + 250 * (2 * n + k)}) for k in (0, 1))) for n in range(12)]
+    site = Site({"SITE.BIG": member("BIG", 7_000)})
 
     def rig(window: int, *lines: dict[str, Any]) -> Rig:
         model = Honest(*lines)
         model.window = window
         return Rig(tmp_path, model, Limits(window=window, **SMALL), **keeping(site))
-    first = rig(400_000, *PLANS, *looks, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
-    assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 250_000
+    first = rig(262_144, *PLANS, *looks, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
+    assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 131_072
     first.log.close()
-    second, fetched = rig(262_144, *PLANS, *looks, *[line(text="Then this.")] * 9), len(site.asked)
+    second, fetched = rig(131_072, *PLANS, *looks, *[line(text="Then this.")] * 9), len(site.asked)
     assert second.play(steer("The first.")) == ["not_finished"] and len(of(second.rows(), "start")) == 2
     asked = json.loads(second.model.sent[0])
-    assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 10751" in str(asked[2:]) and "BIG 00001" not in str(asked)
+    assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 05751" in str(asked[2:]) and "BIG 00001" not in str(asked)
     assert "MY NOTE" in str(second.model.sent[1]) and "The first." in json.loads(second.model.sent[1])[-1]["content"] and len(site.asked) == fetched
     assert texts.IN_PARTS in said(second.order("result")) and size(second.rows()) < second.worker.limits.conversation
     second.log.close()

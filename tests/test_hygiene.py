@@ -192,15 +192,21 @@ def _exe_mode_violations(root: Path) -> list[str]:
 def test_no_script_of_a_cluster_or_of_the_operator_uses_a_name_that_is_gone():
     """A method, function or argument that was removed while one caller stayed: these scripts run whole only
     on a cluster or at a site. Types that mypy finds wrong elsewhere in them are not judged here."""
+    from rosetta.config import Settings
+
     files = [str(p.relative_to(ROOT)) for d in (
         "scripts/openwebui", "scripts/ci", "scripts/gateway", "scripts/airgap", "charts/rosetta/files/openwebui")
         for p in sorted((ROOT / d).glob("*.py"))]
-    # acceptance.py imports its neighbours by their bare names.
+    # acceptance.py imports its neighbours by their bare names. Without the installed packages it takes half the time, but then it knows no
+    # setting of the agent, so the last lines ask for these, also in a program that a script holds as text.
     proc = subprocess.run(
-        [sys.executable, "-m", "mypy", "--cache-dir", os.devnull, "--follow-imports=silent", "--explicit-package-bases", *files],
+        [sys.executable, "-m", "mypy", "--cache-dir", os.devnull, "--follow-imports=silent", "--no-site-packages", "--explicit-package-bases", *files],
         cwd=ROOT, check=False, capture_output=True, text=True, env={**os.environ, "MYPYPATH": "src:scripts/openwebui"})
     assert re.search(rf"checked {len(files)} source files\)|no issues found in {len(files)} ", proc.stdout), proc.stdout + proc.stderr
     assert re.findall(r".*\[(?:attr-defined|name-defined|call-arg)\]", proc.stdout) == []
+    asked = {name for one in files if "load_settings()" in (text := (ROOT / one).read_text())
+             for name in re.findall(r"(?:\bload_settings\(\)|\bs)\.([a-z_]+)", text)}
+    assert "answer_timeout_s" in asked and {name for name in asked if not hasattr(Settings, name) and name not in Settings.model_fields} == set()
 
 
 def test_ci_lint_scope_shebang_and_exec_bit_agree_in_the_git_index():

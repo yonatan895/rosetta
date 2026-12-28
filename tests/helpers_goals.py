@@ -224,7 +224,7 @@ class Rig:
     async def rests(self, within_s: float = 20.0) -> str:
         """The state of the task once it is no longer at work."""
         async with asyncio.timeout(within_s):
-            while (state := state_of(self.rows())) == "works" or self.task in self.worker._at_work:
+            while self.task in self.worker._at_work or (state := state_of(self.rows())) == "works":
                 await asyncio.sleep(0.005)
         return state
 
