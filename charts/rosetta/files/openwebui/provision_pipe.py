@@ -29,11 +29,10 @@ ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback stor
 ACTION_SHA256 = "b50153f36a7f6a5ce610e8f22d806863c78fe4e537101059b1406a041167714f"
 # The menu of models as the Pipe reads it (docs_pipe.py MENU_ENV); the chart sets both for this container.
 MENU_ENV = "RAG_MENU"
-# The entry whose grants a menu entry takes over: who may ask at Rosetta - Medium may use each model.
+# The entry whose grants a menu entry gets when its row is made: who may ask at Rosetta - Medium may use each model.
 GRANTS_OF = f"{PIPE_ID}.standard"
-# In a row's meta: the grants this installer gave it last. While the row still has them, it follows GRANTS_OF; once a
-# run found others there, this is empty and the grants are an admin's for good.
-GIVEN = "mainframe_rag_grants"
+# In a row's meta: a note on its grants that this installer no longer keeps.
+OLD_NOTE = "mainframe_rag_grants"
 NOBODY = ("Notice: no group may use Rosetta \N{EN DASH} Medium or a model of the menu yet, so only admins see a model. Grant it "
           "(docs/deploy.md#owui-model-rows) and deploy again")
 MOUNT = Path("/opt/rosetta/openwebui")
@@ -227,31 +226,6 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
     return [*lines, PICKER_NOTICE] if pipe == "updated" else lines
 
 
-def _grants(row: dict) -> list[list[str]]:
-    """Who a row is granted to, in one order."""
-    return sorted([str(grant.get(part)) for part in ("principal_type", "principal_id", "permission")]
-                  for grant in row.get("access_grants") or [] if isinstance(grant, dict))
-
-
-def _grant_ids(row: dict) -> list[str]:
-    """Open WebUI gives each grant a new id at every write of a row's grants."""
-    return sorted(str(grant.get("id")) for grant in row.get("access_grants") or [] if isinstance(grant, dict))
-
-
-def _follows(row: dict) -> bool:
-    """Whether the row has the grants that this installer gave it, and not an admin's. A run that stopped has noted what
-    it was about to give: then the row has that, or still the very grants of before, by their ids. Without a grant
-    there is no id to tell an untouched row from one that an admin closed, so it stays closed."""
-    note, now = (row.get("meta") or {}).get(GIVEN), _grants(row)
-    if isinstance(note, list):  # as the first form of this installer noted it, also [] where it had given nothing
-        return bool(note) and now == note
-    if not isinstance(note, dict) or not note:
-        return False
-    if "next" not in note:
-        return now == note.get("grants")
-    return now == note["next"] or bool(now) and (now, _grant_ids(row)) == (note.get("grants"), note.get("ids"))
-
-
 def _model_rows(client: Client) -> dict[str, dict]:
     status, document = client.call("GET", "/api/v1/models/base")
     if status != 200 or not isinstance(document, list):
@@ -260,45 +234,40 @@ def _model_rows(client: Client) -> dict[str, dict]:
 
 
 def provision_menu(client: Client, menu: list[dict]) -> list[str]:
-    """Converge one row for each model of the menu: its name, that it is shown, whether it reads images, and the
-    grants of GRANTS_OF until an admin gives it others. No row is removed: a model that leaves the menu has no
-    entry, so its row is not shown, and has its grants when it comes back."""
+    """Converge one row for each model of the menu: its name, that it is shown, and whether it reads images. The call
+    that makes a row gives it the grants of GRANTS_OF, so none is made while nobody has those; from then on its grants
+    are an admin's, and no run writes them. No row is removed: a model that leaves the menu has no entry, so its row is
+    not shown, and has its grants when it comes back."""
     if not menu:
         return []
     rows = _model_rows(client)
-    source = _grants(rows.get(GRANTS_OF, {}))
+    grants = [{part: grant.get(part) for part in ("principal_type", "principal_id", "permission")}
+              for grant in rows.get(GRANTS_OF, {}).get("access_grants") or [] if isinstance(grant, dict)]
+    entries = {f"{PIPE_ID}.model.{one['id']}": one for one in menu}
+    waiting = [rid for rid in entries if rid not in rows and not grants]
     changed = 0
-    for one in menu:
-        rid = f"{PIPE_ID}.model.{one['id']}"
-        row = rows.get(rid)
-        meta = dict((row or {}).get("meta") or {})
-        follows = row is None or _follows(row)
-        want = {**meta, "hidden": meta.get("hidden") is True, GIVEN: {"grants": source} if follows else {},
+    for rid, one in entries.items():
+        if rid in waiting:
+            continue
+        row = rows.get(rid, {})
+        meta = row.get("meta") or {}
+        want = {**{key: value for key, value in meta.items() if key != OLD_NOTE}, "hidden": meta.get("hidden") is True,
                 "capabilities": {**(meta.get("capabilities") or {}), "vision": one["images"] is True}}
-        form = {"id": rid, "name": one["name"], "meta": want, "params": (row or {}).get("params") or {}}
-        grants = [dict(zip(("principal_type", "principal_id", "permission"), grant)) for grant in source]  # noqa: B905
-        writes = []
-        if row is None:
-            writes = [("create", {**form, "access_grants": grants})]
-        else:
-            # Open WebUI takes grants in a call of their own, so what is about to be given is noted before it.
-            if follows and _grants(row) != source:
-                note = {"grants": _grants(row), "ids": _grant_ids(row), "next": source}
-                writes = [("model/update", {**form, "meta": {**want, GIVEN: note}}),
-                          ("model/access/update", {"id": rid, "name": one["name"], "access_grants": grants})]
-            if writes or (row.get("name"), meta) != (one["name"], want):
-                writes.append(("model/update", form))
-        for path, body in writes:
-            status, _ = client.call("POST", f"/api/v1/models/{path}", body)
-            if status != 200:
-                raise ProvisionError(f"cannot write a model row of the menu (HTTP {status})")
-        changed += bool(writes)
+        if (row.get("name"), meta) == (one["name"], want):
+            continue
+        # Only the call that makes a row takes grants: an update names none and leaves those of the row alone.
+        form = {"id": rid, "name": one["name"], "meta": want, "params": row.get("params") or {}}
+        path, body = ("model/update", form) if row else ("create", {**form, "access_grants": grants})
+        status, _ = client.call("POST", f"/api/v1/models/{path}", body)
+        if status != 200:
+            raise ProvisionError(f"cannot write a model row of the menu (HTTP {status})")
+        changed += 1
     stored = _model_rows(client)
-    ids = [f"{PIPE_ID}.model.{one['id']}" for one in menu]
-    if any(stored.get(rid, {}).get("name") != one["name"] for rid, one in zip(ids, menu)):  # noqa: B905
+    if any(stored.get(rid, {}).get("name") != one["name"] for rid, one in entries.items() if rid not in waiting):
         raise ProvisionError("a model row of the menu is not as it was written")
-    lines = [f"model menu: {len(menu)} entries ({changed} written, {len(menu) - changed} unchanged)"]
-    return lines if any(_grants(stored[rid]) for rid in ids) else [*lines, NOBODY]
+    unchanged = len(menu) - changed - len(waiting)
+    lines = [f"model menu: {len(menu)} entries ({changed} written, {unchanged} unchanged)"]
+    return [*lines, NOBODY] if waiting else lines
 
 
 def _menu() -> list[dict]:
