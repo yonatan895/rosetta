@@ -6,7 +6,7 @@ repository in a pod of its own on the agent image, and is off by default. How to
 This document says what goes into a gateway's configuration file, what a gateway answers and logs, and its limits.
 
 One caller reaches a gateway: the agent, in its [tool research](deploy.md#owui-tool-research). Open WebUI has no way to one
-([ADR-0010](adr/0010-team-tools-on-open-webui.md#proposed-amendment-one-agent-no-team-model), decided 2026-12-27).
+([ADR-0010](adr/0010-team-tools-on-open-webui.md#amendment-accepted-2026-12-28-one-agent-no-team-model), decided 2026-12-27).
 
 <a id="caller-verification"></a>
 ## Who may call

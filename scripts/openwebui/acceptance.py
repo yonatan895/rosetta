@@ -840,7 +840,7 @@ class Acceptance:
             json.loads(kc_out("get", "deploy", "rag-agent", "-o", "json")),
             json.loads(kc_out("get", "deploy", "rag-openwebui", "-o", "json")),
             [checks.catalogue_line(logs_of(pod)) for pod in agents],
-            [m.get("id") for m in self.models("docs-user")])
+            self.listed("docs-user", "/api/models") or [])
 
     def paced_tools(self) -> bool:
         """After acceptance.sh operator tools-prepare, the operator keys and airgap:deploy (tool
