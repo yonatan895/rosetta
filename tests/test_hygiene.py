@@ -189,6 +189,20 @@ def _exe_mode_violations(root: Path) -> list[str]:
     return bad
 
 
+def test_no_script_of_a_cluster_or_of_the_operator_uses_a_name_that_is_gone():
+    """A method, function or argument that was removed while one caller stayed: these scripts run whole only
+    on a cluster or at a site. Types that mypy finds wrong elsewhere in them are not judged here."""
+    files = [str(p.relative_to(ROOT)) for d in (
+        "scripts/openwebui", "scripts/ci", "scripts/gateway", "scripts/airgap", "charts/rosetta/files/openwebui")
+        for p in sorted((ROOT / d).glob("*.py"))]
+    # acceptance.py imports its neighbours by their bare names.
+    proc = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", os.devnull, "--follow-imports=silent", "--explicit-package-bases", *files],
+        cwd=ROOT, check=False, capture_output=True, text=True, env={**os.environ, "MYPYPATH": "src:scripts/openwebui"})
+    assert re.search(rf"checked {len(files)} source files\)|no issues found in {len(files)} ", proc.stdout), proc.stdout + proc.stderr
+    assert re.findall(r".*\[(?:attr-defined|name-defined|call-arg)\]", proc.stdout) == []
+
+
 def test_ci_lint_scope_shebang_and_exec_bit_agree_in_the_git_index():
     assert _exe_mode_violations(ROOT) == []
 

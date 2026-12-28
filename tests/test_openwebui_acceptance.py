@@ -486,15 +486,8 @@ _CITED_CHAT = {"choices": [{"finish_reason": "stop", "message": {"content": "syn
                "citations": ["synthetic, p. 1"], "citations_inferred": False}
 
 
-@pytest.mark.parametrize("chat_status, chat_body, ok", [
-    (200, _CITED_CHAT, True),
-    (502, {"code": "upstream_error", "message": "answer failed"}, False),
-    (200, {**_CITED_CHAT, "citations": []}, False),
-    (200, {**_CITED_CHAT, "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]}, False),
-], ids=["answered", "upstream-error", "no-citations", "cut-off"])
-def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkeypatch, chat_status, chat_body, ok):
-    """The in-pod probe, run against a stand-in agent with no console mounted (every /ui path 404)."""
-    from tests.helpers_airgap import FakeHttpServer
+@pytest.fixture
+def acceptance(monkeypatch):
     monkeypatch.setenv("KIND_NAME", "unit")
     monkeypatch.setenv("APP_NS", "unit")
     # acceptance.py puts its directory on sys.path and imports bare checks/client: undo both at teardown.
@@ -504,7 +497,18 @@ def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkey
             monkeypatch.setitem(sys.modules, name, sys.modules[name])
         else:
             monkeypatch.delitem(sys.modules, name, raising=False)
-    acceptance = _load("acceptance")
+    return _load("acceptance")
+
+
+@pytest.mark.parametrize("chat_status, chat_body, ok", [
+    (200, _CITED_CHAT, True),
+    (502, {"code": "upstream_error", "message": "answer failed"}, False),
+    (200, {**_CITED_CHAT, "citations": []}, False),
+    (200, {**_CITED_CHAT, "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]}, False),
+], ids=["answered", "upstream-error", "no-citations", "cut-off"])
+def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkeypatch, acceptance, chat_status, chat_body, ok):
+    """The in-pod probe, run against a stand-in agent with no console mounted (every /ui path 404)."""
+    from tests.helpers_airgap import FakeHttpServer
 
     def respond(request):
         if (request["method"], request["path"]) == ("GET", "/healthz"):
@@ -2583,6 +2587,64 @@ def test_each_tool_turn_made_its_model_written_search_once_and_nothing_was_sent_
                 [*lines, _search_audit(good)], lines[1:], lines[:3],
                 [*lines, _search_audit("4d" * 32)], [_search_audit(good, "timeout"), *lines[1:]]):
         assert not checks.check_search_audit("\n".join(bad), good, failed).ok, bad
+
+
+def test_the_tool_research_phase_passes_from_the_model_list_to_the_audit_lines(tmp_path, monkeypatch, acceptance):
+    """The whole phase, with stand-ins for kubectl and for Open WebUI's session: each step that runs only
+    on a cluster is reached here once, and the first verdict gets the ids of the docs user's models."""
+    import hashlib
+    from unittest.mock import create_autospec
+
+    good, failed, user = "", "", TAGS[2]
+    agent = _deployment("agent", REQUEST_DEADLINE_S="270", TOOL_RESEARCH_ENABLED="true",
+                        TOOL_RESEARCH_TOOLS="dataset_read,manuals_search")
+    pods = {"items": [{"metadata": {"name": "rag-agent-0"}}]}
+    plain = {k: v for k, v in _turn(ledger=False, progress=[]).items()
+             if k not in ("tool_research", "observations", "observation_outcomes")}
+    broken = _turn(progress=_turn()["progress"][:1], max_gap_s=0.9, error_frames=1, content_chars=0, finish=None,
+                   error_code=checks.STREAM_FAILURE["code"],
+                   error_message_sha256=hashlib.sha256(checks.STREAM_FAILURE["message"].encode()).hexdigest())
+
+    def probed(args) -> dict:
+        nonlocal good, failed
+        if args["mode"] != "tool":
+            return {**plain, "research_searches": 1} if args["mode"] == "research" else plain
+        if PLANNER["paced_fault_marker"] in args["question"]:
+            failed = args["tag"]
+            return broken
+        good = args["tag"]
+        return _turn()
+
+    def kc(*args, **_):
+        if args[:2] == ("exec", "deploy/vllm-mock"):
+            out = json.dumps(PLANNER)
+        elif args[:3] == ("exec", "-i", acceptance.ZOS_CLIENT):
+            out = "STREAM_PROBE " + json.dumps(probed(json.loads(args[-1])))
+        elif args[0] == "logs":
+            out = "\n".join([_catalogue(), *([_search_audit(good), _search_audit(user)] if good else [])])
+        else:
+            out = json.dumps({"rag-agent": agent, "rag-openwebui": _deployment("openwebui", RAG_TOOL_RESEARCH="true"),
+                              "-l": pods}[args[2]])
+        return subprocess.CompletedProcess(args, 0, out.encode(), b"")
+
+    def chat(_user, _model, text, watch, **_):
+        fails = PLANNER["paced_fault_marker"] in text
+        shown = [*checks.pipe_step_texts(checks.TOOL_FAILED_STEPS), checks.PIPE_FAILED] if fails else _statuses()
+        watch.update(polls=[(3.0, shown[:-1]), (249.0, shown)],
+                     content_sha256=hashlib.sha256(checks.PIPE_FAILURE_TEXT.encode()).hexdigest())
+        return _saved(source_chips=0) if fails else _saved()
+
+    run = acceptance.Acceptance(str(tmp_path))
+    run._session = create_autospec(client.Session, instance=True)
+    run._session.login.return_value = {"signed_in": True}
+    run._session.api.return_value = (200, {"data": [{"id": i, "name": "shown"} for i in checks.DOCS_MODELS]})
+    run._session.chat.side_effect = chat
+    monkeypatch.setattr(acceptance, "kc", kc)
+    assert run.paced_tools(), [v.as_json() for v in run.verdicts if not v.ok]
+    names = [v.name for v in run.verdicts]
+    assert names[2] == "tool-research-on" and names[-3:] == [
+        "paced-agent-tool-failed", "paced-owui-tool-failed", "paced-tool-audit"] and failed not in ("", good)
+    run._session.api.assert_called_once_with("docs-user", "GET", "/api/models")
 
 
 def test_client_hands_the_saved_statuses_to_the_caller_and_keeps_them_out_of_its_result(tmp_path, monkeypatch):
