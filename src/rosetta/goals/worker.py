@@ -107,8 +107,7 @@ class Worker:
         return {name: place for name, place in config.job_systems(groups).items() if place in config.programs} if config else {}
 
     def _where(self, rows: Sequence[Row]) -> tuple[str, ...]:
-        """The system of a task by its name in the systems file now, with the account with which it began; none where that is there no more, and
-        several where a row of an earlier release does not say which it was."""
+        """The system of a task by its name in the systems file now, with the account with which it began; none where that is there no more."""
         config = self.sources.settings.several_systems()
         return config.known(rows[0].body["system"]) if config else ()
 
@@ -223,7 +222,7 @@ class Worker:
         else:
             fits = here if order.action == "delete" or live != here[:1] else live
         if not fits:
-            return (here[0], None) if here else ("", _said(texts.NO_TASK_HERE))
+            return ((here or order.among)[0], None) if here or order.among else ("", _said(texts.NO_TASK_HERE))
         if len(fits) == 1 and fits[0] in mine and (fits[0] in here or not order.among) or order.action in ("result", "context"):
             return fits[0], None
         lines = {"steer": "/steer {}: <your words>"}.get(order.action, f"/{order.action} {{}}")
@@ -449,10 +448,19 @@ class Worker:
             last = {task: row.at for task, row in self.log.all(*LAST)}  # the newest of each
             old = [task for task, at in last.items() if self.log.clock() - at > self.limits.keep_days * DAY_S and task not in self._at_work]
             self._drop(old)
+            self._drop_first_form()
             left, wait = await self._delete_left()
             log.info(json_log("goals", "tidy", dropped=len(old), left=left))
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._left.wait(), wait)
+
+    def _drop_first_form(self) -> None:
+        """The same rule for the tasks of an earlier release, all at once: nobody can delete one of them from here."""
+        try:
+            if self.log.drop_first_form(self.limits.keep_days * DAY_S):
+                log.info(json_log("goals", "earlier_store_removed"))
+        except (sqlite3.Error, OSError) as fault:  # it stays, and nothing waits for it
+            log.warning(json_log("goals", "earlier_store_not_read", error=error_type(fault)))
 
     async def _delete_left(self) -> tuple[int, float]:
         """Delete what runs left for which no task waits. How many of them are not known to be gone, a system that did not name them all as one more,

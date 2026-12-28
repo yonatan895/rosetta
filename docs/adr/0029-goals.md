@@ -93,6 +93,9 @@ run on the same data does the same; the page says so. Each run has new data sets
 
 The store holds goals, programs, passages of manuals and what was read of the site (with decision 11 whole files), on the worker's claim. A task goes 30 days after its last order, or when its owner deletes it.
 
+A new form of the rows gets a store of its own, and no code reads the rows of another form (decided 2026-12-28 by the coordinator under the maintainer's delegation): translated wrongly, a plan could turn a decision of its user around. *The price:* a task does not
+go on in a release with another form ([what an operator does](../deploy.md#goals-earlier)). One lock for all forms lets one worker at a time have the claim.
+
 ## Rejected
 
 - **A shell in a closed box, with copies of the site's files.** Typed tools that can run a program do as well in the studies we know, names with `$` break in a shell, and a copy

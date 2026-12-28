@@ -154,10 +154,9 @@ class ZosSystems:
         return f"{bare(name)}{AS}{one.id}" if one else name
 
     def known(self, kept: str) -> tuple[str, ...]:
-        """The names that the file has now for the system of a stored row: one, or none where that account is there no more. A row of an earlier
-        release says no account. It is that of the only entry with the system; with several nobody knows which, and these are all of them."""
+        """The name that the file has now for the system of a stored row, none where that account is there no more."""
         system, _, entry = kept.partition(AS)
-        return tuple(self._name(system, one) for one in self.connectors if system in one.systems and entry in ("", one.id))
+        return tuple(self._name(system, one) for one in self.connectors if system in one.systems and one.id == entry)
 
     def permitted(self, groups: Collection[str]) -> Mapping[str, str]:
         """The systems a user in `groups` may ask about, in the file's order, as this user names them, each with

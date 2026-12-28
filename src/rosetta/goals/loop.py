@@ -168,8 +168,7 @@ def broken_off(rows: Sequence[Row]) -> list[tuple[str, Message]]:
 
 
 def cached_of(rows: Sequence[Row]) -> int:
-    """What the server took from its cache, over all model calls of the goal: never more than was sent, and nothing where it did not say it. A row
-    of an earlier release says it nowhere, because there "not said" and 0 were the same."""
+    """What the server took from its cache, over all model calls of the goal: never more than was sent, and nothing where it did not say it."""
     return sum(min(one.get("from_cache", 0), one["in"]) for one in of(rows, "used"))
 
 

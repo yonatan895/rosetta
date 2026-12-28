@@ -234,7 +234,9 @@ NO_SUCH_TEST: Final = 'Nothing was done: this task has no test "{name}". Its tes
 TOO_FEW: Final = "Nothing was done: no test would stay. Say in words what is wrong with them."
 NOTHING_SAID: Final = "Nothing was done: write behind `/steer` what the task should know or do."
 NOTHING_TO_RESUME: Final = "It has ended, so there is nothing to take up again. To have more done, write `/steer` and what you want."
-NO_TASK: Final = "Nothing was done: there is no task {code} of yours. A task is kept for {days} days after its user's last order."
+# decided 2026-12-28 by the coordinator under the maintainer's delegation
+NO_TASK: Final = ("Nothing was done: there is no task {code} of yours here. A task is kept for {days} days after its user's last order. One that was started under an "
+                  "earlier release of Rosetta can't go on in this one: give its goal again with `/goal`.")
 NO_TASK_HERE: Final = "Nothing was done: this chat shows no task of yours that this could mean. `/tasks` lists all that you have."
 SOMEBODYS: Final = "a task of somebody else"
 WHICH_TASK: Final = "Which task? Nothing was done, because this can mean more than one. Write one of these lines:"

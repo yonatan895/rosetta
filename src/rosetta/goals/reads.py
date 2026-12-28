@@ -118,7 +118,7 @@ class Sources:
         return frozenset(["manuals", *live])
 
     def known(self, source: str) -> frozenset[str]:
-        """The source of a stored read as `permitted` names it now; all that it could be, where the row does not say the account."""
+        """The source of a stored read as `permitted` names it now, or as it stands there where that account is there no more."""
         name, _, system = source.partition(" ")
         config = self.settings.several_systems()
         there = config.known(system) if config and system else ()
