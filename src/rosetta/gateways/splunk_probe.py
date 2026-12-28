@@ -42,7 +42,7 @@ CHECKS: tuple[str, ...] = (
     "splunk.search_prefix",
     "splunk.composed_search",
 )
-# Run only when a template is offered to the agent's caller (ADR-0017 S13), so a configuration
+# Run only when a template is offered to the agent (ADR-0017 S13), so a configuration
 # with none keeps its receipt.
 AGENT_CHECK = "splunk.agent_templates"
 # Run only when the SMF 30 site names are set: the last day holds at least one step end, so an empty
@@ -51,7 +51,7 @@ STEP_ENDS_CHECK = "splunk.smf_step_ends"
 # The pause between two examples: the probe shares the token user's search quota.
 EXAMPLE_PACE_S = 1.0
 CONTROL_QUERY = "| makeresults count=1"
-_PRINCIPAL = Principal(sub="site-probe", groups=frozenset())
+_PRINCIPAL = Principal(sub="site-probe")
 
 
 def _clean(value: object) -> object:

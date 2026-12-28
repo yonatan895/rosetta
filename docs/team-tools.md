@@ -5,48 +5,17 @@ repository in a pod of its own on the agent image, and is off by default. How to
 [Splunk](deploy.md#splunk-gateway-deploy) or the [GitLab](deploy.md#gitlab-gateway-deploy) gateway on, step by step, is in deploy.md.
 This document says what goes into a gateway's configuration file, what a gateway answers and logs, and its limits.
 
-Two callers reach a gateway: a Team model in Open WebUI, for the signed-in user, and the agent's
-[tool research](deploy.md#owui-tool-research). [ADR-0011](adr/0011-gateway-caller-classes.md) decides who may call.
+One caller reaches a gateway: the agent, in its [tool research](deploy.md#owui-tool-research). Open WebUI has no way to one
+([ADR-0010](adr/0010-team-tools-on-open-webui.md#amendment-accepted-2026-12-28-one-agent-no-team-model), decided 2026-12-27).
 
 <a id="caller-verification"></a>
 ## Who may call
 
-Every gateway checks its caller itself; the `X-OpenWebUI-*` headers authorize nobody. A Team model calls in the mode that
-`SPLUNK_GATEWAY_AUTH_MODE` or `GITLAB_GATEWAY_AUTH_MODE` sets; the agent has a secret of its own.
-
-**Mode `oidc`** (the default): each call carries the user's token from the identity provider, and the gateway checks its
-signature, issuer, audience, expiry and groups. Its settings are the `auth` section of the configuration file:
-
-| Key | Default | What it is |
-|---|---|---|
-| `issuer`, `audience` | required | Exactly as the provider writes them; a token for more than one audience is refused |
-| `jwks_url` | required | The https address of the provider's public keys. `jwks_file` would name a file instead, but the deployed pod has no place for one |
-| `allowed_groups` | required | The user must be in one of these groups |
-| `group_claim` | `groups` | The claim that names the groups |
-| `accepted_audiences` | none | Further names of this same gateway, such as an AD FS resource URI. Never Open WebUI's own client: every token issued to it would then open the gateway |
-| `algorithms` | `["RS256"]` | Or `ES256` |
-| `leeway_s` | 30 | Difference of clocks that is allowed, at most 300 |
-| `jwks_ttl_s`, `jwks_min_refetch_s`, `jwks_max_stale_s`, `jwks_timeout_s` | 300, 30, 3600, 5 | Seconds until the keys are fetched again; shortest pause between two fetches; how long the last keys stay valid while the provider does not answer; time for one fetch |
-
-While the identity provider does not answer, users go on for `jwks_max_stale_s`; then every call is refused. A key that the
-provider withdrew stops working at the next fetch that succeeds.
-
-The optional `token_exchange` section has the gateway exchange the user's token at the provider for one made for it, by RFC 8693; the
-on-behalf-of flow of AD FS is a different one and does not work. Its keys: `token_endpoint` (https), `client_id`, `audience`, `client_secret_env` (`SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET` or `GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET`), and if needed
-`subject_token_type`, `requested_token_type` and `timeout_s` (5).
-
-| Answer | HTTP | Why |
-|---|---|---|
-| `unauthenticated`: "authentication is required" | 401 | No token, a wrong one, no keys from the provider, or a failed exchange |
-| `token_expired`: "the token has expired" | 401 | The user has to sign in again |
-| `forbidden`: "the caller is not authorized for this tool" | 403 | The user is in none of `allowed_groups` |
+Each call carries the agent's secret, of the Secret that `TOOL_RESEARCH_SPLUNK_SECRET` or `TOOL_RESEARCH_GITLAB_SECRET` names. Any other
+caller gets HTTP 401 with `unauthenticated`: "authentication is required". Which person may ask is decided before that, by the agent, from the
+[group list](deploy.md#tool-groups) of the source; the gateway gets a tag of the person and no name, and refuses a call without one.
 
 The log has one line for each call, `{"action": "tool_auth", "gateway", "sub", "decision"}`, whose `decision` is `allow` or the code.
-`{"action": "tool_auth_jwks_stale", "gateway", "age_s"}` says that the provider does not answer and older keys are in use.
-
-<a id="service-bearer"></a>
-**Mode `bearer`:** Open WebUI sends one shared secret for all users. All users are then one caller, for rates and for searches at once,
-and the log names nobody: only the chats kept in Open WebUI show who asked. [deploy.md](deploy.md#splunk-gateway-deploy) compares the two modes.
 
 <a id="gateway-runtime"></a>
 ## What every gateway does
@@ -58,9 +27,7 @@ and the log names nobody: only the chats kept in Open WebUI show who asked. [dep
 
 | Key | Splunk | GitLab | What it limits |
 |---|---|---|---|
-| `rate_per_minute` | 30; in mode `bearer` 60 | 30; in mode `bearer` 120 | Calls of one user in 60 seconds |
-| `max_concurrent_per_user` | 1; in mode `bearer` 3 | 1; in mode `bearer` 4 | Calls of one user at once |
-| `max_concurrent_total`, `rate_per_minute_total` | 3, 60 | none | The same for all users together |
+| `max_concurrent_total`, `rate_per_minute_total` | 3, 60 | none; the agent's own hold | Calls at once, and in 60 seconds, for all users together |
 | `tool_timeout_s` | 60 | 30 | Seconds for one call, waiting included |
 | `max_result_bytes`, `max_field_chars` | 64 KiB, 4096 | 128 KiB, 32768 | One answer, and one value in it |
 | `max_rows` | 200 | 200 | Rows of one answer |
@@ -94,9 +61,10 @@ half its time and is then `busy`. The agent states in the header `X-Rag-Time-Lef
 - `cause` stands on a failed call to the backend: `not_connected`, `timeout`, `broken` (cut off after the request), `status` (an HTTP status), and for Splunk also `rate` (HTTP 429), `overloaded` (503), `search_quota` or `disk_quota` (its limits),
   `rpc_error` or `search_error`.
 - `tries` and `pause_ms` stand on a Splunk search that was turned away before it ran and was sent again, up to three times.
-- `sub_hash` stands for the caller. Splunk searches carry it in a comment, so this line tells who ran a search. In mode `bearer` it is the same for everybody. For the agent's calls it is the start of the `audit_tag` in the agent's `live_fetch` line.
+- `sub_hash` stands for the caller. Splunk searches carry it in a comment, so this line tells who ran a search. It is the start of the `audit_tag` in the agent's `live_fetch` line.
 
-**The file,** `GATEWAY_CONFIG_FILE` in the pod, is one JSON object: `gateway`, `auth`, `token_exchange`, `limits` and `backend`. An unknown key or a wrong value
+**The file,** `GATEWAY_CONFIG_FILE` in the pod, is one JSON object: `gateway`, `limits` and `backend`. What an earlier release read beside them (`auth`, `token_exchange`, `limits.rate_per_minute`,
+`limits.max_concurrent_per_user`) is taken and not read. Another unknown key or a wrong value
 stops the start with a message that names the key and never the value. Secrets do not belong in it.
 
 <a id="gitlab-gateway"></a>
@@ -125,19 +93,16 @@ The `backend` section:
 | `max_response_bytes`, `max_file_bytes` | 1 MiB | Larger answers and files are `upstream_too_large` |
 | `max_job_log_read_bytes`, `max_job_log_read_s` | 64 MiB, 20 | How much of a job log is read, and for how long, less than `tool_timeout_s` |
 
-**Tools,** all read-only: `list_projects`, `get_project`, `list_repository_tree`, `read_file`, `search_code`, `list_commits`, `list_merge_requests`,
-`get_merge_request`, `get_merge_request_diffs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_pipelines`, `list_pipeline_jobs` and `read_job_log`. The agent gets
-`read_file`, `read_job_log`, `search_code`, `list_repository_tree` (one directory), `list_pipelines`, `list_pipeline_jobs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_commits`,
-`list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` and `list_projects` only.
+**Tools,** all read-only: `read_file`, `read_job_log`, `search_code`, `list_repository_tree` (one directory), `list_pipelines`, `list_pipeline_jobs`, `list_issues`,
+`get_issue`, `list_issue_notes`, `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` and `list_projects`.
 
 - A list that leaves rows out ends with `[gateway: <n> more <rows> not shown; call <tool> again with start=<s> and the other arguments unchanged]`. Past the last page it can read, it says that the
-  request must be narrowed. Only `list_projects` does not say so: it shows one page of each group, the last active projects first; ask for more with `page` or `search`.
-- `list_issue_notes` shows internal notes too, and GitLab's own notes (changes of labels and states) only with `include_system`.
-- **For the agent** (proposed) the three issue tools leave out confidential issues, also when one is asked for by its number, internal comments and GitLab's own notes, and put `[e-mail address]` in the place of
-  an address. Its `list_issues` finds issues in every state unless one is named, newest first, and has `order_by`. The Team model's tools show confidential issues, as the token's role may see them.
-- **For the agent** (proposed) `list_commits` also takes `since` and `until` and gives no names of people. `list_merge_requests` finds them in every state unless one is named, and also takes
-  `target_branch`, `order_by`, or `commit` (the merge request a commit came by; with it only `state` and `target_branch`). Each file of `get_merge_request_diffs` says whether GitLab or the gateway cut it. The Team model's tools have none of this.
-- **For the agent** (proposed) `list_projects` gives one list over all groups, at most 100 projects of each, with `start` in place of `page`: the path, name, first 200 characters of the description, default
+  request must be narrowed.
+- The three issue tools (proposed) leave out confidential issues, also when one is asked for by its number, internal comments and GitLab's own notes, and put `[e-mail address]` in the place of
+  an address. `list_issues` finds issues in every state unless one is named, newest first, and has `order_by`.
+- `list_commits` (proposed) takes `since` and `until` and gives no names of people. `list_merge_requests` finds them in every state unless one is named, and takes
+  `target_branch`, `order_by`, or `commit` (the merge request a commit came by; with it only `state` and `target_branch`). Each file of `get_merge_request_diffs` says whether GitLab or the gateway cut it.
+- `list_projects` (proposed) gives one list over all groups, at most 100 projects of each: the path, name, first 200 characters of the description, default
   branch, last activity and whether it is archived. GitLab matches words of three or more letters, all of them, as parts of the name, the last part of the path or the description.
 - `read_job_log` shows the end of the log, by default up to half of `max_result_bytes`, and never fails for the log's size. The first line says how much of the log
   before it is left out, or that reading stopped before the end.
@@ -259,8 +224,8 @@ Definitions are read only at the start: after a macro changed in Splunk, restart
 <a id="splunk-agent-caller"></a>
 ### Searches for the agent
 
-With `splunk_search` in the [tool research](deploy.md#owui-tool-research) the agent calls the gateway as a second caller, with the secret of `TOOL_RESEARCH_SPLUNK_SECRET`. It gets the searches over SMF records, the templates [marked for it](#splunk-agent-templates)
-and, once set up, the [general search](#splunk-explore); a Team model never gets the SMF searches. Each call carries a tag of the asking user, which Splunk sees as `sub_hash`. A call without one is refused.
+With `splunk_search` in the [tool research](deploy.md#owui-tool-research) the agent gets the searches over SMF records, the templates [marked for it](#splunk-agent-templates)
+and, once set up, the [general search](#splunk-explore). Each call carries a tag of the asking user, which Splunk sees as `sub_hash`. A call without one is refused.
 
 The searches of an [investigation](agent.md#investigation) start only while one more place stays free beside them; with `limits.max_concurrent_total` 1 they are always `busy`.
 
@@ -282,7 +247,7 @@ system tasks, and the step and program of the job. SMF 14 and 15 records hold th
 **When a search over SMF 30 finds nothing,** the gateway asks for any step end of the last day, unless it found one in the last ten minutes. When there is none, the answer says that the names or the SMF feed need a check; when it could not ask, the answer says that.
 
 <a id="splunk-agent-templates"></a>
-**Templates for the agent** have `"offer_to_agent": true`; every member of `SPLUNK_TOOL_GROUPS` can then read what they return. The Team model sees every template, marked or not. A marked template needs:
+**Templates for the agent** have `"offer_to_agent": true`; every member of `SPLUNK_TOOL_GROUPS` can then read what they return. A template without it is checked at the start and offered to nobody. A marked template needs:
 - `example`, a set of arguments with `earliest` and `latest`, which the site probe runs;
 - a `description` of up to 300 characters and descriptions of its parameters of up to 120, printable ASCII without backtick, angle or square bracket;
 - at most 6 parameters, none of type `index`, an `enum` with at most 64 values, and no `index_param`;

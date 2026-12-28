@@ -2343,9 +2343,12 @@ SPLUNK_KEYS = {
 }
 SPLUNK_CA = "-----BEGIN CERTIFICATE-----\nU1BMVU5LLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
 SPLUNK_MOUNT = "/etc/mainframe-rag/splunk-gateway"
+SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
+                "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
+SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
 
 
-def _splunk_config(mode: str = "bearer", **backend) -> str:
+def _splunk_config(**backend) -> str:
     """A gateway configuration in the documented shape (team-tools.md), synthetic names."""
     cfg = {
         "gateway": "splunk",
@@ -2362,40 +2365,35 @@ def _splunk_config(mode: str = "bearer", **backend) -> str:
             **backend,
         },
     }
-    if mode == "oidc":
-        cfg["auth"] = {
-            "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:splunk",
-            "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
-        }
-        cfg["token_exchange"] = {
-            "token_endpoint": "https://idp.example.test/token", "client_id": "c", "audience": "urn:team-tools:splunk",
-            "client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET",
-        }
     return json.dumps(cfg, indent=2)
 
 
-def _splunk_values(mode: str = "bearer", splunk: dict | None = None, **top) -> dict:
-    """The Splunk gateway on, for every sign-in role, with a Team model."""
-    values = {**json.loads(json.dumps(OWUI_ON)), **_live_source_values()}
-    values["models"] = {"reasoning": {"baseUrl": "https://litellm.example.invalid/v1", "model": "reasoning-test"}}
-    values["gateway"] = {"apiKeySecretName": "gw-keys"}
-    values["teamTools"] = {
-        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 4443}},
-        "splunk": {
-            "enabled": True, "authMode": mode, "secretName": "splunk-gw",
-            "config": _splunk_config(mode), "caBundle": SPLUNK_CA,
-            "splunkEgress": {"cidrs": ["203.0.113.10/32"], "port": 8089},
-            "idpEgress": {"cidrs": ["192.0.2.64/26"], "port": 443},
-            **(splunk or {}),
-        },
-    }
-    for key, val in top.items():
-        values[key] = val
-    return values
+def _splunk_values(splunk: dict | None = None, tools: tuple[str, ...] | None = None, splunk_tool: dict | None = None,
+                   **top) -> dict:
+    """The Splunk gateway on for every sign-in and admin role, and the mode on with the manuals search and
+    (while the gateway is on) the Splunk search listed: the entry's Secrets, the agent's own gateway
+    Secret and the SMF 30 site names. `splunk_tool` replaces the toolResearch.splunk block."""
+    team = {"enabled": True, "secretName": "splunk-gw", "config": _splunk_config(), "caBundle": SPLUNK_CA,
+            "splunkEgress": {"cidrs": ["203.0.113.10/32"], "port": 8089}, **(splunk or {})}
+    if tools is None:
+        tools = ("manuals_search", "splunk_search") if team["enabled"] else ("manuals_search",)
+    return {
+        **json.loads(json.dumps(OWUI_ON)), **_live_source_values(),
+        "models": {"reasoning": {"baseUrl": "https://litellm.example.invalid/v1", "model": "reasoning-test"}},
+        "gateway": {"apiKeySecretName": "gw-keys"},
+        "teamTools": {"splunk": team},
+        "toolResearch": {
+            "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
+            "auditKey": {"secretName": "rag-tools-audit"},
+            "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": True}
+            if splunk_tool is None else {"pacedCheck": True, **splunk_tool}},
+        # ADR-0017 D6: an operation deadline above 300 s and, with the paced-check record, below the
+        # route timeout.
+        "requestDeadlineSeconds": 301, "route": {**OWUI_ON.get("route", {}), "timeoutSeconds": 600}, **top}
 
 
-def _splunk(chart, mode="bearer", splunk=None, **top):
-    return run_new_template(_splunk_values(mode, splunk, **top), chart=chart)
+def _splunk(chart, splunk=None, **more):
+    return run_new_template(_splunk_values(splunk, **more), chart=chart)
 
 
 def _splunk_render(chart, values):
@@ -2410,32 +2408,20 @@ def _expand_k8s_env(value: str, env: dict) -> str:
                   lambda m: "$" if m.group(0) == "$$" else env.get(m.group(1), m.group(0)), value)
 
 
-def test_team_tools_off_by_default_change_nothing(owui_chart):
-    """Default off: an explicit off render equals the default, Open WebUI keeps its
-    tool servers and model connections off, and nothing names a gateway."""
-    default = _owui(owui_chart)
-    off = _owui(owui_chart, {"teamTools": {"splunk": {"enabled": False}}})
-    assert off == default
-    env = env_map(default["Deployment", "rag-openwebui"], "openwebui")
-    assert env["ENABLE_OPENAI_API"]["value"] == "false"
-    assert env["ENABLE_TOOL_SERVERS"]["value"] == "false"
-    assert env["ENABLE_TOOLS"]["value"] == "false"
-    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS",
-                 "ROSETTA_TEAM_MODEL_KEY"):
-        assert name not in env
-    assert not any("splunk" in name for _, name in default)
-    # The gateway's inputs alone, while it is off, render nothing either.
-    inputs = _splunk_values(splunk={"enabled": False})
-    assert _splunk_render(owui_chart, inputs).stdout == _splunk_render(owui_chart, json.loads(json.dumps({**OWUI_ON, **_live_source_values(), "models": inputs["models"], "gateway": inputs["gateway"]}))).stdout
-
-
-def test_splunk_gateway_enabled_adds_its_objects_and_only_touches_open_webui(owui_chart):
-    on = _splunk(owui_chart)
-    off = run_new_template(merge_values(_splunk_values(splunk={"enabled": False}), {}), chart=owui_chart)
-    assert set(on) - set(off) == SPLUNK_KEYS
-    changed = {key for key, doc in off.items() if on[key] != doc}
-    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui"),
-                       ("ConfigMap", "rag-openwebui-pipe")}
+def test_a_gateway_that_is_off_changes_nothing(owui_chart):
+    """Default off, and the inputs of both gateways, the agent's Secrets for them and the SMF site names
+    render nothing while they are off, with the mode on or off (the paced-check record, which also lifts
+    the mode deadline's bound, renders whenever it is set)."""
+    assert not any("gateway" in name for _, name in _owui(owui_chart))
+    for enabled in (True, False):
+        values = _gitlab_values({"enabled": False})
+        values["toolResearch"] |= {"enabled": enabled, "tools": ["manuals_search"] if enabled else []}
+        named = _splunk_render(owui_chart, values)
+        del values["teamTools"], values["toolResearch"]["gitlab"]
+        values["toolResearch"]["splunk"] = {"pacedCheck": True}
+        bare = _splunk_render(owui_chart, values)
+        assert named.returncode == bare.returncode == 0, named.stderr + bare.stderr
+        assert named.stdout == bare.stdout and "agent-secret" not in named.stdout
 
 
 def test_splunk_gateway_workload_contract(owui_chart):
@@ -2456,19 +2442,18 @@ def test_splunk_gateway_workload_contract(owui_chart):
         assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
     env = env_map(dep, "gateway")
     assert env["GATEWAY_CONFIG_FILE"]["value"] == f"{SPLUNK_MOUNT}/config.json"
-    assert env["SPLUNK_AUTH_MODE"]["value"] == "bearer"
     # Secret references only, never values.
     assert env["SPLUNK_MCP_TOKEN"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "splunk-mcp-token"}}
-    assert env["SPLUNK_GATEWAY_BEARER_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
-    assert "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" not in env
-    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE", "SPLUNK_AUTH_MODE"}
+    assert env["SPLUNK_GATEWAY_AGENT_SECRET"]["valueFrom"] == SPLUNK_AGENT_REF
+    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE", "SPLUNK_SMF_NAMES_FILE"}
     mounts = {m["name"]: m for m in c["volumeMounts"]}
     assert mounts["config"] == {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True}
     assert mounts["tmp"]["mountPath"] == "/tmp"
     _assert_app_read_only_paths(pod, "gateway", {"/tmp"})
     cm = docs["ConfigMap", "rag-splunk-gateway"]
     # The site's files reach the pod byte for byte.
-    assert cm["data"] == {"config.json": _splunk_config(), "ca-bundle.crt": SPLUNK_CA}
+    assert cm["data"] == {"config.json": _splunk_config(), "ca-bundle.crt": SPLUNK_CA,
+                          "smf.json": json.dumps({"smf30": SPLUNK_SMF30}, sort_keys=True, separators=(",", ":"))}
     assert json.loads(cm["data"]["config.json"])["backend"]["ca_file"] == f"{SPLUNK_MOUNT}/ca-bundle.crt"
     svc = docs["Service", "rag-splunk-gateway"]["spec"]
     assert svc["type"] == "ClusterIP" and svc["selector"] == {"app": "rag-splunk-gateway"}
@@ -2483,94 +2468,23 @@ def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
     assert len(sums) == 3
 
 
-def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
-    """ADR-0010 TD1/TD3/TD8: one LiteLLM connection limited to the reasoning model with Open
-    WebUI's own key (ADR-0014 D6); the gateway as an MCP tool server, bearer from the Secret
-    via kubelet expansion, admin-only until tool_grants.py fills its grants; task model empty,
-    tools off."""
-    docs = _splunk(owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["ENABLE_OPENAI_API"]["value"] == "true"
-    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
-    assert env["ENABLE_TOOLS"]["value"] == "false"
-    assert env["ENABLE_OLLAMA_API"]["value"] == "false"
-    assert env["OPENAI_API_BASE_URLS"]["value"] == "https://litellm.example.invalid/v1"
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-    for name in ("TASK_MODEL", "TASK_MODEL_EXTERNAL"):
-        assert env[name]["value"] == ""
-    for name in ("ENABLE_TITLE_GENERATION", "ENABLE_TAGS_GENERATION", "ENABLE_FOLLOW_UP_GENERATION",
-                 "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_SEARCH_QUERY_GENERATION",
-                 "ENABLE_RETRIEVAL_QUERY_GENERATION"):
-        assert env[name]["value"] == "false", name
-    assert env["ROSETTA_SPLUNK_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    # Kubelet expands $(NAME) only for a variable defined earlier in the list.
-    assert order.index("ROSETTA_SPLUNK_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
-    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
-    secret = "0123456789abcdef" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_SPLUNK_GATEWAY_KEY": secret}))
-    assert conn == {
-        "type": "mcp", "url": "http://rag-splunk-gateway:8080/mcp", "path": "",
-        "auth_type": "bearer", "key": secret,
-        "config": {"enable": True, "access_grants": []},
-        "info": {"id": "splunk", "name": "Splunk",
-                 "description": "Read-only Splunk searches from site templates (team gateway)"},
-    }
-    assert secret not in raw
-    # Only the Open WebUI container gets the credentials; the purge sidecar none.
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_SPLUNK_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
-
-
-def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_chart):
-    """ADR-0010 TD3: the shared key never reaches Open WebUI."""
-    docs = _splunk(owui_chart, gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
-    env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    agent = env_map(docs["Deployment", "rag-agent"], "agent")
-    assert agent["LLM_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "api-key"}
-
-
-def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
-    docs = _splunk(owui_chart, mode="oidc")
-    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in owui
-    gw = env_map(docs["Deployment", "rag-splunk-gateway"], "gateway")
-    assert gw["SPLUNK_AUTH_MODE"]["value"] == "oidc"
-    assert "SPLUNK_GATEWAY_BEARER_SECRET" not in gw
-    assert gw["SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"]["valueFrom"] == {"secretKeyRef": {
-        "name": "splunk-gw", "key": "token-exchange-client-secret", "optional": True}}
-    policy = docs["NetworkPolicy", "rag-splunk-gateway"]
-    assert _owui_egress_allows(policy, "ns", {}, "192.0.2.70", "TCP", 443)
-    bearer = _splunk(owui_chart)["NetworkPolicy", "rag-splunk-gateway"]
-    assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
-
-
-def test_splunk_gateway_policies_admit_open_webui_only_and_reach_splunk_only(owui_chart):
+def test_splunk_gateway_policies_admit_the_agent_only_and_reach_splunk_only(owui_chart):
     docs = _splunk(owui_chart)
     gw = docs["NetworkPolicy", "rag-splunk-gateway"]
     assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-splunk-gateway"}}
     assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
-    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
-    for labels in ({"app": "rag-agent"}, {"app": "rag-feedback"}, {}):
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-feedback"}, {}):
         assert not policy_allows(gw, "ns", {}, 8080, labels)
-    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
     assert _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 8089)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.11", "TCP", 8089)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "198.51.100.1", "TCP", 4443)
     owui = docs["NetworkPolicy", "rag-openwebui"]
-    assert _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
-    assert _owui_egress_allows(owui, "ns", {}, "198.51.100.1", "TCP", 4443)
+    assert not _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {}, "198.51.100.1", "TCP", 4443)
     assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.10", "TCP", 8089)
-    # Rendered whatever networkPolicy.enabled says: it is the gateway's ingress control.
-    off = _splunk(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
-    assert ("NetworkPolicy", "rag-splunk-gateway") in off
 
 
 def test_splunk_gateway_dns_egress_reaches_cluster_dns_only(owui_chart):
@@ -2582,38 +2496,16 @@ def test_splunk_gateway_dns_egress_reaches_cluster_dns_only(owui_chart):
     assert not _owui_egress_allows(gw, "openshift-dns", {}, "10.0.0.10", "TCP", 8089)
 
 
-def test_open_webui_trusts_the_site_ca_bundle_to_reach_litellm(owui_chart):
-    values = _splunk_values()
-    values["gateway"]["caConfigMapName"] = "site-ca"
-    docs = run_new_template(values, chart=owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["SSL_CERT_FILE"]["value"] == env["REQUESTS_CA_BUNDLE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
-    mounts = {m["name"]: m for m in container_map(dep)["openwebui"]["volumeMounts"]}
-    assert mounts["gateway-ca"] == {"name": "gateway-ca", "mountPath": "/etc/gateway-ca", "readOnly": True}
-    vols = {v["name"]: v for v in dep["spec"]["template"]["spec"]["volumes"]}
-    assert vols["gateway-ca"]["configMap"] == {"name": "site-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]}
-    # Off: the docs front end never mounts the gateway CA (unchanged).
-    off = _splunk_values(splunk={"enabled": False})
-    off["gateway"]["caConfigMapName"] = "site-ca"
-    owui = run_new_template(off, chart=owui_chart)["Deployment", "rag-openwebui"]
-    assert "SSL_CERT_FILE" not in env_map(owui, "openwebui")
-    # With the IdP CA too, the render refuses (one trust file per container).
-    values["openwebui"]["oidc"] = {**values["openwebui"]["oidc"], "caBundle": FAKE_CA}
-    r = _splunk_render(owui_chart, values)
-    assert r.returncode != 0 and "put the IdP CA into it and leave openwebui.oidc.caBundle unset" in r.stderr
-
-
 def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
     """deploy/gateways/splunk-gateway.example.json (also loaded in test_gateway_splunk.py)
     passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
     text = (REPO / "deploy" / "gateways" / "splunk-gateway.example.json").read_text(encoding="utf-8")
-    docs = _splunk(owui_chart, "oidc", {"config": text})
+    docs = _splunk(owui_chart, {"config": text})
     assert docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"] == text
 
 
-# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk, each
-# with its own Team model registration. Synthetic inputs only.
+# --- Team-tool gateways: the GitLab gateway (ADR-0014) beside or instead of Splunk.
+# Synthetic inputs only.
 
 GITLAB_KEYS = {
     ("ConfigMap", "rag-gitlab-gateway"), ("Deployment", "rag-gitlab-gateway"),
@@ -2621,9 +2513,10 @@ GITLAB_KEYS = {
 }
 GITLAB_CA = "-----BEGIN CERTIFICATE-----\nR0lUTEFCLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
 GITLAB_MOUNT = "/etc/mainframe-rag/gitlab-gateway"
+GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
 
 
-def _gitlab_config(mode: str = "bearer", **backend) -> str:
+def _gitlab_config(**backend) -> str:
     """A GitLab gateway configuration in the documented shape (team-tools.md), synthetic names."""
     cfg: dict = {
         "gateway": "gitlab",
@@ -2634,57 +2527,29 @@ def _gitlab_config(mode: str = "bearer", **backend) -> str:
             **backend,
         },
     }
-    if mode == "oidc":
-        cfg["auth"] = {
-            "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:gitlab",
-            "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
-        }
-        cfg["token_exchange"] = {
-            "token_endpoint": "https://idp.example.test/token", "client_id": "c", "audience": "urn:team-tools:gitlab",
-            "client_secret_env": "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET",
-        }
     return json.dumps(cfg, indent=2)
 
 
-def _gitlab_values(mode: str = "bearer", gitlab: dict | None = None, splunk: bool = False, **top) -> dict:
-    """The GitLab gateway on, for every sign-in role, with a Team model; Splunk off unless
-    `splunk` (then in bearer mode, as _splunk_values)."""
-    values = _splunk_values(splunk=None if splunk else {"enabled": False}, **top)
-    values["teamTools"]["gitlab"] = {
-        "enabled": True, "authMode": mode, "secretName": "gitlab-gw",
-        "config": _gitlab_config(mode), "caBundle": GITLAB_CA,
-        "gitlabEgress": {"cidrs": ["203.0.113.30/32"], "port": 443},
-        "idpEgress": {"cidrs": ["192.0.2.64/26"], "port": 443},
-        **(gitlab or {}),
-    }
+_GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
+
+
+def _gitlab_values(gitlab: dict | None = None, splunk: bool = False, tools: tuple[str, ...] | None = None,
+                   secret: str | None = "rag-tools-gitlab", **top) -> dict:
+    """The GitLab gateway on for every sign-in and admin role, and the mode on with the GitLab reads listed
+    (while the gateway is on): the entry's Secrets and the agent's own gateway Secret (none when None).
+    Splunk off unless `splunk` (then as _splunk_values)."""
+    values = _splunk_values(None if splunk else {"enabled": False}, **top)
+    team = {"enabled": True, "secretName": "gitlab-gw", "config": _gitlab_config(), "caBundle": GITLAB_CA,
+            "gitlabEgress": {"cidrs": ["203.0.113.30/32"], "port": 443}, **(gitlab or {})}
+    values["teamTools"]["gitlab"] = team
+    if tools is None:
+        tools = (*(_GITLAB_READS if team["enabled"] else ("manuals_search",)), *(("splunk_search",) if splunk else ()))
+    values["toolResearch"] |= {"tools": list(tools), **({"gitlab": {"secretName": secret}} if secret else {})}
     return values
 
 
-def _gitlab(chart, mode="bearer", gitlab=None, splunk=False, **top):
-    return run_new_template(_gitlab_values(mode, gitlab, splunk, **top), chart=chart)
-
-
-def test_gitlab_gateway_off_by_default_changes_nothing(owui_chart):
-    """Default off: an explicit off render equals the default, and the gateway's inputs
-    alone, while it is off, render nothing either (with Splunk off and with Splunk on)."""
-    default = _owui(owui_chart)
-    assert _owui(owui_chart, {"teamTools": {"gitlab": {"enabled": False}}}) == default
-    assert not any("gitlab" in name for _, name in default)
-    off = _gitlab_values(gitlab={"enabled": False})
-    bare = json.loads(json.dumps({**OWUI_ON, **_live_source_values(), "models": off["models"], "gateway": off["gateway"]}))
-    assert _splunk_render(owui_chart, off).stdout == _splunk_render(owui_chart, bare).stdout
-    with_splunk = _gitlab_values(gitlab={"enabled": False}, splunk=True)
-    assert _splunk_render(owui_chart, with_splunk).stdout == _splunk_render(owui_chart, _splunk_values()).stdout
-
-
-def test_gitlab_gateway_alone_adds_its_objects_and_only_touches_open_webui(owui_chart):
-    on = _gitlab(owui_chart)
-    off = run_new_template(_gitlab_values(gitlab={"enabled": False}), chart=owui_chart)
-    assert set(on) - set(off) == GITLAB_KEYS
-    assert not SPLUNK_KEYS & set(on)
-    changed = {key for key, doc in off.items() if on[key] != doc}
-    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui"),
-                       ("ConfigMap", "rag-openwebui-pipe")}
+def _gitlab(chart, gitlab=None, splunk=False, **more):
+    return run_new_template(_gitlab_values(gitlab, splunk, **more), chart=chart)
 
 
 def test_gitlab_gateway_workload_contract(owui_chart):
@@ -2704,13 +2569,11 @@ def test_gitlab_gateway_workload_contract(owui_chart):
     for probe in ("readinessProbe", "livenessProbe", "startupProbe"):
         assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
     env = env_map(dep, "gateway")
-    # The names the gateway reads (gitlab.py AUTH_MODE_ENV, TOKEN_ENV, BEARER_SECRET_ENV).
+    # The names the gateway reads (gitlab.py TOKEN_ENV, AGENT_SECRET_ENV).
     assert env["GATEWAY_CONFIG_FILE"]["value"] == f"{GITLAB_MOUNT}/config.json"
-    assert env["GITLAB_AUTH_MODE"]["value"] == "bearer"
     assert env["GITLAB_TOKEN"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "gitlab-token"}}
-    assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
-    assert "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" not in env
-    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE", "GITLAB_AUTH_MODE"}
+    assert env["GITLAB_GATEWAY_AGENT_SECRET"]["valueFrom"] == GITLAB_AGENT_REF
+    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE"}
     mounts = {m["name"]: m for m in c["volumeMounts"]}
     assert mounts["config"] == {"name": "config", "mountPath": GITLAB_MOUNT, "readOnly": True}
     assert mounts["tmp"]["mountPath"] == "/tmp"
@@ -2731,60 +2594,7 @@ def test_gitlab_gateway_config_change_rolls_the_pod(owui_chart):
     assert len(sums) == 3
 
 
-GITLAB_CONNECTION_INFO = {"id": "gitlab", "name": "GitLab",
-                          "description": "Read-only GitLab projects, merge requests, issues and pipelines (team gateway)"}
-
-
-def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_chart):
-    """ADR-0014 D6 and ADR-0010 TD1/TD3: the same Team model connection as Splunk's, with the
-    GitLab gateway as the one MCP tool server; bearer from the Secret via kubelet expansion."""
-    docs = _gitlab(owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    assert env["ENABLE_OPENAI_API"]["value"] == "true"
-    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
-    assert env["ENABLE_TOOLS"]["value"] == "false"
-    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-    assert env["TASK_MODEL_EXTERNAL"]["value"] == ""
-    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in env
-    assert env["ROSETTA_GITLAB_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    assert order.index("ROSETTA_GITLAB_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
-    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
-    secret = "fedcba9876543210" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_GITLAB_GATEWAY_KEY": secret}))
-    assert conn == {
-        "type": "mcp", "url": "http://rag-gitlab-gateway:8080/mcp", "path": "",
-        "auth_type": "bearer", "key": secret,
-        "config": {"enable": True, "access_grants": []},
-        "info": GITLAB_CONNECTION_INFO,
-    }
-    assert secret not in raw
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
-
-
-@pytest.mark.parametrize("values", [_splunk_values, _gitlab_values], ids=["splunk", "gitlab"])
-@pytest.mark.parametrize("mode", ["bearer", "oidc"])
-def test_one_gateway_keeps_the_one_team_connection(owui_chart, values, mode):
-    """One gateway on: the single connection entry, model id prefix and direct Secret reference
-    stay as they were; the per-gateway entries are for several gateways only."""
-    env = env_map(run_new_template(values(mode), chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
-    assert "ROSETTA_TEAM_MODEL_KEY" not in env
-    assert env["OPENAI_API_BASE_URLS"] == {"name": "OPENAI_API_BASE_URLS", "value": "https://litellm.example.invalid/v1"}
-    assert env["OPENAI_API_KEYS"] == {"name": "OPENAI_API_KEYS", "valueFrom": {
-        "secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}}
-    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
-
-
-def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_chart):
-    """Splunk and GitLab together: each gateway's objects are those it renders alone, Open WebUI
-    lists both tool servers (Splunk first) under one grant, and reaches both gateways. Each tool
-    set gets its own Team model id (ADR-0010 TD1, ADR-0011 D4): one connection entry per gateway
-    to the same LiteLLM endpoint, with the same own key and the reasoning model only."""
+def test_both_gateways_keep_the_objects_that_each_renders_alone(owui_chart):
     both = _gitlab(owui_chart, splunk=True)
     splunk_alone = _splunk(owui_chart)
     gitlab_alone = _gitlab(owui_chart)
@@ -2793,67 +2603,17 @@ def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_cha
     for key in GITLAB_KEYS:
         assert both[key] == gitlab_alone[key], key
     assert set(both) - set(splunk_alone) == GITLAB_KEYS
-    dep = both["Deployment", "rag-openwebui"]
-    env = env_map(dep, "openwebui")
-    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
-    for name in ("ROSETTA_SPLUNK_GATEWAY_KEY", "ROSETTA_GITLAB_GATEWAY_KEY"):
-        assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
-    # v0.13.4 pairs keys with URLs by position and gives a missing key the empty string, so the
-    # own key is one Secret reference, defined first, and repeated by kubelet expansion.
-    assert env["ROSETTA_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert order.index("ROSETTA_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
-    assert "valueFrom" not in env["OPENAI_API_KEYS"]
-    own_key = "sk-own-" + "k" * 32
-    urls = env["OPENAI_API_BASE_URLS"]["value"].split(";")
-    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"ROSETTA_TEAM_MODEL_KEY": own_key}).split(";")
-    configs = json.loads(env["OPENAI_API_CONFIGS"]["value"])
-    assert urls == ["https://litellm.example.invalid/v1"] * 2 and api_keys == [own_key] * 2
-    assert configs == {
-        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-splunk"},
-        "1": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-gitlab"}}
-    assert own_key not in json.dumps(both["Deployment", "rag-openwebui"])
-    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"ROSETTA_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
-    keys = {"ROSETTA_SPLUNK_GATEWAY_KEY": "s" * 40, "ROSETTA_GITLAB_GATEWAY_KEY": "g" * 40}
-    conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
-    assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [
-        ("splunk", "http://rag-splunk-gateway:8080/mcp", "s" * 40),
-        ("gitlab", "http://rag-gitlab-gateway:8080/mcp", "g" * 40),
-    ]
-    assert conns[0]["config"] == conns[1]["config"]
-    owui = both["NetworkPolicy", "rag-openwebui"]
-    for app in ("rag-splunk-gateway", "rag-gitlab-gateway"):
-        assert _owui_egress_allows(owui, "ns", {"app": app}, "10.0.0.9", "TCP", 8080), app
-    assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
 
 
-def test_gitlab_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
-    docs = _gitlab(owui_chart, mode="oidc")
-    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "ROSETTA_GITLAB_GATEWAY_KEY" not in owui
-    gw = env_map(docs["Deployment", "rag-gitlab-gateway"], "gateway")
-    assert gw["GITLAB_AUTH_MODE"]["value"] == "oidc"
-    assert "GITLAB_GATEWAY_BEARER_SECRET" not in gw
-    assert gw["GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"]["valueFrom"] == {"secretKeyRef": {
-        "name": "gitlab-gw", "key": "token-exchange-client-secret", "optional": True}}
-    policy = docs["NetworkPolicy", "rag-gitlab-gateway"]
-    assert _owui_egress_allows(policy, "ns", {}, "192.0.2.70", "TCP", 443)
-    bearer = _gitlab(owui_chart)["NetworkPolicy", "rag-gitlab-gateway"]
-    assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
-
-
-def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owui_chart):
+def test_gitlab_gateway_policies_admit_the_agent_only_and_reach_gitlab_only(owui_chart):
     docs = _gitlab(owui_chart)
     gw = docs["NetworkPolicy", "rag-gitlab-gateway"]
     assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-gitlab-gateway"}}
     assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
-    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
-    for labels in ({"app": "rag-agent"}, {"app": "rag-splunk-gateway"}, {}):
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-agent"})
+    for labels in ({"app": "rag-openwebui"}, {"app": "rag-splunk-gateway"}, {}):
         assert not policy_allows(gw, "ns", {}, 8080, labels)
-    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
     assert _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.31", "TCP", 443)
     assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.30", "TCP", 22)
@@ -2862,18 +2622,15 @@ def test_gitlab_gateway_policies_admit_open_webui_only_and_reach_gitlab_only(owu
         assert _owui_egress_allows(gw, ns, {}, "10.0.0.10", "UDP", 53)
     assert not _owui_egress_allows(gw, "ns", {}, "10.0.0.10", "UDP", 53)
     owui = docs["NetworkPolicy", "rag-openwebui"]
-    assert _owui_egress_allows(owui, "ns", {"app": "rag-gitlab-gateway"}, "10.0.0.9", "TCP", 8080)
-    assert not _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert not _owui_egress_allows(owui, "ns", {"app": "rag-gitlab-gateway"}, "10.0.0.9", "TCP", 8080)
     assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.30", "TCP", 443)
-    off = _gitlab(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
-    assert ("NetworkPolicy", "rag-gitlab-gateway") in off
 
 
 def test_the_shipped_gitlab_example_configuration_fits_the_chart(owui_chart):
     """deploy/gateways/gitlab-gateway.example.json (also loaded in test_gateway_gitlab.py)
     passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
     text = (REPO / "deploy" / "gateways" / "gitlab-gateway.example.json").read_text(encoding="utf-8")
-    docs = _gitlab(owui_chart, "oidc", {"config": text})
+    docs = _gitlab(owui_chart, {"config": text})
     assert docs["ConfigMap", "rag-gitlab-gateway"]["data"]["config.json"] == text
 
 
@@ -3362,11 +3119,11 @@ def test_zos_reads_without_open_webui_need_no_groups():
 SOURCE_SWITCHES = {"zos": "zosRead.enabled", "splunk": "teamTools.splunk.enabled", "gitlab": "teamTools.gitlab.enabled"}
 
 
-def _source_values(source: str, mode: str = "bearer", *, groups: str | None = "staff,docs-admins,docs-owners",
+def _source_values(source: str, *, groups: str | None = "staff,docs-admins,docs-owners",
                    admins: str | None = None) -> dict:
     """One live source on for these groups (None: its key unset). The keys of the sources that are
     off name every role all the while, so no other source's key can answer for it."""
-    values = {"zos": _zos_values, "splunk": lambda: _splunk_values(mode), "gitlab": lambda: _gitlab_values(mode)}[source]()
+    values = {"zos": _zos_values, "splunk": _splunk_values, "gitlab": _gitlab_values}[source]()
     agent = values["tunables"]["agent"]
     del agent[TOOL_GROUP_KEYS[source]]
     if groups is not None:
@@ -3398,6 +3155,7 @@ def test_the_proxy_refuses_every_share_path_while_a_live_source_is_on_for_some(z
     plain = _proxy_conf_rendered(ratings=False, images=False)
     assert conf(_source_values(source)) == plain
     off = _source_values(source, groups="docs-admins,docs-owners")
+    off.get("toolResearch", {}).pop("tools", None)
     assert conf(set_path(off, SOURCE_SWITCHES[source], False)) == plain
     some = conf(_source_values(source, groups="docs-admins,docs-owners"))
     for remote in (ROUTE_PEER, "127.0.0.1"):
@@ -3415,54 +3173,6 @@ def test_chats_may_be_shared_while_a_live_source_is_on_for_everyone(owui_chart):
     values["openwebui"]["chats"] = {"share": True, "shareWithAllUsers": True}
     env = env_map(run_new_template(values, chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
     assert [env[OWUI_CHAT_ENV[value]]["value"] for value in ("share", "shareWithAllUsers")] == ["true", "true"]
-
-
-# --- With and without a Team model: teamTools.model.egress.cidrs (ADR-0010) ---
-
-def _agent_only_values(source: str, tools: tuple[str, ...], **gateway) -> dict:
-    """One gateway on and no LiteLLM addresses, so no Team model, with these agent tools listed."""
-    build = {"splunk": _splunk_tool_values, "gitlab": _gitlab_tool_values}[source]
-    values = build(tools=tools, gateway=gateway)
-    values["teamTools"]["model"]["egress"]["cidrs"] = []
-    return values
-
-
-@pytest.mark.parametrize(("source", "tool"), [
-    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "list_repository_tree")])
-def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_chart, source, tool):
-    """Open WebUI renders exactly as with no gateway (no tool server, model connection, key, egress
-    or grant script), and the gateway admits agent pods only."""
-    docs = run_new_template(_agent_only_values(source, ("manuals_search", tool)), chart=owui_chart)
-    bare = run_new_template(_agent_only_values(source, ("manuals_search",), enabled=False), chart=owui_chart)
-    for key in OWUI_KEYS:
-        assert docs[key] == bare[key], key
-    assert container_map(docs["Deployment", "rag-openwebui"])["openwebui"]["command"] == ["python3", "-m", "uvicorn"]
-    policy = docs["NetworkPolicy", f"rag-{source}-gateway"]
-    assert policy_allows(policy, "ns", {}, 8080, {"app": "rag-agent"})
-    assert not policy_allows(policy, "ns", {}, 8080, {"app": "rag-openwebui"})
-
-
-def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operators_names(owui_chart):
-    """With the LiteLLM addresses set the server starts through tool_grants.py, with the arguments it
-    has without one, and gets each gateway's own group names exactly (a domain-qualified name with a
-    space included); the script is mounted where the command runs it and a change of it rolls the pod."""
-    values = _gitlab_values(splunk=True)
-    values["openwebui"]["oidc"].update(allowedRoles="CORP\\staff", adminRoles="CORP\\leads")
-    values["tunables"]["agent"].update(SPLUNK_TOOL_GROUPS="CORP\\ops tools,CORP\\leads", GITLAB_TOOL_GROUPS="CORP\\leads")
-    docs = run_new_template(values, chart=owui_chart)
-    dep = docs["Deployment", "rag-openwebui"]
-    server = container_map(dep)["openwebui"]
-    assert server["command"] == ["python3", "-I", "/opt/rosetta/openwebui/tool_grants.py"]
-    assert server["args"] == container_map(_owui(owui_chart)["Deployment", "rag-openwebui"])["openwebui"]["args"]
-    env = env_map(dep, "openwebui")
-    assert json.loads(env["ROSETTA_TOOL_GROUPS"]["value"]) == {
-        "splunk": ["CORP\\ops tools", "CORP\\leads"], "gitlab": ["CORP\\leads"]}
-    assert env_map(docs["Deployment", "rag-agent"])["SPLUNK_TOOL_GROUPS"]["value"] == "CORP\\ops tools,CORP\\leads"
-    script = (CHART / "files" / "openwebui" / "tool_grants.py").read_text(encoding="utf-8")
-    assert docs["ConfigMap", "rag-openwebui-pipe"]["data"]["tool_grants.py"] == script
-    assert {"name": "pipe", "mountPath": "/opt/rosetta/openwebui", "readOnly": True} in server["volumeMounts"]
-    assert dep["spec"]["template"]["metadata"]["annotations"]["checksum/tool-grants"] == (
-        hashlib.sha256(script.encode()).hexdigest())
 
 
 # --- Tool-directed research (ADR-0017 D10): default off ---
@@ -3688,15 +3398,15 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
-                (lambda tool: _splunk_tool_values(tools=(tool,), splunk_tool={
+                (lambda tool: _splunk_values(tools=(tool,), splunk_tool={
                     "secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}),
                  "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds")),
                # The general search is listed beside the fixed ones, over a catalogue.
-               lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
-               if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
+               lambda tool: _splunk_values({"config": _splunk_config(catalogue={})}, tools=("splunk_search", tool))
+               if tool == "splunk_explore" else _splunk_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true"),),
-               lambda tool: _gitlab_tool_values(tools=(tool,))),
+               lambda tool: _gitlab_values(tools=(tool,))),
 }
 
 
@@ -3754,91 +3464,40 @@ def test_a_second_tool_of_a_source_gets_its_guards_from_the_charts_table_alone(o
         '{"source": {', '{"source": {"splunk_stub": "splunk", ', 1), encoding="utf-8")
     assert _render_misses(chart, stub) == []
 
-# --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D4) ---
-
-SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30, "job": "F1", "step": "F2",
-                "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
-SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
+# --- The agent as the gateways' one caller (ADR-0017 D4) ---
 
 
-def _splunk_tool_values(mode: str = "bearer", splunk_tool: dict | None = None, tools=("manuals_search", "splunk_search"),
-                        gateway: dict | None = None) -> dict:
-    """The Splunk gateway on for every sign-in and admin role, and the mode on with the
-    manuals search and the Splunk search listed: the entry's Secrets, the agent's own gateway
-    Secret and the SMF 30 site names. `splunk_tool` replaces the toolResearch.splunk block."""
-    values = _splunk_values(mode, gateway)
-    values["toolResearch"] = {
-        "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
-        "auditKey": {"secretName": "rag-tools-audit"},
-        "splunk": {"secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": True}
-        if splunk_tool is None else {"pacedCheck": True, **splunk_tool}}
-    # ADR-0017 D6: an operation deadline above 300 s and, with the paced-check record, below the
-    # route timeout.
-    values["requestDeadlineSeconds"] = 301
-    values.setdefault("route", {})["timeoutSeconds"] = 600
-    return values
-
-
-def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, monkeypatch):
-    """With splunk_search listed the agent gets the gateway's URL and its own bearer by reference;
-    the gateway gets the same reference, the SMF site names as smf.json in its configuration
-    (which rolls the pod) and the agent's pods in its ingress. Nothing else changes, and the
-    caller mode's own Secret and ingress stay as they were. The gateway's loader takes the
-    rendered names file and the agent starts with the tool from the rendered pod."""
+def test_splunk_search_makes_the_agent_the_gateways_one_caller(owui_chart, monkeypatch):
+    """With splunk_search listed the agent gets the gateway's URL and its own bearer by reference; the
+    gateway gets the same reference and the SMF site names as smf.json in its configuration. Nothing
+    else changes, Open WebUI's pod and policy included. The gateway's loader takes the rendered names
+    file and the agent starts with the tool from the rendered pod."""
     from rosetta.config import Settings
     from rosetta.gateways import smf
 
-    values = _splunk_tool_values()
-    values["toolResearch"]["splunk"]["smf"]["smf30"] |= {"good_code": "0000", "job_number": "s.F8"}
     use = {k: SPLUNK_SMF30[k] for k in ("index", "sourcetype", "retention_days", "job")} | {
         "dataset": "D1", "record_type": "T1", "system": "s.SID"}
     vsam = {**use, "opened": "s.OK", "opened_value": "OK"}
-    values["toolResearch"]["splunk"]["smf"] |= {"smf14_15": use, "smf62_64": vsam}
-    on = run_new_template(values, chart=owui_chart)
-    off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
-    assert set(on) == set(off)
-    assert {key for key in off if on[key] != off[key]} == {
-        ("Deployment", "rag-agent"), *(key for key in SPLUNK_KEYS if key[0] != "Service")}
+    sources = {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}, "smf14_15": use, "smf62_64": vsam}
+    on = _splunk(owui_chart, splunk_tool={"secretName": "rag-tools-splunk", "smf": sources})
+    off = _splunk(owui_chart, {"enabled": False})
+    assert set(on) - set(off) == SPLUNK_KEYS
+    assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent")}
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_SPLUNK_URL": {"name": "TOOL_RESEARCH_SPLUNK_URL", "value": "http://rag-splunk-gateway:8080"},
         "TOOL_RESEARCH_SPLUNK_SECRET": {"name": "TOOL_RESEARCH_SPLUNK_SECRET", "valueFrom": SPLUNK_AGENT_REF}}
-    # The paced-check record renders with any tool list: it also lifts the mode deadline's bound.
-    assert agent["TOOL_RESEARCH_SPLUNK_PACED_CHECK"] == agent_off["TOOL_RESEARCH_SPLUNK_PACED_CHECK"] == {
-        "name": "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "value": "true"}
     assert agent["TOOL_RESEARCH_TOOLS"]["value"] == "manuals_search,splunk_search"
-    gw, gw_off = on["Deployment", "rag-splunk-gateway"], off["Deployment", "rag-splunk-gateway"]
-    env, env_off = env_map(gw, "gateway"), env_map(gw_off, "gateway")
-    assert {n: e for n, e in env.items() if n not in env_off} == {
-        "SPLUNK_GATEWAY_AGENT_SECRET": {"name": "SPLUNK_GATEWAY_AGENT_SECRET", "valueFrom": SPLUNK_AGENT_REF},
-        "SPLUNK_SMF_NAMES_FILE": {"name": "SPLUNK_SMF_NAMES_FILE", "value": f"{SPLUNK_MOUNT}/smf.json"}}
-    assert {n: e for n, e in env.items() if n in env_off} == env_off
-    mounts = gw["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
-    assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
-    data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
-    names = json.loads(data.pop("smf.json"))
-    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}, "smf14_15": use,
-                     "smf62_64": vsam} and data == data_off
-    assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
+    data = on["ConfigMap", "rag-splunk-gateway"]["data"]
+    names = json.loads(data["smf.json"])
+    assert names == sources and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
     allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
     assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
-    checksum = "checksum/config"
-    assert (gw["spec"]["template"]["metadata"]["annotations"][checksum]
-            != gw_off["spec"]["template"]["metadata"]["annotations"][checksum])
     # A site with its own marked templates only: the gateway gets a names file that names no source.
     marked = json.loads(_splunk_config())
     marked["backend"]["templates"][0]["offer_to_agent"] = True
-    alone = run_new_template(_splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk"},
-                                                 gateway={"config": json.dumps(marked)}), chart=owui_chart)
+    alone = _splunk(owui_chart, {"config": json.dumps(marked)}, splunk_tool={"secretName": "rag-tools-splunk"})
     assert json.loads(alone["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {}
-    policy = on["NetworkPolicy", "rag-splunk-gateway"]
-    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
-        assert policy_allows(policy, "ns", {}, 8080, labels)
-    for labels in ({"app": "rag-feedback"}, {}):
-        assert not policy_allows(policy, "ns", {}, 8080, labels)
-    assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
-    assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
-    assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-splunk-gateway"]["spec"]["egress"]
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_SPLUNK_URL", "REQUEST_DEADLINE_S",
                  "TOOL_RESEARCH_SPLUNK_PACED_CHECK"):
         monkeypatch.setenv(name, agent[name]["value"])
@@ -3849,79 +3508,27 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
 def test_splunk_search_admits_no_monitoring_namespace_and_keeps_metrics(owui_chart):
     """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for splunk_search as for z/OS
     reads: with metrics on, no monitoring namespace reaches the agent port and no agent
-    ServiceMonitor points at it; unlisting the tool restores both."""
-    values = {**_splunk_tool_values(), "metrics": {"enabled": True}}
-    on = run_new_template(values, chart=owui_chart)
+    ServiceMonitor points at it; without the tool both are there."""
+    on = _splunk(owui_chart, metrics={"enabled": True})
     assert _cross_namespace_peers(on) == [] and ("ServiceMonitor", "rag-agent") not in on
     assert env_map(on["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
-    off = run_new_template({**_splunk_tool_values(tools=("manuals_search",)), "metrics": {"enabled": True}},
-                           chart=owui_chart)
+    off = _splunk(owui_chart, {"enabled": False}, metrics={"enabled": True})
     assert _cross_namespace_peers(off) != [] and ("ServiceMonitor", "rag-agent") in off
 
 
-def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
-    """The agent's gateway Secret and the SMF site names, set while splunk_search is not listed
-    (with the mode on or off), render the same bytes as no such values (the paced-check record,
-    which also lifts the mode deadline's bound, renders whenever it is set)."""
-    for tools, enabled in ((("manuals_search",), True), ((), False)):
-        values = _splunk_tool_values(tools=tools)
-        values["toolResearch"]["enabled"] = enabled
-        named = _splunk_render(owui_chart, values)
-        values["toolResearch"]["splunk"] = {"pacedCheck": True}
-        bare = _splunk_render(owui_chart, values)
-        assert named.returncode == bare.returncode == 0, named.stderr + bare.stderr
-        assert named.stdout == bare.stdout
-        assert "SPLUNK_SMF" not in named.stdout and "agent-secret" not in named.stdout
-
-
-# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
-
-GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
-_GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
-
-
-def _gitlab_tool_values(mode: str = "bearer", tools=_GITLAB_READS, gateway: dict | None = None,
-                        secret: str | None = "rag-tools-gitlab") -> dict:
-    """The GitLab gateway on for every sign-in and admin role, and the mode on with
-    `tools` listed: the entry's Secrets and the agent's own gateway Secret (none when None)."""
-    values = _gitlab_values(mode, gateway)
-    values["toolResearch"] = {
-        "enabled": True, "tools": list(tools), "pipeSecret": {"secretName": "rag-tools-pipe"},
-        "auditKey": {"secretName": "rag-tools-audit"}, **({"gitlab": {"secretName": secret}} if secret else {})}
-    return values
-
-
-@pytest.mark.parametrize("mode", ["bearer", "oidc"])
-def test_gitlab_reads_make_the_agent_the_gateways_second_caller(owui_chart, monkeypatch, mode):
-    """In either auth mode, with a GitLab read listed the agent gets the gateway's URL and its own
-    bearer by reference, the gateway gets the same reference as GITLAB_GATEWAY_AGENT_SECRET and
-    the agent's pods in its ingress, and nothing else changes. The agent starts with the tools
-    from the rendered pod."""
+def test_gitlab_reads_make_the_agent_the_gateways_one_caller(owui_chart, monkeypatch):
+    """With a GitLab read listed the agent gets the gateway's URL and its own bearer by reference, and
+    nothing else changes, Open WebUI's pod and policy included. The agent starts with the tools from the
+    rendered pod."""
     from rosetta.config import Settings
 
-    on = run_new_template(_gitlab_tool_values(mode), chart=owui_chart)
-    off = run_new_template(_gitlab_tool_values(mode, tools=("manuals_search",)), chart=owui_chart)
-    assert set(on) == set(off)
-    assert {key for key in off if on[key] != off[key]} == {
-        ("Deployment", "rag-agent"), ("Deployment", "rag-gitlab-gateway"), ("NetworkPolicy", "rag-gitlab-gateway")}
+    on, off = _gitlab(owui_chart), _gitlab(owui_chart, {"enabled": False})
+    assert set(on) - set(off) == GITLAB_KEYS
+    assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent")}
     agent, agent_off = env_map(on["Deployment", "rag-agent"]), env_map(off["Deployment", "rag-agent"])
     assert {n: e for n, e in agent.items() if n not in agent_off} == {
         "TOOL_RESEARCH_GITLAB_URL": {"name": "TOOL_RESEARCH_GITLAB_URL", "value": "http://rag-gitlab-gateway:8080"},
         "TOOL_RESEARCH_GITLAB_SECRET": {"name": "TOOL_RESEARCH_GITLAB_SECRET", "valueFrom": GITLAB_AGENT_REF}}
-    env = env_map(on["Deployment", "rag-gitlab-gateway"], "gateway")
-    env_off = env_map(off["Deployment", "rag-gitlab-gateway"], "gateway")
-    assert {n: e for n, e in env.items() if n not in env_off} == {
-        "GITLAB_GATEWAY_AGENT_SECRET": {"name": "GITLAB_GATEWAY_AGENT_SECRET", "valueFrom": GITLAB_AGENT_REF}}
-    assert {n: e for n, e in env.items() if n in env_off} == env_off
-    policy = on["NetworkPolicy", "rag-gitlab-gateway"]
-    for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
-        assert policy_allows(policy, "ns", {}, 8080, labels)
-    for labels in ({"app": "rag-feedback"}, {}):
-        assert not policy_allows(policy, "ns", {}, 8080, labels)
-    assert not policy_allows(policy, "ns", {}, 8081, {"app": "rag-agent"})
-    assert not policy_allows(policy, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-agent"})
-    assert not policy_allows(off["NetworkPolicy", "rag-gitlab-gateway"], "ns", {}, 8080, {"app": "rag-agent"})
-    assert policy["spec"]["egress"] == off["NetworkPolicy", "rag-gitlab-gateway"]["spec"]["egress"]
     for name in ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_GITLAB_URL", "REQUEST_DEADLINE_S"):
         monkeypatch.setenv(name, agent[name]["value"])
     monkeypatch.setenv("TOOL_RESEARCH_GITLAB_SECRET", "Ga7_-" * 8)  # the Secret's value, a stand-in
@@ -3931,27 +3538,12 @@ def test_gitlab_reads_make_the_agent_the_gateways_second_caller(owui_chart, monk
 def test_gitlab_reads_admit_no_monitoring_namespace_and_keep_metrics(owui_chart):
     """ADR-0017 D4 closes the caller paths of ADR-0012 D3(c) for the GitLab reads: with metrics
     on, no monitoring namespace reaches the agent port and no agent ServiceMonitor points at it;
-    unlisting the reads restores both."""
-    on = run_new_template({**_gitlab_tool_values(), "metrics": {"enabled": True}}, chart=owui_chart)
+    without the reads both are there."""
+    on = _gitlab(owui_chart, metrics={"enabled": True})
     assert _cross_namespace_peers(on) == [] and ("ServiceMonitor", "rag-agent") not in on
     assert env_map(on["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == "true"
-    off = run_new_template({**_gitlab_tool_values(tools=("manuals_search",)), "metrics": {"enabled": True}},
-                           chart=owui_chart)
+    off = _gitlab(owui_chart, {"enabled": False}, metrics={"enabled": True})
     assert _cross_namespace_peers(off) != [] and ("ServiceMonitor", "rag-agent") in off
-
-
-def test_gitlab_reads_not_listed_render_their_values_nowhere(owui_chart):
-    """The agent's GitLab Secret, set while no GitLab read is listed (with the mode on or off),
-    renders the same bytes as no such value: the GitLab gateway and the agent are unchanged."""
-    for tools, enabled in ((("manuals_search",), True), ((), False)):
-        named = _gitlab_tool_values(tools=tools)
-        named["toolResearch"]["enabled"] = enabled
-        bare = _gitlab_tool_values(tools=tools, secret=None)
-        bare["toolResearch"]["enabled"] = enabled
-        named_r, bare_r = _splunk_render(owui_chart, named), _splunk_render(owui_chart, bare)
-        assert named_r.returncode == bare_r.returncode == 0, named_r.stderr + bare_r.stderr
-        assert named_r.stdout == bare_r.stdout
-        assert "rag-tools-gitlab" not in named_r.stdout and "agent-secret" not in named_r.stdout
 
 
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
@@ -4474,11 +4066,10 @@ WRONG_VALUES = {
         "oidc.scopes": ["", " ", "email profile", "openid,email", "openid  email", "openidx email"],
         "idpEgress.cidrs": [["0.0.0.0/33"], ["idp.example"]], "idpEgress.port": [0, "443", "", " "]},
     "teamTools": {
-        "splunk.authMode": ["basic", "none"], "splunk.splunkEgress.port": [0], "splunk.splunkEgress.cidrs": [["splunk.example.test"]],
-        "splunk.secretName": ["Bad_Name"], "gitlab.authMode": ["basic", "none"], "gitlab.gitlabEgress.port": [0],
+        "splunk.splunkEgress.port": [0], "splunk.splunkEgress.cidrs": [["splunk.example.test"]],
+        "splunk.secretName": ["Bad_Name"], "gitlab.gitlabEgress.port": [0],
         "gitlab.gitlabEgress.cidrs": [["gitlab.example.test"]], "gitlab.secretName": ["Bad_Name"],
-        "model.apiKeySecretKey": ["a b"], "splunk.enabled": ["false"], "gitlab.enabled": ["false"],
-        **dict.fromkeys(("model.egress.cidrs", "splunk.idpEgress.cidrs", "gitlab.idpEgress.cidrs"), (["idp.example"],))},
+        "splunk.enabled": ["false"], "gitlab.enabled": ["false"]},
     "tunables.agent": {"SPLUNK_TOOL_GROUPS": [["docs-admins", "docs-owners"], "docs-admins,docs-owners ", "docs-admins,,docs-owners"]},
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
@@ -4515,14 +4106,15 @@ UNKNOWN_KEYS = (
     "ui", "route.enabled", "models.reasoning.condenseEnabled", "ingest.aliasPublish", "ingest.generations.extra", "tracing.backend",
     "tracing.jaeger", "images.jaeger", "images.oauthProxy", "networkPolicy.extra", "feedback.extra", "siteEval.storageSize",
     "siteEval.resources", "openwebui.replicas", "openwebui.extra", "openwebui.chats.openSharing", "teamTools.groupId",
-    "teamTools.splunk.approvedRoles", "teamTools.gitlab.approvedRoles", "teamTools.gitlab.tokenScopes", "zosRead.approvedRoles", "zosRead.mock", "toolResearch.tiers",
+    "teamTools.splunk.approvedRoles", "teamTools.gitlab.approvedRoles", "teamTools.gitlab.tokenScopes", "teamTools.model",
+    *(f"teamTools.{gateway}.{gone}" for gateway in ("splunk", "gitlab") for gone in ("authMode", "idpEgress")), "zosRead.approvedRoles", "zosRead.mock", "toolResearch.tiers",
     "toolResearch.deadlineSeconds", "toolResearch.pipeSecret.value", "toolResearch.pipeSecret.key", "toolResearch.auditKey.value",
 )
 MISSPELT_IN = """
     gateway groupStatement images.agent ingest.collectionPolicy metrics metrics.collector metrics.serviceMonitor models models.embedding
     models.reasoning.levels models.reasoning.levels.low models.reasoning.otherModels models.reasoning.otherModels.models.0 models.rerank
-    openobserve openobserve.storage openwebui.idpEgress openwebui.oidc openwebui.ratings pullSecret resources storage teamTools.model
-    teamTools.model.egress teamTools.splunk.splunkEgress teamTools.splunk.idpEgress teamTools.gitlab.gitlabEgress teamTools.gitlab.idpEgress
+    openobserve openobserve.storage openwebui.idpEgress openwebui.oidc openwebui.ratings pullSecret resources storage
+    teamTools.splunk.splunkEgress teamTools.gitlab.gitlabEgress
     toolResearch.gitlab toolResearch.splunk toolResearch.splunk.smf zosRead.auditKey zosRead.bridgeToken zosRead.pipeSecret zosRead.ftp
     zosRead.ftp.passivePorts zosRead.connectors.0 zosRead.connectors.0.hints.0 zosRead.connectors.0.jobs zosRead.connectors.0.zosmf
 """
@@ -4541,11 +4133,10 @@ NEEDED_KEYS = """
 
 def _everything() -> dict:
     """Values with every part on, so that a rule which asks for a neighbour finds it."""
-    values = merge_values(base_values(), _gitlab_values(splunk=True))
-    merge_values(values, _splunk_tool_values(tools=("dataset_read", "splunk_search", "read_file")))
+    values = merge_values(base_values(), _gitlab_values(splunk=True, tools=("dataset_read", "splunk_search", "read_file")))
     merge_values(values, {
         **FEEDBACK_ON, "zosRead": _zos_values()["zosRead"], "siteEval": {"enabled": True},
-        "toolResearch": {"auditKey": {"secretName": "zos-audit"}, "gitlab": {"secretName": "rag-tools-gitlab"}}})
+        "toolResearch": {"auditKey": {"secretName": "zos-audit"}}})
     return json.loads(json.dumps(values))  # a caller changes them
 
 
@@ -4627,8 +4218,6 @@ CA_BUNDLES = ("openwebui.oidc.caBundle", "teamTools.splunk.caBundle", "teamTools
 NO_PEM = tuple(f"{path} must hold only PEM certificates (-----BEGIN CERTIFICATE----- blocks, no key or other text); the value is not shown" for path in CA_BUNDLES)
 OWUI_MISSING = "Open WebUI is enabled by default (ADR-0008) but required site inputs are missing: "
 WILD_ROLE = "openwebui.oidc.allowedRoles and adminRoles must not contain * or the baseline role signed-in"
-OWN_KEY = ("teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared "
-           "gateway.apiKeySecretKey or another model leg's key")
 SPLUNK_MISSING, GITLAB_MISSING, ZOS_MISSING = (
     f"{part}.enabled=true but required inputs are missing: " for part in ("teamTools.splunk", "teamTools.gitlab", "zosRead"))
 NOT_REGISTERED = "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name"
@@ -4664,10 +4253,10 @@ REFUSED = {
         (("tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without toolResearch.splunk.pacedCheck=true",
           LONG_ANSWER),
          {"toolResearch.splunk.pacedCheck": False, "tunables.agent.TOOL_RESEARCH_DEADLINE_S": 300}),
-        ((SPLUNK_MISSING + "teamTools.splunk.secretName, teamTools.splunk.splunkEgress.cidrs, gateway.apiKeySecretName. ",
-          GITLAB_MISSING + "teamTools.gitlab.secretName, teamTools.gitlab.gitlabEgress.cidrs, gateway.apiKeySecretName. "),
+        ((SPLUNK_MISSING + "teamTools.splunk.secretName, teamTools.splunk.splunkEgress.cidrs. ",
+          GITLAB_MISSING + "teamTools.gitlab.secretName, teamTools.gitlab.gitlabEgress.cidrs. "),
          {"teamTools.splunk.secretName": "", "teamTools.splunk.splunkEgress.cidrs": [], "teamTools.gitlab.secretName": "",
-          "teamTools.gitlab.gitlabEgress.cidrs": [], "gateway.apiKeySecretName": ""}),
+          "teamTools.gitlab.gitlabEgress.cidrs": []}),
         (ZOS_MISSING + "zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts, zosRead.ftp.caBundle. ",
          {"zosRead.ftp.host": "", "zosRead.ftp.hostIp": "", "zosRead.ftp.passivePorts": {"first": 0, "last": 0}, "zosRead.ftp.transportMode": "ftps"}),
         ("zosRead.enabled=true refused without zosRead.auditKey.secretName", {"zosRead.auditKey.secretName": ""}),
@@ -4688,7 +4277,6 @@ REFUSED = {
         (("feedback.enabled=true requires networkPolicy.enabled=true", *_each("{} with networkPolicy.enabled=false (AGENT_NETWORK_POLICY)", *READERS)),
          {"networkPolicy.enabled": False}),
         (NO_PEM, {"zosRead.ftp.transportMode": "ftps", **dict.fromkeys(CA_BUNDLES, SPLUNK_CA + PRIVATE_KEY)}),
-        (_each("{}.enabled=true with gateway.caConfigMapName", "teamTools.splunk", "teamTools.gitlab"), {"gateway.caConfigMapName": "site-ca"}),
         ("the operation deadline (tunables.agent.TOOL_RESEARCH_DEADLINE_S, else requestDeadlineSeconds) must be below route.timeoutSeconds",
          {"route.timeoutSeconds": 301}),
         ("metrics.collector.enabled=true requires metrics.enabled=true",
@@ -4708,19 +4296,10 @@ REFUSED = {
          {"openwebui.chats.share": True}),
         (WILD_ROLE, {"openwebui.oidc.allowedRoles": "signed-in"}),
         (NO_PEM, {"zosRead.ftp.transportMode": "ftps", **dict.fromkeys(CA_BUNDLES, PRIVATE_KEY + SPLUNK_CA)}),
-        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "embed-api-key"}),
-        (("teamTools.splunk.config: key gateway must be \"splunk\"", "teamTools.splunk.config: backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt",
-          "teamTools.splunk.config: key auth is required in oidc mode",
-          "teamTools.splunk.config: token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"),
-         {"teamTools.splunk.authMode": "oidc", "teamTools.splunk.config": json.dumps({
-             "gateway": "gitlab", "backend": {"ca_file": "/etc/pki/site-ca/ca.pem"}, "token_exchange": {"client_secret_env": "OTHER_ENV"}})}),
-        (("teamTools.gitlab.config: key gateway must be \"gitlab\"", "teamTools.gitlab.config: backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt",
-          "teamTools.gitlab.config: key auth is required in oidc mode",
-          "teamTools.gitlab.config: token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"),
-         {"teamTools.gitlab.authMode": "oidc", "teamTools.gitlab.config": json.dumps({
-             "gateway": "splunk", "backend": {}, "token_exchange": {"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"}})}),
-        ((SPLUNK_MISSING + "teamTools.splunk.idpEgress.cidrs. ", GITLAB_MISSING + "teamTools.gitlab.idpEgress.cidrs. "),
-         {"teamTools.splunk.idpEgress.cidrs": [], "teamTools.gitlab.idpEgress.cidrs": []}),
+        (("teamTools.splunk.config: key gateway must be \"splunk\"", "teamTools.splunk.config: backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt"),
+         {"teamTools.splunk.config": json.dumps({"gateway": "gitlab", "backend": {"ca_file": "/etc/pki/site-ca/ca.pem"}})}),
+        (("teamTools.gitlab.config: key gateway must be \"gitlab\"", "teamTools.gitlab.config: backend.ca_file must be /etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"),
+         {"teamTools.gitlab.config": json.dumps({"gateway": "splunk", "backend": {}})}),
         (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-audit"}),
         (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-read"}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "rag-tools-audit"}),
@@ -4741,7 +4320,6 @@ REFUSED = {
         ("openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused", {"openwebui.chats.shareWithAllUsers": True}),
         (WILD_ROLE, {"openwebui.oidc.allowedRoles": "staff,signed-in"}),
         (NO_PEM[0], {"openwebui.oidc.caBundle": "-----BEGIN CERTIFICATE-----\n%%%\n-----END CERTIFICATE-----\n"}),
-        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "rerank-api-key"}),
         (_each("teamTools.{}.config must be one JSON object", "splunk", "gitlab"), {"teamTools.splunk.config": "{not json", "teamTools.gitlab.config": "{not json"}),
         ("zosRead.auditKey.secretName must not be zosRead.secretName", {"zosRead.auditKey.secretName": "zos-read"}),
         (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-bridge"}),
@@ -4760,10 +4338,9 @@ REFUSED = {
         ("goals.secretName needs zosRead.enabled and a connector with jobs.programs", {"goals.secretName": "rosetta-goals"}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-pipe"}),
         # Each gateway needs a caller of its own: the other one's tool is not one.
-        (SPLUNK_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "read_job_log"], "teamTools.model.egress.cidrs": []}),
+        ("teamTools.splunk.enabled=true without a tool in toolResearch.tools", {"toolResearch.tools": ["dataset_read", "read_job_log"]}),
         (WILD_ROLE, {"openwebui.oidc.adminRoles": "signed-in"}),
         (NO_PEM[0], {"openwebui.oidc.caBundle": SPLUNK_CA + "trailing junk\n"}),
-        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "context-llm-api-key"}),
         ("teamTools.splunk.config must be one JSON object", {"teamTools.splunk.config": "[]"}),
         (("ingest.generations.args renders the generations Job and is exclusive with ingest.enabled",
           "ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose"),
@@ -4775,10 +4352,10 @@ REFUSED = {
     "the mode off beside its tools": [
         (("toolResearch.tools is set while toolResearch.enabled=false", "toolResearch.tools must be a subset of dataset_read, manuals_search,"),
          {"toolResearch.enabled": False, "toolResearch.tools": ["dataset_read", "no_such_tool"]}),
-        (tuple(f"{missing}{part}.config, {part}.caBundle, teamTools.model.egress.cidrs, models.reasoning.baseUrl, models.reasoning.model. "
+        (tuple(f"{missing}{part}.config, {part}.caBundle, models.reasoning.model. "
                for missing, part in ((SPLUNK_MISSING, "teamTools.splunk"), (GITLAB_MISSING, "teamTools.gitlab"))),
          {"teamTools.splunk.config": "", "teamTools.splunk.caBundle": "", "teamTools.gitlab.config": "", "teamTools.gitlab.caBundle": "",
-          "teamTools.model.egress.cidrs": [], "models.reasoning.baseUrl": "", "models.reasoning.model": ""}),
+          "models.reasoning.baseUrl": "", "models.reasoning.model": ""}),
         (WILD_ROLE, {"openwebui.oidc.adminRoles": "docs-admins,*"}),
         (NO_PEM[0], {"openwebui.oidc.caBundle": "not a certificate"}),
         (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-read"}),
@@ -4795,20 +4372,18 @@ REFUSED = {
         ("zosRead.enabled=true refused without zosRead.pipeSecret.secretName", {"zosRead.pipeSecret.secretName": ""}),
         ("toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName", {"toolResearch.pipeSecret.secretName": ""}),
         ("toolResearch.splunk.smf.smf30 must have exactly the keys index,", {"toolResearch.splunk.smf.smf30.dataset": "F8"}),
-        (GITLAB_MISSING + "teamTools.model.egress.cidrs. ", {"toolResearch.tools": ["dataset_read", "splunk_search"], "teamTools.model.egress.cidrs": []}),
+        ("teamTools.gitlab.enabled=true without a tool in toolResearch.tools", {"toolResearch.tools": ["dataset_read", "splunk_search"]}),
         (DECIDES, {"zosRead.securityProductDecides": ["jobs"], "zosRead.jesOwnerPrefixes": ["TEAM"]}),
     ],
     "the front end off, a dry run, Splunk off": [
         (PIPE_SHARED, {"openwebui.enabled": False, "zosRead.dryRun": True, "zosRead.pipeSecret.secretName": "zos-bridge"}),
         ("toolResearch.tools names splunk_search without teamTools.splunk.enabled=true", {"teamTools.splunk.enabled": False}),
-        (OWN_KEY, {"gateway.apiKeySecretKey": "api-key", "teamTools.model.apiKeySecretKey": "api-key"}),
         (NOT_REGISTERED, {"toolResearch.tools": ["member_list", "splunk_search"]}),
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-read"}),
         (ONE_AUDIT_KEY, {"toolResearch.auditKey.key": "other-key"}),
     ],
     "GitLab off": [
         (f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true", {"teamTools.gitlab.enabled": False}),
-        (OWN_KEY, {"teamTools.model.apiKeySecretKey": "llm-api-key"}),
         ("zosRead.ftp.transportMode must be ftps or plain", {"zosRead.ftp.transportMode": ""}),
         (("toolResearch.tools names splunk_explore without splunk_search", "toolResearch.tools names splunk_explore without a catalogue"),
          {"toolResearch.tools": ["dataset_read", "read_job_log", "splunk_explore"]}),
@@ -4817,13 +4392,8 @@ REFUSED = {
         (("toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of", "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}",
           "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of teamTools.splunk.config"),
          {"toolResearch.splunk.smf.smf30.job": "1st", "toolResearch.splunk.smf.smf30.good_code": "0004", "toolResearch.splunk.smf.smf30.index": "idx_other"}),
-        ("teamTools.splunk.config: auth.allowed_groups must name only groups of tunables.agent.SPLUNK_TOOL_GROUPS",
-         {"teamTools.splunk.authMode": "oidc", "teamTools.splunk.config": _splunk_config("oidc"), "tunables.agent.SPLUNK_TOOL_GROUPS": "staff,docs-admins,docs-owners"}),
     ],
-    "Splunk off": [
-        ("teamTools.gitlab.config: auth.allowed_groups must name only groups of tunables.agent.GITLAB_TOOL_GROUPS",
-         {"teamTools.splunk.enabled": False, "teamTools.gitlab.authMode": "oidc", "teamTools.gitlab.config": _gitlab_config("oidc"),
-          "tunables.agent.GITLAB_TOOL_GROUPS": "staff,docs-admins,docs-owners"}),
+    "the audit Secret in the entry's place": [
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-audit", "toolResearch.auditKey.secretName": ""}),
     ],
 }
@@ -4831,15 +4401,14 @@ REFUSED = {
 TAKEN_AWAY = [
     (lambda: _owui_values(), ("openwebui.oidc.emailClaim", "openwebui.oidc.usernameClaim", "openwebui.oidc.scopes"), "Open WebUI settings must not be empty or null: "),
     (lambda: _owui_values(), ("openwebui.retentionDays",), "openwebui.retentionDays is required when openwebui.enabled=true"),
-    *[(lambda build=build: build("oidc"), (f"teamTools.{own}.{own}Egress.port", f"teamTools.{own}.idpEgress.port", "teamTools.model.egress.port",
-                                           "teamTools.model.apiKeySecretKey"), "Team-tool settings must not be empty or null: ")
-      for build, own in ((_splunk_values, "splunk"), (_gitlab_values, "gitlab"))],
+    (lambda: _splunk_values(), ("teamTools.splunk.splunkEgress.port",), "Team-tool settings must not be empty or null: "),
+    (lambda: _gitlab_values(), ("teamTools.gitlab.gitlabEgress.port",), "Team-tool settings must not be empty or null: "),
     *[(_zos_values, (path,), "zosRead.ftp.port and zosRead.ftp.encoding must not be empty or null") for path in ("zosRead.ftp.port", "zosRead.ftp.encoding")],
 ]
 # Guards that no values reach, because the schema refuses first (above). tests/test_systems_file.py holds the connectors
 # and tests/test_cross_process_contracts.py the limits that agent and bridge share.
 GUARDS_ELSEWHERE = (
-    "images.%s.", "qdrantRelease is required", "feedback.secretName is required", "teamTools.splunk.authMode must be", "teamTools.gitlab.authMode must be",
+    "images.%s.", "qdrantRelease is required", "feedback.secretName is required",
     "zosRead.enabledTools must be a subset", "ingest.authorizeFromCatalog requires", "ingest.corpusPVC is required", "zosRead.connectors",
     "zosRead.enabled=true refused: zosRead.ftp.maxBytes", "zosRead.enabled=true refused: ZOWE_MCP_MAX_BYTES",
     "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S", *(start for _, _, start in TAKEN_AWAY))
@@ -4855,15 +4424,15 @@ def _alone(missing: str, *names: str) -> list[tuple[str, ...]]:
     return [(f"{missing}{name}. ", *name.split(", ")) for name in names]
 
 
-OF_BOTH_GATEWAYS = "teamTools.model.egress.cidrs", "gateway.apiKeySecretName", "models.reasoning.baseUrl, models.reasoning.model"  # the schema wants both or none
+THE_MODEL = "models.reasoning.model. ", "models.reasoning.baseUrl", "models.reasoning.model"  # the schema wants both or none
 ALONE = [list(filter(None, inputs)) for inputs in itertools.zip_longest(
     _alone(OWUI_MISSING, *OWUI_FAIL_CLOSED_KEYS),
-    [*_alone(SPLUNK_MISSING, *_each("teamTools.splunk.{}", "secretName", "config", "caBundle", "splunkEgress.cidrs", "idpEgress.cidrs")),
+    [*_alone(SPLUNK_MISSING, *_each("teamTools.splunk.{}", "secretName", "config", "caBundle", "splunkEgress.cidrs")),
      ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", "toolResearch.splunk.secretName"),
-     *_alone(SPLUNK_MISSING, *OF_BOTH_GATEWAYS)],
+     (SPLUNK_MISSING + THE_MODEL[0], *THE_MODEL[1:])],
     # One place behind Splunk's list: in step, a check of GitLab's input that asks for Splunk's would find that one missing too.
     [(f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", "toolResearch.gitlab.secretName"),
-     *_alone(GITLAB_MISSING, *_each("teamTools.gitlab.{}", "secretName", "config", "caBundle", "gitlabEgress.cidrs", "idpEgress.cidrs"), *OF_BOTH_GATEWAYS)],
+     *_alone(GITLAB_MISSING, *_each("teamTools.gitlab.{}", "secretName", "config", "caBundle", "gitlabEgress.cidrs")), (GITLAB_MISSING + THE_MODEL[0], *THE_MODEL[1:])],
     [*_alone(ZOS_MISSING, *_each("zosRead.{}", "secretName", "datasetAllowlist", "ftp.host", "ftp.hostIp", "ftp.caBundle")),
      *((f"{ZOS_MISSING}zosRead.ftp.passivePorts. ", f"zosRead.ftp.passivePorts.{end}") for end in ("first", "last")),
      *((f"zosRead.enabled=true refused without {key}", key) for key in _each("zosRead.{}.secretName", "auditKey", "bridgeToken", "pipeSecret")),
@@ -4875,13 +4444,10 @@ def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
     """The table above takes many away at once, and there a check that asks for its neighbour still refuses."""
     for lacking in ALONE:
         values = _everything()
-        for path, value in {"teamTools.splunk.authMode": "oidc", "teamTools.gitlab.authMode": "oidc", "zosRead.ftp.transportMode": "ftps",
-                            "zosRead.ftp.caBundle": SPLUNK_CA}.items():
+        for path, value in {"zosRead.ftp.transportMode": "ftps", "zosRead.ftp.caBundle": SPLUNK_CA}.items():
             set_path(values, path, value)
         for key in itertools.chain(*(keys for _, *keys in lacking)):
             set_path(values, key, 0 if ".passivePorts." in key else [] if key.endswith(("cidrs", "Allowlist")) else "")
-            if key == "teamTools.model.egress.cidrs":
-                set_path(values, "toolResearch.tools", ["dataset_read"])  # a gateway that the agent calls needs none
         messages = refusals(values)
         assert [start for start, *_ in lacking if not any(message.startswith(start) for message in messages)] == [], sorted(messages)
 
@@ -4901,15 +4467,6 @@ def test_the_agents_own_secret_for_a_gateway_is_none_of_the_other_secrets():
         wanted = {f"toolResearch.{gateway}.secretName must differ from " for gateway, name in zip(others, taken, strict=True) if name}
         messages = refusals(values)
         assert {start for start in wanted if any(message.startswith(start) for message in messages)} == wanted, taken
-
-
-def test_the_team_model_key_is_none_of_the_keys_of_others():
-    """Each gateway holds this list itself and refuses in the same words, so each is asked without the other."""
-    for other, key in itertools.product(("splunk", "gitlab"), ("api-key", "llm-api-key", "embed-api-key", "rerank-api-key", "context-llm-api-key")):
-        values = _everything()
-        for path, value in {f"teamTools.{other}.enabled": False, "gateway.apiKeySecretKey": "api-key", "teamTools.model.apiKeySecretKey": key}.items():
-            set_path(values, path, value)
-        assert OWN_KEY in refusals(values), (other, key)
 
 
 def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):
@@ -4938,8 +4495,8 @@ def test_the_templates_name_every_refusal_and_show_no_value(tmp_path):
     assert [word for word in SYNTHETIC if any(word in message for message in seen)] == []
     templates = "".join(path.read_text(encoding="utf-8") for path in (CHART / "templates").iterdir() if path.is_file())
     guards = {json.loads(text) for text in re.findall(r'\b(?:fail|required) (?:\(printf )?("(?:[^"\\]|\\.)*")', templates)}
-    patterns = {guard: re.escape(guard).replace("%s", ".*") for guard in guards if not guard.startswith(GUARDS_ELSEWHERE)}
-    assert len(patterns) > 80 and [guard for guard, pattern in patterns.items() if not any(re.fullmatch(pattern, message) for message in seen)] == []
+    patterns = {guard: re.sub("%[sq]", ".*", re.escape(guard)) for guard in guards if not guard.startswith(GUARDS_ELSEWHERE)}
+    assert len(patterns) > 70 and [guard for guard, pattern in patterns.items() if not any(re.fullmatch(pattern, message) for message in seen)] == []
 
 
 # What the chart ships empty, because only a site can know it: a refusal of a missing value holds only while the default stays so.
@@ -4954,8 +4511,8 @@ SHIPPED_EMPTY = {
     "feedback": "secretName",
     "siteEval": "arms",
     "openwebui": "secretName host ratings oidc.providerUrl oidc.clientId oidc.allowedRoles oidc.adminRoles oidc.caBundle idpEgress.cidrs",
-    "teamTools": "model.egress.cidrs splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs splunk.idpEgress.cidrs "
-                 "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs gitlab.idpEgress.cidrs",
+    "teamTools": "splunk.secretName splunk.config splunk.caBundle splunk.splunkEgress.cidrs "
+                 "gitlab.secretName gitlab.config gitlab.caBundle gitlab.gitlabEgress.cidrs",
     "zosRead": "secretName bridgeToken.secretName pipeSecret.secretName auditKey.secretName securityProductDecides datasetAllowlist libraryAllowlist "
                "jesJobnamePrefixes jesOwnerPrefixes spoolDds ftp.host ftp.hostIp ftp.transportMode ftp.caBundle ftp.datasetForm ftp.memberForm connectors "
                "defaultSystem nodeNames",
@@ -4972,9 +4529,7 @@ SHIPPED_EMPTY = {
 SHIPPED = {
     "networkPolicy.enabled": True, "tracing.enabled": True, "metrics.enabled": False, "models.rerank.enabled": False,
     "ingest.contextualEnabled": False, "openobserve.credentialsSecretName": "openobserve-credentials",
-    "teamTools.splunk.splunkEgress.port": 8089, **dict.fromkeys((
-        "openwebui.idpEgress.port", "teamTools.model.egress.port", "teamTools.splunk.idpEgress.port",
-        "teamTools.gitlab.gitlabEgress.port", "teamTools.gitlab.idpEgress.port"), 443),
+    "teamTools.splunk.splunkEgress.port": 8089, "teamTools.gitlab.gitlabEgress.port": 443, "openwebui.idpEgress.port": 443,
 }
 
 

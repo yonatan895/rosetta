@@ -60,7 +60,8 @@
      instance holds no tool, tool server or model connection (ADR-0007 V2).
      Amended by [ADR-0010](0010-team-tools-on-open-webui.md): team tools run
      on this instance through separate Team models, and the Docs model stays
-     tool-free.
+     tool-free. *(Accepted 2026-12-28, the same record: no Team model, and the
+     sentence before this amendment holds again for Open WebUI.)*
   7. **Scale is one replica, SQLite, at most 100 users**, under the existing
      licence sign-off (L1). High availability (Postgres plus Redis) needs its
      own ADR.
@@ -79,7 +80,7 @@
   answering only through the agent.
   Amended by [ADR-0010](0010-team-tools-on-open-webui.md): the Pipe is the
   only Docs model, and Open WebUI reaches LiteLLM and the team-tool gateways
-  only for Team models.
+  only for Team models. *(Accepted 2026-12-28: it reaches neither.)*
 - The agent stays the single owner of grounding, refusals, verification state
   and error codes (ADR-0007, "Where a customization goes").
 - No-go conditions now stop a release or a site. The fallback is the console

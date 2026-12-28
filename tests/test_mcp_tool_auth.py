@@ -1,15 +1,11 @@
-"""Team-tool auth: OIDC token verification, group authorization and the ASGI middleware.
-
-Keys come from `cryptography` and tokens are signed with PyJWT, so expected verdicts come
-from real signatures; the JWKS endpoint is an `httpx2.MockTransport` (no network).
-"""
+"""The gateways' one caller check and the runtime they share: what the agent's secret and tag
+admit, argument checks, framing, limits, the queue and the backend client."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import hashlib
-import hmac
 import json
 import logging
 import random
@@ -19,429 +15,23 @@ import tracemalloc
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
-from urllib.parse import parse_qsl
 
 import httpx2
 import hypothesis
-import jwt
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from hypothesis import strategies as st
-from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from rosetta.gateways import common as gw
-from rosetta.mcp.tool_auth import (
-    AuthError,
-    GatewayAuthConfig,
-    GatewayAuthMiddleware,
-    JwksCache,
-    Principal,
-    TokenExchangeConfig,
-    TokenExchanger,
-    principal_from_scope,
-    verify_token,
-)
+from rosetta.mcp.tool_auth import AgentCallerMiddleware, AuthError, Principal, principal_from_scope
 from tests import helpers_redaction_props as props
 from tests.helpers_virtual_loop import run_virtual
 
-ISSUER = "https://idp.example.test/adfs"
-AUDIENCE = "urn:team-tools:splunk"
-JWKS_URL = "https://idp.example.test/adfs/discovery/keys"
-TOKEN_URL = "https://idp.example.test/adfs/oauth2/token"
-FOREIGN = "https://attacker.test/keys"
-GROUP = "team-mainframe"
+SECRET = "a" * 40
+TAG = "0123456789abcdef" * 4
+AGENT = {"Authorization": f"Bearer {SECRET}", "X-Rag-Audit-Tag": TAG}
 
-_RSA_A = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_RSA_B = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_SHORT = rsa.generate_private_key(public_exponent=65537, key_size=1024)
-_EC = ec.generate_private_key(ec.SECP256R1())
 
-
-def _rsa_jwk(key: rsa.RSAPrivateKey, kid: str) -> dict[str, object]:
-    jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
-    return {**jwk, "kid": kid, "use": "sig", "alg": "RS256"}
-
-
-def _ec_jwk(key: ec.EllipticCurvePrivateKey, kid: str) -> dict[str, object]:
-    jwk = ECAlgorithm.to_jwk(key.public_key(), as_dict=True)
-    return {**jwk, "kid": kid, "use": "sig", "alg": "ES256"}
-
-
-def _config(**overrides: object) -> GatewayAuthConfig:
-    fields: dict[str, object] = {
-        "gateway": "splunk",
-        "issuer": ISSUER,
-        "audience": AUDIENCE,
-        "jwks_url": JWKS_URL,
-        "allowed_groups": frozenset({GROUP}),
-    }
-    fields.update(overrides)
-    return GatewayAuthConfig(**fields)  # type: ignore[arg-type]
-
-
-def _claims(**overrides: object) -> dict[str, object]:
-    now = int(time.time())
-    claims: dict[str, object] = {
-        "iss": ISSUER,
-        "aud": AUDIENCE,
-        "sub": "user-1",
-        "iat": now,
-        "nbf": now - 5,
-        "exp": now + 300,
-        "groups": [GROUP, "everyone"],
-    }
-    claims.update(overrides)
-    return {k: v for k, v in claims.items() if v is not None}
-
-
-def _token(key: object = _RSA_A, kid: str = "a", alg: str = "RS256", **claims: object) -> str:
-    return jwt.encode(_claims(**claims), key, algorithm=alg, headers={"kid": kid})  # type: ignore[arg-type]
-
-
-class _Idp:
-    """JWKS endpoint double: serves `keys` (or `raw`) with `status`, records each requested URL."""
-
-    def __init__(self, *keys: dict[str, object]) -> None:
-        self.keys, self.status, self.raw = list(keys), 200, b""
-        self.requests: list[str] = []
-
-    def handler(self, request: httpx2.Request) -> httpx2.Response:
-        self.requests.append(str(request.url))
-        # A non-200 still carries a well-formed key set: only the status may refuse it.
-        return httpx2.Response(self.status, content=self.raw or json.dumps({"keys": self.keys}))
-
-    def cache(self, config: GatewayAuthConfig, clock: Callable[[], float] = time.monotonic) -> JwksCache:
-        client = httpx2.AsyncClient(transport=httpx2.MockTransport(self.handler))
-        return JwksCache(config, client=client, clock=clock)
-
-
-def _verify(token: str, config: GatewayAuthConfig | None = None, idp: _Idp | None = None) -> Principal:
-    config = config or _config()
-    idp = idp or _Idp(_rsa_jwk(_RSA_A, "a"))
-    return asyncio.run(verify_token(token, config, idp.cache(config)))
-
-
-def _code(token: str, config: GatewayAuthConfig | None = None, idp: _Idp | None = None) -> str:
-    with pytest.raises(AuthError) as caught:
-        _verify(token, config, idp)
-    return caught.value.code
-
-
-# --- the accepted path ----------------------------------------------------------
-
-
-def test_valid_token_from_team_member_yields_principal():
-    principal = _verify(_token())
-    assert principal == Principal(sub="user-1", groups=frozenset({GROUP, "everyone"}))
-
-
-def test_es256_is_accepted_only_when_configured():
-    idp = _Idp(_ec_jwk(_EC, "e"))
-    token = _token(_EC, kid="e", alg="ES256")
-    assert _code(token, _config(), idp) == "unauthenticated"
-    config = _config(algorithms=("RS256", "ES256"))
-    assert _verify(token, config, idp).sub == "user-1"
-
-
-# --- signature, claim and key confusion: every shape is unauthenticated -------
-def _hmac_with_the_public_key() -> str:
-    pem = _RSA_A.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    head = jwt.utils.base64url_encode(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "a"}).encode())
-    body = jwt.utils.base64url_encode(json.dumps(_claims()).encode())
-    signing_input = head + b"." + body
-    sig = jwt.utils.base64url_encode(hmac.new(pem, signing_input, hashlib.sha256).digest())
-    return (signing_input + b"." + sig).decode()
-
-
-def _expired() -> int:
-    return int(time.time())
-
-
-def _tampered_payload() -> str:
-    head, _, sig = _token(groups=["everyone"]).split(".")
-    forged = jwt.utils.base64url_encode(json.dumps(_claims()).encode()).decode()
-    return f"{head}.{forged}.{sig}"
-
-
-def _with_ec_algorithm():
-    return _token(_EC, kid="a", alg="ES256"), _config(algorithms=("RS256", "ES256")), _Idp(_rsa_jwk(_RSA_A, "a"))
-
-
-# name -> () -> (token, config, idp); None means "the default key set/config".
-_REFUSED = {
-    "foreign-key-under-known-kid": lambda: (_token(_RSA_B, kid="a"), None, None),
-    "tampered-payload": lambda: (_tampered_payload(), None, None),
-    "wrong-audience": lambda: (_token(aud="urn:team-tools:gitlab"), None, None),
-    "missing-audience": lambda: (_token(aud=None), None, None),
-    "wrong-issuer": lambda: (_token(iss="https://idp.example.test/adfs-evil"), None, None),
-    "issuer-prefix-is-not-a-match": lambda: (_token(iss="https://idp.example.test/ad"), None, None),
-    "token-without-expiry": lambda: (_token(exp=None), None, None),
-    "expired-with-bad-signature": lambda: (
-        _token(_RSA_B, iat=_expired() - 900, nbf=_expired() - 900, exp=_expired() - 600), None, None),
-    "not-yet-valid": lambda: (_token(nbf=_expired() + 600, exp=_expired() + 900), None, None),
-    "token-without-subject": lambda: (_token(sub=None), None, None),
-    "alg-none": lambda: (jwt.encode(_claims(), None, algorithm="none", headers={"kid": "a"}), None, None),
-    "hmac-signed-with-the-public-key": lambda: (_hmac_with_the_public_key(),
-                                                _config(algorithms=("RS256", "ES256")), None),
-    # The header alg and the named key type must agree.
-    "header-alg-vs-key-type": _with_ec_algorithm,
-    "jwk-alg-vs-header-alg": lambda: (_token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "alg": "RS512"})),
-    "encryption-key-is-not-a-signature-key": lambda: (
-        _token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "use": "enc"})),
-    "key-that-may-not-verify": lambda: (_token(), None, _Idp({**_rsa_jwk(_RSA_A, "a"), "key_ops": ["encrypt"]})),
-    "key-of-1024-bits": lambda: (_token(_SHORT), None, _Idp(_rsa_jwk(_SHORT, "a"))),
-    # A kid listed twice is ambiguous: neither signer may authenticate.
-    "kid-listed-twice-refuses-the-first-signer": lambda: (
-        _token(_RSA_A, kid="a"), None, _Idp(_rsa_jwk(_RSA_A, "a"), _rsa_jwk(_RSA_B, "a"))),
-    "kid-listed-twice-refuses-the-second-signer": lambda: (
-        _token(_RSA_B, kid="a"), None, _Idp(_rsa_jwk(_RSA_A, "a"), _rsa_jwk(_RSA_B, "a"))),
-}
-
-
-@pytest.mark.parametrize("case", sorted(_REFUSED))
-def test_unauthenticated_shapes_are_refused(case):
-    token, config, idp = _REFUSED[case]()
-    assert _code(token, config, idp) == "unauthenticated"
-
-
-def test_malformed_token_is_refused_with_the_fixed_message():
-    with pytest.raises(AuthError) as caught:
-        _verify("not-a-jwt")
-    assert (caught.value.code, caught.value.status) == ("unauthenticated", 401)
-    assert caught.value.message == "authentication is required"
-    assert "not-a-jwt" not in str(caught.value)
-
-
-def test_audience_list_naming_this_gateway_is_accepted_unless_single_is_required():
-    token = _token(aud=["open-webui", AUDIENCE])
-    assert _verify(token).sub == "user-1"
-    strict = _config(require_single_audience=True)
-    assert _code(token, strict) == "unauthenticated"
-    assert _verify(_token(aud=[AUDIENCE]), strict).sub == "user-1"
-    assert _verify(_token(), strict).sub == "user-1"
-
-
-def test_accepted_audiences_add_names_for_this_gateway():
-    token = _token(aud="api://splunk-gateway")
-    assert _code(token) == "unauthenticated"
-    config = _config(accepted_audiences=frozenset({"api://splunk-gateway"}))
-    assert _verify(token, config).sub == "user-1"
-    assert _verify(_token(), config).sub == "user-1"
-    assert _code(_token(aud="open-webui"), config) == "unauthenticated"
-
-
-@pytest.mark.parametrize("weaker", [
-    # A bare string would be the set of its letters.
-    {"allowed_groups": "team"}, {"accepted_audiences": "api://splunk"}, {"accepted_audiences": frozenset()},
-    {"algorithms": ("HS256",)}, {"algorithms": ("none",)}, {"algorithms": ("RS256", "HS512")}, {"algorithms": ()},
-    {"jwks_max_stale_s": -1}, {"jwks_max_stale_s": float("nan")}, {"jwks_max_stale_s": float("inf")},
-    # The keys come from exactly one place, over https.
-    {"jwks_url": None}, {"jwks_file": Path("jwks.json")}, {"jwks_url": "http://idp.example.test/keys"},
-])
-def test_a_configuration_that_weakens_the_checks_is_refused(weaker):
-    with pytest.raises(ValueError):
-        _config(**weaker)
-
-
-def test_the_exempt_paths_refuse_a_bare_string():
-    with pytest.raises(ValueError):
-        GatewayAuthMiddleware(_App(), _config(), _Idp().cache(_config()), exempt_paths="/healthz")  # type: ignore[arg-type]
-
-
-def test_expired_token_has_its_own_code():
-    now = int(time.time())
-    with pytest.raises(AuthError) as caught:
-        _verify(_token(iat=now - 900, nbf=now - 900, exp=now - 600))
-    assert (caught.value.code, caught.value.status) == ("token_expired", 401)
-    assert caught.value.message == "the token has expired"
-
-
-# --- group authorization -------------------------------------------------------------
-# name -> () -> (token, config)
-_FORBIDDEN = {
-    "another-group-only": lambda: (_token(groups=["everyone"]), None),
-    "missing-group-claim": lambda: (_token(groups=None), None),
-    "non-string-group-values": lambda: (_token(groups=[{"name": GROUP}, 7]), None),
-    "default-config-denies-every-member": lambda: (
-        _token(), GatewayAuthConfig(gateway="splunk", issuer=ISSUER, audience=AUDIENCE, jwks_url=JWKS_URL)),
-}
-
-
-@pytest.mark.parametrize("case", sorted(_FORBIDDEN))
-def test_authorized_group_is_required(case):
-    token, config = _FORBIDDEN[case]()
-    with pytest.raises(AuthError) as caught:
-        _verify(token, config)
-    assert (caught.value.code, caught.value.status) == ("forbidden", 403)
-
-
-def test_group_claim_name_is_configurable():
-    config = _config(group_claim="roles")
-    assert _code(_token(), config) == "forbidden"
-    assert _verify(_token(groups=None, roles=[GROUP]), config).sub == "user-1"
-
-
-def test_single_string_group_claim_is_one_group():
-    assert _verify(_token(groups=GROUP)).groups == frozenset({GROUP})
-    assert _code(_token(groups=GROUP + "-x")) == "forbidden"
-
-
-# --- JWKS: rotation, offline, static file --------------------------------------------------
-
-
-_A, _B, _X, _Y = (_RSA_A, "a"), (_RSA_B, "b"), (_RSA_B, "x"), (_RSA_B, "y")  # a signer and the kid it names
-_NESTED = b"[" * 100_000 + b"]" * 100_000
-# What the IdP serves from a request on.
-_DOWN, _UP, _NEW, _DEEP = {"status": 503}, {"status": 200}, {"keys": [_rsa_jwk(_RSA_B, "b")]}, {"raw": _NESTED}
-
-
-@pytest.mark.parametrize(("limits", "requests", "stale"), [
-    # An unknown kid fetches the set again, inside its 300 s: the new key is in, the retired one out.
-    ({}, [(0, 1), (60, 2, _NEW, _B), (60, 2, {}, _A, False)], []),
-    # Not before 30 s, however many unknown kids come.
-    ({}, [(0, 1), (0, 1, {}, _X, False), (29, 1, {}, _Y, False), (30, 2, {}, _X, False)], []),
-    # After 300 s the set is fetched again; a key it no longer holds is refused at once.
-    ({}, [(0, 1), (299, 1), (300, 2, _NEW, _A, False), (301, 2, {}, _B)], []),
-    # Without a first set nobody is let in; the fetch is tried again after 30 s, not before.
-    ({}, [(0, 1, _DOWN, _A, False), (29, 1, _UP, _A, False), (30, 2)], []),
-    ({}, [(0, 1, _DEEP, _A, False), (0, 1, {}, _A, False)], []),
-    # A fetch that fails leaves the good key, whoever caused it and however it failed.
-    ({}, [(0, 1), (350, 2, _DOWN, _X, False), (351, 2)], [350]),
-    ({}, [(0, 1), (350, 2, _DEEP)], [350]),
-    # It is tried again after 30 s, not 300; from one that succeeds the 300 s count again.
-    ({}, [(0, 1), (350, 2, _DOWN), (381, 3), (411, 4, _UP), (412, 4)], [350, 381]),
-    ({}, [(0, 1), (350, 2, _DOWN), (381, 3, _UP), (412, 3), (680, 3), (681, 4)], [350]),
-    # The old set serves for an hour and no longer, a fetch being due or not.
-    ({}, [(0, 1), (3500, 2, _DOWN), (3600, 3), (3601, 3, {}, _A, False), (3640, 4, {}, _A, False)], [3500, 3600]),
-    ({"jwks_max_stale_s": 0}, [(0, 1), (350, 2, _DOWN, _A, False)], []),
-])
-def test_the_key_set_is_fetched_when_due_and_the_last_good_one_serves_while_that_fails(caplog, limits, requests, stale):
-    """Each request: its time, the fetches made by then, what the IdP serves from it on, the signer and kid of its token,
-    and whether it is let in. `stale`: the ages logged of the sets that served after a failed fetch."""
-    now, idp, config = [0.0], _Idp(_rsa_jwk(_RSA_A, "a")), _config(**limits)
-    cache = idp.cache(config, clock=lambda: now[0])
-
-    async def run() -> None:
-        for step in requests:
-            at, fetches, serves, signer, allowed = (*step, *({}, _A, True)[len(step) - 2:])
-            now[0] = at
-            vars(idp).update(serves)
-            try:
-                await verify_token(_token(*signer), config, cache)
-                code = "allow"
-            except AuthError as exc:
-                code = exc.code
-            assert (at, len(idp.requests), code) == (at, fetches, "allow" if allowed else "unauthenticated")
-
-    with caplog.at_level(logging.INFO, logger="tool_auth"):
-        asyncio.run(run())
-    assert [json.loads(r.getMessage()) for r in caplog.records if r.name == "tool_auth"] == [
-        {"action": "tool_auth_jwks_stale", "gateway": "splunk", "age_s": age} for age in stale]
-    assert set(idp.requests) == {JWKS_URL}
-
-
-def test_concurrent_cold_requests_share_one_fetch_and_all_verify():
-    idp = _Idp(_rsa_jwk(_RSA_A, "a"))
-
-    async def slow(request: httpx2.Request) -> httpx2.Response:
-        await asyncio.sleep(0.01)
-        return idp.handler(request)
-
-    config = _config()
-    cache = JwksCache(config, client=httpx2.AsyncClient(transport=httpx2.MockTransport(slow)))
-
-    async def run() -> list[Principal]:
-        return await asyncio.gather(*(verify_token(_token(), config, cache) for _ in range(5)))
-
-    assert [p.sub for p in asyncio.run(run())] == ["user-1"] * 5
-    assert idp.requests == [JWKS_URL]
-
-
-def test_redirecting_jwks_is_refused_even_with_a_redirect_following_client():
-    seen: list[str] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        seen.append(str(request.url))
-        if str(request.url) == JWKS_URL:
-            return httpx2.Response(302, headers={"Location": FOREIGN})
-        return httpx2.Response(200, json={"keys": [_rsa_jwk(_RSA_B, "b")]})
-
-    config = _config()
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True)
-    cache = JwksCache(config, client=client)
-    with pytest.raises(AuthError) as caught:
-        asyncio.run(verify_token(_token(_RSA_B, kid="b"), config, cache))
-    assert caught.value.code == "unauthenticated"
-    assert seen == [JWKS_URL]
-
-
-def test_oversized_jwks_is_refused_without_reading_it_all():
-    pulled = [0]
-
-    async def body():
-        yield b'{"keys": [' + json.dumps(_rsa_jwk(_RSA_A, "a")).encode() + b"]"
-        for _ in range(200):
-            pulled[0] += 1
-            yield b" " * 65536
-        yield b"}"
-
-    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, content=body()))
-    with pytest.raises(AuthError):
-        asyncio.run(verify_token(_token(), _config(), JwksCache(_config(), client=httpx2.AsyncClient(transport=transport))))
-    assert pulled[0] <= 8
-
-
-class _HangingTransport(httpx2.AsyncBaseTransport):
-    """Never answers, but honours the request's read timeout the way a real
-    transport does: a request without one hangs."""
-
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        read = (request.extensions.get("timeout") or {}).get("read")
-        await asyncio.sleep(30 if read is None else read)
-        raise httpx2.ReadTimeout("timed out", request=request)
-
-
-def _within(seconds: float, coro: Awaitable[object]) -> object:
-    async def run() -> object:
-        return await asyncio.wait_for(coro, seconds)
-
-    return run_virtual(run())
-
-
-def test_jwks_timeout_applies_to_a_caller_client_without_one():
-    config = _config(jwks_timeout_s=0.05)
-    cache = JwksCache(config, client=httpx2.AsyncClient(transport=_HangingTransport(), timeout=None))
-    with pytest.raises(AuthError):
-        _within(3.0, verify_token(_token(), config, cache))
-
-
-def test_token_supplied_key_locations_are_never_fetched():
-    head = {"kid": "evil", "jku": "https://attacker.test/keys", "x5u": "https://attacker.test/c"}
-    token = jwt.encode(_claims(), _RSA_B, algorithm="RS256", headers=head)
-    idp = _Idp(_rsa_jwk(_RSA_A, "a"))
-    assert _code(token, idp=idp) == "unauthenticated"
-    assert set(idp.requests) <= {JWKS_URL}
-
-
-def test_static_jwks_file_makes_no_network_call(tmp_path: Path):
-    path = tmp_path / "jwks.json"
-    path.write_text(json.dumps({"keys": [_rsa_jwk(_RSA_A, "a")]}))
-    config = _config(jwks_url=None, jwks_file=path)
-
-    def refuse(request: httpx2.Request) -> httpx2.Response:
-        raise AssertionError("static JWKS mode must not reach the network")
-
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(refuse))
-    cache = JwksCache(config, client=client)
-    assert asyncio.run(verify_token(_token(), config, cache)).sub == "user-1"
-    with pytest.raises(AuthError):
-        asyncio.run(verify_token(_token(_RSA_B, kid="b"), config, cache))
-
-
-# --- ASGI middleware -----------------------------------------------------------------------
+# --- the caller check ----------------------------------------------------------------------
 
 
 class _App:
@@ -462,93 +52,57 @@ class _App:
         await send({"type": "http.response.body", "body": b"ok"})
 
 
-def _request(
-    headers: dict[str, str] | list[tuple[str, str]],
-    *,
-    idp: _Idp | None = None,
-    config: GatewayAuthConfig | None = None,
-    path: str = "/mcp",
-    exempt: frozenset[str] = frozenset(),
-    **options: object,
-) -> tuple[httpx2.Response, _App]:
-    config = config or _config()
-    idp = idp or _Idp(_rsa_jwk(_RSA_A, "a"))
+def _checked(app: _App) -> AgentCallerMiddleware:
+    return AgentCallerMiddleware(app, gateway="splunk", secret=SECRET, caller="rag-agent",
+                                 exempt_paths=frozenset({"/healthz"}))
+
+
+def _request(headers: dict[str, str] | list[tuple[str, str]], path: str = "/mcp") -> tuple[httpx2.Response, _App]:
     app = _App()
-    middleware = GatewayAuthMiddleware(app, config, idp.cache(config), exempt_paths=exempt, **options)  # type: ignore[arg-type]
 
     async def run() -> httpx2.Response:
-        transport = httpx2.ASGITransport(app=middleware)
+        transport = httpx2.ASGITransport(app=_checked(app))
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
             return await client.post(path, headers=headers, content=b"{}")
 
     return asyncio.run(run()), app
 
 
-def test_middleware_passes_the_principal_to_the_app():
-    response, app = _request({"Authorization": f"Bearer {_token()}"})
-    assert response.status_code == 200
-    assert app.calls == [Principal(sub="user-1", groups=frozenset({GROUP, "everyone"}))]
-
-
-def test_principal_from_scope_refuses_an_unauthenticated_scope():
-    with pytest.raises(AuthError) as caught:
+def test_the_agents_secret_makes_the_principal_and_an_exempt_path_none():
+    response, app = _request(AGENT)
+    assert (response.status_code, app.calls) == (200, [Principal(sub="service:rag-agent")])
+    response, app = _request({}, path="/healthz")
+    assert (response.status_code, app.calls) == (200, [None])
+    with pytest.raises(AuthError):
         principal_from_scope({"type": "http", "headers": [(b"x-openwebui-user-id", b"user-1")]})
-    assert caught.value.code == "unauthenticated"
 
 
-def test_open_webui_headers_alone_never_authorize():
-    owui_jwt = jwt.encode(
-        {"sub": "user-1", "email": "u@example.test", "role": "admin", "exp": int(time.time()) + 300},
-        "webui-forward-secret-0123456789abcdef",
-        algorithm="HS256",
-    )
-    headers = {
-        "X-OpenWebUI-User-Id": "user-1",
-        "X-OpenWebUI-User-Email": "u@example.test",
-        "X-OpenWebUI-User-Role": "admin",
-        "X-OpenWebUI-User-Groups": GROUP,
-        "X-OpenWebUI-User-Jwt": owui_jwt,
-    }
+@pytest.mark.parametrize("headers", [
+    {},
+    {"X-OpenWebUI-User-Id": "user-1", "X-OpenWebUI-User-Role": "admin", "X-Rag-Audit-Tag": TAG},
+    {"Authorization": "Basic dXNlcjpwYXNz"},
+    {"Authorization": f"Bearer {SECRET}x"},
+    {"Authorization": f"Bearer {SECRET} x"},
+    [("Authorization", f"Bearer {SECRET}"), ("Authorization", f"Bearer {SECRET}")],
+])
+def test_every_other_request_is_refused_before_the_app_with_one_fixed_answer(headers):
     response, app = _request(headers)
-    assert (response.status_code, response.json()["code"]) == (401, "unauthenticated")
-    response, app2 = _request({**headers, "Authorization": f"Bearer {owui_jwt}"})
-    assert (response.status_code, response.json()["code"]) == (401, "unauthenticated")
-    assert app.calls == app2.calls == []
-
-
-def test_open_webui_identity_headers_are_stripped_before_the_app_by_default():
-    headers = {"Authorization": f"Bearer {_token()}", "X-OpenWebUI-User-Id": "someone-else", "X-Trace": "1"}
-    response, app = _request(headers)
-    assert response.status_code == 200
-    names = app.headers[0]
-    assert not [n for n in names if n.startswith(b"x-openwebui-")]
-    assert b"x-trace" in names and b"authorization" in names
-    _, kept = _request(headers, strip_openwebui_headers=False)
-    assert b"x-openwebui-user-id" in kept.headers[0]
-
-
-def test_middleware_errors_are_fixed_envelopes():
-    response, _ = _request({"Authorization": f"Bearer {_token(groups=['everyone'])}"})
-    assert response.status_code == 403
-    assert response.json() == {"code": "forbidden", "message": "the caller is not authorized for this tool"}
-    response, _ = _request({"Authorization": "Basic dXNlcjpwYXNz"})
-    assert response.status_code == 401
+    assert response.status_code == 401 and app.calls == []
     assert response.json() == {"code": "unauthenticated", "message": "authentication is required"}
     assert response.headers["www-authenticate"].startswith("Bearer")
 
 
-def test_duplicate_authorization_headers_are_refused():
-    good = f"Bearer {_token()}"
-    response, app = _request([("Authorization", good), ("Authorization", good)])
-    assert response.status_code == 401
-    assert app.calls == []
+def test_no_header_about_the_caller_reaches_the_app():
+    stated = {"X-OpenWebUI-User-Id": "someone-else", "X-Rag-Time-Left-Ms": "5", "X-Rag-Investigation": "1", "X-Trace": "1"}
+    for path in ("/mcp", "/healthz"):
+        _, app = _request({**AGENT, **stated}, path=path)
+        names = app.headers[0]
+        assert b"x-trace" in names and b"authorization" in names
+        assert not [n for n in names if n.startswith((b"x-openwebui-", b"x-rag-"))]
 
 
 def test_unauthenticated_websocket_is_closed_before_the_app():
-    app = _App()
-    config = _config()
-    middleware = GatewayAuthMiddleware(app, config, _Idp().cache(config))
-    sent: list[dict[str, object]] = []
+    app, sent = _App(), []
 
     async def receive() -> dict[str, object]:
         return {"type": "websocket.connect"}
@@ -557,130 +111,21 @@ def test_unauthenticated_websocket_is_closed_before_the_app():
         sent.append(message)
 
     scope = {"type": "websocket", "path": "/mcp", "headers": [(b"x-openwebui-user-id", b"user-1")]}
-    asyncio.run(middleware(scope, receive, send))
+    asyncio.run(_checked(app)(scope, receive, send))
     assert sent == [{"type": "websocket.close", "code": 1008}]
     assert app.calls == []
 
 
-# --- RFC 8693 token exchange ---------------------------------------------------------------
-
-SECRET_ENV = "SPLUNK_GATEWAY_CLIENT_SECRET"
-
-
-def _exchange_config(**overrides: object) -> TokenExchangeConfig:
-    return TokenExchangeConfig(**{  # type: ignore[arg-type]
-        "token_endpoint": TOKEN_URL, "client_id": "splunk-gateway", "client_secret_env": SECRET_ENV,
-        "audience": AUDIENCE, **overrides})
-
-
-def _granted(token: str = "", **more: object) -> httpx2.Response:
-    return httpx2.Response(200, json={"access_token": token or _token(), "token_type": "Bearer", **more})
-
-
-class _TokenEndpoint:
-    """RFC 8693 endpoint double: records the request and answers with `reply`. Any other URL gives a good token."""
-
-    def __init__(self, reply: Callable[[], httpx2.Response] = _granted) -> None:
-        self.seen: list[str] = []
-        self.forms: list[dict[str, str]] = []
-        self.reply = reply
-
-    def handler(self, request: httpx2.Request) -> httpx2.Response:
-        self.seen.append(str(request.url))
-        if str(request.url) != TOKEN_URL:
-            return _granted()
-        self.forms.append(dict(parse_qsl(request.content.decode())))
-        return self.reply()
-
-    def exchanger(self) -> TokenExchanger:
-        client = httpx2.AsyncClient(transport=httpx2.MockTransport(self.handler), follow_redirects=True)
-        return TokenExchanger(_exchange_config(), client=client, environ={SECRET_ENV: "s3cret-value"})
-
-
-def _owui_token() -> str:
-    """What Open WebUI forwards: IdP-signed, but addressed to Open WebUI."""
-    return _token(aud="open-webui")
-
-
-def test_exchange_turns_the_forwarded_token_into_one_for_this_gateway(caplog: pytest.LogCaptureFixture):
-    forwarded, access_token = _owui_token(), "urn:ietf:params:oauth:token-type:access_token"
-    assert _request({"Authorization": f"Bearer {forwarded}"})[0].status_code == 401
-    endpoint = _TokenEndpoint(lambda: _granted(issued_token_type=access_token))
-    with caplog.at_level(logging.INFO, logger="tool_auth"):
-        response, app = _request({"Authorization": f"Bearer {forwarded}"}, exchanger=endpoint.exchanger())
-    assert response.status_code == 200
-    assert [p.sub for p in app.calls if p] == ["user-1"]
-    assert endpoint.forms == [{
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "subject_token": forwarded,
-        "subject_token_type": access_token, "requested_token_type": access_token, "audience": AUDIENCE,
-        "client_id": "splunk-gateway", "client_secret": "s3cret-value"}]
-    assert forwarded not in caplog.text and "s3cret-value" not in caplog.text
-
-
-@pytest.mark.parametrize("reply", [
-    lambda: _granted(_token(aud="gitlab-gateway")),  # the token is still verified
-    # The error body also carries a valid token: only the status may refuse it.
-    lambda: httpx2.Response(400, json={
-        "error": "invalid_grant", "error_description": "upstream-detail-xyz", "access_token": _token()}),
-    lambda: httpx2.Response(307, headers={"Location": FOREIGN}),
-    lambda: httpx2.Response(200, content=b"[" * 32_000 + b"]" * 32_000),  # as deep as the cap of 64 KiB lets through
-    lambda: _granted(issued_token_type="urn:ietf:params:oauth:token-type:id_token"),
-], ids=["another-gateways", "error", "redirect", "nested", "id-token"])
-def test_an_exchange_that_gives_no_token_for_this_gateway_is_a_fixed_401(caplog, reply):
-    endpoint = _TokenEndpoint(reply)
-    with caplog.at_level(logging.INFO, logger="tool_auth"):
-        response, app = _request({"Authorization": f"Bearer {_owui_token()}"}, exchanger=endpoint.exchanger())
-    assert (response.status_code, response.json()) == (
-        401, {"code": "unauthenticated", "message": "authentication is required"})
-    assert "upstream-detail-xyz" not in response.text + caplog.text
-    assert endpoint.seen == [TOKEN_URL] and app.calls == []
-
-
-def test_oversized_exchange_reply_is_refused_without_reading_it_all():
-    pulled = [0]
-
-    async def body():
-        yield json.dumps({"access_token": _token(), "token_type": "Bearer"}).encode()
-        for _ in range(200):
-            pulled[0] += 1
-            yield b" " * 65536  # trailing whitespace: valid JSON if read whole
-
-    endpoint = _TokenEndpoint(lambda: httpx2.Response(200, content=body()))
-    response, app = _request({"Authorization": f"Bearer {_owui_token()}"}, exchanger=endpoint.exchanger())
-    assert response.status_code == 401 and app.calls == [] and pulled[0] <= 3
-
-
-def test_exchange_timeout_applies_to_a_caller_client_without_one():
-    client = httpx2.AsyncClient(transport=_HangingTransport(), timeout=None)
-    exchanger = TokenExchanger(_exchange_config(timeout_s=0.05), client=client, environ={SECRET_ENV: "s"})
-    with pytest.raises(AuthError):
-        _within(3.0, exchanger.exchange(_owui_token()))
-
-
-def test_exchange_config_needs_https_and_a_present_secret():
-    with pytest.raises(ValueError):
-        _exchange_config(token_endpoint="http://idp.example.test/token")
-    with pytest.raises(ValueError):
-        TokenExchanger(_exchange_config(), environ={})
-    with pytest.raises(ValueError):
-        TokenExchanger(_exchange_config(), environ={SECRET_ENV: ""})
-
-
 def test_decision_log_carries_only_sub_gateway_and_decision(caplog: pytest.LogCaptureFixture):
-    token = _token()
-    refused = _token(groups=["everyone"])
     with caplog.at_level(logging.INFO, logger="tool_auth"):
-        _request({"Authorization": f"Bearer {token}"})
-        _request({"Authorization": f"Bearer {refused}"})
+        _request(AGENT)
         _request({"Authorization": "Bearer garbage.token.value"})
     lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "tool_auth"]
     assert lines == [
-        {"action": "tool_auth", "gateway": "splunk", "sub": "user-1", "decision": "allow"},
-        {"action": "tool_auth", "gateway": "splunk", "sub": "user-1", "decision": "forbidden"},
+        {"action": "tool_auth", "gateway": "splunk", "sub": "service:rag-agent", "decision": "allow"},
         {"action": "tool_auth", "gateway": "splunk", "sub": None, "decision": "unauthenticated"},
     ]
-    text = caplog.text
-    assert token not in text and refused not in text and "garbage" not in text
+    assert SECRET not in caplog.text and TAG not in caplog.text and "garbage" not in caplog.text
 
 
 # --- the shared gateway runtime (ADR-0010) ---------------------------------------------------
@@ -722,11 +167,9 @@ def _tool(handler: _Handler, name: str = "find_jobs") -> gw.Tool:
     return gw.Tool(name, "Find batch jobs.", TOOL_SCHEMA, handler)
 
 
-def _gateway(handler: _Handler, *, limits: gw.Limits | None = None, limiter: gw.UserLimiter | None = None):
-    auth = _config()
-    config = gw.GatewayConfig("splunk", auth, limits=limits or gw.Limits())
-    idp = _Idp(_rsa_jwk(_RSA_A, "a"))
-    return gw.create_gateway_app(config, [_tool(handler)], jwks=idp.cache(auth), limiter=limiter)
+def _gateway(handler: _Handler, *, limits: gw.Limits | None = None):
+    config = gw.GatewayConfig("splunk", limits=limits or gw.Limits())
+    return gw.create_gateway_app(config, [_tool(handler)], agent_secret=SECRET, call_limits=gw.CallLimits(1, 30))
 
 
 def _call(name: str = "find_jobs", arguments: object = None, msg_id: int = 1) -> dict[str, object]:
@@ -736,7 +179,7 @@ def _call(name: str = "find_jobs", arguments: object = None, msg_id: int = 1) ->
 
 def _post_all(app, bodies: list[object], headers: dict[str, str] | None = None, *, path: str = "/mcp",
               concurrent: bool = False) -> list[httpx2.Response]:
-    headers = {"Authorization": f"Bearer {_token()}"} if headers is None else headers
+    headers = AGENT if headers is None else headers
 
     async def run() -> list[httpx2.Response]:
         transport = httpx2.ASGITransport(app=app)
@@ -810,16 +253,14 @@ def test_gateway_auth_wraps_every_path_but_healthz():
     handler = _Handler()
     app = _gateway(handler)
     anonymous = _post_all(app, [_call()], headers={"X-OpenWebUI-User-Id": "user-1"})[0]
-    outsider = _post_all(app, [_call()], headers={"Authorization": f"Bearer {_token(groups=['everyone'])}"})[0]
     assert (anonymous.status_code, anonymous.json()["code"]) == (401, "unauthenticated")
-    assert (outsider.status_code, outsider.json()["code"]) == (403, "forbidden")
     assert handler.calls == []
 
     async def health() -> tuple[int, int, int]:
         async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://gw") as client:
             ok = await client.get("/healthz")
             other = await client.get("/healthz/x")
-            mcp_get = await client.get("/mcp", headers={"Authorization": f"Bearer {_token()}"})
+            mcp_get = await client.get("/mcp", headers=AGENT)
             return ok.status_code, other.status_code, mcp_get.status_code
 
     assert asyncio.run(health()) == (200, 401, 405)
@@ -836,12 +277,12 @@ def test_tool_code_never_sees_open_webui_headers_or_identity():
         await inner(scope, receive, send)
 
     app.app = spy
-    headers = {"Authorization": f"Bearer {_token()}", "X-OpenWebUI-User-Id": "someone-else",
+    headers = {**AGENT, "X-OpenWebUI-User-Id": "someone-else",
                "X-OpenWebUI-User-Email": "admin@example.test"}
     _result(_post_all(app, [_call()], headers=headers)[0])
     assert seen and not [n for n in seen[0] if n.startswith(b"x-openwebui-")]
     ctx, _ = handler.calls[0]
-    assert ctx.principal.sub == "user-1"
+    assert (ctx.principal.sub, ctx.sub_hash) == ("service:rag-agent", TAG[:16])
     assert [f.name for f in dataclasses.fields(gw.ToolContext)] == [
         "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again"
     ]
@@ -1024,111 +465,74 @@ def test_handler_failures_are_fixed_codes_and_never_their_text(caplog: pytest.Lo
     assert [f["error_type"] for f in faults] == ["ValueError"]
 
 
-def test_one_call_per_user_at_a_time_and_others_proceed():
-    handler = _Handler()
-    handler.gate = asyncio.Event()
-    app = _gateway(handler)
-
-    async def run() -> list[httpx2.Response]:
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://gw") as client:
-            def post(token: str, msg_id: int):
-                return client.post("/mcp", headers={"Authorization": f"Bearer {token}"},
-                                   content=json.dumps(_call(msg_id=msg_id)).encode())
-
-            first = asyncio.ensure_future(post(_token(), 1))
-            while not handler.calls:
-                await asyncio.sleep(0.001)
-            second = asyncio.ensure_future(post(_token(), 2))
-            other = asyncio.ensure_future(post(_token(sub="user-2"), 3))
-            while len(handler.calls) < 2:
-                await asyncio.sleep(0.001)
-            assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2"]
-            handler.gate.set()
-            return [await first, await second, await other]
-
-    for answered in asyncio.run(run()):
-        assert _frame(_result(answered))
-    assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2", "user-1"]
-
-
-class _Watched(gw.UserLimiter):
+class _Watched(gw.CallLimiter):
     """The real queue, each of its decisions judged by counts of the test's own."""
 
-    def __init__(self, limits: gw.Limits, clock: Callable[[], float]) -> None:
-        super().__init__(limits, clock=clock)
-        self.per, self.total = limits.max_concurrent_per_user, limits.max_concurrent_total or 99
-        self.rate, self.total_rate, self.now = limits.rate_per_minute, limits.rate_per_minute_total or 999, clock
-        self.runs: list[tuple[str, str]] = []
-        self.starts: list[tuple[float, str]] = []
+    def __init__(self, limits: gw.Limits, own: gw.CallLimits, clock: Callable[[], float]) -> None:
+        super().__init__(limits, own, clock=clock)
+        self.own, self.total = own.max_concurrent, limits.max_concurrent_total or 99
+        self.rate, self.now = min(own.rate_per_minute, limits.rate_per_minute_total or 999), clock
+        self.runs: list[str] = []
+        self.starts: list[float] = []
         self.lost = 0
 
-    def count(self, sub: str, turn: str) -> tuple[int, int]:
-        return sum(who[0] == sub for who in self.runs), self.runs.count((sub, turn))
+    def holds(self, turn: str) -> int:
+        return self.runs.count(turn) + sum(w.turn == turn for w in self._waiting)
 
-    def holds(self, sub: str, turn: str) -> int:
-        return self.runs.count((sub, turn)) + sum((w.sub, w.turn) == (sub, turn) for w in self._waiting)
+    def minute(self) -> int:
+        return sum(at > self.now() - 60.0 for at in self.starts)
 
-    def minute(self, sub: str | None = None) -> int:
-        return sum(at > self.now() - 60.0 and sub in (None, who) for at, who in self.starts)
-
-    def _check_rates(self, sub: str, own: gw.Limits) -> None:
+    def _check_rate(self) -> None:
         try:
-            super()._check_rates(sub, own)
+            super()._check_rate()
         except gw.GatewayError:
-            assert (self.minute(sub) + sum(w.sub == sub for w in self._waiting) >= self.rate
-                    or self.minute() + len(self._waiting) >= self.total_rate), "below the rate"
+            assert self.minute() + len(self._waiting) >= self.rate, "below the rate"
             raise
 
-    def _take(self, sub: str, turn: str) -> gw.Slot:
-        mine = self.count(sub, turn)
-        assert mine[0] < self.per and len(self.runs) < self.total, "over a cap"
-        for w in self._waiting:  # whoever waits and could run has no fewer calls running
-            assert (its := self.count(w.sub, w.turn))[0] >= self.per or its >= mine, "passed over"
-        self.runs.append((sub, turn))
-        self.starts.append((self.now(), sub))
-        assert self.minute(sub) <= self.rate, "over the rate"
-        assert self.minute() <= self.total_rate, "over the total rate"
-        return super()._take(sub, turn)
+    def _take(self, turn: str) -> gw.Slot:
+        assert len(self.runs) < min(self.own, self.total), "over a cap"
+        for w in self._waiting:  # whoever waits has no fewer calls running
+            assert self.runs.count(w.turn) >= self.runs.count(turn), "passed over"
+        self.runs.append(turn)
+        self.starts.append(self.now())
+        assert self.minute() <= self.rate, "over the rate"
+        return super()._take(turn)
 
-    def _released(self, sub: str, turn: str) -> None:
-        self.runs.remove((sub, turn))
-        super()._released(sub, turn)
+    def _released(self, turn: str) -> None:
+        self.runs.remove(turn)
+        super()._released(turn)
 
-    def _place(self, sub: str, turn: str, own: gw.Limits) -> bool:
-        def full() -> list[gw._Waiting]:
-            its = [w for w in self._waiting if w.sub == sub]
-            return its if len(its) >= 3 * self.per else self._waiting[:] if len(self._waiting) >= 6 * self.total else []
-
-        rivals, mine, before = full(), self.holds(sub, turn), self._waiting[:]
-        most = max((self.holds(w.sub, w.turn) for w in rivals), default=0)
-        newest = [w for w in rivals if self.holds(w.sub, w.turn) == most][-1:]
-        room = super()._place(sub, turn, own)
+    def _place(self, turn: str) -> bool:
+        bound, mine, before = min(3 * self.own, 6 * self.total), self.holds(turn), self._waiting[:]
+        rivals = before if len(before) >= bound else []
+        most = max((self.holds(w.turn) for w in rivals), default=0)
+        newest = [w for w in rivals if self.holds(w.turn) == most][-1:]
+        room = super()._place(turn)
         lost = [w for w in before if w not in self._waiting]
         assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
-        assert not room or not full(), "a queue over its bound"
+        assert not room or len(self._waiting) < bound, "a queue over its bound"
         assert lost == (newest if room else []), "a place lost by another than the newest of who holds most"
         self.lost += len(lost)
         return room
 
 
 def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
-    """Calls of two callers, one of them for several users, wait, run, are given up, cancelled and
-    pushed out in any order. The rules are `UserLimiter.acquire`'s; afterwards every slot is free."""
+    """Calls for several users wait, run, are given up, cancelled and pushed out in any order. The
+    rules are `CallLimiter.acquire`'s; afterwards every slot is free."""
 
     async def turns(draw: random.Random) -> tuple[int, int]:
         loop = asyncio.get_running_loop()
-        limiter = _Watched(gw.Limits(
-            max_concurrent_per_user=draw.choice([1, 2, 3]), max_concurrent_total=draw.choice([None, 1, 3]),
-            rate_per_minute=draw.choice([6, 999]), rate_per_minute_total=draw.choice([None, 9])), loop.time)
+        limiter = _Watched(
+            gw.Limits(max_concurrent_total=draw.choice([None, 1, 3]), rate_per_minute_total=draw.choice([None, 9])),
+            gw.CallLimits(draw.choice([1, 2, 3]), draw.choice([6, 999])), loop.time)
 
         async def call() -> None:
             await asyncio.sleep(draw.choice([0, 0, 1, 2, 5, 60]))
             gone, wait_s, began = loop.create_future(), draw.choice([0, 1, 5, 30]), loop.time()
             if draw.random() < 0.3:
                 loop.call_later(draw.choice([0, 1, 2, 5]), gone.set_result, None)
-            sub, turn = draw.choice([("team", "")] + [("agent", t) for t in "aaabc"])
             try:
-                slot = await limiter.acquire(sub, turn=turn, wait_s=wait_s, gone=gone)
+                slot = await limiter.acquire(draw.choice("aaabcd"), wait_s=wait_s, gone=gone)
             except gw.GatewayError, gw._Disconnected:
                 assert loop.time() <= began + wait_s + 0.2
                 return
@@ -1146,9 +550,9 @@ def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
             assert ended is None or isinstance(ended, asyncio.CancelledError), ended
         await asyncio.sleep(61.0)
         assert not limiter.runs
-        fresh = [await limiter.acquire("agent") for _ in range(min(limiter.per, limiter.total))]
-        fresh[0].release()
-        assert set(limiter._calls) == {"agent"}  # idle callers are forgotten
+        for _ in range(min(limiter.own, limiter.total)):
+            await limiter.acquire("a")
+        assert (len(limiter._calls), limiter._turns) == (len(limiter.runs), {"a": len(limiter.runs)})
         return len(limiter.starts), limiter.lost
 
     played = []
@@ -1164,7 +568,6 @@ def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
 
 @dataclasses.dataclass(frozen=True)
 class _Ask:
-    caller: str
     turn: int
     at: float
     runs: float
@@ -1174,7 +577,7 @@ class _Ask:
 
 
 _ASKS = st.builds(
-    _Ask, caller=st.sampled_from(["team", "agent"]), turn=st.integers(0, 1),
+    _Ask, turn=st.integers(0, 1),
     at=st.sampled_from([0.0, 0.0, 1.0, 5.0, 20.0]), runs=st.sampled_from([0.0, 0.5, 5.0, 25.0, 1000.0]),
     leaves=st.sampled_from([None, None, 0.0, 0.5, 5.0, 40.0]),
     time_left=st.sampled_from([None, None, 1, 2000, 12000, 9000000]), marked=st.booleans(),
@@ -1187,47 +590,42 @@ _ASKS = st.builds(
 def test_every_call_ends_in_its_time_and_gives_its_slot_back(
     asks: list[_Ask], total: int | None, own: int, finish: bool
 ):
-    """Two callers of one gateway on a virtual clock; calls that run, hang, are dropped by their
+    """Calls for two users of one gateway on a virtual clock; calls that run, hang, are dropped by their
     client or state a short time, in any interleaving. Never more calls at the backend than
-    either cap, and none of the agent's marked calls in the last free place; every call is answered once and by its time, a dropped one not at all; none
+    either cap, and no marked call in the last free place; every call is answered once and by its time, a dropped one not at all; none
     starts after half its time or for a client that left; a call nobody waits for is stopped at
     once, or runs on in its slot where the backend may run on; afterwards every slot is free."""
-    limits = gw.Limits(max_concurrent_per_user=own, max_concurrent_total=total, tool_timeout_s=60.0,
-                       rate_per_minute=1000)
+    limits = gw.Limits(max_concurrent_total=total, tool_timeout_s=60.0)
     running: list[str] = []
     spans: dict[str, tuple[float, float]] = {}
     over: list[str] = []
 
     async def handler(ctx: gw.ToolContext, args: dict[str, object]) -> gw.ToolOutput:
-        clock, sub, name = asyncio.get_running_loop().time, ctx.principal.sub, str(args["q"])
-        running.append(sub)
-        if running.count(sub) > own or (total is not None and len(running) > total):
+        clock, name = asyncio.get_running_loop().time, str(args["q"])
+        running.append(name)
+        if len(running) > min(own, total or own):
             over.append(name)
-        if name != "after" and (ask := asks[ord(name) - ord("a")]).marked and ask.caller == "agent" and len(running) == total:
+        if name != "after" and asks[ord(name) - ord("a")].marked and len(running) == total:
             over.append(name)
         began = clock()
         try:
             await asyncio.sleep(1.0 if name == "after" else asks[ord(name) - ord("a")].runs)
         finally:
-            running.remove(sub)
+            running.remove(name)
             spans[name] = (began, clock())
         return gw.ToolOutput(rows=[{"job": "J1"}])
 
     tool = gw.Tool("find_jobs", "Find batch jobs.", TOOL_SCHEMA, handler)
-    secrets = {"team": "t" * 40, "agent": "a" * 40}
-    app = gw.create_gateway_app(
-        gw.GatewayConfig("splunk", None, limits=limits), [tool], bearer_secret=secrets["team"],
-        agent_secret=secrets["agent"], agent_tools=[tool], agent_limits=limits, finish_abandoned=finish)
+    app = gw.create_gateway_app(gw.GatewayConfig("splunk", limits=limits), [tool], agent_secret=SECRET,
+                                call_limits=gw.CallLimits(own, 1000), finish_abandoned=finish)
 
     async def post(name: str, ask: _Ask) -> tuple[float, str] | None:
         """When and how the call was answered, None when nothing was sent."""
         clock = asyncio.get_running_loop().time
         await asyncio.sleep(ask.at)
-        headers = [(b"authorization", f"Bearer {secrets[ask.caller]}".encode())]
-        if ask.caller == "agent":
-            headers.append((b"x-rag-audit-tag", f"{ask.turn}".encode() * 64))
-            if ask.time_left is not None:
-                headers.append((b"x-rag-time-left-ms", str(ask.time_left).encode()))
+        headers = [(b"authorization", f"Bearer {SECRET}".encode()), (b"x-rag-audit-tag", f"{ask.turn}".encode() * 64)]
+        if ask.time_left is not None:
+            headers.append((b"x-rag-time-left-ms", str(ask.time_left).encode()))
         if ask.marked:
             headers.append((b"x-rag-investigation", b"1"))
         body: list[dict[str, object]] = [
@@ -1257,13 +655,13 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
         assert running == [] and over == []
         free = min(own, total or own)
         began = asyncio.get_running_loop().time()
-        again = [post("after", _Ask("agent", 0, 0.0, 0.0, None, None)) for _ in range(free)]
+        again = [post("after", _Ask(0, 0.0, 0.0, None, None)) for _ in range(free)]
         assert await asyncio.gather(*again) == [(began + 1.0, "ok")] * free
         return answers
 
     answers = run_virtual(main())
     for number, (ask, answer) in enumerate(zip(asks, answers, strict=True)):
-        stated = ask.time_left / 1000 if ask.caller == "agent" and ask.time_left is not None else None
+        stated = None if ask.time_left is None else ask.time_left / 1000
         time_s = 60.0 if stated is None else min(60.0, max(stated - 0.5, stated / 2))
         left_at = float("inf") if ask.leaves is None else ask.at + ask.leaves
         ends, span = ask.at + time_s, spans.get(chr(ord("a") + number))
@@ -1293,23 +691,22 @@ def test_gateway_wide_caps_are_off_by_default_and_positive_integers():
 def test_decision_log_is_one_line_with_ids_counts_and_no_content(caplog: pytest.LogCaptureFixture):
     rows = [{"msg": f"event {CANARY}"}]
     handler = _Handler(gw.ToolOutput(rows=rows))
-    token = _token()
     with caplog.at_level(logging.INFO):
-        _post_all(_gateway(handler), [_call(arguments={"q": "abend"})], headers={"Authorization": f"Bearer {token}"})
+        _post_all(_gateway(handler), [_call(arguments={"q": "abend"})])
         _post_all(_gateway(_Handler()), [_call(arguments={"q": CANARY})])
         _post_all(_gateway(_Handler()), [_call(name=CANARY)])
     lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "gateway"]
     ctx, _ = handler.calls[0]
     assert lines[0] == {
-        "action": "gateway_call", "gateway": "splunk", "request_id": ctx.request_id, "sub": "user-1",
-        "sub_hash": ctx.sub_hash, "tool": "find_jobs", "decision": "ok", "rows": 1,
+        "action": "gateway_call", "gateway": "splunk", "request_id": ctx.request_id, "sub": "service:rag-agent",
+        "sub_hash": TAG[:16], "tool": "find_jobs", "decision": "ok", "rows": 1,
         "bytes_out": lines[0]["bytes_out"], "truncated": False, "elapsed_ms": lines[0]["elapsed_ms"],
     }
     assert lines[0]["bytes_out"] > 0
     assert lines[1]["decision"] == "invalid_arguments" and len(lines) == 3
-    assert lines[2] == {"action": "gateway_call", "gateway": "splunk", "sub": "user-1", "tool": None,
+    assert lines[2] == {"action": "gateway_call", "gateway": "splunk", "sub": "service:rag-agent", "tool": None,
                         "decision": "unknown_tool"}
-    assert CANARY not in caplog.text and token not in caplog.text and "abend" not in caplog.text
+    assert CANARY not in caplog.text and SECRET not in caplog.text and "abend" not in caplog.text
 
 
 def test_sub_hash_is_stable_distinct_and_carries_no_identity():
@@ -1319,11 +716,8 @@ def test_sub_hash_is_stable_distinct_and_carries_no_identity():
     assert re.fullmatch(r"[0-9a-f]{16}", expected)
 
 
-_AUTH = {"issuer": ISSUER, "audience": AUDIENCE, "jwks_url": JWKS_URL, "allowed_groups": ["CORP\\team"]}
-
-
 def _config_doc(**overrides: object) -> dict[str, object]:
-    return {"gateway": "splunk", "auth": _AUTH, "limits": {"rate_per_minute": 10},
+    return {"gateway": "splunk", "limits": {"max_rows": 10},
             "backend": {"url": "https://splunk.example.test:8089"}, **overrides}
 
 
@@ -1331,8 +725,7 @@ def test_config_file_loads_from_the_environment(tmp_path: Path):
     path = tmp_path / "config.json"
     path.write_text(json.dumps(_config_doc()))
     config = gw.load_config("splunk", {"GATEWAY_CONFIG_FILE": str(path)})
-    assert config.auth.allowed_groups == frozenset({"CORP\\team"}) and config.auth.gateway == "splunk"
-    assert config.limits == gw.Limits(rate_per_minute=10) and config.exchange is None
+    assert config.limits == gw.Limits(max_rows=10)
     assert config.backend == {"url": "https://splunk.example.test:8089"}
 
 
@@ -1340,15 +733,10 @@ def test_config_file_loads_from_the_environment(tmp_path: Path):
     (_config_doc(gateway="gitlab"), "gateway does not name this gateway"),
     (_config_doc(extra=1), "unknown top-level keys: extra"),
     (_config_doc(backend=[]), "backend must be an object"),
-    (_config_doc(limits={"rate_per_minuet": 5}), "limits has unknown keys: rate_per_minuet"),
-    (_config_doc(limits={"rate_per_minute": 0}), "limits.rate_per_minute must be positive"),
+    (_config_doc(limits={"max_rowz": 5}), "limits has unknown keys: max_rowz"),
+    (_config_doc(limits={"max_rows": 0}), "limits.max_rows must be positive"),
+    (_config_doc(limits=[]), "limits must be an object"),
     (_config_doc(limits={"max_rows": 2.5}), "limits.max_rows must be an integer"),
-    (_config_doc(auth={k: v for k, v in _AUTH.items() if k != "allowed_groups"}),
-     "auth.allowed_groups must name at least one group"),
-    (_config_doc(auth={**_AUTH, "allowed_groups": [CANARY], "require_single_audience": "false"}),
-     "auth.require_single_audience must be true or false"),
-    (_config_doc(auth={**_AUTH, "jwks_url": "http://" + CANARY}), "invalid auth or token_exchange"),
-    (_config_doc(auth={**_AUTH, "allowed_groups": CANARY}), "auth.allowed_groups must be a list of strings"),
     ([], "the configuration must be a JSON object"),
 ])
 def test_config_errors_are_fixed_and_name_keys_not_values(doc, message):
@@ -1366,6 +754,16 @@ def test_config_file_must_be_named_readable_and_json(tmp_path: Path):
                          ({"GATEWAY_CONFIG_FILE": str(bad)}, "the configuration file is not JSON")):
         with pytest.raises(gw.GatewayConfigError, match=message):
             gw.load_config("splunk", env)
+
+
+class _HangingTransport(httpx2.AsyncBaseTransport):
+    """Never answers, but honours the request's read timeout the way a real
+    transport does: a request without one hangs."""
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        read = (request.extensions.get("timeout") or {}).get("read")
+        await asyncio.sleep(30 if read is None else read)
+        raise httpx2.ReadTimeout("timed out", request=request)
 
 
 class _Backend:
@@ -1568,16 +966,22 @@ def test_request_until_stops_reading_once_the_caller_has_its_answer():
     assert _Backend(b'{"a":', 1.5, b" 1}").call(_until).json() == {"a": 1}  # type: ignore[attr-defined]
 
 
+def test_the_keys_of_the_former_second_caller_are_taken_and_named_but_not_read():
+    from rosetta.gateways import config_file
+
+    old = {"auth": {"issuer": 7, "allowed_groups": []}, "token_exchange": "x",
+           "limits": {"max_rows": 10, "rate_per_minute": -1, "max_concurrent_per_user": 1}}
+    assert gw.config_from_document(_config_doc(**old), "splunk") == gw.config_from_document(_config_doc(), "splunk")
+    assert config_file.unread_keys(_config_doc(**old)) == [
+        "auth", "token_exchange", "limits.rate_per_minute", "limits.max_concurrent_per_user"]
+    assert config_file.unread_keys(_config_doc()) == []
+
+
 def test_limit_defaults_fill_only_the_keys_the_document_leaves_out():
-    doc = _config_doc(limits={"rate_per_minute": 7})
-    defaults = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
+    doc, defaults = _config_doc(limits={"max_rows": 7}), {"max_rows": 50, "max_field_chars": 99}
     limits = gw.config_from_document(doc, "splunk", limit_defaults=defaults).limits
-    assert (limits.max_concurrent_per_user, limits.rate_per_minute) == (4, 7)
-    explicit = {**doc, "limits": {"max_concurrent_per_user": 1}}
-    limits = gw.config_from_document(explicit, "splunk", limit_defaults=defaults).limits
-    assert (limits.max_concurrent_per_user, limits.rate_per_minute) == (1, 120)
-    limits = gw.config_from_document({**doc, "limits": {}}, "splunk").limits
-    assert (limits.max_concurrent_per_user, limits.rate_per_minute) == (1, 30)
+    assert (limits.max_rows, limits.max_field_chars) == (7, 99)
+    assert gw.config_from_document({**doc, "limits": None}, "splunk").limits == gw.Limits()
     with pytest.raises(ValueError):
         gw.config_from_document(doc, "splunk", limit_defaults={"no_such_limit": 1})
 

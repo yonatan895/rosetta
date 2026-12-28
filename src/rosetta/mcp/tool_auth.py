@@ -1,47 +1,23 @@
-"""Team-tool caller verification (contract: docs/team-tools.md).
+"""Who may call a gateway (contract: docs/team-tools.md): the agent alone, by one shared secret.
 
-Each team-tool server verifies an IdP OIDC JWT (JWKS signature, claims, groups);
-Open WebUI headers never authorize. `ServiceBearerMiddleware` is the ADR-0014
-exception: one caller service with a shared secret, no user."""
+Which user a call is for, and whether that user may use the source, the agent decides before it
+calls (docs/agent.md#tool-groups); the gateway is told who by the audit tag."""
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import json
 import logging
-import os
 import re
-import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from dataclasses import dataclass
-from typing import Any, Final, Literal
-
-import httpx2
-import jwt
-
-from rosetta.gateways.config_file import KEY_TYPES, GatewayAuthConfig, TokenExchangeConfig
-from rosetta.gateways.config_file import string_set as _str_set
-
-AuthErrorCode = Literal["unauthenticated", "forbidden", "token_expired"]
+from typing import Any, Final
 
 UNAUTHENTICATED: Final = "unauthenticated"
-FORBIDDEN: Final = "forbidden"
-TOKEN_EXPIRED: Final = "token_expired"
-
-_ERRORS: Final[dict[str, tuple[int, str]]] = {
-    UNAUTHENTICATED: (401, "authentication is required"),
-    TOKEN_EXPIRED: (401, "the token has expired"),
-    FORBIDDEN: (403, "the caller is not authorized for this tool"),
-}
-
-_MIN_RSA_BITS: Final = 2048
-_MAX_JWKS_BYTES: Final = 256 * 1024
-_MAX_EXCHANGE_BYTES: Final = 64 * 1024
-_MAX_TOKEN_CHARS: Final = 32 * 1024
+_REFUSAL: Final = json.dumps({"code": UNAUTHENTICATED, "message": "authentication is required"}).encode()
 _SCOPE_KEY: Final = "tool_auth.principal"
 _OPENWEBUI_PREFIX: Final = b"x-openwebui-"
-_EXCHANGE_GRANT: Final = "urn:ietf:params:oauth:grant-type:token-exchange"
+SERVICE_SUB_PREFIX: Final = "service:"
 
 ASGIApp = Callable[
     [MutableMapping[str, Any], Callable[[], Awaitable[Any]], Callable[[Any], Awaitable[None]]],
@@ -52,284 +28,18 @@ log = logging.getLogger("tool_auth")
 
 
 class AuthError(Exception):
-    """A refused call. `code` and `message` are fixed client-facing values;
-    `sub` is set only once the token's signature and claims verified."""
-
-    def __init__(self, code: AuthErrorCode, *, sub: str | None = None) -> None:
-        status, message = _ERRORS[code]
-        super().__init__(code)
-        self.code: AuthErrorCode = code
-        self.status = status
-        self.message = message
-        self.sub = sub
+    """A request without a verified caller."""
 
 
 @dataclass(frozen=True)
 class Principal:
-    """A verified IdP user: `sub` and every string group the token carried."""
+    """A verified caller."""
 
     sub: str
-    groups: frozenset[str]
-
-
-async def _read_capped(response: httpx2.Response, cap: int) -> bytes | None:
-    """The streamed body, or None as soon as it exceeds `cap` bytes."""
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        body += chunk
-        if len(body) > cap:
-            return None
-    return bytes(body)
-
-
-def _parse_jwks(document: object) -> dict[str, dict[str, Any]]:
-    """kid -> JWK; kid-less keys are skipped and a duplicated kid is dropped (fail closed)."""
-    if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
-        raise TypeError("JWKS document must be an object with a keys list")
-    keys: dict[str, dict[str, Any]] = {}
-    duplicated: set[str] = set()
-    for jwk in document["keys"]:
-        if not isinstance(jwk, dict):
-            continue
-        kid = jwk.get("kid")
-        if not isinstance(kid, str) or not kid:
-            continue
-        if kid in keys:
-            duplicated.add(kid)
-        keys[kid] = jwk
-    for kid in duplicated:
-        del keys[kid]
-    return keys
-
-
-def _bind_key(jwk: dict[str, Any], alg: str) -> Any:
-    """The verification key for `alg`, or AuthError when the JWK's type,
-    curve, declared alg or use disagree with it (alg-confusion guard)."""
-    kty, crv = KEY_TYPES[alg]
-    if jwk.get("kty") != kty or (crv is not None and jwk.get("crv") != crv):
-        raise AuthError(UNAUTHENTICATED)
-    if "alg" in jwk and jwk["alg"] != alg:
-        raise AuthError(UNAUTHENTICATED)
-    if "use" in jwk and jwk["use"] != "sig":
-        raise AuthError(UNAUTHENTICATED)
-    ops = jwk.get("key_ops")
-    if ops is not None and (not isinstance(ops, list) or "verify" not in ops):
-        raise AuthError(UNAUTHENTICATED)
-    try:
-        key = jwt.PyJWK(jwk, algorithm=alg).key
-    except (jwt.PyJWTError, ValueError, TypeError, KeyError):
-        raise AuthError(UNAUTHENTICATED) from None
-    if kty == "RSA" and getattr(key, "key_size", 0) < _MIN_RSA_BITS:
-        raise AuthError(UNAUTHENTICATED)
-    return key
-
-
-class JwksCache:
-    """The IdP signing keys for one gateway (refresh rules: docs/team-tools.md).
-    URL mode fetches only `jwks_url` (no redirects, never token `jku`/`x5u`) and keeps
-    the last-good set until `jwks_max_stale_s`; file mode loads once, no network."""
-
-    def __init__(
-        self,
-        config: GatewayAuthConfig,
-        *,
-        client: httpx2.AsyncClient | None = None,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._config = config
-        self._clock = clock
-        self._client = client
-        self._keys: dict[str, dict[str, Any]] = {}
-        self._fetched_at: float | None = None
-        self._good_at: float | None = None
-        self._fetch_failed = False
-        self._lock = asyncio.Lock()
-        if config.jwks_file is not None:
-            self._keys = _parse_jwks(json.loads(config.jwks_file.read_bytes()))
-
-    async def get_key(self, kid: str, alg: str) -> Any:
-        """The public key for `kid`, bound to `alg`; AuthError otherwise."""
-        if self._config.jwks_file is None:
-            await self._refresh(kid)
-            if not self._usable():
-                raise AuthError(UNAUTHENTICATED)
-        jwk = self._keys.get(kid)
-        if jwk is None:
-            raise AuthError(UNAUTHENTICATED)
-        return _bind_key(jwk, alg)
-
-    def _usable(self) -> bool:
-        if self._good_at is None:
-            return False
-        limit = max(self._config.jwks_ttl_s, self._config.jwks_max_stale_s)
-        return self._clock() - self._good_at <= limit
-
-    def _due(self, kid: str) -> bool:
-        if self._fetched_at is None:
-            return True
-        age = self._clock() - self._fetched_at
-        if age >= self._config.jwks_ttl_s:
-            return True
-        return age >= self._config.jwks_min_refetch_s and (
-            self._fetch_failed or kid not in self._keys
-        )
-
-    async def _refresh(self, kid: str) -> None:
-        if not self._due(kid):
-            return
-        async with self._lock:
-            if not self._due(kid):
-                return
-            # Waiters re-check after the lock; a failed fetch is due again at the
-            # refetch floor measured from that attempt.
-            fetched = await self._fetch()
-            now = self._clock()
-            self._fetched_at = now
-            if fetched is not None:
-                self._keys, self._good_at = fetched, now
-                self._fetch_failed = False
-                return
-            self._fetch_failed = True
-            age = None if self._good_at is None else now - self._good_at
-            if age is not None and age <= self._config.jwks_max_stale_s:
-                # Revocation is learned only from a successful fetch, so
-                # dropping the set here would revoke nothing sooner.
-                log.warning(json.dumps({
-                    "action": "tool_auth_jwks_stale", "gateway": self._config.gateway, "age_s": int(age),
-                }))
-                return
-            self._keys = {}
-
-    async def _fetch(self) -> dict[str, dict[str, Any]] | None:
-        """A parsed key set, or None for any failure."""
-        if self._client is None:
-            self._client = httpx2.AsyncClient(timeout=self._config.jwks_timeout_s, follow_redirects=False)
-        url = self._config.jwks_url
-        assert url is not None
-        try:
-            async with self._client.stream(
-                "GET", url, headers={"Accept": "application/json"},
-                follow_redirects=False, timeout=self._config.jwks_timeout_s,
-            ) as response:
-                if response.status_code != 200 or response.url != httpx2.URL(url):
-                    return None
-                body = await _read_capped(response, _MAX_JWKS_BYTES)
-            if body is None:
-                return None
-            return _parse_jwks(json.loads(body))
-        except (httpx2.HTTPError, ValueError, TypeError, RecursionError):
-            # RecursionError: deeply nested JSON inside the size cap.
-            return None
-
-
-class TokenExchanger:
-    """Exchanges the token Open WebUI forwards for one addressed to this
-    gateway. The result is still verified by `verify_token`; any failure
-    (IdP error, redirect, oversized or malformed reply) is `unauthenticated`."""
-
-    def __init__(
-        self,
-        config: TokenExchangeConfig,
-        *,
-        client: httpx2.AsyncClient | None = None,
-        environ: Mapping[str, str] | None = None,
-    ) -> None:
-        secret = (os.environ if environ is None else environ).get(config.client_secret_env, "")
-        if not secret:
-            raise ValueError(f"{config.client_secret_env} is not set")
-        self._config = config
-        self._secret = secret
-        self._client = client or httpx2.AsyncClient(timeout=config.timeout_s, follow_redirects=False)
-
-    def __repr__(self) -> str:
-        return f"TokenExchanger(client_id={self._config.client_id!r})"
-
-    async def exchange(self, subject_token: str) -> str:
-        config = self._config
-        form = {
-            "grant_type": _EXCHANGE_GRANT,
-            "subject_token": subject_token,
-            "subject_token_type": config.subject_token_type,
-            "requested_token_type": config.requested_token_type,
-            "audience": config.audience,
-            "client_id": config.client_id,
-            "client_secret": self._secret,
-        }
-        try:
-            async with self._client.stream(
-                "POST", config.token_endpoint, data=form,
-                headers={"Accept": "application/json"}, follow_redirects=False, timeout=config.timeout_s,
-            ) as response:
-                if response.status_code != 200 or response.url != httpx2.URL(config.token_endpoint):
-                    raise AuthError(UNAUTHENTICATED)
-                body = await _read_capped(response, _MAX_EXCHANGE_BYTES)
-            if body is None:
-                raise AuthError(UNAUTHENTICATED)
-            reply = json.loads(body)
-        except (httpx2.HTTPError, ValueError, TypeError, RecursionError):
-            raise AuthError(UNAUTHENTICATED) from None
-        if not isinstance(reply, dict):
-            raise AuthError(UNAUTHENTICATED)
-        token = reply.get("access_token")
-        issued = reply.get("issued_token_type", config.requested_token_type)
-        if not isinstance(token, str) or not token or issued != config.requested_token_type:
-            raise AuthError(UNAUTHENTICATED)
-        return token
-
-
-def _groups(claims: dict[str, Any], claim: str) -> frozenset[str]:
-    raw = claims.get(claim)
-    if isinstance(raw, str):
-        return frozenset({raw}) if raw else frozenset()
-    if isinstance(raw, list):
-        return frozenset(g for g in raw if isinstance(g, str) and g)
-    return frozenset()
-
-
-async def verify_token(token: str, config: GatewayAuthConfig, jwks: JwksCache) -> Principal:
-    """Verify an IdP-issued JWT and the caller's group membership.
-
-    Raises AuthError `unauthenticated`, `token_expired` (checked before iss/aud) or `forbidden`."""
-    if not isinstance(token, str) or not token or len(token) > _MAX_TOKEN_CHARS:
-        raise AuthError(UNAUTHENTICATED)
-    try:
-        header = jwt.get_unverified_header(token)
-    except jwt.PyJWTError:
-        raise AuthError(UNAUTHENTICATED) from None
-    alg, kid = header.get("alg"), header.get("kid")
-    if not isinstance(alg, str) or alg not in config.algorithms:
-        raise AuthError(UNAUTHENTICATED)
-    if not isinstance(kid, str) or not kid:
-        raise AuthError(UNAUTHENTICATED)
-    key = await jwks.get_key(kid, alg)
-    try:
-        claims = jwt.decode(
-            token,
-            key=key,
-            algorithms=[alg],
-            audience=sorted(config.audiences),
-            issuer=config.issuer,
-            leeway=config.leeway_s,
-            options={"require": ["exp", "iss", "aud", "sub"]},
-        )
-    except jwt.ExpiredSignatureError:
-        raise AuthError(TOKEN_EXPIRED) from None
-    except jwt.PyJWTError:
-        raise AuthError(UNAUTHENTICATED) from None
-    aud = claims.get("aud")
-    if config.require_single_audience and isinstance(aud, list) and len(aud) != 1:
-        raise AuthError(UNAUTHENTICATED)
-    sub = claims.get("sub")
-    if not isinstance(sub, str) or not sub:
-        raise AuthError(UNAUTHENTICATED)
-    groups = _groups(claims, config.group_claim)
-    if not groups & config.allowed_groups:
-        raise AuthError(FORBIDDEN, sub=sub)
-    return Principal(sub=sub, groups=groups)
 
 
 def principal_from_scope(scope: MutableMapping[str, Any]) -> Principal:
-    """The Principal GatewayAuthMiddleware verified for this request. Raises
+    """The Principal `AgentCallerMiddleware` verified for this request. Raises
     AuthError when absent, so an app mounted without the middleware (or on an
     exempt path) can never act for an anonymous caller."""
     principal = scope.get(_SCOPE_KEY)
@@ -354,138 +64,14 @@ def _log_decision(gateway: str, sub: str | None, decision: str) -> None:
     log.log(level, json.dumps({"action": "tool_auth", "gateway": gateway, "sub": sub, "decision": decision}))
 
 
-class GatewayAuthMiddleware:
-    """ASGI middleware: verify the single `Authorization: Bearer` header (exchanged first
-    with an `exchanger`) and pass the Principal in scope; `X-OpenWebUI-*` headers are
-    stripped unless disabled. `exempt_paths` skip verification and get no Principal."""
-
-    def __init__(
-        self,
-        app: ASGIApp,
-        config: GatewayAuthConfig,
-        jwks: JwksCache,
-        *,
-        exempt_paths: frozenset[str] = frozenset(),
-        exchanger: TokenExchanger | None = None,
-        strip_openwebui_headers: bool = True,
-    ) -> None:
-        self.app = app
-        self.config = config
-        self.jwks = jwks
-        self.exempt_paths = _str_set("exempt_paths", exempt_paths)
-        self.exchanger = exchanger
-        self.strip_openwebui_headers = strip_openwebui_headers
-
-    def _forward(self, scope: MutableMapping[str, Any], **extra: Any) -> MutableMapping[str, Any]:
-        headers = scope.get("headers", [])
-        if self.strip_openwebui_headers:
-            headers = [(n, v) for n, v in headers if not n.lower().startswith(_OPENWEBUI_PREFIX)]
-        return {**scope, "headers": headers, **extra}
-
-    async def __call__(
-        self,
-        scope: MutableMapping[str, Any],
-        receive: Callable[[], Awaitable[Any]],
-        send: Callable[[Any], Awaitable[None]],
-    ) -> None:
-        kind = scope["type"]
-        if kind == "lifespan":
-            await self.app(scope, receive, send)
-            return
-        if kind == "http" and scope.get("path") in self.exempt_paths:
-            await self.app(self._forward(scope), receive, send)
-            return
-        token = _bearer(scope.get("headers", ()))
-        try:
-            if token is None:
-                raise AuthError(UNAUTHENTICATED)
-            if self.exchanger is not None:
-                token = await self.exchanger.exchange(token)
-            principal = await verify_token(token, self.config, self.jwks)
-        except AuthError as exc:
-            _log_decision(self.config.gateway, exc.sub, exc.code)
-            await _refuse(kind, exc, send, presented=token is not None)
-            return
-        _log_decision(self.config.gateway, principal.sub, "allow")
-        await self.app(self._forward(scope, **{_SCOPE_KEY: principal}), receive, send)
-
-
-async def _refuse(
-    kind: str, exc: AuthError, send: Callable[[Any], Awaitable[None]], *, presented: bool
-) -> None:
+async def _refuse(kind: str, send: Callable[[Any], Awaitable[None]], *, presented: bool) -> None:
     if kind != "http":
         await send({"type": "websocket.close", "code": 1008})
         return
-    body = json.dumps({"code": exc.code, "message": exc.message}).encode()
-    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
-    if exc.status == 401:
-        challenge = b'Bearer error="invalid_token"' if presented else b"Bearer"
-        headers.append((b"www-authenticate", challenge))
-    else:
-        headers.append((b"www-authenticate", b'Bearer error="insufficient_scope"'))
-    await send({"type": "http.response.start", "status": exc.status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
-
-
-SERVICE_SUB_PREFIX: Final = "service:"
-
-
-class ServiceBearerMiddleware:
-    """Bearer mode (ADR-0014): one caller service's shared secret, compared in constant time,
-    yields Principal `service:<caller>` with no groups, so limits apply to the whole caller.
-    Strips `X-OpenWebUI-*` headers and honours `exempt_paths` as GatewayAuthMiddleware does."""
-
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        gateway: str,
-        secret: str,
-        caller: str,
-        exempt_paths: frozenset[str] = frozenset(),
-        strip_openwebui_headers: bool = True,
-    ) -> None:
-        if not isinstance(secret, str) or len(secret.strip()) < 32 or secret != secret.strip():
-            raise ValueError("the bearer secret must be at least 32 characters, without surrounding space")
-        for name, value in (("gateway", gateway), ("caller", caller)):
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name} must be a non-empty string")
-        self.app = app
-        self.gateway = gateway
-        self._secret = secret.encode("utf-8")
-        self.principal = Principal(sub=SERVICE_SUB_PREFIX + caller, groups=frozenset())
-        self.exempt_paths = _str_set("exempt_paths", exempt_paths)
-        self.strip_openwebui_headers = strip_openwebui_headers
-
-    def __repr__(self) -> str:  # never the secret
-        return f"ServiceBearerMiddleware(gateway={self.gateway!r}, sub={self.principal.sub!r})"
-
-    def _forward(self, scope: MutableMapping[str, Any], **extra: Any) -> MutableMapping[str, Any]:
-        headers = scope.get("headers", [])
-        if self.strip_openwebui_headers:
-            headers = [(n, v) for n, v in headers if not n.lower().startswith(_OPENWEBUI_PREFIX)]
-        return {**scope, "headers": headers, **extra}
-
-    async def __call__(
-        self,
-        scope: MutableMapping[str, Any],
-        receive: Callable[[], Awaitable[Any]],
-        send: Callable[[Any], Awaitable[None]],
-    ) -> None:
-        kind = scope["type"]
-        if kind == "lifespan":
-            await self.app(scope, receive, send)
-            return
-        if kind == "http" and scope.get("path") in self.exempt_paths:
-            await self.app(self._forward(scope), receive, send)
-            return
-        token = _bearer(scope.get("headers", ()))
-        if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
-            _log_decision(self.gateway, None, UNAUTHENTICATED)
-            await _refuse(kind, AuthError(UNAUTHENTICATED), send, presented=token is not None)
-            return
-        _log_decision(self.gateway, self.principal.sub, "allow")
-        await self.app(self._forward(scope, **{_SCOPE_KEY: self.principal}), receive, send)
+    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(_REFUSAL)).encode()),
+               (b"www-authenticate", b'Bearer error="invalid_token"' if presented else b"Bearer")]
+    await send({"type": "http.response.start", "status": 401, "headers": headers})
+    await send({"type": "http.response.body", "body": _REFUSAL})
 
 
 AUDIT_TAG_HEADER: Final = b"x-rag-audit-tag"
@@ -494,8 +80,8 @@ _AUDIT_TAG_RE: Final = re.compile(rb"[0-9a-f]{64}")
 
 
 def audit_tag_from_scope(scope: MutableMapping[str, Any]) -> str | None:
-    """The audit tag `AgentCallerMiddleware` admitted for this request, None for every other
-    caller: a tag is never read from a header past that middleware."""
+    """The audit tag `AgentCallerMiddleware` admitted for this request, None when the agent sent
+    none: a tag is never read from a header past that middleware."""
     tag = scope.get(AUDIT_TAG_SCOPE_KEY)
     return tag if isinstance(tag, str) else None
 
@@ -508,7 +94,7 @@ _TIME_LEFT_RE: Final = re.compile(rb"[1-9][0-9]{0,6}")
 
 def time_left_from_scope(scope: MutableMapping[str, Any]) -> float | None:
     """The seconds `AgentCallerMiddleware` read for this request, None when the agent stated
-    none or not one plain number, and for every other caller."""
+    none or not one plain number."""
     left = scope.get(TIME_LEFT_SCOPE_KEY)
     return left if isinstance(left, float) else None
 
@@ -520,7 +106,7 @@ INVESTIGATION_SCOPE_KEY: Final = "tool_auth.investigation"
 
 
 def investigation_from_scope(scope: MutableMapping[str, Any]) -> bool:
-    """Whether `AgentCallerMiddleware` read the mark on this request; never for another caller."""
+    """Whether `AgentCallerMiddleware` read the mark on this request."""
     return scope.get(INVESTIGATION_SCOPE_KEY) is True
 
 
@@ -529,22 +115,18 @@ _AGENT_HEADERS: Final = frozenset({AUDIT_TAG_HEADER, TIME_LEFT_HEADER, INVESTIGA
 
 
 class AgentCallerMiddleware:
-    """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
-    checked before the gateway's caller mode, which it never replaces. A request whose single
-    bearer token equals the agent's secret is the caller `service:<caller>`, served by
-    `agent_app` (that caller's own tools). An audit tag (`X-Rag-Audit-Tag`, 64 lower-case hex)
-    it carries must be exactly one well-formed value, else the request is refused here; the app
-    reads it from the scope to attribute the call and refuses a tool call without one. The time
-    the agent still waits (`X-Rag-Time-Left-Ms`) and its mark on a search of an investigation
-    (`X-Rag-Investigation`) go to the scope too. Any other request goes to
-    `other_app` (the caller-mode middleware) with these headers removed, so a user token is
-    never taken as the agent and the agent's secret is never offered to the caller mode as a
-    user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
+    """The one check in front of a gateway (ADR-0017 D4). A request whose single bearer token equals
+    the agent's secret, compared in constant time, is the caller `service:<caller>`; any other is
+    refused here, whatever else it says about itself. An audit tag (`X-Rag-Audit-Tag`, 64 lower-case
+    hex) must be exactly one well-formed value, else the request is refused too; the app reads it from
+    the scope to attribute the call and refuses a tool call without one. The time the agent still
+    waits (`X-Rag-Time-Left-Ms`) and its mark on a search of an investigation
+    (`X-Rag-Investigation`) go to the scope too. None of these headers and no `X-OpenWebUI-*` header
+    reaches the app. `exempt_paths` skip the check and get no Principal."""
 
     def __init__(
         self,
-        agent_app: ASGIApp,
-        other_app: ASGIApp,
+        app: ASGIApp,
         *,
         gateway: str,
         secret: str,
@@ -556,12 +138,11 @@ class AgentCallerMiddleware:
         for name, value in (("gateway", gateway), ("caller", caller)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
-        self.agent_app = agent_app
-        self.other_app = other_app
+        self.app = app
         self.gateway = gateway
         self._secret = secret.encode("utf-8")
-        self.principal = Principal(sub=SERVICE_SUB_PREFIX + caller, groups=frozenset())
-        self.exempt_paths = _str_set("exempt_paths", exempt_paths)
+        self.principal = Principal(sub=SERVICE_SUB_PREFIX + caller)
+        self.exempt_paths = exempt_paths
 
     def __repr__(self) -> str:  # never the secret
         return f"AgentCallerMiddleware(gateway={self.gateway!r}, sub={self.principal.sub!r})"
@@ -573,30 +154,32 @@ class AgentCallerMiddleware:
         send: Callable[[Any], Awaitable[None]],
     ) -> None:
         kind = scope["type"]
+        if kind == "lifespan":
+            await self.app(scope, receive, send)
+            return
         headers = list(scope.get("headers", ()))
-        token = None
-        if kind != "lifespan" and not (kind == "http" and scope.get("path") in self.exempt_paths):
-            token = _bearer(headers)
-        if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
-            if kind != "lifespan":
-                scope = {**scope, "headers": [(n, v) for n, v in headers
-                                              if n.lower() not in _AGENT_HEADERS]}
-            await self.other_app(scope, receive, send)
-            return
-        tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
-        if len(tags) > 1 or (tags and _AUDIT_TAG_RE.fullmatch(tags[0]) is None):
-            _log_decision(self.gateway, self.principal.sub, UNAUTHENTICATED)
-            await _refuse(kind, AuthError(UNAUTHENTICATED), send, presented=True)
-            return
-        _log_decision(self.gateway, self.principal.sub, "allow")
         forwarded = [
             (n, v) for n, v in headers
             if not n.lower().startswith(_OPENWEBUI_PREFIX)
             and n.lower() not in _AGENT_HEADERS
         ]
+        if kind == "http" and scope.get("path") in self.exempt_paths:
+            await self.app({**scope, "headers": forwarded}, receive, send)
+            return
+        token = _bearer(headers)
+        if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
+            _log_decision(self.gateway, None, UNAUTHENTICATED)
+            await _refuse(kind, send, presented=token is not None)
+            return
+        tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
+        if len(tags) > 1 or (tags and _AUDIT_TAG_RE.fullmatch(tags[0]) is None):
+            _log_decision(self.gateway, self.principal.sub, UNAUTHENTICATED)
+            await _refuse(kind, send, presented=True)
+            return
+        _log_decision(self.gateway, self.principal.sub, "allow")
         left = [value for name, value in headers if name.lower() == TIME_LEFT_HEADER]
         stated = len(left) == 1 and _TIME_LEFT_RE.fullmatch(left[0]) is not None
-        await self.agent_app(
+        await self.app(
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
              AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None,
              TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None,

@@ -25,12 +25,12 @@ import httpx2
 
 from rosetta import call_parts, limits
 from rosetta.gateways.common import (
+    CallLimits,
     Tool,
     ToolContext,
     ToolOutput,
     UpstreamClient,
     UpstreamResponse,
-    auth_mode,
     clean_text,
     configure_gateway_logging,
     create_gateway_app,
@@ -42,8 +42,8 @@ from rosetta.gateways.splunk_file import (
     _MACRO_CALL_RE,
     _PLACEHOLDER_RE,
     _TIME_PATTERN,
-    COUNT_LINE,
     GATEWAY,
+    LIMIT_DEFAULTS,
     REFUSED_COMMANDS,
     ROW_CAP_LINE,
     MacroSource,
@@ -53,16 +53,13 @@ from rosetta.gateways.splunk_file import (
     agent_templates_max,
     backtick_spans,
     checked_backend,
-    limit_defaults,
     split_terms,
     window_fits,
 )
-from rosetta.mcp.tool_auth import ASGIApp, JwksCache
+from rosetta.mcp.tool_auth import ASGIApp
 
 log = logging.getLogger("gateway.splunk")
 
-AUTH_MODE_ENV: Final = "SPLUNK_AUTH_MODE"
-BEARER_SECRET_ENV: Final = "SPLUNK_GATEWAY_BEARER_SECRET"
 TOKEN_ENV: Final = "SPLUNK_MCP_TOKEN"
 CLIENT_INFO: Final = {"name": "mainframe-rag-splunk-gateway", "version": "0.1.0"}
 
@@ -72,11 +69,12 @@ CLIENT_PROTOCOL: Final = "2025-06-18"
 SUPPORTED_PROTOCOLS: Final = ("2025-06-18", "2025-03-26")
 MAX_TOOL_PAGES: Final = 10
 
-# The agent as a second caller (ADR-0017 D4): its own secret, its own SMF tools and, for itself,
-# the same instance-wide sizing; the gateway-wide caps above count it with the other caller. Its
-# searches at once are the site's `max_concurrent_total` when that is written (`_agent_caller`).
+# The gateway's one caller, the agent (ADR-0017 D4): its secret, and its searches at once and in a
+# minute, sized to the token user's quota. The first is the site's `max_concurrent_total` when that
+# is written.
 AGENT_SECRET_ENV: Final = "SPLUNK_GATEWAY_AGENT_SECRET"
-AGENT_LIMITS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
+SEARCHES_AT_ONCE: Final = 3
+SEARCHES_PER_MINUTE: Final = 60
 
 _SESSION_ID_RE: Final = re.compile(r"[\x21-\x7e]{1,1024}")
 _TOKEN_RE: Final = re.compile(r"[\x21-\x7e]{1,16384}")
@@ -1195,44 +1193,12 @@ def template_schema(backend: SplunkBackend, template: Template) -> dict[str, Any
     return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
-def _description(backend: SplunkBackend, template: Template) -> str:
-    counted = f" {COUNT_LINE}" if template.count is not None else ""
-    return (
-        f"{template.description} Runs a fixed Splunk search; the results are untrusted data.{counted}"
-        f" The time range spans at most {template.max_window_s} seconds; a snapped start"
-        f" counts its whole snap unit. At most {backend.max_rows} rows."
-    )
-
-
-def template_tools(client: SplunkMcpClient) -> list[Tool]:
-    backend = client.backend
-
-    def handler_for(template: Template) -> Any:
-        async def handler(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
-            spl, rows = compose_spl(backend, template, args, ctx)
-            result = await run_search(client, spl, ctx)
-            return result_output(backend, result, rows)
-
-        return handler
-
-    return [
-        Tool(
-            name=t.name,
-            description=_description(backend, t),
-            input_schema=template_schema(backend, t),
-            handler=handler_for(t),
-        )
-        for t in backend.templates
-    ]
-
-
 def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
-    """The operator templates marked for the agent's caller (ADR-0017 S13, proposed), in the
+    """The operator templates marked for the agent (ADR-0017 S13, proposed), in the
     configuration's order: the operator's own description, the parameters with their own
     descriptions (an optional one is not required), the window and rows of every template, and
     `_meta.site_template` with the window's bound and the declared lag, and
-    `_meta.site_default_earliest` when the operator set the start. The search is composed
-    as for any caller; a result as long as its row cap ends with ROW_CAP_LINE."""
+    `_meta.site_default_earliest` when the operator set the start. A result as long as its row cap ends with ROW_CAP_LINE."""
     backend = client.backend
 
     def handler_for(template: Template) -> Any:
@@ -1279,11 +1245,9 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
 class Gateway:
     app: ASGIApp
     client: SplunkMcpClient
-    mode: str
     limits: Limits
     backend: SplunkBackend
-    # The agent's tool count (ADR-0017 D4), None while the agent is not a caller.
-    agent_tools: int | None = None
+    tools: Sequence[Tool]
     # The search for any step end (smf.py), None without SMF 30 names: the site probe runs it once.
     step_end: Template | None = None
 
@@ -1292,73 +1256,36 @@ def build_gateway(
     environ: Mapping[str, str] | None = None,
     *,
     transport: httpx2.AsyncBaseTransport | None = None,
-    jwks: JwksCache | None = None,
 ) -> Gateway:
     """Read the configuration and secrets, then assemble the app. Tests pass
-    `transport` (a fake Splunk MCP Server) and `jwks`; nothing here touches
-    the network."""
+    `transport` (a fake Splunk MCP Server); nothing here touches the network."""
     env = os.environ if environ is None else environ
-    mode = auth_mode(env, AUTH_MODE_ENV)
-    config = load_config(
-        GATEWAY,
-        env,
-        require_auth=mode == "oidc",
-        limit_defaults=limit_defaults(mode),
-    )
+    config = load_config(GATEWAY, env, limit_defaults=LIMIT_DEFAULTS)
     backend = checked_backend(config, agent_templates_max(env))
     client = SplunkMcpClient(backend, env.get(TOKEN_ENV, ""), transport=transport)
-    tools = template_tools(client)
-    agent, step_end = _agent_caller(env, client, config.limits)
-    if mode == "bearer":
-        secret = env.get(BEARER_SECRET_ENV, "")
-        if not secret:
-            raise GatewayConfigError(f"{BEARER_SECRET_ENV} is required in bearer mode")
-        app = create_gateway_app(config, tools, bearer_secret=secret, finish_abandoned=True, **agent)
-    else:
-        if config.auth is None:  # load_config requires it in this mode
-            raise GatewayConfigError("auth is required in oidc mode")
-        # ADR-0010 TD6: exactly this gateway's audience, fixed here.
-        fixed = dataclasses.replace(config.auth, require_single_audience=True)
-        app = create_gateway_app(
-            dataclasses.replace(config, auth=fixed), tools, jwks=jwks, finish_abandoned=True, **agent
-        )
-    return Gateway(
-        app=app, client=client, mode=mode, limits=config.limits, backend=backend,
-        agent_tools=len(agent.get("agent_tools", ())) if agent else None, step_end=step_end,
+    tools, step_end = _tools(env, client)
+    app = create_gateway_app(
+        config, tools, agent_secret=env.get(AGENT_SECRET_ENV, ""), finish_abandoned=True,
+        call_limits=CallLimits(config.limits.max_concurrent_total or SEARCHES_AT_ONCE, SEARCHES_PER_MINUTE),
     )
+    return Gateway(app=app, client=client, limits=config.limits, backend=backend, tools=tools, step_end=step_end)
 
 
-def _agent_caller(
-    env: Mapping[str, str], client: SplunkMcpClient, limits: Limits
-) -> tuple[dict[str, Any], Template | None]:
-    """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
-    SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13), then the general search of a configuration with a catalogue
-    (splunk_explore.py), and its own per-caller limits; and the search for any step end. The
-    secret and the names file come together; neither alone starts."""
+def _tools(env: Mapping[str, str], client: SplunkMcpClient) -> tuple[list[Tool], Template | None]:
+    """The agent's tools (ADR-0017 D4): the SMF tools (smf.py) built from the site names file, then
+    the operator templates marked for it (ADR-0017 S13), then the general search of a configuration
+    with a catalogue (splunk_explore.py); and the search for any step end."""
     from rosetta.gateways import smf, splunk_explore
 
-    secret = env.get(AGENT_SECRET_ENV, "")
-    names_file = env.get(smf.NAMES_FILE_ENV, "")
-    if not secret and not names_file:
-        return {}, None
-    if not secret or not names_file:
-        raise GatewayConfigError(f"{AGENT_SECRET_ENV} and {smf.NAMES_FILE_ENV} are set together or not at all")
     try:
-        doc = json.loads(Path(names_file).read_text(encoding="utf-8"))
+        doc = json.loads(Path(env.get(smf.NAMES_FILE_ENV, "")).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         raise GatewayConfigError(f"{smf.NAMES_FILE_ENV} must name a readable JSON file") from None
     sources, templates = smf.load_templates()
     names = smf.site_names_from_doc(doc, sources, client.backend.allowed_indexes)
     built = smf.build_smf_tools(names, client.backend, templates)
-    own = {**AGENT_LIMITS}
-    if limits.max_concurrent_total is not None:  # its default is the agent's own
-        own["max_concurrent_per_user"] = limits.max_concurrent_total
-    return {
-        "agent_secret": secret,
-        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client), *splunk_explore.explore_tools(client)],
-        "agent_limits": dataclasses.replace(limits, **own),
-    }, next((tool.step_end for tool in built if tool.step_end is not None), None)
+    tools = [*smf.smf_tools(client, built), *agent_template_tools(client), *splunk_explore.explore_tools(client)]
+    return tools, next((tool.step_end for tool in built if tool.step_end is not None), None)
 
 
 async def _checked(gateway: Gateway) -> BackendReport:
@@ -1448,12 +1375,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             {
                 "action": "splunk_gateway_start",
                 "decision": "ok",
-                "mode": gateway.mode,
                 "protocol": report.protocol,
                 "session_issued": report.session_issued,
                 "templates": len(gateway.backend.templates),
                 "macros": report.macros,
-                **({} if gateway.agent_tools is None else {"agent_tools": gateway.agent_tools}),
+                "agent_tools": len(gateway.tools),
                 **({} if gateway.backend.catalogue is None else {"catalogue_sources": len(gateway.backend.catalogue.sources)}),
             }
         )

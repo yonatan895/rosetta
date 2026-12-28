@@ -2878,11 +2878,9 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
         }
     assert len(template(0)["description"]) == splunk_file.AGENT_DESCRIPTION_MAX
     marked = [template(n) for n in range(splunk_file.AGENT_MAX_TEMPLATES)]
-    import copy
+    from tests.test_gateway_splunk import _agent_env
 
-    from tests.test_gateway_splunk import TEMPLATES, _agent_env
-
-    env = {**_agent_env(tmp_path, templates=[*copy.deepcopy(TEMPLATES), *marked], max_window_s=366 * 86400),
+    env = {**_agent_env(tmp_path, templates=marked, max_window_s=366 * 86400),
            splunk_file.AGENT_TEMPLATES_ENV: str(splunk_file.AGENT_MAX_TEMPLATES)}
     gateway = gw.build_gateway(env, transport=FakeSplunkMcp().transport())
     client = splunk_gateway.SplunkGateway("http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=gateway.app))
@@ -3389,8 +3387,8 @@ _TEXT_READS = ("read_file", "read_job_log")
 
 
 class _GitLab:
-    """The agent's GitLab client against the real gateway app (ASGI, in process) in bearer mode,
-    with the agent as its second caller, over the gateway suite's fake GitLab."""
+    """The agent's GitLab client against the real gateway app (ASGI, in process) over the gateway
+    suite's fake GitLab."""
 
     def __init__(self, tmp_path: Path, **backend: object) -> None:
         self.fake = FakeGitLab()
@@ -3398,9 +3396,8 @@ class _GitLab:
             200, content=_HOSTILE_FILE.encode())
         self.fake.routes["/api/v4/projects/7/jobs/44/trace"] = httpx2.Response(
             200, content=("early line\n" + _HOSTILE_FILE + "LAST-LINE\n").encode())
-        doc = _gitlab_config_doc(tmp_path, auth=False, **{"max_file_bytes": 65536, **backend})  # type: ignore[arg-type]
-        doc["limits"] = {"max_result_bytes": 65536, "rate_per_minute": 1000}
-        env = {**_gitlab_env(tmp_path, "bearer", doc), "GITLAB_GATEWAY_AGENT_SECRET": AGENT_SECRET}
+        doc = _gitlab_config_doc({"max_result_bytes": 65536}, **{"max_file_bytes": 65536, **backend})  # type: ignore[arg-type]
+        env = {**_gitlab_env(tmp_path, doc), "GITLAB_GATEWAY_AGENT_SECRET": AGENT_SECRET}
         self.gateway = gitlab_gw.build_gateway(env, transport=self.fake.transport())
         self.client = gitlab_gateway.GitLabGateway(
             "http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=self.gateway.app))

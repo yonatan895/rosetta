@@ -37,9 +37,8 @@ OPENWEBUI_KEYS = [
     "OPENWEBUI_OIDC_USERNAME_CLAIM", "OPENWEBUI_RATINGS_ENABLED",
 ]
 TEAM_TOOLS_KEYS = [
-    "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS", "TEAM_MODEL_EGRESS_CIDRS", "TEAM_MODEL_EGRESS_PORT", "SPLUNK_GATEWAY_ENABLED",
-    "SPLUNK_GATEWAY_AUTH_MODE", "SPLUNK_GATEWAY_SECRET", "SPLUNK_GATEWAY_CONFIG_FILE", "SPLUNK_GATEWAY_CA_FILE",
-    "SPLUNK_EGRESS_CIDRS", "SPLUNK_EGRESS_PORT", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", "SPLUNK_GATEWAY_IDP_EGRESS_PORT",
+    "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS", "SPLUNK_GATEWAY_ENABLED", "SPLUNK_GATEWAY_SECRET", "SPLUNK_GATEWAY_CONFIG_FILE", "SPLUNK_GATEWAY_CA_FILE",
+    "SPLUNK_EGRESS_CIDRS", "SPLUNK_EGRESS_PORT",
     "SPLUNK_GATEWAY_CPU_REQUEST", "SPLUNK_GATEWAY_MEMORY_REQUEST", "SPLUNK_GATEWAY_CPU_LIMIT",
     "SPLUNK_GATEWAY_MEMORY_LIMIT", "GATEWAY_BASE_URL",
 ]
@@ -2107,6 +2106,23 @@ def test_mapper_refuses_release_values_that_set_a_retired_role_list_or_group_id(
         "tunables.agent.ZOS_TOOL_GROUPS (docs/deploy.md#tool-groups)\n")
 
 
+@pytest.mark.parametrize("block", [
+    {"model": {"egress": {"cidrs": []}}}, {"splunk": {"authMode": "bearer"}}, {"gitlab": {"idpEgress": {"cidrs": []}}},
+], ids=["model", "auth-mode", "idp-egress"])
+def test_mapper_refuses_release_values_that_ask_for_a_second_caller_of_a_gateway(monkeypatch, mapper_env, block):
+    from scripts.airgap import map_values
+
+    real = map_values.build_values
+    monkeypatch.setattr(map_values, "build_values", lambda **kw: {**real(**kw), "teamTools": block})
+    r, out = mapper_env()
+    assert r.returncode == 1 and not out.exists()
+    assert r.stderr == (
+        "FAIL: the release values set a retired chart value (teamTools.model.egress.cidrs, teamTools.model.egress.port, "
+        "teamTools.splunk.authMode, teamTools.splunk.idpEgress.cidrs, teamTools.splunk.idpEgress.port, "
+        "teamTools.gitlab.authMode, teamTools.gitlab.idpEgress.cidrs or teamTools.gitlab.idpEgress.port); the agent "
+        "is the gateways' one caller (docs/deploy.md#one-agent): remove it\n")
+
+
 def test_current_airgap_env_example_is_not_refused():
     """Live and commented assignments in the shipped example name no retired key."""
     from scripts.airgap.model_config import RETIRED_KEYS, require_no_retired_keys
@@ -2129,7 +2145,9 @@ def test_retired_key_table_entries_are_complete_and_fixed():
         "INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED", "QDRANT_TAG", "QDRANT_STORAGE_SIZE",
         "NAME_SWEEP_MAX_PAGES", "QUERY_HEBREW_VARIANT_MAX_TERMS", "ANSWER_CUT_OFF_LINE_ENABLED",
         "ZOS_READ_APPROVED_ROLES", "SPLUNK_GATEWAY_APPROVED_ROLES", "GITLAB_GATEWAY_APPROVED_ROLES",
-        "TEAM_TOOLS_GROUP_ID", "ARGOCD_PROJECT",
+        "TEAM_TOOLS_GROUP_ID", "ARGOCD_PROJECT", "TEAM_MODEL_EGRESS_CIDRS", "TEAM_MODEL_EGRESS_PORT",
+        *(f"{gateway}_GATEWAY_{gone}" for gateway in ("SPLUNK", "GITLAB") for gone in (
+            "AUTH_MODE", "IDP_EGRESS_CIDRS", "IDP_EGRESS_PORT")),
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message
@@ -2184,10 +2202,6 @@ SPLUNK_CA_MOUNT = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
 PRIVATE_MARKER = "private-site-text-7731"
 
 
-SPLUNK_AUTH = {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
-               "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]}
-
-
 def _gateway_doc(**top) -> dict:
     doc = {"gateway": "splunk",
            "backend": {"base_url": "https://splunk.example.test:8089", "ca_file": SPLUNK_CA_MOUNT,
@@ -2199,8 +2213,8 @@ def _gateway_doc(**top) -> dict:
 
 def _splunk_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
                 **env) -> tuple[Path, Path]:
-    """Open WebUI on plus an enabled bearer-mode gateway for one team and the admin role; the
-    sign-in role is wider. env overrides (None unsets)."""
+    """Open WebUI on plus an enabled gateway for one team and the admin role, and the Splunk search
+    listed; the sign-in role is wider. env overrides (None unsets)."""
     _owui_env(monkeypatch, tmp_path)
     config_file, ca_file = tmp_path / "splunk-gateway.json", tmp_path / "splunk-ca.pem"
     raw = config if isinstance(config, bytes) else json.dumps(_gateway_doc() if config is None else config).encode()
@@ -2209,10 +2223,10 @@ def _splunk_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
         ca = _real_ca("splunk-ca")[0]
     ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
     selected = {
-        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+        **_SPLUNK_TOOL, "TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW.replace("idx_a", "main"), "ROUTE_TIMEOUT_S": "600",
+        "TOOL_RESEARCH_DEADLINE_S": "301", "SPLUNK_GATEWAY_ENABLED": "true",
         "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(config_file),
-        "SPLUNK_GATEWAY_CA_FILE": str(ca_file), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
-        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "SPLUNK_GATEWAY_CA_FILE": str(ca_file), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
         "SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins", **env,
     }
@@ -2231,10 +2245,9 @@ def test_team_tools_off_emits_nothing_and_writes_byte_identical_values(monkeypat
     unset = out.read_bytes()
     assert b"teamTools" not in unset and b"groupStatement" not in unset
     for key, value in {
-        "SPLUNK_GATEWAY_ENABLED": "false", "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+        "SPLUNK_GATEWAY_ENABLED": "false", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
         "SPLUNK_GATEWAY_CONFIG_FILE": str(tmp_path / "absent.json"), "SPLUNK_GATEWAY_CA_FILE": str(tmp_path / "absent.pem"),
-        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
-        "TEAM_MODEL_EGRESS_PORT": "443", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28",
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",
         "SPLUNK_GATEWAY_CPU_REQUEST": "100m", "SPLUNK_GATEWAY_MEMORY_LIMIT": "1Gi",
     }.items():
         monkeypatch.setenv(key, value)
@@ -2243,56 +2256,39 @@ def test_team_tools_off_emits_nothing_and_writes_byte_identical_values(monkeypat
     assert out.read_bytes() == unset
 
 
-def test_team_tools_bearer_selection_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
-    config_file, ca_file = _splunk_env(monkeypatch, tmp_path)
+def test_both_gateways_emit_their_blocks_exactly(monkeypatch, mapper_env, tmp_path):
+    """Each with the site's files, an egress port and a size of its own."""
+    config, ca = _gitlab_env(monkeypatch, tmp_path, splunk=True, GITLAB_GATEWAY_EGRESS_PORT="8443", SPLUNK_EGRESS_PORT="18089",
+                             SPLUNK_GATEWAY_CPU_LIMIT="1", GITLAB_GATEWAY_MEMORY_REQUEST="256Mi")
     values = mapped(mapper_env)
-    assert values["teamTools"] == {
-        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}},
-        "splunk": {
-            "enabled": True, "authMode": "bearer", "secretName": "splunk-gw",
-            "config": config_file.read_text(), "caBundle": ca_file.read_text(),
-            "splunkEgress": {"cidrs": ["192.0.2.10/32"], "port": 8089},
-            "idpEgress": {"cidrs": [], "port": 443},
-            "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
-        },
-    }
-    assert values["tunables"] == {"agent": {"SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins"}}
+    assert list(values["teamTools"].items()) == [
+        ("splunk", {
+            "enabled": True, "secretName": "splunk-gw", "config": (tmp_path / "splunk-gateway.json").read_text(),
+            "caBundle": (tmp_path / "splunk-ca.pem").read_text(), "splunkEgress": {"cidrs": ["192.0.2.10/32"], "port": 18089},
+            "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}}),
+        ("gitlab", {
+            "enabled": True, "secretName": "gitlab-gw", "config": config.read_text(), "caBundle": ca.read_text(),
+            "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 8443},
+            "resources": {"requests": {"cpu": "50m", "memory": "256Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}})]
+    assert {key: values["tunables"]["agent"][key] for key in ("SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS")} == {
+        "SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins", "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins"}
     assert values["groupStatement"] == GROUP_STATEMENT
-    # The team model connection reuses the reasoning leg and the gateway key Secret.
-    assert values["models"]["reasoning"]["baseUrl"] == "https://llm.example.test/v1"
-    assert values["models"]["reasoning"]["model"] == "reasoner"
-    assert values["gateway"]["apiKeySecretName"] == "gw-keys"
 
 
-def test_team_tools_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
-    doc = _gateway_doc(auth=SPLUNK_AUTH,
-                       token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET", "client_id": "gw",
-                                       "token_endpoint": "https://idp.example.test/token", "audience": "urn:splunk-mcp"},
-                       limits={"tool_timeout_s": 45}, backend={**_gateway_doc()["backend"], "timeout_s": 40})
-    _splunk_env(monkeypatch, tmp_path, config=doc, SPLUNK_GATEWAY_AUTH_MODE="oidc",
-                SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28, 203.0.113.64/28", SPLUNK_GATEWAY_IDP_EGRESS_PORT="8443",
-                SPLUNK_EGRESS_PORT="18089", TEAM_MODEL_EGRESS_PORT="4443", SPLUNK_GATEWAY_CPU_LIMIT="1",
-                SPLUNK_GATEWAY_MEMORY_REQUEST="256Mi")
-    splunk = mapped(mapper_env)["teamTools"]["splunk"]
-    assert splunk["authMode"] == "oidc" and splunk["idpEgress"] == {
-        "cidrs": ["203.0.113.0/28", "203.0.113.64/28"], "port": 8443}
-    assert splunk["splunkEgress"]["port"] == 18089
-    assert splunk["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
-                                   "limits": {"cpu": "1", "memory": "512Mi"}}
-    # An empty auth mode is the default (oidc), like the chart.
-    monkeypatch.setenv("SPLUNK_GATEWAY_AUTH_MODE", "")
-    assert mapped(mapper_env)["teamTools"]["splunk"]["authMode"] == "oidc"
+def test_validate_names_the_keys_of_an_old_gateway_file_that_nothing_reads(monkeypatch, mapper_env, tmp_path):
+    """The file of the release before stays valid, so that the way back needs no second file; what it asks
+    for and no longer gets is said."""
+    old = {"auth": {"allowed_groups": [PRIVATE_MARKER]}, "limits": {"rate_per_minute": 30, "tool_timeout_s": 60}}
+    _gitlab_env(monkeypatch, tmp_path, config=_gitlab_doc(**old))
+    assert mapped(mapper_env)["teamTools"]["gitlab"]["enabled"] is True
+    r = run_main("model_config.py", env=os.environ)
+    assert r.returncode == 0, r.stderr
+    (notice,) = [line for line in r.stdout.splitlines() if "GITLAB_GATEWAY_CONFIG_FILE" in line]
+    assert "auth, limits.rate_per_minute" in notice and "tool_timeout_s" not in notice and PRIVATE_MARKER not in notice
 
 
-def _wider_gateway(source: str) -> str:
-    name = source.upper()
-    return (f"{name}_GATEWAY_CONFIG_FILE auth.allowed_groups must name only groups of {name}_TOOL_GROUPS: the gateway "
-            "would admit others by their own token; names are not shown")
-
-
-_SPLUNK_OIDC = {"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}
 _BACKEND = _gateway_doc()["backend"]
-_MISSING = "SPLUNK_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: {}. " \
+_MISSING = "SPLUNK_GATEWAY_ENABLED=true but required inputs are missing: {}. " \
            "Set them, or keep SPLUNK_GATEWAY_ENABLED=false"
 _TIMEOUT = ("SPLUNK_GATEWAY_CONFIG_FILE backend.timeout_s must be above 0, below 60 and below "
             "limits.tool_timeout_s (defaults 50 and 60)")
@@ -2307,30 +2303,13 @@ _CA_SHAPE = ("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
     ({"SPLUNK_GATEWAY_SECRET": None}, None, None, _MISSING.format("SPLUNK_GATEWAY_SECRET")),
     ({"SPLUNK_GATEWAY_CONFIG_FILE": None, "SPLUNK_GATEWAY_CA_FILE": None}, None, None,
      _MISSING.format("SPLUNK_GATEWAY_CONFIG_FILE, SPLUNK_GATEWAY_CA_FILE")),
-    ({"SPLUNK_EGRESS_CIDRS": None, "TEAM_MODEL_EGRESS_CIDRS": None}, None, None,
-     _MISSING.format("SPLUNK_EGRESS_CIDRS, TEAM_MODEL_EGRESS_CIDRS")),
-    ({"LLM_MODEL_REASONING": None, "LLM_BASE_URL": None, "GATEWAY_API_KEY_SECRET": None}, None, None,
-     _MISSING.format("LLM_MODEL_REASONING, LLM_BASE_URL (or GATEWAY_BASE_URL), GATEWAY_API_KEY_SECRET")),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, _gateway_doc(auth={"allowed_groups": ["g"]}), None,
-     ("SPLUNK_GATEWAY_ENABLED=true (oidc mode) but required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS. "
-      "Set them, or keep SPLUNK_GATEWAY_ENABLED=false")),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "Bearer"}, None, None, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, None, None, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    # The groups key is needed in either auth mode, and a gateway that reads the user's own token
-    # admits no group outside it.
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_TOOL_GROUPS": None}, None, None, _groups_unset("splunk")),
-    (_SPLUNK_OIDC, _gateway_doc(auth={**SPLUNK_AUTH, "allowed_groups": ["splunk-users", PRIVATE_MARKER]}), None,
-     _wider_gateway("splunk")),
-    (_SPLUNK_OIDC, _gateway_doc(auth={"issuer": PRIVATE_MARKER, "audience": "a", "jwks_url": "https://idp.example.test/keys"}),
-     None, "the gateway refuses to start with this file: auth.allowed_groups must name at least one group"),
+    ({"SPLUNK_EGRESS_CIDRS": None, "LLM_MODEL_REASONING": None}, None, None,
+     _MISSING.format("SPLUNK_EGRESS_CIDRS, LLM_MODEL_REASONING")),
     ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, None, None, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
     ({"SPLUNK_EGRESS_CIDRS": "192.0.2.300/32"}, None, None, "SPLUNK_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
-    ({"TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24,198.51.100.0/24"}, None, None,
-     "TEAM_MODEL_EGRESS_CIDRS must not repeat a CIDR"),
-    ({"SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "idp.example.test"}, None, None,
-     "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"SPLUNK_EGRESS_CIDRS": "198.51.100.0/24,198.51.100.0/24"}, None, None,
+     "SPLUNK_EGRESS_CIDRS must not repeat a CIDR"),
     ({"SPLUNK_EGRESS_PORT": "70000"}, None, None, "SPLUNK_EGRESS_PORT must be a TCP port from 1 to 65535"),
-    ({"TEAM_MODEL_EGRESS_PORT": "https"}, None, None, "TEAM_MODEL_EGRESS_PORT must be a TCP port from 1 to 65535"),
     ({"SPLUNK_GATEWAY_CPU_REQUEST": "600m"}, None, None,
      "SPLUNK_GATEWAY_CPU_LIMIT must not be below SPLUNK_GATEWAY_CPU_REQUEST"),
     ({"SPLUNK_GATEWAY_MEMORY_LIMIT": "lots"}, None, None,
@@ -2362,10 +2341,6 @@ _CA_SHAPE = ("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
     ({}, _gateway_doc(limits={"tool_timeout_s": -1}), None,
      "SPLUNK_GATEWAY_CONFIG_FILE limits.tool_timeout_s must be a positive number"),
     ({}, _gateway_doc(limits=[PRIVATE_MARKER]), None, "SPLUNK_GATEWAY_CONFIG_FILE limits must be an object"),
-    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}, None, None,
-     'SPLUNK_GATEWAY_CONFIG_FILE must have an "auth" object in oidc mode (SPLUNK_GATEWAY_AUTH_MODE)'),
-    ({}, _gateway_doc(token_exchange={"client_secret_env": PRIVATE_MARKER}), None,
-     "SPLUNK_GATEWAY_CONFIG_FILE token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"),
     ({}, None, "  \n", "SPLUNK_GATEWAY_CA_FILE is blank"),
     ({}, None, PRIVATE_MARKER + "\n", _CA_SHAPE),
     ({}, None, "-----BEGIN CERTIFICATE-----\nQUJDREVGR0g=\n-----END CERTIFICATE-----\n", _CA_SHAPE),
@@ -2379,7 +2354,7 @@ def test_team_tools_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env
     assert PRIVATE_MARKER not in r.stderr
     assert str(config_file) not in r.stderr and str(ca_file) not in r.stderr
     for value in env.values():
-        if value and value not in ("oidc", "false", "true"):
+        if value and value not in ("false", "true"):
             assert value not in r.stderr, value
 
 
@@ -2430,8 +2405,8 @@ def test_team_tools_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path)
     pod = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]
     env = {e["name"]: e for e in pod["containers"][0]["env"]}
     assert env["SPLUNK_MCP_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "splunk-gw", "key": "splunk-mcp-token"}
-    assert env["SPLUNK_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
-        "name": "splunk-gw", "key": "bearer-secret"}
+    assert env["SPLUNK_GATEWAY_AGENT_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "tools-splunk", "key": "agent-secret"}
     assert ("Service", "rag-splunk-gateway") in docs and ("NetworkPolicy", "rag-splunk-gateway") in docs
 
 
@@ -2466,7 +2441,7 @@ def _gitlab_doc(**top) -> dict:
 
 def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
                 splunk: bool = False, **env) -> tuple[Path, Path]:
-    """Open WebUI on plus an enabled bearer-mode GitLab gateway for one team and the admin role,
+    """Open WebUI on plus an enabled GitLab gateway for one team and the admin role, with its reads listed,
     and the Splunk one when `splunk`; env overrides (None unsets). The Splunk gateway keeps its own
     groups: unless `env` sets them, they hold every admin role of the test, so the GitLab
     gateway's rule is the one that answers."""
@@ -2482,10 +2457,9 @@ def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
         ca = _real_ca("gitlab-ca")[0]
     ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
     selected = {
-        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
-        "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config_file),
-        "GITLAB_GATEWAY_CA_FILE": str(ca_file), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32",
-        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        **_GITLAB_TOOL, **({"TOOL_RESEARCH_TOOLS": f"splunk_search,{_GITLAB_TOOL['TOOL_RESEARCH_TOOLS']}"} if splunk else {}),
+        "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_SECRET": "gitlab-gw", "GITLAB_GATEWAY_CONFIG_FILE": str(config_file),
+        "GITLAB_GATEWAY_CA_FILE": str(ca_file), "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "LLM_MODEL_REASONING": "reasoner",
         "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
         "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins", **env,
     }
@@ -2497,18 +2471,14 @@ def _gitlab_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
     return config_file, ca_file
 
 
-_GITLAB_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
-
-
 def test_gitlab_gateway_off_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
     """An explicit false with every other GitLab key set (missing files included) writes the same
     bytes as unset, with the Splunk gateway off and with it on."""
     gitlab_keys = {
-        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
+        "GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(tmp_path / "absent.json"), "GITLAB_GATEWAY_CA_FILE": str(tmp_path / "absent.pem"),
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_GATEWAY_EGRESS_PORT": "443",
-        "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28", "GITLAB_GATEWAY_CPU_REQUEST": "100m",
-        "GITLAB_GATEWAY_MEMORY_LIMIT": "1Gi",
+        "GITLAB_GATEWAY_CPU_REQUEST": "100m", "GITLAB_GATEWAY_MEMORY_LIMIT": "1Gi",
     }
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -2531,53 +2501,8 @@ def test_gitlab_gateway_off_writes_byte_identical_values(monkeypatch, mapper_env
     assert out.read_bytes() == splunk_only
 
 
-def test_gitlab_gateway_alone_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
-    config_file, ca_file = _gitlab_env(monkeypatch, tmp_path)
-    values = mapped(mapper_env)
-    assert values["teamTools"] == {
-        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}},
-        "gitlab": {
-            "enabled": True, "authMode": "bearer", "secretName": "gitlab-gw",
-            "config": config_file.read_text(), "caBundle": ca_file.read_text(),
-            "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
-            "idpEgress": {"cidrs": [], "port": 443},
-            "resources": _GITLAB_RESOURCES,
-        },
-    }
-    assert values["tunables"] == {"agent": {"GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins"}}
-    assert values["groupStatement"] == GROUP_STATEMENT
-    assert values["models"]["reasoning"]["model"] == "reasoner"
-    assert values["gateway"]["apiKeySecretName"] == "gw-keys"
-
-
-def test_both_gateways_emit_both_blocks_and_the_shared_team_model_inputs(monkeypatch, mapper_env, tmp_path):
-    _gitlab_env(monkeypatch, tmp_path, splunk=True)
-    team = mapped(mapper_env)["teamTools"]
-    assert list(team) == ["model", "splunk", "gitlab"]
-    assert team["splunk"]["secretName"] == "splunk-gw" and team["gitlab"]["secretName"] == "gitlab-gw"
-    assert team["model"] == {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}}
-
-
-def test_gitlab_gateway_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
-    doc = _gitlab_doc(auth={"allowed_groups": ["gitlab-users"]},
-                      token_exchange={"client_secret_env": "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"},
-                      limits={"tool_timeout_s": 45},
-                      backend={**_gitlab_doc()["backend"], "max_job_log_read_s": 40})
-    _gitlab_env(monkeypatch, tmp_path, config=doc, GITLAB_GATEWAY_AUTH_MODE="oidc",
-                GITLAB_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", GITLAB_GATEWAY_IDP_EGRESS_PORT="8443",
-                GITLAB_GATEWAY_EGRESS_PORT="8443", GITLAB_GATEWAY_CPU_LIMIT="1", GITLAB_GATEWAY_MEMORY_REQUEST="256Mi")
-    gitlab = mapped(mapper_env)["teamTools"]["gitlab"]
-    assert gitlab["authMode"] == "oidc"
-    assert gitlab["idpEgress"] == {"cidrs": ["203.0.113.0/28"], "port": 8443}
-    assert gitlab["gitlabEgress"] == {"cidrs": ["192.0.2.30/32"], "port": 8443}
-    assert gitlab["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
-                                   "limits": {"cpu": "1", "memory": "512Mi"}}
-    monkeypatch.setenv("GITLAB_GATEWAY_AUTH_MODE", "")
-    assert mapped(mapper_env)["teamTools"]["gitlab"]["authMode"] == "oidc"
-
-
 _GL_BACKEND = _gitlab_doc()["backend"]
-_GL_MISSING = "GITLAB_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: {}. " \
+_GL_MISSING = "GITLAB_GATEWAY_ENABLED=true but required inputs are missing: {}. " \
               "Set them, or keep GITLAB_GATEWAY_ENABLED=false"
 _GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above 0, at most 120 and below "
             "limits.tool_timeout_s (defaults 20 and 30)")
@@ -2589,19 +2514,11 @@ _GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above
     ({"GITLAB_GATEWAY_SECRET": None}, None, _GL_MISSING.format("GITLAB_GATEWAY_SECRET")),
     ({"GITLAB_GATEWAY_CONFIG_FILE": None, "GITLAB_GATEWAY_CA_FILE": None}, None,
      _GL_MISSING.format("GITLAB_GATEWAY_CONFIG_FILE, GITLAB_GATEWAY_CA_FILE")),
-    ({"GITLAB_GATEWAY_EGRESS_CIDRS": None, "TEAM_MODEL_EGRESS_CIDRS": None}, None,
-     _GL_MISSING.format("GITLAB_GATEWAY_EGRESS_CIDRS, TEAM_MODEL_EGRESS_CIDRS")),
-    ({"LLM_MODEL_REASONING": None, "LLM_BASE_URL": None, "GATEWAY_API_KEY_SECRET": None}, None,
-     _GL_MISSING.format("LLM_MODEL_REASONING, LLM_BASE_URL (or GATEWAY_BASE_URL), GATEWAY_API_KEY_SECRET")),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc"}, _gitlab_doc(auth={"allowed_groups": ["g"]}),
-     ("GITLAB_GATEWAY_ENABLED=true (oidc mode) but required inputs are missing: GITLAB_GATEWAY_IDP_EGRESS_CIDRS. "
-      "Set them, or keep GITLAB_GATEWAY_ENABLED=false")),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, None, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"GITLAB_GATEWAY_EGRESS_CIDRS": None, "LLM_MODEL_REASONING": None}, None,
+     _GL_MISSING.format("GITLAB_GATEWAY_EGRESS_CIDRS, LLM_MODEL_REASONING")),
     ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, None, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
     ({"GITLAB_GATEWAY_EGRESS_CIDRS": "gitlab.example.test"}, None,
      "GITLAB_GATEWAY_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
-    ({"GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/33"}, None,
-     "GITLAB_GATEWAY_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
     ({"GITLAB_GATEWAY_EGRESS_PORT": "0"}, None, "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
     ({"GITLAB_GATEWAY_CPU_REQUEST": "600m"}, None,
      "GITLAB_GATEWAY_CPU_LIMIT must not be below GITLAB_GATEWAY_CPU_REQUEST"),
@@ -2609,10 +2526,6 @@ _GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above
     ({"GITLAB_GATEWAY_ENABLED": "false", "GITLAB_GATEWAY_EGRESS_PORT": "https"}, None,
      "GITLAB_GATEWAY_EGRESS_PORT must be a TCP port from 1 to 65535"),
     ({"GITLAB_GATEWAY_ENABLED": "maybe"}, None, "GITLAB_GATEWAY_ENABLED must be true/false"),
-    # The groups key is needed in either auth mode, and is no narrower than the gateway's own list.
-    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_TOOL_GROUPS": None}, None, _groups_unset("gitlab")),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"},
-     _gitlab_doc(auth={"allowed_groups": ["gitlab-users", PRIVATE_MARKER]}), _wider_gateway("gitlab")),
     ({}, PRIVATE_MARKER.encode(), "GITLAB_GATEWAY_CONFIG_FILE must hold one JSON object with unique, nonempty keys"),
     ({}, _gitlab_doc(gateway="splunk"), 'GITLAB_GATEWAY_CONFIG_FILE must set "gateway" to "gitlab"'),
     ({}, _gitlab_doc(backend={**_GL_BACKEND, "ca_file": "/etc/" + PRIVATE_MARKER}),
@@ -2629,10 +2542,6 @@ _GL_READ = ("GITLAB_GATEWAY_CONFIG_FILE backend.max_job_log_read_s must be above
     ({}, _gitlab_doc(backend={**_GL_BACKEND, "max_job_log_read_s": True}), _GL_READ),
     ({}, _gitlab_doc(limits={"tool_timeout_s": "60"}),
      "GITLAB_GATEWAY_CONFIG_FILE limits.tool_timeout_s must be a positive number"),
-    ({"GITLAB_GATEWAY_AUTH_MODE": "oidc", "GITLAB_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}, None,
-     'GITLAB_GATEWAY_CONFIG_FILE must have an "auth" object in oidc mode (GITLAB_GATEWAY_AUTH_MODE)'),
-    ({}, _gitlab_doc(token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"}),
-     "GITLAB_GATEWAY_CONFIG_FILE token_exchange.client_secret_env must be GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"),
 ])
 def test_gitlab_gateway_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, config, message):
     config_file, ca_file = _gitlab_env(monkeypatch, tmp_path, config=config, **env)
@@ -2642,11 +2551,11 @@ def test_gitlab_gateway_refusals_are_fixed_and_write_nothing(monkeypatch, mapper
     assert PRIVATE_MARKER not in r.stderr
     assert str(config_file) not in r.stderr and str(ca_file) not in r.stderr
     for value in env.values():
-        if value and value not in ("oidc", "false", "true"):
+        if value and value not in ("false", "true"):
             assert value not in r.stderr, value
 
 
-# The groups key of a source, in either auth mode of its gateway (docs/deploy.md#tool-groups): it is
+# The groups key of a source (docs/deploy.md#tool-groups): it is
 # set, and it holds every admin role, because an Open WebUI admin reaches the source whatever is
 # granted. The match is the exact name, as Open WebUI compares role names. Sign-in may be wider.
 _GROUPS_REFUSED = [
@@ -2695,8 +2604,8 @@ def test_with_both_gateways_on_each_needs_its_own_groups(monkeypatch, mapper_env
     r, out = mapper_env()
     if refused is None:
         assert r.returncode == 0, r.stderr
-        assert load_values(out)["tunables"] == {
-            "agent": {"SPLUNK_TOOL_GROUPS": "zq-team-leads", "GITLAB_TOOL_GROUPS": "zq-team,zq-team-leads"}}
+        agent = load_values(out)["tunables"]["agent"]
+        assert (agent["SPLUNK_TOOL_GROUPS"], agent["GITLAB_TOOL_GROUPS"]) == ("zq-team-leads", "zq-team,zq-team-leads")
         return
     assert r.returncode != 0 and not out.exists()
     assert refused in r.stderr and "zq-" not in r.stderr
@@ -2715,30 +2624,21 @@ _DIRECTORY_GROUPS = ["CORP\\docs-admins", "CORP\\Mainframe Team", "צוות מע
 
 
 @pytest.mark.parametrize("source", ["zos", "splunk", "gitlab"])
-def test_group_names_reach_the_values_file_and_both_pods_exactly(monkeypatch, mapper_env, tmp_path, source):
-    """Operator text -> values -> the agent's variable and, for a gateway, the names the Open WebUI
-    pod grants its tool server to; the sign-in role is in no group and is accepted. An admin role
-    that differs from its group only in the separator is refused by the mapper and by the chart."""
+def test_group_names_reach_the_values_file_and_the_agent_exactly(monkeypatch, mapper_env, tmp_path, source):
+    """Operator text -> values -> the agent's variable; the sign-in role is in no group and is
+    accepted. An admin role that differs from its group only in the separator is refused by the
+    mapper and by the chart."""
     key, text = SOURCE_GROUPS[source], ",".join(_DIRECTORY_GROUPS)
     sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users", "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
     _source_env(monkeypatch, tmp_path, source, **sign_in, **{key: text})
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     values = load_values(out)
-    assert values["tunables"] == {"agent": {key: text}}
+    agent = values["tunables"]["agent"]
+    assert {name: agent.get(name) for name in SOURCE_GROUPS.values()} == {**dict.fromkeys(SOURCE_GROUPS.values()), key: text}
     rendered = _helm(out)
     assert rendered.returncode == 0, rendered.stderr
     assert _pod_env(rendered.stdout, "rag-agent")[key] == text
-    owui = _pod_env(rendered.stdout, "rag-openwebui")
-    if source == "zos":
-        assert "ROSETTA_TOOL_GROUPS" not in owui
-    else:
-        assert json.loads(owui["ROSETTA_TOOL_GROUPS"]) == {source: _DIRECTORY_GROUPS}
-        # Open WebUI grants by group id, which only the pod can look up: the rendered grant is empty
-        # (admins only), never everyone.
-        (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"])
-        assert conn["info"]["id"] == source and conn["config"]["access_grants"] == []
-
     near_miss = ",".join(["CORP/docs-admins", *_DIRECTORY_GROUPS[1:]])
     values["tunables"]["agent"][key] = near_miss
     edited = tmp_path / "near-miss-values.yaml"
@@ -2801,7 +2701,7 @@ def test_gitlab_gateway_private_key_as_ca_is_refused_without_echo(monkeypatch, m
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
 def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     """Both gateways from airgap.env: each site file reaches its own ConfigMap byte-exact, each
-    Deployment references its own Secret, and Open WebUI lists both tool servers."""
+    Deployment references its own Secret."""
     ca_text = _real_ca("gitlab-root")[0]
     config_file, _ = _gitlab_env(monkeypatch, tmp_path, ca=ca_text, splunk=True)
     r, out = mapper_env()
@@ -2814,13 +2714,9 @@ def test_gitlab_gateway_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_p
     pod = docs["Deployment", "rag-gitlab-gateway"]["spec"]["template"]["spec"]
     env = {e["name"]: e for e in pod["containers"][0]["env"]}
     assert env["GITLAB_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "gitlab-gw", "key": "gitlab-token"}
-    assert env["GITLAB_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
-        "name": "gitlab-gw", "key": "bearer-secret"}
+    assert env["GITLAB_GATEWAY_AGENT_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "tools-gitlab", "key": "agent-secret"}
     assert ("Deployment", "rag-splunk-gateway") in docs
-    owui = docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
-    owui_env = {e["name"]: e for c in owui if c["name"] == "openwebui" for e in c["env"]}
-    conns = json.loads(owui_env["TOOL_SERVER_CONNECTIONS"]["value"])
-    assert [c["info"]["id"] for c in conns] == ["splunk", "gitlab"]
 
 
 def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
@@ -2834,7 +2730,6 @@ def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
     assert fields["max_job_log_read_s"].default == model_config.GITLAB_JOB_LOG_READ_DEFAULT
     assert common.Limits.__dataclass_fields__["tool_timeout_s"].default == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
     assert "tool_timeout_s" not in gitlab.LONG_TEXT_LIMIT_DEFAULTS
-    assert "tool_timeout_s" not in gitlab.BEARER_LIMIT_DEFAULTS
 
 
 # --- z/OS dataset-read pilot (ADR-0012): default off ---
@@ -3629,7 +3524,7 @@ def test_tool_research_refuses_a_tool_without_qualification_scenarios(monkeypatc
         "it cannot be listed until its scenarios exist; tool names are not shown. Remove it from TOOL_RESEARCH_TOOLS")
 
 
-# --- splunk_search: the agent as the Splunk gateway's second caller (ADR-0017 D3, D4) ---
+# --- splunk_search: the agent as the Splunk gateway's one caller (ADR-0017 D3, D4) ---
 
 # Synthetic site names, with blanks and a trailing comma as an operator may write them.
 SMF30_RAW = (" index=idx_a, sourcetype=st:a ,retention_days=30,job=F1,step=F2,procstep=F3,program=F4,"
@@ -3761,18 +3656,18 @@ def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch
     except ValueError:
         mapper = False
     # The chart's verdict on the same numbers, written straight into values the mapper produced
-    # for the tool unlisted (a helm-direct install).
-    _splunk_env(monkeypatch, tmp_path, config=_smf_gateway_doc())
-    for key, value in {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "manuals_search"}.items():
-        monkeypatch.setenv(key, value)
+    # for the tool listed at 301 s (a helm-direct install); a gateway without its tool is off.
+    _splunk_env(monkeypatch, tmp_path)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     values = load_values(out)
     values["route"]["timeoutSeconds"] = int(route)
     values["toolResearch"]["tools"] = tools
     values["toolResearch"]["splunk"]["pacedCheck"] = paced
+    values["teamTools"]["splunk"]["enabled"] = splunk
+    del values["tunables"]["agent"]["TOOL_RESEARCH_DEADLINE_S"]
     if own:
-        values.setdefault("tunables", {}).setdefault("agent", {})["TOOL_RESEARCH_DEADLINE_S"] = float(own)
+        values["tunables"]["agent"]["TOOL_RESEARCH_DEADLINE_S"] = float(own)
     if deadline:
         values["requestDeadlineSeconds"] = int(deadline)
     path = tmp_path / "values.yaml"
@@ -4035,12 +3930,12 @@ def test_validate_refuses_each_file_the_gateway_refuses_to_start_with_and_names_
                 del template["example"]
         path = tmp_path / "gw.json"
         path.write_text(json.dumps(doc))
-        values = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "SPLUNK_GATEWAY_AUTH_MODE": "bearer"}
+        values = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path)}
         if said is None:
             model_config.require_splunk_templates_fit(values)
             continue
         with pytest.raises(config_file.GatewayConfigError) as gateway:
-            splunk.build_gateway({"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_AUTH_MODE": "bearer"})
+            splunk.build_gateway({"GATEWAY_CONFIG_FILE": str(path)})
         with pytest.raises(ValueError, match="the gateway refuses to start with this file") as validate:
             model_config.require_splunk_templates_fit(values)
         assert said in str(validate.value)
@@ -4056,7 +3951,7 @@ def test_validate_states_the_templates_share_of_the_window_and_refuses_what_cann
     def values(count: int, **env: str) -> dict[str, str]:
         path.write_text(json.dumps(_marked_doc(count)))
         return {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path),
-                "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "TOOL_RESEARCH_ENABLED": "true",
+                "TOOL_RESEARCH_ENABLED": "true",
                 "TOOL_RESEARCH_TOOLS": "splunk_search", **env}
 
     fits = values(200, TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES="200", LLM_MAX_MODEL_LEN="32768")
@@ -4148,16 +4043,16 @@ def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, wan
 @pytest.mark.parametrize(("env", "want"), [
     pytest.param({"SPLUNK_GATEWAY_ENABLED": None},
                  "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool reads through "
-                 "the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set SPLUNK_GATEWAY_ENABLED=true, "
+                 "the Splunk gateway (ADR-0017 D4; ADR-0015). Set SPLUNK_GATEWAY_ENABLED=true, "
                  "or remove splunk_search from TOOL_RESEARCH_TOOLS", id="the gateway off"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": None},
                  "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SECRET: the agent calls the "
-                 "Splunk gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create the Secret "
+                 "Splunk gateway with a bearer secret of its own (ADR-0017 D4). Create the Secret "
                  "(key agent-secret) and set it, or remove splunk_search from TOOL_RESEARCH_TOOLS", id="no agent Secret"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_SECRET": "splunk-gw"},
                  "TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, TOOL_RESEARCH_PIPE_SECRET, "
                  "TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's gateway secret has its own "
-                 "Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
+                 "Secret, rotation and readers", id="the agent Secret is the gateway's"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": None},
                  "TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
                  "TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 and TOOL_RESEARCH_SPLUNK_SMF62_64 (the "
@@ -4194,7 +4089,7 @@ def test_splunk_search_deploy_refusals_mirror_the_charts(tmp_path, env, want):
         assert value not in str(refused.value), value
 
 
-# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's one caller (ADR-0017 D4) ---
 
 _GITLAB_TOOL = {
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
@@ -4210,9 +4105,9 @@ _GITLAB_TOOL_SHOWN_NEVER = ("tools-gitlab", "gitlab-gw", "staff", "docs-admins",
 
 
 def _gitlab_tool_env() -> dict:
-    """The GitLab gateway on (bearer mode), and the mode on with the manuals search and both GitLab
+    """The GitLab gateway on, and the mode on with the manuals search and both GitLab
     reads listed."""
-    return {**OWUI_ON, "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer",
+    return {**OWUI_ON, "GITLAB_GATEWAY_ENABLED": "true",
             "GITLAB_GATEWAY_SECRET": "gitlab-gw", **_GITLAB_TOOL}
 
 
@@ -4315,7 +4210,7 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
 @pytest.mark.parametrize(("env", "want"), [
     pytest.param({"GITLAB_GATEWAY_ENABLED": None, "TOOL_RESEARCH_TOOLS": "manuals_search,search_code"},
                  f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true: the tools "
-                 "read through the GitLab gateway, as its second caller (ADR-0017 D4; ADR-0014). Set "
+                 "read through the GitLab gateway (ADR-0017 D4; ADR-0014). Set "
                  f"GITLAB_GATEWAY_ENABLED=true, {_GITLAB_REMOVE}", id="the gateway off, one read listed"),
     pytest.param({"AGENT_NETWORK_POLICY": "false"},
                  f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} with AGENT_NETWORK_POLICY=false: {_GITLAB_PATHS}",
@@ -4325,12 +4220,12 @@ def test_gitlab_reads_write_the_agents_own_secret_whenever_set():
                  f"set: {_GITLAB_PATHS}", id="another namespace admitted to the agent"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": None},
                  f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without TOOL_RESEARCH_GITLAB_SECRET: the agent "
-                 "calls the GitLab gateway with a bearer secret of its own, never Open WebUI's (ADR-0017 D4). Create "
+                 "calls the GitLab gateway with a bearer secret of its own (ADR-0017 D4). Create "
                  f"the Secret (key agent-secret) and set it, {_GITLAB_REMOVE}", id="no agent Secret"),
     pytest.param({"TOOL_RESEARCH_GITLAB_SECRET": "gitlab-gw"},
                  "TOOL_RESEARCH_GITLAB_SECRET must differ from GITLAB_GATEWAY_SECRET, TOOL_RESEARCH_SPLUNK_SECRET, "
                  "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's "
-                 "gateway secret has its own Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
+                 "gateway secret has its own Secret, rotation and readers", id="the agent Secret is the gateway's"),
     pytest.param({"OPENWEBUI_OIDC_ALLOWED_ROLES": " , "},
                  f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without OPENWEBUI_OIDC_ALLOWED_ROLES: no listed "
                  "sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in "
@@ -4371,46 +4266,17 @@ def test_gitlab_reads_round_trip_to_the_agent_and_the_gateway(monkeypatch, mappe
     assert "SERVICEMONITOR_DEPLOY=0" in decisions.stdout.splitlines()
 
 
-# --- The Team model is optional: a gateway may have the agent as its only caller (ADR-0010) ---
-
-_NO_LITELLM_CIDRS = ("{}_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: TEAM_MODEL_EGRESS_CIDRS. "
-                     "Set them, or keep {}_GATEWAY_ENABLED=false")
-
-
-@pytest.mark.parametrize(("on", "env"), [
-    pytest.param("gitlab", {**_GITLAB_TOOL, "TOOL_RESEARCH_TOOLS": "list_pipelines"}, id="gitlab"),
-    pytest.param("splunk", {**_SPLUNK_TOOL, "TOOL_RESEARCH_TOOLS": "splunk_search", "ROUTE_TIMEOUT_S": "600",
-                            "TOOL_RESEARCH_DEADLINE_S": "301"}, id="splunk"),
-])
-def test_without_the_litellm_addresses_the_agent_is_a_listed_gateways_only_caller(
-        monkeypatch, mapper_env, tmp_path, on, env):
-    """TEAM_MODEL_EGRESS_CIDRS empty while tool research lists one of the gateway's tools: accepted,
-    and Open WebUI gets no tool server and no path to the gateway."""
-    config = _smf_gateway_doc() if on == "splunk" else None
-    _source_env(monkeypatch, tmp_path, on, config=config, **{**env, "TEAM_MODEL_EGRESS_CIDRS": None})
-    r, out = mapper_env()
-    assert r.returncode == 0, r.stderr
-    assert load_values(out)["teamTools"]["model"] == {"egress": {"cidrs": [], "port": 443}}
-    rendered = _helm(out)
-    assert rendered.returncode == 0, rendered.stderr
-    docs = parsed(rendered.stdout)
-    assert "TOOL_SERVER_CONNECTIONS" not in rendered.stdout
-    callers = [rule["from"] for rule in docs["NetworkPolicy", f"rag-{on}-gateway"]["spec"]["ingress"]]
-    assert callers == [[{"podSelector": {"matchLabels": {"app": "rag-agent"}}}]]
-
-
 @pytest.mark.parametrize(("splunk", "tools", "refused"), [
     pytest.param(False, "manuals_search", "GITLAB", id="no-tool-of-the-gateway"),
     pytest.param(True, "read_file,read_job_log", "SPLUNK", id="a-tool-of-the-other-gateway-only"),
 ])
-def test_without_the_litellm_addresses_every_gateway_needs_a_listed_tool(
-        monkeypatch, mapper_env, tmp_path, splunk, tools, refused):
-    _gitlab_env(monkeypatch, tmp_path, splunk=splunk, **_GITLAB_TOOL)
-    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", tools)
-    monkeypatch.delenv("TEAM_MODEL_EGRESS_CIDRS")
+def test_every_gateway_needs_a_listed_tool(monkeypatch, mapper_env, tmp_path, splunk, tools, refused):
+    """A site whose Team model alone used a gateway hears it before anything is deployed."""
+    _gitlab_env(monkeypatch, tmp_path, splunk=splunk, TOOL_RESEARCH_TOOLS=tools)
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
-    assert _NO_LITELLM_CIDRS.format(refused, refused) in r.stderr
+    assert (f"in TOOL_RESEARCH_TOOLS: the agent is the gateway's one caller. List one, or keep {refused}_GATEWAY_ENABLED=false "
+            "(docs/deploy.md#one-agent)") in r.stderr
 
 
 # --- The agent's start-up bound, checked before anything is deployed (ADR-0017 D2, D6) ---
@@ -5244,7 +5110,7 @@ def test_validate_says_when_the_general_splunk_search_may_not_fit_the_smallest_w
 
     path = tmp_path / "gw.json"
     path.write_text(json.dumps(_with_catalogue()))
-    env = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+    env = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path),
            "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
     said = str(model_config.splunk_explore_size({**env, "LLM_MAX_MODEL_LEN": "131072"}))
     assert "its catalogue holds 1 sources" in said and "WARNING" not in said

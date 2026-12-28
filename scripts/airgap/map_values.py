@@ -179,6 +179,17 @@ def refuse_retired_role_values(values: dict) -> None:
             "tunables.agent.ZOS_TOOL_GROUPS (docs/deploy.md#tool-groups)")
 
 
+def refuse_retired_team_model_values(values: dict) -> None:
+    """No release value may select the Team model or a second caller of a gateway."""
+    team = values.get("teamTools") or {}
+    if "model" in team or any(name in (team.get(gateway) or {}) for gateway in ("splunk", "gitlab")
+                              for name in ("authMode", "idpEgress")):
+        die("the release values set a retired chart value (teamTools.model.egress.cidrs, teamTools.model.egress.port, "
+            "teamTools.splunk.authMode, teamTools.splunk.idpEgress.cidrs, teamTools.splunk.idpEgress.port, "
+            "teamTools.gitlab.authMode, teamTools.gitlab.idpEgress.cidrs or teamTools.gitlab.idpEgress.port); the agent "
+            "is the gateways' one caller (docs/deploy.md#one-agent): remove it")
+
+
 def refuse_retired_condense_value(values: dict) -> None:
     """No release value may select the retired follow-up condensation toggle (a patched mapper
     or a values overlay merged into this output). One fixed message."""
@@ -419,6 +430,7 @@ def main(argv: list[str]) -> int:
     refuse_retired_ui_value(values)
     refuse_retired_condense_value(values)
     refuse_retired_role_values(values)
+    refuse_retired_team_model_values(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

@@ -1,13 +1,11 @@
-"""GitLab read-only gateway (ADR-0014): team-token scope check, caller modes, project
+"""GitLab read-only gateway (ADR-0014): team-token scope check, the one caller, project
 allowlist, GET-only REST, and bounded, redacted, framed output. GitLab is a fake REST v4
-server (httpx2.MockTransport) that records every request and flags any non-GET; tokens are
-verified against a pinned JWKS, so nothing reaches a network. Expected codes, messages and
+server (httpx2.MockTransport) that records every request and flags any non-GET. Expected codes, messages and
 frames are written out from docs/team-tools.md and ADR-0014, not read back from the module."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -15,24 +13,18 @@ import time
 from pathlib import Path
 
 import httpx2
-import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from hypothesis import assume, given
 from hypothesis import strategies as st
-from jwt.algorithms import RSAAlgorithm
 
 from rosetta.gateways import common, gitlab
 from tests import helpers_redaction_props as props
 
 TEAM_TOKEN = "glpat-TEAMTOKEN0123456789abcdef"
-BEARER = "b" * 40
-ISSUER = "https://idp.example.test/adfs"
-AUDIENCE = "urn:team-tools:gitlab"
-GROUP = "team-mainframe"
+AGENT_SECRET = "a" * 40
+TAG = "0123456789abcdef" * 4
 SECRET_LINE = "db_password = hunter2-CANARY"
 UPSTREAM_CANARY = "UPSTREAM-ERROR-TEXT-77"
-_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 PROJECT = {"id": 7, "path_with_namespace": "team/app", "name": "app", "default_branch": "main",
            "description": "d", "visibility": "private", "web_url": "https://gitlab.example.test/team/app",
@@ -45,8 +37,10 @@ NOTES = [
      "created_at": "2026-11-01T09:00:00Z", "updated_at": "2026-11-01T09:00:00Z"},
     {"id": 2, "body": "changed the description", "system": True, "internal": False,
      "author": {"username": "bob"}, "created_at": "2026-11-02T09:00:00Z", "updated_at": "2026-11-02T09:00:00Z"},
-    {"id": 3, "body": f"deploy with token {TEAM_TOKEN}", "system": False, "internal": True,
+    {"id": 3, "body": "for members alone", "system": False, "internal": True,
      "author": {"username": "cat"}, "created_at": "2026-11-03T09:00:00Z", "updated_at": "2026-11-03T09:00:00Z"},
+    {"id": 4, "body": f"deploy with token {TEAM_TOKEN}", "system": False, "internal": False,
+     "author": {"username": "dan"}, "created_at": "2026-11-04T09:00:00Z", "updated_at": "2026-11-04T09:00:00Z"},
 ]
 
 
@@ -83,9 +77,9 @@ class FakeGitLab:
             "/api/v4/projects/7/merge_requests/3/diffs": httpx2.Response(
                 200, json=[{"old_path": "a", "new_path": "a", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]),
             "/api/v4/projects/7/issues": httpx2.Response(
-                200, json=[{"iid": 5, "title": "Bug", "state": "opened", "user_notes_count": 2}]),
+                200, json=[{"iid": 5, "title": "Bug", "state": "opened", "user_notes_count": 2, "confidential": False}]),
             "/api/v4/projects/7/issues/5": httpx2.Response(
-                200, json={"iid": 5, "title": "Bug", "description": "b", "user_notes_count": 2}),
+                200, json={"iid": 5, "title": "Bug", "description": "b", "user_notes_count": 2, "confidential": False}),
             "/api/v4/projects/7/issues/5/notes": httpx2.Response(200, json=NOTES, headers={"x-next-page": "2"}),
             "/api/v4/projects/7/issues/6": httpx2.Response(302, headers={"location": "https://evil.test/x"}),
             "/api/v4/projects/7/issues/9": httpx2.Response(500, text=UPSTREAM_CANARY),
@@ -116,17 +110,10 @@ class FakeGitLab:
         return [r.url.raw_path.decode().partition("?")[0] for r in self.requests]
 
 
-def _jwks_file(tmp_path: Path) -> Path:
-    jwk = {**RSAAlgorithm.to_jwk(_KEY.public_key(), as_dict=True), "kid": "k1", "use": "sig", "alg": "RS256"}
-    path = tmp_path / "jwks.json"
-    path.write_text(json.dumps({"keys": [jwk]}))
-    return path
-
-
-def _config_doc(tmp_path: Path, *, auth: bool = True, **backend: object) -> dict[str, object]:
-    doc: dict[str, object] = {
+def _config_doc(limits: dict[str, int] | None = None, **backend: object) -> dict[str, object]:
+    return {
         "gateway": "gitlab",
-        "limits": {"max_result_bytes": 2048, "rate_per_minute": 1000},
+        "limits": {"max_result_bytes": 2048} if limits is None else limits,
         "backend": {
             "base_url": "https://gitlab.example.test",
             "allowed_groups": ["team"],
@@ -136,35 +123,12 @@ def _config_doc(tmp_path: Path, *, auth: bool = True, **backend: object) -> dict
             **backend,
         },
     }
-    if auth:
-        doc["auth"] = {
-            "issuer": ISSUER,
-            "audience": AUDIENCE,
-            "jwks_file": str(_jwks_file(tmp_path)),
-            "allowed_groups": [GROUP],
-            # The entry point must fix this on whatever the file says (ADR-0010 TD6).
-            "require_single_audience": False,
-        }
-    return doc
 
 
-def _env(tmp_path: Path, mode: str | None = "bearer", doc: dict[str, object] | None = None) -> dict[str, str]:
+def _env(tmp_path: Path, doc: dict[str, object] | None = None) -> dict[str, str]:
     path = tmp_path / "gitlab.json"
-    path.write_text(json.dumps(doc if doc is not None else _config_doc(tmp_path, auth=mode != "bearer")))
-    env = {"GATEWAY_CONFIG_FILE": str(path), "GITLAB_TOKEN": TEAM_TOKEN}
-    if mode is not None:
-        env["GITLAB_AUTH_MODE"] = mode
-    if mode == "bearer":
-        env["GITLAB_GATEWAY_BEARER_SECRET"] = BEARER
-    return env
-
-
-def _user_token(**claims: object) -> str:
-    now = int(time.time())
-    body: dict[str, object] = {"iss": ISSUER, "aud": AUDIENCE, "sub": "user-1", "iat": now,
-                               "exp": now + 300, "groups": [GROUP]}
-    body.update(claims)
-    return jwt.encode(body, _KEY, algorithm="RS256", headers={"kid": "k1"})
+    path.write_text(json.dumps(doc if doc is not None else _config_doc()))
+    return {"GATEWAY_CONFIG_FILE": str(path), "GITLAB_TOKEN": TEAM_TOKEN, "GITLAB_GATEWAY_AGENT_SECRET": AGENT_SECRET}
 
 
 def _post(app: object, bodies: list[dict[str, object]], headers: dict[str, str]) -> list[httpx2.Response]:
@@ -180,13 +144,23 @@ def _call(name: str, msg_id: int = 1, **arguments: object) -> dict[str, object]:
     return {"jsonrpc": "2.0", "id": msg_id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
 
 
-def _bearer_gateway(tmp_path: Path, fake: FakeGitLab, **backend: object) -> gitlab.Gateway:
-    doc = _config_doc(tmp_path, auth=False, **backend)
-    return gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=fake.transport())
+def _agent_gateway(tmp_path: Path, fake: FakeGitLab, **backend: object) -> gitlab.Gateway:
+    return gitlab.build_gateway(_env(tmp_path, _config_doc(**backend)), transport=fake.transport())
+
+
+def _unmetered_gateway(tmp_path: Path, fake: FakeGitLab, **config: object) -> gitlab.Gateway:
+    """For a property test, which makes more calls in a minute than the agent may."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gitlab, "AGENT_LIMITS", common.CallLimits(4, 100_000))
+        return _agent_gateway(tmp_path, fake, **config)
+
+
+def _agent_headers(tag: str | None = TAG) -> dict[str, str]:
+    return {"Authorization": f"Bearer {AGENT_SECRET}", **({"X-Rag-Audit-Tag": tag} if tag else {})}
 
 
 def _run(gateway: gitlab.Gateway, name: str, **arguments: object) -> dict[str, object]:
-    reply = _post(gateway.app, [_call(name, **arguments)], {"Authorization": f"Bearer {BEARER}"})[0]
+    reply = _post(gateway.app, [_call(name, **arguments)], _agent_headers())[0]
     assert reply.status_code == 200, reply.text
     return reply.json()["result"]
 
@@ -251,7 +225,7 @@ def _more(tool: str, noun: str, start: int, count: str = "") -> str:
 def test_scope_check_admits_only_read_scopes(tmp_path: Path, doc: object, status: int, expected: str | None):
     fake = FakeGitLab()
     fake.self_doc, fake.self_status = doc, status
-    gateway = _bearer_gateway(tmp_path, fake)
+    gateway = _agent_gateway(tmp_path, fake)
     check = gitlab.check_token_scopes(gateway.client, gateway.token)
     if expected is None:
         assert asyncio.run(check) == sorted(doc["scopes"])  # type: ignore[index,call-overload]
@@ -269,7 +243,7 @@ def test_main_refuses_to_serve_on_a_write_scope_and_never_logs_the_token(
 ):
     fake = FakeGitLab(scopes=["read_api", "api"])
     built: list[gitlab.Gateway] = []
-    env, real_build = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False)), gitlab.build_gateway
+    env, real_build = _env(tmp_path, _config_doc()), gitlab.build_gateway
 
     def build() -> gitlab.Gateway:
         built.append(real_build(env, transport=fake.transport()))
@@ -291,43 +265,39 @@ def test_main_refuses_to_serve_on_a_write_scope_and_never_logs_the_token(
     # The check's client is closed; the served app is a fresh build.
     assert len(built) == 3 and served == [built[-1].app]
     assert built[1].client.upstream._client.is_closed and not built[2].client.upstream._client.is_closed
-    assert TEAM_TOKEN not in caplog.text and BEARER not in caplog.text
+    assert TEAM_TOKEN not in caplog.text and AGENT_SECRET not in caplog.text
 
 
-# --- caller modes ---
+# --- the one caller ---
 
-def test_bearer_mode_admits_only_the_shared_secret(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+def test_the_agent_is_the_one_caller_and_a_file_with_the_old_keys_changes_nothing_for_it(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    """Kills: a second secret, a user's token or a header admitted; the limits or the groups that an
+    earlier release kept for its second caller read as the agent's."""
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake)
+    old = {**_config_doc({"rate_per_minute": 1, "max_concurrent_per_user": 1}),
+           "auth": {"issuer": "https://idp.example.test", "allowed_groups": []}, "token_exchange": {"client_id": "c"}}
+    env = {**_env(tmp_path, old), "GITLAB_AUTH_MODE": "bearer", "GITLAB_GATEWAY_BEARER_SECRET": "b" * 40}
+    gateway = gitlab.build_gateway(env, transport=fake.transport())
     tools_list = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     with caplog.at_level(logging.INFO):
         refused = [
             _post(gateway.app, [tools_list], headers)[0]
-            for headers in ({}, {"Authorization": f"Bearer {BEARER}x"}, {"Authorization": f"Bearer {BEARER[:-1]}"},
-                            {"Authorization": f"Basic {BEARER}"}, {"X-OpenWebUI-User-Id": "admin"},
-                            {"Authorization": f"Bearer {_user_token()}"})
+            for headers in ({}, {"Authorization": f"Bearer {AGENT_SECRET}x"}, {"Authorization": f"Bearer {AGENT_SECRET[:-1]}"},
+                            {"Authorization": f"Basic {AGENT_SECRET}"}, {"Authorization": "Bearer " + "b" * 40},
+                            {"X-OpenWebUI-User-Id": "admin", "X-Rag-Audit-Tag": TAG})
         ]
-        ok = _post(gateway.app, [tools_list], {"Authorization": f"Bearer {BEARER}"})[0]
+        assert len(_tools(gateway.app, _agent_headers())) == 14
     assert [r.status_code for r in refused] == [401] * 6
     assert all(r.json() == {"code": "unauthenticated", "message": "authentication is required"} for r in refused)
-    names = [t["name"] for t in ok.json()["result"]["tools"]]
-    assert names == ["list_projects", "get_project", "list_repository_tree", "read_file", "search_code",
-                     "list_commits", "list_merge_requests", "get_merge_request", "get_merge_request_diffs",
-                     "list_issues", "get_issue", "list_issue_notes", "list_pipelines", "list_pipeline_jobs",
-                     "read_job_log"]
-    assert fake.requests == []
-    assert BEARER not in caplog.text
+    assert fake.requests == [] and AGENT_SECRET not in caplog.text
     decisions = [json.loads(r.getMessage()) for r in caplog.records if r.name == "tool_auth"]
-    assert decisions[-1] == {"action": "tool_auth", "gateway": "gitlab", "sub": "service:openwebui", "decision": "allow"}
+    assert decisions[-1] == {"action": "tool_auth", "gateway": "gitlab", "sub": "service:rag-agent", "decision": "allow"}
+    assert [_run(gateway, "get_issue", project="team/app", iid=5)["isError"] for _ in range(3)] == [False] * 3
 
 
-@pytest.mark.parametrize(("limits", "admitted"), [({}, 4), ({"max_concurrent_per_user": 1}, 1)])
-def test_bearer_mode_limits_cover_the_whole_instance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], admitted: int
-):
-    """ADR-0014 D4: in bearer mode every Open WebUI user is one caller; the default is 4 calls
-    in flight instance-wide, and a configured limit keeps its own value. One more is refused
-    once its wait for a slot is over."""
+def test_four_reads_run_at_once_and_one_more_is_busy_once_its_wait_is_over(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     fake = FakeGitLab()
     monkeypatch.setattr(common, "QUEUE_WAIT_SHARE", 0.001)
 
@@ -339,102 +309,44 @@ def test_bearer_mode_limits_cover_the_whole_instance(
                 await gate.wait()
             return fake.handler(request)
 
-        doc = _config_doc(tmp_path, auth=False)
-        doc["limits"] = {"max_result_bytes": 2048, **limits}
-        gateway = gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=httpx2.MockTransport(slow))
+        gateway = gitlab.build_gateway(_env(tmp_path), transport=httpx2.MockTransport(slow))
         transport = httpx2.ASGITransport(app=gateway.app)
-        headers = {"Authorization": f"Bearer {BEARER}"}
-        async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
-            running = [asyncio.create_task(
-                client.post("/mcp", headers=headers, json=_call("get_project", project="team/app")))
-                for _ in range(admitted)]
+        async with httpx2.AsyncClient(transport=transport, base_url="http://gw", headers=_agent_headers()) as client:
+            running = [asyncio.create_task(client.post("/mcp", json=_call("get_issue", project="team/app", iid=5)))
+                       for _ in range(4)]
             for _ in range(10000):
-                if len(fake.requests) == admitted:
+                if len(fake.requests) == 4:
                     break
                 await asyncio.sleep(0)
-            extra = await client.post("/mcp", headers=headers, json=_call("get_project", project="solo/tool"))
+            extra = await client.post("/mcp", json=_call("list_issues", project="solo/tool"))
             gate.set()
             return [(await task).json()["result"] for task in running], extra.json()["result"]
 
     first, extra = asyncio.run(run())
-    assert len(fake.requests) == admitted
     assert all(result["isError"] is False for result in first)
     assert _error(extra) == {"code": "busy", "message": "other tool calls are still running; try again shortly"}
+    assert not any("solo" in path for path in fake.paths())
 
 
-@pytest.mark.parametrize(("mode", "limits", "expected"), [
-    ("bearer", {}, (4, 120)),
-    ("bearer", {"max_concurrent_per_user": 1}, (1, 120)),
-    ("bearer", {"rate_per_minute": 1000}, (4, 1000)),
-    ("bearer", {"max_concurrent_per_user": 2, "rate_per_minute": 60}, (2, 60)),
-    ("oidc", {}, (1, 30)),
-    (None, {}, (1, 30)),
-])
-def test_limit_defaults_follow_the_caller_mode_unless_configured(
-    tmp_path: Path, mode: str | None, limits: dict[str, int], expected: tuple[int, int]
-):
-    doc = _config_doc(tmp_path, auth=mode != "bearer")
-    doc["limits"] = limits
-    gateway = gitlab.build_gateway(_env(tmp_path, mode, doc), transport=FakeGitLab().transport())
-    assert (gateway.limits.max_concurrent_per_user, gateway.limits.rate_per_minute) == expected
-
-
-def test_bearer_mode_default_rate_is_120_calls_a_minute(tmp_path: Path):
-    fake = FakeGitLab()
-    doc = _config_doc(tmp_path, auth=False)
-    doc["limits"] = {}
-    gateway = gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=fake.transport())
-    replies = _post(gateway.app, [_call("get_project", n, project="team/app") for n in range(121)],
-                    {"Authorization": f"Bearer {BEARER}"})
+def test_the_rate_is_120_calls_a_minute(tmp_path: Path):
+    gateway = _agent_gateway(tmp_path, FakeGitLab())
+    replies = _post(gateway.app, [_call("get_issue", n, project="team/app", iid=5) for n in range(121)], _agent_headers())
     results = [r.json()["result"] for r in replies]
     assert all(r["isError"] is False for r in results[:120])
     assert _error(results[120]) == {"code": "rate_limited", "message": "too many tool calls; try again later"}
 
 
-def test_oidc_mode_is_the_default_and_fixes_a_single_audience(tmp_path: Path):
-    fake = FakeGitLab()
-    gateway = gitlab.build_gateway(_env(tmp_path, None, _config_doc(tmp_path)), transport=fake.transport())
-    assert gateway.mode == "oidc"
-    tools_list = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-
-    def status(token: str) -> int:
-        return _post(gateway.app, [tools_list], {"Authorization": f"Bearer {token}"})[0].status_code
-
-    assert status(_user_token()) == 200
-    assert status(_user_token(aud=[AUDIENCE, "urn:team-tools:splunk"])) == 401
-    assert status(_user_token(aud="urn:team-tools:splunk")) == 401
-    assert status(_user_token(groups=["other-team"])) == 403
-    assert status(BEARER) == 401  # the bearer secret means nothing in oidc mode
-
-
-def test_oidc_caller_token_never_reaches_gitlab(tmp_path: Path):
-    fake = FakeGitLab()
-    gateway = gitlab.build_gateway(_env(tmp_path, "oidc", _config_doc(tmp_path)), transport=fake.transport())
-    reply = _post(gateway.app, [_call("get_project", project="team/app")],
-                  {"Authorization": f"Bearer {_user_token()}"})[0]
-    assert _body(reply.json()["result"], "get_project")["row_count"] == 1
-    assert [r.headers.get("private-token") for r in fake.requests] == [TEAM_TOKEN]
-    assert all("authorization" not in r.headers for r in fake.requests)
-
-
 @pytest.mark.parametrize(("env_change", "message"), [
-    ({"GITLAB_AUTH_MODE": "none"}, "GITLAB_AUTH_MODE must be oidc or bearer"),
-    ({"GITLAB_GATEWAY_BEARER_SECRET": ""}, "GITLAB_GATEWAY_BEARER_SECRET is required in bearer mode"),
-    ({"GITLAB_GATEWAY_BEARER_SECRET": "short"}, "the bearer secret must be at least 32 characters"),
+    ({"GITLAB_GATEWAY_AGENT_SECRET": ""}, "the agent secret must be at least 32 characters"),
+    ({"GITLAB_GATEWAY_AGENT_SECRET": "short"}, "the agent secret must be at least 32 characters"),
     ({"GITLAB_TOKEN": ""}, "GITLAB_TOKEN must be a non-empty token without spaces"),
 ])
 def test_startup_configuration_fails_closed(tmp_path: Path, env_change: dict[str, str], message: str):
-    env = {**_env(tmp_path, "bearer"), **env_change}
+    env = {**_env(tmp_path), **env_change}
     with pytest.raises(common.GatewayConfigError) as caught:
         gitlab.build_gateway(env, transport=FakeGitLab().transport())
     assert str(caught.value).startswith(message)
     assert "short" not in str(caught.value)
-
-
-def test_oidc_mode_requires_the_auth_section(tmp_path: Path):
-    env = _env(tmp_path, "oidc", _config_doc(tmp_path, auth=False))
-    with pytest.raises(common.GatewayConfigError, match="auth is required"):
-        gitlab.build_gateway(env, transport=FakeGitLab().transport())
 
 
 @pytest.mark.parametrize(("backend", "message"), [
@@ -453,7 +365,7 @@ def test_oidc_mode_requires_the_auth_section(tmp_path: Path):
     ({"max_job_log_read_s": 30}, "backend.max_job_log_read_s must be below limits.tool_timeout_s"),
 ])
 def test_backend_configuration_is_validated(tmp_path: Path, backend: dict[str, object], message: str):
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False, **backend))
+    env = _env(tmp_path, _config_doc(**backend))
     with pytest.raises(common.GatewayConfigError) as caught:
         gitlab.build_gateway(env, transport=FakeGitLab().transport())
     assert str(caught.value) == message
@@ -478,7 +390,7 @@ def test_the_shipped_example_configuration_loads_and_names_only_synthetic_target
 @pytest.mark.parametrize("project", ["team-other/app", "teamx/app", "other/team/app", "solo/tool2", "solo/tool/sub"])
 def test_projects_outside_the_allowlist_are_refused_before_any_call(tmp_path: Path, project: str):
     fake = FakeGitLab()
-    result = _run(_bearer_gateway(tmp_path, fake), "get_project", project=project)
+    result = _run(_agent_gateway(tmp_path, fake), "list_issues", project=project)
     assert _error(result) == {"code": "project_not_allowed",
                               "message": "the project is not available through this gateway"}
     assert fake.requests == []
@@ -487,27 +399,17 @@ def test_projects_outside_the_allowlist_are_refused_before_any_call(tmp_path: Pa
 def test_allowlist_matches_case_insensitively_and_by_resolved_path(tmp_path: Path):
     fake = FakeGitLab()
     fake.routes["/api/v4/projects/TEAM%2FApp"] = fake.routes["/api/v4/projects/team%2Fapp"]
-    gateway = _bearer_gateway(tmp_path, fake)
-    assert _body(_run(gateway, "get_project", project="TEAM/App"), "get_project")["row_count"] == 1
+    gateway = _agent_gateway(tmp_path, fake)
+    assert _body(_run(gateway, "get_issue", project="TEAM/App", iid=5), "get_issue")["row_count"] == 1
     # team/moved is in scope by name, but GitLab resolves it to other/secret.
     assert _error(_run(gateway, "list_issues", project="team/moved"))["code"] == "project_not_allowed"
-    assert fake.paths() == ["/api/v4/projects/TEAM%2FApp", "/api/v4/projects/team%2Fmoved"]
-
-
-def test_list_projects_keeps_only_in_scope_rows(tmp_path: Path):
-    fake = FakeGitLab()
-    body = _body(_run(_bearer_gateway(tmp_path, fake), "list_projects"), "list_projects")
-    assert [r["path_with_namespace"] for r in body["rows"]] == ["team/app", "solo/tool"]  # type: ignore[union-attr]
-    assert all("owner_email" not in r for r in body["rows"])  # type: ignore[union-attr]
-    assert fake.paths() == ["/api/v4/groups/team/projects", "/api/v4/projects/solo%2Ftool"]
+    assert fake.paths() == ["/api/v4/projects/TEAM%2FApp", "/api/v4/projects/7/issues/5", "/api/v4/projects/team%2Fmoved"]
 
 
 # --- read-only REST and bounded output ---
 
 EVERY_TOOL = [
-    ("list_projects", {"search": "app"}),
-    ("get_project", {"project": "team/app"}),
-    ("list_repository_tree", {"project": "team/app", "path": "src", "ref": "main", "recursive": True}),
+    ("list_repository_tree", {"project": "team/app", "path": "src", "ref": "main"}),
     ("read_file", {"project": "team/app", "file_path": "src/main.py", "ref": "main"}),
     ("search_code", {"project": "team/app", "query": "print"}),
     ("list_commits", {"project": "team/app", "ref": "main", "path": "src/main.py"}),
@@ -525,7 +427,7 @@ EVERY_TOOL = [
 
 def test_every_tool_issues_only_gets_under_the_api_prefix_with_the_team_token(tmp_path: Path):
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake)
+    gateway = _agent_gateway(tmp_path, fake)
     for name, arguments in EVERY_TOOL:
         result = _run(gateway, name, **arguments)
         assert result["isError"] is False, (name, result)
@@ -540,7 +442,7 @@ def test_every_tool_issues_only_gets_under_the_api_prefix_with_the_team_token(tm
 
 
 def test_file_content_is_framed_redacted_and_escaped(tmp_path: Path):
-    result = _run(_bearer_gateway(tmp_path, FakeGitLab()), "read_file", project="team/app", file_path="src/main.py")
+    result = _run(_agent_gateway(tmp_path, FakeGitLab()), "read_file", project="team/app", file_path="src/main.py")
     text = _body(result, "read_file")["text"]
     assert isinstance(text, str) and "print('hi')" in text
     assert "hunter2" not in text and TEAM_TOKEN not in text and "[REDACTED]" in text
@@ -570,7 +472,7 @@ def _stamped(text: str) -> str:
          ("@@ -3 +3 @@\n-token: [REDACTED]\n+TOKEN=[REDACTED]\n+[REDACTED]\n"
           "@@ -9,3 +9,3 @@ f\n [REDACTED]\n-[REDACTED]\n+[REDACTED]\n put a b\n")),
         ("get_issue", {"iid": 5}, "projects/7/issues/5",
-         {"iid": 5, "title": "sshpass -p QXJZ1 ssh h fails", "description": _SCRIPT}, "description", _SCREENED),
+         {"iid": 5, "confidential": False, "title": "sshpass -p QXJZ1 ssh h fails", "description": _SCRIPT}, "description", _SCREENED),
         ("list_issue_notes", {"iid": 5}, "projects/7/issues/5/notes", [{"id": 1, "body": "it runs sshpass -p QXJZ1 ssh h"}], "body",
          "it runs sshpass -p [REDACTED] ssh h"),
         ("read_job_log", {"job_id": 41}, "projects/7/jobs/41/trace", _stamped(_SCRIPT), "text", _stamped(_SCREENED)),
@@ -582,7 +484,7 @@ def test_secrets_are_redacted_on_every_text_route(
     fake = FakeGitLab()
     fake.routes[f"/api/v4/{route}"] = (
         httpx2.Response(200, content=reply.encode()) if isinstance(reply, str) else httpx2.Response(200, json=reply))
-    body = _body(_run(_bearer_gateway(tmp_path, fake), tool, project="team/app", **args), tool)
+    body = _body(_run(_agent_gateway(tmp_path, fake), tool, project="team/app", **args), tool)
     row = body["rows"][0] if "rows" in body else body  # type: ignore[index]
     assert row[field] == expected  # the neighbours and the number of lines stay too
     assert "QXJZ" not in json.dumps(body)
@@ -655,7 +557,7 @@ def test_ordinary_repository_text_keeps_its_bytes(text: str) -> None:
 
 def test_read_file_without_ref_names_the_default_branch(tmp_path: Path):
     fake = FakeGitLab()
-    _run(_bearer_gateway(tmp_path, fake), "read_file", project="team/app", file_path="src/main.py")
+    _run(_agent_gateway(tmp_path, fake), "read_file", project="team/app", file_path="src/main.py")
     assert dict(fake.requests[-1].url.params) == {"ref": "main"}
 
 
@@ -671,7 +573,7 @@ def test_read_file_without_ref_names_the_default_branch(tmp_path: Path):
 def test_read_file_refusals(tmp_path: Path, arguments: dict[str, object], code: str):
     fake = FakeGitLab()
     fake.routes["/api/v4/projects/7/repository/files/big.txt/raw"] = httpx2.Response(200, content=b"a" * 2049)
-    result = _run(_bearer_gateway(tmp_path, fake), "read_file", project="team/app", **arguments)
+    result = _run(_agent_gateway(tmp_path, fake), "read_file", project="team/app", **arguments)
     assert _error(result)["code"] == code
 
 
@@ -701,14 +603,12 @@ def _stream(data: bytes, chunk: int, pulled: list[int] | None = None) -> httpx2.
     return httpx2.Response(200, content=body())
 
 
-def _job_log(fake: FakeGitLab, tmp_path: Path, log: httpx2.Response, tail_bytes: int | None = None,
+def _job_log(fake: FakeGitLab, tmp_path: Path, log: httpx2.Response, tail_bytes: int = 1024,
              **backend: object) -> str:
+    """The end of `log` as read with a window of `tail_bytes`, which is half of a result."""
     fake.routes["/api/v4/projects/7/jobs/50/trace"] = log
-    gateway = _bearer_gateway(tmp_path, fake, **backend)
-    args: dict[str, object] = {"project": "team/app", "job_id": 50}
-    if tail_bytes is not None:
-        args["tail_bytes"] = tail_bytes
-    body = _body(_run(gateway, "read_job_log", **args), "read_job_log")
+    gateway = _agent_gateway(tmp_path, fake, limits={"max_result_bytes": 2 * tail_bytes}, **backend)
+    body = _body(_run(gateway, "read_job_log", project="team/app", job_id=50), "read_job_log")
     assert body["truncated"] is False
     assert isinstance(body["text"], str)
     return body["text"]
@@ -723,7 +623,7 @@ def test_job_log_larger_than_the_old_ceiling_keeps_its_last_whole_lines(
 ):
     # 1000 lines (30 or 32 KB), far over 10000 bytes, are read, not refused.
     lines = _lines(1000, width)
-    text = _job_log(FakeGitLab(), tmp_path, _stream(b"".join(lines), 4096), tail_bytes=1024,
+    text = _job_log(FakeGitLab(), tmp_path, _stream(b"".join(lines), 4096),
                     max_job_log_read_bytes=1_000_000)
     assert text == OMITTED.format(omitted) + b"".join(lines[-kept:]).decode()
 
@@ -734,7 +634,7 @@ def test_job_log_cut_never_leaves_a_secret_fragment(tmp_path: Path):
     secret = b"db_password = hunter2-CANARY-SECRET\n"
     whole = b"api_key=INWINDOW-SECRET9\n"
     log = b"".join(_lines(100, 30)) + secret + b"".join(_lines(39, 25, 200)) + whole
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7))
     assert "hunter2" not in text and "CANARY-SECRET" not in text
     assert "INWINDOW" not in text and "api_key=[REDACTED]\n" in text
     assert text.startswith(OMITTED.format("3 KiB") + "log line 000200 ")
@@ -768,7 +668,7 @@ def test_job_log_cut_inside_a_private_key_redacts_the_rest_of_the_key(tmp_path: 
            + b"".join(f"KEYMATERIAL{i:02d}".encode().ljust(64, b"Q") + b"\n" for i in range(30))
            + b"-----END RSA PRIVATE KEY-----\n")
     log = b"".join(_lines(100, 30)) + key + b"after the key\n"
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 512), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 512))
     assert "KEYMATERIAL" not in text and "PRIVATE KEY" not in text
     assert "[REDACTED]" in text and text.endswith("after the key\n")
 
@@ -809,14 +709,14 @@ def test_job_log_byte_ceiling_inside_a_key_returns_no_key_body(tmp_path: Path, s
 def test_job_log_complete_trace_ending_inside_a_key_returns_no_key_body(tmp_path: Path, stop: int, chunk: int):
     # A running job's trace so far: read to its end, which lies in the key.
     log = KEY_LOG_HEAD + KEY[:stop]
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, chunk), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, chunk))
     _assert_no_key_body(text)
 
 
 def test_job_log_window_wholly_inside_a_key_is_one_redaction(tmp_path: Path):
     log = KEY_LOG_HEAD + KEY + b"after the key\n"
     stop = len(KEY_LOG_HEAD) + 2500  # 2500 bytes into the key: the 1024-byte window is all key body
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 512), tail_bytes=1024, max_job_log_read_bytes=stop)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 512), max_job_log_read_bytes=stop)
     unread, omitted, rest = text.split("\n", 2)
     assert unread + "\n" == UNREAD.format(f"{round(stop / 1024)} KiB")
     assert re.fullmatch(r"\[gateway: about \d+ KiB of earlier log omitted\]", omitted)
@@ -829,7 +729,7 @@ def test_job_log_stall_inside_a_key_returns_no_key_body(tmp_path: Path):
         await asyncio.sleep(3600)
         yield KEY[2500:]
 
-    text = _job_log(FakeGitLab(), tmp_path, httpx2.Response(200, content=stalls()), tail_bytes=1024,
+    text = _job_log(FakeGitLab(), tmp_path, httpx2.Response(200, content=stalls()),
                     max_job_log_read_s=1.0)
     _assert_no_key_body(text)
     assert text.endswith("[REDACTED]\n" + STOPPED)
@@ -840,7 +740,7 @@ def test_job_log_key_begin_line_in_colour_before_the_window_is_still_redacted(tm
     # BEGIN line; the streamed scan must see through them as well.
     coloured = KEY.replace(b"-----BEGIN RSA", b"\x1b[31;1m-----BEG\xe2\x80\x8bIN RSA", 1)
     log = KEY_LOG_HEAD + coloured + b"after the key\n"
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7))
     _assert_no_key_body(text)
     assert text.endswith("[REDACTED]\nafter the key\n")
 
@@ -848,10 +748,10 @@ def test_job_log_key_begin_line_in_colour_before_the_window_is_still_redacted(tm
 def test_job_log_second_key_open_at_the_window_keeps_the_text_between(tmp_path: Path):
     between = b"".join(_lines(10, 30, 500))
     log = KEY_LOG_HEAD + KEY + between + KEY + b"after the second key\n"
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 333), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 333))
     _assert_no_key_body(text)
     assert text.endswith("[REDACTED]\nafter the second key\n")
-    # Both keys inside the window (the result cap here is 2048 bytes): each is
+    # Both keys inside the window (2048 bytes here): each is
     # one redaction, and the lines between them stay.
     small = KEY[:32] + KEY[32:32 + 5 * 65] + KEY[-30:]
     log = KEY_LOG_HEAD + small + between + small + b"after the second key\n"
@@ -891,7 +791,7 @@ def test_job_log_end_line_with_no_begin_keeps_the_text_around_it(tmp_path: Path)
     # A literal END line (an echo in a script) with no key before it is not a key.
     before = b"".join(_lines(200, 30))
     log = before + b"echo '-----END PRIVATE KEY-----'\nlast\n"
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000))
     assert text.endswith("echo '-----END PRIVATE KEY-----'\nlast\n")
     assert "[REDACTED]" not in text and text.count("log line 0001") >= 30
 
@@ -908,12 +808,12 @@ def test_job_log_begin_line_with_no_end_redacts_everything_after_it(tmp_path: Pa
     # A BEGIN with no END in what was read opens a key that runs to the end, so an echoed BEGIN
     # header far before the window blanks the whole tail.
     log = b"echo '-----BEGIN PRIVATE KEY-----'\n" + b"".join(_lines(200, 30))
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000))
     assert text == OMITTED.format("5 KiB") + "[REDACTED]\n"
 
 
 def test_job_log_whose_window_holds_no_line_start_returns_the_marker_only(tmp_path: Path):
-    text = _job_log(FakeGitLab(), tmp_path, _stream(b"z" * 5000, 1000), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(b"z" * 5000, 1000))
     assert text == OMITTED.format("5 KiB")
 
 
@@ -921,7 +821,7 @@ def test_job_log_crlf_and_utf8_split_across_chunk_edges(tmp_path: Path):
     # 15-byte lines with two- and three-byte characters and CRLF, served in
     # 7-byte pieces: every character and line ending is split somewhere.
     log = b"".join(f"{i:03d} café ✓\r\n".encode() for i in range(200))
-    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7), tail_bytes=1024)
+    text = _job_log(FakeGitLab(), tmp_path, _stream(log, 7))
     assert text == OMITTED.format("2 KiB") + "".join(f"{i:03d} café ✓\n" for i in range(132, 200))
     short = _job_log(FakeGitLab(), tmp_path, _stream("café ✓\r\nend\r\n".encode(), 1))
     assert short == "café ✓\nend\n"
@@ -932,7 +832,7 @@ def test_job_log_read_stops_at_the_byte_ceiling_and_says_the_end_was_not_read(tm
     # fragment is too short to match any redaction pattern, so it is dropped.
     lines = [*_lines(400, 25), b"glpat-" + b"A" * 18 + b"\n", *_lines(599, 25, 401)]
     pulled: list[int] = []
-    text = _job_log(FakeGitLab(), tmp_path, _stream(b"".join(lines), 1000, pulled), tail_bytes=1024,
+    text = _job_log(FakeGitLab(), tmp_path, _stream(b"".join(lines), 1000, pulled),
                     max_job_log_read_bytes=10_010)
     assert sum(pulled) <= 11_000  # reading stopped; the other 14 KB were never pulled
     assert text == (UNREAD.format("10 KiB") + OMITTED.format("9 KiB")
@@ -971,23 +871,20 @@ def test_job_log_that_goes_quiet_past_the_read_timeout_returns_what_was_read(tmp
 
         return httpx2.Response(200, content=body())
 
-    doc = _config_doc(tmp_path, auth=False, timeout_s=0.3, max_job_log_read_s=1.0)
-    gateway = gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=httpx2.MockTransport(quiet))
+    doc = _config_doc(timeout_s=0.3, max_job_log_read_s=1.0)
+    gateway = gitlab.build_gateway(_env(tmp_path, doc), transport=httpx2.MockTransport(quiet))
     body = _body(_run(gateway, "read_job_log", project="team/app", job_id=50), "read_job_log")
     assert body["text"] == UNREAD.format("50 bytes") + b"".join(lines).decode() + STOPPED
 
 
-@pytest.mark.parametrize("tail_bytes", [2047, 2048, 2049, 8192, 1024 * 1024])
-def test_job_log_tail_keeps_the_end_at_and_above_the_result_cap(tmp_path: Path, tail_bytes: int):
-    # max_result_bytes is 2048; the log is 5011 bytes, so a tail at or above
-    # the cap must still end with the log's last line, never its start.
+def test_job_log_tail_whose_framed_body_passes_the_result_cap_still_keeps_the_end(tmp_path: Path):
     fake = FakeGitLab()
     # Escaping-heavy lines (quotes, brackets) grow the framed body up to 6x.
     fake.routes["/api/v4/projects/7/jobs/44/trace"] = httpx2.Response(
         200, content=b'"<a>"\n' * 700 + b"\nTHE-END-MARKER\n")
-    gateway = _bearer_gateway(tmp_path, fake)
+    gateway = _agent_gateway(tmp_path, fake)
     for job in (42, 44):
-        body = _body(_run(gateway, "read_job_log", project="team/app", job_id=job, tail_bytes=tail_bytes), "read_job_log")
+        body = _body(_run(gateway, "read_job_log", project="team/app", job_id=job), "read_job_log")
         assert body["truncated"] is False
         text = body["text"]
         assert isinstance(text, str)
@@ -1011,11 +908,11 @@ def test_no_tool_argument_reaches_any_log_through_the_real_logging_setup(
     saved = (root.handlers[:], root.level)
     named = {n: logging.getLogger(n).level for n in ("httpx2", "httpx", "httpcore")}
     fake = FakeGitLab()
-    env, real_build = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False)), gitlab.build_gateway
+    env, real_build = _env(tmp_path, _config_doc()), gitlab.build_gateway
     monkeypatch.setattr(gitlab, "build_gateway", lambda: real_build(env, transport=fake.transport()))
 
     def serve(app: object, **_: object) -> None:
-        headers = {"Authorization": f"Bearer {BEARER}"}
+        headers = _agent_headers()
         calls = [
             _call("search_code", project="team/app", query=marker),
             _call("read_file", project="team/app", file_path="src/main.py", ref=marker),
@@ -1039,10 +936,10 @@ def test_no_tool_argument_reaches_any_log_through_the_real_logging_setup(
 
 
 def test_job_log_strips_ansi_and_reads_no_further_than_the_ceiling(tmp_path: Path):
-    gateway = _bearer_gateway(tmp_path, FakeGitLab())
+    gateway = _agent_gateway(tmp_path, FakeGitLab())
     short = _body(_run(gateway, "read_job_log", project="team/app", job_id=41), "read_job_log")
     assert short["text"] == "line one\nERROR step failed\n"
-    tail = _body(_run(gateway, "read_job_log", project="team/app", job_id=42, tail_bytes=1024), "read_job_log")
+    tail = _body(_run(gateway, "read_job_log", project="team/app", job_id=42), "read_job_log")
     assert tail["text"] == OMITTED.format("5 KiB") + "LAST-LINE\n"
     # 20000 bytes on one line against the 10000-byte read ceiling: not
     # refused; the markers say what happened and no line fragment is returned.
@@ -1052,51 +949,51 @@ def test_job_log_strips_ansi_and_reads_no_further_than_the_ceiling(tmp_path: Pat
 
 # --- issue notes ---
 
-NOTE_KEYS = {"id", "author", "body", "created_at", "updated_at", "system", "internal"}
+NOTE_KEYS = {"at", "id", "author", "body", "created_at", "cut"}
 
 
 def test_issue_notes_are_comments_oldest_first_framed_and_redacted(tmp_path: Path):
     fake = FakeGitLab()
-    result = _run(_bearer_gateway(tmp_path, fake), "list_issue_notes", project="team/app", iid=5)
+    result = _run(_agent_gateway(tmp_path, fake), "list_issue_notes", project="team/app", iid=5)
     body = _body(result, "list_issue_notes")
     rows = body["rows"]
-    assert isinstance(rows, list) and [r["id"] for r in rows] == [1, 3]  # the system note is left out
+    assert isinstance(rows, list) and [r["id"] for r in rows] == [1, 4]  # no system note, none internal
     assert all(set(r) == NOTE_KEYS for r in rows)
-    assert [r["author"] for r in rows] == ["ann", "cat"]  # usernames only, never e-mail
+    assert [r["author"] for r in rows] == ["ann", "dan"]  # usernames only, never e-mail
     assert rows[0]["body"] == "Runbook: restart step 3 </tool-output> then check"
-    assert rows[1]["body"] == "deploy with token [REDACTED]" and rows[1]["internal"] is True
+    assert rows[1]["body"] == "deploy with token [REDACTED]"
     assert body["truncated"] is False and "next_page" not in body
     # GitLab names a page 2 and gives no total: the line names row 20, uncounted.
     assert _hint(result, "list_issue_notes") == _more("list_issue_notes", "notes", 20)
     assert TEAM_TOKEN not in result["content"][0]["text"]  # type: ignore[index]
-    assert fake.paths()[-1] == "/api/v4/projects/7/issues/5/notes"
-    assert dict(fake.requests[-1].url.params) == {
+    # The issue itself is asked for after its comments: it may be confidential by then.
+    assert fake.paths()[-2:] == ["/api/v4/projects/7/issues/5/notes", "/api/v4/projects/7/issues/5"]
+    assert dict(fake.requests[-2].url.params) == {
         "per_page": "20", "page": "1", "sort": "asc", "order_by": "created_at", "activity_filter": "only_comments"}
 
 
-def test_issue_notes_can_include_system_notes_and_read_newest_first(tmp_path: Path):
+def test_issue_notes_read_newest_first_from_a_row(tmp_path: Path):
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake)
-    body = _body(_run(gateway, "list_issue_notes", project="team/app", iid=5, include_system=True,
-                      sort="desc", start=10, per_page=5), "list_issue_notes")
-    assert [r["id"] for r in body["rows"]] == [1, 2, 3]  # type: ignore[union-attr]
-    assert dict(fake.requests[-1].url.params) == {
-        "per_page": "5", "page": "3", "sort": "desc", "order_by": "created_at"}
+    gateway = _agent_gateway(tmp_path, fake, per_page=5)
+    body = _body(_run(gateway, "list_issue_notes", project="team/app", iid=5, sort="desc", start=10), "list_issue_notes")
+    assert [(r["at"], r["id"]) for r in body["rows"]] == [(10, 1), (13, 4)]  # type: ignore[union-attr]
+    notes = next(r for r in fake.requests if r.url.path.endswith("/notes"))
+    assert [notes.url.params[key] for key in ("per_page", "page", "sort")] == ["5", "3", "desc"]
 
 
 @pytest.mark.parametrize(("arguments", "code"), [
     ({"start": 200}, "invalid_arguments"),  # max_page 10 x per_page 20: rows 0..199
     ({"start": -1}, "invalid_arguments"),
     ({"page": 2}, "invalid_arguments"),  # notes are read by start, not page
-    ({"per_page": 21}, "invalid_arguments"),  # the backend per_page is the most a call may ask for
-    ({"per_page": 0}, "invalid_arguments"),
+    ({"per_page": 5}, "invalid_arguments"),
+    ({"include_system": True}, "invalid_arguments"),
     ({"sort": "random"}, "invalid_arguments"),
     ({"iid": "5/../../x"}, "invalid_arguments"),
     ({"iid": 77}, "not_found"),
 ])
 def test_issue_notes_arguments_are_bounded(tmp_path: Path, arguments: dict[str, object], code: str):
     fake = FakeGitLab()
-    result = _run(_bearer_gateway(tmp_path, fake), "list_issue_notes", **{"project": "team/app", "iid": 5, **arguments})
+    result = _run(_agent_gateway(tmp_path, fake), "list_issue_notes", **{"project": "team/app", "iid": 5, **arguments})
     assert _error(result)["code"] == code
     if code == "invalid_arguments":
         assert fake.requests == []
@@ -1106,22 +1003,22 @@ def test_issue_notes_arguments_are_bounded(tmp_path: Path, arguments: dict[str, 
     ({"x-next-page": "2"}, _more("list_issue_notes", "notes", 20)),
     ({"x-next-page": "2", "x-total": "45"}, _more("list_issue_notes", "notes", 20, "up to 25 ")),
     ({"x-next-page": ""}, None),  # GitLab's last page
-    ({"x-next-page": "x"}, None),  # unreadable, and the page (3 notes of 20) is not full
+    ({"x-next-page": "x"}, None),  # unreadable, and the page (4 notes of 20) is not full
     ({}, None),
 ])
 def test_issue_notes_continuation_follows_gitlab_paging(tmp_path: Path, headers: dict[str, str], expected: str | None):
     fake = FakeGitLab()
     fake.routes["/api/v4/projects/7/issues/5/notes"] = httpx2.Response(200, json=NOTES, headers=headers)
-    result = _run(_bearer_gateway(tmp_path, fake), "list_issue_notes", project="team/app", iid=5)
+    result = _run(_agent_gateway(tmp_path, fake), "list_issue_notes", project="team/app", iid=5)
     assert _hint(result, "list_issue_notes") == expected
 
 
 def test_issue_notes_past_the_page_cap_say_so_instead_of_naming_a_start(tmp_path: Path):
     fake = FakeGitLab()
     fake.routes["/api/v4/projects/7/issues/5/notes"] = httpx2.Response(200, json=NOTES, headers={"x-next-page": "4"})
-    gateway = _bearer_gateway(tmp_path, fake, max_page=3, per_page=5)  # rows 0..14
+    gateway = _agent_gateway(tmp_path, fake, max_page=3, per_page=5)  # rows 0..14
     result = _run(gateway, "list_issue_notes", project="team/app", iid=5, start=10)
-    assert dict(fake.requests[-1].url.params)["page"] == "3"
+    assert dict(fake.requests[-2].url.params)["page"] == "3"
     assert _hint(result, "list_issue_notes") == (
         "[gateway: more notes exist past start=14, the last list_issue_notes can read; narrow the request]")
 
@@ -1129,9 +1026,9 @@ def test_issue_notes_past_the_page_cap_say_so_instead_of_naming_a_start(tmp_path
 @pytest.mark.parametrize("project", ["team-other/app", "solo/tool2"])
 def test_issue_notes_refuse_projects_outside_the_allowlist(tmp_path: Path, project: str):
     fake = FakeGitLab()
-    result = _run(_bearer_gateway(tmp_path, fake), "list_issue_notes", project=project, iid=5)
+    result = _run(_agent_gateway(tmp_path, fake), "list_issue_notes", project=project, iid=5)
     assert _error(result)["code"] == "project_not_allowed" and fake.requests == []
-    moved = _run(_bearer_gateway(tmp_path, fake), "list_issue_notes", project="team/moved", iid=5)
+    moved = _run(_agent_gateway(tmp_path, fake), "list_issue_notes", project="team/moved", iid=5)
     assert _error(moved)["code"] == "project_not_allowed"
     assert fake.paths() == ["/api/v4/projects/team%2Fmoved"]
 
@@ -1195,7 +1092,7 @@ def _walk_notes(gateway: gitlab.Gateway, **arguments: object) -> list[tuple[int,
 
 @pytest.mark.parametrize(("arguments", "honour_filter"), [
     ({}, True),
-    ({"sort": "desc", "per_page": 7}, True),
+    ({"sort": "desc"}, True),
     ({}, False),  # a GitLab that ignores activity_filter: system notes are dropped here
 ])
 def test_following_continuations_reads_every_note_of_a_busy_issue_once_in_order(
@@ -1242,7 +1139,7 @@ def test_notes_dropped_to_fit_are_where_the_continuation_points(tmp_path: Path):
     assert [row["id"] for row in _body(rest, "list_issue_notes")["rows"]] == list(  # type: ignore[union-attr]
         range(len(shown) + 1, 21))
     assert _hint(rest, "list_issue_notes") is None
-    assert dict(fake.requests[-1].url.params)["page"] == "1"  # the same page, read from that row
+    assert dict(fake.requests[-2].url.params)["page"] == "1"  # the same page, read from that row
 
 
 @pytest.mark.parametrize(("tool", "args", "path", "noun"), [
@@ -1258,14 +1155,15 @@ def test_notes_dropped_to_fit_are_where_the_continuation_points(tmp_path: Path):
 def test_every_paged_list_names_the_next_start(tmp_path: Path, tool: str, args: dict[str, object], path: str,
                                                noun: str):
     fake = FakeGitLab()
-    fake.routes[path] = httpx2.Response(200, json=[{"path": "a", "id": 1}] * 20,
+    fake.routes[path] = httpx2.Response(200, json=[{"path": "a", "id": 1, "confidential": False}] * 20,
                                         headers={"x-next-page": "3", "x-total": "57"})
     gateway = _long_gateway(tmp_path, fake)
     result = _run(gateway, tool, project="team/app", start=25, **args)
     assert dict(fake.requests[-1].url.params)["page"] == "2"
     assert len(_body(result, tool)["rows"]) == 15  # type: ignore[arg-type]  # rows 25..39
-    assert _hint(result, tool) == _more(tool, noun, 40, "17 ")
-    last = httpx2.Response(200, json=[{"path": "a", "id": 1}] * 3, headers={"x-next-page": ""})
+    checked = "up to " if tool == "list_issues" else ""  # rows that this gateway may still leave out
+    assert _hint(result, tool) == _more(tool, noun, 40, f"{checked}17 ")
+    last = httpx2.Response(200, json=[{"path": "a", "id": 1, "confidential": False}] * 3, headers={"x-next-page": ""})
     fake.routes[path] = last
     assert _hint(_run(gateway, tool, project="team/app", **args), tool) is None
 
@@ -1276,6 +1174,7 @@ def test_every_paged_list_names_the_next_start(tmp_path: Path, tool: str, args: 
 # start, the read ceiling or the clip at a drawn byte of a secret.
 
 _PROP_CEILING = 6000
+_PROP_TAILS = (1024, 1200, 1500)
 
 
 def _whole_cleaned(log: bytes) -> str:
@@ -1290,7 +1189,7 @@ def _job_log_case(draw: st.DrawFn, secrets) -> tuple[bytes, props.Secret, int, i
     eol = draw(st.sampled_from(props.LINE_ENDS))
     secret = draw(secrets(eol))
     # Under the test gateway's 2048-byte result cap, so the fit keeps the window's first lines.
-    tail = draw(st.sampled_from([1024, 1200, 1500]))
+    tail = draw(st.sampled_from(_PROP_TAILS))
     # A long log (over the key scan's 32 KiB batch) comes in larger chunks to stay fast.
     big = draw(st.booleans())
     chunk = draw(st.sampled_from([512, 4096] if big else [7, 64, 512, 4096]))
@@ -1309,15 +1208,14 @@ def _job_log_case(draw: st.DrawFn, secrets) -> tuple[bytes, props.Secret, int, i
 
 def _check_job_log_property(tmp_path: Path, secrets) -> None:
     fake = FakeGitLab()
-    for directory in ("stopped", "complete"):
-        (tmp_path / directory).mkdir()
     gateways = {
-        stopped: _bearer_gateway(
-            tmp_path / ("stopped" if stopped else "complete"),
+        (stopped, tail): _unmetered_gateway(
+            tmp_path,
             fake,
+            limits={"max_result_bytes": 2 * tail},
             max_job_log_read_bytes=_PROP_CEILING if stopped else 1_000_000,
         )
-        for stopped in (False, True)
+        for stopped in (False, True) for tail in _PROP_TAILS
     }
 
     @props.property_settings(max_examples=120)
@@ -1325,7 +1223,7 @@ def _check_job_log_property(tmp_path: Path, secrets) -> None:
     def check(case: tuple[bytes, props.Secret, int, int, bool]) -> None:
         log, secret, tail, chunk, stopped = case
         fake.routes["/api/v4/projects/7/jobs/50/trace"] = _stream(log, chunk)
-        result = _run(gateways[stopped], "read_job_log", project="team/app", job_id=50, tail_bytes=tail)
+        result = _run(gateways[stopped, tail], "read_job_log", project="team/app", job_id=50)
         text = _body(result, "read_job_log")["text"]
         assert isinstance(text, str) and ("[gateway:" in text)  # the cut happened and is marked
         assume(props.assert_no_secret_survives(text, _whole_cleaned(log), secret))
@@ -1354,7 +1252,7 @@ def test_job_log_window_on_the_value_line_of_an_earlier_key(tmp_path: Path, key:
     """The key's name or separator sits on an earlier line than the value where the window
     starts; cleaning the whole log redacts the value, so the tail must too."""
     fake = FakeGitLab()
-    gw = _bearer_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
+    gw = _agent_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
     value = b"QXJZQXJZqxjzQXJZ"
     pair = key + value + b"\n"
     for off in range(-4, 4):
@@ -1366,7 +1264,7 @@ def test_job_log_window_on_the_value_line_of_an_earlier_key(tmp_path: Path, key:
         log = b"".join(_lines(100, 30)) + pair + suffix
         assert value.decode() not in common.clean_text(log.decode())
         fake.routes["/api/v4/projects/7/jobs/50/trace"] = _stream(log, 64)
-        text = _body(_run(gw, "read_job_log", project="team/app", job_id=50, tail_bytes=1024), "read_job_log")["text"]
+        text = _body(_run(gw, "read_job_log", project="team/app", job_id=50), "read_job_log")["text"]
         assert "LAST" in text, off
         assert "QXJZqxjz" not in text, off
 
@@ -1414,7 +1312,7 @@ def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: b
     """The lookbehind (JOB_LOG_LOOKBEHIND_BYTES, counted raw) starts at, in or around a key kept
     ~4 KiB from its value by bytes cleaning removes (CR, ANSI, zero-width) or by blank lines."""
     fake = FakeGitLab()
-    gw = _bearer_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
+    gw = _agent_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
     value = b"QXJZQXJZqxjzQXJZ"
     value_line = b"  " + value + b"\n"
     size = 1024 - len(value_line)
@@ -1430,7 +1328,7 @@ def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: b
             continue
         in_scope += 1
         fake.routes["/api/v4/projects/7/jobs/50/trace"] = _stream(log, 512)
-        text = _body(_run(gw, "read_job_log", project="team/app", job_id=50, tail_bytes=1024), "read_job_log")["text"]
+        text = _body(_run(gw, "read_job_log", project="team/app", job_id=50), "read_job_log")["text"]
         assert "LAST" in text, units
         assert "QXJZqxjz" not in text, units
     assert in_scope
@@ -1443,7 +1341,7 @@ def test_long_field_clip_never_leaks_a_secret(tmp_path: Path):
     """The 32768-character field clip lands on a drawn character of a secret
     in an issue description."""
     fake = FakeGitLab()
-    gateway = _long_gateway(tmp_path, fake)
+    gateway = _unmetered_gateway(tmp_path, fake, limits={})
     limit = gateway.limits.max_field_chars
 
     @props.property_settings(max_examples=40)
@@ -1456,7 +1354,7 @@ def test_long_field_clip_never_leaks_a_secret(tmp_path: Path):
         raw = props.filler(limit - off, eol=eol) + secret.raw + eol + props.filler(4000, eol=eol)
         description = raw.decode("utf-8", errors="replace")
         fake.routes["/api/v4/projects/7/issues/5"] = httpx2.Response(
-            200, json={"iid": 5, "title": "T", "description": description, "user_notes_count": 0})
+            200, json={"iid": 5, "title": "T", "description": description, "user_notes_count": 0, "confidential": False})
         body = _body(_run(gateway, "get_issue", project="team/app", iid=5), "get_issue")
         assert body["truncated"] is True
         kept = body["rows"][0]["description"]  # type: ignore[index]
@@ -1469,7 +1367,7 @@ def test_result_size_cut_never_leaks_a_secret(tmp_path: Path):
     """A file read larger than max_result_bytes is cut near a drawn byte of a
     secret (escaping moves the exact cut by a few bytes)."""
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake, max_file_bytes=16384)
+    gateway = _unmetered_gateway(tmp_path, fake, max_file_bytes=16384)
     route = "/api/v4/projects/7/repository/files/src%2Fmain.py/raw"
 
     @props.property_settings(max_examples=60)
@@ -1492,15 +1390,13 @@ def test_result_size_cut_never_leaks_a_secret(tmp_path: Path):
 # --- long text fields (32768 characters) ---
 
 def _long_gateway(tmp_path: Path, fake: FakeGitLab, **limits: int) -> gitlab.Gateway:
-    doc = _config_doc(tmp_path, auth=False)
-    doc["limits"] = {"rate_per_minute": 1000, **limits}
-    return gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=fake.transport())
+    return _agent_gateway(tmp_path, fake, limits=limits)
 
 
 def _long_texts(fake: FakeGitLab, size: int) -> None:
     text = "ab" * (size // 2)
     fake.routes["/api/v4/projects/7/issues/5"] = httpx2.Response(
-        200, json={"iid": 5, "title": "T" * 300, "description": text, "user_notes_count": 1})
+        200, json={"iid": 5, "title": "T" * 300, "description": text, "user_notes_count": 1, "confidential": False})
     fake.routes["/api/v4/projects/7/merge_requests/3"] = httpx2.Response(
         200, json={"iid": 3, "title": "MR", "description": text, "author": {"username": "ann"}})
     fake.routes["/api/v4/projects/7/issues/5/notes"] = httpx2.Response(
@@ -1548,9 +1444,9 @@ def test_the_default_result_cap_holds_one_full_long_field_and_a_configured_limit
 def test_job_log_default_tail_is_half_the_128_kib_result_cap(tmp_path: Path):
     fake = FakeGitLab()
     fake.routes["/api/v4/projects/7/jobs/50/trace"] = _stream(b"".join(_lines(8000, 25)), 65536)  # 200 KB
-    doc = _config_doc(tmp_path, auth=False, max_job_log_read_bytes=1_000_000)
-    doc["limits"] = {"rate_per_minute": 1000}  # every other limit at its GitLab default
-    gateway = gitlab.build_gateway(_env(tmp_path, "bearer", doc), transport=fake.transport())
+    doc = _config_doc(max_job_log_read_bytes=1_000_000)
+    doc["limits"] = {}  # every limit at its GitLab default
+    gateway = gitlab.build_gateway(_env(tmp_path, doc), transport=fake.transport())
     body = _body(_run(gateway, "read_job_log", project="team/app", job_id=50), "read_job_log")
     text = body["text"]
     assert isinstance(text, str) and body["truncated"] is False
@@ -1566,7 +1462,7 @@ def test_other_gateways_keep_the_4096_character_default():
 
 
 def test_issues_carry_their_comment_count(tmp_path: Path):
-    gateway = _bearer_gateway(tmp_path, FakeGitLab())
+    gateway = _agent_gateway(tmp_path, FakeGitLab())
     issue = _body(_run(gateway, "get_issue", project="team/app", iid=5), "get_issue")["rows"][0]  # type: ignore[index]
     assert issue["description"] == "b" and issue["user_notes_count"] == 2
     listed = _body(_run(gateway, "list_issues", project="team/app"), "list_issues")["rows"][0]  # type: ignore[index]
@@ -1575,7 +1471,7 @@ def test_issues_carry_their_comment_count(tmp_path: Path):
 
 def test_redirects_are_not_followed_and_upstream_text_never_returned(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake)
+    gateway = _agent_gateway(tmp_path, fake)
     with caplog.at_level(logging.INFO):
         redirected = _run(gateway, "get_issue", project="team/app", iid=6)
         failed = _run(gateway, "get_issue", project="team/app", iid=9)
@@ -1588,7 +1484,7 @@ def test_redirects_are_not_followed_and_upstream_text_never_returned(tmp_path: P
 
 def test_page_bounds_come_from_configuration(tmp_path: Path):
     fake = FakeGitLab()
-    gateway = _bearer_gateway(tmp_path, fake, max_page=3, per_page=5)
+    gateway = _agent_gateway(tmp_path, fake, max_page=3, per_page=5)
     assert _error(_run(gateway, "list_issues", project="team/app", start=15))["code"] == "invalid_arguments"
     assert _run(gateway, "list_issues", project="team/app", start=14)["isError"] is False
     assert {k: v for k, v in fake.requests[-1].url.params.items() if k in ("per_page", "page")} == {
@@ -1620,7 +1516,7 @@ def _gitlab_probe(tmp_path: Path, fake: FakeGitLab, *, job: str | None = "team/a
                   issue: str | None = "team/app:5", **backend: object) -> dict[str, dict[str, object]]:
     from rosetta.gateways import gitlab_probe
 
-    gateway = _bearer_gateway(tmp_path, fake, **{"max_job_log_read_bytes": 1_000_000, **backend})
+    gateway = _agent_gateway(tmp_path, fake, **{"max_job_log_read_bytes": 1_000_000, **backend})
     allows = gateway.client.backend.allows
     receipt = asyncio.run(gitlab_probe.run_gitlab_probe(
         gateway,
@@ -1634,7 +1530,7 @@ def _gitlab_probe(tmp_path: Path, fake: FakeGitLab, *, job: str | None = "team/a
 
 def test_site_probe_passes_and_writes_a_text_free_receipt(tmp_path: Path, monkeypatch, capsys):
     fake = _probe_fake()
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False, max_job_log_read_bytes=1_000_000))
+    env = _env(tmp_path, _config_doc(max_job_log_read_bytes=1_000_000))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     real_build = gitlab.build_gateway
@@ -1721,7 +1617,7 @@ def test_site_probe_inconclusive_paths(tmp_path: Path, setup: dict[str, object],
 
 def test_site_probe_refuses_targets_outside_the_allowlists_before_any_call(tmp_path: Path, monkeypatch, capsys):
     fake = _probe_fake()
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False))
+    env = _env(tmp_path, _config_doc())
     real_build = gitlab.build_gateway
     monkeypatch.setattr(gitlab, "build_gateway", lambda: real_build(env, transport=fake.transport()))
     for argv in (["--job", "other/secret:41"], ["--issue", "team/app:x"], ["--job", "team/app:0"],
@@ -1739,7 +1635,7 @@ def _crash_trace(request: httpx2.Request) -> httpx2.Response:
 def test_site_probe_unexpected_exception_keeps_a_whole_receipt_and_exits_3(tmp_path: Path, monkeypatch, capsys):
     """Finished checks are kept, the rest become probe_error, and only the class name is shown."""
     fake = _probe_fake(**{"projects/7/jobs/41/trace": _crash_trace})
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False, max_job_log_read_bytes=1_000_000))
+    env = _env(tmp_path, _config_doc(max_job_log_read_bytes=1_000_000))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     real_build = gitlab.build_gateway
@@ -1762,39 +1658,17 @@ def test_site_probe_unexpected_exception_keeps_a_whole_receipt_and_exits_3(tmp_p
     assert fake.violations == []
 
 
-# --- the agent as a second caller (ADR-0017 D4; ADR-0014 D4 as amended) ----------------------
-
-AGENT_SECRET = "a" * 40
-TAG = "0123456789abcdef" * 4
-
-
-def _agent_gateway(tmp_path: Path, fake: FakeGitLab, mode: str = "bearer") -> gitlab.Gateway:
-    env = {**_env(tmp_path, mode), "GITLAB_GATEWAY_AGENT_SECRET": AGENT_SECRET}
-    return gitlab.build_gateway(env, transport=fake.transport(), jwks=None)
-
-
-def _agent_headers(tag: str | None = TAG) -> dict[str, str]:
-    return {"Authorization": f"Bearer {AGENT_SECRET}", **({"X-Rag-Audit-Tag": tag} if tag else {})}
-
+# --- the agent's tools (ADR-0017 D4; ADR-0014 D4 as amended) ---------------------------------
 
 def _tools(app: object, headers: dict[str, str]) -> dict[str, dict[str, object]]:
     reply = _post(app, [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], headers)[0]
     return {t["name"]: t["inputSchema"] for t in reply.json()["result"]["tools"]}
 
 
-# The first 16 digits of the SHA-256 of the schemas that Open WebUI's Team model is given.
-_TEAM_SCHEMAS_SHA256 = "6210852692627029"
-
-
-@pytest.mark.parametrize("mode", ["bearer", "oidc"])
-def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either_mode(
-    tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture,
-):
-    """Kills: the agent offered another of the team's tools (a project's facts), read_job_log's tail, a list
-    of a whole tree or system notes left to the model, the team's
-    schemas changed with the agent's, or the agent's secret replacing the caller mode."""
+def test_the_agent_is_served_its_tools_with_exact_arguments(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    """Kills: read_job_log's tail, a list of a whole tree or a tool that is not served left to the model."""
     fake = FakeGitLab()
-    gateway = _agent_gateway(tmp_path, fake, mode)
+    gateway = _agent_gateway(tmp_path, fake)
     listed = _tools(gateway.app, _agent_headers())
     assert {name: set(schema["properties"]) for name, schema in listed.items()} == {  # type: ignore[call-overload]
         "read_file": {"project", "file_path", "ref"},
@@ -1812,10 +1686,6 @@ def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either
         "get_merge_request_diffs": {"project", "iid", "start"},
         "list_projects": {"search", "start"},
     }
-    team = {"Authorization": f"Bearer {BEARER if mode == 'bearer' else _user_token()}"}
-    teams = _tools(gateway.app, team)
-    assert len(teams) == 15
-    assert hashlib.sha256(json.dumps(teams, sort_keys=True).encode()).hexdigest()[:16] == _TEAM_SCHEMAS_SHA256
     caplog.set_level(logging.INFO)
     reply = _post(gateway.app, [_call("read_job_log", project="team/app", job_id=41)], _agent_headers())[0]
     assert reply.json()["result"]["isError"] is False
@@ -1830,21 +1700,12 @@ def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either
     assert [path for path in fake.paths() if "/projects/7/" in path] == ["/api/v4/projects/7/jobs/41/trace"]
 
 
-def test_the_agent_never_reads_untagged_and_its_secret_is_its_own(tmp_path: Path):
-    """Kills: an untagged agent read reaching GitLab; the agent sharing Open WebUI's secret; the
-    agent's secret accepted while the agent is not configured."""
+def test_the_agent_never_reads_untagged(tmp_path: Path):
     fake = FakeGitLab()
-    gateway = _agent_gateway(tmp_path, fake)
-    reply = _post(gateway.app, [_call("read_file", project="team/app", file_path="src/main.py")],
+    reply = _post(_agent_gateway(tmp_path, fake).app, [_call("read_file", project="team/app", file_path="src/main.py")],
                   _agent_headers(tag=None))[0]
     assert reply.json()["error"]["message"] == "an audit tag is required"
     assert fake.requests == []
-    with pytest.raises(common.GatewayConfigError, match="the agent's secret must differ from the bearer secret"):
-        gitlab.build_gateway({**_env(tmp_path), "GITLAB_GATEWAY_AGENT_SECRET": BEARER}, transport=fake.transport())
-    plain = gitlab.build_gateway(_env(tmp_path), transport=fake.transport())
-    part = {"Authorization": f"Bearer {AGENT_SECRET[1:]}"}
-    for app, headers in ((plain.app, _agent_headers()), (gateway.app, part)):
-        assert _post(app, [_call("read_file", project="team/app", file_path="src/main.py")], headers)[0].status_code == 401
 
 
 def _agents(gateway: gitlab.Gateway, name: str, **arguments: object) -> dict[str, object]:
@@ -1859,7 +1720,7 @@ def _issue(iid: int, **more: object) -> dict[str, object]:
 def test_the_agent_is_given_no_confidential_issue_no_internal_comment_and_no_address(tmp_path: Path):
     """Kills: a confidential issue in the list (also of a GitLab that ignores the filter), read by its number
     or through its comments, an internal comment, an answer that does not say whether it is confidential taken
-    for an open one, and an e-mail address. The team's model reads what it read before."""
+    for an open one, and an e-mail address."""
     fake, issues = FakeGitLab(), "/api/v4/projects/7/issues"
     fake.routes[issues] = httpx2.Response(200, json=[
         _issue(12, title="Ask ann.b+x@mail.example.test"), _issue(11, confidential=True), _issue(10)], headers={"x-next-page": ""})
@@ -1870,7 +1731,8 @@ def test_the_agent_is_given_no_confidential_issue_no_internal_comment_and_no_add
     said = httpx2.Response(200, json=[
         {"id": n, "body": f"said {n} by c@example.test", "author": {"username": "ann"}, **kind}
         for n, kind in enumerate(kinds, start=1)], headers={"x-next-page": ""})
-    fake.routes.update({f"{issues}/{iid}/notes": said for iid in (5, 10, 11)})
+    fake.routes.update({f"{issues}/{iid}/notes": said for iid in (8, 10, 11)})
+    fake.routes[f"{issues}/8"] = httpx2.Response(200, json={"iid": 8, "title": "Bug"})
     gateway = _agent_gateway(tmp_path, fake)
     rows = _body(_agents(gateway, "list_issues", search="Load", state="closed", labels="batch"), "list_issues")["rows"]
     assert [(row["iid"], row["at"], row["title"]) for row in rows] == [  # type: ignore[index,attr-defined]
@@ -1889,11 +1751,7 @@ def test_the_agent_is_given_no_confidential_issue_no_internal_comment_and_no_add
         hidden = _agents(gateway, name, iid=11)
         assert _error(hidden)["code"] == "not_found" and "said" not in json.dumps(hidden)
         assert hidden["content"] == _agents(gateway, name, iid=77)["content"]  # as one that is not there
-        assert _error(_agents(gateway, name, iid=5))["code"] == "upstream_error"  # GitLab does not say
-    team = _bearer_gateway(tmp_path, fake)
-    listed, whole, comments = (json.dumps(_body(_run(team, name, project="team/app", **args), name)) for name, args in (
-        ("list_issues", {}), ("get_issue", {"iid": 11}), ("list_issue_notes", {"iid": 11})))
-    assert '"iid": 11' in listed and UPSTREAM_CANARY in whole and "said 3 by c@example.test" in comments
+        assert _error(_agents(gateway, name, iid=8))["code"] == "upstream_error"  # GitLab does not say
 
 
 def test_the_agent_finds_a_permitted_project_by_its_name_and_never_another(tmp_path: Path):

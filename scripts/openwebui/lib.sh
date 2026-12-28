@@ -163,12 +163,7 @@ render_chart() {  # render_chart OUTDIR VALUES_TEMPLATE
     for t in deployment networkpolicy pipe-configmap proxy-configmap service pvc; do
         set -- "$@" --show-only "templates/openwebui-$t.yaml"
     done
-    if [ -n "${TEAM_VALUES:-}" ]; then
-        # Team-tools: the gateway objects too, with the IdP CA in the gateway.caConfigMapName bundle.
-        set -- "$@" --show-only templates/team-gateways.yaml -f "$TEAM_VALUES"
-    else
-        set -- "$@" --show-only templates/openwebui-idp-ca-configmap.yaml --set-file openwebui.oidc.caBundle="$STATE/pki/ca.crt"
-    fi
+    set -- "$@" --show-only templates/openwebui-idp-ca-configmap.yaml --set-file openwebui.oidc.caBundle="$STATE/pki/ca.crt"
     "$HELM" template rag "$chart" --namespace "$APP_NS" -f "$out/values.yaml" "$@" > "$out/kustomize/chart.yaml"
     uid=$(uid_for openwebui)
     {

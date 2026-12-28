@@ -652,7 +652,7 @@ No read without a signed-in user, and no text of a source in a record (last chan
 4. **The agent is a second caller of each gateway,** `service:rag-agent`, with its own secret and limits beside Open
    WebUI's. Neither is accepted as the other. The gateway uses the tag where it uses the user's hash, so each search
    belongs to a person. This works only while a gateway reads with one shared credential; one with a token for each user
-   has none for this caller.
+   has none for this caller. (Accepted 2026-12-28, ADR-0010: Open WebUI's way ends, and the agent is the one caller.)
 5. **Records.** One audit line for each call: request, step, source, tool, outcome, code, size and tag, and for z/OS the
    name. Arguments for Splunk and GitLab stay in the gateway's own log. Planning replies, queries and text that was read
    enter no log, span or feedback record.
@@ -976,7 +976,7 @@ the operator did not list cause no call.
 | G8. The stage cannot use up a shared quota | the limits of the gateways, which count every caller (S15), and the bridge's session limit, where the site sets one | the operator; the owner of the source | without `ZOS_FTP_MAX_SESSIONS` nothing bounds the z/OS sessions of all questions together |
 | G10. A request has a group only if the Pipe read that membership for its user | the group table, the statement's key and signature | Open WebUI admins; the identity provider; who can read the namespace's Secrets | valid 60 s, once in each agent process: with several replicas the same question can be repeated |
 | G12 (proposed). A person outside a source's groups causes no read of it | G10 and the operator's key, asked before a tool is offered and before each call | Open WebUI admins; the identity provider; the operator | |
-| G13 (proposed). Nor through a Team model | the grant that the Open WebUI pod writes at its start, and the gateway's network rule | an Open WebUI admin | without `TEAM_MODEL_EGRESS_CIDRS` there is no way at all |
+| G13 (proposed). Nor through a Team model | the chart has none, and the gateway's network rule and secret admit the agent alone (accepted 2026-12-28) | a release | |
 | G19 (proposed). The agent offers a site's template only by its operator's mark and inside the bounds | the gateway's check at start-up, and the agent's | the operator, with a restart | |
 | G20. At no answer level does a person outside a source's groups cause a read of it or see it offered | G10 and G12 | as for G12 | |
 | G21. A question is not lost or left out of the records because the stage could have run | what the turn read, not how it was asked | a release | |

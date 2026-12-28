@@ -629,8 +629,8 @@ class Settings(BaseSettings):
     # 0: there is none, and every prompt, request and answer is as before (ADR-0017, amendment
     # accepted 2026-12-24; agent/investigate.py).
     investigation_reads: int = Field(default=0, ge=0, le=30)
-    # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
-    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
+    # The Splunk tool (ADR-0017 D3, D4): the agent is the one caller of the Splunk gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
@@ -646,8 +646,8 @@ class Settings(BaseSettings):
     # (below 3600 s here; validate, deploy and the chart hold it below the route timeout), and
     # splunk_search also needs an operation deadline above 300 s (decided 2026-12-10).
     tool_research_splunk_paced_check: bool = False
-    # The GitLab tools (ADR-0017 D3, D4): the agent is a second caller of the GitLab gateway, at
-    # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one read
+    # The GitLab tools (ADR-0017 D3, D4): the agent is the one caller of the GitLab gateway, at
+    # this URL with its own secret (32+ of A-Za-z0-9_-), and waits for one read
     # at most this long. Required while one of them is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None

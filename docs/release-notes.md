@@ -4791,3 +4791,25 @@ Nothing is removed from the extension surface.
 - You do nothing. A program that reads the list must accept one more line without a number.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-27 One agent: the Team model is gone (decided 2026-12-27)
+
+- Only the agent reads Splunk and GitLab now. Ask there; the plain model without the manuals is no longer offered.
+- With a gateway on, do [the steps](deploy.md#one-agent) before the upgrade: eight keys leave `airgap.env`, and `validate` names each one that is still set.
+
+- removed `airgap_env_keys:TEAM_MODEL_EGRESS_CIDRS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:TEAM_MODEL_EGRESS_PORT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:SPLUNK_GATEWAY_AUTH_MODE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:SPLUNK_GATEWAY_IDP_EGRESS_CIDRS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:SPLUNK_GATEWAY_IDP_EGRESS_PORT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:GITLAB_GATEWAY_AUTH_MODE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:GITLAB_GATEWAY_IDP_EGRESS_CIDRS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:GITLAB_GATEWAY_IDP_EGRESS_PORT`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:teamTools.gitlab.authMode`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.gitlab.idpEgress.cidrs`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.gitlab.idpEgress.port`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.model.egress.cidrs`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.model.egress.port`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.splunk.authMode`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.cidrs`; retired by ADR-0010
+- removed `chart_values:mainframe-rag:teamTools.splunk.idpEgress.port`; retired by ADR-0010

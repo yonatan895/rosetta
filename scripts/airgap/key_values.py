@@ -38,7 +38,6 @@ ONLY_WHEN_SET = ("models.reasoning.", "models.embedding.maxInputChars", "request
 
 # The parts of the chart with a switch. While all its switches are off, a part writes nothing and its files are not read.
 SWITCHES = {"feedback.": ("FEEDBACK_ENABLED",), "openwebui.": ("OPENWEBUI_ENABLED",),
-            "teamTools.model.": ("SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED"),
             "teamTools.splunk.": ("SPLUNK_GATEWAY_ENABLED",), "teamTools.gitlab.": ("GITLAB_GATEWAY_ENABLED",),
             "zosRead.": ("ZOS_READ_ENABLED",), "toolResearch.": ("TOOL_RESEARCH_ENABLED",)}
 # What only an entry of a systems file has (systems_file.py): the form of each field, and its text while it is unset.

@@ -89,7 +89,6 @@ GATEWAY_BASE_URL
 GATEWAY_CA_CONFIGMAP
 GATEWAY_PROBE_MAX_TOKENS
 GHCR_OWNER
-GITLAB_GATEWAY_AUTH_MODE
 GITLAB_GATEWAY_CA_FILE
 GITLAB_GATEWAY_CONFIG_FILE
 GITLAB_GATEWAY_CPU_LIMIT
@@ -97,8 +96,6 @@ GITLAB_GATEWAY_CPU_REQUEST
 GITLAB_GATEWAY_EGRESS_CIDRS
 GITLAB_GATEWAY_EGRESS_PORT
 GITLAB_GATEWAY_ENABLED
-GITLAB_GATEWAY_IDP_EGRESS_CIDRS
-GITLAB_GATEWAY_IDP_EGRESS_PORT
 GITLAB_GATEWAY_MEMORY_LIMIT
 GITLAB_GATEWAY_MEMORY_REQUEST
 GITLAB_GATEWAY_SECRET
@@ -290,14 +287,11 @@ SNEAKERNET_SIGNING_KEY
 SNEAKERNET_TRUSTED_PUB
 SPLUNK_EGRESS_CIDRS
 SPLUNK_EGRESS_PORT
-SPLUNK_GATEWAY_AUTH_MODE
 SPLUNK_GATEWAY_CA_FILE
 SPLUNK_GATEWAY_CONFIG_FILE
 SPLUNK_GATEWAY_CPU_LIMIT
 SPLUNK_GATEWAY_CPU_REQUEST
 SPLUNK_GATEWAY_ENABLED
-SPLUNK_GATEWAY_IDP_EGRESS_CIDRS
-SPLUNK_GATEWAY_IDP_EGRESS_PORT
 SPLUNK_GATEWAY_MEMORY_LIMIT
 SPLUNK_GATEWAY_MEMORY_REQUEST
 SPLUNK_GATEWAY_SECRET
@@ -306,8 +300,6 @@ STATE_OF_PLAY_ENABLED
 STATE_OF_PLAY_MAX_TOKENS
 STATE_OF_PLAY_ZOS_STRIP_ENABLED
 STORAGE_CLASS
-TEAM_MODEL_EGRESS_CIDRS
-TEAM_MODEL_EGRESS_PORT
 TOOL_RESEARCH_ANSWER_RESERVE_S
 TOOL_RESEARCH_AUDIT_SECRET
 TOOL_RESEARCH_AUDIT_SECRET_KEY
@@ -388,7 +380,7 @@ ZOS_TOOL_GROUPS
 ZOWE_MCP_TIMEOUT_S
 "
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
-_RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED ARGOCD_PROJECT CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
+_RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED ARGOCD_PROJECT CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
 # declarations): the operator file travels to the gap and is copied between
 # workspaces, so their process values are captured readonly here and restored
@@ -1659,121 +1651,51 @@ describe_openwebui() {
     fi
 }
 
-# Splunk gateway team tools (ADR-0015), default OFF; model_config.team_tools_config
+# Splunk gateway (ADR-0015), default OFF; model_config.team_tools_config
 # validates the rest before mutation. SPLUNK_GATEWAY_ENABLED=false is the
 # rollback: the release prunes the gateway's objects (none holds data).
 resolve_splunk_gateway() {
     SPLUNK_GATEWAY_ENABLED=$(bool_flag SPLUNK_GATEWAY_ENABLED false)
     export SPLUNK_GATEWAY_ENABLED
     [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] || return 0
-    case "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" in
-        oidc|bearer) ;;
-        *) die "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer" ;;
-    esac
     check_secret_name "${SPLUNK_GATEWAY_SECRET:-}" SPLUNK_GATEWAY_SECRET
-}
-
-# Who reaches a gateway: the agent, for members of the groups in key $1, and Open WebUI
-# itself only while TEAM_MODEL_EGRESS_CIDRS turns a Team model on (docs/deploy.md#tool-groups).
-describe_gateway_callers() {
-    printf '%s' "permitted to the groups in $1; Team model "
-    if [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ]; then
-        printf '%s' "on (TEAM_MODEL_EGRESS_CIDRS set): Open WebUI calls the gateway itself, granted to the same groups"
-    else
-        printf '%s' "off (TEAM_MODEL_EGRESS_CIDRS empty): only the agent calls the gateway"
-    fi
 }
 
 describe_splunk_gateway() {
     if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ]; then
-        _sg_idp=""
-        [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" != "oidc" ] || _sg_idp=" and SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"
-        printf '%s' "on: Deployment rag-splunk-gateway (1 replica, agent image), ${SPLUNK_GATEWAY_AUTH_MODE:-oidc} mode, Secret ${SPLUNK_GATEWAY_SECRET:-?}; $(describe_gateway_callers SPLUNK_TOOL_GROUPS); egress only to DNS, SPLUNK_EGRESS_CIDRS$_sg_idp"
-        unset _sg_idp
+        printf '%s' "on: Deployment rag-splunk-gateway (1 replica, agent image), Secret ${SPLUNK_GATEWAY_SECRET:-?}; only the agent calls it, for the groups in SPLUNK_TOOL_GROUPS; egress only to DNS and SPLUNK_EGRESS_CIDRS"
     else
         printf '%s' "off (SPLUNK_GATEWAY_ENABLED=false)"
     fi
 }
 
-# Gateway and team-model Secrets, before mutation: key presence plus the bearer
-# secret's shape (Open WebUI puts it in a JSON string: >=32 of A-Z a-z 0-9 _ -,
-# no newline). Its bytes travel on a pipe, never argv, a file or output.
+# Gateway Secrets, before mutation: key presence.
 require_splunk_gateway_secrets() {
     [ "${SPLUNK_GATEWAY_ENABLED:-false}" = "true" ] || return 0
-    if [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ]; then
-        require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token bearer-secret
-    else
-        require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token
-    fi
-    # Open WebUI's own LiteLLM key for the team model, never the shared
-    # GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3).
-    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ] && [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ]; then
-        _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
-            -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
-        [ "$_own_key" = present ] || die "E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key openwebui-llm-api-key in Secret $GATEWAY_API_KEY_SECRET (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never used for the Team model. Add it, or keep SPLUNK_GATEWAY_ENABLED=false (docs/deploy.md#splunk-gateway-deploy, step 4)"
-        unset _own_key
-    fi
-    [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] || return 0
-    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    [ -n "${SPLUNK_GATEWAY_SECRET:-}" ] || return 0
-    if ! $KC -n "$NAMESPACE" get secret "$SPLUNK_GATEWAY_SECRET" -o "jsonpath={.data['bearer-secret']}" 2>/dev/null |
-        base64 -d 2>/dev/null |
-        python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'; then
-        die "E_SPLUNK_GATEWAY_BEARER_SECRET: Secret $SPLUNK_GATEWAY_SECRET key bearer-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
-    fi
+    require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token
 }
 
-# GitLab gateway team tools (ADR-0014), default OFF, beside the Splunk gateway with
-# its own Team model; model_config.team_tools_config validates the rest before
-# mutation. GITLAB_GATEWAY_ENABLED=false is the rollback: the release prunes the
+# GitLab gateway (ADR-0014), default OFF, beside the Splunk gateway;
+# model_config.team_tools_config validates the rest before mutation. GITLAB_GATEWAY_ENABLED=false is the rollback: the release prunes the
 # gateway's objects (none holds data).
 resolve_gitlab_gateway() {
     GITLAB_GATEWAY_ENABLED=$(bool_flag GITLAB_GATEWAY_ENABLED false)
     export GITLAB_GATEWAY_ENABLED
     [ "$GITLAB_GATEWAY_ENABLED" = "true" ] || return 0
-    case "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" in
-        oidc|bearer) ;;
-        *) die "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer" ;;
-    esac
     check_secret_name "${GITLAB_GATEWAY_SECRET:-}" GITLAB_GATEWAY_SECRET
 }
 
 describe_gitlab_gateway() {
     if [ "$GITLAB_GATEWAY_ENABLED" = "true" ]; then
-        _gg_idp=""
-        [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" != "oidc" ] || _gg_idp=" and GITLAB_GATEWAY_IDP_EGRESS_CIDRS"
-        printf '%s' "on: Deployment rag-gitlab-gateway (1 replica, agent image), ${GITLAB_GATEWAY_AUTH_MODE:-oidc} mode, Secret ${GITLAB_GATEWAY_SECRET:-?}; $(describe_gateway_callers GITLAB_TOOL_GROUPS); egress only to DNS, GITLAB_GATEWAY_EGRESS_CIDRS$_gg_idp"
-        unset _gg_idp
+        printf '%s' "on: Deployment rag-gitlab-gateway (1 replica, agent image), Secret ${GITLAB_GATEWAY_SECRET:-?}; only the agent calls it, for the groups in GITLAB_TOOL_GROUPS; egress only to DNS and GITLAB_GATEWAY_EGRESS_CIDRS"
     else
         printf '%s' "off (GITLAB_GATEWAY_ENABLED=false)"
     fi
 }
 
-# As require_splunk_gateway_secrets: key presence plus the bearer secret's shape,
-# its bytes on a pipe only; the team model's own LiteLLM key is shared.
 require_gitlab_gateway_secrets() {
     [ "${GITLAB_GATEWAY_ENABLED:-false}" = "true" ] || return 0
-    if [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ]; then
-        require_secret_keys "${GITLAB_GATEWAY_SECRET:-}" gitlab-token bearer-secret
-    else
-        require_secret_keys "${GITLAB_GATEWAY_SECRET:-}" gitlab-token
-    fi
-    # Open WebUI's own LiteLLM key for the team model, never the shared
-    # GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3).
-    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ] && [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ]; then
-        _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
-            -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
-        [ "$_own_key" = present ] || die "E_TEAM_MODEL_KEY: GITLAB_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key openwebui-llm-api-key in Secret $GATEWAY_API_KEY_SECRET (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never used for the Team model. Add it, or keep GITLAB_GATEWAY_ENABLED=false (docs/deploy.md#gitlab-gateway-deploy, step 4)"
-        unset _own_key
-    fi
-    [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] || return 0
-    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    [ -n "${GITLAB_GATEWAY_SECRET:-}" ] || return 0
-    if ! $KC -n "$NAMESPACE" get secret "$GITLAB_GATEWAY_SECRET" -o "jsonpath={.data['bearer-secret']}" 2>/dev/null |
-        base64 -d 2>/dev/null |
-        python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'; then
-        die "E_GITLAB_GATEWAY_BEARER_SECRET: Secret $GITLAB_GATEWAY_SECRET key bearer-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
-    fi
+    require_secret_keys "${GITLAB_GATEWAY_SECRET:-}" gitlab-token
 }
 
 # Read-only z/OS dataset reads via the FTP bridge (ADR-0012), default OFF;
@@ -2051,10 +1973,9 @@ sys.exit(not own or any(hmac.compare_digest(a, b) for a in own for b in others))
 # the one that can refuse.
 # No Secret named: nothing to read here (the mapper refuses a listed tool without one).
 # With splunk_search listed, the agent's own bearer at the Splunk gateway too (ADR-0017 D4):
-# key presence, the same shape, and in bearer mode a value that is not Open WebUI's bearer
-# (the gateway could not tell its two callers apart). The agent's own bearer at the GitLab
-# gateway the same way, and in either mode a value that is not the gateway's GitLab token:
-# only the gateway holds that token (ADR-0014 D3).
+# key presence and the same shape. The agent's own bearer at the GitLab gateway the same
+# way, and a value that is not the gateway's GitLab token: only the gateway holds that
+# token (ADR-0014 D3).
 require_tool_research_secrets() {
     [ "${TOOL_RESEARCH_ENABLED:-false}" = "true" ] || return 0
     [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}" ] || return 0
@@ -2083,18 +2004,10 @@ require_tool_research_secrets() {
     if [ "$_tr_splunk" = true ] && [ -n "${TOOL_RESEARCH_SPLUNK_SECRET:-}" ]; then
         zos_secret_shape_ok "$TOOL_RESEARCH_SPLUNK_SECRET" agent-secret ||
             die "E_TOOL_RESEARCH_SPLUNK_SECRET: Secret $TOOL_RESEARCH_SPLUNK_SECRET key agent-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
-        if [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] && [ -n "${SPLUNK_GATEWAY_SECRET:-}" ] &&
-            secret_values_equal "$TOOL_RESEARCH_SPLUNK_SECRET" agent-secret "$SPLUNK_GATEWAY_SECRET" bearer-secret; then
-            die "E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED: Secret $TOOL_RESEARCH_SPLUNK_SECRET key agent-secret holds the value of Secret $SPLUNK_GATEWAY_SECRET key bearer-secret: the agent's bearer at the Splunk gateway is its own, never Open WebUI's (ADR-0017 D4); neither value is shown"
-        fi
     fi
     if [ -n "${TOOL_RESEARCH_GITLAB_SECRET:-}" ]; then
         zos_secret_shape_ok "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret ||
             die "E_TOOL_RESEARCH_GITLAB_SECRET: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
-        if [ "${GITLAB_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] && [ -n "${GITLAB_GATEWAY_SECRET:-}" ] &&
-            secret_values_equal "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret "$GITLAB_GATEWAY_SECRET" bearer-secret; then
-            die "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret holds the value of Secret $GITLAB_GATEWAY_SECRET key bearer-secret: the agent's bearer at the GitLab gateway is its own, never Open WebUI's (ADR-0017 D4); neither value is shown"
-        fi
         if [ -n "${GITLAB_GATEWAY_SECRET:-}" ] &&
             secret_values_equal "$TOOL_RESEARCH_GITLAB_SECRET" agent-secret "$GITLAB_GATEWAY_SECRET" gitlab-token; then
             die "E_TOOL_RESEARCH_GITLAB_SECRET_REUSED: Secret $TOOL_RESEARCH_GITLAB_SECRET key agent-secret holds the value of Secret $GITLAB_GATEWAY_SECRET key gitlab-token: the agent's bearer at the GitLab gateway is never the gateway's GitLab token (ADR-0017 D4; ADR-0014 D3); neither value is shown"
