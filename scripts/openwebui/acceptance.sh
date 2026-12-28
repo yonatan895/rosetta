@@ -109,6 +109,7 @@ PF_PIDS=""
 stop_forwards() {  # end every forward and wait for it, so the next phase can bind the same ports
     for p in $PF_PIDS; do kill "$p" 2>/dev/null || true; done
     for p in $PF_PIDS; do wait "$p" 2>/dev/null || true; done
+    PF_PIDS=""
 }
 
 forward() {  # forward NAMESPACE SERVICE LOCAL REMOTE
@@ -119,23 +120,42 @@ forward() {  # forward NAMESPACE SERVICE LOCAL REMOTE
     PF_PIDS="$PF_PIDS $!"
 }
 
-forwards_alive() {  # a forward that exited (port in use, no pod) is reported, not waited out
-    for p in $PF_PIDS; do
-        kill -0 "$p" 2>/dev/null || die "a port-forward exited; see $STATE/logs/forward-*.log"
+forwards_alive() { for p in $PF_PIDS; do kill -0 "$p" 2>/dev/null || return 1; done; }
+
+forwards_said() { grep -hvE '^(Forwarding from|Handling connection)' "$STATE"/logs/forward-*.log >&2 || true; }
+
+open_forwards() {
+    forward owui-router router "$OWUI_PORT" 8443
+    forward owui-idp dex "$DEX_PORT" "$DEX_PORT"
+}
+
+# kubectl ends a forward for good when one connection through it fails. While the start waits, both are
+# opened again within the same tries; a port that cannot be taken will not become free by that.
+start_forwards() {
+    trap stop_forwards EXIT
+    open_forwards
+    i=0
+    until $PYH health "$STATE" >/dev/null 2>&1; do
+        i=$((i + 1))
+        if [ "$i" -ge 60 ]; then
+            $PYH health "$STATE" || true
+            forwards_said
+            die "Open WebUI or the test IdP is not reachable through the port-forwards"
+        fi
+        if ! forwards_alive; then
+            forwards_said
+            ! grep -qi "unable to listen on port" "$STATE"/logs/forward-*.log || die "a port-forward cannot take its port (named above)"
+            say "a port-forward ended (its words are above): opening both again"
+            stop_forwards
+            open_forwards
+        fi
+        sleep 2
     done
 }
 
 run() {
     prepare_state
-    trap stop_forwards EXIT
-    forward owui-router router "$OWUI_PORT" 8443
-    forward owui-idp dex "$DEX_PORT" "$DEX_PORT"
-    i=0
-    until $PYH health "$STATE" >/dev/null 2>&1; do
-        forwards_alive
-        i=$((i + 1)); [ "$i" -lt 60 ] || { $PYH health "$STATE" || true; die "Open WebUI or the test IdP is not reachable through the port-forwards"; }
-        sleep 2
-    done
+    start_forwards
     provision_live
     python3 -I "$HERE/acceptance.py" "$STATE" > "$STATE/logs/acceptance.json" || rc=$?
     cat "$STATE/logs/acceptance.json"
@@ -422,22 +442,6 @@ require_workspace() {
     WS=${OWUI_WORKSPACE:?set OWUI_WORKSPACE to the bootstrapped operator workspace}
     [ -f "$WS/charts/rosetta/files/openwebui/docs_pipe.py" ] || die "no chart Pipe under $WS"
     [ "$OWUI_PORT" = 443 ] || die "operator mode needs OWUI_PORT=443: the chart renders https://$OWUI_HOST with no port"
-}
-
-wait_health() {
-    i=0
-    until $PYH health "$STATE" >/dev/null 2>&1; do
-        forwards_alive
-        i=$((i + 1)); [ "$i" -lt 60 ] || { $PYH health "$STATE" || true; die "Open WebUI or the test IdP is not reachable through the port-forwards"; }
-        sleep 2
-    done
-}
-
-start_forwards() {
-    trap stop_forwards EXIT
-    forward owui-router router "$OWUI_PORT" 8443
-    forward owui-idp dex "$DEX_PORT" "$DEX_PORT"
-    wait_health
 }
 
 phase() {  # phase NAME: acceptance.py NAME; JSON kept in logs/NAME.json; the verdicts' exit status
