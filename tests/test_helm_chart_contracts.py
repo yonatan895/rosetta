@@ -2464,8 +2464,10 @@ def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
     a = _splunk(owui_chart)["Deployment", "rag-splunk-gateway"]
     b = _splunk(owui_chart, splunk={"config": _splunk_config(timeout_s=40)})["Deployment", "rag-splunk-gateway"]
     c = _splunk(owui_chart, splunk={"caBundle": SPLUNK_CA + SPLUNK_CA})["Deployment", "rag-splunk-gateway"]
-    sums = {d["spec"]["template"]["metadata"]["annotations"]["checksum/config"] for d in (a, b, c)}
-    assert len(sums) == 3
+    names = {"secretName": "rag-tools-splunk", "smf": {"smf30": {**SPLUNK_SMF30, "job": "F9"}}}
+    d = _splunk(owui_chart, splunk_tool=names)["Deployment", "rag-splunk-gateway"]
+    sums = {one["spec"]["template"]["metadata"]["annotations"]["checksum/config"] for one in (a, b, c, d)}
+    assert len(sums) == 4
 
 
 def test_splunk_gateway_policies_admit_the_agent_only_and_reach_splunk_only(owui_chart):

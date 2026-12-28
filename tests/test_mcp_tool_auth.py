@@ -22,7 +22,13 @@ import pytest
 from hypothesis import strategies as st
 
 from rosetta.gateways import common as gw
-from rosetta.mcp.tool_auth import AgentCallerMiddleware, AuthError, Principal, principal_from_scope
+from rosetta.mcp.tool_auth import (
+    AgentCallerMiddleware,
+    AuthError,
+    Principal,
+    principal_from_scope,
+    time_left_from_scope,
+)
 from tests import helpers_redaction_props as props
 from tests.helpers_virtual_loop import run_virtual
 
@@ -41,9 +47,11 @@ class _App:
     def __init__(self) -> None:
         self.calls: list[Principal | None] = []
         self.headers: list[list[bytes]] = []
+        self.time_left: list[float | None] = []
 
     async def __call__(self, scope, receive, send) -> None:
         self.headers.append([name for name, _ in scope.get("headers", [])])
+        self.time_left.append(time_left_from_scope(scope))
         try:
             self.calls.append(principal_from_scope(scope))
         except AuthError:
@@ -84,12 +92,29 @@ def test_the_agents_secret_makes_the_principal_and_an_exempt_path_none():
     {"Authorization": f"Bearer {SECRET}x"},
     {"Authorization": f"Bearer {SECRET} x"},
     [("Authorization", f"Bearer {SECRET}"), ("Authorization", f"Bearer {SECRET}")],
+    [*AGENT.items(), ("X-Rag-Audit-Tag", TAG)],
 ])
 def test_every_other_request_is_refused_before_the_app_with_one_fixed_answer(headers):
     response, app = _request(headers)
     assert response.status_code == 401 and app.calls == []
     assert response.json() == {"code": "unauthenticated", "message": "authentication is required"}
     assert response.headers["www-authenticate"].startswith("Bearer")
+
+
+def test_the_time_left_is_read_only_when_it_is_stated_once():
+    once = ("X-Rag-Time-Left-Ms", "5000")
+    assert _request([*AGENT.items(), once])[1].time_left == [5.0]
+    assert _request([*AGENT.items(), once, once])[1].time_left == [None]
+
+
+def test_the_agents_secret_has_32_characters_and_no_blank_around_it():
+    def made(secret: str) -> AgentCallerMiddleware:
+        return AgentCallerMiddleware(_App(), gateway="splunk", secret=secret, caller="rag-agent")
+
+    made("s" * 32)
+    for bad in ("s" * 31, "s" * 31 + " ", " " + SECRET, SECRET + "\n"):
+        with pytest.raises(ValueError, match="at least 32 characters, without surrounding space"):
+            made(bad)
 
 
 def test_no_header_about_the_caller_reaches_the_app():
@@ -564,6 +589,39 @@ def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
             raise
     started, lost = map(sum, zip(*played, strict=True))
     assert started > 4000 and lost > 200  # the turns met the rules, not only ran
+
+
+def test_a_free_place_goes_to_the_user_with_fewer_calls_running():
+    """The queue knows whose call it holds: with two places, both taken by one user who asks a third
+    time, the first that is free goes to another user who asked later."""
+    served: list[str] = []
+
+    async def run() -> None:
+        ends = [asyncio.Event() for _ in range(4)]
+
+        async def handler(ctx: gw.ToolContext, args: dict[str, object]) -> gw.ToolOutput:
+            served.append(ctx.sub_hash[0])
+            await ends[len(served) - 1].wait()
+            return gw.ToolOutput(rows=[])
+
+        app = gw.create_gateway_app(gw.GatewayConfig("splunk", limits=gw.Limits()), [gw.Tool("find_jobs", "Find.", TOOL_SCHEMA, handler)],
+                                    agent_secret=SECRET, call_limits=gw.CallLimits(2, 30))
+        async with asyncio.timeout(10), httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://gw") as client:
+            calls = []
+            for user in "aaab":
+                headers = {**AGENT, "X-Rag-Audit-Tag": user * 64}
+                calls.append(asyncio.create_task(client.post("/mcp", headers=headers, content=json.dumps(_call()).encode())))
+                while len(served) + len(app.app.limiter._waiting) < len(calls):
+                    await asyncio.sleep(0)
+            ends[0].set()
+            while len(served) < 3:
+                await asyncio.sleep(0)
+            for end in ends:
+                end.set()
+            assert all(_result(reply)["isError"] is False for reply in await asyncio.gather(*calls))
+
+    asyncio.run(run())
+    assert served == ["a", "a", "b", "a"]
 
 
 @dataclasses.dataclass(frozen=True)
