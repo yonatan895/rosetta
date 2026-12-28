@@ -1068,7 +1068,8 @@ def _forward_shell(tmp_path, kubectl_body, script):
     fake.chmod(0o755)
     (tmp_path / "logs").mkdir()
     prelude = (f'KUBECTL={fake}; KIND_NAME=t; STATE={tmp_path}\n'
-               'say() { echo "==> $*"; }; die() { echo "ERROR: $*" >&2; exit 1; }\n')
+               'say() { echo "==> $*"; }; die() { echo "ERROR: $*" >&2; exit 1; }\n'
+               'stand_ins_kept() { echo "stand-ins kept" >&2; }\n')
     shell = shutil.which("dash") or "sh"
     return subprocess.run([shell, "-c", prelude + helpers + "\n" + script], capture_output=True, text=True,
                           check=False, timeout=30)
@@ -1107,8 +1108,8 @@ def test_a_forward_that_ends_while_the_start_waits_is_started_again(tmp_path):
 def test_a_forward_that_always_ends_fails_after_the_tries_and_shows_its_log(tmp_path):
     proc = _start_forwards(tmp_path, 'echo "error: lost connection to pod" >&2; exit 1 ;;', "exit 1\n")
     assert proc.returncode != 0 and "connected" not in proc.stdout
-    *_, log, last = proc.stderr.strip().splitlines()
-    assert "lost connection to pod" in log and "not reachable through the port-forwards" in last
+    *_, kept, log, last = proc.stderr.strip().splitlines()
+    assert kept == "stand-ins kept" and "lost connection to pod" in log and "not reachable through the port-forwards" in last
     assert 2 < (tmp_path / "calls").read_text().count("svc/router") <= 60
 
 
@@ -1118,12 +1119,41 @@ def test_a_port_that_cannot_be_taken_fails_at_once_and_is_named(tmp_path):
     assert (tmp_path / "calls").read_text().count("svc/router") == 1
 
 
-def test_the_router_is_rolled_out_only_when_it_listens():
-    """Every phase forwards to it right after its rollout, and one refused connection ends a forward."""
+def test_a_stand_in_is_rolled_out_only_when_it_listens():
+    """Every phase forwards to both right after their rollouts, and one refused connection ends a forward."""
     docs = yaml.safe_load_all(re.sub(r"@\w+@", "1", (DIR / "kind-support.yaml").read_text()))
-    router = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "router")
-    container = router["spec"]["template"]["spec"]["containers"][0]
-    assert container["readinessProbe"]["tcpSocket"]["port"] == container["ports"][0]["containerPort"]
+    asked = {}
+    for pod in (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment"):
+        (container,) = pod["containers"]
+        (probe,) = (v for v in container["readinessProbe"].values() if isinstance(v, dict))
+        asked[container["name"]] = probe["port"] == container["ports"][0]["containerPort"]
+    assert asked == {"dex": True, "router": True}
+
+
+def test_a_stand_in_that_is_not_ready_leaves_its_state_in_a_file_that_the_job_uploads(tmp_path):
+    (tmp_path / "logs").mkdir()
+    kept = tmp_path / "logs" / "apply-support.log"
+    kept.write_text("deployment.apps/router created\n")
+    script = f"""set -eu
+STATE={tmp_path}; . {DIR}/lib.sh
+die() {{ echo "ERROR: $*" >&2; exit 1; }}
+k() {{ case "$*" in
+    *"rollout status"*) return 1 ;;
+    *"-o name") echo pod/one ;;
+    *--previous*) echo "SAID $*"; return 1 ;;
+    *) echo "SAID $*" ;;
+esac; }}
+stand_in_ready owui-router router
+echo went on"""
+    proc = _shell(script, tmp_path)
+    assert proc.returncode != 0 and "went on" not in proc.stdout and "router is not Ready" in proc.stderr
+    text = kept.read_text()
+    assert text.startswith("deployment.apps/router created\n")
+    for ns in ("owui-idp", "owui-router"):
+        for said in ("get pods -o wide", "describe pods", "logs pod/one --tail=50", "logs pod/one --tail=50 --previous"):
+            assert f"SAID -n {ns} {said}\n" in text
+    step = next(s for s in _kind_job()["steps"] if s.get("name", "").startswith("Open WebUI acceptance evidence"))
+    assert "logs/apply-support.log" in step["run"] and step["if"].startswith("always()")
 
 
 # ------------------------------------------------------------------ copy-out and restore

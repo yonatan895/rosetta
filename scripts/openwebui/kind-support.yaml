@@ -56,6 +56,7 @@ spec:
           imagePullPolicy: Never
           args: [dex, serve, /etc/dex/config.yaml]
           ports: [{containerPort: 5556, name: https}]
+          readinessProbe: {httpGet: {scheme: HTTPS, port: 5556, path: /dex/.well-known/openid-configuration}, periodSeconds: 1}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -110,8 +111,12 @@ data:
             ssl_certificate_key /etc/router/tls/tls.key;
             ssl_protocols TLSv1.2 TLSv1.3;
             client_max_body_size 10m;
+            # Kind's cluster DNS, asked per request and for the whole name only. nginx looks up a name that stands in
+            # proxy_pass itself before it listens, through the pod's search list, and ends when one answer fails.
+            resolver 10.96.0.10 valid=5s ipv6=off;
             location / {
-                proxy_pass https://rag-openwebui.@APP_NS@.svc.cluster.local:8443;
+                set $openwebui rag-openwebui.@APP_NS@.svc.cluster.local;
+                proxy_pass https://$openwebui:8443;
                 proxy_ssl_verify on;
                 proxy_ssl_trusted_certificate /etc/router/ca/ca.crt;
                 proxy_ssl_name rag-openwebui.@APP_NS@.svc;

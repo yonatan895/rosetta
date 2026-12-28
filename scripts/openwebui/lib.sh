@@ -276,6 +276,32 @@ apply_stack() {  # the Secrets and objects both entry points create in the clust
     if [ "$PKI_REGENERATED" = 1 ]; then k -n "$APP_NS" rollout restart deploy/rag-openwebui >/dev/null; fi
 }
 
+# The cluster ends with the job: what both stand-ins did goes into logs/apply-support.log, which the job uploads
+# (states, events and logs; describe names Secrets and never prints a value).
+stand_ins_kept() {
+    {
+        for ns in owui-idp owui-router; do
+            echo "==> $ns"
+            k -n "$ns" get pods -o wide
+            k -n "$ns" describe pods
+            for pod in $(k -n "$ns" get pods -o name); do
+                echo "==> $ns $pod: this start, then the one before"
+                k -n "$ns" logs "$pod" --tail=50
+                k -n "$ns" logs "$pod" --tail=50 --previous
+            done
+        done
+        echo "==> cluster DNS"
+        k -n kube-system logs -l k8s-app=kube-dns --prefix --tail=100
+    } >> "$STATE/logs/apply-support.log" 2>&1 || true
+}
+
+stand_in_ready() {  # stand_in_ready NAMESPACE DEPLOYMENT
+    if ! k -n "$1" rollout status "deploy/$2" --timeout=300s; then
+        stand_ins_kept
+        die "the stand-in $2 is not Ready: logs/apply-support.log holds its pods, events and logs"
+    fi
+}
+
 # The digest-pinned image runs the hashing (never pulled behind a closed boundary: --pull=never).
 bcrypt_hashes() {  # passwords of the client.py users -> bcrypt hashes in STATE/hashes.txt, from the image's own module
     if [ "${OWUI_HASHER:-image}" = htpasswd ]; then
