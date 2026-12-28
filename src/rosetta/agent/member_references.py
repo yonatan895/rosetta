@@ -192,8 +192,11 @@ class Call:
         else:
             self.place += 1
         data_set = one.value("DSN", "DSNAME")
-        if data_set is not None or one.first in ("*", "DATA", "DUMMY"):
-            written = data_set.value if data_set else f"DD {one.first}"
+        # With one of these the procedure's data set is not read either; without a value it still is.
+        other = next((f"{key}={found.value}" for key in ("SYSOUT", "PATH", "DDNAME")
+                      if (found := one.value(key)) and found.value), "")
+        if data_set is not None or other or one.first in ("*", "DATA", "DUMMY"):
+            written = data_set.value if data_set else other or f"DD {one.first}"
             self.replaced[self.step, self.name, self.place] = f"{written} in {found_in} line {one.line}"
 
 
