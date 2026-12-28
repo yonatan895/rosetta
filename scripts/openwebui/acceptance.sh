@@ -104,9 +104,9 @@ deploy() {
     check_render "$STATE/render"
     k apply -f "$STATE/render/support.yaml" > "$STATE/logs/apply-support.log"
     apply_stack
-    k -n owui-idp rollout status deploy/dex --timeout=300s
+    stand_in_ready owui-idp dex
     k -n "$APP_NS" rollout status deploy/rag-openwebui --timeout=900s
-    k -n owui-router rollout status deploy/router --timeout=300s
+    stand_in_ready owui-router router
 }
 
 PF_PIDS=""
@@ -143,6 +143,7 @@ start_forwards() {
         i=$((i + 1))
         if [ "$i" -ge 60 ]; then
             $PYH health "$STATE" || true
+            stand_ins_kept
             forwards_said
             die "Open WebUI or the test IdP is not reachable through the port-forwards"
         fi
@@ -517,7 +518,7 @@ operator_prepare() {
     k -n "$APP_NS" create secret generic rag-openwebui --from-file="$STATE/owui-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     sha256sum "$WS/charts/rosetta/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$STATE/render/pipe.sha256"
-    k -n owui-idp rollout status deploy/dex --timeout=300s
+    stand_in_ready owui-idp dex
 }
 
 admit_route() {  # the router stand-in serves the stored Route: its host, destination CA and timeout
@@ -529,9 +530,9 @@ admit_route() {  # the router stand-in serves the stored Route: its host, destin
     k -n owui-router create configmap trial-ca --from-file=ca.crt="$STATE/render/route-ca.crt" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     support
-    # nginx resolves the Service at start; a recreated Service (rollback on) needs a new router pod.
+    # nginx reads its configuration and the Route's CA at start only.
     k -n owui-router rollout restart deploy/router >/dev/null
-    k -n owui-router rollout status deploy/router --timeout=300s
+    stand_in_ready owui-router router
 }
 
 operator_admin() {

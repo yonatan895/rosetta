@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.integration
 
@@ -71,6 +72,17 @@ def _prepared_image(reference: str) -> str:
     return image_id
 
 
+def _self_signed(work: Path) -> Path:
+    tls = work / "tls"
+    tls.mkdir()
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
+                    "-subj", "/CN=localhost", "-keyout", str(tls / "tls.key"), "-out", str(tls / "tls.crt")],
+                   check=True, capture_output=True)
+    for path in (tls, tls / "tls.key", tls / "tls.crt"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    return tls
+
+
 @pytest.fixture(scope="module")
 def proxy(tmp_path_factory):
     for tool in ("docker", "openssl"):
@@ -82,13 +94,7 @@ def proxy(tmp_path_factory):
         pytest.fail("the Docker daemon is not reachable")
     image = _prepared_image(_pinned_image())
     work = tmp_path_factory.mktemp("nginx")
-    tls = work / "tls"
-    tls.mkdir()
-    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
-                    "-subj", "/CN=localhost", "-keyout", str(tls / "tls.key"), "-out", str(tls / "tls.crt")],
-                   check=True, capture_output=True)
-    for path in (tls, tls / "tls.key", tls / "tls.crt"):
-        path.chmod(0o755 if path.is_dir() else 0o644)
+    tls = _self_signed(work)
     stub = work / "stub.conf"
     stub.write_text(STUB_CONF, encoding="utf-8")
     conf = work / "nginx.conf"
@@ -284,3 +290,26 @@ def test_completions_take_an_image_conversation_body_and_other_paths_keep_1m(pro
     assert _post_size(proxy, "/api/chat/completed", two_mib, two_mib) == 413
     # Above 55m is refused from the Content-Length alone.
     assert _post_size(proxy, "/api/chat/completions", 55 * 1024 * 1024 + 1, 0) == 413
+
+
+def test_the_kind_lanes_router_listens_while_no_name_resolves(tmp_path):
+    """The lane waits for this stand-in when Open WebUI's Service may be missing and the host's DNS silent.
+    An nginx that looks up its upstream before it listens ends there, and its back-off outlasts the wait."""
+    text = (REPO / "scripts" / "openwebui" / "kind-support.yaml").read_text(encoding="utf-8")
+    docs = yaml.safe_load_all(re.sub(r"@\w+@", "1", text))
+    conf = tmp_path / "nginx.conf"
+    conf.write_text(next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "router")["data"]["nginx.conf"])
+    conf.chmod(0o644)
+    tls, name = _self_signed(tmp_path), f"owui-router-{uuid.uuid4().hex[:8]}"
+    try:
+        _docker("run", "--pull=never", "-d", "--name", name, "--network", "none", "--read-only", "--tmpfs", "/tmp",
+                "--cap-drop", "ALL", "-v", f"{conf}:/etc/router/conf/nginx.conf:ro", "-v", f"{tls}:/etc/router/tls:ro",
+                "-v", f"{tls / 'tls.crt'}:/etc/router/ca/ca.crt:ro", _prepared_image(_pinned_image()),
+                "nginx", "-c", "/etc/router/conf/nginx.conf", "-g", "daemon off;")
+        deadline = time.time() + 15
+        while _docker("exec", name, "nc", "-z", "127.0.0.1", "8443", check=False).returncode != 0:
+            running = _docker("inspect", "-f", "{{.State.Running}}", name).stdout.strip() == "true"
+            assert running and time.time() < deadline, _docker("logs", name, check=False).stderr
+            time.sleep(0.2)
+    finally:
+        _docker("rm", "-f", name, check=False)

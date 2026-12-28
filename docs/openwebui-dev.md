@@ -41,7 +41,8 @@ sh scripts/openwebui/acceptance.sh run
 ```
 
 `KIND_NAME`, `APP_NS` and `OWUI_STATE` must be set. `acceptance.py` collects, `checks.py` judges; every rule there has a counterexample in
-its tests. The results (ids and states only) are in `diagnostics/openwebui/` of the run. A failed lane is a fault of the product or of
+its tests. The results (ids and states only) are in `diagnostics/openwebui/` of the run; when the test IdP or the router was not
+ready, `apply-support.log` there holds their pods, events and logs. A failed lane is a fault of the product or of
 the lane: never weaken a rule to make it pass.
 
 | Subject | What must hold |
