@@ -250,9 +250,9 @@ Unchanged, and checked by the T4 acceptance checks:
 - TD1: with `TEAM_MODEL_EGRESS_CIDRS` empty there is no Team model, no tool server and no network path from Open
   WebUI to a gateway. The agent is then the gateway's one caller.
 
-## Proposed amendment: one agent, no Team model
+## Amendment (accepted 2026-12-28): one agent, no Team model
 
-- **Status:** proposed 2026-12-27. The maintainer decided that day that the Team model goes in the next release; the wording here is still to be accepted.
+- **Status:** accepted by the maintainer 2026-12-28. The maintainer decided on 2026-12-27 that the Team model goes in the next release.
 - **Decision.** The agent is the one caller of the Splunk and the GitLab gateway, and the docs Pipe is the only model in
   Open WebUI. TD1, TD3, TD6 and TD8 end with the Team model; TD2 stays. TD7's premise is replaced by the group keys of
   [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
