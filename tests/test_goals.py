@@ -1805,6 +1805,30 @@ def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_t
     assert rig.play(steer("Is it quick?")) == ["passed"] and texts.WHY_ENDED["idle"] in said(rig.order("result")), "else the question had no answer at all"
 
 
+@pytest.mark.parametrize("lines", [
+    pytest.param([line(cut="length")] * 3, id="cut"), pytest.param([line(cut="repetition")] * 3, id="repeated"), pytest.param([line()] * 3, id="empty"),
+    pytest.param([line(cut="repetition"), line(), line(cut="length")], id="mixed"), pytest.param([*PLANS, *[line(text="Soon.")] * 3], id="idle"),
+    pytest.param([line(call("ask_user", {"question": "Which?"})), line(text="I wait.")], id="asks"), pytest.param([line(call("stop_here", {"why": "No manual says it."})), line(text="No.")], id="cannot"),
+    pytest.param([*PLANS, line(WHOLE, RUN), line(text="Done.")], id="passed"), pytest.param([line(call("manuals_search", {"query": "keys"}))] * 40, id="used-up")])
+def test_no_turn_ends_over_a_word_that_came_while_its_last_reply_was_written(tmp_path: Path, lines: Sequence[dict[str, Any]]) -> None:
+    words = "The data set is SITE.NEW.NAMES, not the other."
+
+    def played(last: int) -> Rig:
+        class Interrupted(Script):
+            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool, most: int = 0) -> Reply:
+                reply = await super().ask(messages, tools, may_call, most)
+                if tools and len(self.sent) == last:
+                    assert "**Taken.**" in said(rig.order("steer", text=words))
+                return reply
+        (folder := tmp_path / str(last)).mkdir()
+        rig = Rig(folder, Interrupted(*lines), Limits(look_s=0.01, calls=30))
+        rig.play(new)
+        return rig
+    asked = len(played(0).model.sent)
+    rig = played(asked)
+    assert words not in "".join(rig.model.sent[:asked]) and words in rig.model.sent[asked] and len(of(rig.rows(), "end")) == 1
+
+
 def test_the_very_same_call_is_answered_from_what_is_there_and_ends_the_turn_when_it_comes_again_and_again(tmp_path: Path) -> None:
     same, run = line(call("plan", PLAN)), line(call("run_test", {"test": "two keys"}))
     rig = Rig(tmp_path, Script(PLANS[0], *[same] * 4, line(text="It is planned."), line(RIGHT, RUN), *[run] * 4, line(text="I do not know why.")))
