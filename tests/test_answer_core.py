@@ -4211,10 +4211,23 @@ async def test_the_line_opens_a_turn_with_no_hits(stream):
 
 
 @pytest.mark.anyio
-async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time():
+async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time(monkeypatch):
     """Thousands of distinct identifiers at the chat body limit: the lookups stop at the bound, the rest is a count,
-    and the line reads the 48 excerpts once. Switching the lookups on adds well under a second."""
+    and the line reads each excerpt of the prompt once. Switching the lookups on adds about the work of the same turn without them.
+    That is the measure, in processor time and from the quickest runs, so a slow or busy host changes both sides alike."""
     import time
+
+    from rosetta.agent import identifier_lookups
+
+    read: list[int] = []
+    heads = identifier_lookups.excerpt_heads
+
+    def counted(texts):
+        texts = list(texts)
+        read.append(len(texts))
+        return heads(texts)
+
+    monkeypatch.setattr(identifier_lookups, "excerpt_heads", counted)
 
     def settings(on):
         return _settings(identifier_lookups_enabled=on, answer_select_enabled=False,
@@ -4237,17 +4250,19 @@ async def test_a_paste_at_the_body_limit_costs_the_bound_and_a_small_fixed_time(
 
     async def timed(on):
         lookups = _Lookups({})
-        start = time.perf_counter()
+        start = time.process_time()
         output, _, _ = await _answer(settings(on), lookups, message,
                                      retrieve=lambda *_a, **_k: (hits, "identifier", {}))
-        return time.perf_counter() - start, output, lookups
+        return time.process_time() - start, output, lookups
 
-    off_s, off, _ = await timed(False)
-    on_s, on, lookups = await timed(True)
+    runs = [(await timed(False), await timed(True)) for _ in range(3)]
+    off_s, on_s = (min(run[side][0] for run in runs) for side in (0, 1))
+    (_, off, _), (_, on, lookups) = runs[0]
     looked = [f"ZQX{i:05d}E" for i in range(24)]  # IDENTIFIER_LOOKUPS_MAX defaults to 24
     assert [text for _, text in lookups.calls] == looked
     assert on.answer == f"{_line(looked, distinct - 24)}\n\n{off.answer}"
-    assert on_s - off_s < 1.0
+    assert read == [len(on.supplied)] * 3 and len(on.supplied) > 1, "each turn with lookups reads each excerpt once"
+    assert on_s - off_s < 3 * off_s, "a path that is quadratic in the identifiers adds about eight times"
 
 
 class _ConfirmedCount:

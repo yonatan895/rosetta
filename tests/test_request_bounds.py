@@ -199,6 +199,13 @@ def _run(coro_factory):
     agent_clock.run(coro_factory())
 
 
+def _running(call: _Call) -> tuple[int, str] | None:
+    """Number and kind of the step that the client was last told of as running. A step states itself just before its
+    call begins, and its frames are written after that: a test that counts what a client received waits for them here."""
+    told = [frame["progress"] for frame in sse_frames(call.body) if "progress" in frame]
+    return (told[-1]["step"], told[-1]["kind"]) if told and told[-1]["state"] == "started" else None
+
+
 SEARCH = ("/v1/search", {"query": "IEA500I"})
 
 
@@ -1278,10 +1285,9 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
             permit_live_sources(env)
             body = {**CHAT[1], "stream": True, "tool_research": True}
             call = _Call(CHAT[0], body, framing="length", headers=_TOOL_HEADERS).start()
-            await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
-                         "the stage is waiting on its call")
+            await _until(lambda: (planner.plans, bridge.calls, _running(call)) == (
+                (1, 0, (2, "planning")) if during == "plan" else (1, 1, (3, "read"))), "the stage is waiting on its call")
             assert app_mod.admission.active == 1
-            await asyncio.sleep(0.1)  # the frame of the step that is now waiting has arrived
             written = len(call.body)
             left_at = asyncio.get_running_loop().time()
             call.disconnect()
@@ -2810,7 +2816,7 @@ def test_tool_research_disconnect_during_a_search_ends_the_request_at_once(env, 
             take = _accounting(env, caplog)
             headers = _tools_on(env, progress_switch=False)
             call = _TimedCall(*_tool_body(), headers=headers).start()
-            await _until(lambda: search.calls == at and call.chunks, "the search is in flight")
+            await _until(lambda: search.calls == at and _running(call) == (2 * at - 1, "search"), "the search is in flight")
             written = len(call.chunks)
             left_at = asyncio.get_running_loop().time()
             call.disconnect()
