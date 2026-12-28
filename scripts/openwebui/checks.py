@@ -613,6 +613,32 @@ def check_menu(shown: list[str], default_models: object, commands: list[str], tu
               answered=answered, effort=said)
 
 
+_GOAL_HEAD = re.compile(r"\*\*Task ([0-9a-f]{8}) on SYST: ([a-z ]+)\.\*\*")
+_GOAL_STEPS = re.compile(r"So far ([\d,]+) of at most")
+GOAL_COMMANDS = {"goal", "steer", "progress", "stop", "resume", "tasks", "delete", "help"}  # goal_prompts.json
+_GOAL_REPORT = ("**The report**, in the model's words.", "**What the report rests on.**")
+
+
+def goal_page(text: str) -> dict:
+    """What the page of a task (src/rosetta/goals/page.py) says of it, without its words."""
+    head, steps = _GOAL_HEAD.search(text), _GOAL_STEPS.search(text)
+    return {"code": head and head[1], "state": head and head[2], "steps": int(steps[1].replace(",", "")) if steps else 0,
+            "report": all(part in text for part in _GOAL_REPORT)}
+
+
+def check_goal(commands: list[str], pages: dict[str, dict]) -> Verdict:
+    """One goal (docs/deploy.md#goals): its commands in the `/` menu; taken from a chat, at work, at work again by itself
+    after its worker's pod was killed, stopped, resumed, and ended in a report with a source once its user asked for it.
+    Always the same task. No page: nothing was sent, because the commands or the model were not there."""
+    states = {name: page.get("state") for name, page in pages.items()}
+    steps = [pages.get(name, {}).get("steps", 0) for name in ("working", "killed", "resumed")]
+    ok = (GOAL_COMMANDS <= set(commands) and len({page["code"] for page in pages.values() if "code" in page}) == 1
+          and pages["given"]["code"] and [states.get(name) for name in ("working", "killed", "stopped", "resumed", "ended")]
+          == ["at work", "at work", "stopped", "at work", "ended in a report"]
+          and 0 < steps[0] < steps[1] < steps[2] and pages["ended"]["report"] and pages["pod"]["replaced"])
+    return _v("goal", ok, commands=sorted(commands), pages=pages)
+
+
 BLOCKED_OK = ("proxy-403", "sidecar-nul-400")
 
 

@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -4496,22 +4497,14 @@ def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
         assert value not in text and ZOS_PIPE_SECRET not in text
 
 
-def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
-    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
-    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
-    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
-    passes every guard of z/OS reads and tool research at the chart's request deadline and
-    renders the bridge with the lane's member, both tools and research mode, and gives the
-    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
-    start-up rules accept the environment the pod is given."""
-    from rosetta.config import Settings
-
+def _operator_lane(tree, state: Path) -> tuple[Path, dict[str, str]]:
+    """The Open WebUI operator lane's airgap.env after its tool-research step, in the tree, and what deploy.sh is started with."""
     root, _log = tree
     # The cluster stand-in answers for tool research's Secret under the lane's name for it.
     kubectl = root / "bin" / "kubectl.rest"
     assert "'get secret tools-pipe '" in kubectl.read_text()
     kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
-    text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+    text, site = operator_lane_tool_env(state, {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
         "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
         "CORPUS_PVC": "corpus"})
@@ -4529,6 +4522,21 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
         "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_STATEMENT_B64": b64(GROUP_STATEMENT),
     }
     connected_checkout(env)
+    return env_file, env
+
+
+def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
+    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
+    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
+    passes every guard of z/OS reads and tool research at the chart's request deadline and
+    renders the bridge with the lane's member, both tools and research mode, and gives the
+    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
+    start-up rules accept the environment the pod is given."""
+    from rosetta.config import Settings
+
+    root = tree[0]
+    _env_file, env = _operator_lane(tree, tmp_path_factory.mktemp("owui-state"))
     r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
     assert r.returncode == 0, r.stderr
     assert "==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
@@ -4558,6 +4566,33 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     with pytest.raises(ValueError, match="strictly below REQUEST_DEADLINE_S"):
         Settings(_env_file=None, **{**{n: v for n, v in given.items() if n in Settings.model_fields},
                                     "request_deadline_s": "252"})
+
+
+def test_the_operator_lanes_goal_step_changes_its_files_so_that_the_deploy_starts_the_worker(tree, tmp_path_factory):
+    """The step's own edits of airgap.env and models.yaml, as the workflow runs them, on the files that the steps before
+    it leave, with the systems file of `goals-file`: the deploy takes them, waits for the connector and the worker, and
+    gives Open WebUI the commands for tasks. With a key for one z/OS system left beside the file it refuses."""
+    root, state = tree[0], tmp_path_factory.mktemp("owui-state")
+    env_file, env = _operator_lane(tree, state)
+    steps = yaml.safe_load((REPO / ".github/workflows/e2e.yml").read_text())["jobs"]["kind-live-rehearsal"]["steps"]
+    runs = [step["run"] for step in steps if step.get("name", "").startswith(("Open WebUI with a menu", "Open WebUI with a goal"))]
+    edits = re.findall(r"^(?:\$OWUI [a-z]+-file .*|sed -i (?:.*\\\n)*.*)$", "\n".join(runs).replace("gapbox/qdrant-pdf-rag/", ""), re.MULTILINE)
+    assert len(edits) == 5, edits
+    lane = {"PATH": system_path(root / "bin"), "OWUI": f"sh {REPO}/scripts/openwebui/acceptance.sh operator", "ENV_FILE": str(env_file),
+            "KIND_NAME": "gapbox", "APP_NS": "ns", "OWUI_STATE": str(state), "KUBECTL": str(state / "no-kubectl")}
+    done = subprocess.run(["bash", "-ec", "\n".join(edits)], cwd=root, env=lane, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    env["FAKE_GOALS_TOKEN_B64"] = b64("Go5_-" * 8)
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode == 0, r.stderr
+    log, rendered = _helm_log(tree), (root / "dist" / "agent-rendered.yaml").read_text()
+    assert log.index("deploy/rag-goals") > log.index("deploy/rag-mcp-ftp-test") > log.index("upgrade")
+    worker, agent = rendered_env(rendered, "goals"), rendered_env(rendered, "agent")
+    assert worker["LLM_MAX_MODEL_LEN"] == "131072" and [one["id"] for one in json.loads(worker["LLM_MENU"])] == ["large", "small"]
+    assert agent["GOALS_URL"] == "http://rag-goals:8080"
+    env_file.write_text(env_file.read_text() + "ZOS_FTP_HOST=zos.lane.invalid\n")
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode != 0 and "ZOS_FTP_HOST is set while ZOS_SYSTEMS_FILE selects systems.yaml" in r.stderr
 
 
 def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):

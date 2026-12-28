@@ -1543,6 +1543,36 @@ jobs:
           grep -q '^model menu: 2 entries (2 written, 0 unchanged)' "$OWUI_STATE/logs/deploy-menu.log"
           $OWUI menu
 
+      # docs/deploy.md#goals: the one step of any lane with a worker that reaches goals. The systems file takes
+      # the place of the keys for one z/OS system, which are refused beside it.
+      - name: Open WebUI with a goal (operator lane)
+        if: matrix.lane == 'openwebui-operator'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
+          IMAGE_SHA: ${{ env.SHA }}
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          set -o pipefail
+          OWUI="sh rehearsal-infra/scripts/openwebui/acceptance.sh operator"
+          ENV_FILE=gapbox/qdrant-pdf-rag/airgap.env
+          $OWUI goals-prepare
+          $OWUI goals-file > gapbox/qdrant-pdf-rag/systems.yaml
+          sed -i -e '/^ZOS_\(FTP_.*\|READ_SECRET\|READ_DATASET_ALLOWLIST\|BRIDGE_TOKEN_SECRET\)=/d' \
+            -e 's|^ZOS_TOOL_GROUPS=.*|ZOS_SYSTEMS_FILE=systems.yaml|' "$ENV_FILE"
+          # A goal needs a larger window than the lane's chats; the stand-in has none of its own.
+          sed -i 's/window: 32768/window: 131072/' gapbox/qdrant-pdf-rag/models.yaml
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:deploy) 2>&1 | tee "$OWUI_STATE/logs/deploy-goals.log"
+          $OWUI goals
+
       # Mock reasoning and embedding models behind the test gateway (no hash mode, no GPU), Kind
       # stand-ins for the route and IdP (docs/openwebui-dev.md). Zero-egress checks run behind the gate.
       - name: Open WebUI acceptance (ADR-0007 conditions, by execution)
@@ -1723,7 +1753,7 @@ jobs:
             logs/pipeline-first-pass.log logs/deploy-second-pass.log logs/deploy-off.log logs/deploy-on.log \
             logs/owui-copy-out.log logs/copy-later.json logs/deploy-upgrade.log logs/owui-restore.log \
             logs/deploy-restored.log logs/restored.json logs/validate-tools.log logs/deploy-tools.log logs/paced-tools.json \
-            logs/deploy-menu.log logs/menu.json \
+            logs/deploy-menu.log logs/menu.json logs/deploy-goals.log logs/goals.json \
             images.txt node-images.txt render/openwebui.yaml render/platform.yaml render/pipe.sha256; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
           done
@@ -1746,7 +1776,9 @@ jobs:
           for f in logs/zos-read.json logs/apply-zos.log logs/apply-zos-bridge.log; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
           done
-          /usr/local/bin/kubectl -n "$NS" logs deploy/rag-mcp-ftp --all-containers --tail=200 > diagnostics/openwebui/zos-bridge.log 2>&1 || true
+          /usr/local/bin/kubectl -n "$NS" logs -l app=rag-mcp-ftp --all-containers --tail=200 > diagnostics/openwebui/zos-bridge.log 2>&1 || true
+          # Goals phase: codes of tasks, counts and states only.
+          /usr/local/bin/kubectl -n "$NS" logs deploy/rag-goals --all-containers --tail=200 > diagnostics/openwebui/goals.log 2>&1 || true
 
       - name: Retain sanitized cluster diagnostics
         if: always()

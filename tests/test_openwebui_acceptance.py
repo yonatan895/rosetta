@@ -758,7 +758,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
     text = "\n".join(s["run"] for _, s in own)
     assert "acceptance.sh deploy" not in text and "helm " not in text and "kubectl apply" not in text
     assert text.count("sh scripts/tools/run-task.sh airgap:pipeline") == 1
-    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 7
+    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 8
     order = []
     for i, step in own:
         order += re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", step["run"])
@@ -768,7 +768,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
             assert i > boundary and step["shell"] == GATED, step["name"]
     assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on",
                      "record", "copy-out", "copy-later", "restore", "restored",
-                     "tools-prepare", "tools-env", "paced-tools", "menu-file", "menu"]
+                     "tools-prepare", "tools-env", "paced-tools", "menu-file", "menu", "goals-prepare", "goals-file", "goals"]
     pipeline = next(s for _, s in own if "airgap:pipeline" in s["run"])
     assert names.index(pipeline["name"]) > names.index(next(s["name"] for _, s in own if "operator prepare" in s["run"]))
     # The chart-objects lane's deploy never runs in the operator lane, nor does the --skip-load pipeline.
@@ -2871,16 +2871,114 @@ def test_the_menu_file_is_a_models_file_the_products_reader_accepts(tmp_path):
     assert tuple(f"{client.DOCS_FUNCTION}.model.{one}" for one in found["menu"]) == checks.MENU_MODELS
 
 
-def test_the_operator_lane_runs_tool_research_under_the_slow_model_then_the_menu_and_keeps_their_evidence():
-    """The new turns run after every other step but the menu's in the operator lane, behind the gate, so every
+def _goal(**over):
+    at_work, code = {"code": "0a1b2c3d", "state": "at work", "steps": 0, "report": False}, {"code": "0a1b2c3d"}
+    pages = {"given": code, "working": {**at_work, "steps": 2}, "killed": {**at_work, "steps": 4}, "stopped": {**at_work, "state": "stopped"},
+             "resumed": {**at_work, "steps": 6}, "ended": {**code, "state": "ended in a report", "report": True}, "pod": {"replaced": True}}
+    return checks.check_goal(over.pop("commands", sorted(checks.GOAL_COMMANDS)), {**pages, **over})
+
+
+def test_a_goal_is_proven_only_by_the_same_task_that_goes_on_after_each_break_and_ends_in_a_report():
+    assert _goal().ok
+    for bad in ({"commands": ["goal"]}, {"given": {"code": None}}, {"working": {"code": "0a1b2c3d", "state": "at work", "steps": 0}},
+                {"killed": {"code": "0a1b2c3d", "state": "at work", "steps": 2}}, {"killed": {"code": "ffffffff", "state": "at work", "steps": 4}},
+                {"stopped": {"code": "0a1b2c3d", "state": "at work"}}, {"resumed": {"code": "0a1b2c3d", "state": "stopped", "steps": 6}},
+                {"ended": {"code": "0a1b2c3d", "state": "ended in a report", "report": False}},
+                {"ended": {"code": "0a1b2c3d", "state": "stopped", "report": True}}, {"pod": {"replaced": False}}):
+        assert not _goal(**bad).ok, bad
+    # Nothing was sent, or the first answer was no task.
+    nothing = checks.goal_page("The service is busy.")
+    assert not checks.check_goal(sorted(checks.GOAL_COMMANDS), {}).ok and not checks.check_goal(sorted(checks.GOAL_COMMANDS), {"given": nothing}).ok
+    prompts = json.loads((ROOT / "charts/rosetta/files/openwebui/goal_prompts.json").read_text())
+    assert {one["command"] for one in prompts["prompts"]} == checks.GOAL_COMMANDS
+
+
+def test_the_model_stand_in_brings_the_real_worker_to_a_report_and_the_lane_reads_its_page(acceptance, tmp_path):
+    """The product's worker and model client against the stand-in of the lane: it searches on until its user asks
+    for the report, and the page that a chat then shows is the one that the lane reads."""
+    import asyncio
+
+    import httpx2
+
+    from rosetta.agent import goal_orders
+    from rosetta.config import Settings
+    from rosetta.goals.model import GoalModel
+    from tests.helpers_goals import Rig
+
+    server, url = _mock("goal", {"MOCK_PACED_PLAN_MS": "0"})
+    try:
+        assert server.RequestHandlerClass.do_POST.__globals__["GOAL_ENDS"] == acceptance.GOAL_ENDS
+
+        def page(rig):
+            order = goal_orders.Order(action="result", owner="me", groups=("ops",), system="SYSA", code=rig.task)
+            text = goal_orders.answer(order, rig.order("result"), "now")[0]
+            return checks.goal_page(text.replace(" on SYSA: ", " on SYST: "))
+
+        async def played():
+            settings = Settings(_env_file=None, llm_base_url=f"{url}/v1", llm_api_key="k", llm_model_reasoning="mock-reasoning")
+            async with httpx2.AsyncClient() as http:
+                rig = Rig(tmp_path, GoalModel(settings, http))
+                async with rig.working():
+                    rig.order("new", text=acceptance.GOAL, system="SYSA")
+                    async with asyncio.timeout(20):
+                        while (seen := page(rig))["steps"] < 3:
+                            await asyncio.sleep(0.01)
+                    rig.order("steer", text=acceptance.GOAL_ENDS)
+                    await rig.rests()
+                    return rig.task, seen, page(rig)
+
+        code, seen, ended = asyncio.run(played())
+    finally:
+        server.shutdown()
+    assert (seen["code"], seen["state"], seen["report"]) == (code, "at work", False)
+    assert (ended["code"], ended["state"], ended["report"]) == (code, "ended in a report", True)
+
+
+def test_goals_prepare_makes_the_two_secrets_that_the_systems_file_names_and_shows_no_value(tmp_path):
+    script = f"""set -eu
+STATE={tmp_path}/state; APP_NS=rag-kind-x; PY={sys.executable}
+die() {{ echo "ERROR: $*" >&2; exit 1; }}
+eval "$(sed -n '/^operator_goals_prepare() {{/,/^}}$/p' "{DIR}/acceptance.sh")"
+prepare_state() {{ mkdir -p "$STATE"; }}
+require_workspace() {{ :; }}
+kind_net() {{ echo "172.18.0.1 172.18.0.2"; }}
+k() {{
+    echo "$*" >> "$STATE/k.log"
+    case "$*" in
+        *'get secret test-gateway-keys'*) printf c2stbGFuZQ== ;;
+        *'apply -f -'*) cat >> "$STATE/applied.yaml" ;;
+    esac
+}}
+operator_goals_prepare
+"""
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    state = tmp_path / "state"
+    token = (state / "goals" / "goals-token").read_text()
+    assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", token) and (state / "goals" / "llm-api-key").read_text() == "sk-lane"
+    assert all((state / "goals" / name).stat().st_mode & 0o077 == 0 for name in ("goals-token", "llm-api-key"))
+    calls = (state / "k.log").read_text()
+    assert token not in calls + proc.stdout + proc.stderr and "sk-lane" not in calls + proc.stdout + proc.stderr
+    named = yaml.safe_load(_acceptance(tmp_path, "operator", "goals-file").stdout)
+    jobs = named["connectors"]["test"]["jobs"]
+    assert f'create secret generic {named["goals"]["secret"]} --from-file={state}/goals/goals-token --from-file={state}/goals/llm-api-key' in calls
+    assert f'create secret generic {jobs["programs"]["key_secret"]} --from-file={state}/goals/llm-api-key' in calls
+    policy = yaml.safe_load((state / "applied.yaml").read_text())
+    assert policy["spec"]["podSelector"] == {"matchLabels": {"app": "rag-goals"}}
+    assert policy["spec"]["ingress"][0]["from"] == [{"ipBlock": {"cidr": "172.18.0.2/32"}}]
+
+
+def test_the_operator_lane_runs_tool_research_under_the_slow_model_then_the_menu_then_a_goal_and_keeps_their_evidence():
+    """The new turns run after every other step but the menu's and the goal's in the operator lane, behind the gate, so every
     earlier step keeps the deployment it had: the lane's keys are appended (nothing is edited, the request
     deadline stays the chart's), the operator's own deploy runs once more, and the job's
     timeout is what it was. The stand-in's planning settings fit the chart's deadline."""
     job = _kind_job()
     steps = job["steps"]
-    last, menu = [s for s in steps if s.get("if") == OPERATOR_IF][-2:]
+    last, menu, goal = [s for s in steps if s.get("if") == OPERATOR_IF][-3:]
     assert last["name"] == "Open WebUI tool research under a slow model (operator lane, paced stand-in)"
     assert menu["name"] == "Open WebUI with a menu of models (operator lane)" and menu["shell"] == GATED
+    assert goal["name"] == "Open WebUI with a goal (operator lane)" and goal["shell"] == GATED
     assert last["shell"] == GATED and job["timeout-minutes"] == 60
     run = last["run"]
     order = [run.index(part) for part in ("$OWUI tools-prepare", '$OWUI tools-env >> "$ENV_FILE"',
@@ -2906,5 +3004,5 @@ def test_the_operator_lane_runs_tool_research_under_the_slow_model_then_the_menu
     assert state == PLANNER
     evidence = next(s for s in steps if s.get("name", "").startswith("Open WebUI acceptance evidence"))
     for kept in ("logs/paced-tools.json", "logs/deploy-tools.log", "logs/validate-tools.log", "logs/deploy-menu.log",
-                 "logs/menu.json", "/logs/forward-*.log"):
+                 "logs/menu.json", "logs/deploy-goals.log", "logs/goals.json", "deploy/rag-goals", "/logs/forward-*.log"):
         assert kept in evidence["run"], kept

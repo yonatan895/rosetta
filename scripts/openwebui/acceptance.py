@@ -69,6 +69,9 @@ AGENT_CALL_CODE = (
     "    print(json.dumps(asyncio.run(main())))\n"
     "except Exception as exc:\n"  # the class only, never the text
     "    print(json.dumps({'error': type(exc).__name__}))\n")
+# A goal (ADR-0029). The model stand-in searches on until its user writes the second (mock_vllm.py GOAL_ENDS).
+GOAL = "Find out how an operator command is issued again, and tell me in a report."
+GOAL_ENDS = "Write the report now."
 # z/OS dataset reads (ADR-0012): acceptance.sh zos-read renders the bridge with this allowlist
 # (ZOS_ALLOWLIST) and mounts kind-zos.yaml's fixtures; ZOS_DENIED is in the tree but not on the list.
 ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
@@ -929,12 +932,51 @@ class Acceptance:
                                    [str(p.get("command")) for p in prompts or []], turns, statuses))
         return checks.overall(self.verdicts)
 
+    def goals(self) -> bool:
+        """After acceptance.sh operator goals-prepare, goals-file and airgap:deploy: one goal from its start to its
+        report, steered in Open WebUI alone, while the pod of its worker is killed at work."""
+        self.wait_ready()
+        self.s.login("docs-user")
+        _status, prompts = self.s.api("docs-user", "GET", "/api/v1/prompts/")
+        commands = [str(p.get("command")) for p in prompts or []]
+        pages: dict[str, dict] = {}
+
+        def say(name: str, words: str) -> dict:
+            watch: dict = {}
+            self.s.chat("docs-user", checks.MENU_MODELS[0], words, watch=watch)
+            pages[name] = checks.goal_page(watch.get("content", ""))
+            return pages[name]
+
+        def until(name: str, done, timeout_s: float = 150) -> dict:
+            deadline = time.monotonic() + timeout_s
+            while not done(say(name, f"/progress {code}")) and time.monotonic() < deadline:
+                time.sleep(3)
+            return pages[name]
+
+        there = "goal" in commands and checks.MENU_MODELS[0] in self.s.whoami("docs-user").get("models", [])
+        code = say("given", f"/goal {GOAL}")["code"] if there else None
+        if code:
+            before = until("working", lambda page: page["steps"] >= 2)["steps"]
+            killed = current_pods("rag-goals", "app=rag-goals")
+            kc("delete", *killed, "--grace-period=1", "--wait=true")
+            ready = kc("rollout", "status", "deploy/rag-goals", "--timeout=300s", timeout=330).returncode == 0
+            after = until("killed", lambda page: page["steps"] > before + 1)["steps"]
+            say("stop", f"/stop {code}")
+            until("stopped", lambda page: page["state"] == "stopped")
+            say("resume", f"/resume {code}")
+            until("resumed", lambda page: page["steps"] > after + 1)
+            say("steer", f"/steer {code}: {GOAL_ENDS}")
+            until("ended", lambda page: page["state"] not in ("at work", "waits for its turn"))
+            pages["pod"] = {"replaced": ready and current_pods("rag-goals", "app=rag-goals") != killed}
+        self.add(checks.check_goal(commands, pages))
+        return checks.overall(self.verdicts)
+
 
 def main(argv: list[str]) -> int:
     run = Acceptance(argv[0])
     phases = {"checks": run.run, "first-pass": run.first_pass, "record": run.record,
               "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced,
-              "paced-tools": run.paced_tools, "menu": run.menu,
+              "paced-tools": run.paced_tools, "menu": run.menu, "goals": run.goals,
               "copy-later": run.copy_later, "restored": run.restored,
               "team-tools": run.team_tools, "zos-read": run.zos_read}
     phase = argv[1] if len(argv) > 1 else "checks"
