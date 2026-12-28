@@ -158,9 +158,13 @@ feedback:
 # is set: it needs a connector with programs (zosRead.connectors). secretName: operator Secret with the
 # data keys goals-token (the agent holds it too) and llm-api-key (the worker's own key of the model).
 # Turning it off KEEPS the claim rag-goals-data until the operator deletes it.
+# keepReads: what a task reads of a file is kept with it on that claim, and read again there.
+# model: the id of the served model that works on tasks; "": the first one.
 goals:
   secretName: ""
   storageSize: 5Gi
+  keepReads: false
+  model: ""
 
 # Scheduled site evaluation, off by default: on, the chart adds the CronJob and
 # the 1Gi claim rag-site-eval (docs/deploy.md). Each night the job runs the agent

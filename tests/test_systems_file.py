@@ -4,6 +4,7 @@ refused is sent again by a new pod."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
@@ -13,7 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts.airgap import check_app_ownership, systems_file
+from scripts.airgap import check_app_ownership, model_config, models_file, systems_file
 from starlette.testclient import TestClient
 
 from rosetta import zos_systems
@@ -21,6 +22,7 @@ from rosetta.coding_loop.gateway import GatewayModel
 from rosetta.coding_loop.prompt import Prompt
 from rosetta.config import Settings
 from rosetta.goals import service
+from rosetta.goals.limits import Limits
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
 from tests.helpers_helm import parsed
@@ -493,7 +495,10 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
     without, found = (_objects(_values(tmp_path, text, **over)) for text in (TWO_TEAMS.partition("\ngoals:")[0], TWO_TEAMS))
     new = {("PersistentVolumeClaim", "rag-goals-data"), ("Deployment", "rag-goals"), ("Service", "rag-goals"), ("NetworkPolicy", "rag-goals")}
     bridges = {("NetworkPolicy", f"rag-mcp-ftp-{name}") for name in ("prod", "test", "pay")}
-    assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {("Deployment", "rag-agent"), *bridges}
+    assert set(found) - set(without) == new and {key for key in without if found[key] != without[key]} == {
+        ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui"), ("ConfigMap", "rag-openwebui-pipe"), *bridges}
+    switch = json.dumps({"name": "RAG_GOALS", "value": "true"})  # so the docs Pipe passes /context on for a task
+    assert [switch in json.dumps(one["Deployment", "rag-openwebui"]) for one in (without, found)] == [False, True]
     # Who may reach it, and that it may reach the connectors beside the agent.
     agent, worker = ({"podSelector": {"matchLabels": {"app": name}}} for name in ("rag-agent", "rag-goals"))
     assert found["NetworkPolicy", "rag-goals"]["spec"]["ingress"] == [{"from": [agent], "ports": [{"protocol": "TCP", "port": 8080}]}]
@@ -530,6 +535,84 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
             "programs, for the same groups; token and model key from Secret rosetta-goals") in systems_file.describe(
         _selected(tmp_path, GOALS) | {"ZOS_READ_ENABLED": "true"})
     assert not new & set(_objects(_values(tmp_path, GOALS, **over, ZOS_READ_DRY_RUN="yes")))
+
+
+MODELS = """models:
+  large:
+    label: Large
+    model: big
+    window: 1000000
+  small:
+    label: Small
+    model: flash
+    window: 300000
+    reasoning: {reserve: {complex: 9000}}
+    task_window: 280000
+  spare:
+    label: Spare
+    model: old
+    window: 262144
+    enabled: false
+levels:
+  low: {model: small}
+"""
+
+
+def test_a_goals_block_may_keep_reads_and_name_a_served_model_whose_window_then_counts(tmp_path, monkeypatch):
+    """Without the new fields the pod is as it was, with the first model. What does not fit is refused before the deploy with the highest value that does,
+    and by the worker itself."""
+    def env_of(models=MODELS):
+        env = {key: value for key, value in _GATEWAY.items() if not key.startswith("LLM_") or key == "LLM_BASE_URL"}
+        (tmp_path / "models.yaml").write_text(models, encoding="utf-8")
+        lines = models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", env, ())
+        return env | dict(word.partition("=")[::2] for one in lines.splitlines() for word in shlex.split(one) if "=" in word)
+
+    more = f"{GOALS.partition(chr(10) + '  secret: rosetta-goals')[0]}\n  secret: rosetta-goals\n  keep_reads: true\n  model: small\n"
+    plain, found = (_env(_objects(_values(tmp_path, text, **env_of()))["Deployment", "rag-goals"]) for text in (GOALS, more))
+    assert {name: value for name, value in found.items() if name not in plain} == {"GOALS_KEEP_READS": "true", "GOALS_MODEL": "small"} and plain.items() <= found.items()
+    said = "\n".join(systems_file.describe(_selected(tmp_path, more) | {"ZOS_READ_ENABLED": "true"}))
+    assert "Secret rosetta-goals; keeps what it reads of a file with the task; the model is small" in said
+    for named in ("spare", "nobody"):
+        with pytest.raises(AssertionError, match="goals.model must be the id of an enabled model of LLM_MODELS_FILE: large, small"):
+            _values(tmp_path, more.replace("model: small", f"model: {named}"), **env_of())
+    with pytest.raises(AssertionError, match="goals.model must be .*: no such file is set"):
+        _values(tmp_path, more, **_GATEWAY)
+    model_config.require_every_model_starts(_base_zos_env(tmp_path) | env_of())
+    with pytest.raises(ValueError, match="models.small: LLM_GOAL_WINDOW_TOKENS must be at most 300000, which is LLM_MAX_MODEL_LEN"):
+        model_config.require_every_model_starts(_base_zos_env(tmp_path) | env_of(MODELS.replace("task_window: 280000", "task_window: 300001")))
+    most = 280_000 - 41_000 - 31_456 - 17_000 - 1_000
+    with pytest.raises(ValueError, match=f"models.small: LLM_GOAL_COMPACT_AT_TOKENS must be at most {most}"):
+        model_config.require_every_model_starts(_base_zos_env(tmp_path) | env_of(MODELS.replace("task_window: 280000", f"task_window: 280000\n    task_compact_at: {most + 1}")))
+
+    def settings(env, **over):
+        held = {name.lower(): value.replace("$$", "$") for name, value in env.items() if isinstance(value, str) and name.lower() in Settings.model_fields}
+        return Settings(_env_file=None, **{**held, "llm_api_key": "k", "goals_store_path": str(tmp_path / "goals.db"), **over})
+    with pytest.raises(ValueError, match="LLM_GOAL_WINDOW_TOKENS must be 0 or from 65536 to 262144, which is LLM_MAX_MODEL_LEN"):
+        Settings(_env_file=None, llm_goal_window_tokens=262_145)
+    with pytest.raises(RuntimeError, match=f"LLM_GOAL_COMPACT_AT_TOKENS must be 0 or from 32768 to {most}"):
+        service.limits_for(service.its_model(settings(found)).model_copy(update={"llm_goal_compact_at_tokens": most + 1}))
+    with pytest.raises(RuntimeError, match="names none of the served models"):
+        service.its_model(settings(found, goals_model="spare"))
+    for name in ("PROD", "TEST"):
+        monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name}", name * 9)
+
+    async def works(env):
+        async with service.working(settings(env)) as worker:
+            return worker.limits, worker.model._name, worker.model._answer
+    (now, first, _), (limits, second, answer) = (asyncio.run(works(env)) for env in (plain, found))
+    assert (now.window, first, now.compact_at) == (262_144, "big", 0) and (limits.window, second, answer) == (280_000, "flash", 41_000)
+    own = _env(_objects(_values(tmp_path, GOALS, **env_of(MODELS.replace("window: 1000000", "window: 1000000\n    task_window: 400000"))))["Deployment", "rag-goals"])
+    assert asyncio.run(works(own))[0].window == 400_000, "and the first model has its own as well"
+    assert limits.conversation == limits.fits == most and limits.one_result == now.one_result == 39_321
+
+
+@pytest.mark.parametrize(("window", "thinking"), [(65_536, 8_192), (262_144, 8_192), (400_000, 0), (1_000_000, 65_536)])
+def test_the_bastion_and_the_worker_agree_on_the_highest_trigger(window, thinking):
+    limits = Limits(window=window, thinking=thinking)
+    assert model_config.task_compact_most(window, thinking) == limits.fits
+    settings = Settings(_env_file=None, llm_base_url="http://model/v1", llm_api_key="k", llm_model_reasoning="m", llm_max_model_len=1_048_576,
+                        llm_goal_window_tokens=window, llm_thinking_reserve_tokens_complex=thinking)
+    assert service.GoalModel(settings, None)._answer == limits.answer, "in a smaller window the answers are shorter too"
 
 
 def test_a_language_of_the_site_reaches_the_pod_and_of_one_of_ours_the_file_says_what_differs(tmp_path):

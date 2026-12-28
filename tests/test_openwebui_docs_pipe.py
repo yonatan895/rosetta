@@ -885,11 +885,34 @@ def test_context_with_a_question_beside_it_says_that_only_the_command_was_read(s
     assert shown.endswith("Only /context was read. Send your question as a message of its own.") and not saved.agent.requests
 
 
-@pytest.mark.parametrize("line", ["`/Context?`", "\N{RIGHT-TO-LEFT MARK}/context", "/context 1a2b3c4d"], ids=["quoted", "with-a-mark", "of-a-task"])
-def test_context_tells_of_the_chat_in_whatever_form_and_also_under_a_task(saved, line):
-    saved.ask("model.alpha", "Q1", HELD, block="\n\n**Task 1a2b3c4d on SYST: at work.** Given 2026-12-27 10:00 UTC.")
+TASK_PAGE = "\n\n**Task 1a2b3c4d on SYST: at work.** Given 2026-12-27 10:00 UTC.\n\n> Count the keys."
+
+
+@pytest.mark.parametrize(("page", "line", "goals", "passes"), [
+    (TASK_PAGE, "/context", "true", True), (TASK_PAGE, "`/Context?`", "true", True), ("", "/context task 1A2B3C4D", "true", True),
+    ("", "/context", "true", False), ("", "\N{RIGHT-TO-LEFT MARK}/context?", "true", False),
+    ("", "/context 1a2b3c4d5", "true", False), (f"\n\n```text{TASK_PAGE}\n```", "/context", "true", False),
+    (TASK_PAGE, "/context 1a2b3c4d", "", False)],
+    ids=["a-task-shown", "quoted", "its-code", "no-task", "with-a-mark", "no-code", "in-a-block", "goals-off"])
+def test_context_goes_to_the_agent_for_a_task_alone_and_only_with_goals(saved, monkeypatch, page, line, goals, passes):
+    monkeypatch.setenv("RAG_GOALS", goals)
+    saved.ask("model.alpha", "Q1", HELD, block=page)
     shown = saved.ask("model.alpha", line)
-    assert shown.startswith("Model: Rosetta – Alpha, effort medium  \nContext: 118,000 of") and len(saved.agent.requests) == 1
+    assert (shown.startswith("Answer."), len(saved.agent.requests)) == ((True, 2) if passes else (False, 1))
+    assert not passes or saved.agent.bodies()[-1]["messages"][-1] == {"role": "user", "content": line}
+    assert passes or shown.startswith("Model: Rosetta – Alpha, effort medium  \nContext: 118,000 of")
+
+
+def test_a_tasks_context_stays_in_the_chat_that_the_agent_reads(saved, monkeypatch):
+    """It can be all that shows the task there. A page that has left the chat shows none: the agent would know of none."""
+    monkeypatch.setenv("RAG_GOALS", "true")
+    monkeypatch.setenv("RAG_MENU", "")
+    saved.ask("standard", "/context 1a2b3c4d", block=TASK_PAGE)
+    saved.ask("standard", "/context")
+    asked, page, newest = (turn["content"] for turn in saved.agent.bodies()[-1]["messages"])
+    assert (asked, newest) == ("/context 1a2b3c4d", "/context") and page.endswith(TASK_PAGE)
+    saved.ask("standard", "Q" * 131_000)
+    assert saved.ask("standard", "/context").startswith("Answer level: medium") and len(saved.agent.requests) == 3
 
 
 def test_task_calls_from_any_level_never_reach_the_agent():
@@ -1759,7 +1782,7 @@ def test_open_webui_pin_and_install_header():
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GOALS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "WINDOW_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
@@ -1881,18 +1904,18 @@ def stored(monkeypatch) -> list[tuple[Any, ...]]:
 def test_the_orders_that_fit_an_answer_become_its_buttons_and_stay_in_a_saved_chat(stored, monkeypatch, metadata, keeps):
     """A press sends the text in the user's name, so only a whole order that agrees, shows or stops is one. A stop is never the first,
     which Open WebUI writes into the empty field on Tab."""
-    good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "agree 3f9a1c2b", "result of task 3f9a1c2b", "result of J1AA0001 on SYSA"]
-    bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "result of task 3F9A1C2B", "/reset", 7]
-    fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, *good, "stop task 3f9a1c2b"])))
+    good = [f"stop program {CODE} on SYS@", f"result of program {CODE} on SYS@", "/progress", "/resume 3f9a1c2b", "result of J1AA0001 on SYSA"]
+    bad = ["delete J1AA0001 on SYSA", "stop program on SYSA", f"agree {CODE}\nand more", "agree 0123456789", "/progress 3F9A1C2B", "/reset", "/delete", "/steer go on", "/stop\nand more", 7]
+    fake = FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=[*bad, "/stop", *good])))
     monkeypatch.setenv("RAG_MENU", MENU)
     content, events = run_pipe(fake, metadata=metadata, body_extra={"model": f"{FUNCTION_ID}.model.alpha"})
-    shown = [*good[1:], good[0]]
+    shown = [*good[1:4], "/stop", good[0]]
     assert [event["data"] for event in events if event["type"] == "chat:message:follow_ups"] == [{"follow_ups": shown}]
     assert stored == ([(SAVED_CHAT, "m1", {"followUps": shown}, False)] if keeps else [])
     assert content.startswith("Text.") and _final_status(events) == docs_pipe.JOB_ANSWERED, "no effort: that of the chat is not a task's"
 
 
-@pytest.mark.parametrize("orders", [None, [], "agree 3f9a1c2b", ["Tell me more"]])
+@pytest.mark.parametrize("orders", [None, [], "/stop", ["Tell me more"]])
 def test_an_answer_without_an_order_has_no_button(stored, orders):
     _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(orders=orders))), metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
     assert stored == [] and {event["type"] for event in events} == {"status", "source"}
@@ -1906,7 +1929,7 @@ def test_an_answer_ends_as_ever_where_its_buttons_cannot_be_stored(monkeypatch, 
     if refused:  # else no Open WebUI is installed here, as where its interface has changed
         request.getfixturevalue("stored")
         monkeypatch.setattr(sys.modules["open_webui.models.chats"], "Chats", Mock(upsert_message_to_chat_by_id_and_message_id=Mock(side_effect=OSError("locked"))))
-    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["agree 3f9a1c2b"], **about))),
+    _, events = run_pipe(FakeAgent(_frames("Text.", meta=_final_meta(job=True, orders=["/progress"], **about))),
                          metadata={"chat_id": SAVED_CHAT, "message_id": "m1"})
     assert "chat:message:follow_ups" in {event["type"] for event in events} and _final_status(events) == line
 

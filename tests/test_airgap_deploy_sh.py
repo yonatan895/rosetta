@@ -236,7 +236,8 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
     [ "$n" -gt "${{OWUI_MOUNT_STALE:-0}}" ] || dir="$OWUI_MOUNT_STALE_DIR"
     while [ "$1" != "--" ]; do shift; done; shift
     [ "$1 $2 $3" = "python3 -I -c" ] || {{ echo "unexpected mount check: $*" >&2; exit 1; }}
-    exec python3 -I -c "$4" "$dir" ;;
+    code=$4; shift 5
+    exec python3 -I -c "$code" "$dir" "$@" ;;
   *'exec -i deploy/rag-openwebui '*)
     tee "${{OWUI_EXEC_STDIN:-/dev/null}}" >/dev/null
     [ "${{OWUI_EXEC_FAIL:-}}" != 1 ] || {{ echo 'FAIL: docs Pipe provisioning refused: x' >&2; exit 1; }}
@@ -4666,6 +4667,7 @@ def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
 
 
 def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
+    """Before that it puts the commands for tasks into the menu of the chat, from the file of this release alone."""
     from tests.test_systems_file import GOALS
 
     file = yaml.safe_load(GOALS.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem"))
@@ -4675,10 +4677,17 @@ def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_re
     env = {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
            "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
            "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), "FAKE_GOALS_TOKEN_B64": b64("Go5_-" * 8)}
-    r = _owui_deploy(tree, *env.items(), ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
+    stale = _stale_mount(tree, stale_reads=2, stale_file="goal_prompts.json")
+    (tree[0] / "stale-mount/docs_pipe.py").write_text(ZOS_PIPE)
+    r = _owui_deploy(tree, *env.items(), *stale, ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
     assert r.returncode != 0 and "rag-goals, is not Ready within 180s" in r.stderr and "enabled: false under goals" in r.stderr, r.stdout + r.stderr
     log = _helm_log(tree)
     assert log.index("deploy/rag-goals") > log.index("deploy/rag-mcp-ftp-test") > log.index("upgrade")
+    commands = (tree[0] / "charts/rosetta/files/openwebui/goal_prompts.json").read_bytes()
+    [mounted] = [one for one in yaml.safe_load_all((tree[0] / "dist/agent-rendered.yaml").read_text()) if one and one["metadata"]["name"] == "rag-openwebui-pipe"]
+    sha = hashlib.sha256(commands).hexdigest()
+    assert mounted["data"]["goal_prompts.json"].encode() == commands and mounted["metadata"]["annotations"]["rosetta/goal-prompts-sha256"] == sha
+    assert _mount_reads(tree) == 3 and re.search(rf"provision_prompts\.py\n[0-9a-f]{{64}}\n[0-9a-f]{{64}}\n{sha}\n", log)
 
 
 def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):

@@ -146,6 +146,8 @@ LLM_ANSWER_OUTPUT_CEILING
 LLM_BASE_URL
 LLM_EFFORT_TRANSPORT
 LLM_EXTRA_BODY
+LLM_GOAL_COMPACT_AT_TOKENS
+LLM_GOAL_WINDOW_TOKENS
 LLM_IMAGE_TOKEN_RESERVE
 LLM_LARGE_PROMPT_BUDGET_ENABLED
 LLM_LENGTH_RETRY_ENABLED
@@ -2167,11 +2169,15 @@ verify_openwebui_route() {
 # any installer runs. $1 = repository docs Pipe sha256.
 wait_openwebui_pipe_mount() {
     _want=$1
+    _names=""
+    _goals=$(goals_secret)  # the chart mounts the commands for tasks only with goals on
     for _f in charts/rosetta/files/openwebui/provision_pipe.py \
               charts/rosetta/files/openwebui/prompts.json \
-              charts/rosetta/files/openwebui/provision_prompts.py; do
+              charts/rosetta/files/openwebui/provision_prompts.py \
+              ${_goals:+charts/rosetta/files/openwebui/goal_prompts.json}; do
         _h=$(sha256sum "$_f" | awk '{print $1}')
         [ "${#_h}" -eq 64 ] || die "cannot hash the repository file $_f"
+        _names="$_names ${_f##*/}"
         _want="$_want
 $_h"
     done
@@ -2180,7 +2186,7 @@ $_h"
     case "$_wait$_poll" in *[!0-9]*|'') die "pipe mount wait overrides must be whole seconds" ;; esac
     [ "$_poll" -ge 1 ] || _poll=1
     _hash_py='import hashlib, sys
-for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_prompts.py"):
+for name in ["docs_pipe.py", *sys.argv[2:]]:
     try:
         with open(sys.argv[1] + "/" + name, "rb") as f:
             print("rosetta-pipe-sha", hashlib.sha256(f.read()).hexdigest())
@@ -2193,8 +2199,9 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
     while :; do
         # One capture of both streams: hashes are tagged lines, so a stderr warning
         # cannot spoil a read; a failed exec keeps kubectl's error (no key on the line).
+        # shellcheck disable=SC2086
         if _out=$($KC -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- \
-            python3 -I -c "$_hash_py" /opt/rosetta/openwebui 2>&1); then
+            python3 -I -c "$_hash_py" /opt/rosetta/openwebui $_names 2>&1); then
             _read=1
             _seen=$(printf '%s\n' "$_out" | sed -n 's/^rosetta-pipe-sha //p')
         else
@@ -2211,7 +2218,7 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
         [ -n "$_said" ] || { echo "==> waiting for the Open WebUI pod to see the new docs Pipe (ConfigMap mounts refresh about once a minute; up to $_wait s)"; _said=1; }
         sleep "$_poll"
     done
-    unset _f _h _want _wait _poll _hash_py _start _said _seen _waited _read _err _out
+    unset _f _h _names _goals _want _wait _poll _hash_py _start _said _seen _waited _read _err _out
 }
 
 # Install the docs Pipe via the hash-checked installer in the pod (ADR-0007 V2);
@@ -2243,8 +2250,8 @@ provision_openwebui_pipe() {
     unset _pipe_sha _key_b64
 }
 
-# Converge shared prompt templates (chat `/` commands) via the hash-checked
-# installer after the Pipe (whose mount wait covers prompts.json and this installer),
+# Converge shared prompt templates (chat `/` commands, with goals on also those for tasks) via the
+# hash-checked installer after the Pipe (whose mount wait covers the prompt files and this installer),
 # same admin key on stdin. A stale mount is refused and
 # an absent one fails the exec; nothing changes and a re-run converges.
 provision_openwebui_prompts() {
@@ -2253,15 +2260,18 @@ provision_openwebui_prompts() {
         die "cannot hash the repository shared prompts"
     _prompts_inst_sha=$(sha256sum charts/rosetta/files/openwebui/provision_prompts.py | awk '{print $1}') ||
         die "cannot hash the repository shared-prompt installer"
+    _goal_prompts_sha=""
+    [ -z "$(goals_secret)" ] || _goal_prompts_sha=$(sha256sum charts/rosetta/files/openwebui/goal_prompts.json | awk '{print $1}') ||
+        die "cannot hash the repository commands for tasks"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then
         echo "==> Notice: shared prompts NOT provisioned: Secret $OPENWEBUI_SECRET has no admin-api-key yet (see the docs Pipe notice above)."
-        unset _prompts_sha _prompts_inst_sha _key_b64
+        unset _prompts_sha _prompts_inst_sha _goal_prompts_sha _key_b64
         return 0
     fi
     printf '%s' "$_key_b64" | base64 -d 2>/dev/null |
         $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- \
-            python3 /opt/rosetta/openwebui/provision_prompts.py "$_prompts_sha" "$_prompts_inst_sha" ||
+            python3 /opt/rosetta/openwebui/provision_prompts.py "$_prompts_sha" "$_prompts_inst_sha" ${_goal_prompts_sha:+"$_goal_prompts_sha"} ||
         die "shared prompts were not provisioned in Open WebUI (see the installer refusal above; a mounted file that trails the release clears within a minute): re-run airgap:deploy"
-    unset _prompts_sha _prompts_inst_sha _key_b64
+    unset _prompts_sha _prompts_inst_sha _goal_prompts_sha _key_b64
 }

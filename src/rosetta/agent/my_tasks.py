@@ -47,12 +47,12 @@ class Mine:
     about: str = ""  # how the user's own words begin
 
 
-def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str, hebrew: bool = False) -> tuple[job_orders.Call, ...] | str | None:
+def order(message: str, systems: Sequence[str], programs: Collection[str], owner: str, goals: bool = False) -> tuple[job_orders.Call, ...] | str | None:
     """What to ask the connectors when the newest message is this order, for the user with the tag `owner`, who may order on `systems`; on
     `programs` of them programs are written. Nothing for a user who may order nowhere, and None for every other message."""
     lines = job_orders.said(message.splitlines())
     words = job_orders.plain(lines[0]) if len(lines) == 1 else ""
-    found = job_orders.taking(_FORM, systems).fullmatch("MY TASKS" if hebrew and _HEBREW.fullmatch(words) else words)
+    found = job_orders.taking(_FORM, systems).fullmatch("MY TASKS" if goals and (words == "/TASKS" or _HEBREW.fullmatch(words)) else words)
     if found is None:
         return None
     there = [one for one in systems if found["system"] in (None, one.upper(), bare(one))]

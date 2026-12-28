@@ -88,7 +88,8 @@ SCHEMA_KEYS = frozenset(("default", "minimum", "maximum", "exclusiveMinimum", "e
                          "minLength", "maxLength", "minItems", "maxItems", "pattern", "enum"))
 KIT_AGENTS = "images/devkit/agents/"
 PROMPT_FILES = ("images/devkit/agents/controller-notes.md",
-                "charts/rosetta/files/openwebui/prompts.json")  # and the instructions dir
+                "charts/rosetta/files/openwebui/prompts.json",
+                "charts/rosetta/files/openwebui/goal_prompts.json")  # and the instructions dir
 INSTRUCTIONS_DIR = "images/devkit/agents/instructions/"
 
 

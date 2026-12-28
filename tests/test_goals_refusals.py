@@ -18,7 +18,7 @@ from rosetta.goals.worker import DAY_S
 from rosetta.zos_jobs.connection import JobConnection
 from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.zosmf_session import ZosmfJobSession
-from tests.helpers_goals import Rig, Script, agree, call, line, said
+from tests.helpers_goals import Rig, Script, call, line, resume, said
 from tests.test_coding_loop import (  # noqa: F401  (fixtures)
     WRITTEN,
     Replies,
@@ -117,7 +117,7 @@ class Goal:
         run_service.mount(app, site.service())
         self.client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app))
         write = call("write_file", {"name": "REPORT", "text": "\n".join(WRITTEN["rexx"]("SUM"))})
-        self.lines = line(call("propose", SUMS)), line(text="I propose this."), line(write), line(text="Done.")
+        self.lines = line(call("plan", SUMS)), line(write), line(text="Done.")
 
     def worker(self):
         rig = Rig(self.folder, Script(*self.lines, second=(HELD_SUM,)), self.limits)
@@ -178,9 +178,8 @@ HELD_SUM = "```\ntest held one, held back\ninput:\n|40\n|2\noutput:\n|42\n```"
                                                                      - NO_REQUEST - NOT_OF_A_RUN)])
 def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, tmp_path, monkeypatch, what, kind):  # noqa: F811
     goal = Goal(site, tmp_path / "goal")
-    assert goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))[0] == "proposes"
     refusing, times, asked = Refusing(site, monkeypatch, what, kind), 1 if kind == "not authorized" or what == "logon" else 3, 0
-    for step in (agree, lambda rig: rig.order("answer", text="go on")):
+    for step in (lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"), resume):
         state, page = goal.says(step)
         sent, logons = refusing.since()
         assert logons <= 6
@@ -207,8 +206,7 @@ def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, t
 def test_a_system_that_gives_no_answer_for_an_hour_lets_the_task_wait_however_often_the_worker_starts_anew(site, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr("rosetta.goals.goal.SILENT_S", 600.0)
     goal = Goal(site, tmp_path / "goal", look_s=600.0)
-    goal.says(lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"))
-    for step in (agree, lambda rig: rig.order("answer", text="go on")):
+    for step in (lambda rig: rig.order("new", text="Add the numbers in IN.", system="SYSA"), resume):
         if site.z:
             site.z.logon = (503, 8, 99)
         else:

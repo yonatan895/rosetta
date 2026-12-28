@@ -498,6 +498,7 @@ def test_instruction_files_report_prompt_bytes(tmp_path):
     head = {"images/devkit/agents/instructions/search.md": "Search first, then read.\n",
             "charts/app/files/notes.json": "{}\n",
             "charts/rosetta/files/openwebui/prompts.json": "[]\n",
+            "charts/rosetta/files/openwebui/goal_prompts.json": "[]\n",
             "images/devkit/agents/instructions/habits.md": "Keep notes.\n",
             "images/devkit/agents/controller-notes.md": "Read the notes.\n"}
     changes = diff(tmp_path, base, head)
@@ -506,9 +507,10 @@ def test_instruction_files_report_prompt_bytes(tmp_path):
         ("added", "prompt-file", "images/devkit/agents/instructions/habits.md"),
         ("added", "prompt-file", "images/devkit/agents/controller-notes.md"),
         ("added", "prompt-file", "charts/rosetta/files/openwebui/prompts.json"),
+        ("added", "prompt-file", "charts/rosetta/files/openwebui/goal_prompts.json"),
     }
     assert sorted(c.new.split(" (")[0] for c in changes) == [
-        "prompt bytes added", "prompt bytes added", "prompt bytes added", "prompt bytes changed"]
+        *["prompt bytes added"] * 4, "prompt bytes changed"]
 
 
 # --- Report and gate -------------------------------------------------------------------------

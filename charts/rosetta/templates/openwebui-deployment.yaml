@@ -354,6 +354,11 @@ spec:
             - name: RAG_ZOS_JOBS
               value: "true"
             {{- end }}
+            {{- if include "rosetta.goals" . }}
+            # Goals (ADR-0029): the docs Pipe passes /context on to the agent where it is for a task.
+            - name: RAG_GOALS
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if eq (toString (dig "agent" "STATE_OF_PLAY_ENABLED" false (.Values.tunables | default dict))) "true" }}
             # State of play (docs/agent.md#state-of-play): a message "State of play" asks
