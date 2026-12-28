@@ -4829,7 +4829,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-27 Goals start at once and are steered with slash commands (proposed 2026-12-27)
+## 2026-12-27 Goals start at once and are steered with slash commands (accepted 2026-12-28)
 
 - With the `goals` block, `/goal` starts the work without a yes, and `/steer`, `/stop` and `/resume` guide it. It can end in a report ([details](agent.md#goals)).
 - `/context` shows [how full its context is](agent.md#goals-context). Tokens from the model server's cache count a tenth of the limit.
@@ -4838,7 +4838,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-27 A goal fetches a file once, off by default (proposed 2026-12-27)
+## 2026-12-27 A goal fetches a file once, off by default (accepted 2026-12-28)
 
 - With `keep_reads: true` in the `goals` block of the systems file a task looks again at [what it has read](agent.md#goals-kept-reads) without a new transfer.
 - `model` there names the model for tasks, and `task_window` in the models file how much of its window a task uses. Read first [what that costs](deploy.md#goals).

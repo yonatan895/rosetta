@@ -2938,7 +2938,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
   Do this, or change `prefix`, only while no program is at work. Otherwise nobody deletes what its runs left on z/OS.
 
 <a id="goals"></a>
-**A worker that reaches a goal by itself** (proposed 2026-12-26, the start without a yes on 2026-12-27, [ADR-0029](adr/0029-goals.md)). Off without a `goals` block in the systems file. A user writes `/goal` and what they want; the worker
+**A worker that reaches a goal by itself** (proposed 2026-12-26, the start without a yes accepted 2026-12-28, [ADR-0029](adr/0029-goals.md)). Off without a `goals` block in the systems file. A user writes `/goal` and what they want; the worker
 reads, writes programs, runs and corrects them at once, and ends in a report or in tested programs. **Nobody agrees to a program before it runs,** so turn it on only where the test system bears what the user of the jobs may do. What users write and read is in [the agent's contract](agent.md#goals). No real model and no real z/OS system has run it.
 
 1. **Set up [programs](#zos-programs) first,** up to a self-test that passes. The worker has its programs run by the connectors that have them, for the same groups. No other namespace with goals may use
@@ -2957,10 +2957,10 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
      enabled: true
      secret: rosetta-goals
    ```
-   - `keep_reads: true` (off without it; proposed 2026-12-27) keeps [what a task reads of a file](agent.md#goals-kept-reads) with the task, up to 1,000,000 characters of a file and 10,000,000 of a task, so that it is fetched
+   - `keep_reads: true` (off without it; accepted 2026-12-28) keeps [what a task reads of a file](agent.md#goals-kept-reads) with the task, up to 1,000,000 characters of a file and 10,000,000 of a task, so that it is fetched
      once. Whole files of the site then lie on the claim. When it is off again, nothing new is kept; what is there goes with its task.
-   - `model: ID` (proposed 2026-12-27) names the model of the [models file](#models-file) that works on tasks. Without it, the first enabled one.
-   - How much of its window a task uses is set for each model (proposed 2026-12-27): `task_window` in the models file, or `LLM_GOAL_WINDOW_TOKENS`. Every request carries the whole conversation, so with more each step takes longer and the
+   - `model: ID` (accepted 2026-12-28) names the model of the [models file](#models-file) that works on tasks. Without it, the first enabled one.
+   - How much of its window a task uses is set for each model (accepted 2026-12-28): `task_window` in the models file, or `LLM_GOAL_WINDOW_TOKENS`. Every request carries the whole conversation, so with more each step takes longer and the
      20,000,000 tokens of a task are used up sooner; what comes from the model server's [cache](#goals-cache) counts a tenth. Nothing above 262,144 has been measured. The conversation is made shorter as late as it can be, or at `task_compact_at`. A task goes on under another model, also with a smaller window.
 4. Run `airgap:validate`, then `airgap:deploy`. New are the pod `rag-goals` and its claim `rag-goals-data` of 5 GiB, and in the chat eight commands in the menu that opens at a slash ([shared prompts](#owui-shared-prompts)).
 5. **Look at its log.** No task goes on before the model server gave a tool call and took its result. Until then the worker asks it every minute, and the tasks say on their pages what is wrong and since when.
@@ -2975,7 +2975,7 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
    | `null` | No answer came that can be read; perhaps the pod does not reach it |
 
 <a id="goals-cache"></a>
-- **How much comes from the cache** (proposed 2026-12-27) shows whether a long task is cheap. vLLM must run with prefix caching on. For the whole server, all its users together, divide what its counters `vllm:prefix_cache_hits` and
+- **How much comes from the cache** (accepted 2026-12-28) shows whether a long task is cheap. vLLM must run with prefix caching on. For the whole server, all its users together, divide what its counters `vllm:prefix_cache_hits` and
   `vllm:prefix_cache_queries` (at `/metrics`, often with `_total` behind the name) gained over the same time. For one task `/context` shows it, if vLLM was started with `--enable-prompt-tokens-details`. Some versions leave the count out all
   the same, or leave out a 0.
 - **What it reads** is what the chat's [live tools](#live-tools) may read; without them it has the manuals alone. Where the namespace refuses all traffic by default, `rag-goals` needs the ways out that `rag-agent` has.

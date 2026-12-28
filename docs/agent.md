@@ -2246,7 +2246,7 @@ The last chunk of an answer from the worker of the goals has `goal` beside `job`
 <a id="goals"></a>
 ### A goal that Rosetta reaches by itself
 
-**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md); the start without a yes and the commands on 2026-12-27); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)).
+**Status:** built, off, proposed ([ADR-0029](adr/0029-goals.md); the start without a yes and the commands accepted 2026-12-28); no real model and no real z/OS system has run it. On only where the systems file has a `goals` block ([set-up](deploy.md#goals)).
 **Decision owners:** `agent/goal_orders.py` (the commands, what a message under a page means, and the agent's texts), `src/rosetta/goals/` (the work, its texts and its limits). **Evidence:** [from the chat to the
 worker](../tests/test_goals_chat.py), [the loop and what must hold](../tests/test_goals.py).
 
@@ -2291,16 +2291,16 @@ more than 133 characters fails its test, where its end was cut off before and no
 - **Long reads of GitLab** (proposed): a goal works only with what it was shown. So a list, a discussion or a merge request comes in whole rows, comments or files, as many as fit, and under them stands where the
   next ones start. One long text is cut where it says so, and beside other calls of a reply it says that alone it shows more.
 <a id="goals-kept-reads"></a>
-- **A file is fetched once** (`goals.keep_reads`, off; proposed 2026-12-27, `goals/copies.py`): a data set or member, a program, a GitLab file, and the log of a job that has ended stay with the task as far as they came. A long one
+- **A file is fetched once** (`goals.keep_reads`, off; accepted 2026-12-28, `goals/copies.py`): a data set or member, a program, a GitLab file, and the log of a job that has ended stay with the task as far as they came. A long one
   first shows a part; the same tool with `find` or `from_line` then answers without a new read, with the checks of a read and the time of the copy. It is read anew with `fresh`, after a read that failed and, if of z/OS, after each test run.
   What other tasks and people change is not noticed. Lists, states and searches are never kept.
-- **A conversation that gets full is compacted** (proposed 2026-12-27, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
+- **A conversation that gets full is compacted** (accepted 2026-12-28, `goals/limits.py`, `goals/loop.py`): at 174,175 tokens of a window of 262,144. The newest steps stay word for word, up to 40,000 tokens. Around them stand
   what code knows (the plan and whether it passed, the files, the last findings, open questions, the report, the list of reads, the user's words) and the model's own summary, marked as unchecked. What the user wrote since the
   last reply, also during the compaction, stands apart at the end. If the model then twice only reads again what it had read, the task ends and says so.
 <a id="goals-context"></a>
-- **`/context`** (proposed 2026-12-27, `goals/context.py`) asks no model. The size is what the server counted of the newest request; until it has counted one since the last compaction, an estimate that says so. Nobody counts the parts, so they
+- **`/context`** (accepted 2026-12-28, `goals/context.py`) asks no model. The size is what the server counted of the newest request; until it has counted one since the last compaction, an estimate that says so. Nobody counts the parts, so they
   are estimates scaled to that size. Words and order are those of the answer for a [chat](#context-command). Who may not see what a task read sees no sizes.
-- **Tokens of a task** (proposed 2026-12-27, `goals/loop.py`): the limit of 20,000,000 counts what was sent and written, and of what came from the model server's cache a tenth. Where the server does not say how much that was, all counts in
+- **Tokens of a task** (accepted 2026-12-28, `goals/loop.py`): the limit of 20,000,000 counts what was sent and written, and of what came from the model server's cache a tenth. Where the server does not say how much that was, all counts in
   full, and `/context` says so. Where it says so only for some requests, the share is "at least" ([how an operator sees it](deploy.md#goals-cache)).
 - **With which account it reads:** a task keeps the [account](#several-zos-systems) with which it began and does not go on when its user may no longer use that one. On another system it reads with the account that
   the user named, or asks, and it does not go on once its user has that system only with a different one.

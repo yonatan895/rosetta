@@ -1,4 +1,4 @@
-"""Every text of a goal for the model and for its user (ADR-0029; proposed texts, those of the work without a yes and of the commands on 2026-12-27)."""
+"""Every text of a goal for the model and for its user (ADR-0029; proposed texts, those of the work without a yes and of the commands accepted 2026-12-28)."""
 
 from __future__ import annotations
 
@@ -191,7 +191,7 @@ LAST: Final = ("No more calls are possible now: {why}. Write for the user what i
 CUT: Final = "Your last reply was cut at the length limit, so nothing of it was taken. Write it again, shorter, with one file in a reply."
 EMPTY: Final = "Your last reply held neither a call nor words for the user. Call a tool, or write to the user."
 
-# Of a compaction (proposed 2026-12-27)
+# Of a compaction (accepted 2026-12-28)
 
 SUM_UP: Final = """\
 This conversation is nearly full, and you go on in a shorter one. Code puts into it by itself the user's words, the plan, the files as they are, the
@@ -420,7 +420,7 @@ WHY_ENDED: Final = {
     "hand_ins": "It ended because the model handed in as often as it may after one word of yours, and a test failed each time."}
 IN_PARTS: Final = ("The task went on with a model that can hold less at once, so a part of what the model had read and tried before is only in the list of its steps. "
                    "The plan, the files and the test runs are all there.")
-# The answer to /context, in the words and the order of the docs Pipe's answer for an ordinary chat (proposed 2026-12-27)
+# The answer to /context, in the words and the order of the docs Pipe's answer for an ordinary chat (accepted 2026-12-28)
 CONTEXT_MODEL: Final = "Model: {model}{effort}"
 CONTEXT_EFFORT: Final = ", effort {effort}"
 CONTEXT_SIZE: Final = "Context: {now} of {window} tokens ({share} %)"

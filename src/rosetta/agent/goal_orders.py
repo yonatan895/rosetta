@@ -80,7 +80,7 @@ _OF_THE_TASK: Final = re.compile(
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
 _ITEM: Final = re.compile(r"\s*(?:(?:[-*>]|\d+\.)\s+)?")
 
-# proposed 2026-12-27, as every text below
+# accepted 2026-12-28, as every text below
 HELP: Final = (
     "**Rosetta works on a task by itself until it is done.** It reads the manuals and the systems, writes programs and runs them on {systems}, and ends "
     "in a report or in tested programs. Nobody has to agree to anything first, and you can write to it at any time:\n\n"

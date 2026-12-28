@@ -72,7 +72,7 @@
      source gives none). The JES FTP listing carries no timestamp, so
      `job_status` has `observed_at=null` and is presented "as of
      `acquired_at`". Observations are never cached across requests, so
-     staleness is only ever the age shown by `acquired_at`. *Proposed 2026-12-27:* a goal
+     staleness is only ever the age shown by `acquired_at`. *Accepted 2026-12-28:* a goal
      may keep a file with its task ([ADR-0029](0029-goals.md), decision 11); each look shows that age.
   6. **Outcomes.** `complete`, `truncated` (byte cap hit), `partial` (part of
      the plan or listing missing), `not_found`, `unavailable`

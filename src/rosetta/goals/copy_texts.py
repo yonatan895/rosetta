@@ -1,4 +1,4 @@
-"""The words about what was read once and is kept with its goal (goals/copies.py), for the model and for its user. Proposed 2026-12-27, and used only where
+"""The words about what was read once and is kept with its goal (goals/copies.py), for the model and for its user. Accepted 2026-12-28, and used only where
 the key keep_reads is on. They do not stand in `texts`, because the door takes no word that stands there for a secret: there they would change what it
 hides where the key is off.
 """
