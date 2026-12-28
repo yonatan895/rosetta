@@ -56,7 +56,7 @@ from rosetta.agent.answer import (
     spl_mode_applies,
     verification_state_for,
 )
-from rosetta.agent.answer_tools import STOP_SENTENCES, ToolLedger
+from rosetta.agent.answer_tools import NOT_MADE_START, STOP_SENTENCES, ToolLedger
 from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
@@ -1316,6 +1316,12 @@ _BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
     re.MULTILINE)
 
 
+# The ledger's line on requests that were not carried out, whatever its reasons: with the line end before it
+# below another line, else, where it opens a paragraph, with those after it.
+_NOT_MADE: Final = rf"{re.escape(NOT_MADE_START)}[0-9]+\. Reasons: [^\r\n]*"
+_NOT_MADE_IN_HISTORY: Final = re.compile(
+    rf"(?<=[^\r\n])\r?\n{_NOT_MADE}(?=\r?\n|\Z)|^{_NOT_MADE}(?:(?:\r?\n){{1,2}}|\Z)", re.MULTILINE)
+
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
 # line a loop that ends on a planning reply it cannot parse states, which a prompt holds in its place.
 _PLAN_LENGTH_STOP: Final = f"The investigation ended early: {STOP_SENTENCES['plan_length']}."
@@ -1328,8 +1334,9 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
-    words alone (WORD_SEARCH_ONLY_LINE), on code that did not change (SAME_CODE_LINE) or on
-    identifiers that are not in the manuals (`not_filed.LINE_PATTERN`), which say nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
+    words alone (WORD_SEARCH_ONLY_LINE), on code that did not change (SAME_CODE_LINE), on
+    identifiers that are not in the manuals (`not_filed.LINE_PATTERN`) or on requests of the model that were
+    not carried out (NOT_MADE_START), which say nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
@@ -1354,6 +1361,10 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
             if any(line in content for line in (
                     WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, not_filed.LINE_START)):
                 content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
+                if not content.strip():
+                    continue
+            if NOT_MADE_START in content:
+                content = _NOT_MADE_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
             if _PLAN_LENGTH_STOP in content:

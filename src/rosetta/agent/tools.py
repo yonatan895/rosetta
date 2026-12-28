@@ -22,6 +22,7 @@ from rosetta.agent.gitlab_tool import (
     GitLabIssues,
     GitLabMerge,
     GitLabObservation,
+    GitLabProjects,
     GitLabRows,
     gitlab_request,
 )
@@ -358,6 +359,20 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'get_merge_request_diffs takes "project" and "iid", the merge request\'s number without quotes, and optionally '
         '"start", a whole number from 0.'
+    )),
+    "list_projects": ToolRecord(partial(gitlab_request, "list_projects"), GitLabProjects, unsent=_UNCHECKED, chat_only=(
+        ", or finish when nothing tells them apart, so that the answer asks which one is meant"
+    ), line=(
+        "- list_projects: finds GitLab projects by name, among those that can be read here: exact path, name, beginning of the "
+        "description, default branch, last activity and whether it is archived. Those with the words in their name stand first, "
+        'then the last active. Arguments: {"search": "<one or two words of the name, for example payroll>"}, optionally "start": '
+        '<number> for the next projects; without "search" it lists every project that can be read. Use it when the query means a '
+        "project or repository without its exact path. A project is found when its name, the last part of its path or its "
+        "description holds every word, also as a part of a longer word; the names of its groups are not searched. The path of a "
+        "project it shows counts as named. When several fit, take the one that the query fits best, or finish when nothing tells "
+        "them apart, so that the answer asks which one is meant."
+    ), usage=(
+        'list_projects takes "search", a plain text of 2 to 200 characters, and "start", a whole number from 0, both optional.'
     )),
     "manuals_search": ToolRecord(_query, None, line=(
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "

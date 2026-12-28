@@ -724,6 +724,7 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     assert {k: v for k, v in root.attributes.items() if k.startswith("rag.tool_research")} == {
         "rag.tool_research_steps": 2, "rag.tool_research_calls": 2,
         "rag.tool_research_searches": 0, "rag.tool_research_stop_reason": stop,
+        **({"rag.tool_research_refused": 1} if stop == "invalid_arguments" else {}),
     }
     assert root.attributes["rag.select_reason"] == "tool_research"
     steps = [dict(s.attributes) for s in spans if s.name == "answer.tool_step"]
@@ -789,7 +790,7 @@ def test_tool_research_search_hides_the_query_from_spans_logs_metrics_and_feedba
         "rag.tool_research_steps": 2 if stop == "model_done" else 1,
         "rag.tool_research_calls": 0,
         "rag.tool_research_searches": 0 if refused else 1,
-        "rag.tool_research_stop_reason": stop,
+        "rag.tool_research_stop_reason": stop, **({"rag.tool_research_refused": 1} if refused else {}),
     }
     made = {"rag.tool_step": 1, "rag.tool_step_action": "tool", "rag.tool_step_source": "manuals",
             "rag.tool_step_outcome": "complete", "rag.tool_step_hits": 1 + new,

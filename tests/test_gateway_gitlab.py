@@ -1790,7 +1790,7 @@ _TEAM_SCHEMAS_SHA256 = "6210852692627029"
 def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either_mode(
     tmp_path: Path, mode: str, caplog: pytest.LogCaptureFixture,
 ):
-    """Kills: the agent offered another of the team's tools (projects), read_job_log's tail, a list
+    """Kills: the agent offered another of the team's tools (a project's facts), read_job_log's tail, a list
     of a whole tree or system notes left to the model, the team's
     schemas changed with the agent's, or the agent's secret replacing the caller mode."""
     fake = FakeGitLab()
@@ -1810,6 +1810,7 @@ def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either
         "list_merge_requests": {"project", "search", "state", "target_branch", "commit", "order_by", "start"},
         "get_merge_request": {"project", "iid"},
         "get_merge_request_diffs": {"project", "iid", "start"},
+        "list_projects": {"search", "start"},
     }
     team = {"Authorization": f"Bearer {BEARER if mode == 'bearer' else _user_token()}"}
     teams = _tools(gateway.app, team)
@@ -1823,7 +1824,7 @@ def test_the_agent_caller_is_served_its_tools_with_exact_arguments_beside_either
         "service:rag-agent", common.tag_hash(TAG), "ok")
     refused = _post(gateway.app, [_call("read_job_log", project="team/app", job_id=41, tail_bytes=1024),
                                   _call("list_repository_tree", project="team/app", recursive=True),
-                                  _call("list_projects")], _agent_headers())
+                                  _call("get_project", project="team/app")], _agent_headers())
     assert [_error(reply.json()["result"])["code"] for reply in refused[:2]] == ["invalid_arguments"] * 2
     assert refused[2].json()["error"]["message"] == "unknown tool"
     assert [path for path in fake.paths() if "/projects/7/" in path] == ["/api/v4/projects/7/jobs/41/trace"]
@@ -1893,6 +1894,51 @@ def test_the_agent_is_given_no_confidential_issue_no_internal_comment_and_no_add
     listed, whole, comments = (json.dumps(_body(_run(team, name, project="team/app", **args), name)) for name, args in (
         ("list_issues", {}), ("get_issue", {"iid": 11}), ("list_issue_notes", {"iid": 11})))
     assert '"iid": 11' in listed and UPSTREAM_CANARY in whole and "said 3 by c@example.test" in comments
+
+
+def test_the_agent_finds_a_permitted_project_by_its_name_and_never_another(tmp_path: Path):
+    """Kills: a project outside the allowlist that GitLab sends along, a permitted one the search does not find
+    called found, an address or a secret in a description, an archived project that does not say so, one found
+    by its description before those of that name, and a list that ends without a word."""
+    def one(path: str, day: str, **more: object) -> dict[str, object]:
+        return {**PROJECT, "path_with_namespace": path, "name": path.rpartition("/")[2], "last_activity_at": f"2026-{day}T00:00:00Z", **more}
+
+    def find(**arguments: object) -> dict[str, object]:
+        return _post(gateway.app, [_call("list_projects", **arguments)], _agent_headers())[0].json()["result"]
+
+    def paths(**arguments: object) -> list[str]:
+        return [row["project"] for row in _body(find(**arguments), "list_projects")["rows"]]  # type: ignore[index,attr-defined]
+
+    fake, group = FakeGitLab(), "/api/v4/groups/team/projects"
+    fake.routes[group] = httpx2.Response(200, json=[
+        one("team/ops/tools", "12-20", description=f"{SECRET_LINE}\nHelps payroll, ask bob@example.test {'x' * 300}"),
+        one("elsewhere/payroll", "12-19"), one("team/payroll-old", "01-02", archived=True), one("team/payroll", "12-01")])
+    gateway = _agent_gateway(tmp_path, fake)
+    rows = _body(find(search="payroll"), "list_projects")["rows"]
+    assert rows[0] == {"at": 0, "project": "team/payroll", "name": "payroll", "description": "d", "default_branch": "main",  # type: ignore[index]
+                       "last_activity_at": "2026-12-01T00:00:00Z", "archived": False}
+    assert [(row["project"], row["archived"]) for row in rows] == [  # type: ignore[index,attr-defined]
+        ("team/payroll", False), ("team/payroll-old", True), ("team/ops/tools", False)]
+    text = rows[2]["description"]  # type: ignore[index]
+    assert "[e-mail address]" in text and SECRET_LINE not in text and "\n" not in text and text.endswith("x ...") and len(text) == 204
+    asked = next(request for request in fake.requests if request.url.path == group)
+    assert dict(asked.url.params) == {"search": "payroll", "include_subgroups": "true", "with_shared": "false",
+                                      "order_by": "last_activity_at", "sort": "desc", "per_page": "100", "page": "1"}
+    # A single permitted project is matched here, as GitLab does it: every word of three letters, in any case.
+    fake.routes[group] = httpx2.Response(200, json=[])
+    fake.routes["/api/v4/projects/solo%2Ftool"] = httpx2.Response(200, json=one("solo/tool", "12-01", name="Pay Roll", description="JCL"))
+    for words, found in (("TOO", 1), ("roll of pay", 1), ("jcl", 1), ("solo", 0), ("pay jcl", 0), ("to", 0)):
+        assert paths(search=words) == ["solo/tool"] * found, words
+    del fake.routes[group], fake.routes["/api/v4/projects/solo%2Ftool"]  # the token sees neither
+    assert paths(search="payroll") == []
+    fake.routes[group] = httpx2.Response(503)
+    assert _error(find(search="payroll"))["code"] == "upstream_unavailable"  # and not an empty list
+    fake.routes[group] = httpx2.Response(200, json=[one(f"team/p{n}", "12-01") for n in range(100)], headers={"x-next-page": "2"})
+    first = _split(find(), "list_projects")
+    shown = len(json.loads(first[0])["rows"])
+    assert 0 < shown < 100 and first[1] == _more("list_projects", "projects", shown, f"{100 - shown} ")
+    last = _split(find(start=99), "list_projects")
+    assert [row["project"] for row in json.loads(last[0])["rows"]] == ["team/p99"] and "more projects exist past start=99" in str(last[1])
 
 
 def test_the_agent_finds_what_changed_before_a_time_and_each_cut_file_of_a_merge_request_says_so(tmp_path: Path):

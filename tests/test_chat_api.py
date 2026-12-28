@@ -2485,7 +2485,8 @@ def test_tool_research_a_bad_action_stops_the_loop_with_no_bridge_request_and_no
         f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n"
         f"The investigation ended early: {sentence}.\n\nFollow the")
     assert final["tool_research"] == {
-        "stop_reason": stop, "steps": 1, "source_calls": 1, "searches": 0}
+        "stop_reason": stop, "steps": 1, "source_calls": 1, "searches": 0,
+        **({} if stop == "malformed_reply" else {"refused_reads": 1})}
     assert len(final["observations"]) == 1 and len(_tool_audits(caplog)) == 1
     assert _TOOL_CANARY not in text + json.dumps(final) + caplog.text
     assert tools.feedback.records == []
@@ -3669,7 +3670,9 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
     frames = [f["choices"][0] for f in answer_frames(res.text) if f["choices"]]
     text = "".join(f.get("delta", {}).get("content") or "" for f in frames)
     assert text.startswith(
-        f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n{_search_line(2, 2, 1, 1)}\n\n")
+        f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n{_search_line(2, 2, 1, 1)}\n"
+        "Requests by the model that were not carried out: 1. Reasons: the model asked for a read with arguments that are "
+        "not permitted (1).\n\n")
     assert frames[-1]["tool_research"] == {
         "stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1, "refused_reads": 1}
     assert _retrs(searching) == ["RETR 'BIG.DATA.SET'"]
@@ -3956,10 +3959,10 @@ def test_the_read_secret_revoked_stops_the_ordinary_read_and_not_a_read_in_the_m
     assert mode_turn(asked, '{"done": true}')["source_calls"] == 2
     assert _retrs(searching) == ["RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"]
     monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search",))
-    assert mode_turn(asked) == {"stop_reason": "unknown_tool", "steps": 1, "source_calls": 0, "searches": 0}
+    assert mode_turn(asked) == {"stop_reason": "unknown_tool", "steps": 1, "source_calls": 0, "searches": 0, "refused_reads": 1}
     monkeypatch.setattr(app_mod, "tool_catalogue", _BOTH)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
-    assert mode_turn(asked) == {"stop_reason": "unknown_tool", "steps": 1, "source_calls": 0, "searches": 0}
+    assert mode_turn(asked) == {"stop_reason": "unknown_tool", "steps": 1, "source_calls": 0, "searches": 0, "refused_reads": 1}
     assert len(_retrs(searching)) == 2
 
 
@@ -4104,7 +4107,8 @@ def test_tool_research_a_search_with_scope_keys_or_outside_the_screens_is_refuse
     assert len(searching.plans) == 1 and _tool_audits(caplog) == []
     assert text.startswith(f"The investigation ended early: {sentence}.\n\nFollow the")
     assert final["tool_research"] == {
-        "stop_reason": stop, "steps": 1, "source_calls": 0, "searches": 0}
+        "stop_reason": stop, "steps": 1, "source_calls": 0, "searches": 0,
+        **({} if stop == "malformed_reply" else {"refused_reads": 1})}
     assert _TOOL_CANARY not in text + json.dumps(final) + caplog.text
 
 
@@ -4124,7 +4128,7 @@ def test_tool_research_two_searches_per_answer_then_the_fixed_stop_and_a_repeat_
         f"{_search_line(3, 1, 1, 1)}\nThe investigation ended early: the limit on follow-up "
         "searches of the manuals was reached.\n\nFollow the")
     assert final["tool_research"] == {
-        "stop_reason": "search_limit", "steps": 3, "source_calls": 1, "searches": 2}
+        "stop_reason": "search_limit", "steps": 3, "source_calls": 1, "searches": 2, "refused_reads": 1}
     assert len(final["observations"]) == 1 and final["feedback_suppressed"] is True
 
     searching.mock_search.calls.clear()
@@ -4135,7 +4139,7 @@ def test_tool_research_two_searches_per_answer_then_the_fixed_stop_and_a_repeat_
     assert ("The investigation ended early: the model asked for a manuals search that had "
             "already been made.\n\n") in text
     assert final["tool_research"] == {
-        "stop_reason": "duplicate_query", "steps": 2, "source_calls": 0, "searches": 1}
+        "stop_reason": "duplicate_query", "steps": 2, "source_calls": 0, "searches": 1, "refused_reads": 1}
 
 
 @pytest.mark.parametrize(("window", "packed"), [(16384, 0), (None, 3)])
@@ -4225,7 +4229,7 @@ def test_tool_research_searches_add_no_more_excerpts_than_research_mode_would_pa
         "limit on excerpts that follow-up searches of the manuals can add was reached."
         "\n\nFollow the")
     assert final["tool_research"] == {
-        "stop_reason": "packed_cap", "steps": 2, "source_calls": 0, "searches": 1}
+        "stop_reason": "packed_cap", "steps": 2, "source_calls": 0, "searches": 1, "refused_reads": 1}
     # At the cap the second planning prompt offered the read only; this model asked for the
     # search anyway.
     before, after = (plan[1].content for plan in searching.plans)

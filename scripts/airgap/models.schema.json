@@ -383,7 +383,8 @@
         "list_commits",
         "list_merge_requests",
         "get_merge_request",
-        "get_merge_request_diffs"
+        "get_merge_request_diffs",
+        "list_projects"
        ]
       }
      },

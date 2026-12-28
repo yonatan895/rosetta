@@ -21,6 +21,7 @@ import httpx2
 import pytest
 
 from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.coding_loop.agreement import AgreedTest
@@ -334,6 +335,71 @@ def test_a_goal_reads_a_list_that_goes_on_to_its_end_with_nothing_lost_or_twice(
                     if tool in ("get_merge_request_diffs", "search_code") or n % 6 and (tool == "list_issues" or n % 11)]
     assert "answer is written" not in rig.sources.about(tool)
     assert all(len(re.findall(r"end \d+\.", one)) == 1 or conservative_tokens(one) <= Limits().one_result // 3 for one in told)  # as every read
+
+
+def test_a_goal_reads_a_project_once_it_was_found_and_never_one_the_model_supposes(tmp_path: Path) -> None:
+    """Nor one whose path stands in its own words: in a reply, or in a search that found nothing."""
+    from tests.test_answer_tools import _GitLab
+
+    gl = _GitLab(tmp_path)
+    group = "/api/v4/groups/team/projects"
+    found = gl.fake.routes[group]
+    gl.fake.routes[group] = lambda asked: found if asked.url.params["search"] == "app" else httpx2.Response(200, json=[])
+    asyncio.run(gl.start())
+
+    def read(path: str) -> dict[str, Any]:
+        return call("read_file", {"project": path, "file_path": "ci/build.yml"})
+
+    rig = Rig(tmp_path, Script(
+        line(read("team/payroll"), text="It is team/payroll."), line(call("list_projects", {"search": "team/payroll"})), line(read("team/payroll")),
+        line(call("list_projects", {"search": "app"})), line(read("team/app")), line(text="That is all.")),
+        clients=LiveClients(gitlab=gl.client, schemas=gl.schemas), catalogue=("read_file", "list_projects"),  # type: ignore[arg-type]
+        gitlab_tool_groups="ops")
+    rig.play(new)
+    first, none, second, projects, file = tool_texts(rig)
+    assert first == second == texts.WHICH_PROJECT and "No project found." in none
+    assert '"project": "team/app"' in projects and "BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file)" in file
+    assert not any("payroll" in path for path in gl.fake.paths())
+    assert rig.sources.about("list_projects").endswith("When several fit, take the one that the query fits best.")  # a goal has no answer to ask in
+
+
+def test_no_word_of_the_model_names_a_project_to_a_goal_whatever_field_it_stands_in(tmp_path: Path) -> None:
+    """Nor in a file, a proposal, a reply, or the note that begins a new conversation."""
+    from tests.test_answer_tools import _GitLab, words_of_the_model
+
+    gl, path = _GitLab(tmp_path), "team/payroll"
+    gl.fake.routes["/api/v4/projects/7/issues"] = httpx2.Response(200, json=[])
+    asyncio.run(gl.start())
+    ways = [*(call(tool, args) for tool, args in words_of_the_model(path)), call("write_file", {"name": path, "text": "x"}),
+            call("write_file", {"name": "RUN", "text": path}), call("run_test", {"test": path}),
+            call("propose", {**PROPOSAL, "tests": [{**PROPOSAL["tests"][0], "rests_on": [path]}, PROPOSAL["tests"][1]]})]
+    supposed = [line(call("read_file", {"project": path, "file_path": f"ci/{n}.yml"})) for n in range(len(ways) + 1)]
+    steps = iter([line(call("list_projects", {"search": "app"})),
+                  *(one for way, then in zip(ways, supposed, strict=False) for one in (line(way, text=f"It is {path}."), then)),
+                  line(call("list_projects", {"start": 0}), size=200_000), supposed[-1],
+                  line(call("read_file", {"project": "team/app", "file_path": "ci/build.yml"}))])
+    rig = Rig(tmp_path, Script(lambda: next(steps, line(text="That is all.")), note=f"It is {path}."),
+              clients=LiveClients(gitlab=gl.client, schemas=gl.schemas), catalogue=tuple(gl.schemas), gitlab_tool_groups="ops")  # type: ignore[arg-type]
+    rig.play(new)
+    rows = rig.rows()
+    asked = {one["id"]: json.loads(one["function"]["arguments"]) for body in of(rows, "message") for one in body.get("tool_calls") or ()}
+    told = {asked[body["tool_call_id"]].get("file_path"): body["content"] for body in of(rows, "message")
+            if body["role"] == "tool" and asked[body["tool_call_id"]].get("project") == path}
+    assert [way["function"] for n, way in enumerate(ways) if told[f"ci/{n}.yml"] != texts.WHICH_PROJECT] == []
+    assert told[f"ci/{len(ways)}.yml"] == texts.WHICH_PROJECT and len(of(rows, "start")) == 2
+    assert not any("/projects/team%2Fpayroll" in one for one in gl.fake.paths())
+    assert "BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file)" in tool_texts(rig)[-1]  # the one found before the new conversation
+
+
+def test_the_site_map_names_a_project_to_a_goal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_answer_tools import _GitLab
+
+    monkeypatch.setattr(Guidance, "map_section", lambda *_: "Night jobs stand in team/app.")
+    asyncio.run((gl := _GitLab(tmp_path)).start())
+    rig = Rig(tmp_path, Script(line(call("read_file", {"project": "team/app", "file_path": "ci/build.yml"})), line(text="That is all.")),
+              clients=LiveClients(gitlab=gl.client, schemas=gl.schemas), catalogue=("read_file", "list_projects"), gitlab_tool_groups="ops")  # type: ignore[arg-type]
+    rig.play(new)
+    assert "BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file)" in tool_texts(rig)[0]
 
 
 def test_a_goal_is_told_how_to_get_the_rest_of_one_long_text(tmp_path: Path) -> None:

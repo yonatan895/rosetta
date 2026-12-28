@@ -134,8 +134,8 @@ ledgers of earlier answers state, and never their text. So a follow-up can name 
   read. A data set on this list counts as named, with any member of it and on its own system only; of a pattern only the
   first qualifier counts. The heading had told the planner so, while the check refused the right read. The list names no
   job.
-- Chat history is not signed, so a forged ledger can name a data set. That read still has to pass the list of tools, the
-  name rules, the limits, the bridge's limits on refused names and the security product.
+- Chat history is not signed, so a forged ledger can name a data set or a project. That read still has to pass the list of
+  tools, the name rules, the limits, the bridge's limits on refused names or the gateway's list, and the security product.
 
 #### A reply cut by the length limit (proposed)
 
@@ -184,7 +184,7 @@ happened.
 - **R4.** Every new try is an ordinary step under the limits of D2. When a limit comes before its planning call, the loop
   ends for the reason of the step that made no call, as without the key, and never as `step_limit`. A planning call that
   was made and failed ends the loop for its own reason.
-- **R5.** With the key on, each refused read is recorded with its step and reason.
+- **R5.** Each refused read is recorded with its step and reason, whatever the keys (2026-12-27).
 
 While `TOOL_RESEARCH_GUIDANCE_ENABLED` is on, S21 and S22 stand in the place of what R2, R3 and R5 tell the planner, and
 this key has no effect. When that key becomes the default, this one goes.
@@ -332,6 +332,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `search_code`, `list_repository_tree`, `list_pipelines`, `list_pipeline_jobs` (proposed) | an exact project, with a text, a folder or a pipeline's number | the same |
 | `list_issues`, `get_issue`, `list_issue_notes` (proposed) | an exact project, with words, a state and labels, or an issue's number | the same |
 | `list_commits`, `list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` (proposed) | an exact project, with a branch, a path and times, words, a commit id or a merge request's number | the same |
+| `list_projects` (proposed) | words of a name, or none | the same |
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
@@ -587,6 +588,30 @@ of changes too. ADR-0014 D4 owns who sees what.
 
 *Refused:* the lines of a commit without a merge request (one more tool; such a commit is named, with its time); the
 comments on merge requests.
+
+<a id="proposed-amendment-2026-12-27-projects-of-gitlab"></a>
+#### Projects of GitLab (proposed)
+
+People say "the payroll repository" and not its path. The rules of the code search hold for `list_projects` too. ADR-0014
+D4 owns who sees what.
+
+1. It is the one read without a named target. Its ledger line says that the permitted projects were searched, and not for
+   which words.
+2. A project that it shows counts as named. While it is listed, code checks that the path of every GitLab read stands in
+   what the user typed, in what a source gave (an excerpt, the lines of a read that are its source's own) or in the site map.
+   A read that an earlier answer or round lists names its project and nothing more. No word of the model names one: not its
+   requests and replies, and not a line of ours that repeats them. `answer_tools.NamingTexts` is the one list of these texts.
+3. Any other path is not sent. The model is told so and plans once more, also without a key for that; a second time the
+   loop ends with `project_not_named`. Investigations and goals refuse such a read and go on.
+4. Several matches are shown, those with the words in their name first. The model takes the one that the question fits
+   best or asks, and the answer names the path that was used.
+5. A search that finds nothing says for which words, and that other projects may exist that cannot be read here.
+6. Refused words end the loop with `project_search_refused`. The search is one call of D2, so a site that lists it raises
+   `TOOL_RESEARCH_MAX_GITLAB_CALLS` by one, to 6; the default stays 2.
+7. While it is not listed, every prompt keeps its bytes and no path is checked. The qualification has two rows for it.
+
+*Refused:* `get_project` (it adds only topics and a count of issues); a path that code completes or corrects; a search of
+code or issues over all projects.
 
 <a id="proposed-amendment-2026-12-24-the-system-of-a-zos-read"></a>
 #### The system of a z/OS read

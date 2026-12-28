@@ -128,7 +128,7 @@ The `backend` section:
 **Tools,** all read-only: `list_projects`, `get_project`, `list_repository_tree`, `read_file`, `search_code`, `list_commits`, `list_merge_requests`,
 `get_merge_request`, `get_merge_request_diffs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_pipelines`, `list_pipeline_jobs` and `read_job_log`. The agent gets
 `read_file`, `read_job_log`, `search_code`, `list_repository_tree` (one directory), `list_pipelines`, `list_pipeline_jobs`, `list_issues`, `get_issue`, `list_issue_notes`, `list_commits`,
-`list_merge_requests`, `get_merge_request` and `get_merge_request_diffs` only.
+`list_merge_requests`, `get_merge_request`, `get_merge_request_diffs` and `list_projects` only.
 
 - A list that leaves rows out ends with `[gateway: <n> more <rows> not shown; call <tool> again with start=<s> and the other arguments unchanged]`. Past the last page it can read, it says that the
   request must be narrowed. Only `list_projects` does not say so: it shows one page of each group, the last active projects first; ask for more with `page` or `search`.
@@ -137,6 +137,8 @@ The `backend` section:
   an address. Its `list_issues` finds issues in every state unless one is named, newest first, and has `order_by`. The Team model's tools show confidential issues, as the token's role may see them.
 - **For the agent** (proposed) `list_commits` also takes `since` and `until` and gives no names of people. `list_merge_requests` finds them in every state unless one is named, and also takes
   `target_branch`, `order_by`, or `commit` (the merge request a commit came by; with it only `state` and `target_branch`). Each file of `get_merge_request_diffs` says whether GitLab or the gateway cut it. The Team model's tools have none of this.
+- **For the agent** (proposed) `list_projects` gives one list over all groups, at most 100 projects of each, with `start` in place of `page`: the path, name, first 200 characters of the description, default
+  branch, last activity and whether it is archived. GitLab matches words of three or more letters, all of them, as parts of the name, the last part of the path or the description.
 - `read_job_log` shows the end of the log, by default up to half of `max_result_bytes`, and never fails for the log's size. The first line says how much of the log
   before it is left out, or that reading stopped before the end.
 - Logons and passwords in files, diffs, search results and logs are hidden [as at the z/OS bridge](agent.md#source-observations), and private keys whole.

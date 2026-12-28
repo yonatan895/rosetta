@@ -50,6 +50,7 @@ from rosetta.agent.answer_tools import (
     Action,
     InFlight,
     ManualsSearch,
+    NamingTexts,
     ToolLedger,
     ToolStopReason,
     _Admitted,
@@ -61,6 +62,7 @@ from rosetta.agent.answer_tools import (
     gitlab_search_refused,
     held_text,
     job_named,
+    project_named,
     read_once,
     systems_said,
     systems_section,
@@ -70,7 +72,7 @@ from rosetta.agent.answer_tools import (
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.gitlab_tool import GitLabRows
+from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabRows
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.live_state import NAME_REFUSED, ZosObservation
@@ -226,7 +228,7 @@ class _Round:
         in_flight: InFlight | None, said: Sequence[str], systems: TurnSystems | None = None,
     ) -> None:
         self.start, self.state, self.emit = start, start.state, emit
-        self.searched, self.catalogue, self.deps = tuple(searched), tuple(catalogue), deps
+        self.searched, self.said, self.catalogue, self.deps = tuple(searched), tuple(said), tuple(catalogue), deps
         self.settings: Settings = deps.settings
         self._read_source, self._search_manuals = read, search
         self.deadline_left, self.in_flight = deadline_left, in_flight
@@ -417,6 +419,14 @@ class _Round:
             *(read.name for read in state.read_before), *(note.name for note in state.noted_before),
         ]
 
+    def _naming_projects(self) -> NamingTexts:
+        made, state = self._observations(), self.state
+        return NamingTexts(
+            (*(self.said or self.searched), self.start.asked, self.start.wishes),
+            [*held_text((), [*self.passages.values(), *self.held], ()), *(one.own_text for one in made)],
+            self.guide.map_section(made) if self.guide is not None else "",
+            [*(one.name for one in state.read_before), *(one.name for one in state.noted_before)])
+
     def _observations(self) -> list[Observation]:
         return [cast(Observation, read.observation) for read in self.state.reads]
 
@@ -457,6 +467,8 @@ class _Round:
             return screen_followup_query(checked.key, self.searched_keys, self.settings) or checked
         if unfit := gitlab_search_refused(checked, self.settings):
             return unfit
+        if LIST_PROJECTS in self.catalogue and "project" in checked.sent and not project_named(checked, self._naming_projects()):
+            return texts.REFUSED_UNNAMED
         if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
                 and not datasets_named(checked, naming)):

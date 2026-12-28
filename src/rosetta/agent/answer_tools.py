@@ -56,6 +56,7 @@ from rosetta.agent.gitlab_tool import (
     ISSUE_TOOLS,
     LIST_ISSUES,
     LIST_MERGES,
+    LIST_PROJECTS,
     ROW_TOOLS,
     SEARCH_CODE,
     GitLabObservation,
@@ -236,6 +237,8 @@ type ToolStopReason = Literal[
     "code_search_refused",
     "issue_search_refused",
     "merge_search_refused",
+    "project_search_refused",
+    "project_not_named",
     "no_hits",
     "no_usable_excerpts",
     "trap_query",
@@ -278,8 +281,20 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "merge_search_refused": (  # proposed 2026-12-27
         "the model asked for a GitLab merge request search with words that are not permitted"
     ),
+    "project_search_refused": (  # proposed 2026-12-27
+        "the model asked for a GitLab project search with words that are not permitted"
+    ),
+    "project_not_named": (  # proposed 2026-12-27
+        "the model asked for a GitLab project whose path was neither named nor found by a search"
+    ),
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
+# After the calls and before the stop sentence, when the agent refused a request of the model before
+# any call: how many, and the sentences above as reasons (proposed 2026-12-27). Nothing the model wrote
+# is in it. The one refusal that ended the loop is the stop sentence's alone. A later turn reads the
+# list without this line (`answer_core.client_history`).
+NOT_MADE_START: Final = "Requests by the model that were not carried out: "
+NOT_MADE_LINE: Final = NOT_MADE_START + "{count}. Reasons: {reasons}."
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
 # section that states such steps to the planner. A screen's trap (a GitLab search's text too), a
@@ -288,7 +303,7 @@ LEDGER_HEADER: Final = "Live reads for this answer:"
 REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
     "malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space", "repeated_action",
     "duplicate_query", "screen_unsearchable", "screen_too_long",
-    "source_call_limit", "search_limit", "packed_cap",
+    "source_call_limit", "search_limit", "packed_cap", "project_not_named",
 })
 NO_CALL_HEADING: Final = "Steps that made no call (nothing was read):"
 
@@ -349,20 +364,29 @@ PLAN_PLACES_RULE: Final = (
 PLAN_ISSUES_RULE: Final = PLAN_PLACES_RULE.replace("path, pipeline or job number", "path, pipeline, job or issue number")
 PLAN_CHANGES_RULE: Final = PLAN_ISSUES_RULE.replace("path, pipeline, job or issue", "path, commit, pipeline, job or merge request")
 PLAN_BOTH_RULE: Final = PLAN_CHANGES_RULE.replace("job or merge", "job, issue or merge")
+# After that sentence, where the search for projects is offered (proposed 2026-12-27).
+PLAN_PROJECTS_RULE: Final = (
+    "list_projects needs no named target: the path of a project it shows then counts as named, and a path that "
+    "you only suppose does not. "
+)
 
 
 def plan_system_prompt(
     reads_per_step: int = 1, notes: bool = False, places: bool = False, issues: bool = False, changes: bool = False,
+    projects: bool = False,
 ) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
     same bytes with the batch form for that many reads. With `notes` the form of a note
     (`plan_memory.NOTES_FORM`) stands before the sentence on other keys, and with `places` (a GitLab
     search or list is offered) the sentence on named targets says what such a call needs, with `issues`
-    and `changes` for the number of an issue and of a merge request too."""
+    and `changes` for the number of an issue and of a merge request too. With `projects` a sentence after it
+    says that the search for projects needs no named target."""
     prompt = PLAN_SYSTEM_PROMPT
     if places:
         prompt = prompt.replace(_PLAN_NAMED_RULE, (PLAN_BOTH_RULE if changes else PLAN_ISSUES_RULE) if issues else
                                 PLAN_CHANGES_RULE if changes else PLAN_PLACES_RULE, 1)
+    if projects:
+        prompt = prompt.replace(_PLAN_KEYS_RULE, PLAN_PROJECTS_RULE + _PLAN_KEYS_RULE, 1)
     if notes:
         prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
@@ -373,9 +397,9 @@ def plan_system_prompt(
 
 
 _PLAN_PROMPTS: Final = frozenset(
-    plan_system_prompt(most, notes, True, issues, changes) for most in range(1, MAX_READS_PER_STEP + 1)
-    for notes in (False, True) for issues in (False, True) for changes in (False, True)) | frozenset(
-    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
+    plan_system_prompt(most, notes, *kinds, projects) for most in range(1, MAX_READS_PER_STEP + 1)
+    for notes in (False, True) for projects in (False, True)
+    for kinds in ((False, False, False), *((True, issues, changes) for issues in (False, True) for changes in (False, True))))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -500,6 +524,8 @@ class ToolLedger:
     # when a read was wanted and no system is known, and what it says of the system after the reads.
     opening: str = ""
     closing: str = ""
+    # The loop ended because its last step made no call, so the stop sentence states that step's first refusal.
+    ended_on_refusal: bool = False
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -534,6 +560,8 @@ class ToolLedger:
             )
         ]
         called = bool(lines)
+        if (not_made := self._not_made_line()) is not None:
+            lines.append(not_made)
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
@@ -542,7 +570,17 @@ class ToolLedger:
             named.append(text)
         if not lines:
             return named[0] if named else None
-        return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
+        return "\n\n".join(["\n".join([*([LEDGER_HEADER] if called else []), *lines]), *named])
+
+    def _not_made_line(self) -> str | None:
+        """The line on the requests refused before any call, None without one the stop sentence leaves unsaid."""
+        ended = next((at for at, (step, _) in enumerate(self.refused) if step == self.steps),
+                     None) if self.ended_on_refusal else None
+        said = [STOP_SENTENCES[reason] for at, (_, reason) in enumerate(self.refused) if at != ended]
+        if not said:
+            return None
+        return NOT_MADE_LINE.format(count=len(said), reasons="; ".join(
+            f"{reason} ({said.count(reason)})" for reason in dict.fromkeys(said)))
 
     def _read_line(self, made: Observation, omitted: int) -> str:
         return made.ledger_line(omitted) if self.followed is None else self.followed.ledger_line(made, omitted)
@@ -675,7 +713,8 @@ def validated_read(
 
 
 _SEARCH_REFUSED: Final[Mapping[str, ToolStopReason]] = MappingProxyType({
-    SEARCH_CODE: "code_search_refused", LIST_ISSUES: "issue_search_refused", LIST_MERGES: "merge_search_refused"})
+    SEARCH_CODE: "code_search_refused", LIST_ISSUES: "issue_search_refused", LIST_MERGES: "merge_search_refused",
+    LIST_PROJECTS: "project_search_refused"})
 
 
 def gitlab_search_refused(read: SourceRead, settings: Settings) -> ToolStopReason | None:
@@ -799,6 +838,36 @@ def dataset_named(name: str, held: Sequence[str]) -> bool:
 def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
     """`dataset_named` for every name that a read gives: a call map names several libraries."""
     return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
+
+
+# The project of a read as an earlier answer or round names it: the first word of its target, or of its line in the list.
+_READ_BEFORE_RE: Final = re.compile(r"(?:- GitLab \w+ )?project=(\S+)")
+
+
+@dataclass(frozen=True, slots=True)
+class NamingTexts:
+    """The texts in which the path of a GitLab project counts as named, the one list for a chat, an investigation
+    and a goal: a field for each kind, and none for a word of the model. Its requests, notes, files and replies
+    name nothing, also where a line of ours repeats them."""
+
+    users: Sequence[str]  # what the user typed
+    sources: Iterable[str] = ()  # passages of the manuals, and of each read the lines of its source (`own_text`)
+    site_map: str = ""  # the operator's
+    # Reads that an earlier answer or round lists. Of each only the project counts, which had to be named for it.
+    read_before: Iterable[str] = ()
+
+    def all(self) -> list[str]:
+        before = (found[1] for one in self.read_before if (found := _READ_BEFORE_RE.match(one)))
+        return [*self.users, *self.sources, self.site_map, *before]
+
+
+def project_named(read: SourceRead, held: NamingTexts) -> bool:
+    """Whether the project of a GitLab read stands in one of the texts, in any case: alone, before more of a path,
+    or in an address of GitLab, but never as the end of a longer path, which is another project. Asked only where
+    the search for projects is offered, so that a path the model supposes is looked up and not tried."""
+    path = re.escape(read.sent["project"])
+    named = re.compile(rf"(?:(?<![\w./-])|://[^\s/]+/){path}(?![\w-]|\.(?!git\b)\w)", re.IGNORECASE | re.ASCII)
+    return any(named.search(text) for text in held.all())
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -929,8 +998,9 @@ def build_plan_messages(
     sections.append("Reply with JSON only:")
     return [
         ChatMessage(role="system", content=plan_system_prompt(
-            reads_per_step, view is not None, any(name in ROW_TOOLS for name in catalogue),
-            any(name in ISSUE_TOOLS for name in catalogue), any(name in CHANGE_TOOLS for name in catalogue))),
+            reads_per_step, view is not None, any(name in ROW_TOOLS and name != LIST_PROJECTS for name in catalogue),
+            any(name in ISSUE_TOOLS for name in catalogue), any(name in CHANGE_TOOLS for name in catalogue),
+            LIST_PROJECTS in catalogue)),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1214,8 +1284,8 @@ async def run_tool_research(
     refused, none for a screen's trap) does not end the loop while another step and stage time
     remain: the next planning prompt states each such step of the turn (`no_call_section`) and the
     loop plans once more. Not twice in a row: a second such step ends the loop under its own
-    reason, and so does a replan that ends before its planning call is made. A refused read is
-    then recorded at one read per step too.
+    reason, and so does a replan that ends before its planning call is made. Each refused
+    request is recorded once with its step and reason, whatever the keys.
     With `tool_research_guidance_enabled` (ADR-0017, amendment of 2026-12-23) the
     planner is shown the site's names that fit and, for each request that brought nothing, what
     was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
@@ -1263,7 +1333,7 @@ async def run_tool_research(
     memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
                         excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
 
-    def _finish(stop_reason: ToolStopReason) -> ToolLedger:
+    def _finish(stop_reason: ToolStopReason, on_refusal: bool = False) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         if (shorter := site_lines.shortened()) is not None:
@@ -1283,7 +1353,7 @@ async def run_tool_research(
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
             first_read, followed,
             notes=(len(memory.notes), memory.dropped) if memory is not None else None,
-            opening=opening, closing=closing,
+            opening=opening, closing=closing, ended_on_refusal=on_refusal,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1539,7 +1609,7 @@ async def run_tool_research(
     def _bound(stop: ToolStopReason) -> ToolLedger:
         """A bound reached before a planning call: a replan that never made its call ends under
         the reason of the step it followed, as it would have without the key."""
-        return _finish(pending or stop)
+        return _finish(pending or stop, pending is not None)
 
     async def _retry_cap(messages: list[ChatMessage]) -> int | None:
         """The cap of the one retry of a planning call cut by the length limit, counted in the
@@ -1700,9 +1770,10 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
-            if holding and view is not None and view.not_shown:
-                # The newer excerpts this prompt showed name a target as the ones they replaced do.
-                holding += held_text((), view.hits, ())
+            # The newer excerpts this prompt showed name a target as the ones they replaced do.
+            newer = held_text((), view.hits, ()) if view is not None and view.not_shown else []
+            holding += newer if holding else []
+            passages = [*held_text((), held, ()), *newer] if LIST_PROJECTS in catalogue else []
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else "",
                       followed.names() if followed is not None else ""]
@@ -1743,7 +1814,11 @@ async def run_tool_research(
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
                         unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
                     checked = checked.on(system)
-                    if unnamed:
+                    if LIST_PROJECTS in catalogue and "project" in checked.sent and not project_named(checked, NamingTexts(
+                            said or searched, [*passages, *(obs.own_text for obs in observations)],
+                            guide.map_section(observations) if guide is not None else "", earlier if listed_earlier else ())):
+                        refusal = "project_not_named"
+                    elif unnamed:
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(
@@ -1776,9 +1851,8 @@ async def run_tool_research(
                             and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"
                             and site_lines.brings_back(asked_for.args))
                     brought_back = brought_back or back
-                    if per_step > 1 or replan or guide is not None or back:
-                        refused.append((step, refusal))
-                        note_refused(step, refusal)
+                    refused.append((step, refusal))
+                    note_refused(step, refusal)
                     if guide is not None and refusal in REPLANNED and not back:
                         guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed,
                                       key=no_library)
@@ -1793,10 +1867,18 @@ async def run_tool_research(
                 step_span.set_attribute("rag.tool_step_action", "refused")
                 # Once only: no z/OS tool is offered after it.
                 asks_which = "system_not_known" in turned_down and "system_not_known" not in earlier_stops
+                # Once in a turn without a key too: the next prompt says so, and a search finds the path.
+                # A trap beside it, or anything else that is never planned again, ends the loop all the same.
+                supposed = ("project_not_named" in turned_down and "project_not_named" not in earlier_stops
+                            and all(reason in REPLANNED for reason in turned_down))
                 earlier_stops.update(turned_down)
                 if brought_back or asks_which or _planned_again(step, turned_down):
                     continue
-                return _finish(turned_down[0])
+                if supposed:
+                    no_call.append((step, "project_not_named"))
+                    pending = turned_down[0]
+                    continue
+                return _finish(turned_down[0], True)
             in_a_row = False
 
             if with_members:

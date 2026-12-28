@@ -75,6 +75,8 @@ STOPS: dict[str, tuple[str, bool]] = {
     "code_search_refused": ("reply", True),
     "issue_search_refused": ("reply", True),
     "merge_search_refused": ("reply", True),
+    "project_search_refused": ("reply", True),
+    "project_not_named": ("reply", True),
     "no_new_hits": ("made", True),
     "search_failed": ("top", True),
 }
@@ -83,7 +85,7 @@ STOPS: dict[str, tuple[str, bool]] = {
 # planning call end the loop as before.
 REPLANNED = frozenset({"malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space",
                        "repeated_action", "duplicate_query", "screen_unsearchable", "screen_too_long",
-                       "source_call_limit", "search_limit", "packed_cap"})
+                       "source_call_limit", "search_limit", "packed_cap", "project_not_named"})
 
 
 def _plans_again(cfg: Config, s: State, reasons: list[str]) -> bool:
@@ -100,7 +102,7 @@ def _struck(cfg: Config, s: State) -> State:
 # Endings this model never produces (see the header): their example tests stay.
 NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
                           "system_not_known", "code_search_refused", "issue_search_refused",
-                          "merge_search_refused"})
+                          "merge_search_refused", "project_search_refused", "project_not_named"})
 
 
 def replace[T](one: T, **changes: object) -> T:
@@ -268,7 +270,7 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
                 admitted.append(item)
                 continue
         refused.append(reason)
-    noted = tuple(refused) if cfg.per_step > 1 or cfg.replan or cfg.corrections else ()
+    noted = tuple(refused)
     if not admitted:
         if _plans_again(cfg, s, refused):
             return _struck(cfg, s), replace(effect, refused=noted)

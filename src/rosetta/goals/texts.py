@@ -162,6 +162,8 @@ WHICH_ACCOUNT: Final = ("Not read: this user has {system} with more than one z/O
                         "ask_user and name them: {systems}.")
 THE_REST: Final = ' The "system" was right, so the fault is in the rest.'
 PATH_WITH_SPACE: Final = "Not read: a file whose path holds a space cannot be read."
+WHICH_PROJECT: Final = ("Not read: the path of that GitLab project was neither named nor found. Search for the project by a word of its name with "
+                        "list_projects first.")
 A_RUN: Final = "Not read: this belongs to a test run. What came of a run is told only by run_test."
 LEFT_OUT: Final = "({n} lines are left out: they hold words of a test that is held back from you, or belong to its run.)"
 

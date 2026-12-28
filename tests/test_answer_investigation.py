@@ -16,7 +16,15 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import chat_compact, gitlab_tool, investigate, splunk_explore, splunk_tool
+from rosetta.agent import (
+    answer_tools,
+    chat_compact,
+    gitlab_tool,
+    investigate,
+    splunk_explore,
+    splunk_tool,
+    tool_guidance,
+)
 from rosetta.agent import investigation_log as log
 from rosetta.agent.answer_core import (
     WORD_SEARCH_ONLY_LINE,
@@ -37,6 +45,7 @@ from rosetta.agent.gitlab_tool import (
     GitLabIssues,
     GitLabMerge,
     GitLabObservation,
+    GitLabProjects,
     GitLabRows,
 )
 from rosetta.agent.identifier_lookups import LookupOutcome
@@ -471,7 +480,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
                                                "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
                                                "list_issue_notes", "list_commits", "list_merge_requests",
-                                               "get_merge_request", "get_merge_request_diffs"))}
+                                               "get_merge_request", "get_merge_request_diffs", "list_projects"))}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():
@@ -738,12 +747,62 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=maps), _THIRD, _ANSWER, message=f"investigate Why did {_NIGHT} fail? See LAB1.MORE.", zowe_mcp_security_product_decides="datasets",
         catalogue=("dataset_read", "zos_program_map"), tool_research_tools="dataset_read", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
     assert len(ran.reads) == 1 and "LAB1.MORE" in ran.reads[0] and "its name stands in no text that is held" in ran.prompts[1]
+    # A GitLab project too, where projects can be searched for; the words of a search name none.
+    found = GitLabProjects("list_projects", 'projects=permitted text="pay"', "complete", None, _AT, '{"project": "team/pay"}', rows=1)
+    guess, right = ({"tool": "list_commits", "args": {"project": path}} for path in ("team/payroll", "team/pay"))
+    looked = {"tool": "list_projects", "args": {"search": "team/payroll"}}
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=[looked, guess, right]), _reply(reads=[guess, right]), _THIRD, _ANSWER,
+        texts={**_TEXTS, 'projects=permitted text="team/payroll"': found}, catalogue=("dataset_read", "list_commits", "list_projects"),
+        schemas={**_SCHEMAS, "list_projects": {"type": "object", "additionalProperties": False, "properties": {"search": {"type": "string"}}}},
+        tool_research_gitlab_url="http://gw", tool_research_gitlab_secret="s" * 32)
+    assert ran.reads == ['projects=permitted text="team/payroll"', "project=team/pay"], ran.reads
+    assert all("its name stands in no text that is held" in prompt for prompt in ran.prompts[1:3])
     # What the log of the round before says was read counts as named, with any member of its library.
     first = await _investigate(_reply(causes=_CAUSES, reads=[_read("LAB2.CNTL(A)")]), _reply(), texts={"LAB2.CNTL(A)": _zos("LAB2.CNTL(A)", "X=1")})
     ran = await _investigate(
         _reply(reads=[_read("LAB2.CNTL(B)")]), _reply(), message="more", zowe_mcp_security_product_decides="datasets",
         before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
     assert first.reads == ["LAB2.CNTL(A)"] and ran.reads == ["LAB2.CNTL(B)"]
+
+
+@pytest.mark.parametrize("rows", [1, 0], ids=["rows", "no rows"])
+@pytest.mark.anyio
+async def test_no_word_of_the_model_names_a_project_to_the_next_round_whatever_field_it_stands_in(rows, monkeypatch):
+    """The project of a read of the round before does: a search had found it."""
+    from tests.test_answer_tools import words_of_the_model
+
+    text = {"type": "object", "additionalProperties": False}
+    schemas = {tool: {**text, "properties": {name: {"type": "integer" if name in gitlab_tool._NUMBERS else "string"} for name in (*needed, *more)}}
+               for tool, (needed, more) in gitlab_tool._ARGUMENTS.items()}
+    looked, file = {"tool": "list_projects", "args": {"search": "app"}}, "project={} file=x"
+    texts = {file.format("team/app"): GitLabObservation("read_file", file.format("team/app"), "complete", None, _AT, JOB)}
+    found = GitLabProjects("list_projects", 'projects=permitted text="app"', "complete", None, _AT, '{"project": "team/app"}', rows=1)
+    guess, right = ({"tool": "read_file", "args": {"project": path, "file_path": "x"}} for path in ("team/payroll", "team/app"))
+    key = {"catalogue": ("dataset_read", *gitlab_tool.TOOLS), "schemas": schemas, "tool_research_gitlab_url": "http://gw",
+           "tool_research_gitlab_secret": "s" * 32, "tool_research_max_gitlab_calls": 6}
+    # The site map names one too: its words are the operator's.
+    with monkeypatch.context() as site:
+        site.setattr(tool_guidance.Guidance, "map_section", lambda *_, **__: "Night jobs stand in team/app.")
+        ran = await _investigate(_reply(causes=_CAUSES, reads=[guess, right]), _reply(), texts=texts, **key, tool_research_guidance_enabled=True)
+    assert ran.reads == [file.format("team/app")]
+    let_through, reached = [], 0
+    for tool, args in words_of_the_model("team/payroll"):
+        way, asked = {"tool": tool, "args": args}, validated_read(answer_tools.Action("tool", tool, args), gitlab_tool.TOOLS, (), schemas)
+        seen = {}
+        if isinstance(asked, SourceRead) and tool in gitlab_tool.ROW_TOOLS:
+            kind = GitLabProjects if tool == "list_projects" else GitLabRows
+            seen = {asked.key: kind(tool, asked.key, "complete", None, _AT, '{"path": "x"}' if rows else "Nothing found. Looked for: team/payroll", rows=rows)}
+        first = await _investigate(_reply(causes=_CAUSES, reads=[looked]), _reply(notes=[_note(1, 1, "A", "for")], reads=[right, way]),
+                                   _reply(notes=[_note(2, 1, "A", "for")], reads=[guess]), _reply(),
+                                   texts={found.target: found, **texts, **seen}, **key)
+        ran = await _investigate(_reply(reads=[guess, right]), _reply(), message="more", texts=texts, **key,
+                                 before=[ChatMessage(role="user", content="investigate Why?"), ChatMessage(role="assistant", content=first.log)])
+        reached += bool(seen) and next(iter(seen)) in first.reads
+        assert file.format("team/app") in first.reads and file.format("team/app") in ran.reads, (way, first.reads, ran.reads)
+        if file.format("team/payroll") in (*first.reads, *ran.reads):
+            let_through.append(way)
+    assert not let_through and reached > 10
 
 
 @pytest.mark.anyio
@@ -783,6 +842,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
     GitLabRows: {"tool": "search_code", "target": 'project=t/a text="PAY1"'},
     GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
+    GitLabProjects: {"tool": "list_projects", "target": 'projects=permitted text="PAY1"'},
     GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},
     GitLabComments: {"tool": "list_issue_notes", "target": "project=t/a issue=12"},
     GitLabChanges: {"tool": "list_commits", "target": "project=t/a ref=main"},

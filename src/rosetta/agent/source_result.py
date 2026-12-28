@@ -249,6 +249,22 @@ class SourceResult:
         and not one the agent, the bridge or a gateway wrote."""
         raise NotImplementedError
 
+    @property
+    def own_lines(self) -> list[str]:
+        """The lines of the text that its source wrote (`own_line`). The others can repeat what the model asked for."""
+        own, start = [], 0
+        for number, line in enumerate(self.body.removesuffix("\n").split("\n"), 1):
+            if self.own_line(number, line, start):
+                own.append(line)
+            start += len(line) + 1
+        return own
+
+    @property
+    def own_text(self) -> str:
+        """What the source wrote, as it wrote it: the only part of a read that may name a project
+        (`answer_tools.NamingTexts`)."""
+        return "\n".join(self.own_lines)
+
     def brought_text(self, omitted_chars: int = 0) -> bool:
         raise NotImplementedError
 

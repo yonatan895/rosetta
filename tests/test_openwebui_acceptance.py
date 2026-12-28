@@ -2247,7 +2247,7 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     for made in (answer_tools.ManualsSearch(after=0, outcome="complete", hits=2, new_hits=1),
                  answer_tools.ManualsSearch(after=1, outcome="unavailable")):
         assert made.ledger_line().startswith(names["_PLAN_SEARCH_MADE"])
-    assert probe.LEDGER_HEADER == answer_tools.LEDGER_HEADER
+    assert (probe.LEDGER_HEADER, probe.NOT_MADE_START) == (answer_tools.LEDGER_HEADER, answer_tools.NOT_MADE_START)
     # The lane lists every tool of the catalogue but one, named here: the operator path the lane
     # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
     # and an operation deadline above 300 s and below the route timeout, which the lane does not set).
@@ -2259,7 +2259,7 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     lane_cannot_list = ("splunk_search", "read_file", "read_job_log", "member_list", "job_status", "jes_spool_read", "splunk_explore",
                         "dataset_list", "dataset_lines", "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs",
                         "list_issues", "get_issue", "list_issue_notes", "list_commits", "list_merge_requests", "get_merge_request",
-                        "get_merge_request_diffs")
+                        "get_merge_request_diffs", "list_projects")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     assert config.Settings.model_fields["tool_research_stage_budget_s"].default == checks.TOOL_STAGE_BUDGET_S
@@ -2407,6 +2407,10 @@ def test_probe_timeline_tells_the_ledger_from_the_first_model_token_and_keeps_no
     assert turn["observation_outcomes"] == ["complete"] and turn["observations"] == 1
     kept = json.dumps(turn)
     assert not re.search(r"ZQ|Live reads|SA22|IEA500I", kept), kept
+    # An answer that read nothing can open with the line on requests that were not carried out alone.
+    alone = _delta("Requests by the model that were not carried out: 1. Reasons: the model asked for a tool that is not offered (1).\n\n")
+    refused = probe.summarize(0.05, [(at, alone if b"Live reads" in raw else raw) for at, raw in lines])
+    assert refused["ledger"] is True and refused["first_token_s"] == 41.0
     # No ledger: the first content is the model's.
     plain = probe.summarize(0.05, [w for w in lines if b"Live reads" not in w[1]])
     assert plain["ledger"] is False and plain["first_token_s"] == 41.0
