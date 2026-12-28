@@ -248,9 +248,13 @@ CONTEXT_FILLS = "What fills it (estimated):"
 CONTEXT_COMPACTS = "Compacts at about {at:,} tokens, live sources not counted. Compacted so far: {times}"
 CONTEXT_NEVER = "This model's chats are not compacted: when there is no room, the oldest messages are left out"
 CONTEXT_COUNTED = "Counted by the model server for the newest answer. Your next question adds to it."
+CONTEXT_OLDER = ("These numbers are from an earlier answer, because the newer ones have no count. What was said since, and your next "
+                 "question, add to it.")
 CONTEXT_COMPACTED = "The chat was compacted after that answer, so your next question starts smaller."
 CONTEXT_NO_ANSWER = "No answer in this chat has a count yet. The next answer brings one."
 CONTEXT_TEMPORARY = "A temporary chat keeps no counts, so what fills it cannot be shown."
+CONTEXT_NEWEST_OF = "The newest answer came from {writer}: {tokens}"
+CONTEXT_OLDER_OF = "The newest answer with a count came from {writer}: {tokens}"
 CONTEXT_GONE = "a model that is not offered any more"
 CONTEXT_ALONE = "Only /context was read. Send your question as a message of its own."
 
@@ -1051,26 +1055,35 @@ def _held(value: object) -> dict[str, Any] | None:
     return held
 
 
-async def _newest_held(metadata: object, user_id: object) -> dict[str, Any] | None:
-    """The numbers of the newest answer above this message that has any, from the asker's own saved chat."""
+async def _newest_held(metadata: object, user_id: object) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The numbers of the newest answer above this message that has any, and the chat from that answer on, from the
+    asker's own saved chat."""
+    since: list[dict[str, Any]] = []
     if not isinstance(metadata, dict) or _temporary_chat(metadata) is not False or not isinstance(user_id, str):
-        return None
+        return None, since
     try:
         from open_webui.models.chats import Chats  # type: ignore[import-not-found]
 
         history = (await Chats.get_chat_by_id_and_user_id(metadata["chat_id"], user_id)).chat["history"]
-        messages, at = history["messages"], metadata.get("message_id")
-        at = at if at in messages else history.get("currentId")
+        messages, mine = history["messages"], metadata.get("message_id")
+        at = messages[mine]["parentId"] if mine in messages else history.get("currentId")
         for _ in range(len(messages)):
+            since.insert(0, messages[at])
             for status in reversed(messages[at].get("statusHistory") or []):
                 if held := _held(status.get("context")):
                     model_id, level = (status["context"].get(name) for name in ("model_id", "level"))
                     return {**held, "model_id": model_id if model_id is None else str(model_id), "level": level} \
-                        if level in LEVEL_NAMES else None
+                        if level in LEVEL_NAMES else None, since
             at = messages[at]["parentId"]
     except Exception:  # noqa: BLE001 - no such chat, the first message, Open WebUI's database or a changed interface
-        return None
-    return None
+        return None, since
+    return None, since
+
+
+def _covers(message: object) -> bool:
+    """Whether a message of the chat is an answer with a summary of what stands before it."""
+    return (isinstance(message, dict) and message.get("role") == "assistant"
+            and _compact_covers(_take_compact(_text(message.get("content")))[1]) is not None)
 
 
 async def _context_answer(messages: list[Any], model_id: str | None, level: str, at: int, metadata: object,
@@ -1079,7 +1092,10 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
     menu = menu_models()
     first = {"window": _threshold(os.environ.get(WINDOW_ENV, ""), WINDOW_MAX_TOKENS)}
     window = (menu.get(model_id or "") or other_levels().get(level, first))["window"]
-    held = await _newest_held(metadata, user_id)
+    held, since = await _newest_held(metadata, user_id)
+    # The counted answer and what came after it, less the commands: answers of whatever kind without numbers.
+    since = _without_context(_without_effort(since, ())[0] if menu else since) if held else []
+    older = sum(message.get("role") == "assistant" for message in since) > 1
     lines = [f"Model: {menu[model_id]['name']}, effort {level}" if model_id else f"Answer level: {level}"]
     size = f"Context window: {window:,} tokens" if window else ""
     if held:
@@ -1092,10 +1108,9 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
         else:
             writer = (f"the answer level {held['level']}" if held["model_id"] is None else
                       menu[held["model_id"]]["name"] if held["model_id"] in menu else CONTEXT_GONE)
-            size += (". " if size else "") + f"The newest answer came from {writer}: {tokens}" + ("" if said else ", estimated")
-    blocks = [_take_compact(_text(message.get("content")))[1] for message in messages
-              if isinstance(message, dict) and message.get("role") == "assistant"]
-    times = sum(_compact_covers(block) is not None for block in blocks)
+            size += ((". " if size else "") + (CONTEXT_OLDER_OF if older else CONTEXT_NEWEST_OF).format(writer=writer, tokens=tokens)
+                     + ("" if said else ", estimated"))
+    times = sum(map(_covers, messages))
     lines += [*([size] if size else []), CONTEXT_COMPACTS.format(at=at, times=f"{times} time" + "s" * (times != 1)) if at else CONTEXT_NEVER]
     told = ["  \n".join(lines)]
     if held:
@@ -1105,8 +1120,10 @@ async def _context_answer(messages: list[Any], model_id: str | None, level: str,
             told.append("\n".join([CONTEXT_FILLS, *(f"- {name}: {tokens:,} tokens" for name, tokens in parts.items() if tokens)]))
         if "cached_tokens" in held:
             told.append(f"Taken from the model server's cache: {held['cached_tokens']:,} tokens")
-        if blocks and _compact_covers(blocks[-1]):
+        if at and any(map(_covers, since)):
             told.append(CONTEXT_COMPACTED)
+        elif older:
+            told.append(CONTEXT_OLDER)
         elif said:
             told.append(CONTEXT_COUNTED)
     else:

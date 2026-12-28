@@ -1401,6 +1401,9 @@ of the newest answer's request in its window, what filled it, and when the chat 
 itself; neither the message nor its reply reaches the agent. The total and the cached part are the model server's own words and are never
 a 0 when it says nothing. The parts are estimates, scaled to the total and rounded; one of nothing is left out.
 
+"The newest answer" is the newest one with numbers. When newer ones have none, the last line says so (proposed 2026-12-28); after a
+summary since the counted answer it says that instead, for a model whose chats are summarised.
+
 In the chat of a [task](#goals) it tells of the ordinary answers there, and nothing of the task.
 
 The numbers come from `context` in the last frame of a streamed answer: `window`, `prompt_tokens` and `cached_tokens` (each absent when

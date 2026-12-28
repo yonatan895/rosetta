@@ -792,8 +792,11 @@ class _Saved:
         return SimpleNamespace(chat={"history": {"messages": self.messages, "currentId": self.at}}) if (
             chat_id, user_id) == (SAVED_CHAT, "u1") else None
 
-    def ask(self, entry, text, held=None, *, user="u1", chat=SAVED_CHAT, block="", **final) -> str:
-        self.agent.frames = _frames("Answer.", meta=_final_meta(**({"context": held} if held else {}), **final))
+    def ask(self, entry, text, held=None, *, user="u1", chat=SAVED_CHAT, block="", status=200, cut=False, **final) -> str:
+        """`cut`: the connection ends before the answer does."""
+        self.agent.status, self.agent.body = status, json.dumps({"error": {"code": "retrieval_failed", "message": "x"}}).encode()
+        self.agent.frames = _frames("Answer.", finish=None, done=False) if cut else _frames(
+            "Answer.", meta=_final_meta(**({"context": held} if held else {}), **final))
         self.shown.append({"role": "user", "content": text})
         mine, number = f"a{len(self.messages)}", len(self.messages)
         self.messages[f"q{number}"] = {"role": "user", "content": text, "parentId": self.at}
@@ -802,8 +805,13 @@ class _Saved:
                                  user={"id": user}, metadata={"chat_id": chat, "message_id": mine})
         self.messages[mine]["statusHistory"] = json.loads(json.dumps(_statuses(events)))
         self.shown.append({"role": "assistant", "content": reply + block})
+        self.messages[mine]["content"] = reply + block
         self.at = mine
         return reply
+
+    def back_to(self, number) -> None:
+        """The person goes back to the answer with this number and asks something else there: a branch."""
+        self.at, self.shown = f"a{2 * number}", self.shown[:2 * number + 2]
 
 
 @pytest.fixture
@@ -850,6 +858,68 @@ def test_context_says_so_when_the_server_gives_no_count_or_a_summary_came_after_
     assert "Compacted so far: 1 time\n" in shown and "cache" not in shown
     fills = FILLS.replace("60,000", "72,000").replace("- Live sources: 10,000 tokens\n", "")
     assert shown.endswith(f"{fills}\n\nThe chat was compacted after that answer, so your next question starts smaller.")
+
+
+OLDER = ("These numbers are from an earlier answer, because the newer ones have no count. What was said since, and your next question, "
+         "add to it.")
+COMPACTED = "The chat was compacted after that answer, so your next question starts smaller."
+
+
+def _summary() -> str:
+    from rosetta.agent import chat_compact
+
+    return chat_compact.render(chat_compact.Block("Goal: x", 1, 1, "0" * 64, 32_000))
+
+
+@pytest.mark.parametrize("menu", [True, False], ids=["menu", "no-menu"])
+@pytest.mark.parametrize("newer", [
+    {"text": "Why did job PAYROLL fail?", "investigation": True}, {"text": "state of play", "state_of_play": True},
+    {"text": "Q2", "status": 503}, {"text": "Q2", "cut": True}, {"text": "/program status"}, {"text": "An answer of an older release"},
+], ids=["investigation", "state-of-play", "failed", "cut-off", "a-jobs", "older-release"])
+def test_context_says_that_the_counted_answer_is_not_the_newest_one(saved, monkeypatch, newer, menu):
+    """And a summary in either of them, or in one between, came after the count."""
+    entry = "model.alpha" if menu else "standard"
+    for name, value in (("RAG_STATE_OF_PLAY", "true"), *(() if menu else (("RAG_MENU", ""), ("RAG_CHAT_WINDOW", "262144"), (
+            "RAG_CHAT_COMPACT_AT_TOKENS", "100000")))):
+        monkeypatch.setenv(name, value)
+    silent = {name: value for name, value in HELD.items() if name != "prompt_tokens"}
+    saved.ask(entry, "Q0", HELD, block=_summary())  # before the count
+    for counted, shows in ((HELD, "Context: 118,000 of"), (silent, "Context: about 118,000 of")):
+        saved.ask(entry, "Q1", counted)
+        assert OLDER not in saved.ask(entry, "/context") and COMPACTED not in saved.shown[-1]["content"]
+        saved.ask(entry, newer["text"], **{name: value for name, value in newer.items() if name != "text"})
+        shown = saved.ask(entry, "/context")
+        assert shows in shown and shown.endswith(f"\n\n{OLDER}") and COUNTED not in shown
+        assert saved.ask(entry, "/context") == shown
+    for summary_in in (0, 1, 2):
+        for number in range(3):
+            saved.ask(entry, *([("Q1"), HELD] if number == 0 else ["Q2"]), block=_summary() if number == summary_in else "")
+        shown = saved.ask(entry, "/context")
+        assert shown.endswith(f"\n\n{COMPACTED}") and OLDER not in shown and COUNTED not in shown
+
+
+def test_context_names_the_model_of_the_counted_answer_and_not_of_a_newer_one(saved):
+    saved.ask("model.alpha", "Q1", HELD, block=_summary())
+    saved.ask("model.beta", "Q2")
+    shown = saved.ask("model.beta", "/context")
+    assert ("Context window: 32,768 tokens. The newest answer with a count came from Rosetta – Alpha: 118,000 tokens  \n") in shown
+    # The model chosen now takes no summary, so nothing starts smaller.
+    assert "The newest answer came" not in shown and shown.endswith(f"\n\n{OLDER}")
+    assert saved.ask("model.alpha", "/context").endswith(f"\n\n{COMPACTED}")
+
+
+def test_context_counts_no_command_as_a_newer_answer_and_reads_the_branch_that_is_shown(saved):
+    saved.ask("model.alpha", "Q1", HELD)
+    saved.ask("model.alpha", "/effort high")
+    saved.ask("model.alpha", "/effort nonsense")
+    assert saved.ask("model.alpha", "/context").endswith(f"\n\n{COUNTED}")
+    saved.ask("model.alpha", "Q2", block=_summary())
+    assert saved.ask("model.alpha", "/context").endswith(f"\n\n{COMPACTED}")
+    saved.back_to(0)
+    assert saved.ask("model.alpha", "/context").endswith(f"\n\n{COUNTED}")
+    saved.back_to(0)
+    saved.ask("model.alpha", "Q3")
+    assert saved.ask("model.alpha", "/context").endswith(f"\n\n{OLDER}")
 
 
 @pytest.mark.parametrize(("asked", "says"), [
