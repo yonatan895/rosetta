@@ -850,6 +850,17 @@ def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two
     assert pages[0].count("looked again, without a new read, at what was read 20") == 9 and "looked" not in pages[-1]
 
 
+def test_a_search_without_a_hit_says_so_in_every_form(tmp_path: Path) -> None:
+    ask = {"dataset": "SITE.BIG", "find": ["ABEND"]}
+    forms = ask, {**ask, "find": ["00500 "]}, {**ask, "fresh": True}, {**ask, "find": ["00500 "], "from_line": 501}, {**ask, "from_line": 4000}
+    rig = Rig(tmp_path, Script(*(line(call("dataset_read", form)) for form in forms), line(text="None.")), **keeping(Site({"SITE.BIG": member("BIG")})))
+    rig.play(new)
+    first, there, fresh, behind, past = tool_texts(rig)
+    assert all("Lines that hold it, from line 1 to 3000: 0." in one for one in (first, fresh)) and "from line 501 to 3000: 0." in behind
+    assert "BIG 00500 " in there and "BIG 0" not in first + fresh + behind + past
+    assert copy_texts.PAST_END.format(last=3000) in past and "hold it" not in past
+
+
 @pytest.mark.parametrize(("window", "compact_at", "at", "one_result"), [
     (262_144, 0, 174_175, 39_321), (400_000, 0, 311_160, 39_321), (1_000_000, 0, 911_160, 39_321), (65_536, 0, 37_012, 9_830), (262_144, 32_768, 32_768, 9_830)])
 def test_a_conversation_is_compacted_when_all_that_can_come_would_no_longer_fit(window: int, compact_at: int, at: int, one_result: int) -> None:

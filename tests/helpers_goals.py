@@ -228,6 +228,7 @@ class Rig:
                 await asyncio.sleep(0.005)
         rows = self.rows()  # and what holds of every play
         assert not [n for n, row in enumerate(rows) if row.kind == "end" and unheard(rows[:n])], "a turn ended over words of its user that no request holds"
+        assert texts.OUR_FAULT not in [one["content"] for one in of(rows, "message")], "a call met a fault inside Rosetta"
         return state
 
     def rows(self) -> list[Row]:
