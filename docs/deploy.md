@@ -3327,7 +3327,8 @@ menu:              # the models of the list, in this order; the first one is for
 - *Levels.* `effort` and `plan_steps` that do not stand here come from `levels`, so Low makes at most 2 planning steps
   with every model. The deploy prints what each level sends.
 - *Who sees them.* The deploy needs `admin-api-key` for the new entries. Whoever may use *Rosetta – Medium* may use
-  each, until an admin gives an entry other groups.
+  each, until an admin gives an entry other groups. Groups that an admin gave an entry stay the admin's, also when they
+  are the same as Medium's again.
 - *What it hides.* The three levels leave the list and still answer the chats that have them.
 - *A model taken out* is gone from its chats: they go on with the first model, whose name they show.
 - *Going back.* Take the block out and deploy: the three levels stand in the list again. Lines with /effort in older
