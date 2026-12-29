@@ -2406,7 +2406,7 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
    that people need.
 5. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
    `airgap:validate` says so. Leave them in until the release is accepted.
-6. *Tell the members:* they ask Rosetta. An old chat with a Team model stays readable and goes on with the default model.
+6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens and keeps its text. Its model answers "Model not found"; the chat goes on once another model is chosen in it.
 
 **After it,** once the release is accepted. Until then keep the Secret keys, because the way back needs them.
 
