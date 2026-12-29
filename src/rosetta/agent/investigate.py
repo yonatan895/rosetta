@@ -420,12 +420,18 @@ class _Round:
         ]
 
     def _naming_projects(self) -> NamingTexts:
-        made, state = self._observations(), self.state
+        state, jobs = self.state, self._naming_jobs()
+        return replace(
+            jobs, sources=[*held_text((), [*self.passages.values(), *self.held], ()), *jobs.sources],
+            read_before=[*(one.name for one in state.read_before), *(one.name for one in state.noted_before)])
+
+    def _naming_jobs(self) -> NamingTexts:
+        """Without the passages: a manual's job names are its examples. A job that an earlier round read had to be named for it."""
+        made = self._observations()
         return NamingTexts(
             (*(self.said or self.searched), self.start.asked, self.start.wishes),
-            [*held_text((), [*self.passages.values(), *self.held], ()), *(one.own_text for one in made)],
-            self.guide.map_section(made) if self.guide is not None else "",
-            [*(one.name for one in state.read_before), *(one.name for one in state.noted_before)])
+            [*(one.own_text for one in made), *(one.name for one in self.state.read_before if one.tool in JOB_TOOLS)],
+            self.guide.map_section(made) if self.guide is not None else "")
 
     def _observations(self) -> list[Observation]:
         return [cast(Observation, read.observation) for read in self.state.reads]
@@ -469,7 +475,7 @@ class _Round:
             return unfit
         if LIST_PROJECTS in self.catalogue and "project" in checked.sent and not project_named(checked, self._naming_projects()):
             return texts.REFUSED_UNNAMED
-        if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
+        if (tool in JOB_TOOLS and not job_named(checked, naming, self._naming_jobs())) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
                 and not datasets_named(checked, naming)):
             return texts.REFUSED_UNNAMED

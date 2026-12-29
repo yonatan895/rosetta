@@ -138,8 +138,9 @@ _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 # One day misses the run of "yesterday at 2", and says nothing of how the job usually ends.
 JOB_USUAL_DAYS: Final = 7
 SMF_USUAL_DAYS: Final = (
-    " For a job named, use {days}: its other runs show how its steps usually end. Else use 1 unless the question needs a "
-    "longer window. If nothing is found, search again with more days."
+    " Use the number of days that the question gives. If it gives none, use {days} for a job named, whose other runs show "
+    "how its steps usually end, and else 1 unless the question needs a longer window. If nothing is found, search again "
+    "with more days."
 )
 # The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
 # operators wrote what follows, and the preference for one template over several searches. They are
