@@ -51,6 +51,11 @@ def is_c(said: str) -> bool:
     return _product(said) in MAKERS_OF_C
 
 
+def _is_known(said: str) -> bool:
+    """Whether it is known what this product compiles. PL/X made routines that the binder puts into each program of Language Environment, COBOL too."""
+    return _product(said) in MAKERS or said.startswith("PL/X")
+
+
 def in_c(section: Section) -> bool:
     return any(map(is_c, section.compilers))
 
@@ -69,7 +74,7 @@ def order(data: bytes, program: Text, name: str, section: str, offset: int | Non
         return {"text": meant, "whole": True}
     sections = [meant[0]] if meant else [one for one in m.sections.values() if one.length]
     compilers = [said for one in sections for said in one.compilers]
-    if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers):
+    if (others := _others(compilers)) and all(map(_is_known, compilers)):
         text = NO_C.format(name=name, of=f"section {sections[0].name or 'at this place'}" if meant else "the program", makers=first(others, _TOLD))
         silent = [f"{one.name or 'the section'} at {one.at:X}" for one in sections if not one.compilers]
         return {"text": text + (NOT_RECORDED.format(sections=first(silent, _TOLD)) if silent else ""), "whole": True}
@@ -83,7 +88,7 @@ def order_unread(data: bytes, name: str, section: str, offset: int | None, funct
         return {"text": NOT_SPLIT.format(name=name), "whole": True}
     compilers = makers_in(data)
     # Its sections are not known, so an assembler's record can be that of a part that every C program has.
-    if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers) and any(_product(said) not in _ASSEMBLERS for said in compilers):
+    if (others := _others(compilers)) and all(map(_is_known, compilers)) and any(_product(said) not in _ASSEMBLERS for said in compilers):
         return {"text": NO_C.format(name=name, of="the program", makers=first(others, _TOLD)), "whole": True}
     try:
         member, masked = program_object.masked(data)

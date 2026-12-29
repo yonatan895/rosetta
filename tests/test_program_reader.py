@@ -1321,9 +1321,10 @@ def _named(*products: str) -> bytes:
 @pytest.mark.parametrize(("data", "asked", "why"), [
     (_made_by("569623400", 1) + failing_program(), {}, "name no C compiler, but High Level Assembler (569623400 version 02.04, 2024 day 001). What made QTSTTAB at 3A is not recorded: show c"),
     (_made_by("569623400", 1) + failing_program(), {"section": "QTSTMAIN"}, "the records of section QTSTMAIN name no C compiler, but High"),
+    (_made_by("5655EC6", 2) + _made_by("PL/X-390", 1) + failing_program(), {}, "name no C compiler, but PL/X-390 version 02.04"),  # as each program of COBOL 5 and 6
     (failing_program(), {"section": "NONE"}, "This program has no section NONE."),
     (_named("569623400", "5655EC6"), {}, "the records of the program name no C compiler, but High Level Assembler (569623400 version 02.04), Enterprise COBOL 6"),
-], ids=["program", "section", "no-section", "cobol-not-read"])
+], ids=["program", "section", "cobol", "no-section", "cobol-not-read"])
 def test_what_no_c_compiler_made_is_not_sent(data: bytes, asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
     text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", **asked)
     assert why in text and not result["isError"] and decompiler.seen == []
