@@ -3602,6 +3602,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.agent.app",
     "rosetta.agent.serve",
     "rosetta.agent.turn_record",
+    "rosetta.decompiler.service",
     "rosetta.feedback.service",
     "rosetta.feedback.exchange",
     "rosetta.feedback.report",
