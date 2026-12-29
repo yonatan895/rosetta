@@ -82,6 +82,7 @@ SIGNING_CLOSURE = (
     'images.txt',
     'images/Containerfile.devkit',
     'images/Containerfile.devkit-rpms',
+    'images/decompiler/Containerfile',
     'images/decompiler/pins.txt',
     'images/devkit-packages.txt',
     'images/devkit-rpms-pin.txt',
