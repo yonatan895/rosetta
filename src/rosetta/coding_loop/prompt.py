@@ -16,7 +16,7 @@ from rosetta.coding_loop.store import Task
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
 NO_ANSWER = "no answer came"  # the fault of a model call that gave none; the next prompt does not mention it
-_THOUGHT = "This is what you had thought by then. Go on from there, and do not begin anew:\n{thought}"
+_THOUGHT = "This is what you had thought until an answer was cut. Go on from there, and do not begin anew:\n{thought}"
 
 _TESTS = f"""\
 You write the tests for one {{title}} program on z/OS. The program is written later, from the same request. A person reads your tests,
@@ -76,7 +76,7 @@ def _again(fault: str, thought: str) -> list[str]:
 
 
 def for_round(task: Task, thought: str = "") -> Prompt:
-    """`thought`: what the model had thought when its last answer was cut."""
+    """`thought`: what the model had thought for this version until an answer was cut."""
     spoken = language(task.agreement.language)
     parts = [f"The request:\n{task.agreement.request}"]
     shown = [test for test in task.agreement.tests if test.shown]

@@ -38,7 +38,7 @@
    test, or that says "held back"; tests with a line that it cannot read; and a held-back test whose input and result the request gives.
    The answer says which line or test to change, and nothing is passed on.
 3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding. One exception (2026-12-29): where the server cut an answer at the
-   length limit, the next prompt holds what the model had thought by then, and it goes on from there. With the same limit a fresh start was cut again.
+   length limit, the prompts for that version hold what the model had thought by then, and it goes on from there. With the same limit a fresh start was cut again.
 4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
    versions no better than the best before; two answers in a row without a usable program. What the model says of its
    own success is not read.

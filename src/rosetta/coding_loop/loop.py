@@ -45,7 +45,7 @@ class Loop:
         self._model = model
         self._sleep = sleep
         self._failed = 0  # attempts in a row that did not reach the system
-        self._thought = ""  # by the model, until its last answer was cut: not stored, so after a restart it begins anew
+        self._thought = ""  # by the model for the next version, until an answer was cut: not stored, so after a restart it begins anew
 
     def work_once(self) -> bool:
         """Look after the runs of ended tasks, then bring the oldest task at work to its end. False when there is none. To be called
@@ -177,7 +177,6 @@ class Loop:
         except Exception as exc:  # noqa: BLE001 - whatever the function fails with, no answer came
             log(f"coding task={task.id} call={call} error={what_failed(exc)}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
-        self._thought = ""
         spoken = language(task.agreement.language)
         try:
             program = records("\n".join(spoken.repair(block_of(answer).split("\n"))))
@@ -186,6 +185,7 @@ class Loop:
         text = "\n".join(program)
         if any(version.program == text for version in task.versions):
             return self._work.end(task.id, End.STOPPED, Why.SAME_PROGRAM)
+        self._thought = ""
         return self._work.add_version(task.id, call, text, spoken.start(program))
 
     # A run

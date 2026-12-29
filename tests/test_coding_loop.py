@@ -750,9 +750,9 @@ def test_the_loop_ends_by_its_own_rules_whatever_the_model_says(tmp_path, zos, a
     done, model = World(tmp_path / "w", zos, limits=Limits(**limits)).play(*answers)
     assert (done.end, done.why) == (end, why)
     assert words in told_end(done) and once(zos)
-    # What the model had thought goes back to it with the next request only.
-    after = {n + 1 for n, answer in enumerate(answers) if isinstance(answer, Cut) and answer.how == "length"}
-    assert {n for n, prompt in enumerate(model.prompts) if "do not begin anew:\nHALF" in prompt.user} == after - {len(model.prompts)}
+    # What the model had thought until it was cut goes back to it with each request for that version.
+    cut = next((n for n, answer in enumerate(answers) if isinstance(answer, Cut) and answer.thought), len(answers))
+    assert ["do not begin anew:\nHALF" in prompt.user for prompt in model.prompts] == [n > cut for n in range(len(model.prompts))]
 
 
 def test_a_program_that_only_fits_the_shown_test_does_not_pass(world):
