@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from rosetta.ingest.chrome import strip_chrome
@@ -20,6 +20,7 @@ from rosetta.ingest.chunk import (
 )
 from rosetta.ingest.ibm_pdf import ParsedDoc
 from rosetta.retrieve.filters import build_filter, parse_query, query_kind
+from tests.helpers_redaction_props import property_settings
 
 
 @pytest.mark.parametrize(("text", "entries"), [
@@ -188,9 +189,8 @@ def test_a_question_is_filtered_on_the_stored_field_by_the_stored_code():
     assert (clause.key, clause.match.any) == ("system_codes", ["0C4"])
 
 
-# derandomize + database=None: deterministic, nothing written to the tree; deadline=None: pure
-# string functions (about 1 ms each), so wall-clock noise must not fail them.
-_PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
+# No deadline: pure string functions, their cost is bounded by the example count.
+_PROPERTY = property_settings(200, None)
 
 _HEX_CODES = st.text(alphabet="0123456789ABCDEF", min_size=3, max_size=3)
 _DIGIT_HEX_CODES = _HEX_CODES.filter(lambda code: any(ch.isdigit() for ch in code))
