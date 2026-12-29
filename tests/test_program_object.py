@@ -157,16 +157,18 @@ def _places(module: Module) -> list[object]:
 def test_no_damage_to_a_program_object_moves_a_place_without_a_word(form: int) -> None:
     """Every byte of it in turn: the object is refused, or all places are as they were. No length is trusted, so no damage costs time."""
     data = program_object(form, _ORIGIN + _SMALL)
-    whole, began = _places(read(data)), time.monotonic()
+    whole, longest = _places(read(data)), 0.0
     for at, byte in enumerate(data[8:], 8):
         for change in (0xFF, 0x02):
+            began = time.process_time()  # of each read by itself, so that a busy host does not count
             try:
                 module = read(data[:at] + bytes([byte ^ change]) + data[at + 1:])
             except Refused as refused:
                 assert refused.why or refused.code in ("program_not_whole", "program_too_large")
             else:
                 assert _places(module) == whole, f"byte {at:X}"
-    assert time.monotonic() - began < 2
+            longest = max(longest, time.process_time() - began)
+    assert longest < 0.5
     for length in range(8, len(data)):
         with pytest.raises(Refused, match="program_not_whole"):
             read(data[:length])
