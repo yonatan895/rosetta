@@ -476,6 +476,10 @@ def test_the_same_image_packed_again_is_the_same_file(tmp_path):
         assert image_manifest.main(["repack", str(path), str(tmp_path / "manifest")]) == 0
         assert (tmp_path / "manifest").read_bytes() == raw
     assert first.read_bytes() == second.read_bytes()
+    with tarfile.open(first) as archive:
+        written = [(item.name, item.isdir(), item.mode) for item in archive][:2]
+    # A directory that the archive does not name, skopeo makes and gives to root, which only root can do.
+    assert written == [("blobs", True, 0o755), ("blobs/sha256", True, 0o755)]
 
 
 # --- skopeo's own directory has to hold the largest archive ---

@@ -233,6 +233,11 @@ def repack_archive(path: Path) -> None:
         manifest = json.loads(image.manifest_raw)
         index = {"schemaVersion": 2, "manifests": [
             {"mediaType": manifest["mediaType"], "digest": image.digest, "size": len(image.manifest_raw)}]}
+        # Without these entries skopeo makes the directories itself and gives them to root: another user is refused.
+        for name in ("blobs", "blobs/sha256"):
+            item = tarfile.TarInfo(name)
+            item.type, item.mode = tarfile.DIRTYPE, 0o755
+            out.addfile(item)
         for digest in sorted({image.digest, manifest["config"]["digest"], *image.layers}):
             item = tarfile.TarInfo("blobs/sha256/" + digest[7:])
             item.size = image.blobs[item.name].size
