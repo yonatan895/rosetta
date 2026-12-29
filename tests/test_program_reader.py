@@ -1318,6 +1318,11 @@ def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: 
     over = decompiler.over if reply else {**decompiler.over, "decompiler_url": "http://127.0.0.1:1"}
     text, result, _ = _call(_C_PROGRAM, over=over, show="c")
     assert said in text and not result["isError"] and "SECRET" not in text + capfd.readouterr().err
+    # Of one function the same, with the way to its instructions: the others may have their C.
+    for one, what, way in (({"function": "report"}, f"report in {LIBRARY}(QTSTPGM)", program_c.INSTEAD_OF),
+                           ({"offset": "4a"}, f"the function at offset 4A in {LIBRARY}(QTSTPGM)", " show place and part with offset 4A give the instructions there.")):
+        text, _, _ = _call(_C_PROGRAM, over=over, show="c", **one)
+        assert "is not ready" in text or f"There is no C of {what}: " in text and f"{said}.{way}\n" in text, text
     overview, _, _ = _call(_C_PROGRAM, over=over)
     assert "in 2 sections" in overview and overview.index("show c gives its functions as C") < overview.index("Names it needs")
 

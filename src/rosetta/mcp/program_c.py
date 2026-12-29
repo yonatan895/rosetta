@@ -81,7 +81,11 @@ UNMARKED: Final = "The decompiler did not finish its marks, so a doubtful place 
 RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
                   "some minutes later.")
 NONE: Final = "There is no C of {target}: {why}."
+NAMED: Final = "{function} in {target}"
+PLACED: Final = "the function at offset {at:X} in {target}"
 INSTEAD: Final = " show place and part give its instructions."
+INSTEAD_AT: Final = " show place and part with offset {at:X} give the instructions there."
+INSTEAD_OF: Final = " show c alone lists the functions with their offsets, and show part with that offset gives the instructions."
 WHY: Final[Mapping[str, str]] = {
     "not_c": "the decompiler found no function in it",
     "damaged": "the decompiler could not work with the program, or with a part of it that can hold what was asked for: that part is damaged, or the decompiler failed on it",
@@ -131,8 +135,16 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
             none = NO_ANSWER
         finally:
             WAITING.release()
-    text = text or NONE.format(target=asked.target, why=none) + (INSTEAD if asked.order["read"] else "")
+    text = text or _none(asked, none)
     return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=asked.target), "structuredContent": {"truncated": cut}}
+
+
+def _none(asked: Masked, why: str) -> str:
+    """Why there is no C of the program, or of the one function wanted, and the way on: its instructions, where the program reader reads it."""
+    function, at, target = asked.order["function"], asked.order["at"], asked.target
+    what = NAMED.format(function=function, target=target) if function else target if at is None else PLACED.format(at=at, target=target)
+    way = "" if not asked.order["read"] else INSTEAD_OF if function else INSTEAD if at is None else INSTEAD_AT.format(at=at)
+    return NONE.format(target=what, why=why) + way
 
 
 def _ask(config: bridge.FTPConfig, order: Mapping[str, Any], until: float, after_s: float, clock: Callable[[], float]) -> tuple[int, dict[str, Any]]:
