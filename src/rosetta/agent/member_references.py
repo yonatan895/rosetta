@@ -637,7 +637,7 @@ class _Jcl:
                 yield self.reference(one.operation or "a statement", one.name or "(no name)", one.line,
                                      _NoValue("statement"))
             stop = next((i for i in range(at, len(body)) if body[i].operation == "PEND"), len(body)) if one.operation == "PROC" else 0
-            if one.operation == "PROC" and at == 1 and (procedure or stop >= len(body) - 1):
+            if one.operation == "PROC" and at == 1 and (procedure or all(behind.operation == _NULL for behind in body[stop + 1:])):
                 self.header(one)
             elif one.operation == "PROC":
                 if stop == len(body):  # so nothing of the member stands behind it

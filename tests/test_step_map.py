@@ -280,7 +280,8 @@ def test_what_an_exec_of_a_procedure_puts_in_place_of_its_own() -> None:
 
 
 MONTHLY = (f"//RUN EXEC PGM=QTSTA,PARM=OWN,COND=(0,NE)\n//STEPLIB DD DSN={LOAD},DISP=SHR\n//IN DD DSN=QTST.IN,DISP=SHR\n//  DD DSN=QTST.IN2,DISP=SHR\n"
-           "//OUT DD DSN=QTST.OUT,DISP=OLD\n//PRT DD SYSOUT=*\n//NUL DD DUMMY,DSN=QTST.NUL,DISP=SHR\n//CARD DD *\nONE\n/*\n//LAST EXEC PGM=QTSTB,COND=EVEN\n")
+           "//OUT DD DSN=QTST.OUT,DISP=OLD\n//PRT DD SYSOUT=*\n//NUL DD DUMMY,DSN=QTST.NUL,DISP=SHR\n"
+           "//NIL DD DSN=NULLFILE\n//SHR DD DSNAME=NULLFILE,DISP=SHR\n//DEV DD PATH='/dev/null'\n//CARD DD *\nONE\n/*\n//LAST EXEC PGM=QTSTB,COND=EVEN\n")
 NAMELESS = "no name is given, so it is a temporary data set"
 
 
@@ -309,6 +310,13 @@ def monthly(behind: str = "", operands: str = "", name: str = "RUN", procedure: 
     ("//RUN.NUL DD DSN=QTST.NUL", "NUL", ["QTST.NUL"]),
     ("//RUN.NUL DD SYSOUT=*", "NUL", ["SYSOUT=*"]),
     ("//RUN.NUL DD *\nONE\nTWO", "NUL", ["in the job, 2 records"]),
+    ("//RUN.NIL DD *\nONE", "NIL", ["in the job, 1 record"]),  # NULLFILE ends where DUMMY does
+    ("//RUN.SHR DD DATA\nONE", "SHR", ["in the job, 1 record"]),
+    ("//RUN.SHR DD SUBSYS=QTSU", "SHR", ["SUBSYS=QTSU"]),
+    ("//RUN.NIL DD SUBSYS=QTSU,DSN=NULLFILE", "NIL", ["no data set: DSN=NULLFILE"]),
+    ("//RUN.NIL DD DSN=NULLFILE,SUBSYS=QTSU", "NIL", ["no data set: DSN=NULLFILE"]),
+    ("//RUN.SHR DD DISP=OLD", "SHR", ["no data set: DSN=NULLFILE"]),
+    ("//RUN.DEV DD *\nONE", "DEV", ["in the job, 1 record"]),
     ("//RUN.OUT DD DSN=NULLFILE", "OUT", ["no data set: DSN=NULLFILE"]),
     ("//RUN.IN DD DUMMY", "IN", ["no data set: DUMMY", "QTST.IN2, not read: it stands behind one without a data set"]),
     ("//RUN.IN DD\n//  DD DISP=OLD\n//  DD DSN=QTST.IN3,DISP=SHR", "IN", ["QTST.IN", "QTST.IN2", "QTST.IN3"]),  # place by place
@@ -319,6 +327,11 @@ def monthly(behind: str = "", operands: str = "", name: str = "RUN", procedure: 
 ])
 def test_a_dd_statement_behind_exec_changes_only_what_it_codes(behind: str, name: str, there: list[str]) -> None:
     assert dds(monthly(behind))[name] == there
+
+
+def test_commands_in_the_job_end_a_nullfile_of_the_procedure() -> None:
+    lines = monthly(f"//RUN.SYSTSIN DD *\n CALL '{LOAD}(QTSTB)'", procedure="//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD DSN=NULLFILE\n", **{f"{LOAD}(QTSTB)": program("QTSTB")})
+    assert part(lines, "Programs:")[1] == f"QTSTB {LOAD} CALL in SYSTSIN line 1" and dds(lines) == {"SYSTSIN": ["in the job, 1 record"]}
 
 
 @pytest.mark.parametrize(("operands", "run", "last"), [
@@ -399,6 +412,8 @@ def test_a_job_ends_at_a_null_statement() -> None:
     assert part(lines, 'Steps of QTST.JCL(JOB), one of which "step" can name:')[1:] == ["ONE PGM=QTSTA", "LAST PGM=QTSTC"] and part(lines, "Not resolved:") == [ignored]
     lines, _ = step(members, "TWO")
     assert lines[0].startswith("No step TWO was found") and ignored in lines
+    lines, _ = step({f"{JCL}(JOB)": "//MONTHLY PROC\n//RUN EXEC PGM=QTSTA\n// PEND\n//\n//\n"})
+    assert lines[0].startswith("Step RUN of QTST.JCL(JOB) runs PGM=QTSTA"), "one behind PEND leaves the member a procedure that is asked for itself"
 
 
 def test_data_without_a_dd_statement_stands_behind_sysin() -> None:

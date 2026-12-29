@@ -373,6 +373,12 @@ def test_a_procedure_of_a_library_calls_one_that_stands_in_the_job():
     assert _map(result) == [("P15", "not_followed", "statement", "PAYD010", 45)]
 
 
+@pytest.mark.parametrize("end", ["", "// PEND\n", "// PEND\n//\n//\n"], ids=["none", "pend", "null-statements"])
+def test_a_procedure_that_is_asked_for_itself_is_read_with_the_members_it_uses(end):
+    sent, _ = _run({"PROD.A(P)": f"//P PROC\n{_STEP}{_DD}ONE.CNTL(M)\n{end}", "*": "x"}, "PROD.A(P)")
+    assert sent == ["PROD.A(P)", "ONE.CNTL(M)"]
+
+
 _STEPS = ("remember", "run", "fetch", "ask", "note", "listed", "list_wanted", "list_of", "enter", "through", "result")
 
 

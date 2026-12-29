@@ -56,7 +56,7 @@ _ONLY_WITH: Final[Mapping[str, frozenset[str]]] = {name: frozenset([name, *other
 _NOT_WITH: Final[Mapping[str, frozenset[str]]] = {name: frozenset(others.split()) for name, others in {
     "SYSOUT": "* DATA SUBSYS DISP VOLUME VOL LABEL EXPDT RETPD DATACLAS LIKE AMP PROTECT CHKPT ROACCESS",
     "SUBSYS": "* DATA AMP MODIFY ROACCESS SEGMENT", "*": "DATA DUMMY", "DATA": "DUMMY"}.items()}
-_ENDS_DUMMY: Final = frozenset(["DSN", "PATH", "SUBSYS", "SYSOUT"])
+_ENDS_DUMMY: Final = _IN_STREAM | {"DSN", "PATH", "SUBSYS", "SYSOUT"}
 _NOTHING: Final = frozenset(["NULLFILE", "/dev/null"])  # names with the effect of DUMMY
 _READ: Final = ("ISPLLIB", "SYSEXEC", "SYSPROC", "SYSTSIN")  # what the map reads of a step beside the libraries for its programs
 
@@ -78,6 +78,8 @@ def _merged(own: Dd, over: Dd) -> Dd:
             del found[other]
         if key in _ENDS_DUMMY and value.text not in _NOTHING:
             found.pop("DUMMY", None)
+            if "DSN" not in over.operands and found.get("DSN", Told()).text in _NOTHING:
+                del found["DSN"]
         found[key] = value
     if "SYSOUT" in over.operands and "DSN" not in over.operands and "SYSOUT" in found:
         found.pop("DSN", None)  # it would give the output a part of its name, and no data set
