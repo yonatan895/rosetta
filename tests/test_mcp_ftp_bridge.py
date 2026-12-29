@@ -35,7 +35,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from rosetta import zos_names
-from rosetta.agent import live_state
+from rosetta.agent import elsewhere, live_state
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import (
     bridge,
@@ -943,7 +943,10 @@ def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str
         assert _said(out).startswith("invalid_params:") and fake.commands == []
     # A started task of the same number is not the job.
     # A name can have the form of a number, so that no number was found says nothing of such a job.
-    assert _status_of(task, job_id="JOB00123")[0].endswith(f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NUMBER_LINE}")
+    body = _status_of(task, job_id="JOB00123")[0]
+    assert body.endswith(f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NUMBER_LINE}")
+    assert elsewhere.missed(live_state.ZosJobStatus.of(live_state.job_request({"job_id": "JOB00123"}), live_state.LiveResult(
+        route="live", texts=(body,), acquired_at="t", held_back=True))), "it is looked for on the site's other systems"
     fake.jes_lines = [_JES_HEAD, *task]
     assert _said(bridge.jes_spool_read(_jes(fake), "JOB00123", "2")).startswith("not_found:")
 
@@ -978,7 +981,7 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
         assert len(_sent(fake, "LIST")) == 1
         held = live_state.ZosJobStatus.of(live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}), live_state.LiveResult(
             route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]))
-        assert held.outcome == "truncated" and held.shortfall() is not None
+        assert held.outcome == "truncated" and held.shortfall() is not None and elsewhere.missed(held) is (not job)
         assert held.ledger_line().endswith("Only part of the text was used.")
 
 

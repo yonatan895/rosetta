@@ -40,6 +40,7 @@ from rosetta.agent.images import (
 )
 from rosetta.agent.listing_titles import without_page_titles
 from rosetta.agent.live_state import (
+    SYSTEM_PROMPT_SEVERAL_SYSTEMS_EXTENSION,
     SYSTEM_PROMPT_SYSTEMS_EXTENSION,
     SYSTEM_PROMPT_ZOS_EXTENSION,
     ZOS_WINDOW_SHARE,
@@ -2247,8 +2248,9 @@ def _build_prompt(
         # prompt (ADR-0017 D5, D7); a turn with z/OS reads only keeps its bytes.
         if any(observation.source == "zos" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_ZOS_EXTENSION
-            if any(read.source == "zos" and split_system(read.target)[0] for read in zos_blocks):
-                system_content += SYSTEM_PROMPT_SYSTEMS_EXTENSION
+            on = {split_system(read.target)[0] for read in zos_blocks if read.source == "zos"} - {""}
+            system_content += (SYSTEM_PROMPT_SYSTEMS_EXTENSION if on else "") + (
+                SYSTEM_PROMPT_SEVERAL_SYSTEMS_EXTENSION if len(on) > 1 else "")
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += splunk_protocol(zos_blocks)
         system_content += gitlab_protocol(zos_blocks)

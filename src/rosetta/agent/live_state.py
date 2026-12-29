@@ -118,6 +118,8 @@ ZOS_OBSERVATION_MARKER = observation_marker(ZOS)
 OBS_BEGIN_PREFIX = observation_begin(ZOS)
 OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
+# The bridge's last line of a job list that holds no job.
+JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
 # The line the agent appends to a read it capped (`_truncate`).
 LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
 # The line the bridge puts between the two ends of a long job log starts so.
@@ -148,6 +150,13 @@ SYSTEM_PROMPT_SYSTEMS_EXTENSION = (
     "5. The word before the colon of a z/OS name is its system, as in SYSTEM:NAME. Say which system a "
     "statement is about. What was not found or not read on one system says nothing of another: say on "
     "which system it was not found, never that it does not exist.\n"
+)
+# After that where texts of several systems are there (decided 2026-12-29 by the coordinator under the maintainer's delegation).
+SYSTEM_PROMPT_SEVERAL_SYSTEMS_EXTENSION = (
+    "6. The observations come from more than one system. Where the same name was found on several, say what each one "
+    "holds, with its system. Systems may share disks and job output, so one thing can show on two of them; and one job "
+    "number on two systems can be two jobs. Ask which system is meant only when the question names none and the answer "
+    "depends on it.\n"
 )
 # Ends the line of a call that found nothing on a named system (accepted 2026-12-25).
 THERE_ONLY = " This holds for system {system} only."

@@ -1270,6 +1270,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.tools",   # one record for each tool
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
+        "rosetta.agent.elsewhere",   # where a turn looks on when its question names no system: decides, reads nothing
         "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports", "rosetta.tool_names",
@@ -1298,11 +1299,13 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == [
         "_follow",      # a step of one read with the members it uses...
+        "_follow",      # ...and once more on the system that has it, when the question names none
+        "_look_on", "_look_on", "_look_on",   # what step 0, such a step or any other did not find, on the other systems
         "_make",        # a step of one read
         "_plan", "_plan",
         "_read_one",    # ...each member one ordinary read
         "_retry_cap",
-        "_together",    # a step of several
+        "_together", "_together",   # a step of several, and the looks on the other systems
         "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
         "asyncio.to_thread",   # the notes key: the lines of long reads chosen (memory.view)
@@ -5468,6 +5471,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "JOBS_NONE_LINE"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "SPOOL_GAP_START"): "jes_spool_read: ZosObservation.own_line",
     ("rosetta.agent.live_state", "LIVE_CAP_MARKER"): "dataset_read: after the text (_source_end)",
     ("rosetta.agent.live_state", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",

@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
 from importlib import resources
@@ -184,6 +184,10 @@ JOB_NUMBER_LINE: Final = (
 CALLING_STEP_LINE: Final = (
     '"step" is the name on EXEC PGM=, in a procedure the name there; "calling_step" is the step of the job that called the procedure.')
 _JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
+# At a site with several z/OS systems, where a row does not show its own (decided 2026-12-29 by the coordinator under the
+# maintainer's delegation): else a job is taken for one of the system that the question names.
+SYSTEM_NOT_SHOWN_LINE: Final = "A row that names no system does not show on which z/OS system the job ran: it may be any of the site's."
+_ROW_WITH_SYSTEM_RE: Final = re.compile(r'\{.*"system": "(?!unknown")[^"]')
 # Stated before the rows of a job's steps, counted from all of them: a model that counts rows itself is often wrong, and that a step ends
 # with the same code in every run is seen only by comparing the runs. It says what was recorded, never what is usual or right.
 RUNS_LINE: Final = "Counted by Rosetta from all {rows} rows received: {runs}. The first of these steps ended {first}, the last {last}{latest}."
@@ -688,6 +692,8 @@ class SplunkObservation(SourceResult):
     numbered: bool = False
     # What `runs_counted` says of the rows of a job's steps.
     counts: str = ""
+    # An SMF search with a row that names no system, at a site with several (`of_several_systems`).
+    system_not_shown: bool = False
 
     @staticmethod
     def _asked(read: SourceRead) -> dict[str, Any]:
@@ -696,6 +702,11 @@ class SplunkObservation(SourceResult):
         if "earliest" in given:
             return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}"}
         return {"target": read.shown, "days": given["days"]}
+
+    @property
+    def of_smf(self) -> bool:
+        """One of the gateway's own searches, whose columns are the same at every site."""
+        return self.tool == TOOL and self.window is None
 
     @property
     def stated_window(self) -> str:
@@ -745,7 +756,8 @@ class SplunkObservation(SourceResult):
         if self.window is None:
             what = "a fixed search of the site's Splunk SMF records"
             note = "\n".join(filter(None, (
-                JOB_NUMBER_LINE if self.numbered else "", CALLING_STEP_LINE if '"calling_step": "' in self.body else "", self.counts)))
+                JOB_NUMBER_LINE if self.numbered else "", CALLING_STEP_LINE if '"calling_step": "' in self.body else "", self.counts,
+                SYSTEM_NOT_SHOWN_LINE if self.system_not_shown else "")))
             if self.limits is not None:
                 note = " ".join(self.limits) if self.received else self.limits[0]
         else:
@@ -802,6 +814,12 @@ class SplunkObservation(SourceResult):
             "rows": self.shown_rows(omitted_chars),
             "rows_received": self.received,
         }
+
+
+def of_several_systems(made: SplunkObservation) -> SplunkObservation:
+    """A search as a site with several z/OS systems states it: that a row of an SMF search does not show which one, where that is so."""
+    return replace(made, system_not_shown=made.of_smf and made.received > 0 and not all(
+        _ROW_WITH_SYSTEM_RE.match(row) for row in made.body.splitlines()[:made.rows]))
 
 
 def window_text(days: int) -> str:

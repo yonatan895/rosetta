@@ -4961,3 +4961,12 @@ Nothing is removed from the extension surface.
 - The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 A question that names no z/OS system finds the right one
+
+- What Rosetta does not find on the system it chose, it looks for on the user's other ones, in the same step. The answer says where it was found
+  and where nobody looked ([how](agent.md#several-zos-systems)). Nothing to set; with one system nothing changes.
+- These looks use at most half of the [refused names](deploy.md#zos-no-lists). At a site with several systems the planning prompt changes: after the
+  upgrade ask some questions that name no system.
+
+Nothing is removed from the extension surface.
