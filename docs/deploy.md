@@ -1987,8 +1987,7 @@ z/OS user, and lists those libraries. It can start at [a step of a job](agent.md
 [source libraries](#site-map-sources).
 
 <a id="decompiler"></a>
-**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function of a program that a C compiler made, also of the PDSE formats
-that the program reader does not read. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
+**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function of a program that a C compiler made. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
 the program reader only, with the values behind words like `PASSWORD=` hidden, and reaches nothing itself. The C is not the source; a check against the machine code
 stands in front of it.
 

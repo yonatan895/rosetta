@@ -2,8 +2,8 @@
 """What the decompiler gets of a program that a C compiler made (ADR-0034): its member with the values behind key words
 masked, and the place asked for. Of any other program, why there is no C of it.
 
-C is compiled into program objects of formats that this package does not read. Of those only two things are taken from
-the member as it is: the compilers that its records name, and where the values behind key words stand."""
+Of a program object that this package refuses, only two things are taken from the member as it is: the compilers that its
+records name, and where the values behind key words stand."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from rosetta.program_reader.load_module import (
     _PROGRAM_OBJECT,
     IN_ASCII,
     Module,
+    Refused,
     Section,
     _masked,
     _records,
@@ -72,7 +73,7 @@ def order(data: bytes, program: Text, name: str, section: str, offset: int | Non
         text = NO_C.format(name=name, of=f"section {sections[0].name or 'at this place'}" if meant else "the program", makers=first(others, _TOLD))
         silent = [f"{one.name or 'the section'} at {one.at:X}" for one in sections if not one.compilers]
         return {"text": text + (NOT_RECORDED.format(sections=first(silent, _TOLD)) if silent else ""), "whole": True}
-    return _sent(compilers, masked_member(data, m), data, function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True,
+    return _sent(compilers, *masked_member(data, m), function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True,
                  sections=[[one.name, one.at, one.length] for one in m.sections.values() if one.length])
 
 
@@ -84,8 +85,11 @@ def order_unread(data: bytes, name: str, section: str, offset: int | None, funct
     # Its sections are not known, so an assembler's record can be that of a part that every C program has.
     if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers) and any(_product(said) not in _ASSEMBLERS for said in compilers):
         return {"text": NO_C.format(name=name, of="the program", makers=first(others, _TOLD)), "whole": True}
-    values = _secrets(data)[1] | _secrets(data, IN_ASCII)[1]
-    return _sent(compilers, _masked(data, values), data, function, at=offset, what=f"a program object (format {data[12]})", hidden=[], read=False, sections=[])
+    try:
+        member, masked = program_object.masked(data)
+    except Refused as refused:
+        return {"code": refused.code}
+    return _sent(compilers, member, masked, function, at=offset, what=f"a program object (format {data[12]})", hidden=[], read=False, sections=[])
 
 
 def _others(compilers: Iterable[str]) -> list[str]:
@@ -94,12 +98,12 @@ def _others(compilers: Iterable[str]) -> list[str]:
     return [] if any(map(is_c, made)) else [*map(maker, made)]
 
 
-def _sent(compilers: Iterable[str], member: bytes, data: bytes, function: str, **more: Any) -> dict[str, Any]:
+def _sent(compilers: Iterable[str], member: bytes, masked: bool, function: str, **more: Any) -> dict[str, Any]:
     made = [*dict.fromkeys(compilers)]
     mine, others = ([maker(said) for said in made if is_c(said) is c] for c in (True, False))
     makers = first(mine, _TOLD) + (OTHERS.format(makers=first(others, _TOLD)) if others else "") if mine else \
         NOT_KNOWN.format(makers=first(others, _TOLD)) if others else NOT_SAID
-    return {"text": "", "whole": True, "c": {"member": base64.b64encode(member).decode("ascii"), "function": function, "masked": member != data, "makers": makers, **more}}
+    return {"text": "", "whole": True, "c": {"member": base64.b64encode(member).decode("ascii"), "function": function, "masked": masked, "makers": makers, **more}}
 
 
 def _runs(places: list[int]) -> Iterator[tuple[int, int]]:
@@ -115,14 +119,12 @@ def _runs(places: list[int]) -> Iterator[tuple[int, int]]:
         yield start, end
 
 
-def masked_member(data: bytes, m: Module) -> bytes:
-    """The member with asterisks where the program's text has them. Of a load module what says nothing of its code is
+def masked_member(data: bytes, m: Module) -> tuple[bytes, bool]:
+    """The member with asterisks where the program's text has them, and whether it can have any. Of a load module what says nothing of its code is
     left out, records for a test and texts of IDENTIFY; in a program object, whose parts point at each other, they stay
     and are masked by themselves."""
     if data.startswith(_PROGRAM_OBJECT):
-        start, size = program_object.text_place(data)
-        around = data[:start] + bytes(size) + data[start + size :]
-        return _in_ascii_too(_masked(data[:start] + m.text + data[start + size :], _secrets(around)[1]))
+        return program_object.masked(data, m)
     out, at = [], 0
     for kind, record in _records(data):
         if kind == "other" or kind == "origin" and len(record) > 2 and record[2] & 0x0F == _REMARKS:
@@ -134,7 +136,8 @@ def masked_member(data: bytes, m: Module) -> bytes:
             # Where two records fill one place the program shows the later one; the other is looked at by itself.
             record = _in_ascii_too(_masked(record, hidden | (_secrets(record)[1] if m.differs(at, record) else set())))
         out.append(record)
-    return b"".join(out)
+    member = b"".join(out)
+    return member, member != data
 
 
 def _in_ascii_too(data: bytes) -> bytes:

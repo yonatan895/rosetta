@@ -5,6 +5,7 @@ The text keeps apart what the module's own records say, instructions reached by 
 and instructions that only look like code: these have a question mark in front."""
 from __future__ import annotations
 
+import bisect
 import functools
 import itertools
 import re
@@ -13,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from rosetta.program_reader import cobol, enterprise_cobol, flow, instructions, statements
-from rosetta.program_reader.load_module import Module, Section, ebcdic
+from rosetta.program_reader.load_module import AddressConstant, Module, Section, ebcdic
 from rosetta.program_reader.statements import OPENED, SERVICES
 
 ROUTINES = {160: "STORAGE OBTAIN", 204: "STORAGE RELEASE", 188: "ALESERV ADD", 192: "ALESERV DELETE", 200: "ALESERV SEARCH", 208: "DSPSERV", 304: "TIME", 312: "UCBSCAN"}  # proven by programs with their source
@@ -31,6 +32,10 @@ LINE_MAX = 160
 LINES_MAX = 200  # of one part
 NOT_SET = "set by nothing seen here"
 ELSEWHERE = "Asterisks from another section can stand for hidden bytes too."
+LEFT_OUT = "{} bytes that hold nothing, as the program notes; this copy leaves them out"
+STATIC = "static data, of which each run of the program gets a copy at a place of its own"
+OFFSETS = "Q(name) is no address: it is the offset of name in the static data, which is class {}."
+RUN_TIME = ("CEE", "IGZ", "EDC", "DFH", "CELQ")  # how the names of sections begin that the binder adds from the run-time libraries of compilers and of CICS
 ASTERISKS = re.compile(r"\*\*|5C5C|'\*'|'5C'")
 GOES_ON_ROOM = 120  # characters kept for the line that says where a part goes on
 COBOL_ROOM = 6000  # characters of the overview of one COBOL program
@@ -41,6 +46,7 @@ PLACE_MARKS = (">> is the instruction before the offset: the one that failed in 
                "the one that failed when a CEE message or a CEEDUMP gave the offset of a program check, and in a page or segment fault (reason 10, 11, 38 to 3B).")
 DATA_AT_PSW = 6  # the line of this name in the symptom dump IEA995I begins so many bytes in front of the PSW
 NOT_UNDERSTOOD = "A COBOL compiler made it, but the reader for COBOL does not understand this program: it is told as instructions."
+NOT_RECOGNISED = "{} is of Enterprise COBOL 5 or 6 and is told as instructions: its files, and a CALL by the name in a field, are not recognised."
 FOLLOW_MAX = 320_000  # bytes of sections that one overview looks through
 SHOWN_MAX = 60  # sections and names of one list
 LIST_MAX, TEXTS_MAX = 40, 25  # kinds of calls and statements; texts
@@ -52,7 +58,16 @@ def maker(said: str) -> str:
 
 
 def _named(section: Section) -> str:
-    return section.name or f"(section at {section.at:X})"
+    return section.name or (section.within if section.apart else f"(section at {section.at:X})")
+
+
+def shares(counts: Sequence[int], most: int) -> list[int]:
+    """How many of each kind are shown, together at most so many: the small ones whole, of the others the same number."""
+    out, left = [0] * len(counts), most
+    for done, n in enumerate(sorted(range(len(counts)), key=lambda n: counts[n])):
+        out[n] = min(counts[n], left // (len(counts) - done))
+        left -= out[n]
+    return out
 
 
 def first(found: Sequence[str], most: int, between: str = ", ") -> str:
@@ -74,6 +89,7 @@ class Text:
         self.m, self.until = m, until
         self.cells = {r.at: r for r in m.constants}
         self.entries = {at: name for name, at in m.labels.values()} | {s.at: s.name for s in m.sections.values() if s.name and s.length}
+        self.apart = sorted(at for at in self.entries if at >= m.length)  # the static data that has a name
         self.dcbs = set(flow.file_blocks(m.text))
         self.flow = functools.cache(self._flow)
         self.returns = functools.cache(self._returns)
@@ -107,12 +123,20 @@ class Text:
 
 
     # --- names and values
+    def unread(self, s: Section) -> list[str]:
+        """What is missing of a program of COBOL that is told as instructions."""
+        if enterprise_cobol.is_yours(self.m, s):
+            return [NOT_UNDERSTOOD]
+        return [NOT_RECOGNISED.format(_named(s))] if s.code and s.compilers and maker(s.compilers[0]).startswith(("Enterprise COBOL 5", "Enterprise COBOL 6")) else []
+
     def label(self, at: int, home: Section, f: flow.Flow | None = None) -> str:
         if at in self.entries:
             return self.entries[at]
         s = self.m.section_at(at)
         if s is None:
             return f"outside+{at:X}" if at >= 0 else "outside"
+        if s.apart and (n := bisect.bisect(self.apart, at)):
+            return f"{self.entries[self.apart[n - 1]]}+{at - self.apart[n - 1]:X}"
         if s.number != home.number:
             return f"{_named(s)}+{at - s.at:X}"
         if f:
@@ -124,13 +148,17 @@ class Text:
     def constant(self, at: int, length: int, name: str, home: Section) -> str:
         """The value the binder left at a place, as the instruction `name` sees it."""
         m = self.m
-        if (r := self.cells.get(at) or self.cells.get(at + 1)) and length in (0, 3, 4) and r.at + r.length <= at + 4:
+        if (r := self.address(at, length)) is not None:
             n = int.from_bytes(m.text[r.at:r.at + r.length], "big")
-            to = m.externals[r.to] + (f"+{n:X}" if n else "") if r.to in m.externals else self.label(n, home)
+            to = (m.externals[r.to] or "?") + (f"+{n:X}" if n else "") if r.to in m.externals else self.label(n, home)
             return f"{'V' if r.call else 'A'}({to})"
+        if (offset := m.offsets.get(at)) and length in (0, offset[0]):
+            return offset[1]
         b = m.text[at:at + (length or 4)]
         if not b:
             return ""
+        if m.leaves_out(at, len(b)):
+            return LEFT_OUT.format(len(b))
         if m.hides(at, len(b)):
             name = ""  # no number is made of asterisks
         if name in PACKED and re.fullmatch("[0-9]+[a-f]", b.hex()):
@@ -146,6 +174,13 @@ class Text:
         if len(set(b)) == 1 and len(b) > 4:
             return f"{len(b)}X'{b[0]:02X}'"
         return f"X'{b[:32].hex().upper()}'{f' ({len(b)} bytes)' if len(b) > 32 else ''}"
+
+    def address(self, at: int, length: int) -> AddressConstant | None:
+        """The address constant that a word at a place holds, with or without a byte in front of it, or both words of a long one, or its second word;
+        `length` 0: whatever begins there."""
+        if r := self.cells.get(at) or self.cells.get(at + 1):
+            return r if length in ((0, 8) if r.length == 8 and r.at == at else (0, 3, 4) if r.at + r.length <= at + 4 else ()) else None
+        return r if length == 4 and (r := self.cells.get(at - 4)) and r.length == 8 else None
 
     def text_at(self, at: int, length: int) -> str:
         return ebcdic(self.m.text[at:at + length]).strip() if 0 <= at < len(self.m.text) else "?"
@@ -169,8 +204,13 @@ class Text:
             for at in sorted(a for a in self.m.hidden if s.holds(a) and a not in code):
                 start = runs.pop()[0] if runs and runs[-1][1] == at - 1 else at
                 runs.append((start, at))
-        places = first([f"{a - base:04X} to {b - base:04X}" for a, b in runs], 8)
+        places = first([f"{self.spot(a, 4) if not base else f'{a - base:04X}'} to {self.spot(b, 4) if not base else f'{b - base:04X}'}" for a, b in runs], 8)
         return [f"Hidden as possible secrets, for the word in front of them: bytes {places}. An asterisk, X'5C', stands for each; a number made of them is not the real one."] if runs else []
+
+    def spot(self, at: int, digits: int = 6) -> str:
+        """A place as an offset in the program, or in its static data."""
+        s = self.m.section_at(at) if at >= self.m.length else None
+        return f"{s.within}+{at - s.at:0{digits}X}" if s else f"{at:0{digits}X}"
 
     def elsewhere(self, s: Section, text: str) -> str:
         """The text about a section, with a line at its end where it may show hidden bytes of another one."""
@@ -267,6 +307,8 @@ class Text:
     # --- one instruction
     def line(self, f: flow.Flow, at: int, cc: str) -> str:
         i, regs, s, name = f.code[at], f.regs[at], f.section, f.code[at].name
+        if name == "BCR" and (made := self.m.instruction(at)) and made.name != name:
+            return f"{made.name:<5} R1,R14  ; returns"
         out: list[str] = []
         notes: list[str] = []
         if name in flow.MOVES:
@@ -329,6 +371,8 @@ class Text:
             notes.append(self.linked(f, i))
         elif (back := self.performed(f, at)) is not None:
             notes.append("PERFORM, comes back to " + self.label(back, s, f))
+        elif f.returns(i):
+            notes.append("returns")
         elif name in ("BR", "BCTR") or i.name == "BCR":
             r = operands[-1][1]
             if f.frames and r and (to := f.leads.get(at)) and regs[r] and regs[r][0] in ("at", "from") and r != 14:
@@ -340,7 +384,7 @@ class Text:
             elif name == "BR" and at in f.back:
                 notes.append("returns")
         elif i.name in ("EX", "EXRL"):
-            notes.append(f"runs that instruction with its second byte changed by R{operands[0][1]}")
+            notes.append("runs that instruction" + (f" with its second byte changed by R{operands[0][1]}" if operands[0][1] else ""))
         text = f"{name:<5} {','.join(out)}"
         return (text.rstrip() + ("  ; " + "; ".join(notes) if notes else ""))[:LINE_MAX]
 
@@ -416,7 +460,8 @@ class Text:
         f, m = self.flow(s.number), self.m
         some, brief = brief, brief and bool(f.frames)
         end = s.at + s.length
-        found = f.uses.keys() | self.cells.keys() | f.code.keys() | self.entries.keys() | {d + flow.FILE_BLOCK for d in self.dcbs} | self.dcbs
+        found = f.uses.keys() | self.cells.keys() | f.code.keys() | self.entries.keys() | {d + flow.FILE_BLOCK for d in self.dcbs} | self.dcbs | m.offsets.keys()
+        found |= {edge for pages in m.absent for edge in (pages.start, pages.stop)}
         marks = [*sorted(a for a in found if s.at <= a < end), end]
         at, cc, k = s.at, "", 0
         while at < end:
@@ -448,6 +493,8 @@ class Text:
                 upto, value = at + flow.FILE_BLOCK, "file control block, at first " + self.dcb(at)
             elif at in self.cells and at + self.cells[at].length <= upto:
                 upto, value = at + self.cells[at].length, self.constant(at, 0, "", s)
+            elif at in m.offsets and at + m.offsets[at][0] <= upto:
+                upto, value = at + m.offsets[at][0], self.constant(at, 0, "", s)
             else:
                 used = f.uses.get(at, ())
                 length = max([n for _, n, _ in used if at + n <= upto] or [0]) or upto - at
@@ -460,7 +507,8 @@ class Text:
             if not some and at not in self.dcbs and not f.lasts(at, upto - at):
                 value = "at first " + value
             if at - s.at >= start:
-                yield at - s.at, f" D{at - s.at:04X} {value}{self.users(f.uses.get(at, ()), s)}"
+                name = f"{self.entries[at]}: " if s.within and at in self.entries else ""
+                yield at - s.at, f" D{at - s.at:04X} {name}{value}{self.users(f.uses.get(at, ()), s)}"
             at = upto
 
     @staticmethod
@@ -491,7 +539,7 @@ class Text:
     def overview(self, name: str, until: float) -> tuple[str, bool]:
         """The text, and whether every section was looked through: after `until` it begins with no further one."""
         m, sections = self.m, list(self.m.sections.values())
-        out = [f"{name}: {m.what} of {len(m.text)} bytes in {len(sections)} sections{', bound ' + maker(m.binder) if m.binder else ''}."]
+        out = [f"{name}: {m.what} of {m.length} bytes in {sum(not s.apart for s in sections)} sections{', bound ' + maker(m.binder) if m.binder else ''}."]
         if m.entry is None:
             out.append("Entry: it stands only in the library's directory, which a transfer leaves out; "
                        f"taken for it: the start of {sections[0].name or 'the first section'}.")
@@ -506,17 +554,17 @@ class Text:
                 continue
             for at in m.entries(section):
                 out += cobol.described(m.text, at)
-            if section in looked and enterprise_cobol.is_yours(m, section):
-                out.append(NOT_UNDERSTOOD)
+            if section in looked:
+                out += self.unread(section)
         out += self.hidden(sections, looked)
         looked = [s for s in looked if s not in told]
         cobols = [s for s in looked if self.flow(s.number).frames]
         # Of the sections of the run-time library that the binder adds to a COBOL program nothing more is said.
         made = [s.at for s in told + cobols]
-        quiet = [s for s in looked if made and s.at > min(made) and s.name[:3] in ("CEE", "IGZ", "EDC", "DFH") and s not in cobols]
+        quiet = [s for s in looked if (s.within or made and s.at > min(made)) and s.name.startswith(RUN_TIME) and s not in cobols]
         for section in cobols:
             out += self.statements(section)
-        names = sorted(set(m.externals.values()))
+        names = sorted(set(m.externals.values()) - {""})
         out.append("Names it needs from outside, called or not: " + (first(names, SHOWN_MAX) or "none"))
         if files := [d for d in sorted(self.dcbs) if not any(s.holds(d) for s in told + cobols)]:
             out.append("Files, as their control blocks stand at first: " + "; ".join(self.dcb(d) for d in files))
@@ -528,26 +576,43 @@ class Text:
             out.append("Not looked through, because together they are too long for one overview; ask for them one by one: "
                        + first([f"{s.name or f'{s.at:06X}'} ({s.length} bytes)" for s in left], LIST_MAX))
         texts = sorted(self.texts({s.number for s in left + told}), key=lambda one: -len(one[1]))
-        out.append(f"Texts in it ({len(texts)}, the longest first): " + first([f"{at:06X} '{text[:70]}'" for at, text in texts], TEXTS_MAX, "; "))
+        out.append(f"Texts in it ({len(texts)}, the longest first): " + first([f"{self.spot(at)} '{text[:70]}'" for at, text in texts], TEXTS_MAX, "; "))
         code = [(at in f.sure, i.size) for s in looked for f in [self.flow(s.number)] for at, i in f.code.items()]
         code += [(True, self.as_cobol(s.number)[1]) for s in told]
         if code or left:
-            out.append(f"Read as instructions: {sum(size for _, size in code)} of {len(m.text)} bytes; {sum(size for sure, size in code if sure)} of them "
+            out.append(f"Read as instructions: {sum(size for _, size in code)} of {m.length} bytes; {sum(size for sure, size in code if sure)} of them "
                        "by following the program from its entries, the rest because it looks like code.")
         else:
             out.append("No instruction was found in it: this member holds data only, such as a table or messages. show part lists the data.")
         return "\n".join(out), not left
 
-    @staticmethod
-    def section_lines(sections: Sequence[Section]) -> list[str]:
-        made = [maker(s.compilers[0]) if s.compilers else "nothing said" for s in sections if not s.common]
+    def section_lines(self, sections: Sequence[Section]) -> list[str]:
+        """The sections, in a program with several classes class by class."""
+        m = self.m
+        made = [maker(s.compilers[0]) if s.compilers else "nothing said" for s in sections if s.code]
         common = Counter(made).most_common(1)[0][0] if made else ""
         out = [f"Sections (offset in the program, length, name), made by {common} where nothing else stands:"]
-        for s in sections[:SHOWN_MAX]:
-            by = "common storage" if s.common else maker(s.compilers[0]) if s.compilers else "nothing said"
-            about = [s.name or "(none)", *([by] if by != common else []), *("PATCHED " + one for one in s.patches), *s.remarks]
-            out.append(f" {s.at:06X} {s.length:6} {'; '.join(about)}")
-        return out + ([f" ... {len(sections) - SHOWN_MAX} more"] if len(sections) > SHOWN_MAX else [])
+        groups = [list(them) for _, them in itertools.groupby(sections, key=lambda s: s.within)]
+        alone = {s.at for s in sections if s.name and s.length}  # these places have the section's name
+        inside: dict[str, list[tuple[int, str]]] = {}
+        for at, name in sorted(self.entries.items()):
+            if at not in alone and (s := m.section_at(at)) and s.within:
+                inside.setdefault(s.within, []).append((at, name))
+        for them, shown in zip(groups, shares([len(them) for them in groups], SHOWN_MAX), strict=True):
+            if within := them[0].within:
+                out.append(f" class {within}{f', {STATIC}; offsets in it' if them[0].apart else ', data' if them[0].data else ''}:")
+            for s in them[:shown]:
+                by = "common storage" if s.common else maker(s.compilers[0]) if s.compilers else "nothing said" if s.code else common
+                about = [s.name or "(none)", *([by] if by != common and not s.data else []), *("PATCHED " + one for one in s.patches), *s.remarks]
+                out.append(f" {0 if s.apart else s.at:06X} {s.length:6} {'; '.join(about)}")
+            out += [f" ... {len(them) - shown} more"] if len(them) > shown else []
+            if within and (found := [f"{at - (them[0].at if them[0].apart else 0):X} {name}" for at, name in inside.get(within, ()) if at not in alone]):
+                out.append(f"  {'names' if them[0].data else 'entries'} in it: {first(found, LIST_MAX)}")
+        out += [f"Not loaded with the program, so nothing of it is told: {', '.join(m.aside)}."] if m.aside else []
+        if m.absent:
+            where = first([f"{self.spot(pages.start)} to {self.spot(pages.stop - 1)}" for pages in m.absent], 8)
+            out.append(f"This copy leaves out pages that hold nothing, as the program notes: {where}.")
+        return out
 
     def _follow(self, section: Section) -> None:
         if not self.as_cobol(section.number)[0]:
@@ -559,7 +624,7 @@ class Text:
         left: list[Section] = []
         room = FOLLOW_MAX
         for section in sections:
-            if section.common:
+            if not section.code:
                 continue
             if section.length > room or time.monotonic() > until:
                 left.append(section)
@@ -579,12 +644,17 @@ class Text:
                 if words and at in f.code and words.statement(value, f.regs[at], lambda at, length: ""):
                     continue
                 if at in f.code and value and value[0] in ("ext", "from") or value and value[0] == "at" and value[1] in self.entries:
-                    calls.setdefault(self.called(value, s), []).append(f"{s.name}+{at - s.at:X}")
+                    calls.setdefault(self.called(value, s), []).append(self.stands(s, at))
             for at, i in f.code.items():
                 if i.name in ("SVC", "PC"):
                     what = self.service(i, f.regs[at], f) if i.name == "SVC" else self.linked(f, i)
-                    services.setdefault(what, []).append(f"{s.name}+{at - s.at:X}")
+                    services.setdefault(what, []).append(self.stands(s, at))
         return calls, services
+
+    @staticmethod
+    def stands(s: Section, at: int) -> str:
+        """A place in a section, as a request can name it."""
+        return f"{s.name}+{at - s.at:X}" if s.name or not s.within else f"{at:X}"
 
     def statements(self, s: Section) -> list[str]:
         """What a COBOL program does, told by the calls that its compiler made: files, displays, performed parts."""
@@ -619,7 +689,7 @@ class Text:
         """Runs of printable characters outside of the instructions."""
         out = []
         for s in self.m.sections.values():
-            f = self.flow(s.number) if not s.common and s.number not in left else None
+            f = self.flow(s.number) if s.code and s.number not in left else None
             t = ebcdic(self.m.text[s.at:s.at + s.length])
             for x in re.finditer(r"[^.](?:[^.]|\.(?= |$)){5,}", t):
                 a = s.at + x.start()
@@ -632,19 +702,36 @@ class Text:
 
     def meant(self, name: str, offset: int) -> tuple[Section, int] | str:
         """The section and the offset in it that a request means: an offset is one of the section it names, and
-        without a name one of the program. Else what is wrong with it."""
+        without a name one of the program. Else what is wrong with it. The name of a class with one piece means that piece, and where no section has
+        the name, that of an entry means its place."""
         if name:
-            s = next((one for one in self.m.sections.values() if one.name == name), None)
+            pieces = [one for one in self.m.sections.values() if one.name == name] or [one for one in self.m.sections.values() if one.within == name]
+            s = min(pieces, key=lambda one: one.data) if pieces else None
+            if s is None and (places := sorted(at for at, one in self.entries.items() if one == name)):
+                places = [at for at in places if at < self.m.length] or places  # a function's descriptor in the static data has its name too
+                if len(places) > 1:
+                    return f"{name} stands at {len(places)} places of this program: {first([self.spot(at) for at in places], SHOWN_MAX)}. Ask for one by its offset, without a section."
+                if s := self.m.section_at(places[0]):
+                    offset += places[0] - s.at
+                    name = _named(s)
             if s is None:
                 named = [one.name for one in self.m.sections.values() if one.name]
                 return f"This program has no section {name}. Its sections: {first(named, SHOWN_MAX) or 'none with a name'}."
             if offset >= s.length:
                 return f"Offset {offset:X} is not inside section {name}, which ends before offset {s.length:X}."
             return s, offset
-        s = self.m.section_at(offset)
+        s = self.m.section_at(offset) if offset < self.m.length else None
         if s is None:
-            return f"Offset {offset:X} is not inside a section of this program, which ends before offset {len(self.m.text):X}."
+            return f"Offset {offset:X} is not inside a section of this program, which ends before offset {self.m.length:X}."
         return s, offset - s.at
+
+    def head(self, s: Section) -> str:
+        """The line in front of a part of a section."""
+        class_ = f" of class {s.within}{', data' if s.data else ''}" if s.within else ""
+        head = (f"Class {s.within}, {STATIC}; offsets in it." if s.apart else
+                f"Section {s.name or 'without a name'}{class_}, offsets in the section; add {s.at:X} for the offset in the program.")
+        static = next((one.within for one in self.m.sections.values() if one.apart), "")
+        return " ".join([head, *([OFFSETS.format(static)] if static and any(s.holds(at) for at in self.m.offsets) else []), *([statements.XPLINK] if self.flow(s.number).xplink else [])])
 
     def part(self, name: str, offset: int, room: int, length: int = 0) -> tuple[str, bool]:
         """The lines of a section from an offset on, and whether they reach its end, or that of `length` bytes."""
@@ -653,13 +740,10 @@ class Text:
             return meant, True
         s, start = meant
         stop = min(s.length, start + length) if length else s.length
-        head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
-        told = self.told(s, lambda one: one.part(start, "\n".join([head, *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
+        told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
         if told:
             return self.elsewhere(s, told[0]), told[1]
-        head = "\n".join([head, *self.hidden([s], [s], s.at)])
-        if enterprise_cobol.is_yours(self.m, s):
-            head += " " + NOT_UNDERSTOOD
+        head = " ".join(["\n".join([self.head(s), *self.hidden([s], [s], s.at)]), *self.unread(s)])
         f = self.flow(s.number)
         if f.code and not f.frames:
             text, whole = statements.part(self, s, start, stop, head, LINES_MAX * (4 if length else 1), room - len(ELSEWHERE) - 1)
@@ -683,7 +767,9 @@ class Text:
             return meant
         s, at = meant[0], meant[0].at + meant[1]
         told = self.told(s, lambda one: one.place(at - s.at), at - s.at)
-        out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
+        near = max((place for place in self.entries if s.at <= place <= at), default=None) if s.within else None
+        behind = f", {at - near:X} behind the entry {self.entries[near]}" if near is not None and self.entries[near] != s.name else ""
+        out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}{behind}." if not s.apart else f"Offset {at - s.at:X} of the static data is {self.label(at, s)}."]
         out += self.hidden([s], [s], s.at)
         same = [self.m.stands(start, there, self.instructed(s)) for start in (at, at - DATA_AT_PSW) if start >= 0]
         if there and same[0]:
@@ -697,8 +783,7 @@ class Text:
                        "Or the offset counts from another place. Or another version of the program ran, or its storage was changed; then what follows may be wrong.")
         if told:
             return self.elsewhere(s, "\n".join([*out, *told]))
-        if enterprise_cobol.is_yours(self.m, s):
-            out.append(NOT_UNDERSTOOD)
+        out += self.unread(s)
         f = self.flow(s.number)
         failed = next((i for back in (2, 4, 6) if (i := f.code.get(at - back)) and i.end == at), None)
         if at not in f.code and failed is None:
@@ -712,7 +797,7 @@ class Text:
         if failed and failed.name in ("EX", "EXRL"):
             out.append("The instruction before is an EXECUTE: the one that failed may be its target.")
         for i in (failed, f.code.get(at)):
-            out += instructions.at_failure(i, i.at - s.at) if i else []
+            out += instructions.at_failure(self.m.instruction(i.at) or i, i.at - s.at) if i else []
             if i and set("ls") & set(i.facts):
                 out += [line for line in self.operands(f, i) if line not in out]
         return self.elsewhere(s, "\n".join(out))

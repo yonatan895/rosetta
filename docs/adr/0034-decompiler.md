@@ -3,8 +3,7 @@
 - **Status:** proposed 2026-12-29, built and off. The maintainer ordered the service that day ("I want it for this release") and how it is tuned: "it also has to be tunable for the agents
   working on it (Strict when deployed, for rosetta, tunable before deployment in order to test optimize)". The texts for the model and the limits are proposed. It adds a form to
   `zos_program_text` and amends [ADR-0030](0030-program-reader.md), after which a program left the connector for nowhere. **No real z/OS system has sent it a program;** public and own programs were used.
-- **Context:** The program reader tells assembler and COBOL in their own words, but of a C program only instructions, and program objects of the formats that C is usually bound into it does
-  not read at all. The source is often not at hand.
+- **Context:** The program reader tells assembler and COBOL in their own words, but of a C program only instructions. The source is often not at hand.
 - **Decision:** Ghidra, with our repaired add-on for this processor and our checker, runs as [a service](../decompiler.md). The z/OS connector sends it the masked member and passes on one function as C, with
   what the check says of it.
 
