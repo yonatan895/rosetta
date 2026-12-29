@@ -31,7 +31,7 @@ BINDER: Final = "IEWBLIT"  # a name of the binder's own, which every program wit
 type Read = Callable[[str, str], str | None]  # the text of a member
 type Row = tuple[str, ...]
 
-# What the map of a step says (decided 2026-12-28).
+# What the map of a step says (decided 2026-12-28 by the coordinator under the maintainer's delegation).
 HEAD: Final = "Step {step} of {job} runs {what} ({where})."
 LEGEND: Final = (
     "It shows what stands in the JCL and in the load modules now, not what ran. ? marks a call that is not certain: the name was found, not that this program "
@@ -121,7 +121,7 @@ def of_tso(records: Sequence[str], where: str) -> Iterator[Run]:
                 quoted[name], said[name] = (match[1], match[2].strip()) if (match := rule.search(text)) else ("", "")
             about = f"DB2 {system}, plan {said['plan'] or said['program']}" + (f", PARM {said['PARM']}" if said["PARM"] else "")
             yield Run(f"RUN {at}", said["program"].upper(), libraries=(said["library"].upper(),) if quoted["library"] else (), said=about,
-                      why="" if said["program"] else NO_PROGRAM)
+                      why=NO_PROGRAM if not said["program"] else NO_PREFIX if said["library"] and not quoted["library"] else "")
         elif match := _DSN.match(text):
             system = match[1].upper() if match[1] else "of the site's default"
         elif word == "END":
@@ -212,6 +212,10 @@ class Reading:
     def left(self, why: str, name: str) -> None:
         if name not in (names := self.open.setdefault(why, [])):
             names.append(name)
+
+    def in_doubt(self, way: _Way, name: str) -> None:
+        if way.unless:
+            self.left(NOT_BEFORE.format(libraries=", ".join(way.unless)), name)
 
     def text(self, library: str, member: str) -> str | None:
         name = f"{library}({member})"
@@ -350,10 +354,9 @@ class _Tree:
     def follow(self, link: Link, program: _Program, depth: int) -> None:
         way = program.to.get(link.to, _Way())
         label = f"{link.how} {link.to or '(no name)'}{' ?' if link.to and _doubtful(link, way) else ''}"
+        self.reading.in_doubt(way, f"{link.to} ({program.name})")
         if way.program is not None:
             self.add(way.program, label, link.to, depth=depth)
-            if way.unless:
-                self.reading.left(NOT_BEFORE.format(libraries=", ".join(way.unless)), f"{link.to} ({program.name})")
             return
         self.rows.append(("  " * depth + label, "not followed", ""))
         if way.why:
@@ -390,6 +393,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
             walk.libraries = [walk.library(name) for name in dict.fromkeys([*run.libraries, *(one.of("ISPLLIB") if run.how.startswith("ISPSTART") else ()), *order])]
             before = len(walk.programs)
             way = walk.follow(run.program, first=True)
+            reading.in_doubt(way, run.program)
             if way.program is not None:
                 if len(walk.programs) > before:
                     walk.run(way.program)

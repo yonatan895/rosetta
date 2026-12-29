@@ -5,10 +5,12 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from rosetta.agent import live_reads
 from rosetta.agent.follow import for_step
 from rosetta.agent.live_state import map_request
 from rosetta.mcp import bridge, server
@@ -16,12 +18,15 @@ from rosetta.mcp.backend import DatasetAttributes, MemberListing, MemberRow
 from rosetta.site_map import Refused, load
 from tests.load_modules import ebcdic, enterprise_cobol, load_module
 from tests.mock_zos_backend import MockZosBackend
+from tests.test_program_reader import READS
 
 JCL, PROC, LOAD, MORE, SOURCE, OLD = "QTST.JCL", "QTST.PROC", "QTST.LOAD", "QTST.MORE.LOAD", "QTST.COBOL", "QTST.OLD.COBOL"
 PROGRAMS, TEXT = DatasetAttributes("online", "U", 0, 32760, "PO"), DatasetAttributes("online", "FB", 80, 27920, "PO")
 PAIRED = {"procedures": [PROC], "sources": {LOAD: [SOURCE, OLD], MORE: [SOURCE]}}
 # The binder's record of a patch by SPZAP: of section 1, on day 100 of 2024.
 ZAP = b"\x80\x10\x01\x01\x00\x01\x24\x10\x0f" + ebcdic("FIX00001")
+# And its record of a compile: of section 1, on the same day.
+COMPILED = b"\x80\x14\x84\x80\x01\0" + ebcdic("569623400 ") + b"\x01\x06\x24\x10\x0f"
 # A CALL by the run-time routine that looks for the name in a field when the program runs; without the name the field is not filled here.
 _CALL = "D203D1C0A00E D203D1C8A00E 4120A012 5020D1C4 4110D1C0 5830905C 58F03100 05EF"
 
@@ -59,7 +64,7 @@ class Site(MockZosBackend):
 def step(members: dict[str, Any], name: str = "RUN", site: dict[str, Any] | None = None, cut: int = 9999, member: str = "JOB", **over: Any) -> tuple[list[str], Site]:
     """The lines of the connector's answer, without its frame."""
     there = Site(members, cut)
-    config = bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, program_map=True, security_product_decides=("datasets",), **over)
+    config = bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, program_map=True, **{"security_product_decides": ("datasets",), **over})
     reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "zos_program_map", "arguments": {"job": f"{JCL}({member})", **({"step": name} if name else {}), "site": PAIRED if site is None else site},
         "_meta": {"rosetta/audit-tag": "a" * 64}}}, config, lambda _: there)
@@ -116,6 +121,7 @@ def test_a_step_is_also_found_by_its_program() -> None:
     ([" QTSTA ONE"], "QTSTA QTST.MORE.LOAD, an alias of QTSTB command in SYSTSIN line 1, ONE"),
     ([" QTSTX ONE"], "command QTSTX QTST.OLD.COBOL command in SYSTSIN line 1, ONE"),
     ([" CALL LOAD(QTSTA)"], "QTSTA not followed CALL in SYSTSIN line 1"),
+    ([" DSN S(DB2A)", " RUN PROG(QTSTA) LIB(LOAD)"], "QTSTA not followed RUN in SYSTSIN line 2, DB2 DB2A, plan QTSTA"),
     ([" LISTCAT LEVEL(QTST)"], "(no name) not followed IKJEFT01"),
 ])
 def test_what_tso_in_batch_starts(commands: list[str], row: str) -> None:
@@ -143,6 +149,7 @@ def test_a_member_is_screened_like_every_other_read() -> None:
 @pytest.mark.parametrize(("runs", "rows"), [
     ("DFSRRC00,PARM=(BMP,QTSTA,QTSTPSB)", ["QTSTA QTST.LOAD DFSRRC00, region type BMP, PSB QTSTPSB", "section QTSTA 2024-03-11 10:22:40", "CALL QTSTA QTST.LOAD above"]),
     ("IRXJCL,PARM='QTSTX A b'", ["exec QTSTX QTST.OLD.COBOL IRXJCL, A b"]),
+    ("DFSRRC00,PARM='MSG,001'", ["DFSRRC00 not found EXEC PGM, PARM MSG,001"]),  # the queue names its programs, not the JCL
 ])
 def test_other_programs_that_start_what_their_parm_names(runs: str, rows: list[str]) -> None:
     lines, _ = step({f"{JCL}(JOB)": f"//RUN EXEC PGM={runs}\n//STEPLIB DD DSN={LOAD},DISP=SHR\n//SYSEXEC DD DSN={OLD},DISP=SHR\n",
@@ -195,12 +202,47 @@ def test_a_name_with_the_variable_of_a_scheduler_is_no_library() -> None:
 
 
 def test_what_an_exec_of_a_procedure_puts_in_place_of_its_own() -> None:
-    """PARM without a step is for the first one and takes that of the others away; a DD statement without operands leaves the one that it stands for."""
-    members = {f"{JCL}(JOB)": "//A EXEC P,PARM='NEW'\n//TWO.IN DD\n//  DD DSN=QTST.B2,DISP=SHR\n//TWO.SYSUT1 DD DSN=QTST.C,DISP=SHR\n//B EXEC P,PARM.TWO='OWN'\n",
+    """PARM without a step is for the first one and takes that of the others away; so is a DD statement without a step for the first one, and one without
+    operands leaves the one that it stands for."""
+    members = {f"{JCL}(JOB)": "//A EXEC P,PARM='NEW'\n//TWO.IN DD\n//  DD DSN=QTST.B2,DISP=SHR\n//TWO.SYSUT1 DD DSN=QTST.C,DISP=SHR\n//B EXEC P,PARM.TWO='OWN'\n//IN DD DSN=QTST.D,DISP=SHR\n",
                f"{PROC}(P)": "//ONE EXEC PGM=QTSTA,PARM=ONE\n//TWO EXEC PGM=QTSTB,PARM=TWO\n//IN DD DSN=QTST.A,DISP=SHR\n//  DD DSN=QTST.B,DISP=SHR\n"}
     said = {name: step(members, name)[0] for name in ("A.ONE", "A.TWO", "B.ONE", "B.TWO")}
     assert [part(lines, "Programs:")[1].partition("EXEC PGM")[2] for lines in said.values()] == [", PARM NEW", "", ", PARM ONE", ", PARM OWN"]
-    assert [line.split()[:2] for line in part(said["A.TWO"], "DD statements:")[1:]] == [["IN", "QTST.A"], ["QTST.B2"], ["SYSUT1", "QTST.C"]]
+    assert {name: [line.split()[:2] for line in part(lines, "DD statements:")[1:]] for name, lines in said.items()} == {
+        "A.ONE": [], "A.TWO": [["IN", "QTST.A"], ["QTST.B2"], ["SYSUT1", "QTST.C"]], "B.ONE": [["IN", "QTST.D"]], "B.TWO": [["IN", "QTST.A"], ["QTST.B"]]}
+
+
+def test_a_step_has_its_own_libraries_or_else_those_of_its_job_and_then_the_link_list() -> None:
+    text = f"//ONE JOB\n//JOBLIB DD DSN={MORE},DISP=SHR\n//A EXEC PGM=QTSTA\n//B EXEC PGM=QTSTA\n//STEPLIB DD DSN={LOAD},DISP=SHR\n//TWO JOB\n//C EXEC PGM=QTSTA\n"
+    said = {name: step({f"{JCL}(JOB)": text}, name, {"link": ["QTST.LINK"]})[0][2].partition(": ")[2].partition(". ")[0] for name in "ABC"}
+    assert said == {"A": f"{MORE}, QTST.LINK", "B": f"{LOAD}, QTST.LINK", "C": "QTST.LINK"}
+
+
+def test_what_was_not_found_out_is_told_with_its_reason() -> None:
+    jcl = f"// JCLLIB ORDER={PROC}\n//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN=QTST.GONE.LOAD,DISP=SHR\n//  DD DSN={LOAD},DISP=SHR\n// INCLUDE MEMBER=GONE\n"
+    lines, _ = step({f"{JCL}(JOB)": jcl + "//* NO MORE\n" * 999, f"{LOAD}(QTSTA)": program("QTSTA")}, max_bytes=8192)
+    assert part(lines, "Not resolved:") == [
+        "- only its first part was read: QTST.JCL(JOB)", "- not in QTST.PROC: INCLUDE GONE of QTST.JCL(JOB)", "- not read in full, and may change this step: GONE",
+        "- found, but QTST.GONE.LOAD stands before it and was not searched: QTSTA",
+        "- the name of the called program is not in the module; its source or its input tells it: CALL at QTSTA+0222 of QTSTA",
+        "- no source member of this name in QTST.COBOL, QTST.OLD.COBOL: QTSTA"]
+
+
+def test_a_file_of_a_program_for_which_the_step_has_no_dd_statement_is_told() -> None:
+    lines, _ = step({f"{JCL}(JOB)": f"//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN={LOAD},DISP=SHR\n", f"{LOAD}(QTSTA)": enterprise_cobol(still=0x80, code=READS)})
+    assert part(lines, "DD statements:")[2:] == ["QTSTIN not in this step: the program allocates it itself, or cannot open it QTSTA"]
+
+
+def test_a_change_on_the_day_of_the_compile_is_open_where_the_program_has_no_time() -> None:
+    lines, _ = step({f"{JCL}(JOB)": f"//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN={LOAD},DISP=SHR\n", f"{LOAD}(QTSTA)": COMPILED + load_module({"QTSTA": bytes.fromhex("07FE0000")}),
+                     f"{SOURCE}(QTSTA)": ("", "2024/04/09 08:00")})
+    assert part(lines, "Sources:")[1:] == ["QTSTA 2024-04-09 QTST.COBOL(QTSTA) 2024/04/09 08:00 changed on the day of the compile: open"]
+
+
+def test_a_library_that_is_not_on_the_sites_list_is_not_read() -> None:
+    lines, there = step({f"{JCL}(JOB)": "//A EXEC MONTHLY\n", f"{PROC}(MONTHLY)": "//RUN EXEC PGM=QTSTA\n"}, "", security_product_decides=(), library_allowlist=(JCL,))
+    assert "procedure MONTHLY, which was not read" in lines[0]
+    assert not [call for call in there.calls if PROC in call]
 
 
 def test_many_sections_that_call_nothing_are_one_line() -> None:
@@ -217,16 +259,25 @@ def test_the_connector_does_not_load_the_agent_with_its_search() -> None:
 
 
 SITE_MAP = {"systems": {"SYSA": {"symbols": {"ENV": "PROD"}}}, "roles": {
-    "PROCLIB": {"libraries": ["QTST.PROC"]}, "programs": {"libraries": ["QTST.&ENV..LOAD"], "sources": ["cobol", "assembler"]},
+    "PROCLIB": {"libraries": ["QTST.PROC"]}, "LINKLIB": {"libraries": ["QTST.LINK"]}, "programs": {"libraries": ["QTST.&ENV..LOAD"], "sources": ["cobol", "assembler"]},
     "cobol": {"libraries": ["QTST.COBOL", "QTST.OLD.COBOL"]}, "assembler": {"libraries": ["QTST.ASM"]}}}
 
 
 def test_the_agent_adds_what_the_site_map_says_and_no_model_can() -> None:
     assert for_step(load(SITE_MAP), "", "QTST.JCL(JOB)") == {
-        "symbols": {"ENV": "PROD"}, "procedures": ["QTST.PROC"], "link": [], "sources": {"QTST.PROD.LOAD": ["QTST.COBOL", "QTST.OLD.COBOL", "QTST.ASM"]}}
+        "symbols": {"ENV": "PROD"}, "procedures": ["QTST.PROC"], "link": ["QTST.LINK"], "sources": {"QTST.PROD.LOAD": ["QTST.COBOL", "QTST.OLD.COBOL", "QTST.ASM"]}}
     assert for_step(None, "", "QTST.JCL(JOB)") == {}
     asked = map_request({"job": "QTST.JCL(JOB)", "step": "A.RUN"})
     assert asked is not None and asked.sent == {"job": "QTST.JCL(JOB)", "step": "A.RUN"}
     assert map_request({"job": "QTST.JCL(JOB)", "site": {}}) is None and map_request({"job": "QTST.JCL"}) is None
     with pytest.raises(Refused, match="a role the file does not have"):
         load({**SITE_MAP, "roles": {"programs": {"libraries": ["QTST.LOAD"], "sources": ["none"]}}})
+
+
+@pytest.mark.anyio
+async def test_it_goes_to_the_connector_with_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(live_reads, "read_named", lambda _settings, _client, _request, _kind, asked, _tag, **_: sent.append(asked.sent))
+    settings, asked = SimpleNamespace(site_map=lambda: load(SITE_MAP), tool_research_listing_rows=9), map_request({"job": "QTST.JCL(JOB)"})
+    await live_reads.read_live(settings, live_reads.LiveClients(), asked, "tag", request_id="r", step=1, timeout_s=5, max_chars=99)  # type: ignore[arg-type]
+    assert sent == [{"job": "QTST.JCL(JOB)", "site": for_step(load(SITE_MAP), "", "QTST.JCL(JOB)")}]

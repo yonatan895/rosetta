@@ -82,7 +82,7 @@ _END_WORDS: Final = frozenset({"CANCELED", "CONV ABEND", "CONV ERROR", "JCL ERRO
 # Every field that is read of any answer. All others are dropped while the answer is parsed.
 _FIELDS: Final = frozenset({
     "items", "moreRows", "returnedRows", "totalRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
-    "member", "m4date", "mtime", "cnorc", "amode", "rmode",
+    "member", "m4date", "mtime", "cnorc", "amode", "rmode", "alias-of",
     "jobname", "jobid", "owner", "status", "retcode", "id", "stepname", "procstep", "ddname", "byte-count", "record-count",
     "step-data", "step-name", "completion",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
