@@ -307,6 +307,9 @@ inside](deploy.md#4-signing-and-provenance)). Two settings save downloads:
 - `AIRGAP_TASK_ARCHIVE=<absolute path>`: a Task archive you already have, instead of the installer's `.tools/cache`.
 - `AIRGAP_REFDOCS_CACHE=<directory>`: the upstream documents, about 1.4 GB, [that you already have](deploy.md#reference-docs).
 
+`AIRGAP_DECOMPILER_IMAGE=<registry path>/rosetta-decompiler:<tag>` adds the [decompiler's](deploy.md#decompiler) image; the release
+workflow sets it. `python3 scripts/airgap/decompiler_image.py` prints the tag. Unset, the bundle is without the image.
+
 **The signing key** is made once, in a protected directory:
 
 ```sh

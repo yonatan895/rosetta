@@ -2047,6 +2047,16 @@ require_tool_research_secrets() {
     fi
 }
 
+# The decompiler's image (docs/deploy.md#decompiler) has the tag of its sources. With a packed MANIFEST the release must
+# name that very image, or nothing signed says what the registry has to hold; its file may have stayed behind.
+require_decompiler_image() {
+    _dc_tag=$(python3 -I scripts/airgap/decompiler_image.py) || die "the tag of the decompiler's image cannot be read from its sources"
+    [ -n "${MANIFEST:-}" ] || return 0
+    _packed_ref=$(release_fact fact "$MANIFEST" decompiler) || _packed_ref=""
+    [ -n "$_packed_ref" ] || die "DECOMPILER_ENABLED=true needs the decompiler's image, and this release was packed without it (MANIFEST.txt has no line decompiler:): set DECOMPILER_ENABLED=false, or install a release that has it"
+    [ "${_packed_ref##*:}" = "$_dc_tag" ] || die "the decompiler's image of this checkout's sources is rosetta-decompiler:$_dc_tag, but MANIFEST.txt names ${_packed_ref##*/}: wrong bundle for this checkout, or a file was added to images/decompiler or src/rosetta/decompiler"
+}
+
 # Open WebUI pin (ADR-0007): recorded (not sha256:PENDING), equal to the chart's
 # images.openwebui repository/tag and, with a packed MANIFEST, to the bundle's.
 require_openwebui_pin() {

@@ -555,8 +555,9 @@ CI built for the checked-out `main` commit.
 Unpack the tarball before the transfer and carry its files as one folder; `bootstrap.sh` checks each one there. No file of
 a bundle is a `.zip`.
 
-- **Five files may stay behind** when an earlier release put the image into your registry: `qdrant-image.tar`,
-  `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar` and `openwebui-proxy-image.tar`. You set nothing.
+- **Six files may stay behind** when an earlier release put the image into your registry: `qdrant-image.tar`,
+  `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar`, `openwebui-proxy-image.tar` and `decompiler-image.tar`.
+  You set nothing. The last is not even asked for while `DECOMPILER_ENABLED` is `false`.
   `bootstrap.sh` names what is missing, and `airgap:load` pushes nothing before the registry has shown that it holds exactly
   the signed image.
 - **The load refuses** when the registry has no such image, or another one, and names every file that has to travel: put them
@@ -566,7 +567,7 @@ a bundle is a `.zip`.
   file into `dist/` and load again.
 - **Another file is stopped.** It must arrive with its signed checksum, so never edit or replace it. A wrapping that your scanner
   accepts is allowed if the same file comes out again. Otherwise ask for that one file to be let through, by its checksum.
-- **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the five is not.
+- **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the six is not.
 - **Keep one complete bundle** of each release you may go back to. The [import into GitLab](adr/0009-gap-fork.md) and a
   [release made at your site](runbooks/gap-release.md) need every file.
 
@@ -990,6 +991,8 @@ needs.
 
 - CI builds the agent and ingest images once, from `main`, on Red Hat UBI 9 with CPython 3.14. They hold all Python
   packages and the BM25 weights, so nothing is downloaded at a site.
+- It builds the [decompiler's](#decompiler) once for each state of its sources, which its tag names: a release that did not change them
+  brings the same image.
 - [`images.txt`](../images.txt) names every other image with its digest. A release runs exactly these.
 
 **For whoever changes a version,** with internet:
@@ -1006,7 +1009,7 @@ needs.
 
 `airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). The push login must
 be able to write there, the logins of the cluster and the runner to read. The agent and the ingest have the release
-commit as tag, the others a version.
+commit as tag, the decompiler a digest of its sources, the others a version.
 
 | Image | Path | Used by |
 |---|---|---|
@@ -1017,6 +1020,7 @@ commit as tag, the others a version.
 | Collector | `otel/opentelemetry-collector-contrib` | metrics, beside that OpenObserve with `METRICS_ENABLED=true` |
 | Open WebUI | `rosetta-openwebui` | the chat page, on by default |
 | Its proxy | `nginxinc/nginx-unprivileged` | the same pod |
+| Decompiler | `rosetta-decompiler` | [C of a program](#decompiler), off by default |
 | Dev workspace | `qdrant-pdf-rag-devkit:<kit key>` | the bastion, the dev pod and every GitLab job; comes with the [dev kit](runbooks/devkit-windows.md), not with a release |
 | CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`), `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | GitLab jobs `setup-services`, `sim`, `gate-l1`, `load`, `agent-probes`; put in place by `sh scripts/airgap/ci_service_images.sh` |
 
@@ -1121,7 +1125,7 @@ the rollout, deploy and `prove.sh` compare the `imageID` of every pod with the r
 able to list Deployments, StatefulSets, ReplicaSets and Pods.
 
 - **"is not the packed image"**: the tag was moved or never loaded. Run `airgap:load` again, then deploy.
-- **Let only `airgap:load` write to these repositories.** Our own images, Open WebUI and its proxy run by digest;
+- **Let only `airgap:load` write to these repositories.** Our own images, the decompiler's too, Open WebUI and its proxy run by digest;
   Qdrant, OpenObserve and the collector run by tag. A tag that moves while their pods start is noticed only
   afterwards.
 

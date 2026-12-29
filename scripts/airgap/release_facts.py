@@ -37,6 +37,7 @@ GAP_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
     "openwebui-image.tar",
     "openwebui-proxy-image.tar",
+    "decompiler-image.tar",
 )
 # The images that rarely change: a site whose registry holds them already may leave these files out of
 # the transfer, and no other one. bootstrap.sh and load.sh say which are missing; load.sh goes on only

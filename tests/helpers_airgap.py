@@ -128,7 +128,7 @@ def copy_rule_modules(tree: Path) -> None:
 # settings. A checkout has all of them; a test that builds only a part of one takes them from here.
 MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/key_table.py", "scripts/airgap/key_forms.py",
                       "scripts/airgap/key_values.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
-                      "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py",
+                      "scripts/airgap/models_file.py", "scripts/airgap/presets.py", "scripts/airgap/systems_file.py", "scripts/airgap/decompiler_image.py",
                       "src/rosetta/levels.py", "src/rosetta/limits.py", "src/rosetta/tool_names.py",
                       "src/rosetta/zos_jobs/form.py", "src/rosetta/zos_jobs/jobstatement.py", "src/rosetta/zos_jobs/language_form.py")
 # What `operator_keys.py --check` compares with the registry; `--write` rewrites the generated parts.
@@ -186,7 +186,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) 
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
         copy_repo_files(tmp_path, *MODEL_CONFIG_FILES)
-        scripts = [*scripts, "map_values.py", "decompiler_image.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
+        scripts = [*scripts, "map_values.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
                    "release_facts.py", "models.schema.json", "env_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)

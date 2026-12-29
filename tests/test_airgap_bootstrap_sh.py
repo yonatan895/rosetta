@@ -93,6 +93,7 @@ def _signed_bundle(tmp_path, task, task_lines, fill=None):
         f"app-ingest-{head}.tar": b"mock-ingest",
         f"app-agent-{head}.tar": b"mock-agent",
         "openwebui-image.tar": b"mock-openwebui",
+        "decompiler-image.tar": b"mock-decompiler",
         "MANIFEST.txt": f"sha: {head}\n{task_lines}origin: upstream\n".encode(),
         **task,
         "PACKING_RECORD.txt": b"record\n",
@@ -189,7 +190,7 @@ def test_bootstrap_takes_a_bundle_without_platform_images_and_names_them(bundle)
     _refused(bundle, f"FAIL: {app.name} is not in this directory")
     away.rename(app)
     signed = {path.name: path.read_bytes() for path in bundle.glob("*-image.tar")}
-    assert len(signed) == 4
+    assert len(signed) == 5
     for name in signed:
         (bundle / name).unlink()
     said = _accepted(bundle).stdout

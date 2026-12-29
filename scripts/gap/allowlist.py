@@ -85,6 +85,7 @@ LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 # licence records are copied from the base, so a changed asset would ship without its licence check.
 SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/src/rosetta/program_reader/instruction_table.py", "holds LLVM's table of instructions, bound in the license records"),
+    ("/src/rosetta/decompiler/*", "feeds the copied decompiler-image.tar, whose tag names these sources"),
 )
 
 # Explicit exclusions inside /scripts/** that MUST be refused:

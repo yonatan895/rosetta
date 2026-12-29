@@ -27,6 +27,8 @@ ROLE_TARGETS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
     # and so does the worker that reaches goals (ADR-0029).
     "goals": ("Deployment", "rag-goals", "goals"),
+    # C of load modules: an image of its own, also in the init container that takes a profile over.
+    "decompiler": ("Deployment", "rag-decompiler", "decompiler"),
 }
 # One role for each connector of a systems file: zos_bridge.ID runs in Deployment rag-mcp-ftp-ID.
 CONNECTOR = re.compile(r"zos_bridge\.([a-z](?:[a-z0-9-]{0,14}[a-z0-9])?)")

@@ -28,6 +28,7 @@ echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> GitLab gateway $(describe_gitlab_gateway)"
 # Which gateways this release runs is select_release_images' answer, here as at each wait.
 select_release_images
+[ "$DECOMPILER_ENABLED" != true ] || require_decompiler_image
 echo "==> z/OS reads $(describe_zos_read)"
 
 refuse_nfs_storage
@@ -347,6 +348,18 @@ if release_runs goals && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         die "the worker of the goals, rag-goals, is not Ready within ${_wait}s; the rest of the release is deployed. Correct the cause (docs/deploy.md#goals) and re-run airgap:deploy, or write enabled: false under goals in $ZOS_SYSTEMS_FILE"
     fi
     verify_running_images goals
+fi
+# Last, since only its first start brings the image, the largest beside our own, to a node.
+if release_runs decompiler && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    _wait=$(at_least_rollout_wait 600)
+    if ! rollout_ready deploy/rag-decompiler "$_wait"; then
+        echo "==> Diagnostic: rag-decompiler's pods, warnings and start-up" >&2
+        $KC -n "$NAMESPACE" get pods -l app=rag-decompiler -o wide 2>/dev/null || true
+        $KC -n "$NAMESPACE" get events --field-selector type=Warning --sort-by=.lastTimestamp 2>/dev/null | grep rag-decompiler | tail -5 || true
+        $KC -n "$NAMESPACE" logs deploy/rag-decompiler --tail=20 --all-containers=true 2>/dev/null || true
+        die "the decompiler rag-decompiler is not Ready within ${_wait}s; the rest of the release is deployed, and programs are read without C. Correct the cause (docs/deploy.md#decompiler) and re-run airgap:deploy, or set DECOMPILER_ENABLED=false"
+    fi
+    verify_running_images decompiler
 fi
 # Last step: only a completed rollout records a declared gap promotion.
 record_gap_promotion

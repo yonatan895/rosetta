@@ -79,6 +79,7 @@ REFS = {
     "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
     "openwebui": f"{REGISTRY}/rosetta-openwebui:v0.13.4-slim",
     "openwebui_proxy": f"{REGISTRY}/nginxinc/nginx-unprivileged:1.30.6-alpine",
+    "decompiler": f"{REGISTRY}/rosetta-decompiler:src-e3b0c44298fc1c14",  # of no sources: the checkout here has none
 }
 AGENT_IMAGE = f"{REGISTRY}/rosetta-agent:tag"
 # role -> (kind, workload name, container, image role)
@@ -92,6 +93,7 @@ WORKLOADS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge", "agent"),
     "zos_bridge.test": ("Deployment", "rag-mcp-ftp-test", "bridge", "agent"),
     "goals": ("Deployment", "rag-goals", "goals", "agent"),
+    "decompiler": ("Deployment", "rag-decompiler", "decompiler", "decompiler"),
     "openwebui": ("Deployment", "rag-openwebui", "openwebui", "openwebui"),
 }
 REVISION = "deployment.kubernetes.io/revision"
@@ -557,7 +559,7 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
 
     elsewhere = "http://elsewhere:6333"
     (site.root / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
-    enabled = {role: keys for role, keys in ENABLED.items() if role != "zos_bridge"} | {"goals": {}, "zos_bridge.test": {
+    enabled = {role: keys for role, keys in ENABLED.items() if role != "zos_bridge"} | {"goals": {}, "decompiler": {"DECOMPILER_ENABLED": "true"}, "zos_bridge.test": {
         "ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe"}}
     compared = 3 + len(enabled)  # Open WebUI is two: itself and its proxy, in one pod
     items = rollout(*enabled, replicas=3)
@@ -580,6 +582,7 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
     out = result.stdout.splitlines()
     for line in (f"==> running images match the verified registry digests ({compared} roles)",
                  f"receipt: image openobserve {DIGESTS['openobserve']}",
+                 f"receipt: image decompiler {DIGESTS['decompiler']}",
                  f"receipt: running workloads on those images: {compared} roles",
                  "receipt: agent pods 3 of 3 Ready, all of the current revision, the same pods before and after",
                  f"receipt: code tree {served_tree_hash(SERVED)} ({SERVED_FILES} files, in each of 3 agent pods; ingest: image id only)",
@@ -699,19 +702,21 @@ def _pods_that_do_not_run_the_verified_images_stop_at_the_second_check(site: Sit
 
 
 def test_one_function_selects_every_role_for_deploy_and_prove() -> None:
-    """The three late roles come from select_release_images; deploy asks it, by role, before each wait."""
+    """The late roles come from select_release_images; deploy asks it, by role, before each wait. Only the decompiler's has an
+    image of its own to be asked for, and it is not among those that the release waits for first."""
     snippet = ('set -eu\n. scripts/airgap/image_identity.sh\nselect_release_images\n'
-               'for r in splunk_gateway gitlab_gateway zos_bridge; do release_runs "$r" && printf "%s " "$r"; done\n'
+               'for r in splunk_gateway gitlab_gateway zos_bridge decompiler; do release_runs "$r" && printf "%s " "$r"; done\n'
                'printf "|%s|%s|%s\\n" "$DEPLOY_IMAGES" "$RUNNING_IMAGES" "$LATE_IMAGES"\n')
     base = {"OTEL_BUNDLED": "0", "OTEL_COLLECTOR": "0", "OPENWEBUI_ENABLED": "false",
             "FEEDBACK_ENABLED": "false", "PATH": os.environ["PATH"]}
     switches = {"splunk_gateway": "SPLUNK_GATEWAY_ENABLED", "gitlab_gateway": "GITLAB_GATEWAY_ENABLED",
-                "zos_bridge": "ZOS_READ_ENABLED"}
+                "zos_bridge": "ZOS_READ_ENABLED", "decompiler": "DECOMPILER_ENABLED"}
     for chosen in ([], ["splunk_gateway"], ["gitlab_gateway"], ["zos_bridge"], list(switches)):
         env = {**base, **{key: "true" if role in chosen else "false" for role, key in switches.items()}}
         out = subprocess.run(["sh", "-c", snippet], cwd=REPO, env=env, capture_output=True, text=True, check=True).stdout
         late = "".join(f" {role}" for role in chosen)
-        assert out == "".join(f"{role} " for role in chosen) + f"|qdrant agent|qdrant agent|{late}\n"
+        assert out == "".join(f"{role} " for role in chosen) + (
+            f"|qdrant agent{' decompiler' * ('decompiler' in chosen)}|qdrant agent|{late}\n")
     deploy = (REPO / "scripts/airgap/deploy.sh").read_text(encoding="utf-8")
     prove = (REPO / "scripts/airgap/prove.sh").read_text(encoding="utf-8")
     for key in switches.values():
@@ -725,7 +730,7 @@ def test_a_systems_file_makes_every_connector_a_role_and_the_dot_asks_for_any() 
                'printf "|%s\\n" "$LATE_IMAGES"\n')
     base = {"OTEL_BUNDLED": "0", "OTEL_COLLECTOR": "0", "OPENWEBUI_ENABLED": "false", "FEEDBACK_ENABLED": "false",
             "SPLUNK_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_ENABLED": "false", "AIRGAP_SYSTEMS": "[...]",
-            "PATH": os.environ["PATH"]}
+            "DECOMPILER_ENABLED": "false", "PATH": os.environ["PATH"]}
     two = "rag-mcp-ftp-testa user-a token-a\nrag-mcp-ftp-prodb user-b token-b\n"
     for reads, connectors, expected in (
         ("true", two, "zos_bridge. zos_bridge.testa | splunk_gateway zos_bridge.testa zos_bridge.prodb\n"),

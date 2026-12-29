@@ -34,7 +34,7 @@ PACKED_SHA=$(sed -n 's/^sha: //p' MANIFEST.txt)
 [ "${#PACKED_SHA}" -eq 40 ] || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
 case "$PACKED_SHA" in *[!0-9a-f]*) echo "FAIL: invalid MANIFEST SHA." >&2; exit 1;; esac
 MEMBERS="bootstrap.sh repo.bundle reference-docs.tar.gz task_linux_amd64.tar.gz task-pin.txt task-LICENSE qdrant-image.tar openobserve-image.tar otelcol-image.tar app-ingest-$PACKED_SHA.tar app-agent-$PACKED_SHA.tar MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub"
-OPTIONAL_IMAGES="openwebui-image.tar openwebui-proxy-image.tar"
+OPTIONAL_IMAGES="openwebui-image.tar openwebui-proxy-image.tar decompiler-image.tar"
 for item in $OPTIONAL_IMAGES; do
     if [ -f "$item" ] || grep -q "  $item\$" SHA256SUMS; then MEMBERS="$MEMBERS $item"; fi
 done
@@ -160,6 +160,7 @@ check_members . "$PRESENT" || {
     exit 1
 }
 for item in $LEFT_OUT; do
+    [ "$item" != decompiler-image.tar ] || { echo "    $item is not in this bundle: it is needed only with DECOMPILER_ENABLED=true, when your registry does not hold the signed image."; continue; }
     echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
 done
 # A gap bundle is never trust-on-first-use (ADR-0009 F2): with no anchor set,

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from scripts.airgap import image_manifest, reference_docs
+from scripts.airgap import decompiler_image, image_manifest, reference_docs
 from scripts.dependency_lock import LockError
 from scripts.image_inventory import check_containerfile_bases, inventory
 
@@ -112,7 +112,7 @@ def checkout(tmp_path_factory) -> Path:
     symlink_tools(root, TOOLS)
     write_stub(root / "bin/skopeo", STUB_SKOPEO)
     (root / "pack-images").mkdir()
-    for image in ("qdrant", "openobserve", "otelcol", "openwebui", "openwebui-proxy"):
+    for image in ("qdrant", "openobserve", "otelcol", "openwebui", "openwebui-proxy", "decompiler"):
         oci_archive(root / f"pack-images/{image}-image.tar", f"config-{image}".encode(), [f"layer-{image}".encode()],
                     compressed=True)
     _write_app_images(root, image_files(root))
@@ -187,6 +187,12 @@ def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree):
     recipe = pack_tree / "images/Containerfile.ingest"
     recipe.write_text(re.sub(r"@sha256:[0-9a-f]{64}", "@sha256:" + "0" * 64, recipe.read_text()))
     _refused_before_any_pull(pack_tree, "Containerfile base digest check failed")
+
+
+def test_pack_refuses_a_decompiler_image_of_other_sources(pack_tree):
+    """The deploy asks for the tag of this commit's sources, so a bundle with another image could never be deployed."""
+    _refused_before_any_pull(pack_tree, f"must end in /rosetta-decompiler:{decompiler_image.tag(pack_tree)}",
+                             AIRGAP_DECOMPILER_IMAGE="ghcr.io/pack-test/rosetta-decompiler:src-0123456789abcdef")
 
 
 @pytest.mark.parametrize("directive", [
@@ -315,7 +321,7 @@ def _is_a_verified_tarball(packed: Packed) -> None:
     lines = (dist / "MANIFEST.txt").read_text().splitlines()
     manifest = dict(line.split(": ", 1) for line in lines)
     assert len(manifest) == len(lines), "a key stands twice"
-    assert not [key for key in manifest if key.startswith(("openwebui", "oauth_proxy"))]
+    assert not [key for key in manifest if key.startswith(("openwebui", "oauth_proxy", "decompiler"))]
     docs_sha = sha256_bytes((dist / "reference-docs.tar.gz").read_bytes())
     # The digests are those of the bundled archives, not the ones that images.txt has for the pull.
     digests = {image: _digests(root, member.replace(f"-{head}", "")) for image, member in members.items()}
@@ -419,9 +425,9 @@ def _refused_an_image_member_that_is_not_a_verified_oci_archive(packed: Packed) 
     assert not [name for name in packed.left if name.startswith("qdrant-pdf-rag") or name == EARLIER[0]]
 
 
-def test_pack_bundles_openwebui_once_digest_recorded_and_runs_no_stdlib_shadow(pack_tree, tmp_path):
-    """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, whose bootstrap.sh takes
-    both. The upstream image that ours is built from is never pulled. This run has a trusted key and says so.
+def test_pack_bundles_the_optional_images_and_runs_no_stdlib_shadow(pack_tree, tmp_path):
+    """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, and the decompiler's when it is
+    named; its bootstrap.sh takes them. The upstream image that ours is built from is never pulled. This run has a trusted key and says so.
     The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
     name that a group-only change adds beside a script or at the root, as source or as bytecode, does not run."""
     marker = tmp_path / "ran.log"
@@ -433,7 +439,8 @@ def test_pack_bundles_openwebui_once_digest_recorded_and_runs_no_stdlib_shadow(p
     set_openwebui_pin(pack_tree, "sha256:" + "e" * 64)
     _git(pack_tree, "add", "-f", *planted)
     _git(pack_tree, "commit", "-qam", "record the pin, and a group-only change")
-    run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true")
+    decompiler = f"ghcr.io/pack-test/rosetta-decompiler:{decompiler_image.tag(pack_tree)}"
+    run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true", AIRGAP_DECOMPILER_IMAGE=decompiler)
     assert run.returncode == 0, run.stderr
     assert not marker.exists(), marker.read_text()
     # Both forms are live: without -I the same script loads them.
@@ -449,17 +456,21 @@ def test_pack_bundles_openwebui_once_digest_recorded_and_runs_no_stdlib_shadow(p
     assert "signed: true\n" in manifest
     calls = (pack_tree / "skopeo.log").read_text().splitlines()
     images = json.loads((dist / "sbom.json").read_text())["images"]
-    assert len(calls) == len(images) == 7
+    assert len(calls) == len(images) == 8
+    # What it is built from stands in no lock of ours.
+    built = next(image for image in images if image["name"] == "decompiler").pop("built_from")
+    assert [entry["name"] for entry in built] == ["ghidra", "jdk"] and all(len(entry["sha256"]) == 64 for entry in built)
     for name, ref in (("openwebui", f"ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}"),
-                      ("openwebui-proxy", _pinned(pack_tree, "nginxinc/nginx-unprivileged"))):
+                      ("openwebui-proxy", _pinned(pack_tree, "nginxinc/nginx-unprivileged")),
+                      ("decompiler", decompiler)):
         assert f"copy --preserve-digests docker://{ref} oci-archive:{dist}/{name}-image.tar" in calls
         digest, config = _digests(pack_tree, f"{name}-image.tar")
         fact = name.replace("-", "_")
         assert f"\n{fact}: {ref}\n{fact}_digest: {digest}\n{fact}_config_digest: {config}\n" in manifest
         assert {"name": name, "ref": ref, "digest": digest} in images
         assert f"  {name}-image.tar\n" in listed
-        assert f"image:{name}  [approved]" in notices
-    _platform_images_are_files_of_their_image_alone(pack_tree, "openwebui", "openwebui-proxy")
+        assert name == "decompiler" or f"image:{name}  [approved]" in notices
+    _platform_images_are_files_of_their_image_alone(pack_tree, "openwebui", "openwebui-proxy", "decompiler")
     assert "LicenseRef-Open-WebUI-License" in notices
     assert f"Open WebUI Image:    ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}\n" in record
     _bootstrap(pack_tree, tmp_path / "unpacked")

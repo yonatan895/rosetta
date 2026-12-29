@@ -52,7 +52,7 @@ image_identity_enforced() {
     [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]
 }
 
-# $1 = role (qdrant|agent|ingest|openobserve|otelcol|openwebui|openwebui_proxy). Prints the registry ref.
+# $1 = role (qdrant|agent|ingest|openobserve|otelcol|openwebui|openwebui_proxy|decompiler). Prints the registry ref.
 image_role_ref() {
     case "$1" in
         qdrant) echo "$INTERNAL_REGISTRY/qdrant/qdrant:${QDRANT_IMAGE_TAG}-unprivileged" ;;
@@ -62,6 +62,9 @@ image_role_ref() {
         otelcol) echo "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" ;;
         openwebui) echo "$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim" ;;
         openwebui_proxy) echo "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" ;;
+        decompiler)
+            _ir_tag=$(python3 -I scripts/airgap/decompiler_image.py) || die "the tag of the decompiler's image cannot be read from its sources"
+            echo "$INTERNAL_REGISTRY/rosetta-decompiler:$_ir_tag" ;;
         *) die "unknown image role: $1" ;;
     esac
 }
@@ -86,11 +89,13 @@ verify_registry_role() {
     ask_registry_role "$1"
     _vr_upper=$(printf '%s' "$1" | tr 'a-z' 'A-Z')
     [ -z "$_vr_said" ] || printf '%s\n' "$_vr_said" >&2
+    _vr_do=""
+    [ "$1" != decompiler ] || _vr_do=". Put decompiler-image.tar of this release into dist/ and run airgap:load, or set DECOMPILER_ENABLED=false"
     case "$_vr_rc" in
         0) ;;
-        3) die "cannot read back registry image $_vr_ref — it is not verified; load the bundle or fix registry access" ;;
+        3) die "cannot read back registry image $_vr_ref — it is not verified; load the bundle or fix registry access$_vr_do" ;;
         4) die "registry image $_vr_ref is not a single-image manifest — a tag must resolve to exactly the packed image" ;;
-        *) die "registry image $_vr_ref is not the packed image (config digest differs from the signed MANIFEST) — the tag was swapped or never loaded; nothing was deployed" ;;
+        *) die "registry image $_vr_ref is not the packed image (config digest differs from the signed MANIFEST) — the tag was swapped or never loaded; nothing was deployed$_vr_do" ;;
     esac
     export "IMAGE_DIGEST_${_vr_upper}=$_vr_digest"
     echo "==> registry image verified: $_vr_ref@$_vr_digest"
@@ -104,7 +109,7 @@ RUNNING_INVENTORY=""
 # bundled tracing (ADR-0006), otelcol when also metrics on. Sets DEPLOY_IMAGES (registry
 # read-back), RUNNING_IMAGES (workloads bound to those digests after rollout) and LATE_IMAGES
 # (the gateways, the bridge and the goals' worker: they run the agent image and deploy binds each
-# after its own, later rollout). The feedback pod runs the agent image: no extra registry read-back, but its
+# after its own, later rollout; and the decompiler, an image of its own). The feedback pod runs the agent image: no extra registry read-back, but its
 # own StatefulSet is bound to the verified agent digest.
 select_release_images() {
     DEPLOY_IMAGES="qdrant agent"
@@ -118,6 +123,10 @@ select_release_images() {
     [ "$GITLAB_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES gitlab_gateway"
     [ "$ZOS_READ_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES$(zos_bridge_roles)"
     [ -z "$(goals_secret)" ] || LATE_IMAGES="$LATE_IMAGES goals"
+    if [ "$DECOMPILER_ENABLED" = "true" ]; then
+        DEPLOY_IMAGES="$DEPLOY_IMAGES decompiler"
+        LATE_IMAGES="$LATE_IMAGES decompiler"
+    fi
 }
 
 # The z/OS bridge's role, or one for each connector of the systems file: zos_bridge.ID.
@@ -142,7 +151,7 @@ release_runs() {
 # $@ = roles to verify before any cluster change.
 verify_registry_images() {
     # Digests only ever come from this verification, never from the caller's environment.
-    unset IMAGE_DIGEST_QDRANT IMAGE_DIGEST_AGENT IMAGE_DIGEST_INGEST IMAGE_DIGEST_OPENOBSERVE IMAGE_DIGEST_OTELCOL IMAGE_DIGEST_OPENWEBUI IMAGE_DIGEST_OPENWEBUI_PROXY
+    unset IMAGE_DIGEST_QDRANT IMAGE_DIGEST_AGENT IMAGE_DIGEST_INGEST IMAGE_DIGEST_OPENOBSERVE IMAGE_DIGEST_OTELCOL IMAGE_DIGEST_OPENWEBUI IMAGE_DIGEST_OPENWEBUI_PROXY IMAGE_DIGEST_DECOMPILER
     if ! image_identity_enforced; then
         echo "Notice: images are referenced by tag and not release-verified (dry-run or no packed MANIFEST)" >&2
         return 0

@@ -37,8 +37,8 @@ case "$ARTDIR" in
     *) ARTDIR="$(pwd)/$ARTDIR" ;;
 esac
 
-# Optional members (Open WebUI and its allow-list proxy, ADR-0007) are packed only
-# once their digests are recorded. Workspace upgrades retain old archives, so only
+# Optional members (Open WebUI and its allow-list proxy, ADR-0007; the decompiler) are not in every
+# release. Workspace upgrades retain old archives, so only
 # the current signed inventory selects them; every selected member is verified below.
 # The retired console sidecar (oauth-proxy-image.tar, ADR-0018) is never loaded, even
 # when a bundle derived from an older base still lists it.
@@ -47,6 +47,7 @@ esac
 # a failed signature.
 OPENWEBUI_TAR=""
 OPENWEBUI_PROXY_TAR=""
+DECOMPILER_TAR=""
 SUMS_REFUSED=0
 LISTED_MEMBERS=" "
 PRESENT=""
@@ -64,11 +65,13 @@ if [ -f "$ARTDIR/SHA256SUMS" ]; then
         case "$member" in
             openwebui-image.tar) OPENWEBUI_TAR=$member ;;
             openwebui-proxy-image.tar) OPENWEBUI_PROXY_TAR=$member ;;
+            decompiler-image.tar) DECOMPILER_TAR=$member ;;
         esac
     done
 elif [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     [ ! -f "$ARTDIR/openwebui-image.tar" ] || OPENWEBUI_TAR="openwebui-image.tar"
     [ ! -f "$ARTDIR/openwebui-proxy-image.tar" ] || OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
+    [ ! -f "$ARTDIR/decompiler-image.tar" ] || DECOMPILER_TAR="decompiler-image.tar"
 fi
 refuse_sums() {
     die "SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex characters, two spaces, one member name; each member once) — do not trust this bundle; nothing was pushed"
@@ -77,9 +80,17 @@ left_out() {
     case "$LEFT_OUT" in *" $1 "*) return 0 ;; esac
     return 1
 }
+# While the decompiler is off nothing runs its image: a file that stayed behind is no question to the registry.
+_decompiler_on=$(bool_flag DECOMPILER_ENABLED false)
+if [ -n "$DECOMPILER_TAR" ] && left_out "$DECOMPILER_TAR" && [ "$_decompiler_on" != true ]; then
+    echo "==> $DECOMPILER_TAR is not in the bundle and not needed while DECOMPILER_ENABLED is false"
+    LEFT_OUT="${LEFT_OUT%% "$DECOMPILER_TAR" *} ${LEFT_OUT#* "$DECOMPILER_TAR" }"
+    DECOMPILER_TAR=""
+fi
 LOADED_COUNT=5
 [ -n "$OPENWEBUI_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_PROXY_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
+[ -n "$DECOMPILER_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 LEFT_OUT_COUNT=0
 for member in $LEFT_OUT; do LEFT_OUT_COUNT=$((LEFT_OUT_COUNT + 1)); done
 LOADED_COUNT=$((LOADED_COUNT - LEFT_OUT_COUNT))
@@ -104,6 +115,9 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     fi
     if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
         dryrun_copy "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine"
+    fi
+    if [ -n "$DECOMPILER_TAR" ]; then
+        dryrun_copy "$DECOMPILER_TAR" "$(image_role_ref decompiler)"
     fi
     echo "Notice: registry image identity not release-verified (dry-run pushes nothing and reads no registry)"
     echo ""
@@ -201,6 +215,11 @@ fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     check_image_digest "$OPENWEBUI_PROXY_TAR" openwebui_proxy_digest
 fi
+if [ -n "$DECOMPILER_TAR" ]; then
+    check_image_digest "$DECOMPILER_TAR" decompiler_digest
+    # The tag is computed here and signed there: another one would push an image that no deploy asks for.
+    MANIFEST="$ARTDIR/MANIFEST.txt" require_decompiler_image
+fi
 
 # Before anything is pushed: the image under the tag of each left-out member has the signed config digest, as
 # deploy asks again later. Each more file can cost a site another transfer, so all are asked for and one refusal
@@ -275,7 +294,7 @@ check_skopeo_tmpdir() {
         die "SKOPEO_ARGS has --tmpdir without a directory — give it a writable directory with room for the largest image member; nothing was pushed"
     _required_bytes=314572800
     for _member in qdrant-image.tar openobserve-image.tar otelcol-image.tar \
-                   "app-ingest-$IMAGE_SHA.tar" "app-agent-$IMAGE_SHA.tar" $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR; do
+                   "app-ingest-$IMAGE_SHA.tar" "app-agent-$IMAGE_SHA.tar" $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR $DECOMPILER_TAR; do
         ! left_out "$_member" || continue
         _member_bytes=$(wc -c < "$ARTDIR/$_member")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
@@ -343,6 +362,9 @@ if [ -n "$OPENWEBUI_TAR" ]; then
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     load "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" openwebui_proxy_digest
+fi
+if [ -n "$DECOMPILER_TAR" ]; then
+    load "$DECOMPILER_TAR" "$(image_role_ref decompiler)" decompiler_digest
 fi
 
 echo ""
