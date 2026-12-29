@@ -5,6 +5,7 @@ Behavior pins stay in call arguments, never subclasses (docs/testing.md#shared-d
 
 from __future__ import annotations
 
+import threading
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -96,6 +97,9 @@ def _holds(payload: dict, cond) -> bool:
     return any(v in wanted for v in (stored if isinstance(stored, list) else [stored]) if v is not None)
 
 
+_WRITES = threading.RLock()  # documents are stored in parallel: one write at a time, as in the server
+
+
 class PointStore:
     """Collection-keyed QdrantPoints double: aliases resolve first, pagination as the server.
     `exists=False` mirrors a server that answers every collection lookup."""
@@ -137,8 +141,9 @@ class PointStore:
         are replaced, since a copied generation shares its point objects with its source."""
         chosen = {id(p) for p in self._filtered(collection, points)}
         stored = self.collections[self._physical(collection)]
-        stored[:] = [p.model_copy(update={"payload": {**(p.payload or {}), **payload}}) if id(p) in chosen else p
-                     for p in stored]
+        with _WRITES:
+            stored[:] = [p.model_copy(update={"payload": {**(p.payload or {}), **payload}}) if id(p) in chosen else p
+                         for p in stored]
         return SimpleNamespace()
 
     def points_for(self, name: str, *, doc_id=None, source_rev=None) -> list:
@@ -225,37 +230,40 @@ class PointStore:
         ]
 
     def upsert(self, collection, *, points, wait=True):
-        self.upserts += 1
-        self.upsert_calls.append((collection, len(points)))
-        # Upsert overwrites same-id points (manifest recommit, marker rewrite), as in Qdrant.
-        stored = self.collections.setdefault(self._physical(collection), [])
         ids = {str(p.id) for p in points}
-        stored[:] = [p for p in stored if str(p.id) not in ids]
-        stored.extend(points)
+        with _WRITES:
+            self.upserts += 1
+            self.upsert_calls.append((collection, len(points)))
+            # Upsert overwrites same-id points (manifest recommit, marker rewrite), as in Qdrant.
+            stored = self.collections.setdefault(self._physical(collection), [])
+            stored[:] = [*(p for p in stored if str(p.id) not in ids), *points]
         return SimpleNamespace()
 
     def delete(self, collection, *, points_selector, wait=True):
-        self.deletes += 1
         physical = self._physical(collection)
         ids = getattr(points_selector, "points", None)
         if ids is not None:
             wanted = {str(i) for i in ids}
-            self.collections[physical] = [
-                p
-                for p in self.collections.get(physical, [])
-                if str(getattr(p, "id", None)) not in wanted
-            ]
+            with _WRITES:
+                self.deletes += 1
+                self.collections[physical] = [
+                    p
+                    for p in self.collections.get(physical, [])
+                    if str(getattr(p, "id", None)) not in wanted
+                ]
             return SimpleNamespace()
         doc_id = filter_doc_id(points_selector)
         rev = filter_match_value(points_selector, "source_rev")
-        self.collections[physical] = [
-            p
-            for p in self.collections.get(physical, [])
-            if not (
-                (doc_id is None or (p.payload or {}).get("doc_id") == doc_id)
-                and (rev is None or (p.payload or {}).get("source_rev") == rev)
-            )
-        ]
+        with _WRITES:
+            self.deletes += 1
+            self.collections[physical] = [
+                p
+                for p in self.collections.get(physical, [])
+                if not (
+                    (doc_id is None or (p.payload or {}).get("doc_id") == doc_id)
+                    and (rev is None or (p.payload or {}).get("source_rev") == rev)
+                )
+            ]
         return SimpleNamespace()
 
 
