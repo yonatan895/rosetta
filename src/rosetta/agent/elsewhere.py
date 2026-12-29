@@ -78,7 +78,7 @@ def asked_on(turn: TurnSystems, tool: str | None, args: Mapping[str, Any] | None
     the default, to the one that the rows of Splunk show, else to the first that has the tool."""
     taken, able = turn.take(args), _able(turn, tool)
     if taken is None or not turn.open:
-        return taken, False
+        return taken, taken is not None and turn.may_lie_elsewhere
     name, member = _asked_for(taken[0])
     of = _one(split_system(one.target)[0] for one in made if isinstance(one, ZosObservation) and one.has_content and not missed(one)
               and text_names(one.plain, name or member))

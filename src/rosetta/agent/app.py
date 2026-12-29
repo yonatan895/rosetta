@@ -1403,7 +1403,7 @@ async def _attach_zos_observation(
             core_input.zos = observation
             if systems is not None:
                 # The answer itself states one read; the others stand here, as a ledger states them.
-                looked_for = [SourceRead(one.tool, one.target, shown=one.target) for one in made if systems.open]
+                looked_for = [SourceRead(one.tool, one.target, shown=one.target) for one in made if systems.may_lie_elsewhere]
                 core_input.system_note = "\n\n".join(filter(None, (
                     *(one.ledger_line() for one in made if one is not observation),
                     systems_said(systems, made, looked_for=looked_for)[1])))
