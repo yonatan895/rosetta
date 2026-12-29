@@ -1200,7 +1200,7 @@ def _function(**more: Any) -> dict[str, Any]:
 def _c_answer(functions: int = 1, **shown: Any) -> tuple[int, dict[str, Any]]:
     one = _function(**{"same_name": 1, **shown}) if shown else None
     listed = [_function(name=f"f{n}", offset=f"{n:X}", verdict="not_checked", why="running") for n in range(functions)]
-    return 200, {"language": "C", "compiler": "s390", "mode_assumed": True, "functions_total": functions, "functions": listed, "function": one, "truncated": False,
+    return 200, {"language": "C", "compiler": "s390", "mode_assumed": True, "functions_total": functions, "functions": listed, "function": one, "truncated": False, "gaps": [],
                  "checked": 0, "state": "running", "base": "b00000"}
 
 
@@ -1237,7 +1237,7 @@ def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(deco
 
 
 def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with_the_compilers_that_it_names(decompiler: SimpleNamespace) -> None:
-    decompiler.reply = 200, {**_c_answer(functions=70)[1], "truncated": True}
+    decompiler.reply = 200, {**_c_answer(functions=70)[1], "truncated": True, "gaps": ["overlay", "time"]}
     old = program_object(2, load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE}))
     new = _FORMAT_4 + ebcdic("5650ZOS   ") + bytes.fromhex("0204 2026001F") + ebcdic(" PASSWORD=ZQ7KEY9J ") + b"password=ZQ7KEY9J\0"
     said = [_call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")[0] for data in (old, new)]
@@ -1245,12 +1245,33 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     assert read_module(bodies[0]).text == read_module(old).text and [len(body) for body in bodies] == [len(old), len(new)]
     assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
     assert "a program object (format 4)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
-    assert all(program_c.MISSING in text for text in said) and "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
+    assert all("has overlays, which it does not read; its analysis reached the limit of time. So functions" in text for text in said) and "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
+    decompiler.reply = 200, {**_c_answer()[1], "functions": [_function(verdict="not_checked", why="no text: the decompiler failed on it")]}
+    for data in old, new:  # offset 0 is a place, and no request for the list
+        text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="0")
+        assert decompiler.seen[-1][0]["offset"] == "0" and "    4A     60 no C, the decompiler failed on it, report" in text
     decompiler.reply = _c_answer(text="x = 1;\n" * 40_000)
     long, result, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="4A")
     assert program_c.CUT in long and len(long) < 140_000 and result["structuredContent"] == {"truncated": True}
     overview, _, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over)
     assert "was not read: it is a program object of format 4" in overview and "show c gives its functions as C" in overview
+
+
+@pytest.mark.parametrize(("gaps", "more", "says", "of_c"), [
+    ([], {}, None, None), (["marks"], {}, None, program_c.UNMARKED), (["section"], {"truncated": True}, "a section of the program", None),
+    (["relocation", "marks"], {"truncated": True}, "an address inside the program was not set", f"{program_c.WRONG_ADDRESS}\n{program_c.UNMARKED}"),
+    # A word that this connector does not know, and an answer that says that something is missing and not what.
+    (["broken_off", "news"], {"truncated": True}, "its analysis broke off in part", None), ([], {"truncated": True}, "its analysis broke off in part", None),
+    ([], {"truncated": True, "functions_total": 2001}, None, None),
+], ids=["nothing", "marks", "section", "relocation", "unknown", "unsaid", "list-cut"])
+def test_what_the_decompiler_left_out_is_said_with_the_list_and_with_the_c(
+    gaps: list[str], more: dict[str, Any], says: str | None, of_c: str | None, decompiler: SimpleNamespace) -> None:
+    for shown in {}, {"text": "return 1;"}:
+        decompiler.reply = 200, {**_c_answer(**shown)[1], "gaps": gaps, **more}
+        text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", **({"offset": "4A"} if shown else {}))
+        assert (program_c.MISSING.format(why=says) in text) if says else "left something out" not in text, text
+        assert (of_c in text) if of_c and shown else program_c.WRONG_ADDRESS not in text and program_c.UNMARKED not in text, text
+        assert program_c.CUT not in text and (result["structuredContent"]["truncated"] or not more)
 
 
 def _named(*products: str) -> bytes:
@@ -1314,9 +1335,9 @@ def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNam
     assert read is not None and live_state.longer_wait(read) == 45.0 and dict(read.sent) == asked
     assert not copies.keeps(TOOL, asked) and copies.keeps(TOOL, {**asked, "show": "part"})  # its check may go on
     words = [live_state.ZosProgram.of(on[TOOL].check({**asked, **more}, (), {}), live_state.LiveResult("live", texts=("x",), acquired_at=_AT)).ledger_line()  # type: ignore[arg-type]
-             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"}, {"function": "Options::operator new(unsigned long)"})]
+             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"}, {"function": "", "offset": "0"}, {"function": "Options::operator new(unsigned long)"})]
     assert [line.partition("): ")[2].partition(" read")[0] for line in words] == [
-        "program as C of report", "program as C at QTSTMAIN 1A", "program as C of Options::operator new(unsigned long)"]
+        "program as C of report", "program as C at QTSTMAIN 1A", "program as C at 0", "program as C of Options::operator new(unsigned long)"]
     assert on[TOOL].check({**asked, "function": "f read from z/OS"}, (), {}) is None
     assert all(parse_line(line) == EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", "complete", _AT) for line in words)
 

@@ -41,6 +41,8 @@ VERDICTS: Final[Mapping[str, str]] = {
     "differs": "THIS C DIFFERS FROM THE MACHINE CODE{why}. Do not rely on it.",
     "not_checked": "THIS C WAS NOT CHECKED against the machine code{why}. Say so when you use it.",
 }
+NO_TEXT: Final = "no text: "  # so begins the service's reason where the decompiler gave none
+WITHOUT: Final = "no C, the decompiler failed on it"
 WORDS: Final[Mapping[str, str]] = {"agrees": "no difference seen", "partly": "checked in part", "differs": "DIFFERS", "not_checked": "not checked"}
 REACHED: Final = "{inputs} inputs were tried to the end and reached {reached} of {lines} lines of the C."
 ADDRESSES: Final = "Addresses in the C, also in a name such as FUN_{base:08x}, count from {base:X}: take that off for the offset in the program."
@@ -57,20 +59,32 @@ ALONE: Final = "Only the C stands here, because {why}. C alone led to more wrong
 NOT_READABLE: Final = "the program reader does not read this program"
 NOT_PLACED: Final = "the program reader knows no section there"
 NOT_BESIDE: Final = "there was no time or room for the instructions; show part with offset {begin:X} gives them"
-CUT: Final = "This is not everything: the C is longer than can be shown, or the program was not worked out whole."
+CUT: Final = "This is not everything: the C is longer than can be shown."
 COUNTS: Final = "Functions found in the program: {total}; {counts}{so_far}."
 FIRST_OF: Final = "of the first {count}, "
 SAME_NAME: Final = "{count} functions of the program have this name, and this is one of them. show c with an offset gives another, show c alone lists them."
 LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
 MORE: Final = "and {count} more"
-MISSING: Final = "The decompiler did not get through the whole program, so functions can be missing here."
+MISSING: Final = "The decompiler left something out: {why}. So functions of the program can be missing here, and one that is not named is not proved to be absent."
+# What the service names as left out, but for the marks. A word that is not known here is told as a pass that broke off.
+GAPS: Final[Mapping[str, str]] = {
+    "time": "its analysis reached the limit of time",
+    "broken_off": "its analysis broke off in part",
+    "overlay": "the program has overlays, which it does not read",
+    "section": "a section of the program",
+    "text": "some of the code or data of the program",
+    "relocation": "an address inside the program was not set",
+}
+MARKS_GAP: Final = "marks"
+WRONG_ADDRESS: Final = "For the same reason an address in this C can be wrong."
+UNMARKED: Final = "The decompiler did not finish its marks, so a doubtful place can stand in this C without one."
 RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
                   "some minutes later.")
 NONE: Final = "There is no C of {target}: {why}."
 INSTEAD: Final = " show place and part give its instructions."
 WHY: Final[Mapping[str, str]] = {
     "not_c": "the decompiler found no function in it",
-    "damaged": "the decompiler could not work with it, because the program is damaged or because the decompiler failed on it",
+    "damaged": "the decompiler could not work with the program, or with a part of it that can hold what was asked for: that part is damaged, or the decompiler failed on it",
     "too_large": "it is too large for the decompiler, or needs more storage there than one program may take",
     "timeout": "the decompiler did not finish it in the time that one program and one function have",
     "busy": "the decompiler is at work for others; the same request some minutes later may bring it",
@@ -151,6 +165,16 @@ def _word(said: object, most: int = 80) -> str:
     return re.sub(r"[^ -~]+", " ", str(said)).strip()[:most]
 
 
+def _left_out(said: Mapping[str, Any], text: str, room: int) -> list[str]:
+    """What the decompiler did not get through, in our words; [] where the answer is of the whole program."""
+    gaps = [str(gap) for gap in said["gaps"]]
+    left = list(dict.fromkeys(GAPS.get(gap, GAPS["broken_off"]) for gap in gaps if gap != MARKS_GAP))
+    if said["truncated"] is True and not left and int(said["functions_total"]) <= len(said["functions"]) and len(text) <= room:
+        left = [GAPS["broken_off"]]  # something is missing, and the answer does not say what
+    return [*([MISSING.format(why="; ".join(left))] if left else []), *([WRONG_ADDRESS] if text and "relocation" in gaps else []),
+            *([UNMARKED] if text and MARKS_GAP in gaps else [])]
+
+
 def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, clock: Callable[[], float]) -> tuple[str, bool]:
     """The text, and whether it was cut."""
     order, one, functions = asked.order, said["function"], said["functions"]
@@ -161,9 +185,9 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, c
                           so_far="" if said["state"] == "done" else " so far, and not all have been looked at yet")
     notes = [MODE] if said["mode_assumed"] is True else []
     if one is None:
-        lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'], NAME_MAX)}" for f in functions[:FUNCTIONS_MAX]]
+        lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WITHOUT if str(f['why']).startswith(NO_TEXT) else WORDS[f['verdict']]}, {_word(f['name'], NAME_MAX)}" for f in functions[:FUNCTIONS_MAX]]
         more = [MORE.format(count=in_all - len(lines))] if in_all > len(lines) else []
-        missing = [MISSING] if said["truncated"] is True else []
+        missing = _left_out(said, "", room)
         return "\n".join([head, *notes, *missing, total, LIST, *lines, *more]), bool(more or missing)
     begin, length, line, text = int(one["offset"], 16), int(one["length"]), int(one["line"]), str(one["text"])
     place = next(((str(name) or "without a name", begin - at) for name, at, size in order["sections"] if at <= begin < at + size), None)
@@ -183,10 +207,11 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, c
         out.append(HIDDEN.format(count=count))
     elif order["masked"]:
         out.append(ASTERISKS)
-    out += [*notes, total, ADDRESSES.format(base=int(said["base"], 16)), ""]
+    gaps = _left_out(said, text, room)
+    out += [*notes, *gaps, total, ADDRESSES.format(base=int(said["base"], 16)), ""]
     left = room - len("\n".join([*top, *out])) - len(ALONE) - len(NOT_BESIDE) - len(CUT) - 4
-    cut = said["truncated"] is True or len(text) > left
-    out += [text[:left].strip("\n"), *([CUT] if cut else [])]
+    out += [text[:left].strip("\n"), *([CUT] if len(text) > left else [])]
+    cut = len(text) > left or said["truncated"] is True
     beside, left = None, left - min(len(text), left)
     if asked.beside and place and left >= BESIDE_ROOM:
         beside = asked.beside(begin, length, left, until - clock())

@@ -20,11 +20,11 @@ MEMORY_MAX: Final = 256 << 20
 SECONDS_MAX: Final = 60  # of the processor; the connector ends the process earlier
 
 
-def answer(data: bytes, name: str, show: str, section: str, offset: int, there: str, seconds: float, room: int, c: bool = False,
+def answer(data: bytes, name: str, show: str, section: str, offset: int | None, there: str, seconds: float, room: int, c: bool = False,
            function: str = "", length: int = 0) -> dict[str, Any]:
     """`seconds`: after which an overview looks through no further section; after twice as many a COBOL program is told
     as far as it was read. `room`: characters of the answer. `c`: the site has a decompiler.
-    `length`: bytes that a part tells, all up to the section's end when it is 0."""
+    `offset`: None for C of no place. `length`: bytes that a part tells, all up to the section's end when it is 0."""
     from rosetta.program_reader import compiled_c, links
     from rosetta.program_reader.load_module import Refused, read
     from rosetta.program_reader.text import Text
@@ -41,9 +41,9 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         elif show == "links":  # for the call map, never a request's own word
             text, whole = links.told(program, now + seconds, section)
         elif show == "place":
-            text, whole = program.place(section, offset, bytes.fromhex(there)), True
+            text, whole = program.place(section, offset or 0, bytes.fromhex(there)), True
         else:
-            text, whole = program.part(section, offset, room, length)
+            text, whole = program.part(section, offset or 0, room, length)
     except Refused as refused:
         if refused.why and show == "c":
             return compiled_c.order_unread(data, name, section, offset, function)

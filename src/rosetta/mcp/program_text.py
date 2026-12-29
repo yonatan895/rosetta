@@ -204,7 +204,7 @@ def program_text(
             if (within_s := left()) < MARGIN_S:
                 raise TimeoutError("no time is left to read the program")
             body_room, _, _ = bridge._spool_budget(config.max_bytes)
-            order = {"name": member, "show": wanted.show, "section": wanted.section, "offset": wanted.offset, "there": wanted.there,
+            order = {"name": member, "show": wanted.show, "section": wanted.section, "offset": wanted.offset if wanted.placed or wanted.show != request.C else None, "there": wanted.there,
                      "room": body_room // 2, **({"c": True, "function": wanted.function} if has_c else {})}
             # What goes to the decompiler is a program and no finished text, so it is not kept.
             answer = (read_apart if wanted.show == request.C else partial(told, config, target))(bytes(data), order, within_s)

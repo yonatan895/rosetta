@@ -32,10 +32,11 @@ class Asked:
     offset: int = 0
     there: str = ""  # the storage that a dump shows at this place, in hexadecimal digits
     function: str = ""  # for C, in place of an offset
+    placed: bool = False  # for C: a place was named. Without one the functions are listed, and offset 0 is a place too
 
     def arguments(self) -> dict[str, str]:
         return {"show": self.show, **({"section": self.section} if self.section else {}),
-                **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" else {}),
+                **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" or self.placed and not self.section else {}),
                 **({"bytes_at_psw": self.there} if self.there else {}), **({"function": self.function} if self.function else {})}
 
     @property
@@ -43,7 +44,7 @@ class Asked:
         """What it is, for a line that states the read."""
         if self.show == "overview":
             return "program overview"
-        if self.show == C and not (self.section or self.offset):
+        if self.show == C and not self.placed:
             return f"program as C{f' of {self.function}' if self.function else ''}"
         if self.show == C:
             return f"program as C at {f'{self.section} ' if self.section else ''}{self.offset:X}"
@@ -126,4 +127,4 @@ def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
             or (offset and (show == "overview" or not _OFFSET.fullmatch(offset))) or (show == "place" and not offset)
             or (there and (show != "place" or not _BYTES.fullmatch(there)))):
         return None
-    return Asked(show, section, int(offset or "0", 16), there.upper(), function)
+    return Asked(show, section, int(offset or "0", 16), there.upper(), function, show == C and bool(section or offset))

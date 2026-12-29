@@ -61,9 +61,9 @@ def makers_in(data: bytes) -> list[str]:
     return [one for one in said if _product(one) != _BINDER]
 
 
-def order(data: bytes, program: Text, name: str, section: str, offset: int, function: str) -> dict[str, Any]:
+def order(data: bytes, program: Text, name: str, section: str, offset: int | None, function: str) -> dict[str, Any]:
     """{"text"}: why there is no C; else with it {"c"}: the masked member and what the connector says of the answer."""
-    m, meant = program.m, program.meant(section, offset) if section or offset else None
+    m, meant = program.m, program.meant(section, offset or 0) if section or offset is not None else None
     if isinstance(meant, str):
         return {"text": meant, "whole": True}
     sections = [meant[0]] if meant else [one for one in m.sections.values() if one.length]
@@ -76,7 +76,7 @@ def order(data: bytes, program: Text, name: str, section: str, offset: int, func
                  sections=[[one.name, one.at, one.length] for one in m.sections.values() if one.length])
 
 
-def order_unread(data: bytes, name: str, section: str, offset: int, function: str) -> dict[str, Any]:
+def order_unread(data: bytes, name: str, section: str, offset: int | None, function: str) -> dict[str, Any]:
     """The same of a program object that this package refuses."""
     if section:
         return {"text": NOT_SPLIT.format(name=name), "whole": True}
@@ -85,7 +85,7 @@ def order_unread(data: bytes, name: str, section: str, offset: int, function: st
     if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers) and any(_product(said) not in _ASSEMBLERS for said in compilers):
         return {"text": NO_C.format(name=name, of="the program", makers=first(others, _TOLD)), "whole": True}
     values = _secrets(data)[1] | _secrets(data, IN_ASCII)[1]
-    return _sent(compilers, _masked(data, values), data, function, at=offset or None, what=f"a program object (format {data[12]})", hidden=[], read=False, sections=[])
+    return _sent(compilers, _masked(data, values), data, function, at=offset, what=f"a program object (format {data[12]})", hidden=[], read=False, sections=[])
 
 
 def _others(compilers: Iterable[str]) -> list[str]:

@@ -21,7 +21,7 @@
 5. **Doubt stands in front.** The head says that a decompiler made the text and that names and types are its own. "No difference" is told as no proof; "differs" and "not checked" are told
    before the C, with the line. The C is text from outside, with the frame and the filters of every read. Where the program reader reads the program, its
    instructions of the same function stand first, and the head gives the section and the offset there. In a test
-   with a model both together led to more right answers than either alone, in this order. Where none can stand there, the answer says why.
+   with a model both together led to more right answers than either alone, in this order. Where none can stand there, the answer says why. It also says what the decompiler left out.
 6. **One longer read, no ticket.** A C read may take 45 s beyond the time of a z/OS read, and the connector waits in it without a session. A second request in the same turn would cost
    one of few reads and is refused as a repeat. When the time is not enough, the service goes on, and the same request later finds the result. At most three requests of a connector wait at
    once, so other reads keep their threads. On a system that the question did not name, C is looked for only after z/OS said that the program is not on the first one.
