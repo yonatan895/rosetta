@@ -463,7 +463,7 @@ def test_a_second_log_a_job_that_waits_and_a_list_that_was_cut_bring_the_list_an
     jcl = _output({3: ("JESJCL", "        1 //QTSTJOB JOB\n")}, over={"spool_dds": ("JESJCL",)}, ddname="JESJCL")[0]["content"][0]["text"]
     assert "\nThe first number of a row counts the lines of this file; the one behind it, if there is one, is the number of the JCL statement.\n" in jcl
     listed, opened = _output({2: ("JESMSGLG", "A\n"), 8: ("JESMSGLG", "B\n"), 3: ("JESJCL", "C\n")}, ddname="JESMSGLG", **job)
-    assert "\nNot read: JESJCL, which lists the JCL statements of this job and of the procedures it calls. The site can let it be read: ZOS_READ_SPOOL_DDS" in listed["content"][0]["text"]
+    assert "cannot be read here.\nOne of them is JESJCL, not read: it lists the JCL statements of this job and of the procedures it calls. The site can let it be read: ZOS_READ_SPOOL_DDS" in listed["content"][0]["text"]
     assert listed["content"][0]["text"].split("\n")[1].startswith(says) and opened == []
 
 

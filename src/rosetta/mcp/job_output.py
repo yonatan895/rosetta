@@ -51,7 +51,7 @@ PACKAGE_LINE = "The package name {shown}: location {location}, collection {colle
 _PACKAGE: Final = re.compile(r"\bPACKAGE NAME\W{1,5}(?P<shown>(?P<location>\w{1,128})\.(?P<collection>\w{1,128})\.(?P<program>[\w$#@]{1,8})\.(?P<token>[0-9A-F]{16}))\b", re.ASCII)
 JCL: Final = "JESJCL"
 STATEMENTS_LINE = "The first number of a row counts the lines of this file; the one behind it, if there is one, is the number of the JCL statement."
-JCL_LINE = ("Not read: JESJCL, which lists the JCL statements of this job and of the procedures it calls. The site can let it be read: "
+JCL_LINE = ("One of them is JESJCL, not read: it lists the JCL statements of this job and of the procedures it calls. The site can let it be read: "
             "ZOS_READ_SPOOL_DDS, or spool_dds of this system. JESYSMSG also has the DD names "
             "that were allocated, unless the job's MSGLEVEL left them out.")
 FILES_NOT_SHOWN_LINE = "Files not shown: {n}."

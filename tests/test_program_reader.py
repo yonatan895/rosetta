@@ -94,7 +94,7 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
     ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> is the one at the offset: the one that failed when a CEE message or a CEEDUMP gave the offset",
                                         "D001C: at first P'0'; set by 000C.")),
-    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "The PSW itself holds an address, not these bytes.")),
+    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "Either they are not the program's: a PSW holds an address, ")),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
     ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
