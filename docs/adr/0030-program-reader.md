@@ -2,7 +2,7 @@
 
 - **Status:** accepted in direction 2026-12-26; this text, the texts for the model and the limits are proposed. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and D6. **No real z/OS system has sent it a program;** the transfers were tested with stand-ins, the
-  reading with public programs. Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it reads program objects of formats 1 and 2 too; formats 3 and 4 are proposed 2026-12-29 (decision 10).
+  reading with public programs. Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it reads program objects of formats 1 and 2 too; formats 3 and 4 since 2026-12-29, decided in the same way (decision 10).
 - **Context:** When a program fails, a message or a dump gives an offset in it, and often neither its source nor its listing is at hand. What ran is in the load
   library, which `dataset_read` refuses because it holds no text.
 - **Decision:** One more read-only operation, `zos_program_text`, transfers one member of a load library as bytes and returns text about it: an overview, the
@@ -45,7 +45,7 @@
      read itself is refused when the program would be.
    - Texts are kept, never the bytes: in the connector's memory alone, for 10 minutes, at most 8 MiB for each program that the pod reads at once. A refused logon empties it. An answer
      that is cut, or that ran near its time, is not kept.
-10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (formats 1 and 2 decided 2026-12-28 by the coordinator under the maintainer's delegation, 3 and 4 proposed 2026-12-29). It was refused, because IBM does not publish its layout. But where a
+10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (decided by the coordinator under the maintainer's delegation: formats 1 and 2 on 2026-12-28, 3 and 4 on 2026-12-29). It was refused, because IBM does not publish its layout. But where a
    site keeps its programs in PDSEs nothing was left to read, and a call map ended at its first program.
    - **What is known of the layout.** IBM's book of data areas shows the attribute record inside an object, and marks the fields used here as no programming interface. The rest was learned
      from 43 public objects, with their sources, a listing or the names that a compiler leaves in the code: five of format 1, from COBOL; nine of format 2, eight from the assembler and one
