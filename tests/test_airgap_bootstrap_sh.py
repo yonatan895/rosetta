@@ -186,9 +186,19 @@ def test_bootstrap_takes_a_bundle_without_platform_images_and_names_them(bundle)
     """An image that is in the registry already need not travel; load asks the registry. No other file may be missing,
     and a file of an earlier packing stays in dist/ only when it is the signed one."""
     app = next(bundle.glob("app-agent-*.tar"))
-    away = app.rename(bundle.parent / app.name)
-    _refused(bundle, f"FAIL: {app.name} is not in this directory")
-    away.rename(app)
+    # All that is wrong in one refusal, since each round can be another transfer.
+    gone = [bundle / "repo.bundle", app]
+    for path in gone:
+        path.rename(bundle.parent / path.name)
+    cut = bundle / "sbom.json"
+    whole = cut.read_bytes()
+    cut.write_bytes(whole[:-1])
+    said = _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only these files may be left out, ").stderr
+    assert "). empty or damaged: sbom.json. Transfer each again." in said and said.count("FAIL") == 1
+    cut.write_bytes(whole)
+    _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only ")
+    for path in gone:
+        (bundle.parent / path.name).rename(path)
     signed = {path.name: path.read_bytes() for path in bundle.glob("*-image.tar")}
     assert len(signed) == 5
     for name in signed:

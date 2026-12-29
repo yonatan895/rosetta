@@ -1,0 +1,30 @@
+The image of the decompiler service: whose parts it holds, and under which licence.
+Paths are below /opt/decompiler. The operating system and Python below them are the UBI base, with notices of its own.
+
+Java 21.0.13.1+2, Eclipse Temurin: jre/
+  Licence: GNU General Public License, version 2, with the Classpath Exception: jre/legal/java.base/LICENSE and
+    ASSEMBLY_EXCEPTION. Parts of others in it: the other files in jre/legal. Its maker's notice: jre/NOTICE.
+  Changed: nothing but the choice of modules, made by its own jlink.
+  Source: OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz, beside the binary archive at
+    https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2
+    sha256 427e3eaec042f61c93258b5a42c86f3ddbad45a2ba95132dd4a3e3c07414bc8c
+
+Ghidra 12.1.3, of the National Security Agency: ghidra/
+  Licence: Apache License, version 2.0: ghidra/LICENSE. Parts of others in it: LICENSE.txt in each folder below
+    ghidra/Ghidra names them, ghidra/licenses has the texts.
+  Changed: processors, programs and libraries that the service does not use are left out; the pictures are taken out of
+    Ghidra's own libraries, so the licences of icons that those lists name concern nothing here; the decompiler
+    (os/linux_x86_64) is started by a script of ours that limits its storage.
+  Two libraries in it that are under neither the Apache License nor one like BSD or MIT:
+    JavaHelp 2.0.05, unchanged: GNU General Public License, version 2, with the Classpath Exception:
+      ghidra/licenses/GPL_2_With_Classpath_Exception.txt. Source: javahelp-2.0.05-sources.jar at
+      https://repo1.maven.org/maven2/javax/help/javahelp/2.0.05/
+      sha256 a6c4fd6d86d2002609c5d1753378304255f2bbcf0c5055efd5025b4ead3184f9
+    JDOM 2.0.6.1, unchanged: its own licence, ghidra/licenses/JDOM_License.txt.
+      This product includes software developed by the JDOM Project (http://www.jdom.org/).
+
+The add-on for z/Architecture, ghidra-s390x, Copyright 2026 Paulo Pereira: addon/
+  Licence: Apache License, version 2.0: addon/source/LICENSE, with addon/source/NOTICE.
+  Changed: addon/source/CHANGES says what, and each changed file says that it is.
+
+The engine, the checker, the workbench, the service and the programs in own/: this project, Apache License, version 2.0.

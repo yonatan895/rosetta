@@ -243,6 +243,12 @@ JOBS_NOT_PERMITTED_LINE = "Jobs left out because the lists of this bridge do not
 JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
 # After it when a number was asked for: a job may have a name of that form, and none was looked for.
 JOBS_NO_NUMBER_LINE = "Only the job number was looked for. A job whose name has this form is found by its name with its owner."
+# After it when a name was asked for that has the form of a job's number, however it is written.
+JOBS_NO_NAME_LINE = (
+    "Only a job of this name was looked for, and no job number. A batch job is found by its number alone, as JOB and five "
+    "digits, with the zeros in front; started tasks and TSO sessions are not read."
+)
+_LIKE_A_NUMBER_RE = re.compile(r"(?:JOB|J|STC|TSU)[0-9]{1,7}|[ST][0-9]{7}", re.ASCII)
 JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}."
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
@@ -2089,7 +2095,8 @@ def job_status(
             *([JOBS_NOT_PERMITTED_LINE.format(n=not_permitted)] if not_permitted else []),
         ]
         result = _tool_result(
-            "\n".join([*notes, "".join(rendered) or (f"{JOBS_NONE_LINE} {JOBS_NO_NUMBER_LINE}" if clean_id else JOBS_NONE_LINE)]),
+            "\n".join([*notes, "".join(rendered) or " ".join([
+                JOBS_NONE_LINE, *([JOBS_NO_NUMBER_LINE] if clean_id else [JOBS_NO_NAME_LINE] if _LIKE_A_NUMBER_RE.fullmatch(clean_name or "") else [])])]),
             truncated,
             frame_tool="job_status",
             frame_target=target_label,

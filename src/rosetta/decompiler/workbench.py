@@ -74,7 +74,7 @@ def lay(p: dict[str, Any], to: Path) -> Home:
         shutil.rmtree(to, ignore_errors=True)
         to.mkdir(parents=True)
         if said := home.lay(p["files"]):
-            raise Stop("the instructions do not compile:\n" + said)
+            raise Stop("the add-on does not take these files:\n" + said)
         (to / "DIGEST").write_text(p["digest"])
     return home
 
@@ -87,16 +87,24 @@ def judged(home: Home, data: bytes) -> Result:
         try:
             e.send(data)
             for event in e.events():
+                if event.get("code") == "profile":
+                    raise Stop("settings.json: Ghidra has no such option of the analysis, or takes another kind of value for it")
                 if r.heard(event):
                     break
                 if event.get("event") == "functions":
                     e.ask(-1)
+            else:
+                r.early, r.code = True, e.fate()
         finally:
             late.cancel()
             e.end()
-    if not r.functions:
-        r.code = r.code or "too_large"
     return r
+
+
+def whole(got: list[tuple[str, Result]]) -> None:
+    """What an engine did not come to is not known, so a table without it would compare what cannot be compared."""
+    if cut := [f"{n} ({r.code or r.lost})" for n, r in got if r.early or "timeout" in (r.code, r.lost)]:
+        raise Stop(f"not worked out whole: {', '.join(cut[:SHOWN])}. Give the container more storage or set DECOMPILER_AT_ONCE=1, raise limits.analysis_s, or take the program out of programs")
 
 
 def rows(home: Home, p: dict[str, Any], programs: list[Path]) -> tuple[list[Row], list[tuple[str, Result]]]:
@@ -136,36 +144,40 @@ def table(p: dict[str, Any], built: Path, folder: Path | None) -> list[Row]:
     for d in (folder / "tables" if folder else ROOT / "profile", ROOT / "profile"):
         if (d / name).is_file():
             return [tuple(r) for r in json.loads((d / name).read_text())]
-    out, _ = rows(lay(p, built), p, files)
+    out, got = rows(lay(p, built), p, files)
+    whole(got)
     to = (folder / "tables" if folder else ROOT / "profile") / name
     to.parent.mkdir(exist_ok=True)
     to.write_text(json.dumps(out, separators=(",", ":")) + "\n")
     return out
 
 
-def compared(old: list[Row], new: list[Row]) -> tuple[list[Pair], list[Pair], list[Pair]]:
-    """Lost, wrong without a mark for the first time, better."""
+def compared(old: list[Row], new: list[Row]) -> tuple[list[Pair], list[Pair], list[Pair], list[Pair]]:
+    """Lost, different without a mark for the first time, no longer found though nothing was right there, better."""
     a, b = {r[:2]: r for r in old}, {r[:2]: r for r in new}
     lost: list[Pair] = []
     wrong: list[Pair] = []
+    gone: list[Pair] = []
     better: list[Pair] = []
     for k in sorted(set(a) | set(b)):
         x, y = a.get(k), b.get(k)
+        if x and not y and kind(x) != RIGHT:
+            gone.append((x, y))
         if x and kind(x) == RIGHT and (not y or kind(y) != RIGHT or x[3] == "agrees" and y[3] == "partly"):
             lost.append((x, y))
         if y and kind(y) == WRONG and (not x or kind(x) != WRONG):
             wrong.append((x, y))
         if y and kind(y) == RIGHT and (not x or kind(x) != RIGHT or x[3] == "partly" and y[3] == "agrees"):
             better.append((x, y))
-    return lost, wrong, better
+    return lost, wrong, gone, better
 
 
 def screen(old: list[Row], new: list[Row]) -> tuple[int, int]:
-    lost, wrong, better = compared(old, new)
+    lost, wrong, gone, better = compared(old, new)
     a, b = counts(old), counts(new)
     for k in a:
         print(f"{k:22}{a[k]:6} -> {b[k]:<6}")
-    for what, those in (("LOST, was right", lost), ("WRONG WITHOUT A MARK, was not", wrong), ("better", better)):
+    for what, those in (("LOST: no difference before", lost), ("NEW: differs without a mark", wrong), ("no longer found", gone), ("better", better)):
         print(f"{what}: {len(those)}")
         for x, y in those[:SHOWN]:
             r = y or x
@@ -194,7 +206,8 @@ def first() -> int:
     changed = [n for n, t in texts(home.module / "data").items() if t != (BASE / n).read_text()]
     if changed:
         raise Stop(f"the add-on's generators do not write what stands beside them: {', '.join(changed)}")
-    t, _ = rows(home, p, programs(None))
+    t, got = rows(home, p, programs(None))
+    whole(got)
     s = sealed(p, None, t, 0, 0, to, None, "image")
     (to / "profile.json").write_bytes(profile.written(s))
     (to / f"{s['digest'][:16]}-{group(programs(None))[:16]}.json").write_text(json.dumps(t, separators=(",", ":")) + "\n")
@@ -254,7 +267,8 @@ def check(folder: Path, files: list[Path]) -> int:
     shutil.rmtree(out, ignore_errors=True)
     for n, (name, r) in enumerate(got):
         t: list[Row] = [("", f"{at:X}", f, r.verdicts.get(i, {}).get("state", "not_checked"), len(r.marks(i))) for i, (f, at, _) in enumerate(r.functions)]
-        print(f"{name[:40]}: {r.code or json.dumps(counts(t))}")
+        cut = f", but not worked out whole ({r.code or r.lost}): functions can be missing" if t and (r.early or r.lost) else ""
+        print(f"{name[:40]}: {json.dumps(counts(t)) if t else r.code}{cut}")
         doubt = [i for i, row in enumerate(t) if kind(row) != RIGHT]
         for i in doubt[:SHOWN]:
             v = r.verdicts.get(i, {})

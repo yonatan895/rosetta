@@ -151,7 +151,10 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', r
 
 
 # Named build contexts (docker build --build-context): directories, not registry images.
-BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools', 'archives'})
+BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools'})
+# The decompiler's recipe lies with the sources of its image and has a context of its own.
+DECOMPILER_RECIPE = 'images/decompiler/Containerfile'
+DECOMPILER_CONTEXTS = frozenset({'archives'})
 
 # `COPY --from=X`, `ADD --from=X` and `RUN --mount=...,from=X`: X must be an earlier
 # stage alias or a BUILD_CONTEXTS name; anything else is an unpinned external image.
@@ -187,16 +190,17 @@ def check_containerfile_bases(root: Path) -> None:
     files = sorted((root / 'images').glob('Containerfile.*'))
     if not files:
         raise locks.LockError('no images/Containerfile.* to verify')
-    files += (root / 'images/decompiler').glob('Containerfile')
+    files += (root / 'images/decompiler').glob('Containerfile')  # not in a tree without it
     for path in files:
         approved = {locks.BASE_IMAGE}
         if rpm_pin is not None and path.relative_to(root).as_posix() == kit.RECIPE:
             approved.add(rpm_pin[1])
+        contexts = DECOMPILER_CONTEXTS if path.relative_to(root).as_posix() == DECOMPILER_RECIPE else BUILD_CONTEXTS
         stages: set[str] = set()
         bases = 0
         for line in path.read_text().replace('\\\n', ' ').splitlines():
             for source in FROM_SOURCE.findall(line):
-                if source not in stages and source not in BUILD_CONTEXTS:
+                if source not in stages and source not in contexts:
                     raise locks.LockError('Containerfile copies from or mounts a non-stage image')
             match = FROM_LINE.match(line)
             if not match:

@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 import pytest
 
 from rosetta.decompiler import profile
-from tests.load_modules import failing_program, load_module
+from tests.load_modules import failing_program, load_module, overlay
 
 IMAGE = os.environ.get("DECOMPILER_IMAGE", "rosetta-decompiler")
 TOKEN = "a-token-of-this-test"
@@ -97,13 +97,43 @@ def test_program_becomes_c_that_was_checked(pod):
     own = json.loads(docker("run", "--rm", "--network", "none", IMAGE, "cat", "/opt/decompiler/profile/profile.json").stdout)
     assert (a["profile"], a["engine"]) == (f"image {own['digest'][:16]}", own["engine"][:16])
     now = own["record"]["now"]
-    assert now["right"] > 20 * (now["wrong without a mark"] + now["wrong with a mark"] + now["not checkable"]) > 0, now
+    assert now["no difference"] > 20 * (now["differs without a mark"] + now["differs with a mark"] + now["not checked"]) > 0, now
+
+
+def test_parts_of_others_are_under_the_licences_that_the_notice_names():
+    """Ghidra's own lists (LICENSE.txt of each module) say which file is under which licence; the icons among them are gone."""
+    look = """if True:
+        import collections, json, re, zipfile
+        from pathlib import Path
+        there, licence = collections.defaultdict(list), ""
+        for lists in Path("/opt/decompiler/ghidra/Ghidra").rglob("LICENSE.txt"):
+            files = {str(f.relative_to(lists.parent)) for f in lists.parent.rglob("*")} | set(zipfile.ZipFile(lists.parent / f"lib/{lists.parent.name}.jar").namelist())
+            for line in lists.read_text().splitlines():
+                name = re.sub("^src/main/(resources|help|java)/", "", line.strip()).replace(".java", ".class")
+                if line.endswith(":"):
+                    licence = line[:-1]
+                elif line.startswith(chr(9)) and name in files:
+                    there[licence].append(name)
+        print(json.dumps(there))"""
+    there = json.loads(docker("run", "--rm", "--network", "none", IMAGE, "python3", "-I", "-c", look).stdout)
+    assert (there.pop("GPL 2 With Classpath Exception"), there.pop("JDOM License")) == (["lib/javahelp-2.0.05.jar"], ["lib/jdom2-2.0.6.1.jar"])
+    assert "lib/guava-32.1.3-jre.jar" in there["Apache License 2.0"]
+    assert set(there) == {"Apache License 2.0", "BSD-3-JUNG", "BSD-3-ORACLE", "BSD-3-PARR-HARWELL", "MIT", "Public Domain"}
+    notice = docker("run", "--rm", "--network", "none", IMAGE, "cat", "/opt/decompiler/NOTICE").stdout
+    assert "JavaHelp 2.0.05" in notice and "JDOM 2.0.6.1" in notice
 
 
 def test_name_of_a_member_cannot_leave_its_place(pod):
     a = pod.ask(load_module(ODD), entry="0", amode="31", offset="0")[1]["function"]
     assert a["text"].count("*/") == a["text"].count("/*"), a
     assert "\n" not in a["name"], a
+
+
+def test_program_of_which_a_part_was_left_out_is_not_told_as_whole(pod):
+    """Two sections at one address: the add-on takes the first."""
+    a = pod.ask(overlay(False), entry="0", amode="31")[1]
+    assert ([f["name"] for f in a["functions"]], a["truncated"]) == (["QTSTROOT", "QTSTA"], True)
+    assert pod.ask(overlay(False), entry="0", amode="31", function="QTSTB")[1]["error"] == "damaged"
 
 
 @pytest.mark.parametrize("name", ["noise", "cut", "records without end", "random code", "one long calculation"])
@@ -137,8 +167,11 @@ def test_change_goes_from_the_workbench_sealed_into_the_service(tmp_path):
                       "python3", "-m", "rosetta.decompiler.service", "prepare", "/given/profile.json", "/profile", code=code)
 
     bench("new", "w")
-    with (work / "w/data/site/functions.txt").open("a") as f:
-        f.write("__malloc31:pz\n")
+    table = work / "w/data/site/functions.txt"
+    theirs = table.read_text()
+    table.write_text(theirs + "__malloc31:a pointer\n")
+    assert "not understood: __malloc31:a pointer" in bench("build", "w", code=2).stderr
+    table.write_text(theirs + "__malloc31:pz\n")
     assert "SEALED" in bench("seal", "w", "contract").stdout
     data = (work / "w/decompiler-profile-contract.json").read_bytes()
     p = profile.read(data)

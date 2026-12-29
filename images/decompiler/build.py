@@ -32,6 +32,11 @@ MODULES = ("java.base,java.compiler,java.datatransfer,java.desktop,java.logging,
            "java.security.jgss,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.unsupported,jdk.zipfs")
 TIME = 1796860800  # every file of the result: 2026-12-10, as in the other images
 DAY = "2026-01-01T00:00:00Z"  # inside the jars
+# Libraries of which no class was loaded, and that no loaded class names, while the engine worked through the regression, four
+# larger programs and hostile ones. A Ghidra of another version wants that looked at again.
+UNUSED = ("asm", "asm-analysis", "asm-commons", "asm-tree", "asm-util", "bcpkix-jdk18on", "bcprov-jdk18on", "bcutil-jdk18on", "biz.aQute.bnd.util", "biz.aQute.bndlib", "commons-codec", "commons-text",
+          "flatlaf", "jgrapht-core", "jgrapht-io", "jung-algorithms", "jung-api", "jung-graph-impl", "jung-visualization", "org.osgi.util.promise", "phidias", "slf4j-api")
+PICTURES = (".png", ".gif", ".jpg", ".svg")  # inside Ghidra's own jars; without a window none is ever drawn, and some have licences of their own
 
 
 def run(*a: object, **k: object) -> None:
@@ -64,11 +69,30 @@ def archives(where: Path, source: Path, fetch: bool = False) -> dict[str, Path]:
                 part = f.with_name(f.name + ".part")
                 with urllib.request.urlopen(address, timeout=60) as r, part.open("wb") as w:
                     shutil.copyfileobj(r, w)
+                if sha(part) != digest:  # it came cut, or is another one: the next try begins anew
+                    part.unlink()
+                    raise SystemExit(f"what came from {address} is not the archive of pins.txt")
                 part.rename(f)
             if sha(f) != digest:
                 raise SystemExit(f"{f} is not the archive of pins.txt")
             found[name] = f
     return found
+
+
+def one(where: Path, pattern: str) -> Path:
+    found = list(where.rglob(pattern))
+    if len(found) != 1:
+        raise SystemExit(f"{len(found)} files {pattern}, not one")
+    return found[0]
+
+
+def without_pictures(jar: Path) -> None:
+    new = jar.with_suffix(".new")
+    with zipfile.ZipFile(jar) as a, zipfile.ZipFile(new, "w", zipfile.ZIP_DEFLATED) as b:
+        for n in a.infolist():
+            if not n.filename.lower().endswith(PICTURES):
+                b.writestr(n, a.read(n))
+    new.rename(jar)
 
 
 def ghidra(archive: Path, work: Path, out: Path) -> None:
@@ -90,8 +114,10 @@ def ghidra(archive: Path, work: Path, out: Path) -> None:
     for f in (g / base / "data").iterdir():
         if f.name not in LEFT_OUT:
             some(f.relative_to(g))
-    for f in [*out.rglob("*-src.zip"), *out.rglob("slf4j-nop-*.jar")]:
+    for f in [*out.rglob("*-src.zip"), *out.rglob("slf4j-nop-*.jar"), *(one(out, f"{n}-[0-9]*.jar") for n in UNUSED)]:
         f.unlink()
+    for n in (*FRAMEWORK, base.name, decompiler.name):
+        without_pictures(one(out, f"{n}.jar"))
     for d in sorted(d for d in out.rglob("*") if d.is_dir() and d.name in ("help", "src", "ghidra_scripts")):
         shutil.rmtree(d, ignore_errors=True)
     # The decompiler proper is a program of its own. It gets a limit of storage, so that one function cannot take all.
@@ -123,6 +149,8 @@ def main(a: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     ghidra(got["ghidra"], work, out / "ghidra")
     run(jdk / "bin/jlink", "--module-path", jdk / "jmods", "--add-modules", MODULES, "--strip-java-debug-attributes", "--no-header-files", "--no-man-pages", "--compress", "zip-6", "--output", out / "jre")
+    shutil.copy(jdk / "NOTICE", out / "jre")
+    shutil.copy(source / "NOTICE", out)
     jars = sorted((out / "ghidra").rglob("*.jar"))
 
     def compiled(name: str, jar: Path, files: list[Path], more: tuple[Path, ...] = (), beside: dict[str, Path] | None = None) -> None:

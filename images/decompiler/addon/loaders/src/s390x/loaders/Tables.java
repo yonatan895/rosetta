@@ -27,9 +27,10 @@ class Tables {
         for (Iterator<PcodeOpAST> i = h.getPcodeOps(); i.hasNext(); ) { PcodeOp o = i.next(); Address a = o.getSeqnum().getTarget(); if (o.getOpcode() == PcodeOp.CALLIND && sizes.containsKey(a) && tried.add(a)) at.add(a); }
         for (Address a : at) {
             Set<Address> to = new TreeSet<>(); for (Reference r : p.getReferenceManager().getReferencesFrom(a)) if (r.getReferenceType() == RefType.COMPUTED_JUMP && f.getBody().contains(r.getToAddress())) to.add(r.getToAddress());
-            if (to.size() < 2) continue; new JumpTable(a, new ArrayList<>(to), true, 0).writeOverride(f); d.flushCache(); DecompileResults r = d.decompileFunction(f, 60, monitor); HighFunction n = r == null ? null : r.getHighFunction(); boolean good = false;
+            if (to.size() < 2) continue; new JumpTable(a, new ArrayList<>(to), true, 0).writeOverride(f); d.flushCache(); DecompileResults r = d.decompileFunction(f, Limit.SECONDS, monitor); HighFunction n = r == null ? null : r.getHighFunction(); boolean good = false;
             if (n != null) for (JumpTable t : n.getJumpTables()) if (t.getSwitchAddress().equals(a)) good = complete(t.getLabelValues(), sizes.get(a));
             if (good) changed = true; else { Namespace all = HighFunction.findOverrideSpace(f), one = all == null ? null : p.getSymbolTable().getNamespace("jmp_" + a, all); if (one != null) one.getSymbol().delete(); d.flushCache(); }
+            if (r != null && r.isTimedOut()) { ShapesAnalyzer.failed(f, "cases of branch tables may be missing, " + Limit.REASON, null); break; }
         }
         return changed;
     }

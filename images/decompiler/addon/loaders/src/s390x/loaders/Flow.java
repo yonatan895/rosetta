@@ -331,7 +331,7 @@ final class Flow {
     private void leave(Fn f, long a, Val v, boolean isReturn, Map<String, Long> c, List<Long> to) {
         if (v != null && v.base == LINK) { c.put("c_ret", 1L); f.returns = true; f.skip = v.off; f.exits.add(a); if (f.out == null) f.out = s.copy(); else f.out.meet(s); return; }
         if (v != null && v.number() && inProgram(v.off & (A == 4 ? 0x7fffffffL : -1L))) { long t = v.off & (A == 4 ? 0x7ffffffeL : -2L); c.put("c_known", 1L); c.put("c_target", t); to.add(t); return; }
-        if (v != null && v.base == REG + (os || A == 4 ? 14 : program.getCompilerSpec().getCompilerSpecID().toString().contains("xplink") ? 7 : 14)) { c.put("c_ret", 1L); f.leaves = true; f.outs.add(a); return; }
+        if (v != null && v.base == REG + (!os && program.getCompilerSpec().getCompilerSpecID().toString().contains("xplink") ? 7 : 14)) { c.put("c_ret", 1L); f.leaves = true; f.outs.add(a); return; }
         if (v != null && v.base == RELATIVE) { distances(f, a, relative.get((int) (v.off >> 32)), to); if (tables.containsKey(a)) return; }
         if (v != null && (v.base == TABLE || v.base == LOADED)) {
             Set<Long> t = new TreeSet<>();

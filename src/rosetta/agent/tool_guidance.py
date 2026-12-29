@@ -233,8 +233,9 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "asked for."
     ),
     "unnamed_job_name": (
-        "That job name is given by neither the user, a read of this turn nor the site map, so it was not looked up. A name "
-        "that only an excerpt gives is an example. Take a name from a read, or finish, so that the answer asks for it."
+        "That job name, or its owner, is given by neither the user, a read of this turn nor the site map, so it was not looked "
+        "up. What only an excerpt gives is an example. If only the owner is missing, ask with the job name alone. Else take a "
+        "name from a read, or finish, so that the answer asks for it."
     ),
     "splunk_template": (
         "That template is not offered. Use a template name listed above, written exactly so."

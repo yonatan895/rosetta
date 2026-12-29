@@ -11,7 +11,7 @@ final class Log {
     /** storage of the frame behind a pointer that was handed over: bytes, and which of them anybody wrote */
     record Seen(long at, byte[] bytes, byte[] flag) {}
     static final class Event {
-        int kind; long site, target; String name; Program.Fn fn; final long[] r = new long[16], f = new long[16]; long sp, digest; long[] after, fafter; final List<Write> writes = new ArrayList<>(); boolean ends, linked; long[] list; final List<Seen> seen = new ArrayList<>(); long fresh; long[] by; Set<Long> used;
+        int kind; long site, target; String name; Program.Fn fn; final long[] r = new long[16], f = new long[16]; long sp, digest; long[] after, fafter; final List<Write> writes = new ArrayList<>(); boolean ends, linked; long[] list; final List<Seen> seen = new ArrayList<>(); long fresh, words, through; long[] by; Set<Long> used;
         /** the k-th word of the parameters in storage */
         long word(int k) { return k < list.length ? list[k] : 0; }
     }

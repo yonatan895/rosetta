@@ -31,6 +31,11 @@ What is different:
 - A pass before the disassembly follows branches, returns, EXECUTE and supervisor calls. Passes after it give functions of
   the C library their parameters, give variables, structures, parameters and results their types, read tables of branches
   and texts in EBCDIC, and leave a mark in the C where something stays open.
+- Calls. data/names says in letters what the functions of the C library and of Language Environment take and give back. A
+  call of another function shows every word that the machine code has ready for it, with a mark. The names under which the
+  C library is linked and the names of the mathematical services are facts that IBM publishes for those who call them; no
+  text of a manual stands here.
+- Each function has a limit of time in the passes, which its caller sets; one that reached it carries a mark.
 - data/site holds what an installation adds: functions, instructions and their tests.
 
 tools/opcodes.tsv holds facts of the architecture (operation code, mnemonic, length, fields of the operands). It was written

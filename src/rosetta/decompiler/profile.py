@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ DECOMPILER: dict[str, tuple[int, int] | None] = {
 # Limits: lowest, highest, and what holds where a profile says nothing.
 LIMITS: dict[str, tuple[int, int, int]] = {
     "program_s": (30, 3600, 600), "analysis_s": (10, 1800, 300), "function_s": (5, 300, 60), "check_ms": (500, 60000, 4000), "text_mb": (1, 32, 16), "refine_s": (2, 60, 10)}
-RIGHT, UNSURE, MARKED, WRONG = "right", "not checkable", "wrong with a mark", "wrong without a mark"
+RIGHT, UNSURE, MARKED, WRONG = "no difference", "not checked", "differs with a mark", "differs without a mark"  # what a regression counts
 
 
 class Refused(ValueError):
@@ -137,26 +138,31 @@ def found(wanted: str, folder: Path) -> Path:
     """The file with the profile of this digest."""
     _need(DIGEST.fullmatch(wanted), "the digest is not 64 digits of 0 to 9 and a to f")
     refused: dict[str, str] = {}
-    for f in sorted(folder.glob("decompiler-profile*.json")):
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        raise Refused("the folder cannot be read") from None
+    for f in (folder / n for n in names if n.startswith("decompiler-profile") and n.endswith(".json")):
         try:
             if read(f.read_bytes())["digest"] == wanted:
                 return f
         except Refused as no:
             refused[f.name] = str(no)
+        except OSError:
+            refused[f.name] = "it cannot be read"
     raise Refused("no file decompiler-profile*.json has this digest" + "".join(f"; {n}: {why}" for n, why in refused.items()))
 
 
 def main(argv: list[str]) -> int:
-    try:
-        wanted, folder = argv
-        f = found(wanted, Path(folder))
-        usable(read(f.read_bytes()), Path(__file__).with_name("ENGINE").read_text().strip(), wanted)
-    except Refused as no:
-        print(f"decompiler profile refused: {no}", file=sys.stderr)
-        return 1
-    except (OSError, ValueError):
+    if len(argv) != 2:
         print("use: profile.py DIGEST FOLDER", file=sys.stderr)
         return 2
+    try:
+        f = found(argv[0], Path(argv[1]))
+        usable(read(f.read_bytes()), Path(__file__).with_name("ENGINE").read_text().strip(), argv[0])
+    except (Refused, OSError) as no:
+        print(f"decompiler profile refused: {no if isinstance(no, Refused) else 'a file of this release cannot be read'}", file=sys.stderr)
+        return 1
     print(f)
     return 0
 

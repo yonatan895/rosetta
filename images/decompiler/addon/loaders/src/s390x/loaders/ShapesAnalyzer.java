@@ -42,7 +42,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
 
     /** arithmetic with numbers in the format of S/370, which is not that of a double in C: they stay bit patterns */
     static final Set<String> HEX = Set.of("AD", "ADR", "SD", "SDR", "MD", "MDR", "DD", "DDR", "CD", "CDR", "AE", "AER", "SE", "SER", "ME", "MER", "MEE", "MEER", "MDE", "MDER", "DE", "DER", "CE", "CER", "HDR", "HER", "CDFR", "CEFR", "CDGR", "CEGR", "CFDR", "CGDR", "CFER", "CGER", "AW", "AWR", "SW", "SWR", "AU", "AUR", "SU", "SUR", "LRDR", "LEDR", "LDER", "LDE", "LXDR", "LXER", "LDXR", "LEXR", "AXR", "SXR", "MXR", "MXDR", "DXR", "CXR", "SQDR", "SQD", "FIDR");
-    private static class Run {
+    static class Run {
         final Program p; final TaskMonitor monitor; final MessageLog log; final DecompInterface d = new DecompInterface(); final int word; final boolean hex;
         /** what each static variable is used as, and the sizes with which it is read and written */
         final TreeMap<Address, int[]> statics = new TreeMap<>(); final Map<Address, TreeMap<Integer, Integer>> sizes = new HashMap<>();
@@ -53,7 +53,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
             for (Iterator<Instruction> i = p.getListing().getInstructions(true); !h && i.hasNext(); ) h = HEX.contains(i.next().getMnemonicString()); hex = h;
             DecompileOptions o = new DecompileOptions(); o.grabFromProgram(p); d.setOptions(o); d.toggleCCode(false); d.toggleSyntaxTree(true); d.setSimplificationStyle("decompile"); d.openProgram(p);
         }
-        HighFunction read(Function f) { DecompileResults r = d.decompileFunction(f, 60, monitor); return r == null ? null : r.getHighFunction(); }
+        HighFunction read(Function f) { DecompileResults r = Limit.read(d, f, monitor); return r == null ? null : r.getHighFunction(); }
 
         static final String LOST = "the result and the parameters may be wrong, because the pass that writes them down broke off";
         void go(List<Function> fs) {
@@ -63,7 +63,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
                 Register x = p.getRegister("f0"); if (x != null && !hex) for (Function f : fs) readAfter.addAll(new Left(f, x, false).callees);
                 Register general = from0 < 0 ? null : p.getRegister(p.getAddressFactory().getRegisterSpace().getAddress(from0), word); if (general != null) for (Function f : fs) wanted.addAll(new Left(f, general, false).callees);      // the decompiler does not connect the register with a call it takes to be without a result
                 int done = 0; for (Function f : fs) { if (monitor.isCancelled()) { for (Function g : fs.subList(done, fs.size())) failed(g, "the types, parameters and the result were not worked out, because the analysis was stopped", null); return; } done++; try {
-                    HighFunction h = read(f); if (h == null) { failed(f, "the types, parameters and the result were not worked out, because the decompiler gave no answer within 60 seconds", null); continue; } for (int k = 0; k < 3 && (single(f, h) | tables.missing(f, h, d, monitor)); k++) { d.flushCache(); HighFunction again = read(f); if (again == null) break; h = again; } DataType t = h.getFunctionPrototype().getReturnType(), r = t instanceof AbstractFloatDataType ? null : real(f, false, t == null || t instanceof VoidDataType);
+                    HighFunction h = read(f); if (h == null) { Limit.none(f, "the types, parameters and the result were not worked out, "); continue; } for (int k = 0; k < 3 && (single(f, h) | tables.missing(f, h, d, monitor)); k++) { d.flushCache(); HighFunction again = read(f); if (again == null) break; h = again; } DataType t = h.getFunctionPrototype().getReturnType(), r = t instanceof AbstractFloatDataType ? null : real(f, false, t == null || t instanceof VoidDataType);
                     if (r != null) {
                         // what the number is made of was not read before: the parameters are looked for again
                         real.put(f, r); boolean own = f.getSignatureSource() == SourceType.DEFAULT; if (Function.UNKNOWN_CALLING_CONVENTION_STRING.equals(f.getCallingConventionName())) f.setCallingConvention(p.getCompilerSpec().getDefaultCallingConvention().getName()); f.setReturnType(r, SourceType.ANALYSIS); d.flushCache(); HighFunction again = read(f);
@@ -163,7 +163,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         }
         /** a call through a pointer: the decompiler guesses its arguments. A register for parameters that was set on the straight way to the call and is read by nobody is one */
         boolean pointers(Function f, HighFunction h) {
-            if (word != 8 || !"__xplink".equals(h.getFunctionPrototype().getModelName())) return false; boolean changed = false;
+            boolean changed = guessed(f, h); if (word != 8 || !"__xplink".equals(h.getFunctionPrototype().getModelName())) { if (changed) d.flushCache(); return changed; }
             for (Iterator<PcodeOpAST> it = h.getPcodeOps(); it.hasNext(); ) {
                 PcodeOpAST o = it.next(); if (o.getOpcode() != PcodeOp.CALLIND) continue; Address call = o.getSeqnum().getTarget(); int have = o.getNumInputs() - 1; if (have >= 3 || asked.contains(call)) continue;
                 boolean real = false; for (int k = 1; k <= have; k++) real |= o.getInput(k).getHigh() != null && o.getInput(k).getHigh().getDataType() instanceof AbstractFloatDataType; if (real) continue;
@@ -182,20 +182,38 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
             }
             if (changed) d.flushCache(); return changed;
         }
+        /** a call of a function of which only the name is here, or with standard linkage through an address, or with any number of arguments and a format that is not in the program: the text gets every word that the machine code puts into the parameter list or into registers for it */
+        private boolean guessed(Function f, HighFunction h) {
+            boolean changed = false;
+            for (Iterator<PcodeOpAST> it = h.getPcodeOps(); it.hasNext(); ) {
+                PcodeOpAST o = it.next(); int c = o.getOpcode(); if (c != PcodeOp.CALL && c != PcodeOp.CALLIND) continue; Address call = o.getSeqnum().getTarget(); Function g = c == PcodeOp.CALL ? p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress()) : null; String how = Marks.convention(p, g);
+                boolean varying = g != null && g.hasVarArgs() && !Machine.is(g.getEntryPoint().getOffset()) && !told(o, g);
+                if (asked.contains(call) || (c == PcodeOp.CALL ? !Runtime.unknown(g) && !varying : !how.equals("__le"))) continue; Arguments.Ready a = Arguments.at(p, f, call, how); int n = g == null || varying ? a.count() : a.guess(); if (n <= Marks.words(o, word) || a.real() != 0) continue; asked.add(call);
+                try {
+                    FunctionDefinitionDataType t = new FunctionDefinitionDataType(g == null ? "call_" + call : g.getName(), p.getDataTypeManager()); ParameterDefinition[] q = new ParameterDefinition[n]; for (int k = 0; k < n; k++) q[k] = new ParameterDefinitionImpl(null, varying && k < g.getParameterCount() ? g.getParameter(k).getDataType() : Undefined.getUndefinedDataType(word), null);
+                    t.setArguments(q); t.setReturnType(varying ? g.getReturnType() : Undefined.getUndefinedDataType(word)); t.setCallingConvention(how); int same = Integer.numberOfTrailingZeros(~(a.through() >> 1));
+                    if (f.getParameterCount() == 0 && same > 0 && !f.getSignatureSource().isHigherPriorityThan(SourceType.ANALYSIS)) { List<Parameter> own = new ArrayList<>(); for (int k = 0; k < same; k++) own.add(new ParameterImpl(null, Undefined.getUndefinedDataType(word), p)); f.replaceParameters(own, Function.FunctionUpdateType.DYNAMIC_STORAGE_FORMAL_PARAMS, true, SourceType.ANALYSIS); }
+                    HighFunctionDBUtil.writeOverride(f, call, t); changed = true;
+                } catch (Exception e) { /* the remark at the call says that they are missing */ }
+            }
+            return changed;
+        }
         /** the one place from which a jump comes here */
         private Address only(Instruction i) { Address a = null; for (ghidra.program.model.symbol.ReferenceIterator r = i.getReferenceIteratorTo(); r.hasNext(); ) { ghidra.program.model.symbol.Reference x = r.next(); if (!x.getReferenceType().isJump()) continue; if (a != null) return null; a = x.getFromAddress(); } return a; }
         private static int parameter(Object x) { if (!(x instanceof ghidra.program.model.lang.Register r)) return 0; String s = r.getName(); return s.length() < 2 || s.charAt(0) != 'r' || s.length() > 2 && Character.isDigit(s.charAt(2)) ? 0 : s.charAt(1) >= '1' && s.charAt(1) <= '3' ? s.charAt(1) - '0' : 0; }
-        private static final Map<String, Integer> FORMAT = Map.ofEntries(Map.entry("printf", 1), Map.entry("fprintf", 2), Map.entry("sprintf", 2), Map.entry("snprintf", 3), Map.entry("scanf", 1), Map.entry("fscanf", 2), Map.entry("sscanf", 2), Map.entry("__A00118", 1), Map.entry("__A00152", 2),
-            Map.entry("__printf_a", 1), Map.entry("__fprintf_a", 2), Map.entry("__sprintf_a", 2), Map.entry("__snprintf_a", 3));
+        private static final Map<String, Integer> FORMAT = Map.of("printf", 1, "fprintf", 2, "sprintf", 2, "snprintf", 3, "scanf", 1, "fscanf", 2, "sscanf", 2);
+        private static Varnode origin(Varnode v) { for (int k = 0; k < 6 && v.getDef() != null; k++) { PcodeOp q = v.getDef(); if (q.getOpcode() == PcodeOp.COPY || q.getOpcode() == PcodeOp.CAST) v = q.getInput(0); else if (q.getOpcode() == PcodeOp.PTRSUB && q.getInput(0).isConstant() && q.getInput(0).getOffset() == 0) v = q.getInput(1); else break; } return v; }
+        /** a call whose format text stands in the program: that says how many arguments there are */
+        static boolean told(PcodeOp o, Function g) { Integer at = g == null ? null : FORMAT.get(Runtime.plain(g.getName())); if (at == null || o.getNumInputs() <= at) return false; Varnode v = origin(o.getInput(at)); return v.isConstant() || v.isAddress(); }
         private final Set<Address> asked = new HashSet<>();
         /** a call with a format text gets the arguments that the text asks for: the decompiler does not see one that stands in its register already, as the result of the call before */
         boolean formats(Function f, HighFunction h) {
             boolean changed = false;
             for (Iterator<PcodeOpAST> it = h.getPcodeOps(); it.hasNext(); ) {
-                PcodeOpAST o = it.next(); if (o.getOpcode() != PcodeOp.CALL) continue; Function g = p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress()); Integer at = g == null ? null : FORMAT.get(g.getName()); if (at == null || o.getNumInputs() <= at || !g.hasVarArgs()) continue;
-                Varnode v = o.getInput(at); for (int k = 0; k < 6 && v.getDef() != null; k++) { PcodeOp q = v.getDef(); if (q.getOpcode() == PcodeOp.COPY || q.getOpcode() == PcodeOp.CAST) v = q.getInput(0); else if (q.getOpcode() == PcodeOp.PTRSUB && q.getInput(0).isConstant() && q.getInput(0).getOffset() == 0) v = q.getInput(1); else break; }
+                PcodeOpAST o = it.next(); if (o.getOpcode() != PcodeOp.CALL) continue; Function g = p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress()); Integer at = g == null ? null : FORMAT.get(Runtime.plain(g.getName())); if (at == null || o.getNumInputs() <= at || !g.hasVarArgs()) continue;
+                Varnode v = origin(o.getInput(at));
                 if (!v.isConstant() && !v.isAddress()) continue; StringBuilder s = new StringBuilder(); try { byte[] b = new byte[2048]; int n = p.getMemory().getBytes(p.getAddressFactory().getDefaultAddressSpace().getAddress(v.getOffset()), b), e = 0; boolean ascii = false; while (e < n && b[e] != 0) ascii |= b[e++] == 0x25; if (e == n) continue; for (int k = 0; k < e; k++) if (!ascii) s.append(b[k] == 0x6c ? '%' : ZosUtil.ebcdicName(b, k, 1)); else s.append((char) (b[k] & 255)); if (ascii && s.indexOf("%") < 0) continue; } catch (Exception x) { continue; }
-                TreeMap<Integer, DataType> places = new TreeMap<>(); int signs = 0, understood = 0; for (int k = 0; k < s.length(); k++) if (s.charAt(k) == '%') signs++; List<DataType> l = new ArrayList<>(); boolean real = false, in = g.getName().contains("scanf"); java.util.regex.Matcher m = java.util.regex.Pattern.compile("%([0-9]+[$])?([-+ #0']*)(\\*|[0-9]*)(?:\\.(\\*|[0-9]*))?(hh|ll|[hlLqjzt])?([a-zA-Z%])").matcher(s);
+                TreeMap<Integer, DataType> places = new TreeMap<>(); int signs = 0, understood = 0; for (int k = 0; k < s.length(); k++) if (s.charAt(k) == '%') signs++; List<DataType> l = new ArrayList<>(); boolean real = false, in = Runtime.plain(g.getName()).contains("scanf"); java.util.regex.Matcher m = java.util.regex.Pattern.compile("%([0-9]+[$])?([-+ #0']*)(\\*|[0-9]*)(?:\\.(\\*|[0-9]*))?(hh|ll|[hlLqjzt])?([a-zA-Z%])").matcher(s);
                 while (m.find()) { char c = m.group(6).charAt(0); understood += c == '%' ? 2 : 1; if (c == '%') continue; if (m.group(1) != null && in) { understood = -1; break; } if (in) { if (!"*".equals(m.group(3))) l.add(new PointerDataType(VoidDataType.dataType, p.getDataTypeManager())); continue; } if ("*".equals(m.group(3))) l.add(IntegerDataType.dataType); if ("*".equals(m.group(4))) l.add(IntegerDataType.dataType);
                     String w = m.group(5) == null ? "" : m.group(5); boolean wide = word == 8 && (w.startsWith("l") || w.equals("j") || w.equals("z") || w.equals("t") || w.equals("q")); real |= "fFeEgGaA".indexOf(c) >= 0; (m.group(1) == null ? l : new AbstractList<DataType>() { public DataType get(int k) { return null; } public int size() { return 0; } public boolean add(DataType t) { places.put(Integer.parseInt(m.group(1).substring(0, m.group(1).length() - 1)), t); return true; } }).add(c == 's' ? new PointerDataType(CharDataType.dataType, p.getDataTypeManager()) : c == 'p' || c == 'n' ? new PointerDataType(VoidDataType.dataType, p.getDataTypeManager()) : wide ? "di".indexOf(c) >= 0 ? LongDataType.dataType : UnsignedLongDataType.dataType : "dic".indexOf(c) >= 0 ? IntegerDataType.dataType : UnsignedIntegerDataType.dataType); }
                 if (understood != signs) continue; if (!places.isEmpty()) { if (!l.isEmpty() || places.lastKey() != places.size()) continue; l.addAll(places.values()); }
