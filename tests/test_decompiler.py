@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -74,7 +73,7 @@ class Client:
         self.folder.mkdir()
         self.service = service.Service(Home(folder, folder, folder), self.folder, budget_s, most, {"engine": "e", "profile": "p"}, alone=False)
         handler = type("Handler", (service.Handler,), {"service": self.service, "token": TOKEN.encode()})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server = service.Server(("127.0.0.1", 0), handler)
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def call(self, method, path, body=None, token=TOKEN, **headers):
@@ -146,13 +145,20 @@ def test_long_work_says_where_it_stands_and_the_same_bytes_fetch_it(client, tmp_
 
 @pytest.mark.parametrize(("status", "code", "path", "token", "headers"), [
     (401, "unauthorized", "/v1/c", "another", {}), (401, "unauthorized", "/v1/c", "", {}), (404, "no_such_path", "/v1/d", TOKEN, {}),
-    (411, "length_required", "/v1/c", TOKEN, {"Transfer-Encoding": "chunked"}), (413, "too_large", "/v1/c", TOKEN, {"Content-Length": str((8 << 20) + 1)}),
-    *[(400, "bad_request", "/v1/c?" + q, TOKEN, {}) for q in ("file=/etc/passwd", "offset=xyz", "offset=1000000", "wait=61", "wait=-1", "amode=32", "function=" + "f" * 201,
+    (411, "length_required", "/v1/c", TOKEN, {"Transfer-Encoding": "chunked"}), (411, "length_required", "/v1/c", TOKEN, {"Content-Length": "\xb2"}), (413, "too_large", "/v1/c", TOKEN, {"Content-Length": str((8 << 20) + 1)}),
+    *[(400, "bad_request", "/v1/c?" + q, TOKEN, {}) for q in ("file=/etc/passwd", "offset=xyz", "offset=1000000", "wait=61", "wait=-1", "wait=%C2%B2", "amode=32", "function=" + "f" * 201,
                                                                           "function=main&offset=10", "function=main&section=CODE", "section=CODE")]])
-def test_request_that_is_not_one_starts_nothing(client, status, code, path, token, headers):
+def test_request_that_is_not_one_starts_nothing(client, capfd, status, code, path, token, headers):
     c = client()
     assert c.call("POST", path, b"", token, **headers) == (status, {"error": code})
     assert c.service.now is None
+    assert f'"status": {status}, "code": "{code}"' in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(("status", "path", "token"), [(401, "/v1/c", "another"), (400, "/v1/c?file=x", TOKEN), (413, "/v1/c", TOKEN)])
+def test_refusal_reaches_a_client_that_still_sends_its_program(client, status, path, token):
+    """Closed with a body unread, a connection breaks: the reason would be lost, and it would look like a fault of the network."""
+    assert client().call("POST", path, bytes(service.BODY_MAX + (status == 413)), token)[0] == status
 
 
 @pytest.mark.parametrize(("do", "status", "code"), [({"hang": 1}, 504, "timeout"), ({"die": 3}, 413, "too_large"), ({"die": 134}, 422, "damaged"), ({"fill": 3_000_000}, 413, "too_large"),
@@ -247,14 +253,33 @@ def test_engine_that_never_gets_ready_gives_way_to_another(client, monkeypatch):
     assert client().ask(program(), function="main")[0] == 200
 
 
-def test_log_holds_no_name_and_no_text_of_a_program(client, capfd):
+def test_log_holds_no_name_and_no_text_of_a_program(client, capfd, monkeypatch):
     c = client()
     c.ask(program(), function="main")
     c.ask(program(), function="PAYROLL")
     c.idle()
+    monkeypatch.setattr(c.service, "answer", lambda *a: {}["PAYROLL"])  # a fault of ours, whose words come from a program
+    with pytest.raises(http.client.HTTPException):
+        c.ask(program())
     out = capfd.readouterr()
-    assert '"event": "program"' in out.err
-    assert not [w for w in ("main", "PAYROLL", "CHECK", TOKEN) if w in out.err + out.out]
+    assert '"event": "program"' in out.err and '{"event": "failed", "kind": "KeyError"}' in out.err
+    assert not [w for w in ("main", "PAYROLL", "CHECK", "Traceback", TOKEN) if w in out.err + out.out]
+
+
+def test_kubelet_hears_of_a_worker_that_ended(client, monkeypatch, capfd):
+    """Else the pod stands there for ever and works out no program."""
+    c = client()
+    c.idle()
+
+    def no_more(*args, **more):
+        raise OSError("no process left for it")
+
+    monkeypatch.setattr(service, "Engine", no_more)
+    assert c.call("GET", "/healthz") == (200, {"status": "ok"})
+    c.finished(program())
+    c.service.worker.join(20)
+    assert (c.call("GET", "/healthz"), c.call("GET", "/readyz")[0]) == ((503, {"status": "failed"}), 503)
+    assert '{"event": "failed", "kind": "OSError"}' in capfd.readouterr().err
 
 
 def test_mode_and_entry_of_a_load_module_stand_in_a_directory_entry_before_it(client):

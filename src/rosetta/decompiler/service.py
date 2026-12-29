@@ -40,6 +40,7 @@ LIST_MAX: Final = 2000
 BODIES: Final = 4  # requests with a program at one time
 START_S: Final = 120.0  # an engine that is not ready by then never will be
 HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
+NUMBER = re.compile(r"[0-9]{1,20}")
 AMODE = {"24": 0, "31": 2, "64": 1, "any": 3}
 WHY: Final = {"timeout": "it takes longer than the limit", "too_large": "it needs more storage than it may take", "damaged": "the decompiler failed on it"}
 NOT_REACHED: Final = {"timeout": "not reached within the limits of time and text", "too_large": "not reached, because the storage for one program was used up",
@@ -47,7 +48,8 @@ NOT_REACHED: Final = {"timeout": "not reached within the limits of time and text
 
 
 def log(what: str, **values: object) -> None:
-    print(json.dumps({"event": what, **values}), file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError, ValueError):  # nobody reads it any more: no reason to work out no program
+        print(json.dumps({"event": what, **values}), file=sys.stderr, flush=True)
 
 
 def headed(data: bytes, entry: int, amode: str) -> bytes:
@@ -129,23 +131,29 @@ class Service:
         return ready
 
     def _work(self) -> None:
-        while not self.closing:
-            if not self._start():
-                assert self.engine
+        try:
+            while not self.closing:
+                self._next()
+        except Exception as e:  # noqa: BLE001 - no program's fault: /healthz tells it, and the pod is started anew
+            log("failed", kind=type(e).__name__)
+
+    def _next(self) -> None:
+        if not self._start():
+            assert self.engine
+            self.engine.end()
+            if not self.closing:
+                time.sleep(20 * self.tick)
+            return
+        with self.changed:
+            self.changed.wait_for(lambda: self.job is not None or self.closing)
+            assert self.engine
+            if self.closing or self.engine.dead():  # it died while nobody asked: no program's fault
                 self.engine.end()
-                if not self.closing:
-                    time.sleep(20 * self.tick)
-                continue
-            with self.changed:
-                self.changed.wait_for(lambda: self.job is not None or self.closing)
-                assert self.engine
-                if self.closing or self.engine.dead():  # it died while nobody asked: no program's fault
-                    self.engine.end()
-                    continue
-                assert self.job is not None and self.now
-                r, data, engine = self.now, self.job, self.engine
-                self.job = None
-            self._run(engine, r, data)
+                return
+            assert self.job is not None and self.now
+            r, data, engine = self.now, self.job, self.engine
+            self.job = None
+        self._run(engine, r, data)
 
     def _run(self, engine: Engine, r: Result, data: bytes) -> None:
         began, stop = time.monotonic(), threading.Event()
@@ -294,9 +302,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(out)
         self.close_connection = True
 
+    def _refuse(self, status: int, error: str) -> None:
+        """Then takes what still comes and drops it: closed with a body unread, a connection breaks, and the answer is lost."""
+        log("request", status=status, code=error)
+        self._say(status, {"error": error})
+        self.connection.settimeout(5)
+        left = 4 * BODY_MAX
+        with contextlib.suppress(OSError):
+            while left > 0 and (got := self.rfile.read1(1 << 16)):
+                left -= len(got)
+
     def do_GET(self) -> None:
         if self.path == "/healthz":
-            self._say(200, {"status": "ok"})
+            alive = self.service.worker.is_alive()
+            self._say(200 if alive else 503, {"status": "ok" if alive else "failed"})
         elif self.path == "/readyz":
             s = self.service
             ok = s.ready or s.now is not None
@@ -307,24 +326,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         began, where = time.monotonic(), urlsplit(self.path)
         if where.path != "/v1/c":
-            return self._say(404, {"error": "no_such_path"})
+            return self._refuse(404, "no_such_path")
         if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), b"Bearer " + self.token):
-            return self._say(401, {"error": "unauthorized"})
+            return self._refuse(401, "unauthorized")
         size = self.headers.get("Content-Length") or ""
-        if not size.isdigit() or self.headers.get("Transfer-Encoding"):
-            return self._say(411, {"error": "length_required"})
+        if not NUMBER.fullmatch(size) or self.headers.get("Transfer-Encoding"):
+            return self._refuse(411, "length_required")
         if int(size) > BODY_MAX:
-            return self._say(413, {"error": "too_large"})
+            return self._refuse(413, "too_large")
         try:
             q = dict(parse_qsl(where.query, keep_blank_values=True, max_num_fields=8))
         except ValueError:
             q = {"": ""}
         offset, wait, entry, amode = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode"))
         place = Place(q.pop("section", ""), int(offset, 16) if HEX.fullmatch(offset) else None, q.pop("function", ""))
-        if q or bool(place.function and offset or place.section and not offset) or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (wait.isdigit() and int(wait[:4]) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
-            return self._say(400, {"error": "bad_request"})
+        if q or bool(place.function and offset or place.section and not offset) or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (NUMBER.fullmatch(wait) and int(wait) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
+            return self._refuse(400, "bad_request")
         if not self.bodies.acquire(blocking=False):
-            return self._say(503, {"error": "busy"})
+            return self._refuse(503, "busy")
         try:
             data = self.rfile.read(int(size))
             if len(data) != int(size):
@@ -339,6 +358,11 @@ class Handler(BaseHTTPRequestHandler):
             self._say(status, body)
         log("request", status=status, code=body.get("error", body.get("state", "ok")), bytes=int(size), seconds=round(time.monotonic() - began, 2))
         return None
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:  # the words of an error can come from a program
+        log("failed", kind=type(sys.exception()).__name__)
 
 
 def chosen(where: Path, engine: str) -> dict[str, Any]:
@@ -400,8 +424,7 @@ def main(argv: list[str]) -> int:
     limit = profile.limits(p)
     Handler.service = Service(home, folder, limit["program_s"] + 2 * limit["function_s"] + 60, most, {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
     log("start", engine=engine[:16], profile=p["digest"][:16], version=p["version"])
-    server = ThreadingHTTPServer(("", int(env.get("DECOMPILER_PORT", "8080"))), Handler)
-    server.daemon_threads = True
+    server = Server(("", int(env.get("DECOMPILER_PORT", "8080"))), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     server.serve_forever()
     Handler.service.close()

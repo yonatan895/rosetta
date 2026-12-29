@@ -43,21 +43,22 @@ as texts, `same_name` and `text`), `checked`, `truncated`, `state`, `engine`, `p
 
 - **Places:** `offset` counts from the start of the program, `length` from there to the end of the last instruction, constants between included. Addresses in `text`, `marks` and made-up names (`FUN_2a3001ac`) count from `base`,
   `line` from 1 in `text`; it is -1 for none.
+- **The list** has what the analysis found: by names, by marks of the compiler, by calls. Code to which none of these leads is not in it, nor is a routine of the runtime system (`CEE…`, `CELQ…`, `EDC…`, `IGZ…`).
 - **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or the analysis did not come to its end, or a part of the program could not be laid out: functions can be missing, or addresses in the C wrong.
 
 **202:** `state`, `phase` and `seconds`: it is at work; send the same again.
 
 | Code | Status | |
 |---|---|---|
-| `not_c` | 422 | the whole program was looked at and has no function; routines of the runtime system do not count, here and in the list |
+| `not_c` | 422 | the whole program was looked at, and no function was found |
 | `damaged` | 422 | no program that can be read, or Ghidra fails on it or on the function wanted |
 | `too_large` | 413 | over 8 MiB, or the program or the function wanted needs more storage than it may take |
 | `timeout` | 504 | no text of the function wanted within the limits, or the analysis reached its own before it found one |
 | `busy` | 503 | another program is at work, for longer than `wait` |
-| `not_found` | 404 | the whole program was looked at and has no such function, or none at this offset |
+| `not_found` | 404 | the whole program was looked at, and the list has no such function, or none at this offset |
 
-The function wanted is worked out and checked first, then all others. One program at a time: a second one waits, but not for functions that nobody asked for. `GET /healthz` and `GET /readyz` need no token; `/readyz` names
-engine and profile.
+The function wanted is worked out and checked first, then all others. One program at a time: a second one waits, but not for functions that nobody asked for. `GET /healthz` and `GET /readyz` need no token; `/healthz`
+says 503 when the pod has to be started anew, `/readyz` names engine and profile.
 
 <a id="what-holds-a-program-in"></a>
 ## What holds a program in
