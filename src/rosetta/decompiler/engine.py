@@ -34,6 +34,7 @@ NOISE = re.compile(r"\s+at |Loading user preferences|Initializing |Random Number
 MARK = re.compile(r"/\* ?CHECK: (.{1,2000}?) ?\*/", re.DOTALL)
 CODES: Final = {"not_c": 422, "damaged": 422, "too_large": 413, "timeout": 504, "busy": 503, "not_found": 404}
 STATES: Final = ("agrees", "partly", "differs", "not_checked")
+GAPS: Final = ("time", "broken_off", "overlay", "section", "text", "relocation", "marks")  # what can be missing of a program (docs/decompiler.md)
 
 
 def _code(said: object) -> str:
@@ -113,11 +114,16 @@ class Result:
     verdicts: dict[int, dict[str, Any]] = field(default_factory=dict)
     compiled: str = ""
     base: int = 0  # the address that the program was laid at: names and marks in a text hold addresses, all else counts from here
-    lost: str = ""  # the code of an analysis that did not come to its end: functions can be missing
+    gaps: list[str] = field(default_factory=list)  # of GAPS
     early: bool = False  # the engine ended without a word
     bytes: int = 0
     waiting: int = 0  # requests that wait for it
     left: bool = False  # ended for another program, before it had gone through all functions
+
+    @property
+    def lost(self) -> str:
+        """The code for a function that the list does not have, though the program may; empty when the list is whole."""
+        return "timeout" if "time" in self.gaps else "damaged" if set(self.gaps) - {"marks"} else ""
 
     def heard(self, e: dict[str, Any]) -> bool:
         """Takes one event of the engine; True ends the run."""
@@ -126,8 +132,8 @@ class Result:
             if kind == "phase":
                 self.phase = {"load": "analysis", "analysis": "text", "text": "check"}.get(str(e["name"]), self.phase)
             elif kind == "functions":
-                self.compiled, self.lost, self.base = str(e["compiled"])[:80], str(e["lost"]) and _code(e["lost"]), int(e["base"])
-                self.sections = [(str(n)[:80], int(a), int(s)) for n, a, s in e["sections"]]
+                self.compiled, self.gaps, self.base = str(e["compiled"])[:80], sorted(e["gaps"], key=GAPS.index), int(e["base"])
+                self.sections = [(str(n)[:200], int(a), int(s)) for n, a, s in e["sections"]]
                 self.functions = [(str(n)[:200], int(a), [(int(x), int(y)) for x, y in body]) for n, a, body in e["list"]]
             elif kind == "text" and 0 <= int(e["i"]) < len(self.functions):
                 self.texts[int(e["i"])] = text = None if e["text"] is None else str(e["text"])

@@ -2,7 +2,7 @@
 
 - **Status:** accepted in direction 2026-12-26; this text, the texts for the model and the limits are proposed. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and D6. **No real z/OS system has sent it a program;** the transfers were tested with stand-ins, the
-  reading with public programs. Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it reads program objects of formats 1 and 2 too (decision 10).
+  reading with public programs. Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it reads program objects of formats 1 and 2 too; formats 3 and 4 are proposed 2026-12-29 (decision 10).
 - **Context:** When a program fails, a message or a dump gives an offset in it, and often neither its source nor its listing is at hand. What ran is in the load
   library, which `dataset_read` refuses because it holds no text.
 - **Decision:** One more read-only operation, `zos_program_text`, transfers one member of a load library as bytes and returns text about it: an overview, the
@@ -31,36 +31,43 @@
    - A program can be entered elsewhere by an alias than by its own name. A load module holds neither place, so the start is taken, and the text says that. A program object holds the entry of its own
      name, and a list of its names: the place of an alias in it counts only where a name of the program stands there. Else the text says whose entry it gives, and that the other one is not known.
 7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
-   the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
-   key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
+   the text says which bytes. ASCII, which C programs can hold, is looked through as well. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no
+   instruction runs through a key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
+   - A program object goes to another tool only as a copy in which the same values are hidden wherever they stand, names and remarks included.
 8. **A COBOL program is told as COBOL,** if a compiler from COBOL/370 to Enterprise COBOL 4 made it: paragraphs, conditions, files by DD name, fields by offset and type, CICS
    commands by name. The words of an SQL statement stand only in its DBRM, so its kind, section and number are given. What is not understood stays an instruction with `?`;
    what only the books tell has a `?` too, and no way of telling a line leaves it out.
-   A program on which this reader fails is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on
-   something is missing.
+   - Enterprise COBOL 5 and 6 make other code. It is told as instructions with the names of the run-time routines, and the text says that files and a `CALL` by the name in a field are not recognised.
+   - A program on which this reader fails is told as instructions, and the text says so. When the time is over, it shows what it has read and says from where on something is missing.
 9. **A question about a program that was read a short time ago** (proposed 2026-12-27) costs the transfer, not the reading. z/OS sends the member for every question: if its
    digest, the question, the z/OS user and the system are the same, the finished text is given again.
    - The directory entry is no proof. AMASPZAP changes a program and leaves name, place and size as they are, and who may list a library may still be refused its members. Only the
      read itself is refused when the program would be.
    - Texts are kept, never the bytes: in the connector's memory alone, for 10 minutes, at most 8 MiB for each program that the pod reads at once. A refused logon empties it. An answer
      that is cut, or that ran near its time, is not kept.
-10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (decided 2026-12-28 by the coordinator under the maintainer's delegation). It was refused, because IBM does not publish its layout. But where a
+10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (formats 1 and 2 decided 2026-12-28 by the coordinator under the maintainer's delegation, 3 and 4 proposed 2026-12-29). It was refused, because IBM does not publish its layout. But where a
    site keeps its programs in PDSEs nothing was left to read, and a call map ended at its first program.
    - **What is known of the layout.** IBM's book of data areas shows the attribute record inside an object, and marks the fields used here as no programming interface. The rest was learned
-     from 14 public objects of seven authors, with their sources or a listing: five of format 1, from COBOL, and nine of format 2, eight from the assembler and one from PL/I. No part of
-     them is kept here.
+     from 43 public objects, with their sources, a listing or the names that a compiler leaves in the code: five of format 1, from COBOL; nine of format 2, eight from the assembler and one
+     from PL/I; 29 of formats 3 and 4, from C, C++ and Enterprise COBOL 5 and 6. No part of them is kept here.
    - **What the reader relies on instead.** An object says twice where its addresses stand: the loader's list gives each place with its value, the binder's gives it with the name it belongs
-     to. The two must have the same places, the values must stand in the program, and a constant for a call must hold the place of the entry it names, or zero for a name that is not there.
-     It was so at all 556 places and in all 178 constants for calls of these objects. In format 1 each section that anything belongs to must be there too.
-   - **Its list of names** stood in all 14 objects. Two have an alias, each entered at the entry name that is the same. For the program's own name the list gives 0, also in the one object that is entered elsewhere, so
+     to. The two must have the same places and lengths, the values must stand in the program, and a constant for a call must hold the place of the entry it names, or zero for a name that is not there.
+     It was so at all 17,008 places and in all 4,942 constants for calls inside these objects.
+   - **Its sections** must fit too: in format 1 each one that anything belongs to must be there, and from format 2 on the object's map and its records must name the same sections, entries and parts.
+   - **Several classes, and static data** (formats 3 and 4). Code can stand in more than one class, and static data is loaded apart, at a place that only a run knows. So each class is told by
+     itself, the static data with its own offsets and with what it holds at first. A constant that is only an offset in it is told as that, never as an address. A class that is not loaded is named, not told.
+   - **Pages that hold nothing** can be missing in a copy, as in five of the objects, from libraries that were unloaded. The object notes them. The text says so where they stand and never tells
+     zeros as constants; any other gap is refused.
+   - **Its list of names** stood in all 43 objects. Two have an alias, each entered at the entry name that is the same. For the program's own name the list gives 0, also where the object is entered elsewhere, so
      it is asked about aliases only. A list that does not fit together is left out, and nothing else rests on it.
    - **What stays refused,** with its format and the reason, and with nothing told of the program: every other format, an overlay, text in more than one part, names that the binder did
-     not keep, a kind of record or name that is not known, and whatever does not fit together. A program is told whole or not at all.
-   - **What is not proven.** No z/OS system has sent the member of a PDSE yet. No COBOL program of format 2 was at hand, and none that AMASPZAP had changed: the text says that one was, without
-     the date. Four of the 14 objects hold no address, so for them the comparison of the two lists shows nothing, and none of format 2 had the text of an IDENTIFY statement.
+     not keep, a kind of record or name that is not known, and whatever does not fit together. A program is told whole or not at all; only static data over the limit is left out, and named.
+   - **What is not proven.** No z/OS system has sent the member of a PDSE yet, so it is not known either whether it would leave empty pages out. No COBOL program of format 2 was at hand, no
+     PL/I of formats 3 and 4, and none that AMASPZAP had changed: the text says that one was, without the date. Four of the 14 objects of formats 1 and 2 hold no address, so for them the
+     comparison of the two lists shows nothing. The place where a program is entered, and the letters of a name, stand in an object only once.
 
-*Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects say
-that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is
+*Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects of formats 1 and 2
+say that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is
 enough); the bytes for the model; the names of the sections alone (they do not lead to the place that failed).
 
 ## Consequences
@@ -70,5 +77,5 @@ enough); the bytes for the model; the names of the sections alone (they do not l
   Exit Reference* and from the compiler listings of `bec-denmark/becut` (MIT); the text marks such a statement. Only facts were taken, nothing of these programs or texts.
 - The text is no source: names of fields are missing, those of z/OS's own blocks too (block and offset stand there), and a program that was changed while it ran looks different.
 - A later format of program object stays closed until objects of it prove its layout in the same way. Where z/OS does not send the member of a PDSE, only a copy of the library as a PDS is left,
-  which the site makes itself.
+  which the site makes itself; a program that uses what only formats 3 and 4 can hold has no such copy.
 - A kind of program with another format, such as a Java class, needs its own decision, its reader and the same process.

@@ -58,6 +58,8 @@ INVALID_PARAMS = -32602
 CALLER_META = "rosetta/audit-tag"
 # And the one that carries the z/OS system a call is for, at a site with several.
 SYSTEM_META = "rosetta/system"
+# And the one that marks a look on this system that nobody asked for (`refused_names.RefusedNames.ask`).
+FURTHER_META = "rosetta/further"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -179,6 +181,7 @@ def _run_tool(
     deadline: float | None = None,
     caller: str | None = None,
     system: object = None,
+    further: bool = False,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -192,7 +195,8 @@ def _run_tool(
     after the backend's close(), when its connection is closed. No slot by the deadline is the
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
     under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
-    the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A bridge that speaks for named systems
+    the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A `further`
+    call is one that nobody asked for on this system: it gets half of those limits. A bridge that speaks for named systems
     (`config.systems`) refuses a call for any other one, and a bridge without names a call that names
     one, before a session is opened: a call sent to the wrong connector reads nothing."""
     if name not in config.enabled_tools:
@@ -214,7 +218,7 @@ def _run_tool(
     send = functools.partial(
         _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
     )
-    return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send)
+    return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send, further=further)
 
 
 def _send_call(
@@ -551,6 +555,12 @@ def _system(params: dict) -> object:
     return meta.get(SYSTEM_META) if isinstance(meta, dict) else None
 
 
+def _further(params: dict) -> bool:
+    """Whether the call is a look on this system that nobody asked for (`_meta`)."""
+    meta = params.get("_meta")
+    return isinstance(meta, dict) and meta.get(FURTHER_META) is True
+
+
 def _result_bytes(result: dict) -> int:
     """Count text bytes across result content (ids/counts on spans, never
     dataset/spool text)."""
@@ -635,7 +645,7 @@ def handle_request(
                     result = _run_tool(
                         tool_name, arguments, config, connect, breaker=breaker,
                         session_call=session_call, deadline=deadline, caller=_caller(params),
-                        system=_system(params),
+                        system=_system(params), further=_further(params),
                     )
                     if isinstance(result, bridge.ToolError) and result.code == bridge.LOGON_FAILED:
                         program_text.KEPT.clear()

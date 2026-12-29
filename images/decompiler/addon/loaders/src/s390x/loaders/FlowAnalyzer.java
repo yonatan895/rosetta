@@ -32,13 +32,15 @@ public class FlowAnalyzer extends AbstractAnalyzer {
     @Override
     public boolean added(Program p, AddressSetView set, TaskMonitor monitor, MessageLog log) throws CancelledException {
         try {
-            Machine.tables(); ghidra.framework.options.Options o = p.getOptions("s390x"); Set<Long> done = new TreeSet<>(); for (String s : o.getString("Entries followed", "").split(" ")) if (!s.isEmpty()) done.add(Long.parseLong(s, 16));
+            Limit.provoked("flow"); if (System.getProperty("s390x.break", "").equals("stop")) throw new CancelledException("provoked"); Machine.tables(); ghidra.framework.options.Options o = p.getOptions("s390x"); Set<Long> done = new TreeSet<>(); for (String s : o.getString("Entries followed", "").split(" ")) if (!s.isEmpty()) done.add(Long.parseLong(s, 16));
             if (done.isEmpty() && !p.getCompilerSpec().getCompilerSpecID().toString().equals("default")) LeEntries.declare(p);
             Set<Long> from = entries(p); if (done.containsAll(from)) return true; Set<Long> fresh = new TreeSet<>(from); fresh.removeAll(done); Commit c = new Commit(p, monitor, log); c.w.known.addAll(done); c.w.declared.addAll(from); c.write(fresh);
             done.addAll(from); for (Fn f : c.w.fns.values()) if (f.link < 0) done.add(f.entry); StringBuilder s = new StringBuilder(); for (long a : done) s.append(Long.toHexString(a)).append(' '); o.setString("Entries followed", s.toString());
         }
-        catch (CancelledException e) { throw e; }
-        catch (Exception e) { log.appendException(e); ghidra.util.Msg.error(this, "the pass that follows the program broke off", e); p.getOptions("s390x").setString("Broke off", e.toString()); }
+        catch (CancelledException e) {        // no later pass runs: the remark is written here
+            p.getOptions("s390x").setString("Broke off", "the analysis was stopped"); for (ghidra.program.model.listing.Function f : p.getFunctionManager().getFunctions(true)) if (!Machine.is(f.getEntryPoint().getOffset()) && !f.isExternal()) ShapesAnalyzer.failed(f, "branches, calls, constants, types and remarks may be missing, because the analysis was stopped", null); throw e;
+        }
+        catch (Exception | StackOverflowError e) { log.appendMsg("s390 Control Flow", "broke off: " + e); ghidra.util.Msg.error(this, "the pass that follows the program broke off", e); p.getOptions("s390x").setString("Broke off", e.toString()); }
         return true;
     }
 
@@ -68,6 +70,7 @@ public class FlowAnalyzer extends AbstractAnalyzer {
             }
             references(); Tables.keep(p, w.sizes);
             for (long t : new TreeSet<>(w.machine.values())) Machine.function(p, t);
+            for (Map.Entry<Long, Map<String, Long>> e : w.context.entrySet()) if (e.getValue().getOrDefault("c_exec", 0L) == 1 && w.bytes(e.getKey(), 2)[0] == (byte) 0xB2) { Machine.function(p, 0xF0000220L); break; }      // CLST whose registers are read behind it calls first_difference too
         }
 
         private final Set<Fn> joined = new HashSet<>();              // each routine once, also where routines call one another in a circle
@@ -168,6 +171,7 @@ public class FlowAnalyzer extends AbstractAnalyzer {
         }
         void live() {
             boolean more = true;
+            for (Fn f : w.fns.values()) for (long a : f.at.keySet()) { byte[] b = w.bytes(a, 4); if (b != null && b[0] == (byte) 0xB2 && b[1] == 0x5D && w.context.getOrDefault(a, Map.of()).getOrDefault("c_known", 0L) == 1) { Map<String, Long> c = new HashMap<>(w.context.get(a)); c.put("c_exec", behind(f, a, b[3] >> 4 & 15, b[3] & 15) ? 1L : 0L); w.context.put(a, c); } }
             for (Fn f : w.fns.values()) {
                 long c = 0; if (f.link >= 0) { for (long a : f.at.keySet()) c |= use(a)[1] & ~0xffffL; for (Fn g : f.calls.values()) c |= CC; for (int k = 0; k < 16; k++) if (f.out == null || !f.in.r[k].equals(f.out.r[k])) c |= 1L << k; }
                 changed.put(f, c); wanted.put(f, f.link < 0 ? R15 : 0L); liveIn.put(f, 0L);
@@ -190,6 +194,18 @@ public class FlowAnalyzer extends AbstractAnalyzer {
                     long e = in.getOrDefault(f.entry, 0L); if (e != liveIn.get(f)) { liveIn.put(f, e); more = true; }
                 }
             }
+        }
+        /** whether one of these registers is read behind an instruction before anything else is put there */
+        private boolean behind(Fn f, long a, int... registers) {
+            for (int x : registers) {
+                Deque<Long> todo = new ArrayDeque<>(f.succ.getOrDefault(a, Set.of())); Set<Long> done = new HashSet<>(Set.of(a));
+                while (!todo.isEmpty()) {
+                    long t = todo.pop(); if (!done.add(t)) continue; byte[] b = w.bytes(t, 6); if (b == null) continue; int op = b[0] & 255, r = b[1] >> 4 & 15, q = b[1] & 15; long[] u = use(t);
+                    boolean clear = (op == 0x1F || op == 0x1B || op == 0x17) && r == q && r == x || op == 0x43 && r == x && q != x && (b[2] >> 4 & 15) != x; if (clear) continue;
+                    if ((u[0] >> x & 1) != 0) return true; if ((u[1] >> x & 1) != 0 || (f.opaqueCalls.contains(t) || f.calls.containsKey(t)) && (x < 2 || x > 13)) continue; todo.addAll(f.succ.getOrDefault(t, Set.of()));
+                }
+            }
+            return false;
         }
         /** a register that is only put away and given back unchanged is not taken from the caller */
         long saved(Fn f, long a, long u) {

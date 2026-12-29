@@ -18,7 +18,8 @@ from urllib.parse import urlencode
 import pytest
 
 from rosetta.decompiler import profile
-from tests.load_modules import failing_program, load_module, overlay
+from tests.load_modules import ebcdic, failing_program, load_module, overlay
+from tests.program_objects import program_object
 
 IMAGE = os.environ.get("DECOMPILER_IMAGE", "rosetta-decompiler")
 TOKEN = "a-token-of-this-test"
@@ -130,10 +131,29 @@ def test_name_of_a_member_cannot_leave_its_place(pod):
 
 
 def test_program_of_which_a_part_was_left_out_is_not_told_as_whole(pod):
-    """Two sections at one address: the add-on takes the first."""
+    """Two sections at one address: the add-on takes the first. The length of all pseudo registers (CXD) belongs to no name, as in any
+    program of the old C compilers, and is none."""
+    whole = load_module({"PLUS3": PLUS3 + bytes(4)}, addresses=(len(PLUS3),)).replace(b"\0\x01\0\x01\x0c", b"\0\0\0\x01\x3c")
+    a = pod.ask(whole, entry="0", amode="31", function="PLUS3")[1]
+    assert (a["truncated"], a["gaps"], a["function"]["verdict"]) == (False, [], "agrees")
     a = pod.ask(overlay(False), entry="0", amode="31")[1]
-    assert ([f["name"] for f in a["functions"]], a["truncated"]) == (["QTSTROOT", "QTSTA"], True)
+    assert ([f["name"] for f in a["functions"]], a["truncated"], a["gaps"]) == (["QTSTROOT", "QTSTA"], True, ["overlay"])
     assert pod.ask(overlay(False), entry="0", amode="31", function="QTSTB")[1]["error"] == "damaged"
+
+
+def test_program_object_is_laid_whole_or_refused(pod):
+    """Format 2 lists its text and the binder's own tables, each with a flag whose sense is the opposite one from format 3 on: with the
+    wrong one the tables are laid, and the C is that of no program."""
+    body = bytearray(program_object(2, load_module({"PLUS3": PLUS3})))
+    at, size, tables, more = (int.from_bytes(body[a:a + 4], "big") for a in (100, 104, 112, 116))
+    rows = b"".join(n.to_bytes(4, "big") for n in (size, at, 0, 1 << 31, more, tables, 0, 0))
+    body += (part := ebcdic("IEWPSEGM") + b"".join(n.to_bytes(4, "big") for n in (20 + len(rows), 2 << 24, 2)) + rows)
+    body[16:20], body[88:96] = len(body).to_bytes(4, "big"), (len(body) - len(part)).to_bytes(4, "big") + len(part).to_bytes(4, "big")
+    a = pod.ask(bytes(body), function="entry")[1]
+    assert (a["function"]["offset"], a["function"]["verdict"], "+ 3;" in a["function"]["text"], a["gaps"]) == ("0", "agrees", True, [])
+    body[12] = 5
+    # A format that is not known; and shorter than it says itself: cut, or a copy without its empty pages
+    assert [pod.ask(b)[1]["error"] for b in (bytes(body), program_object(2, load_module({"PLUS3": PLUS3}))[:-1])] == ["damaged", "damaged"]
 
 
 @pytest.mark.parametrize("name", ["noise", "cut", "records without end", "random code", "one long calculation"])
@@ -145,7 +165,7 @@ def test_hostile_program_costs_one_request(pod, name):
             "one long calculation": load_module({"M": long + bytes.fromhex("07FE")})}[name]
     [folder] = pod.idle()
     status, a = pod.ask(body, entry="0", amode="31", function="M")
-    assert status in (200, 404, 413, 422, 504), a
+    assert status in ((422,) if name in ("noise", "cut") else (200, 404, 413, 422, 504)), a  # what was cut is refused, never told as a smaller program
     pod.plus3()
     [other] = pod.idle()
     assert folder != other

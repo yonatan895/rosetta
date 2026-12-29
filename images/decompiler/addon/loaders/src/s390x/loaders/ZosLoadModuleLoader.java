@@ -64,14 +64,28 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
     public static final String PDS_MAGIC = "ZOSPDS21";
 
     // CESD item types (Figure 13)
-    private static final int T_SD = 0x00, T_LR = 0x03, T_PC = 0x04, T_ER = 0x02, T_WX = 0x0A;
+    private static final int T_LR = 0x03, T_ER = 0x02, T_WX = 0x0A;
+    // The list of types: 00 SD, 02 ER, 03 LR, 04 PC, 05 CM, 06 PR, 07 null, 0A WX, and on a quadword 0D SD, 0E PC, 0F CM (High Level Assembler Programmer's Guide,
+    // ESD record; LR and null are the linkage editor's own). A section has text; a common area is storage without text; the others take up no storage.
+    private static final Set<Integer> SECTION = Set.of(0x00, 0x04, 0x0D, 0x0E), COMMON = Set.of(0x05, 0x0F), NO_STORAGE = Set.of(T_ER, T_LR, 0x06, 0x07, T_WX);
 
     private static class CesdItem {
         String name; int type; int addr; int len; int esdId;
     }
 
     private static class TextChunk {
-        int addr; byte[] data;
+        int addr; byte[] data; int[] ids = {}, sizes = {};  // the sections whose text it is, and how much of each
+    }
+
+    /** every refusal of a member that was cut begins with these words */
+    private static LoadException damaged(String what) { String s = "load module is damaged: " + what; ghidra.util.Msg.error(ZosLoadModuleLoader.class, s); return new LoadException(s); }        // Ghidra without a window does not print the reason of a refusal
+
+    /** the list of a control record: number of the section, length of its part */
+    private static void sections(List<TextChunk> texts, byte[] img, int at, int length, int count) {
+        if (count <= 0) return;
+        TextChunk t = texts.get(texts.size() - 1); int n = length / 4, sum = 0; int[] ids = new int[n], sizes = new int[n];
+        for (int k = 0; k < n; k++) { ids[k] = ZosUtil.u16(img, at + 4 * k); sizes[k] = ZosUtil.u16(img, at + 4 * k + 2); sum += sizes[k]; }
+        if (sum == count) { t.ids = ids; t.sizes = sizes; }
     }
 
     private static class RldItem {
@@ -88,7 +102,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             List<RldItem> rlds, MessageLog log) throws LoadException {
         int end = off + rldLen;
         if (end > img.length) {
-            throw new LoadException("RLD data overruns image");
+            throw damaged("a relocation record is cut");
         }
         int p = 0, r = 0; // carried across continuation items
         boolean sameRP = false;
@@ -268,10 +282,11 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
         List<CesdItem> cesd = new ArrayList<>();
         List<TextChunk> texts = new ArrayList<>();
         List<RldItem> rlds = new ArrayList<>();
-        int esdIdBase = 1;
+        boolean whole = false; // the last record of the module was seen
 
-        while (pos < img.length) {
+        while (pos < img.length && !whole) {
             int id = img[pos] & 0xff;
+            if (id != 0x10 && id != 0x40 && id != 0x80 && pos + (id == 0x20 || id == 0x28 ? 8 : 16) > img.length) throw damaged("the record at 0x" + Integer.toHexString(pos) + " is cut");
             switch (id) {
                 case 0x20: case 0x28: { // CESD (0x28 = last CESD of module)
                     int count = ZosUtil.u16(img, pos + 6);
@@ -279,7 +294,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                     int n = count / 16;
                     for (int i = 0; i < n; i++) {
                         int o = pos + 8 + i * 16;
-                        if (o + 16 > img.length) break;
+                        if (o + 16 > img.length) throw damaged("the record at 0x" + Integer.toHexString(pos) + " is cut");
                         CesdItem it = new CesdItem();
                         it.name = ZosUtil.ebcdicName(img, o, 8);
                         it.type = img[o + 8] & 0x0f;
@@ -288,7 +303,6 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                         it.esdId = firstId + i;
                         cesd.add(it);
                     }
-                    esdIdBase = firstId;
                     pos += 8 + count;
                     break;
                 }
@@ -300,8 +314,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                     pos += hdrLen;
                     if (ccwCount > 0) {
                         if (pos + ccwCount > img.length) {
-                            throw new LoadException("truncated text record at 0x" +
-                                Integer.toHexString(pos));
+                            throw damaged("the text at 0x" + Integer.toHexString(pos) + " is cut");
                         }
                         TextChunk t = new TextChunk();
                         t.addr = ccwAddr;
@@ -309,9 +322,8 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                         texts.add(t);
                         pos += ccwCount;
                     }
-                    if (id == 0x0D) {
-                        pos = img.length; // EOM
-                    }
+                    sections(texts, img, pos - Math.max(0, ccwCount) - ctlLen, ctlLen, ccwCount);
+                    whole = id == 0x0D; // EOM
                     break;
                 }
                 case 0x02: case 0x06: case 0x0E: { // RLD-only record
@@ -321,6 +333,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                     int rldLen = ZosUtil.u16(img, pos + 6);
                     parseRldItems(img, pos + 16, rldLen, rlds, log);
                     pos += 16 + rldLen;
+                    whole = id == 0x0E; // EOM
                     break;
                 }
                 case 0x03: case 0x07: case 0x0F: { // combined CTL+RLD: RLD info first,
@@ -333,7 +346,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                     pos += 16 + rldLen + idLen;
                     if (ccwCount > 0) {
                         if (pos + ccwCount > img.length) {
-                            throw new LoadException("combined CTL+RLD text overruns image");
+                            throw damaged("the text at 0x" + Integer.toHexString(pos) + " is cut");
                         }
                         TextChunk t = new TextChunk();
                         t.addr = ccwAddr;
@@ -341,9 +354,8 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                         texts.add(t);
                         pos += ccwCount;
                     }
-                    if (id == 0x0F) {
-                        pos = img.length; // EOM
-                    }
+                    sections(texts, img, pos - Math.max(0, ccwCount) - idLen, idLen, ccwCount);
+                    whole = id == 0x0F; // EOM
                     break;
                 }
                 case 0x0B:
@@ -427,6 +439,10 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             monitor.checkCancelled();
         }
 
+        if (!whole) {
+            throw damaged("the last record is missing (none with X'0D', X'0E' or X'0F' was seen), so the member was cut");
+        }
+
         Map<Integer, CesdItem> byId = new HashMap<>();
         for (CesdItem it : cesd) {
             byId.put(it.esdId, it);
@@ -435,29 +451,40 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
         // ---- memory blocks, one per SD/PC csect ----
         Memory mem = program.getMemory();
         Set<String> usedNames = new HashSet<>();
+        Set<Integer> without = new HashSet<>(); // sections at the place of another one: segments of an overlay
         for (CesdItem it : cesd) {
-            if ((it.type == T_SD || it.type == T_PC) && it.len > 0) {
+            if (!SECTION.contains(it.type) && !COMMON.contains(it.type) && !NO_STORAGE.contains(it.type)) {
+                log.appendMsg("section " + it.name + ": type X'" + Integer.toHexString(it.type) + "' is not known");
+                without.add(it.esdId); ZosUtil.leftOut(program, "section", imageBase + it.addr, it.len);
+            }
+            if ((SECTION.contains(it.type) || COMMON.contains(it.type)) && it.len > 0) {
                 String bn = ZosUtil.sanitize(it.name, "CSECT" + it.esdId);
                 int k = 2;
                 while (!usedNames.add(bn)) bn = ZosUtil.sanitize(it.name, "C") + "_" + (k++);
                 Address start = program.getAddressFactory().getDefaultAddressSpace()
                     .getAddress(imageBase + it.addr);
                 try {
-                    MemoryBlock blk = mem.createInitializedBlock(bn, start, it.len, (byte) 0, monitor, false);
+                    MemoryBlock blk = COMMON.contains(it.type) ? mem.createUninitializedBlock(bn, start, it.len, false)
+                        : mem.createInitializedBlock(bn, start, it.len, (byte) 0, monitor, false);
                     // Instructions and mutable working storage share the section.
                     blk.setPermissions(true, true, true);
                 } catch (Exception e) {
                     log.appendMsg("could not create block " + bn + ": " + e.getMessage());
+                    without.add(it.esdId); ZosUtil.leftOut(program, "overlay", start.getOffset(), it.len);
                 }
             }
+        }
+
+        if (mem.getNumAddresses() == 0) {
+            String s = "load module has no section that can be laid"; ghidra.util.Msg.error(ZosLoadModuleLoader.class, s); throw new LoadException(s);
         }
 
         // ---- write text ----
         // Text chunks are module-contiguous but CSECT blocks may have gaps
         // (alignment padding); clip each chunk to the created blocks.
-        for (TextChunk t : texts) {
+        for (TextChunk t : without.isEmpty() ? texts : parts(texts, without)) {
             long tStart = imageBase + t.addr;
-            long tEnd = tStart + t.data.length;
+            long tEnd = tStart + t.data.length, written = 0;
             for (MemoryBlock b : mem.getBlocks()) {
                 long bStart = b.getStart().getOffset();
                 long bEnd = bStart + b.getSize();
@@ -468,13 +495,15 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                         mem.setBytes(
                             program.getAddressFactory().getDefaultAddressSpace()
                                 .getAddress(s),
-                            t.data, (int) (s - tStart), (int) (e - s));
+                            t.data, (int) (s - tStart), (int) (e - s)); written += e - s;
                     } catch (Exception ex) {
                         log.appendMsg("could not write text at 0x" +
                             Long.toHexString(s) + ": " + ex.getMessage());
+                        ZosUtil.leftOut(program, "text", s, e - s); written += e - s;
                     }
                 }
             }
+            if (written == 0 && t.data.length > 0) ZosUtil.leftOut(program, "text", tStart, t.data.length); // it belongs to no section
         }
 
         // ---- external block for unresolved imports ----
@@ -491,9 +520,11 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             try {
                 Address a = program.getAddressFactory().getDefaultAddressSpace()
                     .getAddress(imageBase + it.addr);
-                if (it.type == T_LR || (it.type == T_SD || it.type == T_PC) && it.len > 0) {
+                if (it.type == T_LR || SECTION.contains(it.type) && it.len > 0) {
                     if (!it.name.isEmpty()) st.createLabel(a, ZosUtil.sanitize(it.name, "LR" + it.esdId), SourceType.IMPORTED);
                     code.add(a);
+                } else if (COMMON.contains(it.type) && it.len > 0) {
+                    if (!it.name.isEmpty()) st.createLabel(a, ZosUtil.sanitize(it.name, "CM" + it.esdId), SourceType.IMPORTED);
                 } else if (it.type == T_ER || it.type == T_WX) {
                     addExternal(program, log, it.name);
                 }
@@ -515,11 +546,16 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             boolean noReloc = (r.flag & 0xe0) != 0;
             CesdItem pItem = byId.get(r.p);
             CesdItem rItem = byId.get(r.r);
+            // Types 0010 (displacement of a pseudo register) and 0011 (their summed length, CXD): the file has the final value, a number and no
+            // address. The sum belongs to no name, so R is 0. Any other R that is not in the dictionary, and any such P, is still an error.
+            int type = r.flag & 0xf0;
+            if (pItem != null && r.r == 0 && (type == 0x20 || type == 0x30)) { skipped++; continue; }
             if (pItem == null || rItem == null) {
-                log.appendMsg("RLD with bad P/R pointers: P=" + r.p + " R=" + r.r);
+                log.appendMsg("RLD with bad P/R pointers: P=" + r.p + " R=" + r.r); ZosUtil.leftOut(program, "relocation", imageBase + r.addr, 4);
                 skipped++;
                 continue;
             }
+            if (without.contains(r.p)) { skipped++; continue; } // its section was left out already
             // The RLD address is the adcon's offset within the module
             // (module-relative, not P-relative: IEWL assigns final offsets).
             Address adconAddr = program.getAddressFactory().getDefaultAddressSpace()
@@ -527,7 +563,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             int ll = (r.flag >> 2) & 0x3;
             int len = ll + 1; // LL encodes length-1
             if (ll == 0) {
-                log.appendMsg("RLD with unsupported length code 0 at P=" + r.p);
+                log.appendMsg("RLD with unsupported length code 0 at P=" + r.p); ZosUtil.leftOut(program, "relocation", imageBase + r.addr, 1);
                 skipped++;
                 continue;
             }
@@ -535,7 +571,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
                 if (noReloc || rItem.type == T_ER || rItem.type == T_WX) {
                     Address x = addExternal(program, log, rItem.name);
                     if (x != null && !noReloc) { writeMem(mem, adconAddr, len, readMem(mem, adconAddr, len) + x.getOffset()); applied++; }
-                    else skipped++;
+                    else { skipped++; if (x == null) ZosUtil.leftOut(program, "relocation", imageBase + r.addr, len); }
                     continue;
                 }
                 long oldVal = readMem(mem, adconAddr, len);
@@ -548,7 +584,7 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
             } catch (Exception e) {
                 log.appendMsg("RLD apply failed at 0x" +
                     Long.toHexString(imageBase + r.addr) + ": " + e.getMessage());
-                skipped++;
+                skipped++; ZosUtil.leftOut(program, "relocation", imageBase + r.addr, len);
             }
         }
         log.appendMsg("relocations: applied=" + applied + " skipped/unresolved=" + skipped);
@@ -568,6 +604,16 @@ public class ZosLoadModuleLoader extends AbstractLibrarySupportLoader {
         // disassembles the entry region and creates functions from the flow.
         log.appendMsg("entry point: 0x" + Long.toHexString(entry) +
             (memberName != null ? " member=" + memberName : ""));
+    }
+
+    /** the text without the parts of these sections */
+    private static List<TextChunk> parts(List<TextChunk> texts, Set<Integer> without) {
+        List<TextChunk> r = new ArrayList<>();
+        for (TextChunk t : texts) {
+            if (t.ids.length == 0) { r.add(t); continue; }
+            int at = 0; for (int k = 0; k < t.ids.length; at += t.sizes[k++]) if (!without.contains(t.ids[k])) { TextChunk q = new TextChunk(); q.addr = t.addr + at; q.data = Arrays.copyOfRange(t.data, at, at + t.sizes[k]); r.add(q); }
+        }
+        return r;
     }
 
     private static long readMem(Memory mem, Address a, int len) throws Exception {

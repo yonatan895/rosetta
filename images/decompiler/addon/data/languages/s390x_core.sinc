@@ -339,7 +339,8 @@ frame: c_off is c_off { export *[const]:$(A) c_off; }
 # with register 0 zero (c_known=1, set by the analyzer) these are the string functions of the C library, which compilers write in line
 :SRST e_r1,e_r2 is w_op16=0xB25E & c_known=1 & e_r1 & e_r2 { q1 = e_r2; call $(F_strlen); e_r1 = e_r2 + rp; cc_set(1:1); }
 :MVST e_r1,e_r2 is w_op16=0xB255 & c_known=1 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_stpcpy); e_r1 = rp; cc_set(1:1); }
-:CLST e_r1,e_r2 is w_op16=0xB25D & c_known=1 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_strcmp); cc_sign(rc); if (rc == 0) goto inst_next; e_r1 = x1; e_r2 = x2; }
+:CLST e_r1,e_r2 is w_op16=0xB25D & c_known=1 & c_exec=1 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_strcmp); cc_sign(rc); if (rc == 0) goto inst_next; q1 = e_r1; q2 = e_r2; call $(F_first_difference); e_r1 = e_r1 + rp; e_r2 = e_r2 + rp; }      # c_exec=1: the registers are read behind it
+:CLST e_r1,e_r2 is w_op16=0xB25D & c_known=1 & c_exec=0 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_strcmp); cc_sign(rc); if (rc == 0) goto inst_next; e_r1 = x1; e_r2 = x2; }
 :SRST e_r1,e_r2 is w_op16=0xB25E & e_r1 & e_r2 { q1 = e_r2; q2 = e_r1; q3 = r0 & 0xff; call $(F_search_char); local no = rp == 0; CC0 = 0; CC1 = !no; CC2 = no; CC3 = 0; CC01 = !no; CC02 = no; CC03 = 0; if (no) goto inst_next; e_r1 = rp; }
 :MVST e_r1,e_r2 is w_op16=0xB255 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; q3 = r0 & 0xff; call $(F_copy_string); e_r1 = rp; cc_set(1:1); }
 :CLST e_r1,e_r2 is w_op16=0xB25D & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; q3 = r0 & 0xff; call $(F_compare_string); cc_sign(rc); if (rc == 0) goto inst_next; e_r1 = x1; e_r2 = x2; }

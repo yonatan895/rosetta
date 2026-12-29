@@ -13,7 +13,7 @@ from rosetta.zos_names import MVS_MEMBER
 
 SHOWS: Final = ("overview", "place", "part")
 NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
-_SECTION: Final = re.compile(r"[A-Za-z#$@_][A-Za-z0-9#$@_-]{0,7}")
+_SECTION: Final = re.compile(r"[A-Za-z#$@_*][A-Za-z0-9#$@_.*-]{0,127}")  # longer names are shown shortened to 128 characters
 _OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
 _BYTES: Final = re.compile(r"(?:[0-9A-Fa-f]{2}){1,32}")
 

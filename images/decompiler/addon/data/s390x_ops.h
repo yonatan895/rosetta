@@ -99,6 +99,8 @@ static unsigned long long s390_cvd32(int v) { unsigned long long r = v < 0 ? 13 
 static unsigned long s390_length(const s390_b *a) { unsigned long n = 0; while (a[n]) n++; return n; }
 #define strlen(a) s390_length((const s390_b *)(a))                                             /* SRST with register 0 zero */
 #define stpcpy(a, b) s390_string((s390_b *)(a), (const s390_b *)(b), 0)                        /* MVST with register 0 zero: where the last byte went */
+static unsigned long s390_first(const s390_b *a, const s390_b *b) { unsigned long n = 0; while (a[n] == b[n] && a[n]) n++; return n; }
+#define first_difference(a, b) s390_first((const s390_b *)(a), (const s390_b *)(b))            /* CLST: how many bytes are the same before the first that differs */
 #define strcmp(a, b) s390_cstring((const s390_b *)(a), (const s390_b *)(b), 0)                 /* CLST with register 0 zero */
 #define packed_to_int(p) s390_cvb32(p)                                                         /* CVB */
 #define int_to_packed(v) s390_cvd32(v)                                                         /* CVD */

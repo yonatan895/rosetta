@@ -15,6 +15,9 @@ final class Limit {
     static final String REASON = "because the decompiler gave no answer within " + SECONDS + " seconds";
     private static final Map<Program, Set<Address>> SLOW = new WeakHashMap<>();
     private Limit() {}
+    private static final String PROVOKED = System.getProperty("s390x.break", "");
+    /** for the test of the remarks (tests/own/broken.sh): the system property s390x.break names the pass that is to break off, "stack" behind it by a recursion without end */
+    static void provoked(String pass) { if (PROVOKED.equals(pass)) throw new IllegalStateException("provoked"); if (PROVOKED.equals(pass + " stack")) throw new StackOverflowError(); }
 
     static synchronized boolean slow(Function f) { Set<Address> s = SLOW.get(f.getProgram()); return s != null && s.contains(f.getEntryPoint()); }
     private static synchronized void remember(Function f) { SLOW.computeIfAbsent(f.getProgram(), p -> new HashSet<>()).add(f.getEntryPoint()); }

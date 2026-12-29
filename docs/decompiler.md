@@ -39,19 +39,33 @@ cannot tell in which language a program was written, so whoever asks has to know
 | `wait` | seconds, 0 to 60, that the answer may take; 0 without it |
 
 **200:** `language`, `compiler`, `base`, `mode_assumed`, `functions_total`, `functions` (`name`, `section`, `offset`, `length`, `verdict`, `why`, `line`, `inputs`, `lines`, `marks` as a number), `function` (the same with `marks`
-as texts, `same_name` and `text`), `checked`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
+as texts, `same_name` and `text`), `checked` (how many have one of the first three verdicts), `gaps`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
 
 - **Places:** `offset` counts from the start of the program, `length` from there to the end of the last instruction, constants between included. Addresses in `text`, `marks` and made-up names (`FUN_2a3001ac`) count from `base`,
   `line` from 1 in `text`; it is -1 for none.
 - **The list** has what the analysis found: by names, by marks of the compiler, by calls. Code to which none of these leads is not in it, nor is a routine of the runtime system (`CEE…`, `CELQ…`, `EDC…`, `IGZ…`).
-- **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or the analysis did not come to its end, or a part of the program could not be laid out: functions can be missing, or addresses in the C wrong.
+- **Names** are those of the compiler's marks, and of a load module or a program object of format 3 or 4 also the binder's. Of format 1 the engine has none of the binder's and of format 2 the entry's alone: a function there has a
+  made-up name, and a call in the C leads to an address. The program reader knows the names; ask by `offset`.
+- **No C:** `why` begins with `no text: ` for a function of which the decompiler gave none. Whoever asks for it gets `damaged`, `too_large` or `timeout`.
+- **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or `gaps` says that functions can be missing.
+- **`gaps`:** what could not be had of the program, empty when nothing is missing. A function at such a place, or one that refers to it, has a mark.
+
+| In `gaps` | Functions can be missing | |
+|---|---|---|
+| `time` | yes | the analysis reached its limit |
+| `broken_off` | yes | a pass of the analysis failed and broke off |
+| `overlay` | yes | a section at the place of another one was left out |
+| `section` | yes | a section was left out |
+| `text` | yes | code or data of no section was left out |
+| `relocation` | yes | an address in the program was not understood, so one in the C can be wrong too |
+| `marks` | no | not all marks were written: a doubtful place can be without one |
 
 **202:** `state`, `phase` and `seconds`: it is at work; send the same again.
 
 | Code | Status | |
 |---|---|---|
 | `not_c` | 422 | the whole program was looked at, and no function was found |
-| `damaged` | 422 | no program that can be read, or Ghidra fails on it or on the function wanted |
+| `damaged` | 422 | no program that can be read, or one that is not whole or has no text, or Ghidra fails on it or on the function wanted |
 | `too_large` | 413 | over 8 MiB, or the program or the function wanted needs more storage than it may take |
 | `timeout` | 504 | no text of the function wanted within the limits, or the analysis reached its own before it found one |
 | `busy` | 503 | another program is at work, for longer than `wait` |
@@ -71,7 +85,8 @@ Nobody vouches for a program. It gets a Java process of its own, started before 
 - **Results** stay in the server's storage, under the digest of the bytes: at most 32, 48 MiB, one hour.
 - **The log** holds sizes, times, codes, and the first digits of digests. No name, no text.
 
-Measured on 2 CPUs and 3 GiB until the function and its verdict were there: 37 KB 7 s, 193 KB 14 s, 455 KB 14 s, 406 KB with 388 functions 23 s, at most 1.2 GB. A few very large functions, of 60 KB and more, cost minutes.
+Measured on 2 CPUs and 3 GiB until the function and its verdict were there: 37 KB 3 s, 193 KB 15 s, 455 KB 16 s, 406 KB with 388 functions 28 s; until all functions were done 7, 22, 55 and 74 s, with at most 1.1 GB. A few very
+large functions, of 60 KB and more, cost minutes: 520 KB with three of them 4.5 minutes and 2.3 GB.
 
 <a id="the-image"></a>
 ## The image

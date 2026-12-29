@@ -1860,7 +1860,7 @@ its key is not offered. An SMF key is a list `name=value,name=value` of what you
 | Key | Names |
 |---|---|
 | all three | `index` (one of the gateway's `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job` |
-| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
+| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `system` (SMF30SID) says [on which system a step ran](team-tools.md#splunk-step-system), `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
 | `TOOL_RESEARCH_SPLUNK_SMF14_15` | `dataset`, `record_type`. Optional: `system` |
 | `TOOL_RESEARCH_SPLUNK_SMF62_64` | The same. Optional too: `opened`, `opened_value`. `system` in both keys turns on [searches over data set use](team-tools.md#splunk-data-set-use) |
 
@@ -1969,7 +1969,7 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 **Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
-Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 and 2 only.
+Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 to 4.
 
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
@@ -2141,7 +2141,9 @@ a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and
 is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
 line under the reads states it.
 
-*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. A library that was read before does
+*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. When a question names no system and the libraries
+of the first one do not hold a member, the model may go on to those of the next system; without a systems file each costs one
+call, so raise the key by one for each further system. The answer says in which systems nobody looked. A library that was read before does
 not count against the limit on [refused names](#zos-no-lists) until three members in a row were not given from
 it.
 
@@ -2725,6 +2727,10 @@ Ask also how many refused accesses suspend the user, within what time, and what 
 the user. So with `security-product` a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
 no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
 
+*Looks on other systems.* Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
+fewer than half are used, 2 of 4 and 6 of 12. Each connector counts by itself: where the systems share one security product, the names of one person
+add up there, 4 on the first system and 2 on each other one.
+
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
@@ -2795,7 +2801,7 @@ or stopped stops no other.
 
 - **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
-  that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
+  that one of their groups may use, and each name in an answer carries its system. A question that names no system starts at the default and [goes on to the user's others](agent.md#several-zos-systems); without a default the answer asks.
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
 - <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
   and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.

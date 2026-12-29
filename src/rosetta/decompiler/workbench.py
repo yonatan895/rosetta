@@ -267,7 +267,7 @@ def check(folder: Path, files: list[Path]) -> int:
     shutil.rmtree(out, ignore_errors=True)
     for n, (name, r) in enumerate(got):
         t: list[Row] = [("", f"{at:X}", f, r.verdicts.get(i, {}).get("state", "not_checked"), len(r.marks(i))) for i, (f, at, _) in enumerate(r.functions)]
-        cut = f", but not worked out whole ({r.code or r.lost}): functions can be missing" if t and (r.early or r.lost) else ""
+        cut = "" if not t else f", but not worked out whole ({r.code or ', '.join(r.gaps)}): functions can be missing" if r.early or r.lost else ", but not all marks were written" if r.gaps else ""
         print(f"{name[:40]}: {json.dumps(counts(t)) if t else r.code}{cut}")
         doubt = [i for i, row in enumerate(t) if kind(row) != RIGHT]
         for i in doubt[:SHOWN]:
