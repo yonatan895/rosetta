@@ -1,0 +1,355 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""The decompiler service: POST /v1/c with a program as octets, JSON with C out (docs/deploy.md#decompiler).
+
+One program at a time. Each gets a Java process of its own with a folder of its own; both are gone before the next
+program begins. What is kept of a program is its result, in storage only and under the digest of its bytes, so that a
+result is had only by whoever has the bytes. A log line holds sizes, times, codes and the first digits of a digest.
+
+`python3 -m rosetta.decompiler.service prepare FILE FOLDER` lays a profile out for it, before it starts."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Final
+from urllib.parse import parse_qsl, urlsplit
+
+from rosetta.decompiler import profile
+from rosetta.decompiler.engine import CODES, Engine, Home, Result
+
+ROOT: Final = Path("/opt/decompiler")
+BODY_MAX: Final = 8 << 20  # the largest member that the connector reads
+KEPT_BYTES, KEPT_MOST, KEPT_S = 48 << 20, 32, 3600.0
+SCRATCH_MAX: Final = 768 << 20
+WAIT_MAX_S: Final = 60
+ANSWER_CHARS: Final = 400_000  # of one function
+LIST_MAX: Final = 2000
+CONNECTIONS, BODIES = 16, 4
+HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
+AMODE = {"24": 0, "31": 2, "64": 1, "any": 3}
+
+
+def log(what: str, **values: object) -> None:
+    print(json.dumps({"event": what, **values}), file=sys.stderr, flush=True)
+
+
+def headed(data: bytes, entry: int, amode: str) -> bytes:
+    """A load module with a directory entry before it, which says where it is entered and in which mode."""
+    user = bytes(15) + entry.to_bytes(3, "big") + bytes([0, AMODE[amode], 0, 0])
+    one = b"\x40" * 8 + bytes(3) + bytes([len(user) // 2]) + user
+    return b"ZOSPDS21" + (1).to_bytes(2, "big") + len(one).to_bytes(2, "big") + one + data
+
+
+class Place:
+    """What a request asks for: a function by its name, or the one that holds a byte. Nothing: the list alone."""
+
+    def __init__(self, section: str = "", offset: int | None = None, function: str = "") -> None:
+        self.section, self.offset, self.function = section, offset, function
+        self.none = offset is None and not function
+
+    def of(self, r: Result) -> int:
+        """The number of the function, -1 when there is none."""
+        if self.offset is None:
+            return next((i for i, f in enumerate(r.functions) if f[0] == self.function), -1)
+        start = 0 if not self.section else next((s for n, s, _ in r.sections if n == self.section), None)
+        return -1 if start is None else next((i for i, (_, _, body) in enumerate(r.functions) if any(a <= start + self.offset < a + n for a, n in body)), -1)
+
+
+class Service:
+    def __init__(self, home: Home, folder: Path, limits: dict[str, int], names: dict[str, str], alone: bool) -> None:
+        self.home, self.folder, self.limits, self.names, self.alone = home, folder, limits, names, alone
+        self.changed = threading.Condition()
+        self.kept: OrderedDict[str, tuple[float, Result]] = OrderedDict()
+        self.now: Result | None = None
+        self.asked: set[int] = set()  # functions of `now` that somebody wants
+        self.first = Place()
+        self.job: bytes | None = None
+        self.engine: Engine | None = None
+        self.ready = False
+        self.closing = False
+        self.clean()
+        threading.Thread(target=self._work, daemon=True).start()
+
+    # ---- the one worker
+
+    def clean(self) -> None:
+        """Between two programs nothing runs in this container but this process, and no folder is left."""
+        if self.alone:
+            for p in Path("/proc").iterdir():
+                if p.name.isdigit() and int(p.name) != os.getpid():
+                    with contextlib.suppress(OSError):
+                        os.kill(int(p.name), signal.SIGKILL)
+            with contextlib.suppress(ChildProcessError):
+                while os.waitpid(-1, os.WNOHANG)[0]:
+                    pass
+        for left in self.folder.iterdir():
+            shutil.rmtree(left, ignore_errors=True)
+
+    def _start(self) -> bool:
+        began = time.monotonic()
+        self.engine = Engine(self.home, self.folder, warm=True)
+        ready = next(self.engine.events(), {}).get("event") == "ready"
+        with self.changed:
+            self.ready = ready
+            self.changed.notify_all()
+        log("engine", ready=ready, seconds=round(time.monotonic() - began, 1))
+        return ready
+
+    def _work(self) -> None:
+        while not self.closing:
+            if not self._start():
+                assert self.engine
+                self.engine.end()
+                time.sleep(5)
+                continue
+            with self.changed:
+                self.changed.wait_for(lambda: self.job is not None)
+                assert self.job is not None and self.now and self.engine
+                r, data, engine = self.now, self.job, self.engine
+                self.job = None
+            self._run(engine, r, data)
+
+    def _run(self, engine: Engine, r: Result, data: bytes) -> None:
+        began, stop = time.monotonic(), threading.Event()
+        budget = self.limits["program_s"] + 2 * self.limits["function_s"] + 60
+
+        def watch() -> None:
+            while not stop.wait(1):
+                late, full = time.monotonic() - began > budget, engine.used() > SCRATCH_MAX
+                if late or full:
+                    with self.changed:
+                        r.code = r.code or ("timeout" if late else "too_large")
+                    engine.end()
+                    return
+        threading.Thread(target=watch, daemon=True).start()
+        engine.send(data)
+        del data
+        for e in engine.events():
+            with self.changed:
+                if r.heard(e):
+                    break
+                if e.get("event") == "functions":
+                    i = -1 if self.first.none else self.first.of(r)
+                    self.asked.add(i)
+                    engine.ask(i)
+                self.changed.notify_all()
+        stop.set()
+        engine.end()
+        if self.alone:
+            self.clean()
+        with self.changed:
+            r.over, r.phase = True, "done"
+            if not r.functions and not r.code:
+                r.code = "too_large"  # it ended without a word: its storage was not enough
+            self.now, self.engine, self.ready = None, None, False
+            self._keep(r)
+            self.changed.notify_all()
+        log("program", digest=r.key[:12], bytes=r.size, code=r.code or "ok", functions=len(r.functions), texts=len(r.texts), checked=len(r.verdicts), seconds=round(time.monotonic() - began, 1))
+
+    def _keep(self, r: Result) -> None:
+        now = time.monotonic()
+        self.kept.pop(r.key, None)
+        self.kept[r.key] = now, r
+        while len(self.kept) > 1 and (len(self.kept) > KEPT_MOST or sum(k.bytes for _, k in self.kept.values()) > KEPT_BYTES or next(iter(self.kept.values()))[0] < now - KEPT_S):
+            self.kept.popitem(last=False)
+
+    # ---- questions
+
+    def _idle(self) -> bool:
+        """The program in work has given all that anybody asked for: the rest may be left for another program."""
+        r = self.now
+        return r is not None and r.waiting == 0 and bool(r.functions) and all(i < 0 or i in r.verdicts for i in self.asked)
+
+    def _begin(self, key: str, data: bytes, place: Place, until: float) -> Result | None:
+        while self.now is not None and self.now.key != key:
+            if self._idle() and self.engine:
+                self.engine.end()
+            left = until - time.monotonic()
+            if not self.changed.wait(max(0.0, min(1.0, left))) and left <= 0:
+                return None
+        if self.now is None:
+            self.now, self.job, self.first, self.asked = Result(key, len(data)), data, place, set()
+            self.changed.notify_all()
+        return self.now
+
+    def answer(self, data: bytes, place: Place, wait: float, assumed: bool = False) -> tuple[int, dict[str, Any]]:
+        key, until = hashlib.sha256(data).hexdigest(), time.monotonic() + wait
+        with self.changed:
+            r: Result | None = self.kept.get(key, (0.0, None))[1]
+            i = -1 if r is None or place.none else place.of(r)
+            if r is None or r.functions and not place.none and i >= 0 and i not in r.texts:  # it ended before it came to this function
+                r = self._begin(key, data, place, until)
+            del data
+            if r is None:
+                return self.refused("busy")
+            r.waiting += 1
+            try:
+                while True:
+                    late = time.monotonic() >= until
+                    if r.functions:
+                        i = -1 if place.none else place.of(r)
+                        if place.none and (late or r.over or len(r.texts) == len(r.functions)):
+                            return self.listed(r, None, assumed)
+                        if i < 0 and not place.none:
+                            return self.refused("not_found")
+                        if i in r.texts and (late or r.over or i in r.verdicts or r.texts[i] is None):
+                            return self.listed(r, i, assumed) if r.texts[i] is not None else self.refused("timeout")
+                        if i >= 0 and r is self.now and self.engine and i not in self.asked:
+                            self.asked.add(i)
+                            self.engine.ask(i)
+                    if r.over:
+                        return self.refused(r.code or "timeout")
+                    if late:
+                        return 202, {"state": "running", "phase": r.phase, "seconds": int(time.monotonic() - r.began), **self.names}
+                    self.changed.wait(max(0.0, min(1.0, until - time.monotonic())))
+            finally:
+                r.waiting -= 1
+
+    def refused(self, code: str) -> tuple[int, dict[str, Any]]:
+        return CODES[code], {"error": code, **self.names}
+
+    def one(self, r: Result, i: int, text: bool) -> dict[str, Any]:
+        (name, at, body), marks = r.functions[i], r.marks(i)
+        v = r.verdicts.get(i) or {"state": "not_checked", "why": ("the limit of time was reached" if r.texts.get(i) else "no text") if r.over else "running", "line": -1}
+        out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": sum(n for _, n in body),
+               "verdict": v["state"], "why": v["why"], "line": v["line"], "marks": marks[:200] if text else len(marks)}
+        return {**out, "text": (r.texts[i] or "")[:ANSWER_CHARS]} if text else out
+
+    def listed(self, r: Result, i: int | None, assumed: bool) -> tuple[int, dict[str, Any]]:
+        order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])
+        return 200, {"language": "C", "compiler": r.compiled, "mode_assumed": assumed, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
+                     "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or not r.whole or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
+                     "checked": len(r.verdicts), "state": "done" if r.over else "running", **self.names}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version, sys_version, protocol_version, timeout = "decompiler", "", "HTTP/1.1", 120
+    service: Service
+    token: bytes
+    bodies = threading.BoundedSemaphore(BODIES)
+
+    def log_message(self, format: str, *args: object) -> None:  # the request line holds names of a program
+        return
+
+    def _say(self, status: int, body: dict[str, Any]) -> None:
+        out = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(out)
+        self.close_connection = True
+
+    def do_GET(self) -> None:
+        if self.path == "/healthz":
+            self._say(200, {"status": "ok"})
+        elif self.path == "/readyz":
+            s = self.service
+            ok = s.ready or s.now is not None
+            self._say(200 if ok else 503, {"ready": ok, **s.names})
+        else:
+            self._say(404, {"error": "no_such_path"})
+
+    def do_POST(self) -> None:
+        began, where = time.monotonic(), urlsplit(self.path)
+        if where.path != "/v1/c":
+            return self._say(404, {"error": "no_such_path"})
+        if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), b"Bearer " + self.token):
+            return self._say(401, {"error": "unauthorized"})
+        size = self.headers.get("Content-Length") or ""
+        if not size.isdigit() or self.headers.get("Transfer-Encoding"):
+            return self._say(411, {"error": "length_required"})
+        if int(size) > BODY_MAX:
+            return self._say(413, {"error": "too_large"})
+        try:
+            q = dict(parse_qsl(where.query, keep_blank_values=True, max_num_fields=8))
+        except ValueError:
+            q = {"": ""}
+        offset, wait, entry, amode = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode"))
+        place = Place(q.pop("section", ""), int(offset, 16) if HEX.fullmatch(offset) else None, q.pop("function", ""))
+        if q or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (wait.isdigit() and int(wait[:4]) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
+            return self._say(400, {"error": "bad_request"})
+        if not self.bodies.acquire(blocking=False):
+            return self._say(503, {"error": "busy"})
+        try:
+            data = self.rfile.read(int(size))
+            if len(data) != int(size):
+                return None
+            module = data[:1] == b"\x20"  # a load module does not say where it is entered nor in which mode
+            if module and (entry or amode):
+                data = headed(data, int(entry or "0", 16), amode or "31")
+            status, body = self.service.answer(data, place, int(wait or 0), module and not amode)
+        finally:
+            self.bodies.release()
+        with contextlib.suppress(OSError):
+            self._say(status, body)
+        log("request", status=status, code=body.get("error", body.get("state", "ok")), bytes=int(size), seconds=round(time.monotonic() - began, 2))
+        return None
+
+
+def chosen(where: Path, engine: str) -> dict[str, Any]:
+    """The one profile that the settings name, else the one of the image."""
+    p = profile.read(where.read_bytes())
+    profile.usable(p, engine, os.environ.get("DECOMPILER_PROFILE_DIGEST") or None)
+    return p
+
+
+def prepare(given: Path, folder: Path) -> None:
+    p = chosen(given, (ROOT / "ENGINE").read_text().strip())
+    module = folder / "s390x"
+    if Home(ROOT, module, folder / "none").lay(p["files"]):
+        raise profile.Refused("files: the instructions do not compile")
+    profile.built(p, module)
+    (folder / "profile.json").write_bytes(given.read_bytes())
+
+
+def main(argv: list[str]) -> int:
+    env, engine = os.environ, (ROOT / "ENGINE").read_text().strip()
+    given = env.get("DECOMPILER_PROFILE_DIR", "")
+    where = Path(given) if given else ROOT / "profile"
+    try:
+        if argv[:1] == ["prepare"]:
+            prepare(Path(argv[1]), Path(argv[2]))
+            log("prepared", engine=engine[:16])
+            return 0
+        p = chosen(where / "profile.json", engine)
+        profile.built(p, where / "s390x")
+    except (profile.Refused, OSError) as no:
+        log("refused", why=str(no) if isinstance(no, profile.Refused) else "the profile cannot be read")
+        return 1
+    token = Path(env.get("DECOMPILER_TOKEN_FILE", "/run/secrets/decompiler/token")).read_bytes().strip()
+    if len(token) < 16:
+        log("refused", why="the token has fewer than 16 characters")
+        return 1
+    folder = Path(env.get("DECOMPILER_SCRATCH", "/tmp/decompiler"))
+    folder.mkdir(mode=0o700, exist_ok=True)
+    settings = folder.parent / "decompiler-settings"
+    settings.write_text(profile.lines(p))
+    home = Home(ROOT, where / "s390x", settings, int(env.get("DECOMPILER_HEAP_MB", "1200")), threads=int(env.get("DECOMPILER_THREADS", "2")))
+    Handler.token = token
+    Handler.service = Service(home, folder, profile.limits(p), {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
+    log("start", engine=engine[:16], profile=p["digest"][:16], version=p["version"])
+    server = ThreadingHTTPServer(("", int(env.get("DECOMPILER_PORT", "8080"))), Handler)
+    server.daemon_threads = True
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
+    server.serve_forever()
+    if Handler.service.engine:
+        Handler.service.engine.end()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,353 @@
+# s390x_core.sinc - general instructions with a form of their own (Principles of Operation, chapter 7); the regular families are in
+# s390x_gen.sinc. An instruction reads all its operands before it writes one. Every line was run against Hercules (oracle/).
+
+define pcodeop trap;                      # compare-and-trap and load-and-trap: the data exception
+define pcodeop execute;                   # EXECUTE of an instruction that has no form of its own here: (length byte or mask bits, address)
+define pcodeop unknown_cc;                # the condition code that an instruction without a form of its own leaves
+
+# ---------------------------------------------------------------- helpers
+macro complement(d, a, min) { local x = a; CC0 = x == 0; CC1 = 0 s< x; CC2 = x s< 0 && x != min; CC3 = x == min; CC01 = 0 s<= x; CC02 = x s<= 0 && x != min; CC03 = x == 0 || x == min; d = -x; }
+macro positive(d, a, min) { local x = a; local n = 0 s<= x; CC0 = x == 0; CC1 = 0; CC2 = x != 0 && x != min; CC3 = x == min; CC01 = x == 0; CC02 = x != min; CC03 = x == 0 || x == min; if (n) goto <done>; x = -x; <done> d = x; }
+macro negative(d, a) { local x = a; local n = x s<= 0; CC0 = x == 0; CC1 = x != 0; CC2 = 0; CC3 = 0; CC01 = 1; CC02 = x == 0; CC03 = x == 0; if (n) goto <done>; x = -x; <done> d = x; }
+macro add(d, a, b) { local x = a; local y = b; local r = x + y; cc_add(r, x, y); d = r; }
+macro sub(d, a, b) { local x = a; local y = b; cc_sub(x, y); d = x - y; }
+macro addl(d, a, b) { local x = a; local y = b; local r = x + y; cc_addl(r, x, y); d = r; }
+macro subl(d, a, b) { local x = a; local y = b; cc_subl(x, y); d = x - y; }
+macro addi(d, a, c, min) { local x = a; local r = x + c; cc_addi(r, x, c, min); d = r; }
+macro alc4(d, a, b) { local ci = !CC01; local s:8 = zext(a) + zext(b) + zext(ci); local r:4 = s:4; local v = 0xffffffff < s; cc_carry(r, v); d = r; }
+macro slb4(d, a, b) { local bo = CC01; local x:8 = zext(a); local y:8 = zext(b) + zext(bo); local r:4 = x:4 - y:4; local v = y <= x; cc_carry(r, v); d = r; }
+macro alc8(d, a, b) { local x:8 = a; local ci = !CC01; local c:8 = zext(ci); local s:8 = x + b; local r:8 = s + c; local v = carry(x, b) || carry(s, c); cc_carry(r, v); d = r; }
+macro slb8(d, a, b) { local x:8 = a; local y:8 = b; local bo = CC01; local r:8 = x - y - zext(bo); local v = y < x || (y == x && !bo); cc_carry(r, v); d = r; }
+macro mulc4(d, a, b) { local p:8 = sext(a) * sext(b); local r:4 = p:4; local v = p != sext(r); CC0 = !v && r == 0; CC1 = !v && r s< 0; CC2 = !v && 0 s< r; CC3 = v; CC01 = !v && r s<= 0; CC02 = !v && 0 s<= r; CC03 = v || r == 0; d = r; }
+macro mulc8(d, a, b) { local p:16 = sext(a) * sext(b); local r:8 = p:8; local v = p != sext(r); CC0 = !v && r == 0; CC1 = !v && r s< 0; CC2 = !v && 0 s< r; CC3 = v; CC01 = !v && r s<= 0; CC02 = !v && 0 s<= r; CC03 = v || r == 0; d = r; }
+# byte by byte from the left, n > 0
+macro bytes_move(d, s, n) { local i:$(A) = 0; <loop> *:1 (d + i) = *:1 (s + i); i = i + 1; if (i != n) goto <loop>; }
+macro bytes_nc(d, s, n) { local i:$(A) = 0; local any:1 = 0; <loop> local r:1 = *:1 (d + i) & *:1 (s + i); *:1 (d + i) = r; any = any | r; i = i + 1; if (i != n) goto <loop>; cc_logic(any); }
+macro bytes_oc(d, s, n) { local i:$(A) = 0; local any:1 = 0; <loop> local r:1 = *:1 (d + i) | *:1 (s + i); *:1 (d + i) = r; any = any | r; i = i + 1; if (i != n) goto <loop>; cc_logic(any); }
+macro bytes_xc(d, s, n) { local i:$(A) = 0; local any:1 = 0; <loop> local r:1 = *:1 (d + i) ^ *:1 (s + i); *:1 (d + i) = r; any = any | r; i = i + 1; if (i != n) goto <loop>; cc_logic(any); }
+macro bytes_clc(d, s, n) { local i:$(A) = 0; <loop> local a:1 = *:1 (d + i); local b:1 = *:1 (s + i); cc_ucmp(a, b); if (a != b) goto <out>; i = i + 1; if (i != n) goto <loop>; <out> }
+macro bytes_tr(d, s, n) { local i:$(A) = 0; <loop> local c:1 = *:1 (d + i); *:1 (d + i) = *:1 (s + zext(c)); i = i + 1; if (i != n) goto <loop>; }
+
+# ---------------------------------------------------------------- load, store, insert
+:LLGTR eG1,eR2 is w_op16=0xB917 & eG1 & eR2 { eG1 = zext(eR2 & 0x7fffffff); }
+:LLGT tG1,aRXY is t_op=0xE3 & t_op2=0x17 & tG1 & aRXY { tG1 = zext(*:4 aRXY & 0x7fffffff); }
+:LLGTAT tG1,aRXY is t_op=0xE3 & t_op2=0x9C & tG1 & aRXY { tG1 = zext(*:4 aRXY & 0x7fffffff); if (tG1 != 0) goto <ok>; trap(); <ok> }
+:LZRF tR1,aRXY is t_op=0xE3 & t_op2=0x3B & tR1 & aRXY { tR1 = *:4 aRXY & 0xffffff00; }
+:LZRG tG1,aRXY is t_op=0xE3 & t_op2=0x2A & tG1 & aRXY { tG1 = *:8 aRXY & 0xffffffffffffff00; }
+:LLZRGF tG1,aRXY is t_op=0xE3 & t_op2=0x3A & tG1 & aRXY { tG1 = zext(*:4 aRXY & 0xffffff00); }
+:IC wR1,aRX is w_op=0x43 & wR1 & aRX { wR1 = (wR1 & 0xffffff00) | zext(*:1 aRX); }
+:ICY tR1,aRXY is t_op=0xE3 & t_op2=0x73 & tR1 & aRXY { tR1 = (tR1 & 0xffffff00) | zext(*:1 aRXY); }
+# LOAD ADDRESS. In 24- and 31-bit mode the machine clears the bits above the address. The sum is shown without that mask, except in the form
+# LA Rx,0(Rx), which programs use for nothing else than to clear them.
+@if A == "8"
+:LA wG1,aRX is w_op=0x41 & wG1 & aRX { wG1 = aRX; }
+:LAY tG1,aRXY is t_op=0xE3 & t_op2=0x71 & tG1 & aRXY { tG1 = aRXY; }
+:LAE wG1,aRX is w_op=0x51 & wG1 & aRX & w_a1 { wG1 = aRX; w_a1 = 0; }
+:LAEY tG1,aRXY is t_op=0xE3 & t_op2=0x75 & tG1 & aRXY & t_a1 { tG1 = aRXY; t_a1 = 0; }
+:LARL tG1,rel32d is t_op=0xC0 & t_op4=0 & tG1 & rel32d { tG1 = rel32d; }
+@else
+:LA wR1,aRX is w_op=0x41 & wR1 & aRX { wR1 = aRX; }
+:LA wR1,aRX is w_op=0x41 & wR1 & aRX & w_d2=0 & w_x2n=0 & w_r1n=w_b2n { wR1 = aRX & 0x7fffffff; }
+:LA wR1,aRX is w_op=0x41 & wR1 & aRX & w_d2=0 & w_b2n=0 & w_x2n!=0 & w_r1n=w_x2n { wR1 = aRX & 0x7fffffff; }
+:LAY tR1,aRXY is t_op=0xE3 & t_op2=0x71 & tR1 & aRXY { tR1 = aRXY; }
+:LAE wR1,aRX is w_op=0x51 & wR1 & aRX & w_a1 { wR1 = aRX; w_a1 = 0; }
+:LAEY tR1,aRXY is t_op=0xE3 & t_op2=0x75 & tR1 & aRXY & t_a1 { tR1 = aRXY; t_a1 = 0; }
+:LARL tR1,rel32d is t_op=0xC0 & t_op4=0 & tR1 & rel32d { tR1 = rel32d; }
+@endif
+:LLIHF tG1,t_i32 is t_op=0xC0 & t_op4=14 & tG1 & t_i32 { local c:8 = t_i32; tG1 = c << 32; }
+:LLIHH wG1,w_i16 is w_op=0xA5 & w_op4=12 & wG1 & w_i16 { local c:8 = w_i16; wG1 = c << 48; }
+:LLIHL wG1,w_i16 is w_op=0xA5 & w_op4=13 & wG1 & w_i16 { local c:8 = w_i16; wG1 = c << 32; }
+:LLILH wG1,w_i16 is w_op=0xA5 & w_op4=14 & wG1 & w_i16 { local c:8 = w_i16; wG1 = c << 16; }
+macro ins_hi(r, i) { local c:4 = i; r = (r & 0xffff) | (c << 16); }
+macro ins_lo(r, i) { local c:4 = i; r = (r & 0xffff0000) | c; }
+macro and_hi(r, i) { local c:4 = i; r = r & ((c << 16) | 0xffff); local t = r >> 16; cc_logic(t); }
+macro and_lo(r, i) { local c:4 = i; r = r & (c | 0xffff0000); local t = r & 0xffff; cc_logic(t); }
+macro or_hi(r, i) { local c:4 = i; r = r | (c << 16); local t = r >> 16; cc_logic(t); }
+macro or_lo(r, i) { local c:4 = i; r = r | c; local t = r & 0xffff; cc_logic(t); }
+:IIHH w_r1,w_i16 is w_op=0xA5 & w_op4=0 & w_r1 & w_r1h & w_i16 { ins_hi(w_r1h, w_i16); }
+:IIHL w_r1,w_i16 is w_op=0xA5 & w_op4=1 & w_r1 & w_r1h & w_i16 { ins_lo(w_r1h, w_i16); }
+:IILH w_r1,w_i16 is w_op=0xA5 & w_op4=2 & w_r1 & w_r1l & w_i16 { ins_hi(w_r1l, w_i16); }
+:IILL w_r1,w_i16 is w_op=0xA5 & w_op4=3 & w_r1 & w_r1l & w_i16 { ins_lo(w_r1l, w_i16); }
+:NIHH w_r1,w_i16 is w_op=0xA5 & w_op4=4 & w_r1 & w_r1h & w_i16 { and_hi(w_r1h, w_i16); }
+:NIHL w_r1,w_i16 is w_op=0xA5 & w_op4=5 & w_r1 & w_r1h & w_i16 { and_lo(w_r1h, w_i16); }
+:NILH w_r1,w_i16 is w_op=0xA5 & w_op4=6 & w_r1 & w_r1l & w_i16 { and_hi(w_r1l, w_i16); }
+:NILL w_r1,w_i16 is w_op=0xA5 & w_op4=7 & w_r1 & w_r1l & w_i16 { and_lo(w_r1l, w_i16); }
+:OIHH w_r1,w_i16 is w_op=0xA5 & w_op4=8 & w_r1 & w_r1h & w_i16 { or_hi(w_r1h, w_i16); }
+:OIHL w_r1,w_i16 is w_op=0xA5 & w_op4=9 & w_r1 & w_r1h & w_i16 { or_lo(w_r1h, w_i16); }
+:OILH w_r1,w_i16 is w_op=0xA5 & w_op4=10 & w_r1 & w_r1l & w_i16 { or_hi(w_r1l, w_i16); }
+:OILL w_r1,w_i16 is w_op=0xA5 & w_op4=11 & w_r1 & w_r1l & w_i16 { or_lo(w_r1l, w_i16); }
+:MVI aRS,w_i2 is w_op=0x92 & aRS & w_i2 { *:1 aRS = w_i2; }
+:MVIY aRSY,t_i2 is t_op=0xEB & t_op2=0x52 & aRSY & t_i2 { *:1 aRSY = t_i2; }
+:MVHHI aS1,t_s16 is t_op16=0xE544 & aS1 & t_s16 { *:2 aS1 = t_s16; }
+:MVHI aS1,t_s16 is t_op16=0xE54C & aS1 & t_s16 { *:4 aS1 = t_s16; }
+:MVGHI aS1,t_s16 is t_op16=0xE548 & aS1 & t_s16 { *:8 aS1 = t_s16; }
+macro swap2(d, a) { d = (a << 8) | (a >> 8); }
+macro swap4(d, a) { d = (a << 24) | ((a & 0xff00) << 8) | ((a >> 8) & 0xff00) | (a >> 24); }
+macro swap8(d, a) { local x:8 = ((a & 0x00ff00ff00ff00ff) << 8) | ((a >> 8) & 0x00ff00ff00ff00ff); x = ((x & 0x0000ffff0000ffff) << 16) | ((x >> 16) & 0x0000ffff0000ffff); d = (x << 32) | (x >> 32); }
+:LRVR eR1,eR2 is w_op16=0xB91F & eR1 & eR2 { local a = eR2; swap4(eR1, a); }
+:LRVGR eG1,eG2 is w_op16=0xB90F & eG1 & eG2 { local a = eG2; swap8(eG1, a); }
+:LRV tR1,aRXY is t_op=0xE3 & t_op2=0x1E & tR1 & aRXY { local a:4 = *:4 aRXY; swap4(tR1, a); }
+:LRVG tG1,aRXY is t_op=0xE3 & t_op2=0x0F & tG1 & aRXY { local a:8 = *:8 aRXY; swap8(tG1, a); }
+:LRVH tR1,aRXY is t_op=0xE3 & t_op2=0x1F & tR1 & aRXY { local a:2 = *:2 aRXY; local b:2 = 0; swap2(b, a); tR1 = (tR1 & 0xffff0000) | zext(b); }
+:STRV tR1,aRXY is t_op=0xE3 & t_op2=0x3E & tR1 & aRXY { local b:4 = 0; swap4(b, tR1); *:4 aRXY = b; }
+:STRVG tG1,aRXY is t_op=0xE3 & t_op2=0x2F & tG1 & aRXY { local b:8 = 0; swap8(b, tG1); *:8 aRXY = b; }
+:STRVH tR1,aRXY is t_op=0xE3 & t_op2=0x3F & tR1 & aRXY { local a:2 = tR1:2; local b:2 = 0; swap2(b, a); *:2 aRXY = b; }
+:LPQ tG1,aRXY is t_op=0xE3 & t_op2=0x8F & tG1 & t_r1og & aRXY { local a:$(A) = aRXY; tG1 = *:8 a; t_r1og = *:8 (a + 8); }
+:STPQ tG1,aRXY is t_op=0xE3 & t_op2=0x8E & tG1 & t_r1og & aRXY { *:8 aRXY = tG1; *:8 (aRXY + 8) = t_r1og; }
+:EAR eR1,e_a2 is w_op16=0xB24F & eR1 & e_a2 { eR1 = e_a2; }
+:SAR e_a1,eR2 is w_op16=0xB24E & e_a1 & eR2 { e_a1 = eR2; }
+:CPYA e_a1,e_a2 is w_op16=0xB24D & e_a1 & e_a2 { e_a1 = e_a2; }
+
+# storage and immediate
+:ASI aRSY,t_s2 is t_op=0xEB & t_op2=0x6A & aRSY & t_s2 { local c:4 = t_s2; local a:4 = *:4 aRSY; local r:4 = 0; addi(r, a, c, 0x80000000); *:4 aRSY = r; }
+:AGSI aRSY,t_s2 is t_op=0xEB & t_op2=0x7A & aRSY & t_s2 { local c:8 = t_s2; local a:8 = *:8 aRSY; local r:8 = 0; addi(r, a, c, 0x8000000000000000); *:8 aRSY = r; }
+:ALSI aRSY,t_s2 is t_op=0xEB & t_op2=0x6E & aRSY & t_s2 { local c:4 = t_s2; local a:4 = *:4 aRSY; local r:4 = 0; addl(r, a, c); *:4 aRSY = r; }
+:ALGSI aRSY,t_s2 is t_op=0xEB & t_op2=0x7E & aRSY & t_s2 { local c:8 = t_s2; local a:8 = *:8 aRSY; local r:8 = 0; addl(r, a, c); *:8 aRSY = r; }
+macro si_logic(ea, r) { *:1 ea = r; cc_logic(r); }
+:NI aRS,w_i2 is w_op=0x94 & aRS & w_i2 { local r:1 = *:1 aRS & w_i2; si_logic(aRS, r); }
+:OI aRS,w_i2 is w_op=0x96 & aRS & w_i2 { local r:1 = *:1 aRS | w_i2; si_logic(aRS, r); }
+:XI aRS,w_i2 is w_op=0x97 & aRS & w_i2 { local r:1 = *:1 aRS ^ w_i2; si_logic(aRS, r); }
+:NIY aRSY,t_i2 is t_op=0xEB & t_op2=0x54 & aRSY & t_i2 { local r:1 = *:1 aRSY & t_i2; si_logic(aRSY, r); }
+:OIY aRSY,t_i2 is t_op=0xEB & t_op2=0x56 & aRSY & t_i2 { local r:1 = *:1 aRSY | t_i2; si_logic(aRSY, r); }
+:XIY aRSY,t_i2 is t_op=0xEB & t_op2=0x57 & aRSY & t_i2 { local r:1 = *:1 aRSY ^ t_i2; si_logic(aRSY, r); }
+:CHHSI aS1,t_s16 is t_op16=0xE554 & aS1 & t_s16 { local a:2 = *:2 aS1; local b:2 = t_s16; cc_scmp(a, b); }
+:CHSI aS1,t_s16 is t_op16=0xE55C & aS1 & t_s16 { local a:4 = *:4 aS1; local b:4 = t_s16; cc_scmp(a, b); }
+:CGHSI aS1,t_s16 is t_op16=0xE558 & aS1 & t_s16 { local a:8 = *:8 aS1; local b:8 = t_s16; cc_scmp(a, b); }
+:CLHHSI aS1,t_i16 is t_op16=0xE555 & aS1 & t_i16 { local a:2 = *:2 aS1; local b:2 = t_i16; cc_ucmp(a, b); }
+:CLFHSI aS1,t_i16 is t_op16=0xE55D & aS1 & t_i16 { local a:4 = *:4 aS1; local b:4 = t_i16; cc_ucmp(a, b); }
+:CLGHSI aS1,t_i16 is t_op16=0xE559 & aS1 & t_i16 { local a:8 = *:8 aS1; local b:8 = t_i16; cc_ucmp(a, b); }
+:CLI aRS,w_i2 is w_op=0x95 & aRS & w_i2 { local a:1 = *:1 aRS; local b:1 = w_i2; cc_ucmp(a, b); }
+:CLIY aRSY,t_i2 is t_op=0xEB & t_op2=0x55 & aRSY & t_i2 { local a:1 = *:1 aRSY; local b:1 = t_i2; cc_ucmp(a, b); }
+:TM aRS,w_i2 is w_op=0x91 & aRS & w_i2 { local a:1 = *:1 aRS; local b:1 = w_i2; cc_tm(a, b); }
+:TMY aRSY,t_i2 is t_op=0xEB & t_op2=0x51 & aRSY & t_i2 { local a:1 = *:1 aRSY; local b:1 = t_i2; cc_tm(a, b); }
+:TMLL w_r1,w_i16 is w_op=0xA7 & w_op4=1 & w_r1 & w_r1l & w_i16 { local a:2 = w_r1l:2; local b:2 = w_i16; cc_tm16(a, b); }
+:TMLH w_r1,w_i16 is w_op=0xA7 & w_op4=0 & w_r1 & w_r1l & w_i16 { local a:2 = w_r1l(2); local b:2 = w_i16; cc_tm16(a, b); }
+:TMHL w_r1,w_i16 is w_op=0xA7 & w_op4=3 & w_r1 & w_r1h & w_i16 { local a:2 = w_r1h:2; local b:2 = w_i16; cc_tm16(a, b); }
+:TMHH w_r1,w_i16 is w_op=0xA7 & w_op4=2 & w_r1 & w_r1h & w_i16 { local a:2 = w_r1h(2); local b:2 = w_i16; cc_tm16(a, b); }
+:TS aRS is w_op=0x93 & aRS { local a:1 = *:1 aRS >> 7; *:1 aRS = 0xff; cc_logic(a); }
+
+# ---------------------------------------------------------------- multiply and divide, register pairs
+macro mul_pair4(e, o, b) { local p:8 = sext(o) * sext(b); e = p(4); o = p:4; }
+macro mull_pair4(e, o, b) { local p:8 = zext(o) * zext(b); e = p(4); o = p:4; }
+macro mul_pair8(e, o, b) { local p:16 = sext(o) * sext(b); e = p(8); o = p:8; }
+macro mull_pair8(e, o, b) { local p:16 = zext(o) * zext(b); e = p(8); o = p:8; }
+macro div_pair4(e, o, b) { local n:8 = (zext(e) << 32) | zext(o); local v:8 = sext(b); local q:8 = n s/ v; local m:8 = n s% v; e = m:4; o = q:4; }
+macro divl_pair4(e, o, b) { local n:8 = (zext(e) << 32) | zext(o); local v:8 = zext(b); local q:8 = n / v; local m:8 = n % v; e = m:4; o = q:4; }
+macro divl_pair8(e, o, b) { local n:16 = (zext(e) << 64) | zext(o); local v:16 = zext(b); local q:16 = n / v; local m:16 = n % v; e = m:8; o = q:8; }
+macro div8(e, o, b) { local n:8 = o; local q:8 = n s/ b; local m:8 = n s% b; e = m; o = q; }
+:MR hR1,hR2 is h_op=0x1C & hR1 & h_r1ol & hR2 { local b = hR2; mul_pair4(hR1, h_r1ol, b); }
+:M wR1,aRX is w_op=0x5C & wR1 & w_r1ol & aRX { local b:4 = *:4 aRX; mul_pair4(wR1, w_r1ol, b); }
+:MFY tR1,aRXY is t_op=0xE3 & t_op2=0x5C & tR1 & t_r1ol & aRXY { local b:4 = *:4 aRXY; mul_pair4(tR1, t_r1ol, b); }
+:MLR eR1,eR2 is w_op16=0xB996 & eR1 & e_r1ol & eR2 { local b = eR2; mull_pair4(eR1, e_r1ol, b); }
+:ML tR1,aRXY is t_op=0xE3 & t_op2=0x96 & tR1 & t_r1ol & aRXY { local b:4 = *:4 aRXY; mull_pair4(tR1, t_r1ol, b); }
+:MLGR eG1,eG2 is w_op16=0xB986 & eG1 & e_r1og & eG2 { local b = eG2; mull_pair8(eG1, e_r1og, b); }
+:MLG tG1,aRXY is t_op=0xE3 & t_op2=0x86 & tG1 & t_r1og & aRXY { local b:8 = *:8 aRXY; mull_pair8(tG1, t_r1og, b); }
+:MGRK eG1,eG2,eG3 is w_op16=0xB9EC & eG1 & e_r1og & eG2 & eG3 { local p:16 = sext(eG2) * sext(eG3); eG1 = p(8); e_r1og = p:8; }
+:MG tG1,aRXY is t_op=0xE3 & t_op2=0x84 & tG1 & t_r1og & aRXY { local b:8 = *:8 aRXY; mul_pair8(tG1, t_r1og, b); }
+:DR hR1,hR2 is h_op=0x1D & hR1 & h_r1ol & hR2 { local b = hR2; div_pair4(hR1, h_r1ol, b); }
+:D wR1,aRX is w_op=0x5D & wR1 & w_r1ol & aRX { local b:4 = *:4 aRX; div_pair4(wR1, w_r1ol, b); }
+:DLR eR1,eR2 is w_op16=0xB997 & eR1 & e_r1ol & eR2 { local b = eR2; divl_pair4(eR1, e_r1ol, b); }
+:DL tR1,aRXY is t_op=0xE3 & t_op2=0x97 & tR1 & t_r1ol & aRXY { local b:4 = *:4 aRXY; divl_pair4(tR1, t_r1ol, b); }
+:DLGR eG1,eG2 is w_op16=0xB987 & eG1 & e_r1og & eG2 { local b = eG2; divl_pair8(eG1, e_r1og, b); }
+:DLG tG1,aRXY is t_op=0xE3 & t_op2=0x87 & tG1 & t_r1og & aRXY { local b:8 = *:8 aRXY; divl_pair8(tG1, t_r1og, b); }
+:DSGR eG1,eG2 is w_op16=0xB90D & eG1 & e_r1og & eG2 { local b = eG2; div8(eG1, e_r1og, b); }
+:DSG tG1,aRXY is t_op=0xE3 & t_op2=0x0D & tG1 & t_r1og & aRXY { local b:8 = *:8 aRXY; div8(tG1, t_r1og, b); }
+:DSGFR eG1,eR2 is w_op16=0xB91D & eG1 & e_r1og & eR2 { local b:8 = sext(eR2); div8(eG1, e_r1og, b); }
+:DSGF tG1,aRXY is t_op=0xE3 & t_op2=0x1D & tG1 & t_r1og & aRXY { local b:8 = sext(*:4 aRXY); div8(tG1, t_r1og, b); }
+
+# ---------------------------------------------------------------- shift, rotate, select bits
+macro sla(d, a, n, top, max) {
+    local x = a; local r = (x & max) | ((x << n) & ~max); local t = x s>> (top - n); local big = top s< n;
+    local v = (big && x != 0) || (!big && t != 0 && t != -1);
+    CC0 = !v && r == 0; CC1 = !v && r s< 0; CC2 = !v && 0 s< r; CC3 = v; CC01 = !v && r s<= 0; CC02 = !v && 0 s<= r; CC03 = v || r == 0; d = r;
+}
+:SLL wR1,nRS is w_op=0x89 & wR1 & nRS { wR1 = wR1 << nRS; }
+:SRL wR1,nRS is w_op=0x88 & wR1 & nRS { wR1 = wR1 >> nRS; }
+:SRA wR1,nRS is w_op=0x8A & wR1 & nRS { wR1 = wR1 s>> nRS; cc_sign(wR1); }
+:SLA wR1,nRS is w_op=0x8B & wR1 & nRS { sla(wR1, wR1, nRS, 31, 0x80000000); }
+:SLLK tR1,tR3,nRSY is t_op=0xEB & t_op2=0xDF & tR1 & tR3 & nRSY { tR1 = tR3 << nRSY; }
+:SRLK tR1,tR3,nRSY is t_op=0xEB & t_op2=0xDE & tR1 & tR3 & nRSY { tR1 = tR3 >> nRSY; }
+:SRAK tR1,tR3,nRSY is t_op=0xEB & t_op2=0xDC & tR1 & tR3 & nRSY { tR1 = tR3 s>> nRSY; cc_sign(tR1); }
+:SLAK tR1,tR3,nRSY is t_op=0xEB & t_op2=0xDD & tR1 & tR3 & nRSY { sla(tR1, tR3, nRSY, 31, 0x80000000); }
+:SLLG tG1,tG3,nRSY is t_op=0xEB & t_op2=0x0D & tG1 & tG3 & nRSY { tG1 = tG3 << nRSY; }
+:SRLG tG1,tG3,nRSY is t_op=0xEB & t_op2=0x0C & tG1 & tG3 & nRSY { tG1 = tG3 >> nRSY; }
+:SRAG tG1,tG3,nRSY is t_op=0xEB & t_op2=0x0A & tG1 & tG3 & nRSY { tG1 = tG3 s>> nRSY; cc_sign(tG1); }
+:SLAG tG1,tG3,nRSY is t_op=0xEB & t_op2=0x0B & tG1 & tG3 & nRSY { sla(tG1, tG3, nRSY, 63, 0x8000000000000000); }
+:RLL tR1,tR3,nRSY is t_op=0xEB & t_op2=0x1D & tR1 & tR3 & nRSY { local n = nRSY & 31; tR1 = (tR3 << n) | (tR3 >> (32 - n)); }
+:RLLG tG1,tG3,nRSY is t_op=0xEB & t_op2=0x1C & tG1 & tG3 & nRSY { tG1 = (tG3 << nRSY) | (tG3 >> (64 - nRSY)); }
+:SLDL wR1,nRS is w_op=0x8D & wR1 & w_r1ol & nRS { local p:8 = ((zext(wR1) << 32) | zext(w_r1ol)) << nRS; wR1 = p(4); w_r1ol = p:4; }
+:SRDL wR1,nRS is w_op=0x8C & wR1 & w_r1ol & nRS { local p:8 = ((zext(wR1) << 32) | zext(w_r1ol)) >> nRS; wR1 = p(4); w_r1ol = p:4; }
+:SRDA wR1,nRS is w_op=0x8E & wR1 & w_r1ol & nRS { local p:8 = ((zext(wR1) << 32) | zext(w_r1ol)) s>> nRS; cc_sign(p); wR1 = p(4); w_r1ol = p:4; }
+:SLDA wR1,nRS is w_op=0x8F & wR1 & w_r1ol & nRS { local p:8 = (zext(wR1) << 32) | zext(w_r1ol); local q:8 = 0; sla(q, p, nRS, 63, 0x8000000000000000); wR1 = q(4); w_r1ol = q:4; }
+macro select_mask(m, i3, i4) { local a:8 = 0xffffffffffffffff >> i3; local b:8 = 0xffffffffffffffff << (63 - i4); local w = i4 < i3; m = (a & b) | ((a | b) & -zext(w)); }
+macro select_mask4(m, i3, i4) { local a:4 = 0xffffffff >> i3; local b:4 = 0xffffffff << (31 - i4); local w = i4 < i3; m = (a & b) | ((a | b) & -zext(w)); }
+macro rotate8(d, a, n) { d = (a << n) | (a >> (64 - n)); }
+:RISBG tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x55 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z4=0 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); tG1 = (tG1 & ~m) | (r & m); cc_sign(tG1); }
+:RISBG tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x55 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z4=1 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); tG1 = r & m; cc_sign(tG1); }
+:RISBGN tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x59 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z4=0 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); tG1 = (tG1 & ~m) | (r & m); }
+:RISBGN tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x59 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z4=1 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); tG1 = r & m; }
+:RISBHG tH1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x5D & tH1 & tG3 & t_i3 & t_i4 & t_i5 & t_i5v & t_z4 & tG1 { local i3:4 = t_i3 & 31; local i4:4 = t_i4 & 31; local i5:4 = t_i5v; local m:4 = 0; select_mask4(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); local h:4 = r(4); local z:1 = t_z4; h = (tH1 & ~m & (zext(z) - 1)) | (h & m); tG1 = (zext(h) << 32) | (tG1 & 0xffffffff); }
+:RISBLG tR1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x51 & tR1 & tG3 & t_i3 & t_i4 & t_i5 & t_i5v & t_z4 { local i3:4 = t_i3 & 31; local i4:4 = t_i4 & 31; local i5:4 = t_i5v; local m:4 = 0; select_mask4(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); local h:4 = r:4; local z:1 = t_z4; tR1 = (tR1 & ~m & (zext(z) - 1)) | (h & m); }
+:RNSBG tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x54 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z3 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); local s:8 = tG1 & r & m; cc_logic(s); local t:1 = t_z3; if (t) goto inst_next; tG1 = (tG1 & ~m) | s; }
+:ROSBG tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x56 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z3 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); local s:8 = (tG1 | r) & m; cc_logic(s); local t:1 = t_z3; if (t) goto inst_next; tG1 = tG1 | (r & m); }
+:RXSBG tG1,tG3,t_i3,t_i4,t_i5 is t_op=0xEC & t_op2=0x57 & tG1 & tG3 & t_i3 & t_i4 & t_i5 & t_i3v & t_i4v & t_i5v & t_z3 { local i3:4 = t_i3v; local i4:4 = t_i4v; local i5:4 = t_i5v; local m:8 = 0; select_mask(m, i3, i4); local r:8 = 0; rotate8(r, tG3, i5); local s:8 = (tG1 ^ r) & m; cc_logic(s); local t:1 = t_z3; if (t) goto inst_next; tG1 = tG1 ^ (r & m); }
+:FLOGR eG1,eG2 is w_op16=0xB983 & eG1 & e_r1og & eG2 { local a = eG2; local n:8 = lzcount(a); CC0 = a == 0; CC1 = 0; CC2 = a != 0; CC3 = 0; CC01 = a == 0; CC02 = 1; CC03 = a == 0; local b:8 = 0x8000000000000000; e_r1og = a & ~(b >> n); eG1 = n; }
+:POPCNT eG1,eG2,e_m3 is w_op16=0xB9E1 & eG1 & eG2 & e_m3 & e_m4 { local a:8 = eG2; a = a - ((a >> 1) & 0x5555555555555555); a = (a & 0x3333333333333333) + ((a >> 2) & 0x3333333333333333); a = (a + (a >> 4)) & 0x0f0f0f0f0f0f0f0f; eG1 = a; cc_logic(a); }
+:POPCNT eG1,eG2,e_m3 is w_op16=0xB9E1 & eG1 & eG2 & e_m3 & e_m3n=8 { eG1 = popcount(eG2); cc_logic(eG1); }
+
+# ---------------------------------------------------------------- interlocked update, semaphores: shown as ordinary updates
+:CS wR1,wR3,aRS is w_op=0xBA & wR1 & wR3 & aRS { local a:4 = *:4 aRS; local e = a == wR1; cc_logic(!e); if (e) goto <eq>; wR1 = a; goto inst_next; <eq> *:4 aRS = wR3; }
+:CSY tR1,tR3,aRSY is t_op=0xEB & t_op2=0x14 & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local e = a == tR1; cc_logic(!e); if (e) goto <eq>; tR1 = a; goto inst_next; <eq> *:4 aRSY = tR3; }
+:CSG tG1,tG3,aRSY is t_op=0xEB & t_op2=0x30 & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local e = a == tG1; cc_logic(!e); if (e) goto <eq>; tG1 = a; goto inst_next; <eq> *:8 aRSY = tG3; }
+:CDS wR1,wR3,aRS is w_op=0xBB & wR1 & w_r1ol & wR3 & w_r3ol & aRS { local a:8 = *:8 aRS; local e = a == ((zext(wR1) << 32) | zext(w_r1ol)); cc_logic(!e); if (e) goto <eq>; wR1 = a(4); w_r1ol = a:4; goto inst_next; <eq> *:8 aRS = (zext(wR3) << 32) | zext(w_r3ol); }
+:CDSY tR1,tR3,aRSY is t_op=0xEB & t_op2=0x31 & tR1 & t_r1ol & tR3 & t_r3ol & aRSY { local a:8 = *:8 aRSY; local e = a == ((zext(tR1) << 32) | zext(t_r1ol)); cc_logic(!e); if (e) goto <eq>; tR1 = a(4); t_r1ol = a:4; goto inst_next; <eq> *:8 aRSY = (zext(tR3) << 32) | zext(t_r3ol); }
+:CDSG tG1,tG3,aRSY is t_op=0xEB & t_op2=0x3E & tG1 & t_r1og & tG3 & t_r3og & aRSY { local p:$(A) = aRSY; local a:8 = *:8 p; local b:8 = *:8 (p + 8); local e = a == tG1 && b == t_r1og; cc_logic(!e); if (e) goto <eq>; tG1 = a; t_r1og = b; goto inst_next; <eq> *:8 p = tG3; *:8 (p + 8) = t_r3og; }
+:LAA tR1,tR3,aRSY is t_op=0xEB & t_op2=0xF8 & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local r:4 = 0; add(r, a, tR3); *:4 aRSY = r; tR1 = a; }
+:LAAG tG1,tG3,aRSY is t_op=0xEB & t_op2=0xE8 & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local r:8 = 0; add(r, a, tG3); *:8 aRSY = r; tG1 = a; }
+:LAAL tR1,tR3,aRSY is t_op=0xEB & t_op2=0xFA & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local r:4 = 0; addl(r, a, tR3); *:4 aRSY = r; tR1 = a; }
+:LAALG tG1,tG3,aRSY is t_op=0xEB & t_op2=0xEA & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local r:8 = 0; addl(r, a, tG3); *:8 aRSY = r; tG1 = a; }
+:LAN tR1,tR3,aRSY is t_op=0xEB & t_op2=0xF4 & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local r:4 = a & tR3; cc_logic(r); *:4 aRSY = r; tR1 = a; }
+:LANG tG1,tG3,aRSY is t_op=0xEB & t_op2=0xE4 & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local r:8 = a & tG3; cc_logic(r); *:8 aRSY = r; tG1 = a; }
+:LAO tR1,tR3,aRSY is t_op=0xEB & t_op2=0xF6 & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local r:4 = a | tR3; cc_logic(r); *:4 aRSY = r; tR1 = a; }
+:LAOG tG1,tG3,aRSY is t_op=0xEB & t_op2=0xE6 & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local r:8 = a | tG3; cc_logic(r); *:8 aRSY = r; tG1 = a; }
+:LAX tR1,tR3,aRSY is t_op=0xEB & t_op2=0xF7 & tR1 & tR3 & aRSY { local a:4 = *:4 aRSY; local r:4 = a ^ tR3; cc_logic(r); *:4 aRSY = r; tR1 = a; }
+:LAXG tG1,tG3,aRSY is t_op=0xEB & t_op2=0xE7 & tG1 & tG3 & aRSY { local a:8 = *:8 aRSY; local r:8 = a ^ tG3; cc_logic(r); *:8 aRSY = r; tG1 = a; }
+
+# ---------------------------------------------------------------- calls and links, loops
+# The link register gets the address of the next instruction. The machine also puts the addressing mode into its first bit (AMODE 31) or the
+# condition code and program mask into its first byte (AMODE 24); the C does not show that.
+:BALR h_r1,h_r2n is h_op=0x05 & h_r1 & h_r2n & h_r2nk=0 { h_r1 = inst_next; }
+:BASR h_r1,h_r2n is h_op=0x0D & h_r1 & h_r2n & h_r2nk=0 { h_r1 = inst_next; }
+# where the parameter list of a compiled caller does not lie at the usual place in its stack frame: the distance in words (set by the analyzer); the
+# stack pointer moves by it for the call, so that the called function sees its list where every function looks for it
+lup: is c_dist=0 { }
+lup: dist4 is c_dist [ dist4 = c_dist * 4; ] { r13 = r13 + dist4; }
+ldn: is c_dist=0 { }
+ldn: dist4 is c_dist [ dist4 = c_dist * 4; ] { r13 = r13 - dist4; }
+:BALR h_r1,hA2 is h_op=0x05 & h_r1 & hA2 & h_r2n!=0 & lup & ldn { local t:$(A) = hA2; h_r1 = inst_next; build lup; call [t]; build ldn; }
+:BASR h_r1,hA2 is h_op=0x0D & h_r1 & hA2 & h_r2n!=0 & lup & ldn { local t:$(A) = hA2; h_r1 = inst_next; build lup; call [t]; build ldn; }
+:BALR h_r1,hA2 is h_op=0x05 & h_r1 & hA2 & h_r2n!=0 & c_known=1 & c_exec=0 & tgt & lup & ldn { h_r1 = inst_next; build lup; call tgt; build ldn; }
+:BASR h_r1,hA2 is h_op=0x0D & h_r1 & hA2 & h_r2n!=0 & c_known=1 & c_exec=0 & tgt & lup & ldn { h_r1 = inst_next; build lup; call tgt; build ldn; }
+# GET or CHECK of an access method with an end-of-data routine: the routine is the target, the service is in x_op
+svcX: a is x_op [ a = 0xF0005000 + x_op * 16; ] { export *:$(A) a; }
+:BALR h_r1,hA2 is h_op=0x05 & h_r1 & hA2 & h_r2n!=0 & c_known=1 & c_exec=1 & svcX & tgt { h_r1 = inst_next; call svcX; if (eof != 0) goto tgt; }
+:BASR h_r1,hA2 is h_op=0x0D & h_r1 & hA2 & h_r2n!=0 & c_known=1 & c_exec=1 & svcX & tgt { h_r1 = inst_next; call svcX; if (eof != 0) goto tgt; }
+:BALR h_r1,hA2 is h_op=0x05 & h_r1 & hA2 & h_r1n=1 & h_r2n=14 & c_known=0 { h_r1 = inst_next; return [hA2]; }      # the return of Language Environment
+:BAL w_r1,aRX is w_op=0x45 & w_r1 & aRX { local t:$(A) = aRX; w_r1 = inst_next; call [t]; }
+:BAS w_r1,aRX is w_op=0x4D & w_r1 & aRX { local t:$(A) = aRX; w_r1 = inst_next; call [t]; }
+:BAL w_r1,aRX is w_op=0x45 & w_r1 & aRX & c_known=1 & tgt { w_r1 = inst_next; call tgt; }
+:BAS w_r1,aRX is w_op=0x4D & w_r1 & aRX & c_known=1 & tgt { w_r1 = inst_next; call tgt; }
+:BRAS w_r1,rel16 is w_op=0xA7 & w_op4=5 & w_r1 & rel16 & lup & ldn { w_r1 = inst_next; build lup; call rel16; build ldn; }
+:BRASL t_r1,rel32 is t_op=0xC0 & t_op4=5 & t_r1 & rel32 & lup & ldn { t_r1 = inst_next; build lup; call rel32; build ldn; }
+:BRAS w_r1,rel16 is w_op=0xA7 & w_op4=5 & w_r1 & rel16 & c_known=1 & tgt { w_r1 = inst_next; call tgt; }
+:BRASL t_r1,rel32 is t_op=0xC0 & t_op4=5 & t_r1 & rel32 & c_known=1 & tgt { t_r1 = inst_next; call tgt; }
+:BASSM h_r1,hA2 is h_op=0x0C & h_r1 & hA2 & h_r2n!=0 { local t:$(A) = hA2; h_r1 = inst_next; call [t]; }
+:BASSM h_r1,hA2 is h_op=0x0C & h_r1 & hA2 & h_r2n!=0 & c_known=1 & tgt { h_r1 = inst_next; call tgt; }
+:BASSM h_r1,h_r2n is h_op=0x0C & h_r1 & h_r2n & h_r2nk=0 { h_r1 = inst_next; }
+:BSM h_r1n,hA2 is h_op=0x0B & h_r1n & hA2 & h_r2n!=0 { goto [hA2]; }
+:BSM h_r1n,hA2 is h_op=0x0B & h_r1n & hA2 & h_r2n!=0 & c_known=1 & tgt { goto tgt; }
+:BSM h_r1n,hA2 is h_op=0x0B & h_r1n & hA2 & h_r2n=14 & c_known=0 { return [hA2]; }
+:BSM h_r1n,hA2 is h_op=0x0B & h_r1n & hA2 & h_r2n!=0 & c_ret=1 { return [hA2]; }
+:BSM h_r1,h_r2n is h_op=0x0B & h_r1 & h_r2n & h_r2nk=0 { }                      # notes the addressing mode in the first bit of the register
+define pcodeop amode24; define pcodeop amode31; define pcodeop amode64;
+:SAM24 is h_all=0x010C { amode24(); }
+:SAM31 is h_all=0x010D { amode31(); }
+:SAM64 is h_all=0x010E { amode64(); }
+define pcodeop push_linkage_stack; define pcodeop pop_linkage_stack;
+:BAKR eA1,e_r2n is w_op16=0xB240 & eA1 & e_r2n & e_r2nk=0 { push_linkage_stack(eA1); }
+:BAKR eA1,eA2 is w_op16=0xB240 & eA1 & eA2 & e_r2n!=0 { push_linkage_stack(eA1); goto [eA2]; }
+:PR is h_all=0x0101 { pop_linkage_stack(); return [$(R14A)]; }
+
+:BCTR hR1,h_r2n is h_op=0x06 & hR1 & h_r2n & h_r2nk=0 { hR1 = hR1 - 1; }
+:BCTR hR1,hA2 is h_op=0x06 & hR1 & hA2 & h_r2n!=0 { local t:$(A) = hA2; hR1 = hR1 - 1; if (hR1 == 0) goto inst_next; goto [t]; }
+:BCTR hR1,hA2 is h_op=0x06 & hR1 & hA2 & h_r2n!=0 & c_known=1 & tgt { hR1 = hR1 - 1; if (hR1 != 0) goto tgt; }
+:BCTGR eG1,e_r2n is w_op16=0xB946 & eG1 & e_r2n & e_r2nk=0 { eG1 = eG1 - 1; }
+:BCTGR eG1,eA2 is w_op16=0xB946 & eG1 & eA2 & e_r2n!=0 { local t:$(A) = eA2; eG1 = eG1 - 1; if (eG1 == 0) goto inst_next; goto [t]; }
+:BCT wR1,aRX is w_op=0x46 & wR1 & aRX { local t:$(A) = aRX; wR1 = wR1 - 1; if (wR1 == 0) goto inst_next; goto [t]; }
+:BCT wR1,aRX is w_op=0x46 & wR1 & aRX & c_known=1 & tgt { wR1 = wR1 - 1; if (wR1 != 0) goto tgt; }
+:BCTG tG1,aRXY is t_op=0xE3 & t_op2=0x46 & tG1 & aRXY { local t:$(A) = aRXY; tG1 = tG1 - 1; if (tG1 == 0) goto inst_next; goto [t]; }
+:BCTG tG1,aRXY is t_op=0xE3 & t_op2=0x46 & tG1 & aRXY & c_known=1 & tgt { tG1 = tG1 - 1; if (tG1 != 0) goto tgt; }
+:BRCT wR1,rel16 is w_op=0xA7 & w_op4=6 & wR1 & rel16 { wR1 = wR1 - 1; if (wR1 != 0) goto rel16; }
+:BRCTG wG1,rel16 is w_op=0xA7 & w_op4=7 & wG1 & rel16 { wG1 = wG1 - 1; if (wG1 != 0) goto rel16; }
+:BRCTH tH1,rel32 is t_op=0xCC & t_op4=6 & tH1 & rel32 & tG1 { local h:4 = tH1 - 1; tG1 = (zext(h) << 32) | (tG1 & 0xffffffff); if (h != 0) goto rel32; }
+# Index loops: the odd register of the pair holds the limit, the register itself when its number is odd.
+limW: w_r3ol is w_r3o=0 & w_r3ol { export w_r3ol; }
+limW: w_r3 is w_r3o=1 & w_r3 & w_r3l { export w_r3l; }
+limT: t_r3og is t_r3o=0 & t_r3og { export t_r3og; }
+limT: t_r3 is t_r3o=1 & t_r3 & t_r3g { export t_r3g; }
+limS: t_r3ol is t_r3o=0 & t_r3ol { export t_r3ol; }
+limS: t_r3 is t_r3o=1 & t_r3 & t_r3l { export t_r3l; }
+:BXH wR1,wR3,aRS is w_op=0x86 & wR1 & wR3 & limW & aRS { local t:$(A) = aRS; local m:4 = limW; wR1 = wR1 + wR3; if (wR1 s<= m) goto inst_next; goto [t]; }
+:BXH wR1,wR3,aRS is w_op=0x86 & wR1 & wR3 & limW & aRS & c_known=1 & tgt { local m:4 = limW; wR1 = wR1 + wR3; if (m s< wR1) goto tgt; }
+:BXLE wR1,wR3,aRS is w_op=0x87 & wR1 & wR3 & limW & aRS { local t:$(A) = aRS; local m:4 = limW; wR1 = wR1 + wR3; if (m s< wR1) goto inst_next; goto [t]; }
+:BXLE wR1,wR3,aRS is w_op=0x87 & wR1 & wR3 & limW & aRS & c_known=1 & tgt { local m:4 = limW; wR1 = wR1 + wR3; if (wR1 s<= m) goto tgt; }
+:BXHG tG1,tG3,aRSY is t_op=0xEB & t_op2=0x44 & tG1 & tG3 & limT & aRSY { local t:$(A) = aRSY; local m:8 = limT; tG1 = tG1 + tG3; if (tG1 s<= m) goto inst_next; goto [t]; }
+:BXLEG tG1,tG3,aRSY is t_op=0xEB & t_op2=0x45 & tG1 & tG3 & limT & aRSY { local t:$(A) = aRSY; local m:8 = limT; tG1 = tG1 + tG3; if (m s< tG1) goto inst_next; goto [t]; }
+:BRXH wR1,wR3,rel16 is w_op=0x84 & wR1 & wR3 & limW & rel16 { local m:4 = limW; wR1 = wR1 + wR3; if (m s< wR1) goto rel16; }
+:BRXLE wR1,wR3,rel16 is w_op=0x85 & wR1 & wR3 & limW & rel16 { local m:4 = limW; wR1 = wR1 + wR3; if (wR1 s<= m) goto rel16; }
+:BRXHG tG1,tG3,relE is t_op=0xEC & t_op2=0x44 & tG1 & tG3 & limT & relE { local m:8 = limT; tG1 = tG1 + tG3; if (m s< tG1) goto relE; }
+:BRXLG tG1,tG3,relE is t_op=0xEC & t_op2=0x45 & tG1 & tG3 & limT & relE { local m:8 = limT; tG1 = tG1 + tG3; if (tG1 s<= m) goto relE; }
+:SPM hR1 is h_op=0x04 & hR1 { local v:1 = hR1(3); v = (v >> 4) & 3; cc_set(v); }
+:IPM eR1 is w_op16=0xB222 & eR1 { local v:4 = 0; cc_get4(v); eR1 = (eR1 & 0xffffff) | (v << 28); }
+:PFD is t_op=0xE3 & t_op2=0x36 { }
+:PFDRL is t_op=0xC6 & t_op4=2 { }
+:BPP is t_op=0xC7 { }
+:BPRP is t_op=0xC5 { }
+:NIAI is w_op16=0xB2FA { }
+
+# ---------------------------------------------------------------- supervisor call, program call, other ways out of the program
+svcA: a is h_i [ a = 0xF0001000 + h_i * 16; ] { export *:$(A) a; }
+:SVC h_i is h_op=0x0A & h_i & svcA { call svcA; }
+:PC aRS is w_op16=0xB218 & aRS { q1 = aRS; call 0xF0005050; }
+define pcodeop load_psw; define pcodeop trap_instruction; define pcodeop diagnose;
+:LPSW aRS is w_op=0x82 & aRS { load_psw(aRS); return [aRS]; }
+:LPSWE aRS is w_op16=0xB2B2 & aRS { load_psw(aRS); return [aRS]; }
+:TRAP2 is h_all=0x01FF { trap_instruction(); }
+:DIAG w_r1,w_r3,aRS is w_op=0x83 & w_r1 & w_r3 & aRS { diagnose(w_r1, w_r3, aRS); }
+
+# ---------------------------------------------------------------- packed decimal and binary
+define pcodeop packed_to_int; define pcodeop int_to_packed; define pcodeop packed_to_long; define pcodeop long_to_packed;
+:CVB wR1,aRX is w_op=0x4F & wR1 & aRX { wR1 = packed_to_int(*:8 aRX); }
+:CVBY tR1,aRXY is t_op=0xE3 & t_op2=0x06 & tR1 & aRXY { tR1 = packed_to_int(*:8 aRXY); }
+:CVBG tG1,aRXY is t_op=0xE3 & t_op2=0x0E & tG1 & aRXY { tG1 = packed_to_long(*:8 aRXY, *:8 (aRXY + 8)); }
+:CVD wR1,aRX is w_op=0x4E & wR1 & aRX { local v:8 = int_to_packed(wR1); *:8 aRX = v; }
+:CVDY tR1,aRXY is t_op=0xE3 & t_op2=0x26 & tR1 & aRXY { local v:8 = int_to_packed(tR1); *:8 aRXY = v; }
+:CVDG tG1,aRXY is t_op=0xE3 & t_op2=0x2E & tG1 & aRXY { local v:16 = long_to_packed(tG1); *:8 aRXY = v(8); *:8 (aRXY + 8) = v:8; }
+
+# ---------------------------------------------------------------- long moves, compares and searches in registers
+macro mvcl(a1, l1, a2, l2, pad) { local m:$(A) = l1; local t1:$(A) = l1; local t2:$(A) = l2; cc_ucmp(t1, t2); if (t1 <= t2) goto <a>; m = t2; <a> q1 = a1; q2 = t1; q3 = a2; q4 = t2; q5 = pad; q6 = m; call $(F_copy_padded); }
+:MVCL h_r1,h_r2 is h_op=0x0E & h_r1 & h_r2 & h_r1oa & h_r2oa & h_r1ol & h_r2ol {
+    mvcl(h_r1, h_r1oa & 0xffffff, h_r2, h_r2oa & 0xffffff, (h_r2oa >> 24) & 0xff);
+    h_r1 = h_r1 + q2; h_r2 = h_r2 + q6; h_r1ol = h_r1ol & 0xff000000; h_r2ol = h_r2ol - q6:4;
+}
+:MVCLE w_r1,w_r3,aRS is w_op=0xA8 & w_r1 & w_r3 & w_r1oa & w_r3oa & aRS { mvcl(w_r1, w_r1oa, w_r3, w_r3oa, aRS & 0xff); w_r1 = w_r1 + q2; w_r3 = w_r3 + q6; w_r1oa = 0; w_r3oa = w_r3oa - q6; }
+macro clcl(a1, l1, a2, l2, pad) { q1 = a1; q2 = l1; q3 = a2; q4 = l2; q5 = pad; q6 = q2; if (q2 <= q4) goto <a>; q6 = q4; <a> call $(F_compare_padded); cc_sign(rc); if (rc != 0) goto <d>; x1 = q2; x2 = q4; <d> }
+:CLCL h_r1,h_r2 is h_op=0x0F & h_r1 & h_r2 & h_r1ol & h_r2ol & h_r1oa & h_r2oa {            # x1, x2: how far the compare went in each operand
+    clcl(h_r1, h_r1oa & 0xffffff, h_r2, h_r2oa & 0xffffff, (h_r2oa >> 24) & 0xff);
+    h_r1 = h_r1 + x1; h_r2 = h_r2 + x2; h_r1ol = h_r1ol - x1:4; h_r2ol = h_r2ol - x2:4;
+}
+:CLCLE w_r1,w_r3,aRS is w_op=0xA9 & w_r1 & w_r3 & w_r1oa & w_r3oa & aRS { clcl(w_r1, w_r1oa, w_r3, w_r3oa, aRS & 0xff); w_r1 = w_r1 + x1; w_r3 = w_r3 + x2; w_r1oa = w_r1oa - x1; w_r3oa = w_r3oa - x2; }
+# Standard linkage of Language Environment (c_known=1, set by the analyzer): the next stack frame is taken to lie right below the caller's, as on every
+# other machine, the way back is as long, the chain between them and the test for the end of the stack are left out; and at the entry register 1 has the
+# address of the list where compilers build it, so that its words are parameters
+frame: c_off is c_off { export *[const]:$(A) c_off; }
+:L wR1,aRX is w_op=0x58 & wR1 & aRX & c_known=1 & frame { local t:$(A) = r13 + frame; wR1 = t:4; }
+:L wR1,aRX is w_op=0x58 & wR1 & aRX & c_known=1 & c_exec=1 & frame { local t:$(A) = frame; wR1 = t:4; }
+:ST wR1,aRX is w_op=0x50 & wR1 & aRX & c_known=1 { }
+:LA wR1,aRX is w_op=0x41 & wR1 & aRX & c_known=1 { }
+:B aRX is w_op=0x47 & w_m1=15 & aRX & c_known=1 & c_exec=1 & tgt { r1 = r13 + 152; goto tgt; }
+# with register 0 zero (c_known=1, set by the analyzer) these are the string functions of the C library, which compilers write in line
+:SRST e_r1,e_r2 is w_op16=0xB25E & c_known=1 & e_r1 & e_r2 { q1 = e_r2; call $(F_strlen); e_r1 = e_r2 + rp; cc_set(1:1); }
+:MVST e_r1,e_r2 is w_op16=0xB255 & c_known=1 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_stpcpy); e_r1 = rp; cc_set(1:1); }
+:CLST e_r1,e_r2 is w_op16=0xB25D & c_known=1 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; call $(F_strcmp); cc_sign(rc); if (rc == 0) goto inst_next; e_r1 = x1; e_r2 = x2; }
+:SRST e_r1,e_r2 is w_op16=0xB25E & e_r1 & e_r2 { q1 = e_r2; q2 = e_r1; q3 = r0 & 0xff; call $(F_search_char); local no = rp == 0; CC0 = 0; CC1 = !no; CC2 = no; CC3 = 0; CC01 = !no; CC02 = no; CC03 = 0; if (no) goto inst_next; e_r1 = rp; }
+:MVST e_r1,e_r2 is w_op16=0xB255 & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; q3 = r0 & 0xff; call $(F_copy_string); e_r1 = rp; cc_set(1:1); }
+:CLST e_r1,e_r2 is w_op16=0xB25D & e_r1 & e_r2 { q1 = e_r1; q2 = e_r2; q3 = r0 & 0xff; call $(F_compare_string); cc_sign(rc); if (rc == 0) goto inst_next; e_r1 = x1; e_r2 = x2; }
+
+# ---------------------------------------------------------------- clock and processor
+define pcodeop read_clock; define pcodeop read_clock_extended; define pcodeop read_cpu_timer; define pcodeop read_cpu_id;
+:STCK aRS is w_op16=0xB205 & aRS { *:8 aRS = read_clock(); cc_zero(); }
+:STCKF aRS is w_op16=0xB27C & aRS { *:8 aRS = read_clock(); cc_zero(); }
+:STCKE aRS is w_op16=0xB278 & aRS { *:16 aRS = read_clock_extended(); cc_zero(); }
+:STPT aRS is w_op16=0xB209 & aRS { *:8 aRS = read_cpu_timer(); }
+:STIDP aRS is w_op16=0xB202 & aRS { *:8 aRS = read_cpu_id(); }

@@ -1,0 +1,5 @@
+# s390x31.slaspec - 31- and 24-bit addresses: z/OS AMODE 31 and 24
+@define A "4"
+@include "s390x_defs.sinc"
+@include "s390x_gen.sinc"
+@include "s390x_rest.sinc"

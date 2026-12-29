@@ -1,0 +1,311 @@
+# s390x_defs.sinc - address space, registers, tokens, context and operands shared by both languages.
+#
+# s390x64.slaspec: A = 8, registers named r0-r15 are 64 bits wide (Linux on Z, z/OS AMODE 64).
+# s390x31.slaspec: A = 4, registers named r0-r15 are the low 32 bits, storage addresses are 32 bits (z/OS AMODE 24 and 31).
+#
+# Field names: h_ halfword instructions, w_ word instructions, e_ the RRE/RRF register positions of a word instruction, t_ three-halfword
+# instructions. Suffix l = low 32 bits, g = all 64 bits, h = high 32 bits, o = the odd register of the pair, n = the number itself.
+
+define endian=big;
+define alignment=2;
+define space ram type=ram_space size=$(A) default;
+define space register type=register_space size=4;
+
+@if A == "8"
+@define ZA "zext"
+@define FULL "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+@define LOW "r0l r1l r2l r3l r4l r5l r6l r7l r8l r9l r10l r11l r12l r13l r14l r15l"
+define register offset=0 size=4 [ r0h r0l r1h r1l r2h r2l r3h r3l r4h r4l r5h r5l r6h r6l r7h r7l r8h r8l r9h r9l r10h r10l r11h r11l r12h r12l r13h r13l r14h r14l r15h r15l ];
+@define SHOWN "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+@define BASES "_ r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+@define ODDG "r1 _ r3 _ r5 _ r7 _ r9 _ r11 _ r13 _ r15 _"
+@define ODDA "r1 _ r3 _ r5 _ r7 _ r9 _ r11 _ r13 _ r15 _"
+@define ODDL "r1l _ r3l _ r5l _ r7l _ r9l _ r11l _ r13l _ r15l _"
+@define R0L "r0l"
+@define R0G "r0"
+@define R1L "r1l"
+@define R1G "r1"
+@define R2L "r2l"
+@define R2G "r2"
+@define R3L "r3l"
+@define R3G "r3"
+@define R4L "r4l"
+@define R4G "r4"
+@define R5L "r5l"
+@define R5G "r5"
+@define R6L "r6l"
+@define R6G "r6"
+@define R7L "r7l"
+@define R7G "r7"
+@define R8L "r8l"
+@define R8G "r8"
+@define R9L "r9l"
+@define R9G "r9"
+@define R10L "r10l"
+@define R10G "r10"
+@define R11L "r11l"
+@define R11G "r11"
+@define R12L "r12l"
+@define R12G "r12"
+@define R13L "r13l"
+@define R13G "r13"
+@define R14L "r14l"
+@define R14G "r14"
+@define R15L "r15l"
+@define R15G "r15"
+@define R14A "r14"
+@else
+@define ZA "zext"
+@define FULL "r0g r1g r2g r3g r4g r5g r6g r7g r8g r9g r10g r11g r12g r13g r14g r15g"
+@define LOW "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+define register offset=0 size=4 [ r0h r0 r1h r1 r2h r2 r3h r3 r4h r4 r5h r5 r6h r6 r7h r7 r8h r8 r9h r9 r10h r10 r11h r11 r12h r12 r13h r13 r14h r14 r15h r15 ];
+@define SHOWN "r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+@define BASES "_ r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15"
+@define ODDG "r1g _ r3g _ r5g _ r7g _ r9g _ r11g _ r13g _ r15g _"
+@define ODDL "r1 _ r3 _ r5 _ r7 _ r9 _ r11 _ r13 _ r15 _"
+@define ODDA "r1 _ r3 _ r5 _ r7 _ r9 _ r11 _ r13 _ r15 _"
+@define R0L "r0"
+@define R0G "r0g"
+@define R1L "r1"
+@define R1G "r1g"
+@define R2L "r2"
+@define R2G "r2g"
+@define R3L "r3"
+@define R3G "r3g"
+@define R4L "r4"
+@define R4G "r4g"
+@define R5L "r5"
+@define R5G "r5g"
+@define R6L "r6"
+@define R6G "r6g"
+@define R7L "r7"
+@define R7G "r7g"
+@define R8L "r8"
+@define R8G "r8g"
+@define R9L "r9"
+@define R9G "r9g"
+@define R10L "r10"
+@define R10G "r10g"
+@define R11L "r11"
+@define R11G "r11g"
+@define R12L "r12"
+@define R12G "r12g"
+@define R13L "r13"
+@define R13G "r13g"
+@define R14L "r14"
+@define R14G "r14g"
+@define R15L "r15"
+@define R15G "r15g"
+@define R14A "r14"
+@endif
+@define HIGH "r0h r1h r2h r3h r4h r5h r6h r7h r8h r9h r10h r11h r12h r13h r14h r15h"
+define register offset=0 size=8 [ $(FULL) ];
+
+define register offset=0x80 size=4 [ a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 ];
+define register offset=0xc0 size=16 [ v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 ];
+define register offset=0xc0 size=8 [ f0 _ f1 _ f2 _ f3 _ f4 _ f5 _ f6 _ f7 _ f8 _ f9 _ f10 _ f11 _ f12 _ f13 _ f14 _ f15 _ ];
+define register offset=0xc0 size=4 [ f0s _ _ _ f1s _ _ _ f2s _ _ _ f3s _ _ _ f4s _ _ _ f5s _ _ _ f6s _ _ _ f7s _ _ _ f8s _ _ _ f9s _ _ _ f10s _ _ _ f11s _ _ _ f12s _ _ _ f13s _ _ _ f14s _ _ _ f15s _ _ _ ];
+define register offset=0x2c0 size=8 [ pswm ];
+define register offset=0x2c8 size=$(A) [ pswia ];
+define register offset=0x2d8 size=4 [ fpc ];
+define register offset=0x2e0 size=$(A) [ tmpea ];       # address of a register-range instruction, only used inside one instruction
+define register offset=0x2e8 size=4 [ tmpsv ];
+
+# The condition code as seven one-bit facts, one for each pair of complementary branch masks: CC0 "the code is 0", CC01 "the code is 0 or 1"
+# and so on. Every instruction that sets the code gives each fact in its simplest form (after a comparison CC01 is a <= b), so that a branch
+# reads one fact and the C shows the comparison itself. The facts that no branch reads vanish as dead code.
+define register offset=0x300 size=1 [ CC0 CC1 CC2 CC3 CC01 CC02 CC03 ];
+
+# Machine functions. What C has no operator for is a call to a function with a name (memcpy, packed_add, SVC_35 ...) at an address of its own
+# above 0xF0000000, so that a reader sees it and the decompiler knows that it may read and write storage. Arguments are in q1-q5, a small
+# result is in rc, an address or a length in rp; x1 and x2 are further results, shown as extraout_x1 where a program uses them.
+define register offset=0x500 size=$(A) [ q1 q2 q3 q4 q5 q6 rp x1 x2 x3 x4 ];
+define register offset=0x580 size=4 [ rc xc eof ];                 # result, condition code, end of file
+define register offset=0x590 size=8 [ rd d1 d2 d3 ];               # floating-point values of a machine function
+define register offset=0x5c0 size=16 [ rv u1 u2 u3 u4 ];           # vectors
+
+define register offset=0x400 size=16 [ contextreg ];
+define context contextreg
+    c_known = (0,0) noflow         # the branch target or call target of this instruction is known (set by the analyzer)
+    c_exec = (1,1) noflow          # the executed instruction is in x_*
+    c_ret = (2,2) noflow           # this branch leaves the function (set by the analyzer)
+    c_ph = (4,6) noflow            # storage-to-storage operands: 2 apart, 3 the fill idiom, 4 overlapping, 5 the same field twice
+    c_q = (7,7) noflow
+    c_dist = (8,19) noflow
+    c_target = (32,63) noflow
+    c_off = (32,63) signed noflow
+    x_op = (64,71) noflow
+    x_l = (72,79) noflow
+    x_l1 = (72,75) noflow
+    x_l2 = (76,79) noflow
+    x_b1 = (80,83) noflow
+    x_d1 = (84,95) noflow
+    x_b2 = (96,99) noflow
+    x_d2 = (100,111) noflow
+;
+
+define token tH(16)
+    h_op=(8,15) h_all=(0,15) h_i=(0,7) h_m1=(4,7) h_m1k=(4,7)
+    h_r1=(4,7) h_r1l=(4,7) h_r1g=(4,7) h_r1n=(4,7) h_r1ol=(4,7) h_r1og=(4,7) h_r1b=(4,7)
+    h_r2=(0,3) h_r2l=(0,3) h_r2g=(0,3) h_r2n=(0,3) h_r2nk=(0,3) h_r2ol=(0,3) h_r2og=(0,3) h_r2b=(0,3) h_r1oa=(4,7) h_r2oa=(0,3) h_f1=(4,7) h_f1s=(4,7) h_f1x=(4,7) h_f2=(0,3) h_f2s=(0,3) h_f2x=(0,3)
+@include "s390x_fields_H.sinc"
+;
+define token tW(32)
+    w_op=(24,31) w_op16=(16,31) w_op4=(16,19)
+    w_r1=(20,23) w_r1l=(20,23) w_r1g=(20,23) w_r1h=(20,23) w_r1n=(20,23) w_r1nk=(20,23) w_r1ol=(20,23) w_r1og=(20,23) w_m1=(20,23) w_f1=(20,23) w_f1s=(20,23) w_a1=(20,23)
+    w_r3=(16,19) w_r3l=(16,19) w_r3g=(16,19) w_r3n=(16,19) w_r3nk=(16,19) w_r3ol=(16,19) w_m3=(16,19) w_a3=(16,19)
+    w_x2=(16,19) w_x2n=(16,19) w_b2=(12,15) w_b2n=(12,15) w_d2=(0,11)
+    w_r1oa=(20,23) w_r3oa=(16,19) w_r3o=(16,16) w_i2=(16,23) w_i16=(0,15) w_s16=(0,15) signed
+    e_r1=(4,7) e_r1l=(4,7) e_r1g=(4,7) e_r1h=(4,7) e_r1n=(4,7) e_r1ol=(4,7) e_r1og=(4,7) e_r1b=(4,7) e_f1=(4,7) e_f1s=(4,7) e_a1=(4,7) e_f1x=(4,7)
+    e_r2=(0,3) e_r2l=(0,3) e_r2g=(0,3) e_r2h=(0,3) e_r2n=(0,3) e_r2nk=(0,3) e_r2ol=(0,3) e_r2og=(0,3) e_r2b=(0,3) e_f2=(0,3) e_f2s=(0,3) e_a2=(0,3) e_f2x=(0,3)
+    e_r3=(12,15) e_r3l=(12,15) e_r3g=(12,15) e_r3h=(12,15) e_m3=(12,15) e_m3n=(12,15) e_m3h=(13,15) e_f3=(12,15) e_f3s=(12,15)
+    e_r1oa=(4,7) e_r2oa=(0,3) e_m4=(8,11) e_ign=(8,15)
+@include "s390x_fields_W.sinc"
+;
+define token tT(48)
+    t_op=(40,47) t_op2=(0,7) t_op4=(32,35) t_op16=(32,47)
+    t_r1=(36,39) t_r1l=(36,39) t_r1g=(36,39) t_r1h=(36,39) t_r1n=(36,39) t_r1nk=(36,39) t_r1ol=(36,39) t_r1og=(36,39) t_m1=(36,39) t_f1=(36,39) t_f1s=(36,39) t_a1=(36,39)
+    t_r3=(32,35) t_r3l=(32,35) t_r3g=(32,35) t_r3h=(32,35) t_r3n=(32,35) t_r3nk=(32,35) t_r3ol=(32,35) t_r3og=(32,35) t_m3=(32,35) t_f3=(32,35) t_f3s=(32,35) t_a3=(32,35)
+    t_r1oa=(36,39) t_r3oa=(32,35) t_r3o=(32,32) t_x2=(32,35) t_x2n=(32,35) t_b2=(28,31) t_b2n=(28,31) t_dl=(16,27) t_dh=(8,15) signed
+    t_i32=(0,31) t_s32=(0,31) signed t_i16=(0,15) t_s16=(0,15) signed
+    t_l=(32,39) t_l1=(36,39) t_l2=(32,35)
+    t_b1=(28,31) t_b1n=(28,31) t_d1=(16,27) t_b4=(12,15) t_b4n=(12,15) t_d4=(0,11)
+    t_i2=(32,39) t_s2=(32,39) signed
+    t_ri4=(16,31) signed t_u16=(16,31) t_m12=(12,15) t_m12h=(13,15) t_m3h=(33,35) t_i8=(8,15) t_s8=(8,15) signed t_i3=(24,31) t_i4=(16,23) t_i5=(8,15) t_z3=(31,31) t_z4=(23,23) t_i3v=(24,29) t_i4v=(16,21) t_i5v=(8,13)
+    t_fr1=(12,15) t_fr1s=(12,15) t_i16h=(16,31) t_rx1=(11,11) t_rx2=(10,10) t_rx3=(9,9) t_rx4=(8,8) t_v1a=(36,39) t_v1b=(36,39) t_v2a=(32,35) t_v2b=(32,35) t_v3a=(28,31) t_v3b=(28,31) t_v4a=(12,15) t_v4b=(12,15)
+    t_v2r=(32,35) t_v3r=(28,31) t_v2g=(32,35) t_v2w=(32,35)
+@include "s390x_fields_T.sinc"
+;
+
+attach variables [ h_r1 h_r2 w_r1 w_r3 e_r1 e_r2 e_r3 t_r1 t_r3 ] [ $(SHOWN) ];
+attach variables [ h_r1l h_r2l w_r1l w_r3l e_r1l e_r2l e_r3l t_r1l t_r3l ] [ $(LOW) ];
+attach variables [ h_r1g h_r2g w_r1g w_r3g e_r1g e_r2g e_r3g t_r1g t_r3g ] [ $(FULL) ];
+attach variables [ w_r1h e_r1h e_r2h e_r3h t_r1h t_r3h ] [ $(HIGH) ];
+attach variables [ h_r1ol h_r2ol w_r1ol w_r3ol e_r1ol e_r2ol t_r1ol t_r3ol ] [ $(ODDL) ];
+attach variables [ h_r1og h_r2og w_r1og e_r1og e_r2og t_r1og t_r3og ] [ $(ODDG) ];
+attach variables [ h_r1oa h_r2oa w_r1oa w_r3oa e_r1oa e_r2oa t_r1oa t_r3oa ] [ $(ODDA) ];
+attach variables [ h_r1b h_r2b w_x2 w_b2 e_r1b e_r2b t_x2 t_b2 t_b1 t_b4 ] [ $(BASES) ];
+attach variables [ w_a1 w_a3 e_a1 e_a2 t_a1 t_a3 ] [ a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 ];
+attach variables [ t_v1a t_v2a t_v3a t_v4a ] [ v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 ];
+attach variables [ t_v1b t_v2b t_v3b t_v4b ] [ v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 ];
+attach variables [ t_v2r t_v3r t_v2g ] [ $(FULL) ];
+attach variables [ t_v2w ] [ $(LOW) ];
+attach variables [ h_f1 h_f2 w_f1 e_f1 e_f2 e_f3 t_f1 t_f3 t_fr1 ] [ f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 ];
+attach variables [ h_f1s h_f2s w_f1s e_f1s e_f2s e_f3s t_f1s t_f3s t_fr1s ] [ f0s f1s f2s f3s f4s f5s f6s f7s f8s f9s f10s f11s f12s f13s f14s f15s ];
+attach variables [ h_f1x h_f2x e_f1x e_f2x ] [ f2 f3 _ _ f6 f7 _ _ f10 f11 _ _ f14 f15 _ _ ];
+
+# Register operands: always printed r0-r15, whatever part is used.
+hR1: h_r1 is h_r1 & h_r1l { export h_r1l; }
+hR2: h_r2 is h_r2 & h_r2l { export h_r2l; }
+wR1: w_r1 is w_r1 & w_r1l { export w_r1l; }
+wR3: w_r3 is w_r3 & w_r3l { export w_r3l; }
+wG1: w_r1 is w_r1 & w_r1g { export w_r1g; }
+eR1: e_r1 is e_r1 & e_r1l { export e_r1l; }
+eR2: e_r2 is e_r2 & e_r2l { export e_r2l; }
+eR3: e_r3 is e_r3 & e_r3l { export e_r3l; }
+eG1: e_r1 is e_r1 & e_r1g { export e_r1g; }
+eG2: e_r2 is e_r2 & e_r2g { export e_r2g; }
+eG3: e_r3 is e_r3 & e_r3g { export e_r3g; }
+eH1: e_r1 is e_r1 & e_r1h { export e_r1h; }
+eH2: e_r2 is e_r2 & e_r2h { export e_r2h; }
+eH3: e_r3 is e_r3 & e_r3h { export e_r3h; }
+tR1: t_r1 is t_r1 & t_r1l { export t_r1l; }
+tR3: t_r3 is t_r3 & t_r3l { export t_r3l; }
+tG1: t_r1 is t_r1 & t_r1g { export t_r1g; }
+tG3: t_r3 is t_r3 & t_r3g { export t_r3g; }
+tH1: t_r1 is t_r1 & t_r1h { export t_r1h; }
+tH3: t_r3 is t_r3 & t_r3h { export t_r3h; }
+# The same registers with the width of an address, for operands that hold one; register 0 reads as such.
+hA1: h_r1 is h_r1 & h_r1b { export h_r1b; }
+hA1: h_r1 is h_r1 & h_r1n=0 { export h_r1; }
+hA2: h_r2 is h_r2 & h_r2b { export h_r2b; }
+hA2: h_r2 is h_r2 & h_r2n=0 { export h_r2; }
+eA1: e_r1 is e_r1 & e_r1b { export e_r1b; }
+eA1: e_r1 is e_r1 & e_r1n=0 { export e_r1; }
+eA2: e_r2 is e_r2 & e_r2b { export e_r2b; }
+eA2: e_r2 is e_r2 & e_r2n=0 { export e_r2; }
+
+# Storage operands. The assembler's notation D(X,B); a missing base or index is left out.
+aRX: w_d2"("w_x2","w_b2")" is w_d2 & w_x2 & w_b2 { local a:$(A) = w_b2 + w_x2 + w_d2; export a; }
+aRX: w_d2"(,"w_b2")" is w_d2 & w_x2n=0 & w_b2 { local a:$(A) = w_b2 + w_d2; export a; }
+aRX: w_d2"("w_x2")" is w_d2 & w_x2 & w_b2n=0 { local a:$(A) = w_x2 + w_d2; export a; }
+aRX: w_d2 is w_d2 & w_x2n=0 & w_b2n=0 { export *[const]:$(A) w_d2; }
+aRS: w_d2"("w_b2")" is w_d2 & w_b2 { local a:$(A) = w_b2 + w_d2; export a; }
+aRS: w_d2 is w_d2 & w_b2n=0 { export *[const]:$(A) w_d2; }
+d20: d is t_dh & t_dl [ d = (t_dh << 12) | t_dl; ] { export *[const]:$(A) d; }
+aRXY: d20"("t_x2","t_b2")" is d20 & t_x2 & t_b2 { local a:$(A) = t_b2 + t_x2 + d20; export a; }
+aRXY: d20"(,"t_b2")" is d20 & t_x2n=0 & t_b2 { local a:$(A) = t_b2 + d20; export a; }
+aRXY: d20"("t_x2")" is d20 & t_x2 & t_b2n=0 { local a:$(A) = t_x2 + d20; export a; }
+aRXY: d20 is d20 & t_x2n=0 & t_b2n=0 { export d20; }
+aRSY: d20"("t_b2")" is d20 & t_b2 { local a:$(A) = t_b2 + d20; export a; }
+aRSY: d20 is d20 & t_b2n=0 { export d20; }
+aS1: t_d1"("t_b1")" is t_d1 & t_b1 { local a:$(A) = t_b1 + t_d1; export a; }
+aS1: t_d1 is t_d1 & t_b1n=0 { export *[const]:$(A) t_d1; }
+aS2: t_d4"("t_b4")" is t_d4 & t_b4 { local a:$(A) = t_b4 + t_d4; export a; }
+aS2: t_d4 is t_d4 & t_b4n=0 { export *[const]:$(A) t_d4; }
+# First operand of an SS instruction with its length: D(L,B), L as written in assembler source, one more than in the instruction.
+aL1: t_d1"("n","t_b1")" is t_d1 & t_b1 & t_l [ n = t_l + 1; ] { local a:$(A) = t_b1 + t_d1; export a; }
+aL1: t_d1"("n")" is t_d1 & t_b1n=0 & t_l [ n = t_l + 1; ] { export *[const]:$(A) t_d1; }
+aN1: t_d1"("n","t_b1")" is t_d1 & t_b1 & t_l1 [ n = t_l1 + 1; ] { local a:$(A) = t_b1 + t_d1; export a; }
+aN1: t_d1"("n")" is t_d1 & t_b1n=0 & t_l1 [ n = t_l1 + 1; ] { export *[const]:$(A) t_d1; }
+aN2: t_d4"("n","t_b4")" is t_d4 & t_b4 & t_l2 [ n = t_l2 + 1; ] { local a:$(A) = t_b4 + t_d4; export a; }
+aN2: t_d4"("n")" is t_d4 & t_b4n=0 & t_l2 [ n = t_l2 + 1; ] { export *[const]:$(A) t_d4; }
+aL2: t_d4"("n","t_b4")" is t_d4 & t_b4 & t_l [ n = t_l + 1; ] { local a:$(A) = t_b4 + t_d4; export a; }
+aL2: t_d4"("n")" is t_d4 & t_b4n=0 & t_l [ n = t_l + 1; ] { export *[const]:$(A) t_d4; }
+# Shift amounts: the low six bits of the address.
+nRS: w_d2"("w_b2")" is w_d2 & w_b2 { local n:4 = (w_b2:4 + w_d2) & 63; export n; }
+nRS: n is w_d2 & w_b2n=0 [ n = w_d2 & 63; ] { export *[const]:4 n; }
+nRSY: d20"("t_b2")" is d20 & t_dl & t_b2 { local n:4 = (t_b2:4 + t_dl) & 63; export n; }
+nRSY: n is t_dl & t_b2n=0 [ n = t_dl & 63; ] { export *[const]:4 n; }
+nS2: t_d4"("t_b4")" is t_d4 & t_b4 { local n:4 = (t_b4:4 + t_d4) & 63; export n; }
+nS2: n is t_d4 & t_b4n=0 [ n = t_d4 & 63; ] { export *[const]:4 n; }
+
+# Relative operands.
+rel16: a is w_s16 [ a = inst_start + w_s16 * 2; ] { export *:$(A) a; }
+rel32: a is t_s32 [ a = inst_start + t_s32 * 2; ] { export *:$(A) a; }
+relE: a is t_ri4 [ a = inst_start + t_ri4 * 2; ] { export *:$(A) a; }
+rel32d: a is t_s32 [ a = inst_start + t_s32 * 2; ] { export *[const]:$(A) a; }
+
+# A target that the analyzer found.
+tgt: a is c_target [ a = c_target + 0; ] { export *:$(A) a; }
+# Lengths of storage-to-storage operands.
+nL: n is t_l [ n = t_l + 1; ] { export *[const]:$(A) n; }
+nL1: n is t_l1 [ n = t_l1 + 1; ] { export *[const]:$(A) n; }
+nL2: n is t_l2 [ n = t_l2 + 1; ] { export *[const]:$(A) n; }
+
+# Condition code.
+macro cc_sign(r) { CC0 = r == 0; CC1 = r s< 0; CC2 = 0 s< r; CC3 = 0; CC01 = r s<= 0; CC02 = 0 s<= r; CC03 = r == 0; }
+macro cc_scmp(a, b) { CC0 = a == b; CC1 = a s< b; CC2 = b s< a; CC3 = 0; CC01 = a s<= b; CC02 = b s<= a; CC03 = a == b; }
+macro cc_ucmp(a, b) { CC0 = a == b; CC1 = a < b; CC2 = b < a; CC3 = 0; CC01 = a <= b; CC02 = b <= a; CC03 = a == b; }
+macro cc_logic(r) { CC0 = r == 0; CC1 = r != 0; CC2 = 0; CC3 = 0; CC01 = 1; CC02 = r == 0; CC03 = r == 0; }
+macro cc_zero() { CC0 = 1; CC1 = 0; CC2 = 0; CC3 = 0; CC01 = 1; CC02 = 1; CC03 = 1; }
+macro cc_add(r, a, b) { local v = scarry(a, b); CC0 = !v && r == 0; CC1 = !v && r s< 0; CC2 = !v && 0 s< r; CC3 = v; CC01 = !v && r s<= 0; CC02 = !v && 0 s<= r; CC03 = v || r == 0; }
+macro cc_sub(a, b) { local v = sborrow(a, b); CC0 = a == b; CC1 = !v && a s< b; CC2 = !v && b s< a; CC3 = v; CC01 = !v && a s<= b; CC02 = !v && b s<= a; CC03 = v || a == b; }
+# r = a + c for a constant c: with the sign of c known, each fact is one comparison and still exact when the sum overflows.
+macro cc_addi(r, a, c, min) {
+    local up = 0 s< c; local m = -c;
+    CC3 = scarry(a, c); CC0 = r == 0 && c != min;
+    CC1 = (up && a s< m) || (!up && r s< 0); CC2 = (up && 0 s< r) || (!up && m s< a && c != min);
+    CC01 = (up && a s<= m) || (!up && r s<= 0 && (c != min || 0 s<= a)); CC02 = (up && 0 s<= r) || (!up && m s<= a && c != min); CC03 = r == 0 || CC3;
+}
+macro cc_addl(r, a, b) { local v = carry(a, b); CC0 = !v && r == 0; CC1 = !v && r != 0; CC2 = v && r == 0; CC3 = v && r != 0; CC01 = !v; CC02 = r == 0; CC03 = v ^^ (r == 0); }
+macro cc_subl(a, b) { CC0 = 0; CC1 = a < b; CC2 = a == b; CC3 = b < a; CC01 = a < b; CC02 = a == b; CC03 = b < a; }
+macro cc_carry(r, v) { CC0 = !v && r == 0; CC1 = !v && r != 0; CC2 = v && r == 0; CC3 = v && r != 0; CC01 = !v; CC02 = r == 0; CC03 = v ^^ (r == 0); }
+macro cc_set(v) { CC0 = v == 0; CC1 = v == 1; CC2 = v == 2; CC3 = v == 3; CC01 = v < 2; CC02 = v == 0 || v == 2; CC03 = v == 0 || v == 3; }
+macro cc_get4(v) { v = zext(CC1) + 2 * zext(CC2) + 3 * zext(CC3); }
+macro cc_tm(v, m) {
+    local t = v & m; local one = (m & (m - 1)) == 0;
+    CC0 = t == 0; CC3 = (one && t != 0) || (!one && t == m); CC1 = !one && t != 0 && t != m; CC2 = 0;
+    CC01 = (one && t == 0) || (!one && t != m); CC02 = t == 0; CC03 = one || t == 0 || t == m;
+}
+macro cc_tm16(v, m) {
+    local t:2 = v & m; local one = (m & (m - 1)) == 0; local h:2 = m;
+    h = h | (h >> 1); h = h | (h >> 2); h = h | (h >> 4); h = h | (h >> 8); h = h ^ (h >> 1);
+    CC0 = t == 0; CC3 = (one && t != 0) || (!one && t == m); CC1 = !one && t != 0 && (t & h) == 0; CC2 = !one && t != m && (t & h) != 0;
+    CC01 = t == 0 || (!one && (t & h) == 0); CC02 = t == 0 || (!one && t != m && (t & h) != 0); CC03 = one || t == 0 || t == m;
+}
+macro cc_dec(r) { CC0 = r == 0; CC1 = r s< 0; CC2 = r == 1; CC3 = r == 2; CC01 = r s<= 0; CC02 = r == 0 || r == 1; CC03 = r == 0 || r == 2; }   # packed decimal: -1, 0, 1, or 2 for overflow
+macro trt_result(p, t, n) {                                  # rp: where translate_test stopped, 0 when nowhere
+    local none = rp == 0; local last = rp == p + n - 1; CC0 = none; CC1 = !none && !last; CC2 = !none && last; CC3 = 0; CC01 = none || !last; CC02 = none || last; CC03 = none;
+    if (none) goto <no>; r1 = rp; local c:1 = *:1 rp; local f:1 = *:1 (t + zext(c)); $(R2L) = ($(R2L) & 0xffffff00) | zext(f); <no>
+}

@@ -1,0 +1,1 @@
+# Tests of instructions made at the site: name, format, operation code, attributes, as in the TABLE of oracle/gen.py. "site new-instruction" writes the line.
