@@ -702,6 +702,8 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
                                    "longer on the spool")),
     ("not_cataloged", "not_found", ("the catalog shows the z/OS user no such data set: it does not exist, or the user may not "
                                     "see it; the same name is not tried again for 10 minutes")),
+    ("not_asked", "denied", ("it was not asked for there, because names were refused there a short time ago; name this system "
+                             "in a question to have it read")),
 ])
 def test_what_a_bridge_without_lists_says_of_a_name_reaches_the_answer_as_its_fixed_text(code, outcome, message) -> None:
     """From the bridge's error text to the notice: the code alone crosses, never the text behind it."""

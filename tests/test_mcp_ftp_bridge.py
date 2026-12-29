@@ -492,9 +492,9 @@ class _Host:
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
-    def read(self, name: str, caller: str = "a" * 64, **search: object) -> str:
+    def read(self, name: str, caller: str = "a" * 64, *, further: bool = False, **search: object) -> str:
         """`LIB(*)` lists the library's members and `HLQ.**` the names, any other name is read, or looked
-        through for `find`."""
+        through for `find`; `further`: a look of the agent that nobody asked for."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -512,14 +512,16 @@ class _Host:
         asked = (("member_list", {"library": library}) if name.endswith("(*)")
                  else ("dataset_list", {"pattern": name}) if name.endswith(".**")
                  else ("dataset_lines" if search else "dataset_read", {"dataset": name, **search}))
-        reply = server.handle_request(_call(*asked, _meta={server.CALLER_META: caller}), self.cfg, connect)
-        if _said(reply).startswith("names_held:"):
+        meta = {server.CALLER_META: caller} | ({server.FURTHER_META: True} if further else {})
+        reply = server.handle_request(_call(*asked, _meta=meta), self.cfg, connect)
+        if _said(reply).startswith(("names_held:", "not_asked:")):
             assert len(self.sent) == before  # nothing was opened, not even a session
         return _said(reply) if reply["result"]["isError"] else "read"
 
 
 REFUSED = "not_readable: the target was not found, or the z/OS user may not read it"
 HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
+KEPT = "not_asked: names were refused a short time ago; those that are left are kept for requests that name this system"
 IS_LIBRARY = "is_library: the data set is a library; name one member of it"
 NOT_ON_SPOOL = "not_on_spool: JES lists no such job for the z/OS user"
 NOT_CATALOGED = ("not_cataloged: the catalog shows the z/OS user no such data set: it does not exist, or the user may "
@@ -641,6 +643,21 @@ def test_a_site_lowers_the_refused_names_or_sets_no_limit(monkeypatch, person: i
     assert asked == [HELD if n in held else REFUSED for n in range(len(callers))]
     sent = len(host.sent)
     assert host.read("GUESS.N0", "f" * 64) == REFUSED and len(host.sent) == sent  # still not sent again
+
+
+@pytest.mark.parametrize(("person", "everybody", "sent"), [(4, 12, 2), (3, 12, 1), (1, 12, 0), (0, 12, 6), (0, 0, 9)])
+def test_a_further_look_leaves_half_of_the_refused_names_to_people(monkeypatch, person: int, everybody: int, sent: int) -> None:
+    monkeypatch.setattr(refused_names, "CALLER_MAX", person)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", everybody)
+    host = _Host("PAY.LIB(M)")
+    assert host.read("PAY.LIB(M)") == "read"
+    assert [host.read(f"GUESS.N{n}", further=True) for n in range(9)] == [REFUSED] * sent + [KEPT] * (9 - sent)
+    # A library that can be read costs nothing, and what is left is for the names that people ask for.
+    assert host.read("PAY.LIB(M)", further=True) == "read"
+    own = person - sent if person else 1
+    assert [host.read(f"OWN.N{n}") for n in range(own)] == [REFUSED] * own
+    # The look is told that names are left while a request that names this system is still made, and not a moment longer.
+    assert host.read("GUESS.MORE", further=True) == (HELD if person else KEPT if everybody else REFUSED) and host.read("OWN.MORE") == (HELD if person else REFUSED)
 
 
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:

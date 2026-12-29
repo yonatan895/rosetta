@@ -172,6 +172,10 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "not_cataloged": ("not_found", f"{NOT_CATALOGED_TEXT}; the same name is not tried again for 10 minutes"),
     "names_held": ("denied", ("too many names were refused, so no new name is tried; "
                               "try again in 15 minutes")),
+    # Only of a look on a system that nobody asked for (agent/elsewhere.py; decided 2026-12-29 by the coordinator
+    # under the maintainer's delegation).
+    "not_asked": ("denied", ("it was not asked for there, because names were refused there a short time ago; name this "
+                             "system in a question to have it read")),
     # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
     "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
                                     "so nothing was looked through")),
@@ -384,6 +388,8 @@ def _call_bridge(
         options["caller"] = audit_tag
     if read.system:
         options["system"] = read.system
+    if read.further:
+        options["further"] = True
     return zowe_mcp.call_tool(read.tool, dict(read.sent), **options)
 
 
@@ -993,9 +999,11 @@ def observe_docs_question(
     step: int | None = None,
     timeout_s: float | None = None,
     system: str = "",
+    further: bool = False,
 ) -> ZosObservation | None:
     """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
-    `system` is the one the turn reads on, at a site with several (rosetta/zos_systems.py).
+    `system` is the one the turn reads on, at a site with several (rosetta/zos_systems.py), and `further` says
+    that nobody asked for it.
 
     `question` must be the user's own latest message, never derived or model text.
     """
@@ -1011,7 +1019,7 @@ def observe_docs_question(
         return ZosObservation(refused if plain else "the named target", *stated(_OUTCOMES, "invalid_request"))
     if target is None:
         return None
-    asked = SourceRead("dataset_read", target, {"dataset": target}, target).on(system)
+    asked = SourceRead("dataset_read", target, {"dataset": target}, target, further=further).on(system)
     return read_named(settings, zowe_mcp, request_id, ZosObservation, asked, audit_tag, step=step, route=route,
                       timeout_s=timeout_s)
 
