@@ -39,7 +39,7 @@ cannot tell in which language a program was written, so whoever asks has to know
 | `wait` | seconds, 0 to 60, that the answer may take; 0 without it |
 
 **200:** `language`, `compiler`, `base`, `mode_assumed`, `functions_total`, `functions` (`name`, `section`, `offset`, `length`, `verdict`, `why`, `line`, `inputs`, `lines`, `marks` as a number), `function` (the same with `marks`
-as texts, `same_name` and `text`), `checked`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
+as texts, `same_name` and `text`), `checked` (how many have one of the first three verdicts), `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
 
 - **Places:** `offset` counts from the start of the program, `length` from there to the end of the last instruction, constants between included. Addresses in `text`, `marks` and made-up names (`FUN_2a3001ac`) count from `base`,
   `line` from 1 in `text`; it is -1 for none.

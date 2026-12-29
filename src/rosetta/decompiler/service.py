@@ -24,7 +24,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl
 
 from rosetta.decompiler import profile
 from rosetta.decompiler.engine import CODES, Engine, Home, Result
@@ -39,6 +39,7 @@ ANSWER_CHARS: Final = 400_000  # of one function
 LIST_MAX: Final = 2000
 BODIES: Final = 4  # requests with a program at one time
 START_S: Final = 120.0  # an engine that is not ready by then never will be
+STARTS: Final = 3  # that fail one after the other: then the pod has to be started anew
 HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
 NUMBER = re.compile(r"[0-9]{1,20}")
 AMODE = {"24": 0, "31": 2, "64": 1, "any": 3}
@@ -57,6 +58,10 @@ def headed(data: bytes, entry: int, amode: str) -> bytes:
     user = bytes(15) + entry.to_bytes(3, "big") + bytes([0, AMODE[amode], 0, 0])
     one = b"\x40" * 8 + bytes(3) + bytes([len(user) // 2]) + user
     return b"ZOSPDS21" + (1).to_bytes(2, "big") + len(one).to_bytes(2, "big") + one + data
+
+
+def checked(r: Result) -> int:
+    return sum(v["state"] != "not_checked" for v in r.verdicts.values())
 
 
 class Place:
@@ -89,6 +94,7 @@ class Service:
         self.job: bytes | None = None
         self.engine: Engine | None = None
         self.ready = False
+        self.failed = 0  # starts of an engine, since the last one that went well
         self.closing = False
         self.clean()
         self.worker = threading.Thread(target=self._work, daemon=True)
@@ -141,11 +147,16 @@ class Service:
         if not self._start():
             assert self.engine
             self.engine.end()
+            self.failed += 1
+            if self.failed == STARTS:
+                raise ChildProcessError
             if not self.closing:
                 time.sleep(20 * self.tick)
             return
+        self.failed = 0
         with self.changed:
-            self.changed.wait_for(lambda: self.job is not None or self.closing)
+            while not self.changed.wait_for(lambda: self.job is not None or self.closing, 100 * self.tick):
+                self._drop()
             assert self.engine
             if self.closing or self.engine.dead():  # it died while nobody asked: no program's fault
                 self.engine.end()
@@ -158,31 +169,43 @@ class Service:
     def _run(self, engine: Engine, r: Result, data: bytes) -> None:
         began, stop = time.monotonic(), threading.Event()
 
+        def failed(e: Exception) -> None:
+            log("failed", kind=type(e).__name__)
+            with self.changed:
+                r.early, r.code = True, r.code or "damaged"
+
         def watch() -> None:
-            while not stop.wait(self.tick) and not engine.dead():
-                engine.bound(self.most)
-                late, full = time.monotonic() - began > self.budget_s, engine.used() > SCRATCH_MAX
-                if late or full:
-                    with self.changed:
-                        r.code = r.code or ("timeout" if late else "too_large")
-                    engine.end()
-                    return
+            try:
+                while not stop.wait(self.tick) and not engine.dead():
+                    engine.bound(self.most)
+                    late, full = time.monotonic() - began > self.budget_s, engine.used() > SCRATCH_MAX
+                    if late or full:
+                        with self.changed:
+                            r.code = r.code or ("timeout" if late else "too_large")
+                        engine.end()
+                        return
+            except Exception as e:  # noqa: BLE001 - no program goes on without its limits
+                failed(e)
+                engine.end()
         threading.Thread(target=watch, daemon=True).start()
         engine.send(data)
         del data
-        for e in engine.events():
-            with self.changed:
-                if r.heard(e):
-                    break
-                if e.get("event") == "functions":
-                    i = -1 if self.first.none else self.first.of(r)
-                    self.asked.add(i)
-                    engine.ask(i)
-                self.changed.notify_all()
-        else:
-            fate = engine.fate()
-            with self.changed:
-                r.early, r.code = True, r.code or ("" if r.left else fate)
+        try:
+            for e in engine.events():
+                with self.changed:
+                    if r.heard(e):
+                        break
+                    if e.get("event") == "functions":
+                        i = -1 if self.first.none else self.first.of(r)
+                        self.asked.add(i)
+                        engine.ask(i)
+                    self.changed.notify_all()
+            else:
+                fate = engine.fate()
+                with self.changed:
+                    r.early, r.code = True, r.code or ("" if r.left else fate)
+        except Exception as e:  # noqa: BLE001 - an engine that a program has taken over can say anything: it costs this program alone
+            failed(e)
         stop.set()
         engine.end()
         if self.alone:
@@ -192,13 +215,19 @@ class Service:
             self.now, self.engine, self.ready = None, None, False
             self._keep(r)
             self.changed.notify_all()
-        log("program", digest=r.key[:12], bytes=r.size, code=r.code or "ok", functions=len(r.functions), texts=len(r.texts), checked=len(r.verdicts), seconds=round(time.monotonic() - began, 1))
+        log("program", digest=r.key[:12], bytes=r.size, code=r.code or "ok", functions=len(r.functions), texts=len(r.texts), checked=checked(r), seconds=round(time.monotonic() - began, 1))
 
     def _keep(self, r: Result) -> None:
-        now = time.monotonic()
         self.kept.pop(r.key, None)
-        self.kept[r.key] = now, r
-        while len(self.kept) > 1 and (len(self.kept) > KEPT_MOST or sum(k.bytes for _, k in self.kept.values()) > KEPT_BYTES or next(iter(self.kept.values()))[0] < now - KEPT_S):
+        self.kept[r.key] = time.monotonic(), r
+        self._drop()
+
+    def _drop(self) -> None:
+        """What is over its time, and the oldest of what is too much; the newest stays however large it is. A function costs about 1 KB beside its text."""
+        def much() -> bool:
+            return len(self.kept) > KEPT_MOST or sum(k.bytes + 1000 * len(k.functions) for _, k in self.kept.values()) > KEPT_BYTES
+        old = time.monotonic() - KEPT_S
+        while self.kept and (next(iter(self.kept.values()))[0] < old or len(self.kept) > 1 and much()):
             self.kept.popitem(last=False)
 
     # ---- questions
@@ -206,7 +235,7 @@ class Service:
     def _idle(self) -> bool:
         """The program in work has given all that anybody asked for: the rest may be left for another program."""
         r = self.now
-        return r is not None and r.waiting == 0 and bool(r.functions) and all(i < 0 or i in r.verdicts for i in self.asked)
+        return r is not None and r.waiting == 0 and bool(r.functions) and all(i < 0 or i in r.verdicts or i in r.missing for i in self.asked)
 
     @staticmethod
     def _enough(r: Result, place: Place) -> bool:
@@ -219,7 +248,7 @@ class Service:
         return i < 0 or i in r.verdicts or i in r.missing or i in r.texts and not r.left
 
     def _begin(self, key: str, data: bytes, place: Place, until: float) -> Result | None:
-        while self.now is not None and self.now.key != key:
+        while self.now is not None and (self.now.key != key or self.now.left):  # one that makes room gives nothing more: it is taken up again
             if self._idle() and self.engine:
                 self.now.left = True
                 self.engine.end()
@@ -280,7 +309,7 @@ class Service:
         order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])
         return 200, {"language": "C", "compiler": r.compiled, "base": f"{r.base:X}", "mode_assumed": assumed, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
                      "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or r.lost != "" or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
-                     "checked": len(r.verdicts), "state": "done" if r.over else "running", **self.names}
+                     "checked": checked(r), "state": "done" if r.over else "running", **self.names}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -298,8 +327,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
         self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(out)
+        with contextlib.suppress(OSError):  # whoever asked has gone
+            self.end_headers()
+            self.wfile.write(out)
         self.close_connection = True
 
     def _refuse(self, status: int, error: str) -> None:
@@ -307,9 +337,9 @@ class Handler(BaseHTTPRequestHandler):
         log("request", status=status, code=error)
         self._say(status, {"error": error})
         self.connection.settimeout(5)
-        left = 4 * BODY_MAX
+        left, until = 4 * BODY_MAX, time.monotonic() + 10
         with contextlib.suppress(OSError):
-            while left > 0 and (got := self.rfile.read1(1 << 16)):
+            while left > 0 and time.monotonic() < until and (got := self.rfile.read1(1 << 16)):
                 left -= len(got)
 
     def do_GET(self) -> None:
@@ -318,14 +348,14 @@ class Handler(BaseHTTPRequestHandler):
             self._say(200 if alive else 503, {"status": "ok" if alive else "failed"})
         elif self.path == "/readyz":
             s = self.service
-            ok = s.ready or s.now is not None
+            ok = s.worker.is_alive() and (s.ready or s.now is not None)
             self._say(200 if ok else 503, {"ready": ok, **s.names})
         else:
             self._say(404, {"error": "no_such_path"})
 
     def do_POST(self) -> None:
-        began, where = time.monotonic(), urlsplit(self.path)
-        if where.path != "/v1/c":
+        began, (path, _, query) = time.monotonic(), self.path.partition("?")
+        if path != "/v1/c":
             return self._refuse(404, "no_such_path")
         if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), b"Bearer " + self.token):
             return self._refuse(401, "unauthorized")
@@ -335,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         if int(size) > BODY_MAX:
             return self._refuse(413, "too_large")
         try:
-            q = dict(parse_qsl(where.query, keep_blank_values=True, max_num_fields=8))
+            q = dict(parse_qsl(query, keep_blank_values=True, max_num_fields=8))
         except ValueError:
             q = {"": ""}
         offset, wait, entry, amode = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode"))
@@ -354,8 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.service.answer(data, place, int(wait or 0), module and not amode)
         finally:
             self.bodies.release()
-        with contextlib.suppress(OSError):
-            self._say(status, body)
+        self._say(status, body)
         log("request", status=status, code=body.get("error", body.get("state", "ok")), bytes=int(size), seconds=round(time.monotonic() - began, 2))
         return None
 
