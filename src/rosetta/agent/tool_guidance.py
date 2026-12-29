@@ -747,9 +747,10 @@ class Guidance:
         nor a read gives (`named` in `written`). Either becomes the first library of the site's order
         not yet tried for that member. So does a library of the map that no excerpt names while an
         earlier one of its order was not tried and none held the member (`made`). Every other request
-        is returned as it came. With the search inside a data set offered, one name keeps the first
+        is returned as it came, and so is a member list of such a library: what another one holds
+        says nothing of it. With the search inside a data set offered, one member keeps the first
         place it was given for the whole turn, whichever tool asks, until a call showed that it is not
-        there (`_missed`); a query to the manuals gives no place. `system` is the one the request goes to, at a
+        there (`_missed`); a list and a query to the manuals give no place. `system` is the one the request goes to, at a
         site with several connectors: only its libraries and what was tried there count."""
         content = action.tool in _CONTENT_TOOLS
         key = TOOLS[action.tool or ""].names if content or action.tool == "member_list" else None
@@ -772,6 +773,9 @@ class Guidance:
         if role is None:
             return action, ""
         self._kinds.append(role.name)
+        if not (content or match or role.example(library)):
+            return action, ""
+        one_place = self._one_place and content
         prefix = member_prefix((action.args or {}).get("prefix")) or ""
 
         def called(one: str) -> str:
@@ -784,9 +788,9 @@ class Guidance:
         meant = here if system else self.systems()
         asked_as = on_system(system, name)
 
-        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if self._one_place
+        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if one_place
                  else {one.key for one in asked})
-        gone = self._missed(made) if self._one_place else tried
+        gone = self._missed(made) if one_place else tried
         kept = asked_as in self._given
         own = self._own(role, member)
         if library in own:
@@ -794,7 +798,7 @@ class Guidance:
         left = [one for one in own if target(one) not in (gone if match or kept else tried)]
         if left or (own and match):
             mine = (left or own)[0]
-            if self._one_place and not match:
+            if one_place and not match:
                 self._given.add(asked_as)
             return replace(action, args={
                 **(action.args or {}), key: called(mine) if content else mine}), ""
@@ -821,7 +825,7 @@ class Guidance:
         value = called(placed) if content else placed
         if not match and placed != library:
             self._moved[target(placed)] = name
-            if self._one_place:
+            if one_place:
                 self._given.add(asked_as)
         return replace(action, args={**(action.args or {}), key: value}), ""
 

@@ -351,6 +351,20 @@ def test_a_member_list_of_a_kind_lists_the_sites_library():
     assert sent == ["OPS.SYST.PARMLIB(PROG*)"]
 
 
+@pytest.mark.parametrize("more", [(), ("dataset_lines",)], ids=["reads-alone", "with-the-search"])
+@pytest.mark.parametrize(("asked", "listed"), [
+    ("OPS.PROD.PARMLIB", ["OPS.PROD.PARMLIB"]),
+    ("PARMLIB", ["OPS.SYSA.PARMLIB", "OPS.PROD.PARMLIB"]),
+    ("SYS1.PARMLIB", ["OPS.SYSA.PARMLIB", "SYS1.PARMLIB"]),
+], ids=["the-maps-name", "a-kind", "a-manuals-name"])
+def test_a_list_is_of_the_library_asked_for_and_that_another_one_has_members_ends_nothing(asked, listed, more):
+    there = {f"{one}(PROG*)": "PROG00  changed 2026/12/01 10:00  lines 9" for one in ("OPS.SYSA.PARMLIB", "OPS.PROD.PARMLIB", "SYS1.PARMLIB")}
+    sent, ledger, prompts = _run("which PROG members has parmlib", *[{"library": asked, "prefix": "PROG"}] * 2, there=there, catalogue=("dataset_read", "member_list", *more))
+    assert sent == [f"{one}(PROG*)" for one in listed]
+    assert [why for _, why in ledger.refused] == ["repeated_action"] * (2 - len(listed))
+    assert ("That read was already made" in prompts[-1]) is (len(listed) == 1), "only of a list that was made"
+
+
 def test_a_library_the_map_gives_counts_as_named_and_nothing_else_does():
     sent, ledger, _ = _run("prog00 from parmlib", "OPS.PROD.PARMLIB(PROG00)", "OPS.SECRET.DATA(PROG00)",
                            manual="Nothing.", there={"OPS.SYSA.PARMLIB(PROG00)": "APF"})
