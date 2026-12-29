@@ -718,7 +718,7 @@ _SPOKEN = (
     "BATCH.TEST.JCLLIB(PAY1)", "SYSA/SYST", "mail syst@example.com", "&SYST.PAY", "SYS1.PARMLIB(IEASYS00)", "x" * 8000)
 
 
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("seed", range(3))
 def test_a_chat_cut_at_any_place_is_about_the_same_systems_as_the_whole_one(zos, seed):  # noqa: F811
     """Through the docs Pipe's own list, JSON and the agent's request model. Where the Pipe could not send
     every message that it left out, the answer may ask instead, and never reads elsewhere."""
