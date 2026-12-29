@@ -5,7 +5,7 @@
   `zos_program_text` and amends [ADR-0030](0030-program-reader.md), after which a program left the connector for nowhere. **No real z/OS system has sent it a program;** public and own programs were used.
 - **Context:** The program reader tells assembler and COBOL in their own words, but of a C program only instructions, and program objects of the formats that C is usually bound into it does
   not read at all. The source is often not at hand.
-- **Decision:** Ghidra, with our repaired add-on for this processor and our checker, runs as a service. The z/OS connector sends it the masked member and passes on one function as C, with
+- **Decision:** Ghidra, with our repaired add-on for this processor and our checker, runs as [a service](../decompiler.md). The z/OS connector sends it the masked member and passes on one function as C, with
   what the check says of it.
 
 ## Decisions
@@ -24,7 +24,7 @@
    one of few reads and is refused as a repeat. When the time is not enough, the service goes on, and the same request later finds the result. At most three requests of a connector wait at
    once, so other reads keep their threads.
 7. **Its failure is a sentence.** Each code of the service has fixed words of ours, and so has silence. Neither the readiness of the connector nor another read depends on it.
-8. **Tuned before, strict after.** A workbench, the same image started by hand, changes a profile, checks it and seals it only when nothing was lost. A site names the profile by its digest;
+8. **Tuned before, strict after.** A [workbench](../decompiler.md#the-workbench), the same image started by hand, changes a profile, checks it and seals it only when nothing was lost. A site names the profile by its digest;
    the service refuses any other. Nothing of it can be changed by a request. The checker, the regression programs and the seal are no part of a profile: who tunes cannot loosen the rule that
    judges the result. Java code of the add-on changes only with a release.
 9. **One Java process for one program,** never used again. What a hostile or damaged program did to it ends with it, together with its folder.
