@@ -23,6 +23,9 @@ code and the C out beside each other, with the same inputs.
 
 A verdict comes from inputs that were tried and is no proof: `inputs` is their number, `lines` how many lines of the C they reached, and of how many. `marks` are the places where the add-on itself is not sure.
 
+**A known fault,** rare and without a mark: where a loop or a `switch` is the last thing in a `case` of another `switch`, a `break` in the C can stand for leaving both. The verdict is `differs` only if an input reaches it. Check
+a `break` in front of a `case` against the assembler listing.
+
 The add-on is made for C of the z/OS compilers. Of C++ it has the names of the methods, and of a class no more than that. PL/I, COBOL and assembler are told better by [the program reader](adr/0030-program-reader.md). The service
 cannot tell in which language a program was written, so whoever asks has to know.
 
