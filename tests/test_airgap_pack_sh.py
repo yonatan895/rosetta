@@ -240,11 +240,9 @@ class Packed(NamedTuple):
     run: subprocess.CompletedProcess[str]
 
 
-@pytest.fixture(scope="module")
-def packed(checkout, tmp_path_factory) -> Packed:
-    """Two runs in one clone, which the tests below only read. For the first the registry has one image as a docker
-    archive, so it is refused with dist/ half filled. The second one is an ordinary pack."""
-    root = shutil.copytree(checkout, tmp_path_factory.mktemp("packed") / "checkout", symlinks=True)
+def _packed_twice(root: Path) -> Packed:
+    """Two runs in one clone. For the first the registry has one image as a docker archive, so it is refused with
+    dist/ half filled. The second one is an ordinary pack."""
     _git(root, "branch", "other", _git(root, "commit-tree", "-p", "HEAD", "-m", "not merged", "HEAD^{tree}"))
     member = root / "pack-images/otelcol-image.tar"
     good = member.read_bytes()
@@ -282,7 +280,14 @@ def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
     return directory / "qdrant-pdf-rag"
 
 
-def test_pack_success_builds_verified_tarball(packed):
+def test_pack_refuses_an_unverified_image_then_builds_a_tarball_that_a_bastion_accepts(pack_tree, tmp_path):
+    packed = _packed_twice(pack_tree)
+    _refused_an_image_member_that_is_not_a_verified_oci_archive(packed)
+    _is_a_verified_tarball(packed)
+    _origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path)
+
+
+def _is_a_verified_tarball(packed: Packed) -> None:
     root, run = packed.root, packed.run
     assert run.returncode == 0, run.stderr
     dist, head = root / "dist", _git(root, "rev-parse", "HEAD")
@@ -350,7 +355,7 @@ def test_pack_success_builds_verified_tarball(packed):
     assert "Open WebUI Image" not in record
 
 
-def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path):
+def _origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed: Packed, tmp_path: Path) -> None:
     """The tarball on a bastion: its own bootstrap.sh makes a workspace whose Task runs and whose reference docs are
     whole, and the guard of the live stages accepts the signed origin. The gap key in the upstream role is refused."""
     both = {"SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
@@ -396,7 +401,7 @@ def _assert_reference_docs(tree: Path, unpacked: Path) -> None:
     assert "OpenObserve (openobserve.ai/docs) are not included: upstream publishes them with no licence." in index
 
 
-def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed):
+def _refused_an_image_member_that_is_not_a_verified_oci_archive(packed: Packed) -> None:
     """pack binds digests only from an archive that it has read whole. A changed blob: the load suite."""
     assert packed.refused.returncode != 0
     assert "otelcol-image.tar is not a single-image oci-archive" in packed.refused.stderr
@@ -404,13 +409,29 @@ def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed)
     assert not [name for name in packed.left if name.startswith("qdrant-pdf-rag") or name == EARLIER[0]]
 
 
-def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):
+def test_pack_bundles_openwebui_once_digest_recorded_and_runs_no_stdlib_shadow(pack_tree, tmp_path):
     """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, whose bootstrap.sh takes
-    both. The upstream image that ours is built from is never pulled. This run has a trusted key and says so."""
+    both. The upstream image that ours is built from is never pulled. This run has a trusted key and says so.
+    The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
+    name that a group-only change adds beside a script or at the root, as source or as bytecode, does not run."""
+    marker = tmp_path / "ran.log"
+    python = shutil.which("python3", path=str(pack_tree / "bin"))
+    planted = [
+        *plant_stdlib_shadows(pack_tree, {"": ("json",), "scripts": ("argparse", "hashlib"),
+                                          "scripts/airgap": ("argparse", "hashlib")}, marker, "py", python),
+        *plant_stdlib_shadows(pack_tree, {"scripts": ("json",), "scripts/airgap": ("json", "tarfile")}, marker, "pyc", python)]
     set_openwebui_pin(pack_tree, "sha256:" + "e" * 64)
-    _git(pack_tree, "commit", "-qam", "record the pin")
+    _git(pack_tree, "add", "-f", *planted)
+    _git(pack_tree, "commit", "-qam", "record the pin, and a group-only change")
     run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true")
     assert run.returncode == 0, run.stderr
+    assert not marker.exists(), marker.read_text()
+    # Both forms are live: without -I the same script loads them.
+    subprocess.run([python, "scripts/license_inventory.py", "--root", ".", "check"], cwd=pack_tree, capture_output=True,
+                   check=False)
+    assert "/argparse.py\n" in marker.read_text() and "/json.pyc\n" in marker.read_text()
+
+    assert (pack_tree / "dist/SHA256SUMS.sig").is_file()
     assert "Open WebUI pin is sha256:PENDING" not in run.stdout
     dist = pack_tree / "dist"
     manifest, listed, notices, record = (
@@ -451,27 +472,6 @@ def test_the_sbom_refuses_an_image_receipt_that_omits_a_package(checkout, tmp_pa
     write_image(tmp_path / "image.tar", [files])
     with pytest.raises(LockError, match="image receipt omits or misattributes installed packages"):
         inventory(checkout, tmp_path / "image.tar")
-
-
-def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path):
-    """The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
-    name that a change adds beside a script or at the root, as source or as bytecode, does not run."""
-    marker = tmp_path / "ran.log"
-    python = shutil.which("python3", path=str(pack_tree / "bin"))
-    planted = [
-        *plant_stdlib_shadows(pack_tree, {"": ("json",), "scripts": ("argparse", "hashlib"),
-                                          "scripts/airgap": ("argparse", "hashlib")}, marker, "py", python),
-        *plant_stdlib_shadows(pack_tree, {"scripts": ("json",), "scripts/airgap": ("json", "tarfile")}, marker, "pyc", python)]
-    _git(pack_tree, "add", "-f", *planted)
-    _git(pack_tree, "commit", "-q", "-m", "group-only change")
-    run = _run_pack(pack_tree)
-    assert run.returncode == 0, run.stderr
-    assert (pack_tree / "dist/SHA256SUMS.sig").is_file()
-    assert not marker.exists(), marker.read_text()
-    # Both forms are live: without -I the same script loads them.
-    subprocess.run([python, "scripts/license_inventory.py", "--root", ".", "check"], cwd=pack_tree, capture_output=True,
-                   check=False)
-    assert "/argparse.py\n" in marker.read_text() and "/json.pyc\n" in marker.read_text()
 
 
 # --- the release signing key is reachable only from the protected path

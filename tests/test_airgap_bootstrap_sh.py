@@ -3,6 +3,7 @@
 How the script reads MANIFEST.txt and SHA256SUMS is compared with the release reader in
 tests/test_airgap_release_facts.py."""
 
+import functools
 import os
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ from tests.helpers_task_artifact import (
 WORKSPACE = "operator workspace"
 
 
+@functools.cache
 def _small_task():
     """What task_members() and task_manifest() give, for a Task archive of a few bytes with its own pin:
     unpacking and hashing the real one (52 MB) is most of a bootstrap run."""
@@ -214,47 +216,46 @@ def _release_tree(source):
                     *MODEL_CONFIG_FILES)
 
 
-def _handoff(tmp_path, task, chosen):
-    """The acceptance job's step up to the operator's airgap.env, then what `chosen` takes of the rest: the step
-    runs the whole pipeline twice, and each run takes over 2 s. Returns what it printed and the values file."""
+def test_signed_handoff_executes_workflow_with_shipped_model_modes(tmp_path):
+    """The acceptance job's step on a signed bundle with the real Task: the pipeline by its script for the shared
+    gateway, then through Task with direct endpoints and a pull secret. The line that validates is only looked up:
+    the pipeline's first stage is the same check. Every other stage runs once: the first pipeline leaves the load and
+    the smoke test out, the second one the ingest; both validate."""
     import yaml
 
-    gapbox, sha = _gapbox(_signed_bundle(tmp_path, *task, _release_tree))
-    tools = tmp_path / "tools"
+    gapbox, sha = _gapbox(_signed_bundle(tmp_path, task_members(), task_manifest(), _release_tree))
+    checkout, tools = gapbox / "qdrant-pdf-rag", tmp_path / "tools"
     (tools / "bin").mkdir(parents=True)
     for name in ("skopeo", "kubectl", "oc"):
         write_stub(tools / "bin" / name, "#!/bin/sh\nexit 0\n")
     install_rendering_helm(tools)
     command = _workflow_step("airgap-acceptance", "Black-box handoff")["run"]
     bootstrap, pipelines = command.split("AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:validate\n")
-    result = _run_step(bootstrap + chosen(*pipelines.split("# Second PULL_SECRET branch")), tmp_path, SHA=sha, IMAGE_SHA=sha,
-                       PATH=f"{tools / 'bin'}:{os.environ['PATH']}", OPENWEBUI_ENABLED="false")  # default-on (ADR-0008)
+    gateway, direct = pipelines.split("# Second PULL_SECRET branch")
+
+    def without(*stages):
+        return "git checkout -q -- scripts\n" + "".join(f": > scripts/airgap/{stage}.sh\n" for stage in stages)
+
+    result = _run_step(
+        f"{bootstrap}sh scripts/tools/run-task.sh airgap:validate --summary\n"
+        f"{without('load', 'smoke')}{gateway}\ncp dist/rosetta-release-values.yaml ../gateway.yaml\n"
+        f"{without('ingest')}#{direct}",
+        tmp_path, SHA=sha, IMAGE_SHA=sha,
+        PATH=f"{tools / 'bin'}:{os.environ['PATH']}", OPENWEBUI_ENABLED="false")  # default-on (ADR-0008)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PIPELINE DRY-RUN COMPLETE") == 1
-    checkout = gapbox / "qdrant-pdf-rag"
+    assert result.stdout.count("PIPELINE DRY-RUN COMPLETE") == 2
+    assert "EMBED_BASE_URL:    http://gateway:4000/v1" in result.stdout
+    assert "EMBED_BASE_URL:    http://vllm:8000/v1" in result.stdout
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() == sha
     assert (checkout / "dist/MANIFEST.txt").read_text().startswith(f"sha: {sha}\n")
-    return result.stdout, yaml.safe_load((checkout / "dist/rosetta-release-values.yaml").read_text())
-
-
-def test_signed_handoff_executes_workflow_with_shipped_model_modes(tmp_path):
-    """Through Task, with direct endpoints and a pull secret. The line that validates is only looked up:
-    the pipeline's first stage is the same check."""
-    printed, values = _handoff(
-        tmp_path, (task_members(), task_manifest()),
-        lambda first, second: "sh scripts/tools/run-task.sh airgap:validate --summary\n#" + second)
-    assert "EMBED_BASE_URL:    http://vllm:8000/v1" in printed
+    values = yaml.safe_load((gapbox / "gateway.yaml").read_text())
+    assert values["models"]["reasoning"]["model"] == "code"
+    assert values["models"]["embedding"]["baseUrl"] == "http://gateway:4000/v1"
+    assert values["pullSecret"]["name"] == ""
+    values = yaml.safe_load((checkout / "dist/rosetta-release-values.yaml").read_text())
     assert values["models"]["reasoning"]["model"] == ""
     assert values["models"]["embedding"]["baseUrl"] == "http://vllm:8000/v1"
     assert values["pullSecret"]["name"] == "acceptance-pull"
-
-
-def test_signed_handoff_with_the_shared_gateway(tmp_path):
-    """By the pipeline script itself, as the step starts it first."""
-    printed, values = _handoff(tmp_path, _small_task(), lambda first, second: first)
-    assert "EMBED_BASE_URL:    http://gateway:4000/v1" in printed
-    assert values["models"]["reasoning"]["model"] == "code"
-    assert values["pullSecret"]["name"] == ""
 
 
 @pytest.mark.parametrize(("job", "step_name"), [

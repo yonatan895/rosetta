@@ -33,7 +33,8 @@ from tests.helpers_airgap import (
     write_stub,
 )
 from tests.helpers_image_inventory import DOCKER_MANIFEST, oci_archive, tar_bytes
-from tests.helpers_task_artifact import TASK_ASSET, copy_task_tools, task_manifest, task_members
+from tests.helpers_task_artifact import TASK_ASSET, copy_task_tools
+from tests.test_airgap_bootstrap_sh import _small_task
 
 IMAGE_SHA = "b" * 40
 REGISTRY = "reg.internal:5000"
@@ -115,11 +116,12 @@ def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, optional: tuple[str, ...
     """A signed bundle of this commit with these optional images."""
     pushed = artdir / ".skopeo-stub/pushed"
     pushed.mkdir(parents=True, exist_ok=True)
-    members = {**task_members(), "repo.bundle": b"bundle\n", "sbom.json": b"{}\n"}
+    task, task_lines = _small_task()  # load compares the archive with its pin and never unpacks it
+    members = {**task, "repo.bundle": b"bundle\n", "sbom.json": b"{}\n"}
     for name, content in members.items():
         (artdir / name).write_bytes(content)
     names = [*members, "MANIFEST.txt"]
-    manifest = f"sha: {sha}\ndate: 2026-09-05T00:00:00Z\nimage_format: oci-archive\norigin: upstream\n{task_manifest()}"
+    manifest = f"sha: {sha}\ndate: 2026-09-05T00:00:00Z\nimage_format: oci-archive\norigin: upstream\n{task_lines}"
     for image in (*ALWAYS, *optional):
         names.append(TAR[image].replace(IMAGE_SHA, sha))
         raw = _write_member(artdir / names[-1], image)
@@ -149,6 +151,7 @@ def load_tree(tmp_path):
     root.mkdir()
     make_bin_tree(root, ["common.sh", "load.sh"])
     copy_task_tools(root)
+    (root / "scripts/tools/task-pin.txt").write_bytes(_small_task()[0]["task-pin.txt"])
     write_stub(root / "bin" / "skopeo", STUB_SKOPEO)
     write_git_identity_stub(root, IMAGE_SHA)
     return root
