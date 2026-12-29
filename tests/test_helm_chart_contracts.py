@@ -25,6 +25,7 @@ from tests.helpers_helm import (
     env_map,
     ingest_env_map,
     merge_values,
+    parsed,
     refusals,
     run,
     run_new_job_only,
@@ -3095,7 +3096,7 @@ def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos
         assert r.returncode != 0 and refusal in r.stderr
         return
     assert r.returncode == 0, r.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d}
+    docs = parsed(r.stdout)
     assert _cross_namespace_peers(docs) == []
     assert ("ServiceMonitor", "rag-agent") not in docs
 
@@ -3430,8 +3431,8 @@ def _render_misses(chart, table: dict[str, str]) -> list[str]:
                 misses.append(f"chart: {tool} is refused otherwise ({refusal[:48]})")
         if closing is not None:
             r = _helm_template_with_values(merge_values(merge_values(base_values(), closing(tool)), _METRICS_ON), chart=chart)
-            docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d} if not r.returncode else {}
-            policy = yaml.safe_dump(docs.get(("NetworkPolicy", "rag-agent-ingress"), "monitoring"))
+            docs = parsed(r.stdout) if not r.returncode else {}
+            policy = json.dumps(docs.get(("NetworkPolicy", "rag-agent-ingress"), "monitoring"))
             if r.returncode or ("ServiceMonitor", "rag-agent") in docs or "monitoring" in policy:
                 misses.append(f"chart: {tool} listed leaves the agent's monitoring path open")
     return misses
@@ -3439,8 +3440,7 @@ def _render_misses(chart, table: dict[str, str]) -> list[str]:
 
 def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monitoring_path(owui_chart):
     """The chart's source guards, its paced-check rule and the monitoring path follow every tool
-    of the agent's table (eight renders: a refusal each and one monitored render per gateway
-    tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
+    of the agent's table (a render for each refusal and one monitored render per gateway tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
     from rosetta.tool_names import SOURCES
 
     assert _render_misses(owui_chart, dict(SOURCES)) == []
@@ -3835,11 +3835,13 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_path, monkeypatch, switches):
     """The rendered pod environment, each serving integration on alone and all together (trace
     export is the base values' OpenObserve): the night's configuration loads, its own agent
-    process (a real Settings in a child of the module's own launcher) reports the expected
-    start-up list, and the night ends ran / rehearsed. The expected list is the same whether it
-    is derived from the CronJob's environment or the serving Deployment's."""
+    reports the expected start-up list, and the night ends ran / rehearsed. With all together the
+    agent is a process of the module's own launcher; with one alone it is a real Settings here, from
+    the environment the launcher would give that process. The expected list is the same whether it is
+    derived from the CronJob's environment or the serving Deployment's."""
     import sys
 
+    from rosetta.config import Settings
     from rosetta.eval import site_night as sn
 
     values = {"siteEval": {"enabled": True}}
@@ -3879,6 +3881,19 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
     class Agents(sn.SiteAgents):
         def __init__(self, pod_env, tmp):
             super().__init__(pod_env, tmp, start_s=60, argv=[sys.executable, "-c", _CHILD_AGENT])
+
+        def start(self, run, arm=(), route="answer"):
+            if len(switches) > 1:
+                return super().start(run, arm, route)
+            with sn._environ(sn.arm_env(self._env, arm)):
+                return Here(Settings().away_from_default())
+
+    class Here(sn.SiteAgent):
+        def __init__(self, settings):
+            self.settings = tuple(settings)
+
+        def stop(self):
+            pass
 
     monkeypatch.setattr(sn, "SiteIdentity", Identity)
     monkeypatch.setattr(sn, "SiteGenerator", Generator)
