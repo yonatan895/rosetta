@@ -479,7 +479,7 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "show": {"type": "string", "enum": list(PROGRAM_SHOWS), "description": "overview when omitted"},
                 "section": {"type": "string", "description": "A section of the program, for place and part"},
                 "offset": {"type": "string", "description": "Hexadecimal, in the section named, else in the program"},
-                "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
+                "bytes_at_psw": {"type": "string", "description": "For place: the storage a dump shows at that place, not the PSW itself, hexadecimal"},
             },
             "required": ["library", "member"],
             "additionalProperties": False,

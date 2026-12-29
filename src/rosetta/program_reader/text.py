@@ -35,6 +35,10 @@ ASTERISKS = re.compile(r"\*\*|5C5C|'\*'|'5C'")
 GOES_ON_ROOM = 120  # characters kept for the line that says where a part goes on
 COBOL_ROOM = 6000  # characters of the overview of one COBOL program
 COBOLS_ROOM = 30_000  # of all of them together
+# The PSW and the symptom dump IEA995I point behind the instruction of a program check, Language Environment to it (z/OS
+# Language Environment Debugging Guide: DIVZERO2 fails at offset 39A, address 271FC39A, with the PSW at 271FC3A0, length 6).
+PLACE_MARKS = (">> ends at the offset: the one that failed in a program check when the PSW or a symptom dump (IEA995I) gave the offset. -> begins there: "
+               "the one that failed when a CEE message or a CEEDUMP gave the offset of a program check, and in a page or segment fault (reason 10, 11, 38 to 3B).")
 NOT_UNDERSTOOD = "A COBOL compiler made it, but the reader for COBOL does not understand this program: it is told as instructions."
 FOLLOW_MAX = 320_000  # bytes of sections that one overview looks through
 SHOWN_MAX = 60  # sections and names of one list
@@ -683,7 +687,7 @@ class Text:
         elif there and same is None:
             out.append("The bytes given were not compared: some of those that stand at this place are hidden.")
         elif there:
-            out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong.")
+            out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong. The PSW itself holds an address, not these bytes.")
         if told:
             return self.elsewhere(s, "\n".join([*out, *told]))
         if enterprise_cobol.is_yours(self.m, s):
@@ -697,11 +701,12 @@ class Text:
         for here, line in lines[max(0, near - before):near + after]:
             sign = ">>" if failed and here == failed.at - s.at else "->" if here == at - s.at else "  "
             out.append(sign + line)
-        out.append(">> ends at the offset: a program check leaves the PSW behind the instruction that failed. -> begins there: right for a page or segment fault (reason 10, 11, 38 to 3B).")
+        out.append(PLACE_MARKS)
         if failed and failed.name in ("EX", "EXRL"):
             out.append("The instruction before is an EXECUTE: the one that failed may be its target.")
-        if (i := failed or f.code.get(at)) and set("ls") & set(i.facts):
-            out += self.operands(f, i)
+        for i in (failed, f.code.get(at)):
+            if i and set("ls") & set(i.facts):
+                out += [line for line in self.operands(f, i) if line not in out]
         return self.elsewhere(s, "\n".join(out))
 
     def operands(self, f: flow.Flow, i: instructions.Instruction) -> Iterator[str]:

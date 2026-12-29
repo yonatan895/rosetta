@@ -174,7 +174,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "files, the programs it calls and the texts in it. place, with an offset: the instructions around it, which one failed "
         "and where its fields were set. part: the lines from an offset on. An offset counts from the start of the section named, "
         "as in a message that gives a compile unit offset, and without a section from the start of the program. With bytes_at_psw, "
-        "the bytes that a dump shows at the PSW, place says whether this is the program that ran. Use it for a program that failed "
+        "the storage that a dump shows at that place, not the PSW itself, place says whether this is the program that ran. Use it for a program that failed "
         "when a message or a dump gives an offset, or when its source is not at hand; its library stands in the job's STEPLIB or JOBLIB."
     ), usage=(
         'zos_program_text takes "library", one exact load library without a member, and "member"; optionally "show", which is '

@@ -4861,3 +4861,10 @@ Nothing is removed from the extension surface.
 - One that is refused is named with format and reason. What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The program tool names the right instruction for the offset of a dump (decided 2026-12-29)
+
+- For an offset from a CEE message or a CEEDUMP the text of `zos_program_text` took the instruction in front of the failed one for the cause of a program
+  check. It now tells [which offset means which](agent.md#program-reader), and shows the fields of both. You do nothing.
+
+Nothing is removed from the extension surface.

@@ -389,7 +389,7 @@ class View:
     # ---- the place of an error
     def place(self, at: int, before: int = 14, after: int = 5) -> list[str]:
         """The statements to which the instructions before and at an offset belong. The PSW of a program check points behind the instruction that
-        failed, that of a page or segment fault to it: both are told."""
+        failed; that of a page or segment fault, and every offset that Language Environment gives, to it: both are told."""
         out, marks = [self.title()], dict[int, str]()
         for k in self.asked:
             behind = k.at + k.size - self.p.base == at
@@ -397,9 +397,9 @@ class View:
             sign = ">>" if behind else "->"
             said = f"{sign} {k.at - self.p.base:04X} {k.text()} "
             said += (
-                "ends at this offset: it failed if the error is a program check (S0C7, S0CB, S0C4 with reason 4)"
+                "ends at this offset: it failed if the error is a program check (S0C7, S0CB, S0C4 with reason 4) and the PSW or a symptom dump (IEA995I) gave the offset"
                 if behind
-                else "begins at this offset: it failed if the error is a page or segment fault (S0C4 with reason 10, 11 or 38 to 3B)"
+                else "begins at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check, or if the error is a page or segment fault (S0C4 with reason 10, 11 or 38 to 3B)"
             )
             works = self.works(k)
             if works:
@@ -421,9 +421,11 @@ class View:
         out = [out[0], *self.limits(self.rows[low:high]), *out[1:], LEGEND, ""]
         for n in range(low, high):
             out.append(f"{marks.get(n, ''):4}{self.line(n)}".rstrip())
-        failed = [n for n, sign in marks.items() if sign != "->"] or list(marks)
-        for n in failed:
-            out += self.sources(n)
+        for n in marks:
+            told = self.sources(n)
+            if told[-1].startswith("It stands in") and told[-1] in out:  # both statements stand in one paragraph
+                told.pop()
+            out += told if any(told) else []
         return out
 
     def works(self, k: Ins) -> str:
