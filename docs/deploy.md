@@ -2329,9 +2329,9 @@ empty list removes them all. Without the admin key it prints `shared prompts NOT
 With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
 `steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
 
-Prompts that the deploy did not make are left alone, and one that already holds your command stops it, before
-anything changes: rename it under Workspace, then Prompts, and deploy again. Users
-only read them, because a stored prompt could run a script in another user's browser.
+Prompts that the deploy did not make are left alone. When one already holds a command of the release, the deploy
+names the command and stops with the new release already answering: rename or delete the prompt under Workspace,
+then Prompts, and deploy again. Users only read them, because a stored prompt could run a script in another user's browser.
 
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
