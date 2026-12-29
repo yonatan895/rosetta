@@ -88,7 +88,10 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "place", "offset": "12", "bytes_at_psw": "98EC D00C"}, (
         "Offset 12 of the program is QTSTMAIN+12.", "The bytes given stand at this place.", ">>  000C AP    D001C(4),D0020(3)",
         "D001C: at first P'0'; set by 000C.", "D0020: at first C'ABC'; set by nothing seen here.")),
-    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place",)),
+    # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
+    ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> begins there: the one that failed when a CEE message or a CEEDUMP gave the offset",
+                                        "D001C: at first P'0'; set by 000C.")),
+    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "The PSW itself holds an address, not these bytes.")),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
     ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
@@ -96,7 +99,7 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "part", "section": "QTSTTAB"}, ("\n D0000 C'TABLE OF NAMES",)),
     ({"show": "part", "section": "QTSTTAB", "offset": "30"}, ("Offset 30 is not inside section QTSTTAB, which ends before offset 30.",)),
     ({"show": "part", "section": "NOPE"}, ("has no section NOPE. Its sections: QTSTMAIN, QTSTTAB.",)),
-], ids=["overview", "place", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
+], ids=["overview", "place", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
 def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
@@ -173,12 +176,15 @@ Fields in these lines, with the value they have at first; it can be another one 
         ">> 0230 AP ", "It reads W+010(P4), L1+001(P3); statement marked >>.", "-> 0236 MVC ", "\n>>  0230   ADD L1+001(P3) TO W+010(P4)\n", "\n->  0236 PERFORM P-0268\n",
         " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement that sets it was found, nor one that sets its address\n",
         "\nIt stands in P-0222, with which the program begins.\n")),
+    (1, {"show": "place", "offset": "230"}, (  # as the CEEDUMP of its S0C7 gives it
+        "-> 0230 AP      16(4,R8),1(3,R7) begins at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
+        "\nFields of 0230, the value they have at first, and what can set them:\n", " L1+001(P3)\n    no statement that sets it was found")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
     (2, {"show": "place", "offset": "636"}, ("\n>>  0630   ADD L1+001(P3) TO W+010(P4)\n",)),
     (2, {"show": "part"}, ("Lines from 0 to before 400 of 800; ask for the part from offset 400 for the next ones.", "\n0268 MOVE 'DONE  '")),
     (2, {"show": "part", "offset": "400"}, ("\n0622 MOVE 'REPORT01' TO W+020(X8)\n",)),
-], ids=["overview", "place", "part-inside-an-if", "two-in-a-section", "place-in-the-second", "part-ends-with-the-first", "part-of-the-second"])
+], ids=["overview", "place", "place-of-a-dump", "part-inside-an-if", "two-in-a-section", "place-in-the-second", "part-ends-with-the-first", "part-of-the-second"])
 def test_a_cobol_program_is_told_by_its_paragraphs_and_fields(programs: int, asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, _, _ = _call(enterprise_cobol(programs), **asked)
     assert [one for one in said if one not in text] == [], text
