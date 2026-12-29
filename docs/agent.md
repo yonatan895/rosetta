@@ -2199,6 +2199,8 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 - **C** (proposed 2026-12-26) is C99 for 31-bit addressing with the library of Language Environment. A test also fails when the compiler warns
   of a function that nothing declares. The listing is kept for each version. If it could not be read, the result does not name it, and nothing else changes.
 - **The model's tests** come from one call of the kind `program_tests`, and from one more if code finds a fault in the first ones. The answer says that a model wrote them.
+- **An answer that was cut** at the length limit, mostly while the model still thought, is asked for once more, and the model goes on from what it had thought. After the second for one
+  version the task ends and names `LLM_THINKING_RESERVE_TOKENS_COMPLEX`, which gives [more room](deploy.md#answer-cut-off-by-length). What it had thought is not stored: after a restart of the connector it begins anew.
 - **As for [jobs](#zos-jobs):** the same groups, checked at every order; only the newest message of a streaming question from the docs Pipe; the answer is the service's own text and holds
   the mark of a z/OS reading once it shows what was read there. **Other than for jobs:** a proposal is its owner's until the yes, a test that is held back is shown to nobody from then until the end, an order may leave out the only
   permitted system, and every order can be sent twice and does nothing twice.

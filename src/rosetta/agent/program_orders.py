@@ -20,7 +20,7 @@ from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import neutralize_observation_lines
 from rosetta.coding_loop import proposal
 from rosetta.coding_loop.agreement import CODE_CHARS, Agreement, NotUsable, check_request
-from rosetta.coding_loop.answer import NoProgram, block_of
+from rosetta.coding_loop.answer import Cut, NoProgram, block_of
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.prompt import Prompt, for_tests
 from rosetta.ports import ChatMessage
@@ -95,6 +95,8 @@ NO_TESTS: Final = (
     "it, in this form:"
 )
 NO_BLOCK: Final = "its answer did not hold all of them in one code block"
+NO_ROOM: Final = ("its answer was cut at the length limit, which counts what it thinks too. The operators of this service can give it more room with "
+                  "`LLM_THINKING_RESERVE_TOKENS_COMPLEX`")
 DRAFTED: Final = (
     "A model wrote these tests from your request. Check each output line by line: the program is corrected until it gives exactly that, "
     "right or wrong."
@@ -132,9 +134,9 @@ class Draft:
     def prompt(self, last: str = "", fault: Exception | None = None) -> Prompt:
         return for_tests(self.language.upper(), self.request, last, str(fault or ""))
 
-    def with_tests(self, answer: str) -> job_orders.Call:
-        """The proposal with the tests of the model's answer. One of `NOT_USABLE` says what is wrong with them."""
-        agreement = Agreement.propose(bare(self.system), self.language, self.request, proposal.read_tests(block_of(answer, "all tests")), Limits())
+    def with_tests(self, answer: str, ended: str = "") -> job_orders.Call:
+        """The proposal with the tests of the model's answer, which `ended` as the server says. One of `NOT_USABLE` says what is wrong with them."""
+        agreement = Agreement.propose(bare(self.system), self.language, self.request, proposal.read_tests(block_of(answer, "all tests", ended=ended)), Limits())
         return job_orders.Call(self.system, {
             "action": "program-propose", "owner": self.owner, "language": self.language, "text": "\n".join(proposal.write(agreement)[1:])}, DRAFTED)
 
@@ -252,7 +254,8 @@ def prepare(found: Order, systems: Systems, owner: str, before: Sequence[ChatMes
 
 def no_tests(fault: Exception | None) -> str:
     """The answer where the model wrote none that can be used. The text of `NoProgram` speaks to the model."""
-    return "\n\n".join([NO_TESTS.format(fault=NO_BLOCK if isinstance(fault, NoProgram) else fault), FORM])
+    told = NO_ROOM if isinstance(fault, Cut) and fault.how == "length" else NO_BLOCK if isinstance(fault, NoProgram) else fault
+    return "\n\n".join([NO_TESTS.format(fault=told), FORM])
 
 
 def sentences(reply: Mapping[str, Any]) -> str:

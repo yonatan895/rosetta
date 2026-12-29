@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from rosetta.coding_loop.answer import NoProgram, block_of, records
+from rosetta.coding_loop.answer import CUTS, Cut, NoProgram, block_of, cut_twice, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
@@ -24,7 +24,7 @@ from rosetta.coding_loop.standing import standing
 from rosetta.coding_loop.store import LOST_S, Damaged, End, Run, Task, Version, Why, Work
 from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
 
-# Asked with a prompt and the seconds that the task has left. Any exception is an answer that did not come.
+# Asked with a prompt and the seconds that the task has left. `Cut` is an answer that the server cut, any other exception one that did not come.
 type Model = Callable[[Prompt, float], str]
 
 POLL_S = 2.0
@@ -45,6 +45,7 @@ class Loop:
         self._model = model
         self._sleep = sleep
         self._failed = 0  # attempts in a row that did not reach the system
+        self._thought = ""  # by the model, until its last answer was cut: not stored, so after a restart it begins anew
 
     def work_once(self) -> bool:
         """Look after the runs of ended tasks, then bring the oldest task at work to its end. False when there is none. To be called
@@ -53,7 +54,7 @@ class Loop:
         task_id = self._work.next()
         if task_id is None:
             return False
-        self._failed = 0
+        self._failed, self._thought = 0, ""
         try:
             while True:
                 task = self._work.task(task_id)
@@ -168,10 +169,15 @@ class Loop:
         """Ask the model for the next version."""
         call = self._work.begin_call(task.id)
         try:
-            answer = self._model(for_round(task), self._left(task))
+            answer = self._model(for_round(task, self._thought), self._left(task))
+        except Cut as cut:
+            log(f"coding task={task.id} call={call} cut={cut.how}")
+            self._thought = cut.thought
+            return self._work.call_failed(task.id, call, str(cut))
         except Exception as exc:  # noqa: BLE001 - whatever the function fails with, no answer came
             log(f"coding task={task.id} call={call} error={what_failed(exc)}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
+        self._thought = ""
         spoken = language(task.agreement.language)
         try:
             program = records("\n".join(spoken.repair(block_of(answer).split("\n"))))
@@ -323,8 +329,10 @@ def place(exc: BaseException) -> str:
 def _over(task: Task) -> Why | None:
     """Whether another round would help, from what the last ones found."""
     versions = task.versions
-    if task.faults >= 2:
-        return Why.NO_ANSWER if task.fault == NO_ANSWER else Why.NO_PROGRAM
+    # An answer that was cut says nothing of what the model can write, so it counts by itself.
+    others = [fault for fault in task.faults if fault not in CUTS.values()]
+    if cut_twice(task.faults) or len(others) >= 2:
+        return Why.NO_ANSWER if others[1:] and others[-1] == NO_ANSWER else Why.NO_PROGRAM
     if task.calls >= task.agreement.model_calls:
         return Why.MODEL_CALLS
     if len(versions) >= task.agreement.rounds:

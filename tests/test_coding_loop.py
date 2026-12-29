@@ -32,6 +32,7 @@ from rosetta.coding_loop.agreement import (
     NotUsable,
     check_request,
 )
+from rosetta.coding_loop.answer import Cut
 from rosetta.coding_loop.described import described
 from rosetta.coding_loop.evidence import (
     ANOTHER_CODE,
@@ -739,13 +740,19 @@ SIX = ("SUM-1", "RC 8", "ABEND", "RC 3", "CONST 6", "SUM")
     ((LONG,), {}, End.STOPPED, Why.NO_PROGRAM, "held no usable program"),
     (("```\nsay 1",), {}, End.STOPPED, Why.NO_PROGRAM, "held no usable program"),
     ((TimeoutError("words of a server"),), {}, End.STOPPED, Why.NO_ANSWER, "did not answer, twice in a row"),
+    ((Cut("length", "HALF"), "I am done.", "SUM"), {}, End.PASSES, None, "Version 1 passes"),
+    (("SUM-1", Cut("repetition"), Cut("length", "HALF")), {}, End.STOPPED, Why.NO_PROGRAM, "more room with `LLM_THINKING_RESERVE_TOKENS_COMPLEX`"),
+    ((Cut("length", "HALF"), Cut("repetition", "4040")), {}, End.STOPPED, Why.NO_PROGRAM, "the last one because it repeated the same characters."),
     (("```\n/* REXX */\ndo i = 1 to 3\n```", "SUM"), {}, End.PASSES, None, "Version 2 passes"),
 ], ids=["same program", "same finding", "no progress", "rounds", "calls", "jobs", "nothing, then right", "claims success", "two programs",
-        "too long", "broke off", "no answer", "a DO without END"])
+        "too long", "broke off", "no answer", "cut once", "cut twice", "repeated", "a DO without END"])
 def test_the_loop_ends_by_its_own_rules_whatever_the_model_says(tmp_path, zos, answers, limits, end, why, words):
-    done, _ = World(tmp_path / "w", zos, limits=Limits(**limits)).play(*answers)
+    done, model = World(tmp_path / "w", zos, limits=Limits(**limits)).play(*answers)
     assert (done.end, done.why) == (end, why)
     assert words in told_end(done) and once(zos)
+    # What the model had thought goes back to it with the next request only.
+    after = {n + 1 for n, answer in enumerate(answers) if isinstance(answer, Cut) and answer.how == "length"}
+    assert {n for n, prompt in enumerate(model.prompts) if "do not begin anew:\nHALF" in prompt.user} == after - {len(model.prompts)}
 
 
 def test_a_program_that_only_fits_the_shown_test_does_not_pass(world):

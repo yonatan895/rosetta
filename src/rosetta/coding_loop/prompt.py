@@ -9,12 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
+from rosetta.coding_loop.answer import CUTS
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.proposal import EXAMPLE
 from rosetta.coding_loop.store import Task
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
 NO_ANSWER = "no answer came"  # the fault of a model call that gave none; the next prompt does not mention it
+_THOUGHT = "This is what you had thought by then. Go on from there, and do not begin anew:\n{thought}"
 
 _TESTS = f"""\
 You write the tests for one {{title}} program on z/OS. The program is written later, from the same request. A person reads your tests,
@@ -55,17 +57,26 @@ class Prompt:
     user: str
 
 
-def for_tests(title: str, request: str, last: str = "", reason: str = "") -> Prompt:
-    """The one prompt for the tests of a request, or for better ones than the `last` answer gave."""
+def for_tests(title: str, request: str, last: str = "", reason: str = "", thought: str = "") -> Prompt:
+    """The one prompt for the tests of a request, or for better ones than the `last` answer gave. After one that was cut the model goes on from its
+    `thought`."""
+    cut = reason in CUTS.values()
     parts = [f"The request:\n{request}"]
-    if reason:
+    if cut:
+        parts += _again(reason, thought)
+    elif reason:
         parts.append(f"Your last answer:\n{last}")
         parts.append(f"It cannot be used: {reason}")
-    parts.append("Correct the tests." if reason else "Write the tests.")
+    parts.append("Correct the tests." if reason and not cut else "Write the tests.")
     return Prompt(_TESTS.format(title=title), "\n\n".join(parts))
 
 
-def for_round(task: Task) -> Prompt:
+def _again(fault: str, thought: str) -> list[str]:
+    return [fault, *([_THOUGHT.format(thought=thought)] if thought else [])]
+
+
+def for_round(task: Task, thought: str = "") -> Prompt:
+    """`thought`: what the model had thought when its last answer was cut."""
     spoken = language(task.agreement.language)
     parts = [f"The request:\n{task.agreement.request}"]
     shown = [test for test in task.agreement.tests if test.shown]
@@ -77,8 +88,8 @@ def for_round(task: Task) -> Prompt:
         last = task.versions[-1]
         parts.append(f"Your last program, version {last.n}:\n```{spoken.tag}\n{last.program}\n```")
         parts.append(f"What was found:\n{last.finding}")
-    if task.fault and task.fault != NO_ANSWER:
-        parts.append(task.fault)
+    if said := [fault for fault in task.faults if fault != NO_ANSWER]:
+        parts += _again(said[-1], thought)
     parts.append("Correct the program." if task.versions else "Write the program.")
     return Prompt(_SYSTEM.format(title=spoken.title, how=spoken.how), "\n\n".join(parts))
 
