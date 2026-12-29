@@ -4421,7 +4421,7 @@
 "tests/test_gateway_gitlab.py::test_job_log_window_or_stop_never_leaks_a_private_key": 7681,
 "tests/test_gateway_gitlab.py::test_long_field_clip_never_leaks_a_secret": 2562,
 "tests/test_gateway_gitlab.py::test_no_job_log_window_shows_a_logon_secret_or_a_line_outside_it": 1500,
-"tests/test_gateway_gitlab.py::test_no_logon_rule_shows_what_the_key_rules_alone_hide": 1973,
+"tests/test_gateway_gitlab.py::test_no_logon_rule_shows_what_the_key_rules_alone_hide": 13490,
 "tests/test_gateway_gitlab.py::test_notes_dropped_to_fit_are_where_the_continuation_points": 171,
 "tests/test_gateway_gitlab.py::test_private_key_spans_match_the_whole_stream_redaction_at_any_chunking[1]": 83,
 "tests/test_gateway_gitlab.py::test_result_size_cut_never_leaks_a_secret": 1778,

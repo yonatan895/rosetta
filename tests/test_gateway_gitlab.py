@@ -528,7 +528,7 @@ def test_every_value_of_an_operand_is_redacted_over_its_cards() -> None:
 
 
 def test_no_logon_rule_shows_what_the_key_rules_alone_hide() -> None:
-    forms = props.rule_order_forms()[3::7]  # each key and join beside each other one; the z/OS bridge's own test takes others
+    forms = props.rule_order_forms()  # all: a part of them misses a rule that takes a key away and leaves its value
     assert props.only_shown_by(gitlab.screened_text, common.clean_text, forms) == []
 
 
