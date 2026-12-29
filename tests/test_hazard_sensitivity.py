@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import scripts.check_hazard_sensitivity as runner
@@ -25,6 +27,7 @@ from scripts.check_hazard_sensitivity import (
     run_test,
 )
 
+PYTEST_PACKAGES = {'_pytest', 'iniconfig', 'packaging', 'pluggy', 'pygments', 'pytest'}
 HAZARD = {'test': 'tests/test_behavior.py::test_original', 'assertion': 'assert received == expected'}
 
 
@@ -115,6 +118,38 @@ def test_expected_assertion_in_earlier_frame_is_not_a_kill(tmp_path, tail):
     assert assess(report(tmp_path, result='failure', text=text), 1, HAZARD, baseline=False)['status'] == 'invalid'
 
 
+def python_that_knows_pytest(folder):
+    """An interpreter for the inner runs. A runner gives each of them an empty bytecode folder, so pytest and the
+    standard library would be compiled again every time: this one first links their bytecode, as this process has
+    it, into that folder. The bytecode of the tree under test is written and read there as always."""
+    for module in list(sys.modules.values()):
+        spec = getattr(module, '__spec__', None)
+        source, compiled = getattr(spec, 'origin', None) or '', getattr(spec, 'cached', None) or ''
+        ours = 'site-packages' not in source or spec.name.partition('.')[0] in PYTEST_PACKAGES
+        if ours and not source.startswith(str(ROOT / 'src')) and Path(compiled).is_file():
+            place = Path(f'{folder}/bytecode{Path(source).parent}')
+            place.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(compiled, place)
+    path = folder / 'python'
+    path.write_text(f"""#!/bin/sh
+given=${{PYTHONPYCACHEPREFIX:-}}
+[ -z "$given" ] || [ -n "$(ls -A "$given")" ] || cp -rl "{folder}/bytecode/." "$given" 2>/dev/null || cp -r "{folder}/bytecode/." "$given"
+exec "{sys.executable}" "$@"
+""")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture(scope='module')
+def python(tmp_path_factory):
+    return python_that_knows_pytest(tmp_path_factory.mktemp('interpreter'))
+
+
+@pytest.fixture(autouse=True)
+def no_plugins(monkeypatch):
+    monkeypatch.setenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '1')  # the synthetic tests need none
+
+
 def synthetic_tree(tmp_path, body):
     root = tmp_path / 'candidate'
     (root / 'tests').mkdir(parents=True)
@@ -125,9 +160,7 @@ def synthetic_tree(tmp_path, body):
     return root
 
 
-def test_pristine_pair_does_not_credit_baseline_marker_for_irrelevant_mutation(tmp_path):
-
-
+def test_pristine_pair_does_not_credit_baseline_marker_for_irrelevant_mutation(tmp_path, python):
     root = synthetic_tree(tmp_path, '''import os
 from pathlib import Path
 from value import VALUE
@@ -150,7 +183,7 @@ def test_original():
     output.mkdir()
     hazard = {**HAZARD, 'id': 'irrelevant', 'target': 'src/value.py',
               'before': 'VALUE = 1', 'after': 'VALUE = 2', 'occurrences': 1}
-    baseline, mutant = run_pair(archive, tmp_path, Path(sys.executable), hazard, output, root)
+    baseline, mutant = run_pair(archive, tmp_path, python, hazard, output, root)
     assert baseline['status'] == 'baseline_pass'
     assert mutant['status'] == 'survived'
     assert (tmp_path / 'irrelevant-baseline/first-run').read_text() == '1'
@@ -158,9 +191,7 @@ def test_original():
 
 
 @pytest.mark.parametrize('baseline_failure', [False, True])
-def test_parallel_pairs_overlap_in_isolated_processes_and_preserve_failed_baseline(tmp_path, monkeypatch, baseline_failure):
-
-
+def test_parallel_pairs_overlap_in_isolated_processes_and_preserve_failed_baseline(tmp_path, monkeypatch, python, baseline_failure):
     gate = tmp_path / 'gate'
     gate.mkdir()
     monkeypatch.setenv('HAZARD_TEST_GATE', str(gate))
@@ -200,7 +231,7 @@ def test_second():
     hazards = [{**HAZARD, 'id': name, 'test': f'tests/test_behavior.py::test_{name}',
                 'target': 'src/value.py', 'before': 'VALUE = 1', 'after': 'VALUE = 2', 'occurrences': 1}
                for name in ('first', 'second')]
-    pairs = list(run_pairs(archive, tmp_path, Path(sys.executable), hazards, output, root, workers=2))
+    pairs = list(run_pairs(archive, tmp_path, python, hazards, output, root, workers=2))
     assert len(pairs) == 2
     assert pairs[0][0]['status'] == ('baseline_failed' if baseline_failure else 'baseline_pass')
     assert pairs[0][1]['status'] == ('not_run' if baseline_failure else 'killed_by_behavior')
@@ -227,25 +258,42 @@ def test_parallel_pair_workers_are_bounded_before_spawning(tmp_path, workers):
                        tmp_path, workers=workers))
 
 
-def test_passing_test_cannot_mutate_snapshot_source(tmp_path):
-
-
+def test_passing_test_cannot_mutate_snapshot_source(tmp_path, python):
     root = synthetic_tree(tmp_path, '''from pathlib import Path
 
 def test_original():
     Path("src/value.py").write_text("VALUE = 3\\n")
 ''')
-    result = run_test(root, Path(sys.executable), HAZARD, tmp_path / 'drift',
+    result = run_test(root, python, HAZARD, tmp_path / 'drift',
                       baseline=True, tools_root=root)
     assert result['status'] == 'invalid'
     assert result['source_drift'] == ['src/value.py']
 
 
+class DeadlineOnceTheChildRuns(subprocess.Popen):
+    """The run's deadline passes as soon as the test has started its child, not after real seconds."""
+
+    def wait(self, timeout=None):
+        if timeout == 10:
+            log = Path(self.cwd).parent / 'timeout.log'
+            while self.poll() is None:
+                if 'owned child started' in log.read_text():
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                time.sleep(0.01)
+        return super().wait(timeout)
+
+    def __init__(self, *args, cwd, **more):
+        self.cwd = cwd
+        super().__init__(*args, cwd=cwd, **more)
+
+
 @pytest.mark.parametrize('parent_wait', [True, False])
-def test_timeout_reaps_started_descendant_and_next_test_is_clean(tmp_path, parent_wait):
-
-
-    root = synthetic_tree(tmp_path, '''import subprocess
+def test_timeout_reaps_started_descendant_and_next_test_is_clean(tmp_path, monkeypatch, python, parent_wait):
+    """The child of the test that waits also ignores SIGTERM, so it takes the kill after the grace period."""
+    if parent_wait:
+        monkeypatch.setattr(runner, 'subprocess', SimpleNamespace(
+            Popen=DeadlineOnceTheChildRuns, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired))
+    body = '''import subprocess
 import sys
 import time
 from pathlib import Path
@@ -265,8 +313,11 @@ while True:
         time.sleep(0.01)
     print('owned child started', flush=True)
     time.sleep(30)
-'''.replace('    time.sleep(30)', '    time.sleep(30)' if parent_wait else '    pass'))
-    result = run_test(root, Path(sys.executable), HAZARD, tmp_path / 'timeout',
+'''
+    if not parent_wait:
+        body = body.replace('    time.sleep(30)', '    pass').replace('SIG_IGN', 'SIG_DFL')
+    root = synthetic_tree(tmp_path, body)
+    result = run_test(root, python, HAZARD, tmp_path / 'timeout',
                       baseline=True, tools_root=root, timeout=10)
     assert result['status'] == 'invalid'
     assert result['cause'] == ('test deadline exceeded' if parent_wait else 'test left descendant processes')
@@ -279,7 +330,7 @@ while True:
     time.sleep(0.1)
     assert (root / 'writes').read_bytes() == written
     (root / 'tests/test_behavior.py').write_text('def test_original():\n    assert True\n')
-    result = run_test(root, Path(sys.executable), HAZARD, tmp_path / 'next',
+    result = run_test(root, python, HAZARD, tmp_path / 'next',
                       baseline=True, tools_root=root)
     assert result['status'] == 'baseline_pass' and result['process_group_drained']
 

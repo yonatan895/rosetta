@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import importlib.util
 import io
 import json
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -91,7 +93,8 @@ STUB = r'''
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-scen = json.loads(Path(os.environ["STUB_SCENARIO"]).read_text())
+in_process = globals().get("in_process", {})  # what run_stub gives; a stub that is a process has its own ways
+scen = in_process.get("loads", json.loads)(Path(os.environ["STUB_SCENARIO"]).read_text())
 state_path = Path(os.environ["STUB_STATE"])
 state = json.loads(state_path.read_text()) if state_path.exists() else {"objects": []}
 with open(os.environ["STUB_LOG"], "a") as log:
@@ -156,9 +159,7 @@ if args[0] == "create":
     state["objects"].append(obj)
     state.setdefault("created", []).append(obj); save()
     if obj["kind"] == "Pod" and scen.get("sigterm_on_pod_create"):
-        import signal, time
-        os.kill(os.getppid(), signal.SIGTERM)
-        time.sleep(10)
+        in_process["sigterm"]()
     if opt("-o") == "json":
         out(obj)
     print(f"{obj['kind'].lower()}/{obj['metadata']['name']}"); sys.exit(0)
@@ -248,15 +249,27 @@ fail("unexpected call")
 STUB_CODE = compile(STUB, "oc.py", "exec")
 
 
+def sigterm_here() -> None:
+    """SIGTERM while the proof waits for a call, without a process: its handler raises out of the stub."""
+    assert callable(signal.getsignal(signal.SIGTERM)), "the proof does not handle SIGTERM"
+    signal.raise_signal(signal.SIGTERM)
+
+
+# The stub only reads the scenario, so the 200 questions of one proof share one parsed copy of the same text.
+IN_PROCESS = {"loads": functools.lru_cache(maxsize=1)(json.loads), "sigterm": sigterm_here}
+
+
 def run_stub(argv: list[str], *, input: str | None, capture_output: bool, text: bool, timeout: float,
              check: bool) -> subprocess.CompletedProcess[str]:
     """`subprocess.run` of the stub without a process: one proof asks it about 200 can-i questions.
     It takes the options the proof passes and no other, so a new one fails here instead of being ignored."""
+    if "auth can-i" in " ".join(argv[1:3]) and "--list" not in argv and argv[-1].startswith("--as=") and Path(f"{argv[0]}.none-may").exists():
+        return subprocess.CompletedProcess(argv, 1, "no\n", "")  # as the shell in front of the stub answers
     code, out, err, own = 0, io.StringIO(), io.StringIO(), (sys.argv, sys.stdin)
     sys.argv, sys.stdin = argv, io.StringIO(input or "")
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            exec(STUB_CODE, {})  # noqa: S102 - the stub, as its own process runs it
+            exec(STUB_CODE, {"in_process": IN_PROCESS})  # noqa: S102 - the stub, as its own process runs it
     except SystemExit as stop:
         code = int(stop.code or 0)
     finally:
@@ -284,6 +297,12 @@ def secret_volume(name: str) -> dict[str, Any]:
 
 
 def clean_scenario() -> dict[str, Any]:
+    """A fresh copy of the clean cluster; the templates and the lane's manifests are read once."""
+    return json.loads(_clean_scenario_text())
+
+
+@functools.cache
+def _clean_scenario_text() -> str:
     pods = {
         PROD: [
             pod(PROD, "mfr-bastion-0", {ROLE: "bastion"}, "mfr-bastion",
@@ -313,7 +332,7 @@ def clean_scenario() -> dict[str, Any]:
     for ident, allowed in ALLOWED.items():
         network[ident] = {c: ("resolved" if c == "dns" else "connected") for c in allowed}
         network[ident].setdefault("dns", "unresolved")
-    return {
+    return json.dumps({
         "canary": CANARY,
         "role_key": ROLE, "mgr_key": MGR_KEY, "mgr_value": MGR_VALUE,
         "prod": PROD, "qdrant_labels": QDRANT_LABELS,
@@ -337,7 +356,7 @@ def clean_scenario() -> dict[str, Any]:
                             *workspace_policies(PARAMS)[PROD]],
                      CI: workspace_policies(PARAMS)[CI]},
         "network": network,
-    }
+    })
 
 
 def agent_policy(allowed_namespaces: list[str]) -> dict[str, Any]:
@@ -364,11 +383,14 @@ def lane_release() -> dict[tuple[str, str], dict[str, Any]]:
     return {(o["kind"], o["metadata"]["name"]): o for o in yaml.safe_load(release)["items"]}
 
 
+_template = functools.cache(load_template)  # rendering builds new objects and leaves the template as it is
+
+
 def workspace_policies(params: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
     """The NetworkPolicies the workspace templates render (a faithful oc-process renderer)."""
     out = {}
     for key, ns in (("prod", PROD), ("ci", CI)):
-        template = load_template(key)
+        template = _template(key)
         declared = {p["name"] for p in template.get("parameters", [])}
         objects = render(template, {k: v for k, v in params.items() if k in declared})
         out[ns] = [o for o in objects if o["kind"] == "NetworkPolicy"]
@@ -453,7 +475,7 @@ class Cluster:
             (self.bin / "oc.none-may").unlink(missing_ok=True)
 
     def run(self, *extra: str) -> tuple[int, dict[str, Any]]:
-        assert not {"sigterm_on_logs", "sigterm_on_pod_create"} & self.scenario.keys()  # they stop the stub's parent
+        assert "sigterm_on_logs" not in self.scenario  # it stops the stub's parent
         self.write_scenario()
         code = proof.main(self.argv(*extra))
         return code, json.loads(self.output.read_text())
@@ -511,9 +533,10 @@ def reasons(record: dict[str, Any], check: str, kind: str = "violation") -> list
 # --------------------------------------------------------------------------- outcomes
 
 
-def test_clean_workspace_is_proven_with_probes_and_leaves_nothing(cluster: Cluster) -> None:
+def test_clean_workspace_is_proven_with_probes_and_leaves_nothing(cluster: Cluster, capsys: pytest.CaptureFixture[str]) -> None:
     code, record = cluster.run("--probe")
     assert (code, record["verdict"], record["findings"]) == (0, "proven", [])
+    assert capsys.readouterr().out.strip() == "isolation-proof: proven (0 violations, 0 inconclusive)"
     assert cluster.objects() == []
     assert record["cleanup"] == {"deleted": FULL_RUN, "remaining": NOTHING_LEFT}
     created = [c for c in cluster.calls() if c[0] == "create"]
@@ -1213,26 +1236,18 @@ def test_failed_cleanup_is_reported_not_hidden(cluster: Cluster) -> None:
 # --------------------------------------------------------------------------- hygiene and CLI
 
 
-def test_record_never_carries_secret_data_or_env_values(cluster: Cluster) -> None:
+def test_record_never_carries_secret_data_or_env_values(cluster: Cluster, capsys: pytest.CaptureFixture[str]) -> None:
     cluster.scenario["pods"][CI][0]["spec"]["containers"][0]["env"].append(
         {"name": "TOK", "value": CANARY})
     cluster.scenario["network"]["dev"]["prod_qdrant"] = "connected"
     code, _ = cluster.run("--probe")
     assert code == 1
-    proc = subprocess.run([sys.executable, str(SCRIPT), *cluster.argv("--probe")],
-                          capture_output=True, text=True, check=False)
-    assert proc.returncode == 1
-    text = cluster.output.read_text() + proc.stdout + proc.stderr
-    assert CANARY not in text
-    assert "isolation-proof: violation" in proc.stderr
+    printed = capsys.readouterr()
+    assert CANARY not in cluster.output.read_text() + printed.out + printed.err
+    assert "isolation-proof: violation" in printed.err
 
 
 def test_cli_exit_codes_and_fixed_messages(cluster: Cluster, tmp_path: Path) -> None:
-    cluster.write_scenario()
-    ok = subprocess.run([sys.executable, str(SCRIPT), *cluster.argv("--probe")],
-                        capture_output=True, text=True, check=False)
-    assert (ok.returncode, ok.stdout.strip()) == (
-        0, "isolation-proof: proven (0 violations, 0 inconclusive)")
     usage = subprocess.run([sys.executable, str(SCRIPT), "--bogus"],
                            capture_output=True, text=True, check=False)
     assert usage.returncode == 2
@@ -1439,11 +1454,8 @@ def test_sigterm_removes_probe_objects_and_the_next_run_works(cluster: Cluster) 
 
 def test_sigterm_during_probe_creation_removes_owners_and_probes(cluster: Cluster) -> None:
     cluster.scenario["sigterm_on_pod_create"] = True
-    cluster.write_scenario()
-    proc = subprocess.run([sys.executable, str(SCRIPT), *cluster.argv("--probe")],
-                          capture_output=True, text=True, check=False, timeout=120)
-    record = json.loads(cluster.output.read_text())
-    assert (proc.returncode, record["error"]["code"]) == (2, "interrupted")
+    code, record = cluster.run("--probe")
+    assert (code, record["error"]["code"]) == (2, "interrupted")
     kinds = sorted(o["kind"] for o in cluster.created())
     assert kinds == ["ConfigMap", "ConfigMap", "NetworkPolicy", "Pod"]
     assert cluster.objects() == []
