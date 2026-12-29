@@ -219,10 +219,12 @@ def test_a_step_has_its_own_libraries_or_else_those_of_its_job_and_then_the_link
 
 
 def test_what_was_not_found_out_is_told_with_its_reason() -> None:
-    jcl = f"// JCLLIB ORDER={PROC}\n//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN=QTST.GONE.LOAD,DISP=SHR\n//  DD DSN={LOAD},DISP=SHR\n// INCLUDE MEMBER=GONE\n"
-    lines, _ = step({f"{JCL}(JOB)": jcl + "//* NO MORE\n" * 999, f"{LOAD}(QTSTA)": program("QTSTA")}, max_bytes=8192)
+    procedure = f"//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN=QTST.GONE.LOAD,DISP=SHR\n//  DD DSN={LOAD},DISP=SHR\n// INCLUDE MEMBER=GONE\n"
+    rest = "//* NO MORE\n" * 999
+    lines, _ = step({f"{JCL}(JOB)": f"// JCLLIB ORDER={PROC}\n//A EXEC MONTHLY\n{rest}", f"{PROC}(MONTHLY)": procedure + rest, f"{LOAD}(QTSTA)": program("QTSTA")}, "A.RUN", max_bytes=8192)
     assert part(lines, "Not resolved:") == [
-        "- only its first part was read: QTST.JCL(JOB)", "- not in QTST.PROC: INCLUDE GONE of QTST.JCL(JOB)", "- not read in full, and may change this step: GONE",
+        "- only its first part was read: QTST.JCL(JOB), QTST.PROC(MONTHLY)", "- not in QTST.PROC: INCLUDE GONE of QTST.PROC(MONTHLY)",
+        "- not read in full, and may change this step: GONE",
         "- found, but QTST.GONE.LOAD stands before it and was not searched: QTSTA",
         "- the name of the called program is not in the module; its source or its input tells it: CALL at QTSTA+0222 of QTSTA",
         "- no source member of this name in QTST.COBOL, QTST.OLD.COBOL: QTSTA"]
