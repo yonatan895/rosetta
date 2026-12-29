@@ -147,7 +147,8 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
         'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
         "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
-        "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
+        "observation. Job numbers are used again: when the job of a number has another name than the one asked about, look for "
+        "the job by its name. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
         "never shows that no other job exists."
     ), usage=(
         'job_status takes either "job_id" (JOB and 5 to 7 digits, or J and 7 digits), or '

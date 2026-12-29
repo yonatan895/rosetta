@@ -2346,7 +2346,7 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
 # The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
 _TOOL_TEXTS_SHA256 = {
     "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
-    "dataset_lines": "a738796b735cc686", "job_status": "52801f0e671546a7", "jes_spool_read": "3fe6a46b42a53756",
+    "dataset_lines": "a738796b735cc686", "job_status": "0eee7d7428884385", "jes_spool_read": "3fe6a46b42a53756",
     "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
     "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb", "search_code": "3671e6907752f07c",
     "list_repository_tree": "6675a79ae3533554", "list_pipelines": "cbdd04e13a980346", "list_pipeline_jobs": "66756ca2ea414ab4",

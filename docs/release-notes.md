@@ -4883,3 +4883,11 @@ Nothing is removed from the extension surface.
   of the program had run. It now finds the bytes there and says so. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 A job number that was used again
+
+- When the number asked about now belongs to a job of another name, the model is told to look for the job by its name. In a test with one invented case it
+  found the right run 4 of 4 times, before 1 of 4; twice it named both failures and did not decide for one.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
