@@ -3,22 +3,59 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any, Final
 
 from rosetta.zos_jobs.connection import RECORD_CHARS, SOURCE_LINES_MAX
 from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.service import check_source
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+THINKING: Final = ("reasoning_content", "reasoning")  # how servers name what a model thinks, beside its answer
+# Why a server ends an answer before its end, as it names it, and what the model is told.
+CUTS: Final = {
+    "length": "Your last answer reached the length limit before it was whole, so nothing of it was taken. What you think counts towards that limit: "
+              "settle only what is still open, briefly, and then write the whole answer.",
+    "repetition": "The model server cut your last answer because it repeated the same characters, so nothing of it was taken. Do not write out long rows "
+                  "of equal characters.",
+}
 
 
 class NoProgram(Exception):
     """The answer holds no program that can be taken. The text is for the model and holds nothing of the answer."""
 
 
-def block_of(answer: str, whole: str = "the whole program") -> str:
+class Cut(NoProgram):
+    """The server cut the answer before its block was whole. `how` is one of `CUTS`; `thought` is what the model had thought by then, to go on from."""
+
+    def __init__(self, how: str, thought: str = "") -> None:
+        super().__init__(CUTS[how])
+        self.how, self.thought = how, thought if how == "length" else ""
+
+
+def cut_twice(faults: Sequence[str]) -> str:
+    """How the server cut the last of two or more answers, one of `CUTS`; "" where it did not cut two."""
+    cuts = [how for fault in faults for how, told in CUTS.items() if fault == told]
+    return cuts[-1] if len(cuts) >= 2 else ""
+
+
+def thought_of(message: Mapping[str, Any]) -> str:
+    """What the model thought, in a message or a part of one."""
+    return next((message[name] for name in THINKING if isinstance(message.get(name), str)), "")
+
+
+def block_of(answer: str, whole: str = "the whole program", *, ended: str = "", thought: str = "") -> str:
     """The one fenced block of an answer, which was asked to hold `whole`. Whatever else the answer says, that the program is right
-    too, is not read."""
+    too, is not read. `ended` is why it ended, by the server's word: without a whole block one that was cut is a `Cut`."""
+    try:
+        return _block_of(answer, whole)
+    except NoProgram:
+        if ended in CUTS:
+            raise Cut(ended, thought) from None
+        raise
+
+
+def _block_of(answer: str, whole: str) -> str:
     blocks: list[list[str]] = []
     fence = ""
     for line in answer.replace("\r\n", "\n").split("\n"):

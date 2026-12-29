@@ -4768,12 +4768,12 @@ async def _draft_tests(
     fault: Exception | None = None
     for _ in range(program_orders.DRAFTS_MAX):
         prompt = draft.prompt(last, fault)
-        last, _ended = await _whole_text(
+        last, ended = await _whole_text(
             owner, own, "program_tests", [ChatMessage(role="system", content=prompt.system), ChatMessage(role="user", content=prompt.user)],
             settings.llm_reasoning_effort_complex, settings.llm_temperature,
             program_orders.DRAFT_TOKENS + settings.llm_thinking_reserve_tokens_complex)
         try:
-            return draft.with_tests(last)
+            return draft.with_tests(last, ended.finish_reason)
         except program_orders.NOT_USABLE as exc:
             fault = exc
     return program_orders.no_tests(fault)

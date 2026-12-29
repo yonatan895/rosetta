@@ -2006,6 +2006,10 @@ def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_i
 def test_there_is_no_plan_with_tests_without_a_held_back_one_and_the_users_own_is_enough(tmp_path: Path) -> None:
     rig = Rig(tmp_path / "none", Script(*PLANS, second=[f"I cannot write {SECRET}."]))
     assert rig.play(new) == ["not_finished"] and tool_texts(rig)[1] == texts.NO_SECOND.format(start="RUN")
+    cut = Reply({"content": "", "reasoning_content": f"{SECRET} is"}, "length", answer_tokens=10)
+    rig = Rig(tmp_path / "cut", Script(*PLANS, PLANS[1], line(WHOLE, RUN), line(text="Done."), second=[cut]))
+    assert rig.play(new) == ["passed"] and tool_texts(rig)[1] == texts.SECOND_CUT and texts.SECOND_WAS_CUT in said(rig.order("result"))
+    assert [f"do not begin anew:\n{SECRET} is" in heard for heard in rig.model.heard] == [False, True] * 2 and SECRET not in "".join(rig.model.sent)
     own = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|{SECRET} 1\noutput:\n|REPORT KEYS\n|{SECRET} 1\n```"
     rig = Rig(tmp_path / "own", Script(*PLANS, line(WHOLE, RUN), line(text="Done.")))
     assert rig.play(lambda rig: rig.order("new", text=own, system="SYSA")) == ["passed"]

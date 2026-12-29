@@ -4876,3 +4876,10 @@ Nothing is removed from the extension surface.
 - These files are now the same in every bundle that has the same image. The reference docs hold no `.zip` any more.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 An answer that was cut is no failed program (decided 2026-12-29)
+
+- For [programs](agent.md#programs) and the tests of [goals](agent.md#goals): where the model reached the length limit, mostly while it still thought, it is asked again and goes on from
+  what it had thought. If that is cut too, the text names `LLM_THINKING_RESERVE_TOKENS_COMPLEX`. No limit has changed, and you do nothing.
+
+Nothing is removed from the extension surface.

@@ -88,7 +88,7 @@ SHORTER = texts.FROM_HERE.partition("{")[0]  # stands in the last message of a c
 class Script:
     """The model. Which line comes next follows from what it is sent, as with a real one: a request that is made again gets the same."""
 
-    def __init__(self, *lines: Mapping[str, Any] | Callable[[], Mapping[str, Any]], second: Sequence[str] = (SECOND,),
+    def __init__(self, *lines: Mapping[str, Any] | Callable[[], Mapping[str, Any]], second: Sequence[str | Reply] = (SECOND,),
                  note: str = "MY NOTE") -> None:
         self.lines, self.second, self.note = lines, list(second), note
         self.sent: list[str] = []  # in the conversation, not to the second writer
@@ -106,7 +106,8 @@ class Script:
     async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
         if not tools:
             self.heard.append(messages[-1]["content"])
-            return Reply({"content": self.second.pop(0) if len(self.second) > 1 else self.second[0]}, answer_tokens=10)
+            second = self.second.pop(0) if len(self.second) > 1 else self.second[0]
+            return Reply({"content": second}, answer_tokens=10) if isinstance(second, str) else second
         self.sent.append(json.dumps(messages))
         assert len(self.sent) < 300, "it is asked for ever"
         self.may.append(may_call)

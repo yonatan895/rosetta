@@ -329,10 +329,17 @@ def _new(rows: Sequence[Row], proposal: Proposal) -> list[str]:
     return [name for name in proposal.new_to_the_model("\n".join((users_words(rows), proposal.goal, *proposal.points))) if name not in read]
 
 
+def _not_new(rows: Sequence[Row], proposal: Proposal) -> list[str]:
+    """What is said where the model knows every test, and that the second writer was cut, where it was."""
+    if _new(rows, proposal):
+        return []
+    return [texts.NOT_NEW, *([texts.SECOND_WAS_CUT] if any(body["content"] == texts.SECOND_CUT for body in of(rows, "message")) else [])]
+
+
 def _result(out: Page, rows: Sequence[Row], proposal: Proposal, told: str, owns: bool) -> None:
     first = [texts.ONE_SYSTEM.format(system=proposal.system), texts.NOT_LOOKED_AT, *_left_out(rows), *_wishes(rows)]
     first += [texts.PART_NOT_COMPARED.format(name=case.test.name) for case in proposal.cases if case.test.not_compared]
-    first += [] if _new(rows, proposal) else [texts.NOT_NEW]
+    first += _not_new(rows, proposal)
     first += [texts.NEVER_STARTED.format(name=name) for name in _never_started(proposal, files(rows, proposal))]
     out.say(texts.NOT_TESTED, "\n".join(f"- {one}" for one in first))
     out.block("model", proposal.not_tested, texts.MODEL_SAYS_NOT_TESTED)
@@ -411,8 +418,8 @@ def _so_far(out: Page, rows: Sequence[Row], proposal: Proposal | None, state: st
     if proposal.cases:
         _tests(out, rows, proposal, owns)
         out.block("model", proposal.not_tested, texts.NOT_SHOWN)
-        if not _new(rows, proposal):
-            out.say(texts.NOT_NEW)
+        for one in _not_new(rows, proposal):
+            out.say(one)
     if stored and proposal.cases:
         out.block("form", "\n".join(_outcomes(rows, proposal)), texts.TESTS_NOW)
         failed = held_failures(found)

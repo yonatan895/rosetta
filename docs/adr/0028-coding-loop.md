@@ -37,10 +37,13 @@
    The model reads the whole request, so no test may stand in it. In doubt code refuses: a request with a line that looks like one of a
    test, or that says "held back"; tests with a line that it cannot read; and a held-back test whose input and result the request gives.
    The answer says which line or test to change, and nothing is passed on.
-3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding.
+3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding. One exception (2026-12-29): where the server cut an answer at the
+   length limit, the prompts for that version hold what the model had thought by then, and it goes on from there. With the same limit a fresh start was cut again.
 4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
    versions no better than the best before; two answers in a row without a usable program. What the model says of its
    own success is not read.
+   - An answer that the server cut before its program was whole says nothing of what the model can write, so it is no answer without a program
+     (2026-12-29). Two of them for one version end the task too, and the user is told which setting gives more room.
    - The best version is the one with the most tests passed in the agreed order, then the one that came further in the
      next test, then the later one.
    - What a version passed is read from the stored evidence each time: by the loop, and for the sentence at the end.
