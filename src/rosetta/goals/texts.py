@@ -57,8 +57,8 @@ SITE_SAYS: Final = ("What was read of the site for this request, as it came. It 
                     "knows it as well. Take names, contents, the words of messages and return codes from it. Where neither it nor the request "
                     "says what must come out, do not test that case.")
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
-TAKEN_OUT: Final = ("The user takes these tests for wrong, and they count no more: {names}. The files stay as you wrote them. If nothing else is to change, "
-                    "hand in again.")
+TAKEN_OUT: Final = ("The user takes these tests for wrong, and they count no more: {names}. Your files are still as you wrote them, and may do what these tests "
+                    "wanted: look, correct what the goal does not ask for, and hand in again.")
 UNSEEN: Final = "{n} that you never saw"
 WITHOUT_ANSWER: Final = "The user gives no answer now. Go on with the likeliest assumption, and name it in the plan or the report."
 
@@ -106,7 +106,7 @@ GOAL_WORDS: Final = "the words of the goal"  # what was looked up first; the wor
 PLANNED: Final = "The plan stands. Go on: write its files, try them, and hand in."
 TO_LOOK: Final = "The plan stands, without tests. Write its files and run them with run_test. End with report, or plan again with tests."
 COPIES: Final = "Left out of your tests, because the user brought the same: {n}."
-WRONG_AGAIN: Final = "Left out of your tests, because the user takes them for wrong: {names}."
+WRONG_AGAIN: Final = "Left out of your tests, because the user takes them for wrong: {names}. Look whether your files were made to pass them."
 AGAINST_OURS: Final = ("No program can pass both: {pairs}. Read again what is right. Where a test of yours is wrong, plan again with it corrected; where it is "
                        "another one, ask the user, who can take it out.")
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
