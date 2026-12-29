@@ -1214,6 +1214,7 @@ def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(deco
     decompiler.reply = _c_answer(verdict="differs", why="another value is stored", line=3, text="int report(void)\n{\n  p = \"PASSWORD=ZQ7\x1b\"\n}\n",
                                  marks=[f"mark {n}" for n in range(5)])
     text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": 40}, show="c", section="QTSTMAIN", offset="a")
+    assert "tool=zos_program_text target=QTST.LOAD(QTSTPGM)" in text
     (query, body), = decompiler.seen
     assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 38 and "section" not in query
     assert ebcdic("ZQ7") not in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
@@ -1234,6 +1235,9 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
     assert "a program object (format 4)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
     assert "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
+    decompiler.reply = _c_answer(text="x = 1;\n" * 40_000)
+    long, result, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="4A")
+    assert program_c.CUT in long and len(long) < 140_000 and result["structuredContent"] == {"truncated": True}
     overview, _, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over)
     assert "was not read: it is a program object of format 4" in overview and "show c gives its functions as C" in overview
 
@@ -1251,7 +1255,7 @@ def test_what_no_c_compiler_made_is_not_sent(asked: dict[str, str], why: str, de
     ((202, {"state": "running", "phase": "analysis", "seconds": 3}), "is not ready: the decompiler is still at work on it after 1 seconds"),
     *(((422, {"error": code}), why) for code, why in program_c.WHY.items()),
     ((401, {"error": "SECRET WORDS"}), program_c.NO_ANSWER), ((200, b"[]"), program_c.NO_ANSWER), ((200, {"functions": 7}), program_c.NO_ANSWER),
-    ((200, b" " * (program_c.ANSWER_MAX + 1)), program_c.NO_ANSWER), (None, program_c.NO_ANSWER),
+    ((200, json.dumps(_c_answer()[1]).encode() + b" " * program_c.ANSWER_MAX), program_c.NO_ANSWER), (None, program_c.NO_ANSWER),
 ], ids=lambda one: str(one[0]) if isinstance(one, tuple) else "" if one else "down")
 def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: str, decompiler: SimpleNamespace, capfd) -> None:
     decompiler.reply = reply
