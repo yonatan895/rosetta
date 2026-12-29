@@ -21,10 +21,12 @@ def problem() -> str:
         found = None
     except Exception as error:  # noqa: BLE001 — whatever stops this request stops a sign-in
         said = str(error)
-        if "local issuer certificate" in said or "self-signed certificate" in said:
+        if "issuer certificate" in said or "self-signed certificate" in said:
             return CA
-        if "CERTIFICATE_VERIFY_FAILED" in said:
+        if "has expired" in said or "not valid for" in said:
             return "the certificate of the identity provider is not valid: it has expired, or it is for another name"
+        if "certificate verify failed: " in said:  # the client's own reason; only a wrong name, told above, holds an address
+            return "the certificate of the identity provider is not accepted: " + said.split("certificate verify failed: ")[1].split(" (_ssl")[0]
         return f"no answer from the address in OPENWEBUI_OIDC_PROVIDER_URL ({type(error).__name__})"
     if not isinstance(found, dict) or not found.get("authorization_endpoint"):
         return "the address in OPENWEBUI_OIDC_PROVIDER_URL is not the discovery page of an identity provider"

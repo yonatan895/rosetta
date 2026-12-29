@@ -78,7 +78,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequ
 srv.RequestHandlerClass.do_GET = lambda h: (h.send_response(404 if h.path == "/gone" else 200), h.end_headers(),
                                             h.wfile.write(b'{"authorization_endpoint": "x"}' if h.path == "/idp" else b"<html>"))
 srv.RequestHandlerClass.log_message = lambda *a: None
-c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/probe/leaf.crt", "/probe/leaf.key")
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.set_ciphers("DEFAULT@SECLEVEL=0"); c.load_cert_chain("/probe/leaf.crt", "/probe/leaf.key")
 srv.socket = c.wrap_socket(srv.socket, server_side=True)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 url = f"https://localhost:{srv.server_address[1]}/"
@@ -142,6 +142,26 @@ def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_wor
     untrusted = _in_image(image, "-I", "/probe/probe.py", mounts=[(probe, "/probe", "ro")])
     assert untrusted.returncode != 0 and "httpx 200" not in untrusted.stdout
     assert untrusted.stdout.startswith("sign-in idp 1 FAIL: ") and "Set OPENWEBUI_IDP_CA_FILE" in untrusted.stdout
+
+    # A valid certificate below an issuing CA, of which the file holds that CA without its root; then a key too short.
+    (tmp_path / "ca.cnf").write_text("basicConstraints=critical,CA:TRUE\n")
+    for name, bits, issuer, ext in (("issuing", 2048, "idp-root", tmp_path / "ca.cnf"), ("leaf", 2048, "issuing", probe / "ext.cnf"),
+                                    ("short", 1024, "idp-root", probe / "ext.cnf")):
+        subprocess.run(["openssl", "req", "-newkey", f"rsa:{bits}", "-nodes", "-subj", f"/CN={name}",
+                        "-keyout", str(tmp_path / f"{name}.key"), "-out", str(tmp_path / f"{name}.csr")], check=True, capture_output=True)
+        subprocess.run(["openssl", "x509", "-req", "-in", str(tmp_path / f"{name}.csr"), "-CA", str(tmp_path / f"{issuer}.crt"),
+                        "-CAkey", str(tmp_path / f"{issuer}.key"), "-CAcreateserial", "-days", "1", "-extfile", str(ext),
+                        "-out", str(tmp_path / f"{name}.crt")], check=True, capture_output=True)
+    for trusts, serves, told in (("issuing", "leaf", "Set OPENWEBUI_IDP_CA_FILE"), ("idp-root", "short", "is not accepted: EE certificate key too weak")):
+        (ca_dir / "ca.crt").write_text((tmp_path / f"{trusts}.crt").read_text())
+        made = _in_image(image, "-I", script, mounts=mounts)
+        assert made.returncode == 0, made.stderr
+        for kind in ("crt", "key"):
+            (probe / f"leaf.{kind}").write_text((tmp_path / f"{serves}.{kind}").read_text())
+        ran = _in_image(image, "-I", "/probe/probe.py", mounts=[(probe, "/probe", "ro"), (trust, "/etc/rosetta/ca-trust", "ro")],
+                        env=["SSL_CERT_FILE=/etc/rosetta/ca-trust/ca-bundle.crt"])
+        first = ran.stdout.splitlines()[0]
+        assert first.startswith("sign-in idp 1 FAIL: ") and told in first and "expired" not in first, ran.stdout + ran.stderr[-400:]
 
 
 ROLE_PROBE = """

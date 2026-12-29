@@ -1411,7 +1411,7 @@ client.
    - `roles` for everybody, a custom rule: `=> issue(Type = "roles", Value = "signed-in");`
    - `roles` for one AD group each, "Send Group Membership as a Claim" with a value of the allowed list
      (`docs-user`) or of the admin list (`docs-admin`).
-4. *CA.* Export the one that issued the AD FS certificate as PEM, for `OPENWEBUI_IDP_CA_FILE`.
+4. *CA.* Export the one that issued the AD FS certificate as PEM, for `OPENWEBUI_IDP_CA_FILE`, with every CA above it up to the root.
 5. *Egress.* `OPENWEBUI_IDP_EGRESS_CIDRS` takes the IPv4 addresses that `<adfs-host>` has from inside the
    cluster.
 6. *Verify.* From the bastion fetch `https://<adfs-host>/adfs/.well-known/openid-configuration` with

@@ -365,7 +365,7 @@ def check_config(
         warnings.append(
             "OPENWEBUI_IDP_CA_FILE is empty, so Open WebUI trusts only public CAs at sign-in. If a CA of your own issued the "
             "certificate of the identity provider (OPENWEBUI_OIDC_PROVIDER_URL), nobody can sign in: set the key to a PEM file "
-            "with that CA. A CA in GATEWAY_CA_CONFIGMAP does not count here")
+            "with that CA (root and intermediates). A CA in GATEWAY_CA_CONFIGMAP does not count here")
 
     # 8. Keys that are set and change nothing (docs/deploy.md#no-effect)
     warnings += operator_keys.keys_without_effect(values)
