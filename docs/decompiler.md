@@ -134,7 +134,7 @@ The other commands are called the same way. Each prints one screen and ends with
 | limits, options of the analysis and of the decompiler | `settings.json`: `limits`, `analysis` (Ghidra's names of its options), `decompiler`; names, ranges and defaults stand in `LIMITS` and `DECOMPILER` of `src/rosetta/decompiler/profile.py` |
 
 1. Lay a program that shows the fault into `FOLDER/programs`, so that the regression keeps it. A load module needs its directory entry before it, behind the 12 octets `ZOSPDS21`, 0001 and its length; without
-   that its start and its mode are assumed.
+   that its start and its mode are assumed. A copy of a program object can leave out its empty pages: such a file is `damaged` here, while Rosetta puts the pages back before it asks the service.
 2. `check` it, and read the C and the reason. Change one thing. `build`, `check`, `compare`.
 3. Go on only when something is better and nothing is lost. Else `undo`.
 
