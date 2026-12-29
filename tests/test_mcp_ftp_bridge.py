@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ftplib
+import functools
 import io
 import itertools
 import json
@@ -1532,9 +1533,15 @@ def _sweep_offsets(start: int, end: int) -> list[int]:
     return [*range(start - 3, start + edge), *range(start + edge, end - edge, 997), *range(end - edge, end + 3)]
 
 
+# A sweep reads the same head and, from most cuts on, the same rest: what is screened of a text follows from the text.
+_SCREENED_ONCE = {name: functools.lru_cache(1024)(getattr(bridge, name)) for name in ("_normalize_zos_text", "_redact_zos_text", "neutralize_observation_lines")}
+
+
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("family", list(_B1_PAIRS))
-def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str, eol: bytes) -> None:
+def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str, eol: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, once in _SCREENED_ONCE.items():
+        monkeypatch.setattr(bridge, name, once)
     # Evicted reads cut where the ring starts (built directly, so exact), contiguous
     # reads at H; the kept tail must be a line suffix of the whole-file screened text.
     pair = _B1_PAIRS[family].replace(b"\n", eol) + eol

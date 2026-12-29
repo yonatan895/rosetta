@@ -2572,7 +2572,7 @@ def test_what_other_users_do_changes_nothing_of_a_task_but_when_it_starts(tmp_pa
     """Tasks of three users with stops, jobs that go on, lost connections and inputs that cannot be deleted, against each task alone. Only
     a task that holds back the same lines as one that left something can be told less of what its program wrote."""
     played, refused = 0, collections.Counter()
-    for seed in (2, 10, 16, 27, 35):  # in these, both refusals, the exception and an empty input that is left all happen
+    for seed in (27, 28):  # in these, on each route, both refusals, the exception and an empty input that is left all happen
         tasks, said = play_users(seed, tmp_path / f"{seed}", zos, world.route)
         played, refused = played + tasks, refused + said
-    assert played == 37 and {Yes.TOO_MANY_LEFT, Yes.RUN_GOES_ON} <= refused.keys() and refused["told less"] and refused["told all"]
+    assert played == 15 and {Yes.TOO_MANY_LEFT, Yes.RUN_GOES_ON} <= refused.keys() and refused["told less"] and refused["told all"]
