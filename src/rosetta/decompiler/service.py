@@ -37,7 +37,8 @@ OWN_BYTES: Final = 450 << 20  # this process with bodies and results, and what a
 WAIT_MAX_S: Final = 60
 ANSWER_CHARS: Final = 400_000  # of one function
 LIST_MAX: Final = 2000
-CONNECTIONS, BODIES = 16, 4
+BODIES: Final = 4  # requests with a program at one time
+START_S: Final = 120.0  # an engine that is not ready by then never will be
 HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
 AMODE = {"24": 0, "31": 2, "64": 1, "any": 3}
 
@@ -114,7 +115,10 @@ class Service:
     def _start(self) -> bool:
         began = time.monotonic()
         self.engine = Engine(self.home, self.folder, warm=True)
+        late = threading.Timer(START_S, self.engine.end)
+        late.start()
         ready = next(self.engine.events(), {}).get("event") == "ready"
+        late.cancel()
         with self.changed:
             self.ready = ready
             self.changed.notify_all()
@@ -127,7 +131,7 @@ class Service:
                 assert self.engine
                 self.engine.end()
                 if not self.closing:
-                    time.sleep(5)
+                    time.sleep(20 * self.tick)
                 continue
             with self.changed:
                 self.changed.wait_for(lambda: self.job is not None or self.closing)

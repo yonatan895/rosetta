@@ -209,6 +209,13 @@ def test_engine_that_died_while_nobody_asked_is_nobodys_fault(client):
     assert c.ask(program(), function="main")[0] == 200
 
 
+def test_engine_that_never_gets_ready_gives_way_to_another(client, monkeypatch):
+    commands, real = [], Home.command
+    monkeypatch.setattr(service, "START_S", 0.3)
+    monkeypatch.setattr(Home, "command", lambda *a: commands.append(1) or ([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)"] if len(commands) == 1 else real(*a)))
+    assert client().ask(program(), function="main")[0] == 200
+
+
 def test_log_holds_no_name_and_no_text_of_a_program(client, capfd):
     c = client()
     c.ask(program(), function="main")
