@@ -109,6 +109,7 @@ from rosetta.agent.answer_tools import (
     carries_source_observation,
     read_bound,
     run_tool_research,
+    systems_said,
     without_excerpts,
 )
 from rosetta.agent.chat_turn import (
@@ -124,6 +125,7 @@ from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
 from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
+from rosetta.agent.elsewhere import logon_refused, missed
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -152,6 +154,7 @@ from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    ZosObservation,
     audit_call,
     cut_short_read,
     docs_question_target,
@@ -1327,7 +1330,9 @@ async def _attach_zos_observation(
     gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here. At a site
     with several z/OS systems the read goes to the one system the turn is about; with several or none it is
     not made: an ordinary answer then opens with the question which system is meant, and a tool-research
-    turn leaves the choice among several to its planner."""
+    turn leaves the choice among several to its planner. Where the question names no system, an ordinary answer
+    looks for what it does not find on the user's others too, one after the other until one has it; a
+    tool-research turn does so itself (`run_tool_research`)."""
     settings, tag = _settings_of(facts.model), facts.tools.tag
     if tag is None or not _permitted(owner, facts.groups, "zos", tag):
         return
@@ -1341,47 +1346,67 @@ async def _attach_zos_observation(
         # the Hebrew shapes on): once per read, in a worker thread like the read itself.
         systems, question = await asyncio.to_thread(_turn_systems, owner, core_input, facts, question)
         target = await asyncio.to_thread(docs_question_target, question, settings=settings)
-        if systems is not None and not systems.only:
+        if systems is not None and not systems.first:
             if target is not None:
                 systems.wanted = True
                 if step is None:
                     core_input.answer_notice = "\n\n".join(filter(None, (core_input.answer_notice, systems.question())))
             return
-        system = systems.only if systems is not None else ""
-        target = target and on_system(system, target)
-        system = systems.place(system) if systems is not None else ""
         say = on_step if target is not None else None
+
+        async def read_on(system: str, timeout_s: float | None, further: bool = False) -> ZosObservation | None:
+            there = target and on_system(system, target)
+            place = systems.place(system) if systems is not None else ""
+            with (use_span(owner.span, end_on_exit=False),
+                  owner.reads.one("dataset_read", there, asked=there is not None) as listed,
+                  turn_record.tool_call("dataset_read", step=step, active=there is not None)
+                  as recorded):
+                # An ordinary turn makes the call exactly as before tool research existed.
+                observe = observe_docs_question if step is None and timeout_s is None else partial(
+                    observe_docs_question, step=step, timeout_s=timeout_s)
+                observe = partial(observe, system=place) if place else observe
+                observe = partial(observe, further=True) if further else observe
+                reading = asyncio.to_thread(
+                    observe, settings, zowe_mcp, owner.request.state.request_id, question, tag,
+                )
+                if timeout_s is None:
+                    observation = await reading
+                else:
+                    try:
+                        async with asyncio.timeout(timeout_s):
+                            observation = await reading
+                    except TimeoutError:
+                        observation = None if there is None else cut_short_read(there)
+                if observation is not None:
+                    recorded.observed(observation)
+                    listed(observation)
+                return observation
+
         if say is not None:
             say("read", "started")
-        with (use_span(owner.span, end_on_exit=False),
-              owner.reads.one("dataset_read", target, asked=target is not None) as listed,
-              turn_record.tool_call("dataset_read", step=step, active=target is not None)
-              as recorded):
-            # An ordinary turn makes the call exactly as before tool research existed.
-            observe = observe_docs_question if step is None and timeout_s is None else partial(
-                observe_docs_question, step=step, timeout_s=timeout_s)
-            observe = partial(observe, system=system) if system else observe
-            reading = asyncio.to_thread(
-                observe, settings, zowe_mcp, owner.request.state.request_id, question, tag,
-            )
-            if timeout_s is None:
-                observation = await reading
-            else:
-                try:
-                    async with asyncio.timeout(timeout_s):
-                        observation = await reading
-                except TimeoutError:
-                    observation = None if target is None else cut_short_read(target)
-            if observation is not None:
-                recorded.observed(observation)
-                listed(observation)
+        first = systems.first if systems is not None else ""
+        observation = await read_on(first, timeout_s)
+        made = [] if observation is None else [observation]
+        if step is None and systems is not None and systems.open and any(map(missed, made)):
+            for system in systems.others(first):
+                if logon_refused(made) or (left := read_bound(settings, owner.remaining)) <= 0:
+                    break
+                if (look := await read_on(system, left, further=True)) is not None:
+                    made.append(look)
+                    if look.has_content:
+                        observation = look
+                        break
         if say is not None:
             say("read", "done")
         if observation is not None:
             owner.live_read = True
             core_input.zos = observation
             if systems is not None:
-                core_input.system_note = systems.closing([observation.target])
+                # The answer itself states one read; the others stand here, as a ledger states them.
+                looked_for = [SourceRead(one.tool, one.target, shown=one.target) for one in made if systems.open]
+                core_input.system_note = "\n\n".join(filter(None, (
+                    *(one.ledger_line() for one in made if one is not observation),
+                    systems_said(systems, made, looked_for=looked_for)[1])))
 
 
 async def _attach_tool_research(

@@ -29,13 +29,15 @@ class SourceRead:
     takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
     where that is nothing. `system` is the z/OS system it goes to, at a site with several, by its name in the
-    systems file (rosetta/zos_systems.py) once a connector gets it."""
+    systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look on a system that nobody
+    asked for (agent/elsewhere.py), of which that connector is told."""
 
     tool: str
     key: str
     sent: Mapping[str, Any] = field(default_factory=dict, compare=False)
     shown: str = field(default="", compare=False)
     system: str = field(default="", compare=False)
+    further: bool = field(default=False, compare=False)
 
     def on(self, system: str) -> SourceRead:
         """This request of a z/OS tool on a system, which its key and its name then carry, without an account."""

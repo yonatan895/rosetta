@@ -159,7 +159,8 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
             line = obs.ledger_line(omitted)  # type: ignore[union-attr]
             assert _parse(line) == _fields(obs, omitted), line
     # The same lines numbered under the ledger's header, in call order, among the searches, GitLab
-    # lists and the stop sentence the list never takes; a GitLab read without text names no target.
+    # lists and the stop sentence the list never takes; a GitLab read without text names no target, and a
+    # look that its system did not make is no read.
     calls = [obs for obs, _ in made]
     cuts = [omitted for obs, omitted in made if obs.has_content]  # type: ignore[attr-defined]
     for start in range(0, len(calls), 12):
@@ -171,7 +172,7 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
                     GitLabComments("list_issue_notes", "project=grp/proj issue=12", "complete", None, _AT, "x", 1, rows=1)]
         text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0, 0))
         want = [_fields(obs, c) for obs, c in made[start:start + 12]
-                if not (isinstance(obs, GitLabObservation) and not obs.has_content)]
+                if not (isinstance(obs, GitLabObservation) and not obs.has_content) and obs.code != "not_asked"]  # type: ignore[attr-defined]
         assert _answer(text + "\n\nThe answer.") == want
     assert cuts  # the shapes above include cut reads
 

@@ -843,8 +843,8 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
 {{- /* What each source may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
-{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
-{{- $also := dict "smf30" "subtype_value, good_code, job_number" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
+{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "" "system" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
+{{- $also := dict "smf30" "subtype_value, good_code, job_number, system" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- $allowed := $backend.allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}
