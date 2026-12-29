@@ -56,7 +56,8 @@ public final class Engine {
         event("{\"event\":\"ready\",\"ms\":" + (System.nanoTime() - t0) / 1000000 + "}");
         DataInputStream in = new DataInputStream(System.in); byte[] p; try { p = new byte[in.readInt()]; in.readFully(p); } catch (EOFException e) { return; }
         Engine e = new Engine(set, a[4].equals("workbench"), threads); Thread t = new Thread(() -> { try { while (true) e.asked.addFirst(in.readInt()); } catch (IOException x) { /* nobody asks any more */ } }); t.setDaemon(true); t.start();
-        try { e.program(p, folder.resolve("p")); event("{\"event\":\"end\"}"); } catch (Ends x) { event("{\"event\":\"error\",\"code\":\"" + x.code + "\"}"); }
+        String code = null; try { e.program(p, folder.resolve("p")); } catch (Ends x) { code = x.code; } catch (Throwable x) { code = "damaged"; } // whatever fails here fails on this program
+        event(code == null ? "{\"event\":\"end\"}" : "{\"event\":\"error\",\"code\":\"" + code + "\"}");
         Runtime.getRuntime().halt(0);
     }
 
@@ -79,7 +80,7 @@ public final class Engine {
     }
     /** the C of the functions, null where none was got; which were tried; which have their verdict */
     private String[] texts; private boolean[] tried, judged;
-    private void text(Export x, List<Function> l, int i) { if (tried[i]) return; tried[i] = true; texts[i] = x.text(l.get(i)); event("{\"event\":\"text\",\"i\":" + i + ",\"text\":" + Export.q(texts[i]) + "}"); }
+    private void text(Export x, List<Function> l, int i) { if (tried[i]) return; tried[i] = true; try { texts[i] = x.text(l.get(i)); } catch (RuntimeException | StackOverflowError | LinkageError e) { /* of this function there is no text */ } event("{\"event\":\"text\",\"i\":" + i + ",\"text\":" + Export.q(texts[i]) + "}"); }
     private static boolean ours(MemoryBlock b) { return b.isLoaded() && !b.isOverlay() && !b.getName().equals("MACHINE") && !b.getName().equals("EXTERNAL"); }
     private static long phase(String n, long t) { long now = System.nanoTime(); event("{\"event\":\"phase\",\"name\":\"" + n + "\",\"ms\":" + (now - t) / 1000000 + "}"); return now; }
 

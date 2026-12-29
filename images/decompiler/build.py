@@ -6,6 +6,10 @@ ARCHIVES holds the two archives of pins.txt as their makers publish them. Nothin
 Ghidra that an engine without a window needs, a Java runtime of the modules that they need, the add-on, the checker and
 our engine compiled from the sources beside this file, and the profile of the image.
 
+    python3 images/decompiler/build.py fetch ARCHIVES
+
+gets the two archives from their makers, on the connected host only.
+
     python3 images/decompiler/build.py engine
 
 writes src/rosetta/decompiler/ENGINE, the digest of all that decides about a text, a verdict or a seal. A profile is made
@@ -17,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -49,14 +54,19 @@ def engine(source: Path, package: Path) -> str:
     return hashlib.sha256("".join(f"{d}  {n}\n" for n, d in sorted(names.items())).encode()).hexdigest()
 
 
-def archives(where: Path, source: Path) -> dict[str, Path]:
+def archives(where: Path, source: Path, fetch: bool = False) -> dict[str, Path]:
     found = {}
     for line in (source / "pins.txt").read_text().splitlines():
         if line and line[0] != "#":
             name, _, digest, address = line.split()
             f = where / address.rsplit("/", 1)[1]
+            if fetch and not f.exists():
+                part = f.with_name(f.name + ".part")
+                with urllib.request.urlopen(address, timeout=60) as r, part.open("wb") as w:
+                    shutil.copyfileobj(r, w)
+                part.rename(f)
             if sha(f) != digest:
-                raise SystemExit(f"{f.name} is not the archive of pins.txt")
+                raise SystemExit(f"{f} is not the archive of pins.txt")
             found[name] = f
     return found
 
@@ -93,8 +103,12 @@ def ghidra(archive: Path, work: Path, out: Path) -> None:
 
 
 def main(a: list[str]) -> int:
+    here = Path(__file__).resolve().parent
+    if len(a) == 2 and a[0] == "fetch":
+        Path(a[1]).mkdir(parents=True, exist_ok=True)
+        archives(Path(a[1]), here, fetch=True)
+        return 0
     if a == ["engine"]:
-        here = Path(__file__).resolve().parent
         package = here.parents[1] / "src/rosetta/decompiler"
         (package / "ENGINE").write_text(engine(here, package) + "\n")
         return 0
