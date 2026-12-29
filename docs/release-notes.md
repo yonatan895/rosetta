@@ -4868,3 +4868,10 @@ Nothing is removed from the extension surface.
   check. It now tells [which offset means which](agent.md#program-reader), and shows the fields of both. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 An answer that was cut is no failed program (proposed 2026-12-29)
+
+- For [programs](agent.md#programs) and the tests of [goals](agent.md#goals): where the model reached the length limit, mostly while it still thought, it is asked again and goes on from
+  what it had thought. If that is cut too, the text names `LLM_THINKING_RESERVE_TOKENS_COMPLEX`. No limit has changed, and you do nothing.
+
+Nothing is removed from the extension surface.
