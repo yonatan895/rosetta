@@ -324,7 +324,7 @@ class Reads:
         sources, source = self.sources, SOURCE_TOOLS[asked.tool]
         async with sources.place(source):
             return await read_live(
-                sources.settings, sources.clients, asked, self._owner(), request_id=self.task, step=int(call[1:]),
+                sources.settings, sources.clients, asked, self._owner(), said=(), request_id=self.task, step=int(call[1:]),  # it names its system itself
                 timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=most if source == "gitlab" else self.limits.one_result)
 
     async def _once(self, asked: SourceRead, args: Mapping[str, Any], look: LinesWanted | None, fresh: bool, call: str, source: str, system: str, most: int,

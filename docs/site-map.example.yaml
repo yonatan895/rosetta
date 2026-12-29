@@ -20,6 +20,7 @@ default_system: SYSA
 # Kinds of library. The order is the search order: the first that holds a member is the one in use.
 # In `members` a lower-case x stands for one character. When a model asks for the library a manual
 # names, yours is read: SYS1.<KIND> always counts as such a name, others go into `manual_names`.
+# At a kind of load library `sources: [cobol, assembler]` names the kinds that hold the sources of its programs.
 roles:
   parmlib:
     other_names: [parameter library]

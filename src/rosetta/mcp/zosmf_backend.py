@@ -82,7 +82,7 @@ _END_WORDS: Final = frozenset({"CANCELED", "CONV ABEND", "CONV ERROR", "JCL ERRO
 # Every field that is read of any answer. All others are dropped while the answer is parsed.
 _FIELDS: Final = frozenset({
     "items", "moreRows", "returnedRows", "totalRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
-    "member", "m4date", "mtime", "cnorc", "amode", "rmode",
+    "member", "m4date", "mtime", "cnorc", "amode", "rmode", "alias-of",
     "jobname", "jobid", "owner", "status", "retcode", "id", "stepname", "procstep", "ddname", "byte-count", "record-count",
     "step-data", "step-name", "completion",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
@@ -458,9 +458,9 @@ class ZosmfSession:
                 unread += 1
                 continue
             load = load or "amode" in item or "rmode" in item  # only a library of programs has them
-            changed, lines = f"{item.get('m4date')} {item.get('mtime')}", item.get("cnorc")
+            changed, lines, alias = f"{item.get('m4date')} {item.get('mtime')}", item.get("cnorc"), _text(item, "alias-of")
             known = re.fullmatch(r"\d{4}/\d\d/\d\d \d\d:\d\d", changed, re.ASCII) is not None
-            rows.append(MemberRow(name, changed if known else None, lines if known and type(lines) is int else None))
+            rows.append(MemberRow(name, changed if known else None, lines if known and type(lines) is int else None, alias if _MEMBER.fullmatch(alias) else None))
         total = len(items) + (unread - (len(items) - len(rows)))
         if not rows:
             return MemberListing("unrecognized" if unread else "empty", (), total, unread, more)

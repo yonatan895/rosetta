@@ -22,7 +22,6 @@ from rosetta import limits
 from rosetta.agent.live_state import (
     NAME_REFUSED,
     NOT_CATALOGED_TEXT,
-    exact_dataset_name,
     member_prefix,
 )
 from rosetta.agent.source_result import SourceRead, age_text
@@ -32,7 +31,14 @@ from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.tool_names import JAVA_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, names_apart, on_system, split_system
+from rosetta.zos_names import (
+    MVS_MEMBER,
+    MVS_QUALIFIER,
+    exact_dataset_name,
+    names_apart,
+    on_system,
+    split_system,
+)
 from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
@@ -115,10 +121,6 @@ NONE_CLOSE: Final = " The site gives no close name that is left to try."
 _NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(MEMBER)."
 # Of the program reader (ADR-0030), PROPOSED 2026-12-26, PENDING THE MAINTAINER.
 PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
-    "program_object": (
-        "it is a program object, whose layout is not published, so it was not read. Look for its source or its compile "
-        "listing. Else the answer can say that AMBLIST lists it, which a person has to run."
-    ),
     "not_a_program": (
         "it is not a load module. The load library stands in the job's STEPLIB or JOBLIB; a library of source, JCL or object "
         "decks is not one. dataset_read reads text."
@@ -518,7 +520,7 @@ class Guidance:
             meant: tuple[System, ...] = tuple(one for one in turn.site.systems if one.name in turn.systems)
             self._why = "named" if turn.why in ("library", "only") else turn.why
         else:
-            meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+            meant, self._why = self.map.meant(said) if self.map else ((), "unclear")
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(names_apart(said[-1]).upper())
@@ -550,19 +552,6 @@ class Guidance:
                 self._wanted.append(name)
 
     # ---- the site map ----
-
-    @staticmethod
-    def _meant(site: SiteMap, said: Sequence[str]) -> tuple[tuple[System, ...], str]:
-        """The systems the turn is about and why: those the question names, else those of the user's
-        last message that names any (an answer or an excerpt never decides), else the site's default.
-        None when that message seems to name a system the map does not have, or without a default."""
-        for back, text in enumerate(reversed(said)):
-            if named := site.named_systems((text,)):
-                return named, "earlier" if back else "named"
-            if site.seems_unknown((text,)):
-                return (), "unknown"
-        default = site.default()
-        return ((default,), "default") if default else ((), "unclear")
 
     def systems(self) -> tuple[System, ...]:
         return self._systems
@@ -747,9 +736,10 @@ class Guidance:
         nor a read gives (`named` in `written`). Either becomes the first library of the site's order
         not yet tried for that member. So does a library of the map that no excerpt names while an
         earlier one of its order was not tried and none held the member (`made`). Every other request
-        is returned as it came. With the search inside a data set offered, one name keeps the first
+        is returned as it came, and so is a member list of such a library: what another one holds
+        says nothing of it. With the search inside a data set offered, one member keeps the first
         place it was given for the whole turn, whichever tool asks, until a call showed that it is not
-        there (`_missed`); a query to the manuals gives no place. `system` is the one the request goes to, at a
+        there (`_missed`); a list and a query to the manuals give no place. `system` is the one the request goes to, at a
         site with several connectors: only its libraries and what was tried there count."""
         content = action.tool in _CONTENT_TOOLS
         key = TOOLS[action.tool or ""].names if content or action.tool == "member_list" else None
@@ -772,6 +762,9 @@ class Guidance:
         if role is None:
             return action, ""
         self._kinds.append(role.name)
+        if not (content or match or role.example(library)):
+            return action, ""
+        one_place = self._one_place and content
         prefix = member_prefix((action.args or {}).get("prefix")) or ""
 
         def called(one: str) -> str:
@@ -784,9 +777,9 @@ class Guidance:
         meant = here if system else self.systems()
         asked_as = on_system(system, name)
 
-        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if self._one_place
+        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if one_place
                  else {one.key for one in asked})
-        gone = self._missed(made) if self._one_place else tried
+        gone = self._missed(made) if one_place else tried
         kept = asked_as in self._given
         own = self._own(role, member)
         if library in own:
@@ -794,7 +787,7 @@ class Guidance:
         left = [one for one in own if target(one) not in (gone if match or kept else tried)]
         if left or (own and match):
             mine = (left or own)[0]
-            if self._one_place and not match:
+            if one_place and not match:
                 self._given.add(asked_as)
             return replace(action, args={
                 **(action.args or {}), key: called(mine) if content else mine}), ""
@@ -821,7 +814,7 @@ class Guidance:
         value = called(placed) if content else placed
         if not match and placed != library:
             self._moved[target(placed)] = name
-            if self._one_place:
+            if one_place:
                 self._given.add(asked_as)
         return replace(action, args={**(action.args or {}), key: value}), ""
 

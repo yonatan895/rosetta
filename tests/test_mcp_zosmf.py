@@ -126,7 +126,7 @@ class _Ftp(FakeFTP):
             raise ftplib.error_perm("550 No members found.")
         if ds.recfm == "U":
             return [" Name      Size     TTR   Alias-of AC --------- Attributes --------- Amode Rmode",
-                    *(f"{m:<8} 000008   000012          00 FO           RN RU            31    ANY" for m in names)]
+                    *(f"{m:<8} 000008   000012 {ds.members[m].alias_of:<8} 00 FO           RN RU            31    ANY" for m in names)]
         rows = []
         for m in names:
             changed, size = ds.members[m].changed, len(ds.members[m].records)
@@ -224,10 +224,10 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
         "Offset 12 of the program is QTSTMAIN+12.", ">>  000C AP    D001C(4),D0020(3)")),
     "program that is none": ({"library": "PROD.LOAD", "member": "PGM1"}, ("not_a_program: ",)),
     "program not there": ({"library": "PROD.LOAD", "member": "NOPE"}, (GONE,)),
-    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("program_object: ",)),
-    # Two programs and two lists in one session; the second library is searched and does not have it.
+    "program of a program library": ({"library": "PROD.LOAD.OBJECTS", "member": "QTSTPGM"}, ("a program object (format 2) of 106 bytes",)),
+    # Two programs, the second by its alias, and two lists in one session; the second library is searched and does not have it.
     "program, the call map": ({"library": "PROD.LOAD", "member": "QTSTPGM", "libraries": ["PROD.LOAD.OBJECTS"]}, (
-        "CALL QTSTSUB, left open, at QTSTMAIN+000A ? -> 2", "2. QTSTSUB in PROD.LOAD, called by 1 ?.")),
+        "CALL QTSTSUB, left open, at QTSTMAIN+000A ? -> 2", "2. QTSTREAL in PROD.LOAD, called by 1 ?.")),
     "Java class, the line that failed": ({"path": CLASS_FILE, "line": 212}, ("Line 212 of PayRun.java", "     8 invokeinterface java.util.Map.get(")),
     "Java class not there": ({"path": "/u/pay/None.class"}, (GONE,)),
     "Java class refused": ({"path": SECRET_FILE}, (GONE,)),

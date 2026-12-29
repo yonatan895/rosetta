@@ -14,11 +14,10 @@ import re
 from collections.abc import Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
-from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.script_check import _JCL_OPERATIONS, _operand_end, _words
-from rosetta.zos_names import MVS_MEMBER
+from rosetta.zos_names import MVS_MEMBER, exact_dataset_name
 
 What = Literal["jcl", "procedure", "load", "ieasys", "rexx", "other"]
 # The closed reasons a name is not followed for. {detail} is a name in z/OS form. Approved 2026-12-24.
@@ -44,24 +43,64 @@ NOT_FOLLOWED: Final[Mapping[str, str]] = MappingProxyType({
     "form": "it is not a complete z/OS name",
     "suffix": "it is no member suffix of two characters",
     "statement": "the statement is not complete or not known",
+    "ended": "it stands behind the null statement (//) of line {detail}, so z/OS ignores it",
     "dynamic": "the name is made when the REXX runs",
     "program": "the source of a program is not followed",
     "data_set": "it is a data set without a member",
     "parameter": "no member is known for this parameter",
 })
+OPEN_END: Final = "the system's own libraries, which are not known here, were not searched"
+# Why a step can be another one than it is told here.
+UNREAD: Final = "{what} was not read in full and may change it"
+REST: Final = "only the first part of {member} was read, and the rest can change it"
 # Reasons that are the rule and no gap: stated in one line each, not one by one.
 BY_RULE: Final = frozenset({"program", "data_set", "parameter"})
 # Statements one follow call reads, in-stream procedures counted at each call: a bound on work.
 STATEMENTS_MAX: Final = 20000
 SYMBOL_CHARS_MAX: Final = 255  # as z/OS
 NESTED_MAX: Final = 15  # in-stream procedures that call each other, as z/OS
+_NULL: Final = "//"  # the operation of a null statement
+_JES: Final = "JES"  # of one for JES or a scheduler that can change a step
+_DECIDE: Final = ("COND", "RESTART", "TYPRUN")  # operands of JOB that decide whether a step runs
+
+# The forms of JCL that are carried out (ADR-0033, decision 7): what a step is put together from, and what changes nothing of its program, its
+# libraries, its PARM, its data sets or whether it runs. Each other one, also one that nobody thought of, is told at the step that it can change.
+ODD: Final = "not worked out: "
+_CLOSED: Final[Mapping[str, frozenset[str]]] = MappingProxyType({operation: _words(keys) for operation, keys in {
+    "JOB": "COND RESTART TYPRUN ACCT ADDRSPC BYTES CARDS CCSID CLASS DSENQSHR EMAIL GDGBIAS GROUP JESLOG JOBRC LINES MEMLIMIT MSGCLASS "
+           "MSGLEVEL NOTIFY PAGES PASSWORD PERFORM PRTY RD REGION REGIONX SECLABEL TIME UJOBCORR USER",
+    "JCLLIB": "ORDER",
+    "INCLUDE": "MEMBER",
+    "DD": "DSN DSNAME DISP SYSOUT PATH SUBSYS QNAME ACCODE AMP AVGREC BFALN BFTEK BLKSIZE BLKSZLIM BUFL BUFNO BUFOFF BURST CCSID CHARS CHKPT CNTL "
+          "COPIES DATACLAS DCB DEN DEST DIAGNS DLM DSID DSKEYLBL DSNTYPE DSORG EATTR EROPT EXPDT FCB FILEDATA FLASH FREE FREEVOL FUNC GDGORDER HOLD "
+          "KEYENCD1 KEYENCD2 KEYLABL1 KEYLABL2 KEYLEN KEYOFF LABEL LIKE LIMCT LRECL MAXGENS MGMTCLAS MODE MODIFY NCP OPTCD OUTLIM OUTPUT PATHDISP "
+          "PATHMODE PATHOPTS PRTSP PROTECT RECFM RECORG REFDD RETPD RKP RLS ROACCESS SECMODEL SEGMENT SPACE SPIN STACK STORCLAS TERM TRTCH UCS UNIT "
+          "VOL VOLUME",
+}.items()})
+_ANY_KEY: Final = _words("SET PROC OUTPUT CNTL COMMAND XMIT NOTIFY EXPORT")  # a symbol of any name, or nothing that a step is made of
+_NO_OPERANDS: Final = _words("IF ELSE ENDIF PEND ENDCNTL") | {_NULL}
+_DD_FORMS: Final = _words("* DATA DUMMY DYNAM NULLOVRD")
+_CATALOGS: Final = _words("JOBCAT STEPCAT")  # DD names that decide which data sets are found
+# Statements for JES2 and operands of its JOBPARM, and operands of MAIN for JES3, that change nothing of these; a //* is else a comment.
+_JES2: Final = _words("MESSAGE NETACCT NOTIFY OUTPUT PASSWORD PRIORITY SETUP SIGNOFF SIGNON")
+_JOBPARM: Final = _words("BURST B BYTES M CARDS C COPIES N FORMS F LINECT K LINES L NOLOG J PAGES G RESTART E ROOM R TIME T PROCLIB P")
+_MAIN: Final = _words("BYTES CARDS CLASS DEADLINE EXPDTCHK FAILURE FETCH HOLD IORATE JOURNAL LINES LREGION MSS ORG PAGES PROC RINGCHK SETUP SPART TRKGRPS UPDATE USER")
+_SCHEDULER: Final = re.compile(r"(?://\*\s*)?%%(?!(?:SET|GLOBAL|LIBSYM|RESOLVE)\b)[A-Z]")  # its lines that decide which statements there are
+_JES3: Final = re.compile(r"//\*(?:(?:DATASET|NET)\s+\S*=|ROUTE\s+XEQ|PROCESS\s+\w+\s*$)")
+WRITTEN_MAX: Final = 100  # characters of a form that is told as it stands
+
+
+def not_carried(text: str, where: str) -> str:
+    return f"{ODD}{text if len(text) <= WRITTEN_MAX else text[:WRITTEN_MAX] + '...'} {where}"
+
 
 _SYMBOL: Final = re.compile(r"&([A-Z0-9#$@_]*)(\([-+]?[0-9]*:[-+]?[0-9]*\))?(\.?)")
+_PASSED_ON: Final = re.compile(f"&&|{_SYMBOL.pattern}")
 _MEMBER: Final = re.compile(MVS_MEMBER)
 _KEYED: Final = re.compile(r"([A-Z@#$][A-Z0-9@#$]*(?:\.[A-Z0-9@#$]+)?)=(.*)", re.DOTALL)
-_GENERATION: Final = re.compile(r"[A-Z0-9#$@.-]+\([+-]?[0-9]+\)")
+GENERATION: Final = re.compile(r"[A-Z0-9#$@.-]+\([+-]?[0-9]+\)")
 _DLM: Final = re.compile(r"'((?:[^']|'')+)'|(.+)")
-_JES_PROCLIB: Final = re.compile(r"/\*JOBPARM\s(?:.*[\s,])?PROCLIB=|//\*MAIN\s(?:.*[\s,])?PROC=")
+_JES_PROCLIB: Final = re.compile(r"/\*JOBPARM\s(?:.*[\s,])?P(?:ROCLIB)?=|//\*MAIN\s(?:.*[\s,])?PROC=")
 # Faults a symbol hands on to the names that use it; another says only that it has no value.
 _KEPT: Final = frozenset({"include", "same", "two_values", "quoted"})
 _EXEC_KEYS: Final = _words(
@@ -122,6 +161,8 @@ class Statement:
     operands: tuple[Operand, ...]
     line: int
     complete: bool = True
+    data: list[str] = field(default_factory=list, compare=False, repr=False)  # the records behind DD * and DD DATA
+    written: str = field(default="", compare=False)  # its first record
 
     def value(self, *keys: str) -> Operand | None:
         return next((one for one in self.operands if one.key in keys), None)
@@ -173,6 +214,66 @@ class Given:
     line: int
 
 
+@dataclass(frozen=True)
+class Told:
+    """What stands at one place as z/OS takes it; with `why` it is not known here, and `text` is what is written there. `odd`: what the step is
+    told that takes it, for its form is not carried out here."""
+
+    text: str = ""
+    why: str = ""
+    odd: str = ""
+
+
+@dataclass(frozen=True)
+class Dd:
+    """One DD statement as it stands: its `place` in a concatenation; its operands by their key, DSN for DSNAME too, a positional one as a
+    key without a value; and behind the EXEC of a procedure the `step` that it is for ("": the first)."""
+
+    name: str
+    place: int
+    operands: Mapping[str, Told]
+    data: tuple[str, ...]  # the records behind DD *
+    found_in: str
+    line: int
+    step: str = ""
+    symbols: frozenset[str] = frozenset()  # that it uses behind the EXEC of a procedure, which can give them another value
+
+
+@dataclass(frozen=True)
+class Unread:
+    """A place at which any statement can stand: `what` was not read, an INCLUDE or the rest of a member."""
+
+    what: str
+
+
+@dataclass
+class Step:
+    """One EXEC as it stands: of a program, or of a procedure, whose own steps are `inside`. `operands` are its PARM, PARMDD and COND, each
+    with the step that it names, and `dds` the statements behind it. `mcp/job_steps.py` puts together what these change in a procedure."""
+
+    name: str
+    found_in: str
+    line: int
+    doubts: list[str]  # why z/OS may take another one, or this one otherwise
+    under: tuple[str, ...] = ()  # what decides whether it runs: the IF statements around it, and operands of JOB
+    program: Told = Told()
+    procedure: Told = Told()
+    operands: list[tuple[str, str, Told]] = field(default_factory=list)
+    dds: list[Dd | Unread] = field(default_factory=list)
+    inside: list[Step] = field(default_factory=list)
+    owned: set[str] = field(default_factory=set)  # symbols to which its EXEC or the PROC statement gives a value
+
+
+@dataclass
+class Job:
+    """What one JOB statement holds: the DD statements before its first step, and its steps."""
+
+    name: str = ""
+    dds: list[Dd | Unread] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
+    late: list[tuple[int, str]] = field(default_factory=list)  # a doubt on every step from this number on
+
+
 @dataclass
 class Call:
     """What the DD statements after one EXEC of a procedure put in place of the procedure's own data
@@ -192,8 +293,11 @@ class Call:
         else:
             self.place += 1
         data_set = one.value("DSN", "DSNAME")
-        if data_set is not None or one.first in ("*", "DATA", "DUMMY"):
-            written = data_set.value if data_set else f"DD {one.first}"
+        # With one of these the procedure's data set is not read either; without a value it still is.
+        other = next((f"{key}={found.value}" for key in ("SYSOUT", "PATH", "DDNAME")
+                      if (found := one.value(key)) and found.value), "")
+        if data_set is not None or other or one.first in ("*", "DATA", "DUMMY"):
+            written = data_set.value if data_set else other or f"DD {one.first}"
             self.replaced[self.step, self.name, self.place] = f"{written} in {found_in} line {one.line}"
 
 
@@ -209,17 +313,25 @@ class Scope:
     in_stream: dict[str, tuple[str, tuple[Statement, ...]]] = field(default_factory=dict)  # name -> member, body
     active: tuple[str, ...] = ()
     unread: str = ""  # an INCLUDE that was not read in full: it may have set any symbol
+    doubts: list[str] = field(default_factory=list)  # for each step from here on
+    under: list[str] = field(default_factory=list)  # what decides whether a step at this place runs
     given: dict[str, Given] = field(default_factory=dict)  # by the EXEC of this procedure
     of: Call | None = None  # the call of this procedure
     open: Call | None = None  # the last call made here, whose DD statements may still follow
     # The in-stream procedure of that call: its member, scope and body.
     waiting: tuple[str, Scope, tuple[Statement, ...]] | None = None
     changed: list[Changed] = field(default_factory=list)
+    jobs: list[Job] = field(default_factory=lambda: [Job()])
+    ran: list[Step] | None = None  # where the steps go that are read here; None: those of the job
     work: list[int] = field(default_factory=lambda: [STATEMENTS_MAX])
+    depth: int = 0  # procedures around this place
+    caller: Step | None = None  # of this procedure
+    behind: tuple[Job, int] | None = None  # in a procedure: the job, and the number of its first step behind the call
 
-    def called(self, given: dict[str, Given], of: Call, name: str = "") -> Scope:
-        return replace(self, symbols=dict(self.symbols), unusable=dict(self.unusable), given=given, of=of, open=None,
-                       waiting=None, in_stream=dict(self.in_stream), active=(*self.active, name) if name else self.active)
+    def called(self, given: dict[str, Given], of: Call, step: Step, name: str = "") -> Scope:
+        return replace(self, symbols=dict(self.symbols), unusable=dict(self.unusable), given=given, of=of, open=None, ran=step.inside,
+                       caller=step, behind=self.behind or (self.jobs[-1], len(self.jobs[-1].steps)),
+                       doubts=[*self.doubts], under=[*self.under], depth=self.depth + 1, waiting=None, in_stream=dict(self.in_stream), active=(*self.active, name) if name else self.active)
 
     def lose(self, include: str) -> None:
         self.unread = include
@@ -238,17 +350,28 @@ class _NoValue(Exception):
         super().__init__(reason)
         self.reason, self.detail = reason, detail
 
+    @property
+    def text(self) -> str:
+        return NOT_FOLLOWED[self.reason].format(detail=self.detail)
 
-# What is sent back for an INCLUDE that was read: its member, its text, and whether that is all of it.
-type Brought = tuple[str, str, bool]
+
+class Brought(NamedTuple):
+    """What is sent back for an INCLUDE that was read."""
+
+    member: str
+    text: str
+    whole: bool
+    doubt: str = ""  # why z/OS may take another member
+
+
 type Reading = Generator[Reference, Brought | None]
 
 
 # ---- JCL statements ---------------------------------------------------------------------------
 
-def _operands(pieces: Sequence[tuple[int, str]]) -> tuple[Operand, ...]:
+def _operands(pieces: Sequence[tuple[int, str]], every: bool = False) -> tuple[Operand, ...]:
     """The operands of a statement's joined records, split at the commas outside brackets and
-    apostrophes, each with the line it starts on."""
+    apostrophes, each with the line it starts on; `every`: also those that are left out between two commas."""
     found: list[Operand] = []
     depth, quoted, text, line = 0, False, "", 0
     for number, piece in (*pieces, (0, ",")):
@@ -262,7 +385,18 @@ def _operands(pieces: Sequence[tuple[int, str]]) -> tuple[Operand, ...]:
             quoted ^= char == "'"
             depth += 0 if quoted else (char == "(") - (char == ")")
             text += char
-    return tuple(one for one in found if one.key or one.value)
+    return tuple(one for one in found if every or one.key or one.value)
+
+
+def _of_jes(card: str) -> bool:
+    """Whether a statement for JES can change a step in a way that is not carried out here."""
+    word, _, rest = card.partition(" ")
+    keys = [one.key or one.value for one in _operands([(1, rest.split()[0])]) if one.key or word == "/*JOBPARM"] if rest.strip() else []
+    if word in ("/*JOBPARM", "//*MAIN"):
+        return any(key not in (_JOBPARM if word == "/*JOBPARM" else _MAIN) for key in keys)
+    if word.startswith("//*"):
+        return _JES3.match(card) is not None
+    return re.match("[A-Z$]", word[2:]) is not None and word[2:] not in _JES2 and not (word == "/*ROUTE" and not rest.lstrip().startswith("XEQ"))
 
 
 def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
@@ -270,57 +404,84 @@ def statements(text: str) -> tuple[tuple[Statement, ...], bool]:
     Comments and in-stream data, also data that looks like JCL, give none."""
     found: list[Statement] = []
     end: str | None = None  # what ends the in-stream data being passed over; "": any // or /*
-    head: tuple[str, str, int] | None = None
+    head: tuple[str, str, int, str] | None = None
     pieces: list[tuple[int, str]] = []
-    more = quoted = jes = False
+    more = quoted = jes = step = late = False
+    main = goes_on = ""  # a MAIN of JES3 that ends with a comma; and with a mark in column 72: "remark" or, without one, "open"
 
     def close(complete: bool = True) -> None:
-        nonlocal head, end, more, quoted
+        nonlocal head, end, more, quoted, step, late
         if head is None:
             return
-        name, operation, line = head
-        one = Statement(name, operation, _operands(pieces), line, complete)
+        name, operation, line, written = head
+        one = Statement(name, operation, _operands(pieces), line, complete and not late, written=written)
         found.append(one)
-        head, more, quoted = None, False, False
+        head, more, quoted, late = None, False, False, False
+        step = step or operation == "EXEC"
         if operation == "XMIT" or (operation == "DD" and one.first in ("*", "DATA")):
             named = one.value("DLM")
             match = _DLM.fullmatch(named.value) if named else None
             end = (match[1] or match[2]).replace("''", "'") if match else "" if one.first == "*" else "/*"
 
-    for number, record in enumerate(text.split("\n"), start=1):
+    for number, record in enumerate(text.removesuffix("\n").split("\n"), start=1):
         if end is not None:
             if end and record.startswith(end) or not end and record.startswith("/*"):
                 end = None
                 continue
             if end or not record.startswith("//"):
+                found[-1].data.append(record)
                 continue
             end = None
+        if _SCHEDULER.match(record):
+            found.append(Statement("", _JES, (), number, written=record[:71].rstrip()))
+            continue
         if record.startswith(("//*", "/*")):
-            jes = jes or _JES_PROCLIB.match(record[:71]) is not None
+            card = main + record[3:71].strip() if main and record.startswith("//*") else record[:71].rstrip()
+            main = card if card.startswith("//*MAIN ") and card.endswith(",") else ""
+            jes = jes or _JES_PROCLIB.match(card) is not None
+            if not main and _of_jes(card):
+                found.append(Statement("", _JES, (), number, written=card))
             continue
         if not record.startswith("//"):
+            if step:  # data without its DD statement, which the system adds
+                close(complete=not more)
+                found.append(Statement("SYSIN", "DD", (Operand("", "*", number),), number, data=[record]))
+                end = ""
             continue
         card = record[:71]
-        body = card[2:].lstrip()
+        body, marked = card[2:].lstrip(), record[71:72].strip() != ""
+        if goes_on and card.startswith("// ") and body:
+            if goes_on == "remark":
+                goes_on = "remark" if marked else ""
+                continue
+            found.append(Statement("", _JES, (), number, written=card.rstrip()))  # z/OS may take it for more of the statement before
+        goes_on, behind = "", ""
         if head is not None and more and card.startswith("// ") and body:
             start = 15 if quoted else len(card) - len(body)
+            late = late or start > 15  # behind column 16, where z/OS takes no operand
         else:
-            close(complete=not more)
+            ended = head is not None and more
+            close(complete=not more or not body and not quoted)
+            if not body:
+                if not ended:  # else it only ends that statement
+                    found.append(Statement("", _NULL, (), number))
+                    step = False
+                continue
             name, _, rest = card[2:].partition(" ")
             operation, _, _ = rest.lstrip().partition(" ")
-            if not name and not operation:
-                continue
-            head, pieces = (name, operation if operation in _JCL_OPERATIONS else "", number), []
-            after = rest.lstrip()[len(operation):].lstrip()
-            start = len(card) - len(after)
+            head, pieces = (name, operation if operation in _JCL_OPERATIONS else "", number, card.rstrip()), []
+            behind = rest.lstrip()[len(operation):].lstrip()
+            start = len(card) - len(behind)
         if head[1] == "IF":
-            more = "THEN" not in card.split()
+            more, behind = "THEN" not in card.split(), card.partition(" THEN")[2]
         elif head[1] and head[1] not in ("ELSE", "ENDIF", "PEND"):
             stop, quoted = _operand_end(card, start, quoted)
             pieces.append((number, card[start:stop]))
-            more = quoted or card[start:stop].endswith(",")
+            more, behind = quoted or card[start:stop].endswith(","), card[stop:]
         if not more:
-            close(complete=bool(head[1]))
+            past = marked and not behind and len(card) == 71  # its operands run into column 72, where z/OS does not read them
+            goes_on = ("remark" if behind.strip() else "open") if marked and not past else ""
+            close(complete=bool(head[1]) and not past)
     close(complete=not more)
     return tuple(found), jes
 
@@ -347,20 +508,9 @@ def _filled(text: str, scope: Scope, site: Site, same: Collection[str] = ()) -> 
     "same" are the other symbols of the statement: all of its symbols get their values at the same time,
     so none can depend on another. A system symbol counts only where the job can have set none of its name."""
     def value(match: re.Match[str]) -> str:
-        name = match[1]
-        if match[2] is not None:
-            raise _NoValue("substring")
-        if name in same:
-            raise _NoValue("same", f"&{name}")
-        if name in scope.symbols:
-            return scope.symbols[name]
-        if name in scope.unusable:
-            raise _NoValue(*scope.unusable[name])
-        if scope.unread:
-            raise _NoValue("include", scope.unread)
-        if name in site.symbols:
-            return site.symbols[name]
-        raise _NoValue("symbol", f"&{name}")
+        if match[2] is None and match[1] in same:
+            raise _NoValue("same", f"&{match[1]}")
+        return _value(match, scope, site)
     if "&&" in text:
         raise _NoValue("temporary")
     plain = _plain(text)
@@ -369,12 +519,26 @@ def _filled(text: str, scope: Scope, site: Site, same: Collection[str] = ()) -> 
     return _SYMBOL.sub(value, plain)
 
 
+def _value(match: re.Match[str], scope: Scope, site: Site) -> str:
+    """The value that a symbol has here."""
+    name = match[1]
+    if match[2] is not None:
+        raise _NoValue("substring")
+    if name in scope.symbols:
+        return scope.symbols[name]
+    if name in scope.unusable:
+        raise _NoValue(*scope.unusable[name])
+    if scope.unread:
+        raise _NoValue("include", scope.unread)
+    if name in site.symbols:
+        return site.symbols[name]
+    raise _NoValue("symbol", f"&{name}")
+
+
 def _data_set(written: str, scope: Scope, site: Site) -> tuple[str, str]:
     """(library, member) of a DSN= value that names one member, else _NoValue with the reason."""
-    if written.startswith("*."):
-        raise _NoValue("back")
-    name = _filled(written, scope, site)
-    if _GENERATION.fullmatch(name):
+    name = _name_of(written, scope, site)
+    if GENERATION.fullmatch(name):
         raise _NoValue("generation")
     if not exact_dataset_name(name):
         raise _NoValue("form")
@@ -384,12 +548,19 @@ def _data_set(written: str, scope: Scope, site: Site) -> tuple[str, str]:
     return library, member[:-1]
 
 
+def _name_of(written: str, scope: Scope, site: Site) -> str:
+    if written.startswith("*."):
+        raise _NoValue("back")
+    return _filled(written, scope, site)
+
+
 class _Jcl:
     """One member's statements under a scope that its INCLUDEs share."""
 
     def __init__(self, found_in: str, site: Site, scope: Scope) -> None:
         self.found_in, self.site, self.scope = found_in, site, scope
         self.step, self.steps, self.dd, self.place = "", 0, "", 0
+        self.now: Step | None = None  # the step whose DD statements come
 
     def reference(self, how: str, written: str, line: int, fault: _NoValue | None = None, *, member: str = "",
                   libraries: tuple[str | None, ...] = (), what: What = "other", open_end: bool = False,
@@ -424,6 +595,8 @@ class _Jcl:
     def header(self, statement: Statement) -> None:
         """A PROC statement: its defaults (of one given twice the first), each unless the EXEC gave a value."""
         defaults = _first(one for one in statement.operands if one.key)
+        if self.scope.caller is not None:
+            self.scope.caller.owned |= defaults.keys()
         for name, one in self.values(defaults).items():
             self.assign(name, one)
         self.take_given({name: _plain(one.value) for name, one in defaults.items()})
@@ -434,9 +607,13 @@ class _Jcl:
             if one.fault is None and defaults.get(name, one.value) != one.value:
                 self.scope.changed.append(Changed(name, one.value, defaults[name], one.found_in, one.line))
 
-    def whole(self, body: Sequence[Statement], *, procedure: bool = False) -> Reading:
-        """A member or an in-stream procedure from its start to its end."""
-        yield from self.read(body, procedure=procedure)
+    def whole(self, body: Sequence[Statement], *, procedure: bool = False, cut: bool = False) -> Reading:
+        """A member or an in-stream procedure from its start to its end; `cut`: only the first part of it is here."""
+        yield from self.read(body, procedure=procedure, job=not procedure)
+        if cut:
+            self.behind(Unread(f"the rest of {self.found_in}"))
+            if self.now is not None:
+                self.now.doubts.append(REST.format(member=self.found_in))
         yield from self.finish()
 
     def finish(self) -> Reading:
@@ -446,7 +623,8 @@ class _Jcl:
             found_in, scope, body = waiting
             yield from _Jcl(found_in, self.site, scope).whole(body, procedure=True)
 
-    def read(self, body: Sequence[Statement], *, procedure: bool = False) -> Reading:
+    def read(self, body: Sequence[Statement], *, procedure: bool = False, job: bool = False) -> Reading:
+        """`job`: this is the member with the job, which a null statement ends."""
         at = 0
         if procedure and not (body and body[0].operation == "PROC"):
             self.take_given({})
@@ -458,22 +636,42 @@ class _Jcl:
             if not one.complete:
                 yield self.reference(one.operation or "a statement", one.name or "(no name)", one.line,
                                      _NoValue("statement"))
-            if one.operation == "PROC" and at == 1:
+            stop = next((i for i in range(at, len(body)) if body[i].operation == "PEND"), len(body)) if one.operation == "PROC" else 0
+            if one.operation == "PROC" and at == 1 and (procedure or all(behind.operation == _NULL for behind in body[stop + 1:])):
                 self.header(one)
             elif one.operation == "PROC":
-                stop = next((i for i in range(at, len(body)) if body[i].operation == "PEND"), len(body))
+                if stop == len(body):  # so nothing of the member stands behind it
+                    yield self.reference("PROC", one.name or "(no name)", one.line, _NoValue("statement"))
                 self.scope.in_stream[one.name] = self.found_in, tuple(body[at - 1:stop])
                 at = stop + 1
-            elif one.operation == "JOB" and at > 1:
-                # A second job of the member starts with nothing of the first.
-                yield from self.finish()
-                self.scope.symbols, self.scope.unusable, self.scope.in_stream = {}, {}, {}
-                self.scope.order, self.scope.unread = (), ""
+            elif one.operation == "JOB":
+                if at > 1:  # A second job of the member starts with nothing of the first.
+                    yield from self.finish()
+                    self.scope.symbols, self.scope.unusable, self.scope.in_stream = {}, {}, {}
+                    self.scope.order, self.scope.unread, self.scope.doubts, self.now = (), "", [], None
+                    self.scope.jobs.append(Job())
+                self.scope.jobs[-1].name = one.name
+                self.scope.under = [f"{key} of JOB in {self.found_in} line {one.line}" for key in _DECIDE if one.value(key)]
+                self.scope.doubts = [*self.odd(one).values()]
+                continue
+            elif one.operation == _NULL and job:
+                behind, at = at, next((i for i in range(at, len(body)) if body[i].operation == "JOB"), len(body))
+                for lost in body[behind:at]:
+                    if lost.operation == "EXEC":
+                        yield self.reference("EXEC", lost.name or "(no name)", lost.line, _NoValue("ended", str(one.line)))
             elif one.operation == "SET":
                 # Of one given twice the last holds, unlike on PROC and EXEC.
-                for name, value in self.values({operand.key: operand for operand in one.operands}).items():
+                for name, value in self.values({operand.key: operand for operand in one.operands if operand.key}).items():
+                    if self.scope.behind is not None and self.scope.caller is not None and name not in self.scope.caller.owned:
+                        held, number = self.scope.behind
+                        held.late.append((number - (self.scope.depth > 1), f"{ODD}what SET {name} in {self.found_in} line {one.line} changes behind its procedure"))
                     # One the EXEC gave too: which of the two holds is not decided here.
                     self.assign(name, replace(value, fault=("two_values", f"&{name}")) if name in self.scope.given else value)
+            elif one.operation == "IF":
+                self.scope.under.append(f"IF of {self.found_in} line {one.line}")
+            elif one.operation == "ENDIF":
+                if self.scope.under and self.scope.under[-1].startswith("IF "):
+                    self.scope.under.pop()
             elif one.operation == "JCLLIB":
                 yield from self.order(one)
             elif one.operation == "INCLUDE":
@@ -484,6 +682,32 @@ class _Jcl:
                 if self.scope.open is not None:
                     self.scope.open.add(one, self.found_in)
                 yield from self.allocate(one)
+            if one.operation not in ("EXEC", "DD") and (one.operation != "PROC" or at == 1):  # these tell it at their own place
+                for line in self.odd(one).values():
+                    self.doubt(line)
+
+    def odd(self, one: Statement) -> dict[str, str]:
+        """What of a statement is of a form that is not carried out here, by its operand; "" stands for the whole statement."""
+        at, closed, found = f"in {self.found_in} line {one.line}", _CLOSED.get(one.operation), dict[str, str]()
+        if not one.complete or "&" in one.name or closed is None and one.operation != "EXEC" and one.operation not in _ANY_KEY | _NO_OPERANDS:
+            return {"": not_carried(one.written, at)}
+        program, called = one.value("PGM") is not None, one.value("PROC") is not None
+        for number, operand in enumerate(one.operands):
+            key, dot, _ = operand.key.partition(".")
+            if not key:
+                fits = one.operation == "JOB" or one.operation in _ANY_KEY - {"SET", "PROC"} or not number and (
+                    one.operation == "EXEC" and not (program or called) or one.operation == "DD" and operand.value in _DD_FORMS)
+            elif one.operation == "EXEC":  # behind the name of a procedure each other key is a symbol
+                fits = key in _EXEC_KEYS and not dot and key != "PROC" and (key != "PGM" or not number) if program else not dot or key in _EXEC_KEYS
+                fits = fits and not (key == "PARM" and operand.value.startswith("(") and any(inner.key for inner in _operands([(1, operand.value[1:-1])])))
+            else:
+                fits = closed is None or key in closed and key not in {before.key for before in one.operands[:number]}
+            if fits and (closed is not None or one.operation == "EXEC") and "&" in operand.value and operand.value[0] not in "'(":
+                fits = len(_operands([(1, self.told(operand).text)])) < 2  # else the value of a symbol holds more operands
+            if not fits:
+                text = f"{operand.key}={operand.value}" if key else operand.value
+                found[operand.key or operand.value] = not_carried(text, f"of {' '.join(filter(None, (one.operation, one.name)))} {at}")
+        return found
 
     def order(self, one: Statement) -> Iterator[Reference]:
         order: list[str | None] = []
@@ -526,21 +750,48 @@ class _Jcl:
         asked = self.searched("INCLUDE", named, "jcl")
         brought = yield asked
         if brought is None:
-            self.scope.lose(asked.member or asked.written)
+            self.lose(asked.member or asked.written)
             return
-        inner = _Jcl(brought[0], self.site, self.scope)
-        inner.step, inner.steps, inner.dd, inner.place = self.step, self.steps, self.dd, self.place
-        yield from inner.read(statements(brought[1])[0])
-        self.step, self.steps, self.dd, self.place = inner.step, inner.steps, inner.dd, inner.place
-        if not brought[2]:
-            self.scope.lose(brought[0])
+        if brought.doubt:
+            self.doubt(brought.doubt)
+        inner = _Jcl(brought.member, self.site, self.scope)
+        inner.step, inner.steps, inner.dd, inner.place, inner.now = self.step, self.steps, self.dd, self.place, self.now
+        yield from inner.read(statements(brought.text)[0])
+        self.step, self.steps, self.dd, self.place, self.now = inner.step, inner.steps, inner.dd, inner.place, inner.now
+        if not brought.whole:
+            self.lose(brought.member)
+
+    def lose(self, include: str) -> None:
+        self.scope.lose(include)
+        self.behind(Unread(f"INCLUDE {include}"))
+        self.doubt(UNREAD.format(what=f"INCLUDE {include}"))
+
+    def doubt(self, why: str) -> None:
+        """Of the step whose DD statements come, and of every later one."""
+        self.scope.doubts.append(why)
+        if self.now is not None:
+            self.now.doubts.append(why)
+
+    def behind(self, one: Dd | Unread) -> None:
+        """Keep it with the step that it stands behind, or with the job in front of its first step."""
+        if self.now is not None:
+            self.now.dds.append(one)
+        elif self.scope.ran is None:
+            self.scope.jobs[-1].dds.append(one)
 
     def execute(self, one: Statement) -> Reading:
         yield from self.finish()
         self.step, self.steps, self.dd, self.place = one.name, self.steps + 1, "", 0
         program = one.value("PGM")
+        odd = self.odd(one)
+        step = self.now = Step(one.name, self.found_in, one.line, [*self.scope.doubts], tuple(self.scope.under))
+        step.operands = [(key, of, replace(self.told(operand), odd=odd.pop(operand.key, ""))) for operand in one.operands for key, _, of in [operand.key.partition(".")]
+                         if key in ("PARM", "PARMDD", "COND")]
+        step.doubts += odd.values()
+        (self.scope.jobs[-1].steps if self.scope.ran is None else self.scope.ran).append(step)
         if program is not None:
             back = program.value.startswith("*.")
+            step.program = self.known(program.value)
             yield self.reference("EXEC PGM", program.value, program.line, _NoValue("back" if back else "program"))
             return
         named = one.value("PROC") or (Operand("", one.first, one.line) if one.first else None)
@@ -549,26 +800,68 @@ class _Jcl:
             return
         given = self.values(_first(operand for operand in one.operands
                                    if operand.key and "." not in operand.key and operand.key not in _EXEC_KEYS))
+        step.owned |= given.keys()
         call = Call()
-        try:
-            name = _filled(named.value, self.scope, self.site)
-        except _NoValue:
-            name = ""  # said by "searched"
+        step.procedure = self.known(named.value)
+        name = step.procedure.text if not step.procedure.why else ""  # else said by "searched"
         # The job's own procedures come before every library.
         found_in, body = self.scope.in_stream.get(name, ("", None))
         if body is None:
-            yield self.searched("EXEC", named, "procedure", self.scope.called(given, call))
+            yield self.searched("EXEC", named, "procedure", self.scope.called(given, call, step))
         elif name in self.scope.active or len(self.scope.active) >= NESTED_MAX:
             yield self.reference("EXEC", named.value, named.line, _NoValue("statement"))
         else:
-            self.scope.waiting = found_in, self.scope.called(given, call, name), body
+            self.scope.waiting = found_in, self.scope.called(given, call, step, name), body
         self.scope.open = call
+
+    def known(self, written: str) -> Told:
+        """A name with its symbols filled in."""
+        try:
+            return Told(_name_of(written, self.scope, self.site))
+        except _NoValue as fault:
+            return Told(written, fault.text)
+
+    def told(self, operand: Operand) -> Told:
+        """An operand that z/OS passes on, its symbols filled in, also inside apostrophes; one without a value here stays as it is written. A
+        PARM is what the program gets: of a list the values with commas between them, and & for &&."""
+        parm, whys = operand.key.partition(".")[0] == "PARM", list[str]()
+
+        def value(match: re.Match[str]) -> str:
+            if match[1] is None:
+                return "&" if parm else "&&"
+            try:
+                return _value(match, self.scope, self.site)
+            except _NoValue as fault:
+                whys.append(fault.text)
+                return match[0]
+        text = _plain(operand.value)
+        if parm and text == operand.value and text[:1] + text[-1:] == "()":  # a place that is left out keeps its comma
+            text = ",".join(f"{one.key}={one.value}" if one.key else _plain(one.value) for one in _operands([(1, text[1:-1])], every=True))
+        return Told(_PASSED_ON.sub(value, text), "; ".join(dict.fromkeys(whys)))
+
+    def keep(self, one: Statement) -> None:
+        """This DD statement as it stands."""
+        operands = {one.first: Told()} if one.first in _DD_FORMS else {}
+        for operand in one.operands:
+            if operand.key in ("DSN", "DSNAME"):
+                operands.setdefault("DSN", self.known(operand.value))
+            elif operand.key:
+                operands.setdefault(operand.key, self.told(operand))
+        odd = self.odd(one)
+        if self.dd.rpartition(".")[2] in _CATALOGS:
+            odd[""] = not_carried(one.written, f"in {self.found_in} line {one.line}")
+        for key, line in odd.items():
+            operands[key] = replace(operands.get(key, Told(key or one.written)), odd=line)
+        of = self.scope.open
+        used = frozenset(match[1] for operand in one.operands for match in _SYMBOL.finditer(f"{operand.key}={operand.value}")) if of is not None else frozenset()
+        self.behind(Dd(self.dd.partition(".")[2] or self.dd, self.place, operands, tuple(one.data), self.found_in, one.line, of.step if of is not None else "", used))
 
     def allocate(self, one: Statement) -> Iterator[Reference]:
         if one.name:
             self.dd, self.place = one.name, 0
         else:
             self.place += 1
+        self.keep(one)
         data_set = one.value("DSN", "DSNAME")
         if data_set is None or _plain(data_set.value) == "NULLFILE":
             return
@@ -702,7 +995,7 @@ def _rexx(text: str, found_in: str, site: Site) -> Iterator[Reference]:
 def what_is(target: str, text: str) -> What:
     """What a text is, by its member name and its first lines."""
     member = target.partition("(")[2].removesuffix(")")
-    if any(one.operation for one in statements("\n".join(text.split("\n")[:200]))[0]):
+    if any(one.operation not in ("", _NULL, _JES) for one in statements("\n".join(text.split("\n")[:200]))[0]):
         return "jcl"
     if re.fullmatch(r"LOAD[A-Z0-9#$@]{2}", member):
         return "load"
@@ -712,15 +1005,16 @@ def what_is(target: str, text: str) -> What:
 
 
 def read(text: str, what: What, found_in: str, site: Site, scope: Scope | None = None,
-         libraries: tuple[str, ...] = ()) -> Reading:
+         libraries: tuple[str, ...] = (), cut: bool = False) -> Reading:
     """Every reference of one text in its order. Send what an INCLUDE "Brought" after one that was
     read, None after any other. "scope" is the one a procedure's reference carries; "libraries" is the
-    order the member itself was found in, for the members that an IEASYSxx names."""
+    order the member itself was found in, for the members that an IEASYSxx names; "cut": only the first
+    part of JCL is here."""
     if what in ("jcl", "procedure"):
         body, jes = statements(text)
         scope = scope or Scope()
         scope.jes = scope.jes or jes
-        yield from _Jcl(found_in, site, scope).whole(body, procedure=what == "procedure")
+        yield from _Jcl(found_in, site, scope).whole(body, procedure=what == "procedure", cut=cut)
         return
     own = found_in.partition("(")[0]
     if what == "load":

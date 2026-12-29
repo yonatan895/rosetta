@@ -2,8 +2,8 @@
 """A member of a load library as a binary transfer gives it: records one after the other, each saying its own length.
 
 The layout is IBM's, published so that applications can process it: z/OS MVS Program Management: Advanced Facilities,
-appendix B. A program object has no published layout and is refused by name. Every length is checked against the
-bytes that are there, and the last record says that it is the last: that is how a cut transfer is noticed."""
+appendix B. Every length is checked against the bytes that are there, and the last record says that it is the last:
+that is how a cut transfer is noticed. A program object is another layout, read by program_object."""
 
 from __future__ import annotations
 
@@ -52,11 +52,12 @@ def _masked(text: bytes, values: Iterable[int]) -> bytes:
 
 
 class Refused(Exception):
-    """A program that is not read. `code` is one of the bridge's error codes; nothing of the program stands in it."""
+    """A program that is not read. `code` is one of the bridge's error codes; nothing of the program stands in it. A
+    program object that is not read has no code: `why` says it in words."""
 
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
+    def __init__(self, code: str, why: str = "") -> None:
+        super().__init__(code or why)
+        self.code, self.why = code, why
 
 
 @dataclass(slots=True)
@@ -96,6 +97,9 @@ class Module:
     hidden: AbstractSet[int] = frozenset()  # the places of those asterisks; an address constant is none
     _words: AbstractSet[int] = frozenset()  # the places of the key words
     _as_it_is: bytes = b""
+    what: str = "a load module"
+    entry: int | None = None  # where it is entered by its own name; None where only the directory of its library says so
+    names: dict[str, int | None] = field(default_factory=dict)  # by which a library can hold it, its own first; None: where it is entered by it is not certain
 
     def load(self, storage: bytes) -> None:
         """Takes the program's storage; the address constants are known by now."""
@@ -129,7 +133,8 @@ class Module:
 
     def entries(self, section: Section) -> list[int]:
         """The places where a section can be entered by a name."""
-        return sorted({section.at} | {at for _, at in self.labels.values() if section.holds(at)})
+        known = {at for _, at in self.labels.values()} | ({self.entry} if self.entry is not None else set())
+        return sorted({section.at} | {at for at in known if section.holds(at)})
 
 
 def ebcdic(data: bytes) -> str:
@@ -184,7 +189,9 @@ def _records(data: bytes) -> Iterator[tuple[str, bytes]]:
 
 def read(data: bytes) -> Module:
     if data.startswith(_PROGRAM_OBJECT):
-        raise Refused("program_object")
+        from rosetta.program_reader import program_object
+
+        return program_object.read(data)
     if not data or data[0] not in _FIRST_BYTES:
         raise Refused("not_a_program")
     try:

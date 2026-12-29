@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from tests.java_classes import failing_class
 from tests.load_modules import failing_program, load_module
+from tests.program_objects import program_object
 
 USER, PASSWORD = "READER", "s3cret-Pw"
 CSRF = "X-CSRF-ZOSMF-HEADER"
@@ -54,6 +55,7 @@ def ebcdic(text: str, page: str = "IBM-1047") -> bytes:
 class Member:
     records: list[bytes] = field(default_factory=list)
     changed: tuple[str, str] | None = None  # date and time, or no statistics
+    alias_of: str = ""  # of a load library
 
 
 @dataclass
@@ -121,8 +123,9 @@ def world() -> tuple[dict[str, DataSet], list[Job]]:
         }),
         DataSet("PROD.EMPTY.LIB", dsorg="PO"),
         DataSet("PROD.LOAD", dsorg="PO", recfm="U", lrecl=0, members={"PGM1": Member([bytes([0, 1])]), "QTSTPGM": Member([failing_program()]),
-                                                                          "QTSTSUB": Member([load_module({"QTSTSUB": bytes.fromhex("90ECD00C 07FE 0000")})])}),
-        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([b"IEWPLMH"])}),
+                                                                          "QTSTREAL": Member([load_module({"QTSTSUB": bytes.fromhex("90ECD00C 07FE 0000")})]),
+                                                                          "QTSTSUB": Member([b"IT IS READ BY ITS OWN NAME"], alias_of="QTSTREAL")}),
+        DataSet("PROD.LOAD.OBJECTS", dsorg="PO-E", recfm="U", lrecl=0, members={"QTSTPGM": Member([program_object(2, failing_program())])}),
         DataSet("PROD.MIGRATED", place="migrated", records=fixed(["RECALL ME NOT"])),
         DataSet("PROD.TAPE", place="tape", volume="T00001", unit="3490", records=fixed(["ON TAPE"])),
         DataSet("PROD.VSAM", dsorg="VS", place="vsam"),
@@ -462,7 +465,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     @staticmethod
     def _member(ds: DataSet, name: str) -> dict[str, object]:
         if ds.recfm == "U":
-            return {"member": name, "ac": "00", "amode": "31", "attr": "RN RU", "rmode": "ANY", "size": "00000008", "ttr": "000012"}
+            alias = ds.members[name].alias_of
+            return {"member": name, **({"alias-of": alias} if alias else {}), "ac": "00", "amode": "31", "attr": "RN RU", "rmode": "ANY", "size": "00000008", "ttr": "000012"}
         changed, lines = ds.members[name].changed, len(ds.members[name].records)
         return {"member": name, **({"vers": 1, "mod": 3, "c4date": "2020/01/01", "m4date": changed[0], "mtime": changed[1], "msec": "43",
                                     "cnorc": lines, "inorc": lines, "mnorc": 0, "user": "USER1"} if changed else {})}

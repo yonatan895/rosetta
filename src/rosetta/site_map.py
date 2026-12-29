@@ -83,6 +83,7 @@ class Role:
     members: tuple[str, ...]
     libraries: tuple[tuple[str, tuple[str, ...]], ...]
     manual_names: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()  # of a kind of load library: the kinds that hold the sources of its programs
 
     def called(self, word: str) -> bool:
         return word.upper() in {name.upper() for name in (self.name, *self.other_names)}
@@ -135,6 +136,18 @@ class SiteMap:
         if len(self.systems) == 1:
             return self.systems[0]
         return next((one for one in self.systems if one.name == self.default_system), None)
+
+    def meant(self, said: Sequence[str]) -> tuple[tuple[System, ...], str]:
+        """The systems that the user's messages are about, oldest first, and why: those the last one names,
+        else those of the last before it that names any (an answer or an excerpt never decides), else the
+        default. None when that message seems to name a system the map does not have, or without a default."""
+        for back, text in enumerate(reversed(said)):
+            if named := self.named_systems((text,)):
+                return named, "earlier" if back else "named"
+            if self.seems_unknown((text,)):
+                return (), "unknown"
+        default = self.default()
+        return ((default,), "default") if default else ((), "unclear")
 
     def seems_unknown(self, texts: Sequence[str]) -> bool:
         """Whether a text has a word in upper case, in no dotted name, that differs from a system's
@@ -281,7 +294,7 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
     for name, given in value.items():
         _text(name, "each key of roles", _ROLE, says)
         where = f"roles.{name}"
-        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names"), ("libraries",))
+        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names", "sources"), ("libraries",))
         others = tuple(_text(one, f"{where}.other_names", _ROLE, says) for one in (
             _list(body["other_names"], f"{where}.other_names", 8) if "other_names" in body else ()))
         called = {one.upper() for one in (name, *others)}
@@ -303,7 +316,10 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
         manuals = tuple(_text(one, f"{where}.manual_names", _DSN, "a library name in upper case, without a symbol") for one in (
             _list(body["manual_names"], f"{where}.manual_names", LIBRARIES_MAX) if "manual_names" in body else ()))
         purpose = _line(body["purpose"], f"{where}.purpose") if "purpose" in body else ""
-        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals))
+        sources = tuple(_list(body["sources"], f"{where}.sources", 8)) if "sources" in body else ()
+        if not set(map(str, sources)) <= set(value):
+            raise Refused(f"{where}.sources names a role the file does not have")
+        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals, sources))
     return tuple(roles)
 
 

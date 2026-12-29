@@ -1082,6 +1082,36 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
             await asyncio.sleep(0.005)
 
 
+@pytest.mark.anyio
+async def test_the_map_of_a_step_is_asked_for_with_the_system_that_the_chat_is_about(monkeypatch) -> None:
+    """At a site with one bridge and two systems in its site map: the user's earlier message names the one that is not the default."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
+    from rosetta.ports import ChatMessage, ChatResult
+    from tests.helpers_groups import GROUP, turn_facts
+    from tests.test_answer_tools import _hit
+
+    tools, plans = ("dataset_read", "zos_program_map"), iter(['{"tool": "zos_program_map", "args": {"job": "A.JCL(ONE)"}}', '{"done": true}'])
+
+    async def chat(messages, **kwargs) -> ChatResult:
+        return ChatResult(finish_reason="stop", content=next(plans))
+
+    agent_settings = _settings(
+        llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test", tool_research_enabled=True, tool_research_tools="dataset_read",
+        request_deadline_s=270.0, zowe_mcp_program_reader=True, zowe_mcp_program_map=True, zos_tool_groups=GROUP, zowe_mcp_security_product_decides="datasets",
+        tool_research_site_map=json.dumps({"systems": {"SYSA": {}, "SYSB": {}}, "default_system": "SYSA", "roles": {"jcl": {"libraries": ["A.JCL"]}}}))
+    sent: list[tuple[str, str]] = []
+    bridge = SimpleNamespace(call_tool=lambda name, asked, *_, **__: sent.append((name, asked["site"]["system"])) or _text("MAP"))
+    for name, value in {"settings": agent_settings, "zowe_mcp": bridge, "tool_catalogue": tools}.items():
+        monkeypatch.setattr(app_mod, name, value, raising=False)
+    said = [ChatMessage(role="user", content="Look at SYSB."), ChatMessage(role="assistant", content="SYSA?"), ChatMessage(role="user", content="What runs in A.JCL(ONE)?")]
+    core_input = AnswerCoreInput(query=said[-1].content, messages=said, hits=[_hit("h1")], searched_texts=(said[-1].content,))
+    await app_mod._attach_tool_research(
+        _turn(remaining=lambda: None, endpoint="chat"), core_input,  # type: ignore[arg-type]
+        turn_facts(tag="audit", research=True, catalogue=tools), AnswerCoreDeps(settings=agent_settings, llm=SimpleNamespace(chat=chat), retrieve=None))  # type: ignore[arg-type]
+    assert sent == [("zos_program_map", "SYSB")] and [one.outcome for one in core_input.tool_ledger.observations] == ["complete"]
+
+
 @pytest.mark.parametrize("bridge_cut", [False, True])
 def test_a_read_brings_text_only_of_its_own_wherever_the_agents_cap_falls(bridge_cut) -> None:
     """The bridge's byte-cap line and frame and the agent's cap line are not a read's text: a

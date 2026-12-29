@@ -174,24 +174,26 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "files, the programs it calls and the texts in it. place, with an offset: the instructions around it, which one failed "
         "and where its fields were set. part: the lines from an offset on. An offset counts from the start of the section named, "
         "as in a message that gives a compile unit offset, and without a section from the start of the program. With bytes_at_psw, "
-        "the bytes that a dump shows at the PSW, place says whether this is the program that ran. Use it for a program that failed "
+        "the storage that a dump shows at that place, not the PSW itself, place says whether this is the program that ran. Use it for a program that failed "
         "when a message or a dump gives an offset, or when its source is not at hand; its library stands in the job's STEPLIB or JOBLIB."
     ), usage=(
         'zos_program_text takes "library", one exact load library without a member, and "member"; optionally "show", which is '
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
         'hexadecimal digits, for place. place needs an offset.'
     )),
-    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's keys for programs and for call maps are on (ADR-0033).
+    # Decided 2026-12-28 by the coordinator under the maintainer's delegation, sent only while the site's keys for programs and for call maps are on (ADR-0033).
     MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
-        "- zos_program_map: says which programs one compiled program calls, which those call, and so on, up to 20 programs of z/OS "
-        "load libraries, with the DD names, DBRMs and CICS commands of each and with what could not be followed and why. Nothing of "
-        'them runs. Arguments: {"library": "<exact upper-case load library, for example HLQ.NAME.LOAD>", "member": "<program name>"}, '
-        'optionally "libraries": ["<exact load library>"], up to 8 in which the called programs are searched, in this order, as in '
-        "the job's STEPLIB or JOBLIB; without it only library is searched. Use it when a program that failed, or that must be "
-        "understood, calls others, before their texts are read one by one with zos_program_text."
+        "- zos_program_map: says which programs a step of a job runs, which those call, and so on, up to 20 programs of z/OS load "
+        "libraries, with the step's libraries and DD statements, the source members of the same names, and what could not be resolved "
+        'and why. Nothing of them runs. Arguments: {"job": "<exact member that holds the job or the procedure, for example '
+        'HLQ.NAME.JCL(MEMBER)>", "step": "<step name, STEP.PROCSTEP in a called procedure, or the name after PGM=>"}; without "step" the '
+        'steps are listed. Or, for one compiled program with the places of its calls, its DD names, DBRMs and CICS commands: {"library": '
+        '"<exact upper-case load library, for example HLQ.NAME.LOAD>", "member": "<program name>"}, optionally "libraries": ["<exact load '
+        'library>"], up to 8 in which the called programs are searched, in this order. Use it first when a job, a step or a program '
+        "must be understood as a whole; then read the sources that it names, and with zos_program_text what has none."
     ), usage=(
-        'zos_program_map takes "library", one exact load library without a member, and "member"; optionally "libraries", a list of '
-        "up to 8 different exact load libraries."
+        'zos_program_map takes "job", one exact library member, and optionally "step"; or "library", one exact load library without a '
+        'member, and "member", optionally with "libraries", a list of up to 8 different exact load libraries.'
     )),
     # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's key for Java classes is on (ADR-0031).
     JAVA_TOOL: ToolRecord(java_request, ZosJava, unsent=_BEFORE_LOGON | {"java_not_read"}, line=(

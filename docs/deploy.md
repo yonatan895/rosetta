@@ -1946,7 +1946,7 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 **Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
-Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. Program objects (PDSE) cannot be read.
+Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 and 2 only.
 
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
@@ -1955,7 +1955,8 @@ and [several reads in one step](#reads-per-step); each may hold an FTP session o
 **The call map of a program** (proposed, [ADR-0033](adr/0033-call-map.md)). `ZOS_READ_PROGRAM_MAP=true`, or `program_map: true` in the
 [systems file](#systems-file), beside the program reader and without effect while that is off: one read says which programs one calls and those call.
 It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
-z/OS user, and lists those libraries.
+z/OS user, and lists those libraries. It can start at [a step of a job](agent.md#step-map) too, and then also reads up to 20 members of JCL and lists the
+[source libraries](#site-map-sources).
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
@@ -2124,6 +2125,13 @@ it.
 *Daily facts.* With `facts` in the file the model reads the members in which a job of yours stores the replies
 to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply is. Rosetta issues no command.
 The z/OS user needs READ to that library.
+
+<a id="site-map-sources"></a>
+*Sources of programs* (decided 2026-12-28 by the coordinator under the maintainer's delegation). `sources`, optional at a role of load libraries, names the roles
+whose libraries hold the sources of its programs, at most 8, the best first. The [map of a step](#program-map)
+then names the source members of each program, and it opens programs only from libraries with this field;
+programs of other libraries, for example a vendor's, are named and not opened. Without the field at any role
+every program is opened and no source is named.
 
 *Measure it:* [score the first read](eval.md#site-map-first-read) with your own questions before and after. Off:
 remove `SITE_MAP_FILE` and deploy.
@@ -2398,7 +2406,7 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
    that people need.
 5. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
    `airgap:validate` says so. Leave them in until the release is accepted.
-6. *Tell the members:* they ask Rosetta. An old chat with a Team model stays readable and goes on with the default model.
+6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens and keeps its text. Its model answers "Model not found"; the chat goes on once another model is chosen in it.
 
 **After it,** once the release is accepted. Until then keep the Secret keys, because the way back needs them.
 

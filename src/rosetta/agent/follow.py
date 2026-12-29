@@ -35,12 +35,12 @@ from rosetta.agent.live_state import (
     ZosListing,
     ZosObservation,
     dataset_request,
-    exact_dataset_name,
     library_request,
 )
 from rosetta.agent.member_references import (
     BY_RULE,
     NOT_FOLLOWED,
+    OPEN_END,
     Brought,
     Changed,
     Reference,
@@ -54,7 +54,7 @@ from rosetta.agent.member_references import (
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import SourceRead, SourceResult
 from rosetta.site_map import SiteMap, System
-from rosetta.zos_names import on_system, split_system
+from rosetta.zos_names import exact_dataset_name, on_system, split_system
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,6 @@ IN_FULL: Final = "read in full"
 IN_PART: Final = "read in part ({shown} of {total} lines)"
 IN_PART_CUT: Final = "read in part ({shown} of more than {total} lines)"
 NO_ROOM: Final = "read but left out for space"
-OPEN_END: Final = "the system's own libraries, which are not known here, were not searched"
 CHANGED_HEADING: Final = "Values given in place of a procedure's own:"
 CHANGED: Final = "- &{symbol} is {value}, not {default}; {member} line {line}"
 BY_RULE_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
@@ -404,19 +403,36 @@ def _some(names: Sequence[str], most: int = NAMES_SHOWN_MAX) -> str:
     return ", ".join(names[:most]) + more
 
 
-def site_of(site: SiteMap | None, systems: Sequence[System], target: str) -> Site:
-    """What the site map gives for reading on from "target": the one system whose library it is, else
-    the turn's one system; nothing when that is not one."""
-    if site is None:
-        return Site()
+def _system_of(site: SiteMap, systems: Sequence[System], target: str) -> System | None:
+    """The one system whose library "target" is, else the one that is meant; None when that is not one."""
     library = target.partition("(")[0]
     of = [one for one in site.systems if any(library in site.libraries(role, one) for role in site.roles)]
     of = of if len(of) == 1 else [one for one in systems if one in of] if of else list(systems)
-    if len(of) != 1:
+    return of[0] if len(of) == 1 else None
+
+
+def site_of(site: SiteMap | None, systems: Sequence[System], target: str) -> Site:
+    """What the site map gives for reading on from "target"; nothing when its system is not known."""
+    if site is None or (system := _system_of(site, systems, target)) is None:
         return Site()
-    orders = {role.name: site.libraries(role, of[0]) for role in site.roles}
-    return Site(of[0].symbols, next((orders[role.name] for role in site.roles if role.called("PROCLIB")), ()),
+    orders = {role.name: site.libraries(role, system) for role in site.roles}
+    return Site(system.symbols, next((orders[role.name] for role in site.roles if role.called("PROCLIB")), ()),
                 tuple(orders.values()))
+
+
+def for_step(site: SiteMap | None, on: str, said: Sequence[str], target: str) -> dict[str, object]:
+    """The same for the connector, which reads a step of a job through by itself: also the link list, and which libraries hold the sources of
+    the programs of which. "on" is the system that is asked, at a site with several connectors; else it is the one that the user's messages
+    ("said") are about, as for a member that is followed. Empty when the system is not known."""
+    if site is None:
+        return {}
+    there = tuple(one for one in site.systems if on in ("", one.name))
+    if (system := _system_of(replace(site, systems=there), there if on else site.meant(said)[0], target)) is None:
+        return {}
+    orders = {role.name: list(site.libraries(role, system)) for role in site.roles}
+    named = {word: next((orders[role.name] for role in site.roles if role.called(word)), []) for word in ("PROCLIB", "LINKLIB")}
+    return {"system": system.name, "symbols": dict(system.symbols), "procedures": named["PROCLIB"], "link": named["LINKLIB"], "sources": {
+        library: list(dict.fromkeys(one for name in role.sources for one in orders[name])) for role in site.roles if role.sources for library in orders[role.name]}}
 
 
 @dataclass(frozen=True)
@@ -686,7 +702,7 @@ class _Walk:
                 target, observation = found
                 if reference.how == "INCLUDE":
                     paths[target] = (*path, target)
-                    brought = target, _own_text(observation), observation.outcome != "truncated"
+                    brought = Brought(target, _own_text(observation), observation.outcome != "truncated")
                 elif reference.what == "procedure" or reference.what in ("ieasys", "rexx"):
                     order = tuple(name for name in reference.libraries if name is not None)
                     self.queue.append(_Next(target, (*path, target), reference.what, reference.scope, order))

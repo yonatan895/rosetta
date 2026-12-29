@@ -3,7 +3,7 @@
 
     python -I child.py        first line: the request as JSON; then the bytes of the member
 
-It answers with one JSON object: {"text", "whole"}, or {"code"} for a program that is not read. It gets no
+It answers with one JSON object: {"text", "whole"}, or {"code"} or {"why"} for a program that is not read. It gets no
 environment, opens no file and no connection and starts no process; its limits hold before it looks at the program."""
 
 from __future__ import annotations
@@ -33,13 +33,13 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         if show == "overview":
             text, whole = program.overview(name, now + seconds)
         elif show == "links":  # for the call map, never a request's own word
-            text, whole = links.told(program, now + seconds)
+            text, whole = links.told(program, now + seconds, section)
         elif show == "place":
             text, whole = program.place(section, offset, bytes.fromhex(there)), True
         else:
             text, whole = program.part(section, offset, room)
     except Refused as refused:
-        return {"code": refused.code}
+        return {"why": refused.why} if refused.why else {"code": refused.code}
     except (MemoryError, RecursionError):
         return {"code": "program_too_large"}
     return {"text": text[:room], "whole": whole and len(text) <= room}

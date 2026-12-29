@@ -171,6 +171,11 @@ _READS_M = f"//P1 EXEC PGM=X\n{_DD}&A..CNTL(M)\n"
      ["PROD.A(P)", "PROD.A(I)", "NEW.CNTL(M)"], ("&A..CNTL(M)", "not_followed", "replaced")),
     (f"{_LIB}//S EXEC P\n// INCLUDE MEMBER=I\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}", "PROD.A(I)": "denied"},
      ["PROD.A(P)", "PROD.A(I)"], ("&A..CNTL(M)", "not_followed", "include_dd")),
+    # Output, a file of z/OS UNIX or another DD takes the procedure's data set away; an empty SYSOUT= does not.
+    (f"{_LIB}//S EXEC P\n//P1.D DD SYSOUT=*\n//T EXEC P\n//P1.D DD PATH='/u/x'\n//U EXEC P\n//P1.D DD DDNAME=E\n",
+     {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}"}, ["PROD.A(P)"], ("&A..CNTL(M)", "not_followed", "replaced")),
+    (f"{_LIB}//S EXEC P\n//P1.D DD SYSOUT=\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}"}, ["PROD.A(P)", "OLD.CNTL(M)"],
+     ("OLD.CNTL(M)", "read", "")),
     # An INCLUDE sets a symbol for the statements after it, in either arm of an IF, for neither is skipped.
     (f"{_LIB}// SET A=ONE\n// IF RC=0 THEN\n// INCLUDE MEMBER=I\n// ELSE\n{_READS_M}// ENDIF\n", {"PROD.A(I)": "// SET A=TWO\n"},
      ["PROD.A(I)", "TWO.CNTL(M)"], ("TWO.CNTL(M)", "read", "")),
@@ -181,9 +186,12 @@ _READS_M = f"//P1 EXEC PGM=X\n{_DD}&A..CNTL(M)\n"
     # The first library that has the name; with two JCLLIB statements the order is not known.
     (f"{_LIB}//S EXEC P\n", {"PROD.A(P)": "x", "PROD.B(P)": "x"}, ["PROD.A(P)"], ("PROD.A(P)", "read", "")),
     (f"{_LIB}// JCLLIB ORDER=PROD.C\n//S EXEC P\n", {}, [], ("P", "not_followed", "order")),
+    # A null statement ends the job: what stands behind it is not used, up to the next JOB.
+    (f"{_STEP}{_DD}ONE.CNTL(M)\n//\n//S EXEC P\n{_DD}TWO.CNTL(M)\n", {}, ["ONE.CNTL(M)"], ("S", "not_followed", "ended")),
 ], ids=["own-by-symbol", "own-quoted", "system-symbol", "system-symbol-lost-include", "same-proc", "same-set", "same-exec",
         "twice-exec", "twice-proc", "twice-set", "nested-exec-value", "nested-default", "set-ends", "two-values", "override-nested",
-        "include-override", "include-override-lost", "if-include-set", "quoted", "null-value", "two-libraries", "two-jcllibs"])
+        "include-override", "include-override-lost", "override-no-data-set", "override-empty", "if-include-set", "quoted", "null-value",
+        "two-libraries", "two-jcllibs", "null-statement"])
 def test_a_name_is_what_the_jcl_rules_make_of_it_or_is_not_followed(job, members, sent, last):
     """MVS JCL Reference, "Procedures and symbols": a name that is read is the one the job uses."""
     made, result = _run({JOB: "//J JOB 1\n" + job, "*": "x", **members}, site=SITE)
@@ -363,6 +371,12 @@ def test_a_procedure_of_a_library_calls_one_that_stands_in_the_job():
     chain = "".join(f"//P{n} PROC\n//S EXEC P{n + 1}\n// PEND\n" for n in range(300))
     _, result = _run({JOB: f"//J JOB 1\n{chain}//S EXEC P0\n"})
     assert _map(result) == [("P15", "not_followed", "statement", "PAYD010", 45)]
+
+
+@pytest.mark.parametrize("end", ["", "// PEND\n", "// PEND\n//\n//\n"], ids=["none", "pend", "null-statements"])
+def test_a_procedure_that_is_asked_for_itself_is_read_with_the_members_it_uses(end):
+    sent, _ = _run({"PROD.A(P)": f"//P PROC\n{_STEP}{_DD}ONE.CNTL(M)\n{end}", "*": "x"}, "PROD.A(P)")
+    assert sent == ["PROD.A(P)", "ONE.CNTL(M)"]
 
 
 _STEPS = ("remember", "run", "fetch", "ask", "note", "listed", "list_wanted", "list_of", "enter", "through", "result")

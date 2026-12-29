@@ -32,6 +32,7 @@ from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.mcp.java_text import java_text
 from rosetta.mcp.job_output import job_output
 from rosetta.mcp.program_map import PROGRAMS_MAX, program_map
+from rosetta.mcp.step_map import step_map
 from rosetta.program_reader.asked import LIBRARIES_MAX
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -131,6 +132,10 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if dataset is None or set(args) - {"dataset", "find", "from_line"}:
             raise ValueError("dataset (required) is a string, beside it find and from_line; nothing else")
         return {"dataset": dataset, "find": args.get("find"), "from_line": args.get("from_line")}
+    if name == MAP_TOOL and "job" in args:
+        if not _str_arg(args, "job", required=True):
+            raise ValueError("job is a string")
+        return dict(args)
     if name in (PROGRAM_TOOL, MAP_TOOL):
         if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
             raise ValueError("library and member (required) are strings")
@@ -349,7 +354,7 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
     if name == JAVA_TOOL:
         return java_text(backend, config, parsed_args)
     if name == MAP_TOOL:
-        return program_map(backend, config, parsed_args["asked"], parsed_args["caller"])
+        return (step_map if "job" in parsed_args["asked"] else program_map)(backend, config, parsed_args["asked"], parsed_args["caller"])
     raise KeyError(name)
 
 
@@ -474,15 +479,16 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "show": {"type": "string", "enum": list(PROGRAM_SHOWS), "description": "overview when omitted"},
                 "section": {"type": "string", "description": "A section of the program, for place and part"},
                 "offset": {"type": "string", "description": "Hexadecimal, in the section named, else in the program"},
-                "bytes_at_psw": {"type": "string", "description": "For place: the bytes a dump shows at the PSW, hexadecimal"},
+                "bytes_at_psw": {"type": "string", "description": "For place: the storage a dump shows at that place, not the PSW itself, hexadecimal"},
             },
             "required": ["library", "member"],
             "additionalProperties": False,
         },
     },
     MAP_TOOL: {
-        "description": "Start at one load module of a load library and return its call map: which programs it calls and those call, "
-        f"up to {PROGRAMS_MAX}, the files, DBRMs and CICS commands of each, and what was not followed. Nothing of them runs.",
+        "description": "Start at one load module of a load library, or at one step of a job, and return its call map: which programs it calls and those "
+        f"call, up to {PROGRAMS_MAX}, the files, DBRMs and CICS commands of each, and what was not followed. Of a step also its DD statements and the "
+        "source members of the same names. Nothing of them runs.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -492,8 +498,10 @@ TOOL_SCHEMAS: dict[str, dict] = {
                     "type": "array", "items": {"type": "string"}, "maxItems": LIBRARIES_MAX,
                     "description": "Exact load libraries in which the programs called are searched, in this order; library when omitted",
                 },
+                "job": {"type": "string", "description": "Instead of library and member: the exact name, with its member, of a job or a procedure"},
+                "step": {"type": "string", "description": "With job: the step's name, STEP.PROCSTEP in a procedure, or its program; the steps when omitted"},
+                "site": {"type": "object", "description": "With job, from the agent only: symbols, procedures, link and sources of the site map"},
             },
-            "required": ["library", "member"],
             "additionalProperties": False,
         },
     },

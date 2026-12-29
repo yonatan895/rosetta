@@ -61,6 +61,7 @@ _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
     "time_cap": "time_limit",
     "not_judged": "held_back",  # a line may hold what was looked for in a form that the search cannot see
+    "program_object": "refused",  # the connector says why it does not read the program, and nothing of it (ADR-0030)
 }
 # The codes that say more than their outcome does.
 _CODES: Final[Mapping[str, Shortfall]] = {

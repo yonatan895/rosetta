@@ -87,21 +87,27 @@ KEPT = Kept(at_once() * _KEPT_ROOM)
 
 # What the bridge answers of a member that is not read (PROPOSED 2026-12-26). The agent has its own words for each code.
 MESSAGES: Final[Mapping[bridge.ProgramErrorCode, str]] = {
-    "program_object": "the member is a program object, whose layout is not published; it was not read",
     "not_a_program": "the member is not a load module; it was not read",
     "program_not_whole": "the program did not arrive whole; nothing of it is shown",
     "program_too_large": "the program is too large or takes too long to be read",
 }
+NOT_READ: Final = "{target} was not read: {why}. Look for its source or its compile listing; AMBLIST lists it, which a person has to run."
 
 
 def refused(code: bridge.ProgramErrorCode) -> dict[str, Any]:
     return bridge._tool_error(code, MESSAGES[code])
 
 
+def not_read(tool: str, target: str, why: str) -> dict[str, Any]:
+    """What is said of a program object that the reader refuses: a text, since the reason stands in no table of the agent."""
+    return {**bridge._tool_result(NOT_READ.format(target=target, why=why), frame_tool=tool, frame_target=target),
+            "structuredContent": {"truncated": True, "truncation": "program_object"}}
+
+
 def read_apart(data: bytes, order: Mapping[str, Any], within_s: float, *, child: Path | None = None,
                codes: Collection[str] = get_args(bridge.ProgramErrorCode), too_large: str = "program_too_large") -> dict[str, Any]:
-    """What the reading process says of these bytes: {"text", "whole"}, or {"code"}. It has no environment, and it is
-    ended when its time is over."""
+    """What the reading process says of these bytes: {"text", "whole"}, or {"code"} or {"why"}. It has no environment, and
+    it is ended when its time is over."""
     line = json.dumps({**order, "seconds": within_s * BEGIN_SHARE}).encode() + b"\n"
     try:
         done = subprocess.run([sys.executable, "-I", str(child or _CHILD)], input=line + data, capture_output=True, env={},
@@ -113,7 +119,7 @@ def read_apart(data: bytes, order: Mapping[str, Any], within_s: float, *, child:
     except ValueError:
         answer = None
     if done.returncode == 0 and isinstance(answer, dict) and (
-            isinstance(answer.get("text"), str) or answer.get("code") in codes):
+            isinstance(answer.get("text"), str) or isinstance(answer.get("why"), str) or answer.get("code") in codes):
         return answer
     # Its limits ended it, or a fault of its own: only the number, since what it wrote can hold text of the program.
     print(f"mcp bridge: the program reader ended with code {done.returncode} and no answer", file=sys.stderr, flush=True)
@@ -141,14 +147,14 @@ def no_load_library(backend: ZosBackend, dsn: str) -> dict[str, Any] | None:
         return bridge._tool_error(bridge.NOT_ONLINE, bridge.NOT_ONLINE_MESSAGE)
     if entry["recfm"] not in bridge.UNDEFINED_RECFM or entry["dsorg"] not in bridge.LIBRARY_DSORGS:
         return refused("not_a_program")
-    return refused("program_object") if entry["dsorg"] == "PO-E" else None
+    return None
 
 
 def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """The text that `args` ask for of one permitted member. The library's own entry is looked at first, so that no
-    text, no program object and nothing that would be recalled is transferred. The member is transferred for every request: only that
+    text and nothing that would be recalled is transferred. The member is transferred for every request: only that
     proves what it holds now and that z/OS lets this user read it. At most `at_once` programs at a time, Java files included."""
     try:
         dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
@@ -187,6 +193,8 @@ def program_text(
             READERS.release()
         if "code" in answer:
             return refused(answer["code"])
+        if "why" in answer:
+            return not_read(TOOL, target, answer["why"])
         return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
                 "structuredContent": {"truncated": answer["whole"] is not True}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes

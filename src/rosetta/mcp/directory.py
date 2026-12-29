@@ -144,7 +144,9 @@ def parse_member_listing(lines: Sequence[str], *, stopped: bool = False) -> Memb
         elif form == "statistics":
             row = _statistics_row(tokens)
         elif form == "load" and _MEMBER_TOKEN_RE.fullmatch(tokens[0]):
-            row = MemberRow(tokens[0])
+            # Name Size TTR Alias-of AC: blank where it is no alias, and AC is a number.
+            alias = tokens[3] if len(tokens) > 4 and _MEMBER_TOKEN_RE.fullmatch(tokens[3]) else None
+            row = MemberRow(tokens[0], alias_of=alias)
         if row is None:
             left_out += 1
         else:

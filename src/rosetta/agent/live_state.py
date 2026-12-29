@@ -16,7 +16,7 @@ import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self
 
 from opentelemetry import trace
 
@@ -53,6 +53,7 @@ from rosetta.zos_names import (
     MVS_NAME_RE,
     MVS_QUALIFIER,
     dataset_pattern,
+    exact_dataset_name,
     logged_system,
     names_apart,
     split_system,
@@ -181,8 +182,6 @@ _OUTCOMES: dict[str, OutcomeText] = {
                                    "no longer on the spool")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     # Only of the program reader (ADR-0030; proposed 2026-12-26).
-    "program_object": ("denied", ("this program is a program object, whose layout is not published, so it was not read; "
-                                  "AMBLIST can list it")),
     "not_a_program": ("denied", "this member is not a load module, so there is no program in it to read"),
     "program_not_whole": ("unavailable", "the program did not arrive whole, so nothing of it is shown"),
     "program_too_large": ("unavailable", "the program is too large or takes too long to be read"),
@@ -537,6 +536,10 @@ def ledger_target(name: str) -> str:
     return name[1:-1] if len(name) > 2 and name[0] == name[-1] == "`" else name
 
 
+# Ends the ledger line of a program that the connector did not read; what it says instead is why.
+NOTHING_TOLD: Final = " Nothing of the program is told."
+
+
 @dataclass(frozen=True, slots=True)
 class ZosObservation(SourceResult):
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
@@ -574,7 +577,7 @@ class ZosObservation(SourceResult):
         return cls(
             target=read.shown,
             outcome="truncated" if cut else "complete",
-            code="byte_cap" if cut else None,
+            code=stated_cut(result.facts.get("truncation")) if cut else None,
             acquired_at=result.acquired_at,
             body=body,
             byte_count=len(body.encode("utf-8", errors="replace")),
@@ -608,7 +611,7 @@ class ZosObservation(SourceResult):
         its text reached the prompt, else the outcome and its fixed text without the marker."""
         outcome = self.final_outcome(omitted_chars)
         if self.has_content:
-            cut = " Only part of the text was used." if outcome == "truncated" else ""
+            cut = "" if outcome != "truncated" else NOTHING_TOLD if self.code == "program_object" else " Only part of the text was used."
             return (
                 f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._read_words}{self._when}, "
                 f"outcome: {outcome}.{cut}"
@@ -880,15 +883,6 @@ def docs_question_target(question: str, *, settings: Settings | None = None) -> 
     return _docs_target(question)[0]
 
 
-def exact_dataset_name(name: object) -> TypeGuard[str]:
-    """Whether `name` is, as a whole and unchanged, one ASCII dataset or member name of the
-    ADR-0012 D2 grammar. Nothing is trimmed, unquoted or case-folded."""
-    if not isinstance(name, str) or not name.isascii():
-        return False
-    match = _MVS_NAME_RE.fullmatch(name)
-    return match is not None and len(match.group(1)) <= _MVS_DSN_MAX
-
-
 # The member-name prefix a listing may carry: 1 to 8 characters of the member alphabet.
 _MEMBER_PREFIX_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 
@@ -949,8 +943,13 @@ def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
 
 
 def map_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
-    """The call map of one program, and the libraries in which those that it calls are searched (`program_reader.asked`)."""
+    """The call map of one program and the libraries in which those that it calls are searched, or that of one step of a job (`program_reader.asked`)."""
     wanted = map_asked(args)
+    if wanted is not None and wanted.job:
+        if "site" in args or not exact_dataset_name(wanted.job) or "(" not in wanted.job:  # what the site map says is added later, never asked for
+            return None
+        given = {"step": wanted.step} if wanted.step else {}
+        return SourceRead(MAP_TOOL, f"{wanted.job} {json.dumps(given, separators=(',', ':'))}", {"job": wanted.job, **given}, wanted.job)
     if wanted is None or not all(map(exact_dataset_name, (f"{wanted.library}({wanted.member})", *wanted.libraries))) \
             or any("(" in library for library in wanted.libraries):
         return None
