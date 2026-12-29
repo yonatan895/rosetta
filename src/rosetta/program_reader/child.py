@@ -33,7 +33,7 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         if show == "overview":
             text, whole = program.overview(name, now + seconds)
         elif show == "links":  # for the call map, never a request's own word
-            text, whole = links.told(program, now + seconds)
+            text, whole = links.told(program, now + seconds, section)
         elif show == "place":
             text, whole = program.place(section, offset, bytes.fromhex(there)), True
         else:

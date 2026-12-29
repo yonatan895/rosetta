@@ -28,6 +28,8 @@
    registers 13 and 14 still hold, on every way that is known, what the caller gave.
    - Lengths of stores and condition codes that LLVM leaves out or gives differently are laid
    over its table from the Principles of Operation; a test holds the whole table against what the statements say.
+   - A program can be entered elsewhere by an alias than by its own name. A load module holds neither place, so the start is taken, and the text says that. A program object holds the entry of its own
+     name, and a list of its names: the place of an alias in it counts only where a name of the program stands there. Else the text says whose entry it gives, and that the other one is not known.
 7. **Values behind a key word** such as `PASSWORD=` are hidden in the one copy of the program from which everything shown is made, since a line can end between the two;
    the text says which bytes. Instructions, address constants and the comparison with the bytes at the PSW take the program as it is, but no instruction runs through a
    key word into its value, none that only looks like code covers one, and hidden data is not compared. A password that stands alone cannot be recognised and is shown.
@@ -49,11 +51,13 @@
      them is kept here.
    - **What the reader relies on instead.** An object says twice where its addresses stand: the loader's list gives each place with its value, the binder's gives it with the name it belongs
      to. The two must have the same places, the values must stand in the program, and a constant for a call must hold the place of the entry it names, or zero for a name that is not there.
-     It was so at all 556 places and in all 178 constants for calls of these objects.
+     It was so at all 556 places and in all 178 constants for calls of these objects. In format 1 each section that anything belongs to must be there too.
+   - **Its list of names** stood in all 14 objects. Two have an alias, each entered at the entry name that is the same. For the program's own name the list gives 0, also in the one object that is entered elsewhere, so
+     it is asked about aliases only. A list that does not fit together is left out, and nothing else rests on it.
    - **What stays refused,** with its format and the reason, and with nothing told of the program: every other format, an overlay, text in more than one part, names that the binder did
      not keep, a kind of record or name that is not known, and whatever does not fit together. A program is told whole or not at all.
    - **What is not proven.** No z/OS system has sent the member of a PDSE yet. No COBOL program of format 2 was at hand, and none that AMASPZAP had changed: the text says that one was, without
-     the date.
+     the date. Four of the 14 objects hold no address, so for them the comparison of the two lists shows nothing, and none of format 2 had the text of an IDENTIFY statement.
 
 *Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects say
 that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is

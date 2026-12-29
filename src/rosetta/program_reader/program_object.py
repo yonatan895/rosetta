@@ -29,7 +29,8 @@ from rosetta.program_reader.load_module import (
 )
 
 ROWS_MAX: Final = CONSTANTS_MAX  # of one table
-_ATTRIBUTES, _LOADER, _TEXT, _BINDER = 3, 5, 7, 8  # parts of an object
+_NAMES, _LETTERS, _ATTRIBUTES, _LOADER, _TEXT, _BINDER = 1, 2, 3, 5, 7, 8  # parts of an object
+_ALIAS: Final = 0x0800  # the mark of an alias in its list of names
 _CALL, _ADDRESS = 0x10, 0x20  # V-type and A-type constants
 _LENGTHS: Final = (0x30, 0x40)  # Q-type constants and CXD, which hold no address
 # The classes of the records that are known. Nothing is taken from symbols for a test (SYM).
@@ -135,7 +136,24 @@ def _take(data: bytes, form: int, module: Module) -> None:
         end = section.at + section.length
     _expect(end <= len(text) and module.section_at(module.entry) is not None)
     _take_places(text, places, _relocated(data, loader + 20, loader + loader_size), module)
+    module.names = _listed(data, *parts.get(_NAMES, (0, 0)), *parts.get(_LETTERS, (0, 0)), module)
     module.load(text)
+
+
+def _listed(data: bytes, at: int, size: int, letters: int, room: int, module: Module) -> dict[str, int | None]:
+    """The names of the program, by the object's own list. An alias has its place there, but the row of the program's own name holds 0 whatever its
+    entry is. So a place counts only where a name of the program stands, and at the start only where that is the alias itself. Nothing depends on
+    this list but the words about the entry: of one that is not understood nothing is told."""
+    stands = {one.at: one.name for one in module.sections.values()} | {place: name for name, place in module.labels.values()}
+    found: dict[str, int | None] = {}
+    if size != 4 + 16 * (count := _word(data, at) if size >= 4 else 0) or at + size > len(data):
+        return {}
+    for number, (place, begin, length, flags, _) in enumerate(struct.iter_unpack(">IIHHI", data[at + 4 : at + size])):
+        name = _name(data[begin : begin + length])
+        if flags & _ALIAS != (_ALIAS if number else 0) or not letters <= begin <= begin + length <= letters + room <= len(data) or not name:
+            return {}
+        found[name] = module.entry if not number else place if place in stands and (place or stands[place] == name) else None
+    return found if len(found) == count else {}  # no name twice
 
 
 def _take_places(text: bytes, places: list[_Place], loader: dict[int, int], module: Module) -> None:
@@ -208,9 +226,11 @@ def _first(data: bytes, at: int, start: int, module: Module) -> list[_Place]:
         place = _word(row, 0)
         classes.append(_name(data[place + 3 : place + 2 + _half(data, place)]))  # behind its sign, an @
     rows: list[_Row] = []
+    owners: list[int] = []
     at = tables["SECT"]
     while at:
         following, owner, block = struct.unpack_from(">3I", data, at + 20)
+        owners.append(owner)
         while block:
             number, begin, count, width, behind = struct.unpack_from(">5I", data, block + 12)
             rows += [_Row(classes[number], owner, row) for row in _rows(data, begin, count, width)]
@@ -239,6 +259,8 @@ def _first(data: bytes, at: int, start: int, module: Module) -> list[_Place]:
             _expect(zero == nothing == 0)
             places.append(_Place(owner, place, length, to, sort))
     _expect(all(module.sections[owner].at == place for owner, place in texts.items()))
+    for owner in owners:  # each is a section, or it holds the binder's record alone
+        _expect(owner in module.sections or [row.what for row in rows if row.owner == owner] == ["IDRB"])
     _take_origin(module, rows)
     return places
 

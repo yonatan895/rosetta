@@ -26,10 +26,11 @@ _DYNAMIC: Final = "run-time routine COBVEC+100"  # of COBOL: a CALL by the name 
 type _OfCobol = tuple[list[Link], list[str], bool, str]  # its calls, its files, whether some can be missing, and when it was compiled
 
 
-def told(t: Text, until: float) -> tuple[str, bool]:
-    """The facts as JSON, and whether every section was looked through to its end."""
+def told(t: Text, until: float, program: str = "") -> tuple[str, bool]:
+    """The facts as JSON, and whether every section was looked through to its end. The section with the name of the `program` is told whatever that
+    begins like."""
     m = t.m
-    own = [s for s in m.sections.values() if not s.common and not (s.name.startswith(RUN_TIME) and s.length)]
+    own = [s for s in m.sections.values() if not s.common and (s.name == program or not (s.name.startswith(RUN_TIME) and s.length))]
     of_cobol: dict[int, _OfCobol] = {}
     late = set[int]()
 
@@ -62,7 +63,13 @@ def told(t: Text, until: float) -> tuple[str, bool]:
                          "patched": _day(s.patches[-1]) or "a day not known" if s.patches else "",
                          "links": [list(one) for one in found[:FACTS_MAX]], "files": [_file(one) for one in files[:FACTS_MAX]],
                          "more": max(len(found) - FACTS_MAX, 0) + max(len(files) - FACTS_MAX, 0)})
-    return json.dumps({"sections": sections, "needs": sorted(set(m.externals.values()) - seen), "left": [s.name for s in left]}), not left
+    return json.dumps({"sections": sections, "needs": sorted(set(m.externals.values()) - seen), "left": [s.name for s in left], **_names(t)}), not left
+
+
+def _names(t: Text) -> dict[str, Any]:
+    """Of a program object with aliases: its own name, and where it is entered by each of these."""
+    own, *aliases = [*t.m.names] or [""]
+    return {"own": own, "aliases": {name: "" if (at := t.m.names[name]) is None else t.place_of(at) for name in aliases}} if aliases else {}
 
 
 def _file(said: str) -> str:

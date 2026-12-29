@@ -98,7 +98,8 @@ class Module:
     _words: AbstractSet[int] = frozenset()  # the places of the key words
     _as_it_is: bytes = b""
     what: str = "a load module"
-    entry: int | None = None  # where it is entered; None where only the directory of its library says so
+    entry: int | None = None  # where it is entered by its own name; None where only the directory of its library says so
+    names: dict[str, int | None] = field(default_factory=dict)  # by which a library can hold it, its own first; None: where it is entered by it is not certain
 
     def load(self, storage: bytes) -> None:
         """Takes the program's storage; the address constants are known by now."""

@@ -464,6 +464,25 @@ class Text:
         said = sorted({(not written, by - s.at) for by, _, written in uses})
         return "  ; " + first(["{} {:04X}".format("read by" if reads else "set by", by) for reads, by in said], 4) if said else ""
 
+    def place_of(self, at: int) -> str:
+        """A place where a program is entered: its name there, and where that is in a section."""
+        s, name = self.m.section_at(at), self.entries.get(at, "")
+        assert s is not None
+        if at == s.at:
+            return name or _named(s)
+        return f"{name} ({_named(s)}+{at - s.at:X})" if name else f"{_named(s)}+{at - s.at:X}"
+
+    def entered(self, name: str, own_at: int) -> str:
+        """Where a program object is entered by the name that it is asked for by. Its attributes give the entry of its own name, its list of names that
+        of an alias."""
+        m, own, main = self.m, next(iter(self.m.names), ""), self.place_of(own_at)
+        if name == own:
+            return f"Entry: {main}."
+        if (at := m.names.get(name)) is not None:
+            return f"Entry: {self.place_of(at)}, by the object's own list of names. {name} is an alias; the program's own name, {own}, is entered at {main}."
+        so = f"{name} is an alias of it and" if name in m.names else f"If {name} is an alias of it, it"
+        return f"Entry of the program's own name{f', {own}' if own else ''}: {main}. {so} can have an entry of its own, which is not known here."
+
     def overview(self, name: str, until: float) -> tuple[str, bool]:
         """The text, and whether every section was looked through: after `until` it begins with no further one."""
         m, sections = self.m, list(self.m.sections.values())
@@ -471,8 +490,8 @@ class Text:
         if m.entry is None:
             out.append("Entry: it stands only in the library's directory, which a transfer leaves out; "
                        f"taken for it: the start of {sections[0].name or 'the first section'}.")
-        elif s := m.section_at(m.entry):
-            out.append(f"Entry: {self.entries.get(m.entry) or f'{_named(s)}+{m.entry - s.at:X}'}.")
+        else:
+            out.append(self.entered(name, m.entry))
         out += self.section_lines(sections)
         looked, left = self.look(sections, until)
         told = [s for s in looked if self.as_cobol(s.number)[0]]

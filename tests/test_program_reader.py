@@ -576,13 +576,15 @@ def test_nothing_is_transferred_that_the_library_s_entry_rules_out(entry: Datase
     assert result["isError"] and text.startswith(f"{code}: ") and [name for name, *_ in backend.calls] == ["describe_dataset", "close"]
 
 
-@pytest.mark.parametrize(("data", "whole", "said"), [
-    (program_object(2, failing_program()), True, "QTSTPGM: a program object (format 2) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
-    (_FORMAT_4, False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 4; only formats 1 and 2 are read. Look for its source or its "
+@pytest.mark.parametrize(("data", "member", "whole", "said"), [
+    (program_object(2, failing_program()), "QTSTPGM", True, "QTSTPGM: a program object (format 2) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
+    (program_object(2, failing_program(), names={"QTSTPGM": 0, "QTSTTAB": 0x3A}), "QTSTTAB", True, (
+        "\nEntry: QTSTTAB, by the object's own list of names. QTSTTAB is an alias; the program's own name, QTSTPGM, is entered at QTSTMAIN.\n")),
+    (_FORMAT_4, "QTSTPGM", False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 4; only formats 1 and 2 are read. Look for its source or its "
                         "compile listing; AMBLIST lists it, which a person has to run.\n")),
-], ids=["read", "refused"])
-def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, whole: bool, said: str) -> None:
-    text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"))
+], ids=["read", "alias", "refused"])
+def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, member: str, whole: bool, said: str) -> None:
+    text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), member)
     assert said in text and not result["isError"] and result["structuredContent"] == ({"truncated": False} if whole else _NOT_TOLD)
 
 

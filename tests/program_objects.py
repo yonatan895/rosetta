@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Container, Mapping, Sequence
+from types import MappingProxyType
 
 from rosetta.program_reader.load_module import AddressConstant, Module, read
 from tests.load_modules import ebcdic
@@ -52,19 +53,26 @@ def _remark(said: str) -> bytes:
     return bytes.fromhex(day + "F") + len(text).to_bytes(2, "big") + ebcdic(text.ljust(80))
 
 
-def program_object(form: int, member: bytes, entry: int = 0) -> bytes:
-    """The program of a load module as a program object of format 1 or 2, entered at `entry`."""
+def program_object(form: int, member: bytes, entry: int = 0, names: Mapping[str, int] = MappingProxyType({"QTSTPGM": 0}), less: Container[int] = ()) -> bytes:
+    """The program of a load module as a program object of format 1 or 2, entered at `entry`; its list of names has its own, whose row holds 0, and
+    then its aliases with their places. `less`: the constants, in format 2, that another address is taken off."""
     m = read(member)
     text, out = m._as_it_is, bytearray(ATTRIBUTES + 0x70)
     listed = _loader([one for one in m.constants if one.to not in m.externals], text)
     out += listed
     start = len(out)
     out += _even(text)
-    tables = (_first if form == 1 else _second)(out, m, start)
+    tables = _first(out, m, start) if form == 1 else _second(out, m, start, less)
     parts = {3: (ATTRIBUTES, 0x70), 5: (ATTRIBUTES + 0x70, len(listed)), 7: (start, len(text)), 8: (tables, len(out) - tables)}
+    behind = parts[8]
+    if names:
+        at, letters = len(out), len(out) + 4 + 16 * len(names)
+        parts |= {1: (at, letters - at), 2: (letters, 8 * len(names))}
+        out += _words(len(names)) + b"".join(struct.pack(">IIHHI", place, letters + 8 * n, len(name), 0x800 if n else 0, 0) for n, (name, place) in enumerate(names.items()))
+        out += b"".join(ebcdic(name.ljust(8)) for name in names)
     out[:ATTRIBUTES] = ebcdic("IEWPLMH ") + _words(ATTRIBUTES, form << 24, len(out), 8) + b"".join(struct.pack(">HHII", n, 0, *parts.get(n, (ATTRIBUTES, 0))) for n in range(1, 9))
     out[ATTRIBUTES:ATTRIBUTES + 0x1E] = struct.pack(">HBB6BII12x", 0x1E, form, 9, 0x42, 0xC0 if len(listed) > 20 else 0xD0, 4, 18, 0, 0, (len(text) + 7) // 8 * 8, entry)
-    out[ATTRIBUTES + 0x1E:ATTRIBUTES + 0x70] = struct.pack(">H8x6I16xHH28x", 0x52, len(text), start, len(out) - tables, tables, len(listed), ATTRIBUTES + 0x70, 1, 0)
+    out[ATTRIBUTES + 0x1E:ATTRIBUTES + 0x70] = struct.pack(">H8x6I16xHH28x", 0x52, len(text), start, behind[1], behind[0], len(listed), ATTRIBUTES + 0x70, 1, 0)
     return bytes(out)
 
 
@@ -84,32 +92,35 @@ def _loader(bound: list[AddressConstant], text: bytes) -> bytes:
 
 
 def _first(out: bytearray, m: Module, start: int) -> int:
-    """Format 1: the records stand section by section, and in each class by class."""
+    """Format 1: the records stand section by section, and in each class by class; that of the binder in a section of its own, which has no name."""
     names = {n: one.name for n, one in m.sections.items()} | {n: name for n, (name, _) in m.labels.items()} | m.externals
     number = {n: at for at, n in enumerate(names, 1)}
     index = len(out)
     out += bytes(40)
-    tables = [_listed(out, "NAME", [_name(1, name) for name in names.values()]),
-              _listed(out, "CLAS", [*(b"\0\x08" + ebcdic(f"@{what:7}") for what in ("TEXT", "IDRB", "IDRL", "IDRU", "RLD", "ESD")), b""]), len(out)]
+    tables = [_listed(out, "NAME", [*(_name(1, name) for name in names.values()), b"\1\0\4\0\0\0\1"]),
+              _listed(out, "CLAS", [*(b"\0\x08" + ebcdic(f"@{what:7}") for what in ("TEXT", "IDRB", "IDRL", "IDRU", "IDRZ", "RLD", "ESD")), b""]), len(out)]
     out += _table("ISRT")
     tables.append(len(out))
 
     def name(kind: str, n: int, owner: int, inside: int = 0, length: int = 0, at: int = 0) -> bytes:
         return _words(number[n], number[owner], inside, length, 0, at, 0) + ebcdic(kind) + bytes(18)
 
-    for last, one in reversed(list(enumerate(reversed(m.sections.values())))):
-        own, mine = one.number, [c for c in m.constants if one.holds(c.at)]
-        rows = [
+    held: list[tuple[int, list[list[bytes]]]] = [(len(names) + 1, [[], [_made(m.binder).ljust(0x6A, b"\0")]])] if m.binder else []
+    for own, one in m.sections.items():
+        mine = [c for c in m.constants if one.holds(c.at)]
+        held.append((number[own], [
             [_words(start + one.at, 0, one.length)],
-            [_made(m.binder).ljust(0x6A, b"\0")] if m.binder and not last else [],
+            [],
             [_made(said) for said in one.compilers],
             [_remark(said) for said in one.remarks],
+            [bytes(16) for _ in one.patches],
             [struct.pack(">IIBBBBII", number[own], number[c.to], 0x10 if c.call else 0x20, 1 if c.to in m.externals else 2, 0, c.length, 0, c.at) for c in mine],
             [name("SD", own, own, 0, one.length, one.at)] + [name("LD", n, own, at=at) for n, (_, at) in m.labels.items() if one.holds(at)]
-            + [name("ER", n, own, number[own] if n in m.labels else 0) for n in dict.fromkeys(c.to for c in mine) if n not in m.sections]]
+            + [name("ER", n, own, number[own] if n in m.labels else 0) for n in dict.fromkeys(c.to for c in mine) if n not in m.sections]]))
+    for last, (owner, rows) in reversed(list(enumerate(reversed(held)))):
         filled = [(kind, them) for kind, them in enumerate(rows, 1) if them]
         head = len(out)
-        out += _table("SECT", 0, number[own], head + 32)
+        out += _table("SECT", 0, owner, head + 32)
         for kind, them in filled:
             begin, size = len(out) + 32, len(them) * len(them[0])
             out += _even(ebcdic("IEWBXLFSCLAS") + _words(kind, begin, len(them), len(them[0]), 0 if kind == filled[-1][0] else (begin + size + 3) // 4 * 4) + b"".join(them))
@@ -119,13 +130,13 @@ def _first(out: bytearray, m: Module, start: int) -> int:
     return index
 
 
-def _second(out: bytearray, m: Module, start: int) -> int:
-    """Format 2: a map of the classes and their sections; the records of a class stand together."""
+def _second(out: bytearray, m: Module, start: int, less: Container[int]) -> int:
+    """Format 2: a map of the classes and their sections; the records of a class stand together. With what the assembler noted, and names of no kind."""
     seen = {n: one.name for n, one in m.sections.items()} | {n: name for n, (name, _) in m.labels.items()} | m.externals
     number = {n: at for at, n in enumerate(seen, 1)}  # as other programs see them
     own = {n: at for at, n in enumerate(m.sections, 1)}  # their names as sections, and behind these the classes
-    classes = ("TEXT", "ESD", "RLD", "IDRL", "IDRB", "IDRU")
-    names = [*(_name(1, name) for name in seen.values()), *(_name(0x64, one.name) for one in m.sections.values()), *(_name(0x6A, f"B_{what}") for what in classes)]
+    classes = ("TEXT", "ESD", "RLD", "IDRL", "IDRB", "IDRU", "IDRZ")
+    names = [*(_name(1, name) for name in seen.values()), *(_name(0x64, one.name) for one in m.sections.values()), *(_name(0x6A, f"B_{what}") for what in classes), _name(0x6A, "C_ADATA0001")]
     behind, among = 1 << 31, len(seen)
     text = behind + len(own) + 1
 
@@ -136,13 +147,14 @@ def _second(out: bytearray, m: Module, start: int) -> int:
     rows: dict[str, dict[int, list[bytes]]] = {what: {} for what in classes[1:]}
     for n, one in m.sections.items():
         mine = [c for c in m.constants if one.holds(c.at)]
-        rows["ESD"][n] = [name("SDSD", behind + own[n], n), name("ED", text, n, length=one.length, at=one.at), name("LDLD", number[n], n, at=one.at)]
+        rows["ESD"][n] = [name("SDSD", behind + own[n], n), name("ED", text, n, length=one.length, at=one.at), name("LDLD", number[n], n, at=one.at), name("", 0, n)]
         rows["ESD"][n] += [name("LDLD", number[label], n, at=at) for label, (_, at) in m.labels.items() if one.holds(at)]
         rows["ESD"][n] += [name("ERER", number[to], n, inside=behind + own[n] if to in m.labels else 0) for to in dict.fromkeys(c.to for c in mine) if to not in m.sections]
-        rows["RLD"][n] = [_words(behind + own[n], text, behind + own[c.to] if c.to in own else number[c.to], c.at) + bytes(12)
-                          + bytes([0x10 if c.call else 0x20, c.length, 0x20, 1, 1 if c.to in m.externals else 2, 0, 0, 0]) for c in mine]
+        rows["RLD"][n] = [_words(behind + own[n], text, text if c.to == n else behind + own[c.to] if c.to in own else number[c.to], c.at) + bytes(12)
+                          + bytes([0x10 if c.call else 0x20, c.length, 0x20 | off, 1, 1 if c.to in m.externals else 2, 0, 0, 0])
+                          for c in mine for off in ((0, 0x80) if c.at in less else (0,))]
         rows["IDRL"][n] = [_made(said) for said in one.compilers]
-        rows["IDRU"][n] = [_remark(said) for said in one.remarks]
+        rows["IDRU"][n], rows["IDRZ"][n] = [_remark(said) for said in one.remarks], [bytes(16) for _ in one.patches]
     if m.binder:
         rows["IDRB"][next(iter(own))] = [_made(m.binder).ljust(0x6A, b"\0")]
 
@@ -163,6 +175,8 @@ def _second(out: bytearray, m: Module, start: int) -> int:
                 chart += [entry("S", among + own[n], done, len(some))] if some else []
                 done += len(some)
             out += _even(b"".join(them))
+    chart += [entry("C", len(names), len(out), 1, 4, 0x60), entry("S", among + 1, 0, 1)]
+    out += bytes(4)
     index = len(out)
     out += bytes(40)
     tables = [_listed(out, "NAME", names)]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import time
 from collections.abc import Callable
 
@@ -39,11 +40,42 @@ def _told(module: Module) -> list[str]:
 
 
 @pytest.mark.parametrize("form", [1, 2])
-@pytest.mark.parametrize(("member", "entry", "name"), [(_ORIGIN + _ASSEMBLER, 0x18, "QTSTIN"), (enterprise_cobol(), 0, "QTSTCOBL")], ids=["assembler", "cobol"])
+@pytest.mark.parametrize(("member", "entry", "name"), [(_ORIGIN + _ASSEMBLER, 0x18, "QTSTIN (QTSTMAIN+18)"), (enterprise_cobol(), 0, "QTSTCOBL")], ids=["assembler", "cobol"])
 def test_a_program_object_says_what_the_load_module_of_the_same_program_says(member: bytes, entry: int, name: str, form: int) -> None:
     told, plain = _told(read(program_object(form, member, entry))), _told(read(member))
     assert told[0] == plain[0].replace("a load module", f"a program object (format {form})") and told[1] == f"Entry: {name}."
     assert told[2:] == plain[2:]
+
+
+@pytest.mark.parametrize("form", [1, 2])
+def test_an_entry_is_told_with_the_name_that_it_belongs_to(form: int) -> None:
+    """The attributes hold that of the program's own name. The one of an alias counts where a name of the program stands at its place, and at the
+    start, where also a list without a place points, only where that is the alias itself."""
+    aliases = {"QTSTPGM": 0, "QTSTTAB": 0x30, "QTSTMAIN": 0, "QTSTOLD": 0, "QTSTODD": 0x10}
+
+    def told(name: str, names: dict[str, int], change: Callable[[bytes], bytes] = bytes) -> str:
+        return Text(read(change(program_object(form, _SMALL, 0x18, names)))).overview(name, float("inf"))[0].split("\n")[1]
+
+    main = "QTSTIN (QTSTMAIN+18)"
+    by_list = "Entry: {0}, by the object's own list of names. {0} is an alias; the program's own name, QTSTPGM, is entered at " + main + "."
+    assert [told(name, aliases) for name in ("QTSTPGM", "QTSTTAB", "QTSTMAIN")] == [f"Entry: {main}.", *(by_list.format(name) for name in ("QTSTTAB", "QTSTMAIN"))]
+    for name in ("QTSTOLD", "QTSTODD"):
+        assert told(name, aliases) == f"Entry of the program's own name, QTSTPGM: {main}. {name} is an alias of it and can have an entry of its own, which is not known here."
+    assert told("QTSTNEW", aliases) == f"Entry of the program's own name, QTSTPGM: {main}. If QTSTNEW is an alias of it, it can have an entry of its own, which is not known here."
+    none = f"Entry of the program's own name: {main}. If QTSTTAB is an alias of it, it can have an entry of its own, which is not known here."
+    assert told("QTSTTAB", {}) == none
+    rows = struct.pack(">II", 5, 0)  # their count, and the place in the first one
+    for at, new in ((0, "00000004"), (0x1E, "0000"), (0x18, "00000000"), (0x1C, "0000"), (0x1C, "0100")):  # a row less; then of QTSTTAB: no mark of an alias, its letters elsewhere, none, too many
+        assert told("QTSTTAB", aliases, lambda data, at=at, new=new: _at(data.rindex(rows) + at, new)(data)) == none, (at, new)
+    assert told("QTSTTAB", aliases, _for(ebcdic("QTSTOLD QTSTODD "), ebcdic("QTSTTAB QTSTODD "))) == none, "one name twice"
+
+
+@pytest.mark.parametrize("form", [1, 2])
+def test_a_patched_section_is_told_and_a_difference_of_two_addresses_is_no_address(form: int) -> None:
+    zap = b"\x80\x10\x01\x01\0\x01\x24\x10\x0f" + ebcdic("FIX00001")
+    module = read(program_object(form, zap + _SMALL, less=(0x20,)))
+    assert [one.patches for one in module.sections.values()] == [["no date"], []]
+    assert (0x20 in {one.at for one in module.constants}) == (form == 1)
 
 
 def _at(place: int, new: str) -> Callable[[bytes], bytes]:
