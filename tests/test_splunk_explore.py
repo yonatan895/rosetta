@@ -658,7 +658,8 @@ def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Kills: a value printed, a user or secret field proposed open, a field called indexed that is not.
-    fields = {"SMF30JBN": "JOBVALUE", "SMF30CPT": "17", "SMF30STN": "0012", "SMF30RUD": "USERVALUE", "PWDHINT": "PWVALUE", "Step.Note": "NOTEVALUE"}
+    fields = {"SMF30JBN": "JOBVALUE", "SMF30CPT": "17", "SMF30STN": "0012", "SMF30RUD": "USERVALUE", "SMF30STM": "PROCSTEPVALUE",
+              "SMF30PSN": "JOBSTEPVALUE", "PWDHINT": "PWVALUE", "Step.Note": "NOTEVALUE"}
     events = [{**_step(700 + 60 * n), **fields} for n in range(1200)]
     _operator(tmp_path, monkeypatch, events, frozenset({"SMF30JBN", "KIND"}))
     path = tmp_path / "draft.json"
@@ -674,7 +675,7 @@ def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
     source = draft["sources"]["steps"]
     assert {n: (f["splunk_name"], f["open"], f.get("indexed", False)) for n, f in source["fields"].items()} == {
         "job": ("SMF30JBN", True, True), "cpu_tcb": ("SMF30CPT", True, False), "step_number": ("SMF30STN", True, False),
-        "user_id": ("SMF30RUD", False, False),
+        "user_id": ("SMF30RUD", False, False), "step": ("SMF30STM", True, False), "calling_step": ("SMF30PSN", True, False),
         "step_note": ("Step.Note", False, False), "kind": ("KIND", True, True)}
     # A width is proposed for the number written with zeros, not for the one that happens to be two digits long.
     assert {n: f["digits"] for n, f in source["fields"].items() if "digits" in f} == {"step_number": 4}

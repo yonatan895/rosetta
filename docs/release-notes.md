@@ -4891,3 +4891,10 @@ Nothing is removed from the extension surface.
 - The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The draft of a Splunk source names the step that called a procedure
+
+- A new draft calls the field SMF30PSN `calling_step`, no longer `proc_step`: it holds the job's step, not the procedure's. Catalogues in use stay as they are.
+- In the fixed searches the two columns stand the other way round for steps in a procedure: [what they show, and how to check your fields](team-tools.md#splunk-step-names).
+
+Nothing is removed from the extension surface.

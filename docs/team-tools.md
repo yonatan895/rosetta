@@ -236,6 +236,11 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 - <a id="splunk-job-numbers"></a>`job_number`: the field with SMF30JNM, the job number of JES. `smf_job_steps` and `smf_failed_steps` then show it, and `smf_jobs_by_program` shows one row for each job, with `different_job_numbers` and `last_job_number`. A record without a number counts
   as `unknown`. JES uses numbers again, so a run is the name, the number and the time together.
 
+<a id="splunk-step-names"></a>
+**Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,
+SA38-0667-09, pages 293 and 294). So for a step in a procedure the columns stand the other way round than their names say: `step` shows the procedure's step, `proc_step` the job's. To check your fields, compare one run of a job with a procedure:
+`step` must be the first name after the job in its message IEF142I, `proc_step` the second. Outside a procedure `step` must be filled and `proc_step` blank.
+
 <a id="splunk-data-set-use"></a>
 **Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also shows the system, and a second search tells which data sets a job used. A row says
 `input`, `output`, `vsam_open` or `vsam_open_unconfirmed`. The last means only that a VSAM file was asked for; to confirm opens, `opened` names the field that says that an open worked and `opened_value` what it holds then (`1`).
