@@ -133,9 +133,12 @@ _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 # The usual window of the SMF templates, said once after what "days" is (ADR-0017 D3, amended
-# 2026-12-22): without it the only number a template's line shows is the longest window.
+# 2026-12-22 and 2026-12-29): without it the only number a template's line shows is the longest window.
+# One day misses the run of "yesterday at 2", and says nothing of how the job usually ends.
+JOB_USUAL_DAYS: Final = 7
 SMF_USUAL_DAYS: Final = (
-    " Use 1 unless the question needs a longer window; if nothing is found, search again with more days."
+    " For a job named, use {days}: its other runs show how its steps usually end. Else use 1 unless the question needs a "
+    "longer window. If nothing is found, search again with more days."
 )
 # The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
 # operators wrote what follows, and the preference for one template over several searches. They are
@@ -587,7 +590,8 @@ def tool_line(
     (splunk_lines.py)."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
-    usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
+    longest = max((offer.max_days for offer in smf), default=1)
+    usual = SMF_USUAL_DAYS.format(days=min(JOB_USUAL_DAYS, longest)) if longest > 1 else ""
     head = (
         "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a "
         "template and its parameters and never write a search. Arguments: "

@@ -341,6 +341,8 @@ the gateways stay the authority: the agent adds checks and never removes one.
   log.
 - The line of a fixed Splunk search tells the model to use one day unless the question needs more, and to search again
   with more days when nothing is found (2026-12-22). The only number shown was the longest window, which invited a search of all of it. It is advice: code fills in nothing.
+- For a job that is named it says 7 days (proposed 2026-12-29). In a test with 30 invented failures one day often missed the run
+  asked about, the further searches used up the limit, and nothing showed how the job usually ends.
 
 **Refused.** *A client that offers whatever a server lists:* a change of the server would widen the list. *SPL written
 by the model* (ADR-0015 D2). *Showing the model the site's list of data sets:* it turns a read by exact name into a

@@ -4868,3 +4868,11 @@ Nothing is removed from the extension surface.
   check. It now tells [which offset means which](agent.md#program-reader), and shows the fields of both. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The planner searches seven days for a job that is named
+
+- The line of `splunk_search` now says 7 days for a job, and one day for everything else, as before
+  ([why](adr/0017-tool-directed-research.md)). These searches read more records: look at their run time in Splunk once.
+- The planning prompt changes for every model that has `splunk_search`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.

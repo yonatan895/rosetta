@@ -2907,7 +2907,8 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
-    "Use 1 unless the question needs a longer window; if nothing is found, search again with more days. "
+    "For a job named, use 7: its other runs show how its steps usually end. Else use 1 unless the question needs a longer "
+    "window. If nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2933,14 +2934,13 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
     one_day = [replace(offer, max_days=1) for offer in smf]
-    unsaid = _SMF_HEAD.replace(
-        " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
+    unsaid = _SMF_HEAD.partition(" For a job named, ")[0] + _SMF_HEAD.partition("more days.")[2]
     assert splunk_tool.tool_line(one_day).split("\n")[0] == unsaid != _SMF_HEAD
     assert splunk_tool.tool_line(site.offers[4:]).split("\n")[:2] == [
         ("- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its parameters "
         'and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} with exactly '
         "that template's parameters. Templates:"), _SITE_HEADING]
-    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD.replace("use 7:", "use 2:")
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")
