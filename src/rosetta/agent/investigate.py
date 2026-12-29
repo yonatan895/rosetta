@@ -282,7 +282,7 @@ class _Round:
             system, name = split_system(step0.target)
             planned = Planned(SourceRead(step0.tool, step0.target, {"dataset": name}, step0.target, system))
             self.calls["zos"] += 1
-            self.look_on |= {planned.asked.key} if self.systems is not None and self.systems.open else set()
+            self.look_on |= {planned.asked.key} if self.systems is not None and self.systems.may_lie_elsewhere else set()
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
 

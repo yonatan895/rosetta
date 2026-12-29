@@ -282,6 +282,12 @@ class TurnSystems:
         """The system that a request goes to which names none; empty when it must name one."""
         return self.systems[0] if self.open or len(self.systems) == 1 else ""
 
+    @property
+    def may_lie_elsewhere(self) -> bool:
+        """Whether what this turn does not find may lie on another system of the user's: the question names none. Also where the only
+        other one is not open to the turn, because nobody said with which account to read it."""
+        return self.open or self.why in FIRST_WHY and len(self.systems) == 1 < len(self.site.systems)
+
     def others(self, system: str) -> tuple[str, ...]:
         """Where else to look for what `system` does not have: one system of each other connector of the turn, as
         the systems of one connector are read through one z/OS user on one host."""
@@ -289,8 +295,8 @@ class TurnSystems:
         return tuple(one for one in self.systems if by_lane[self.lane(one)] == one and self.lane(one) != self.lane(system))
 
     def left_out(self, lanes: Collection[str]) -> tuple[str, ...]:
-        """The user's systems that a read on these connectors says nothing of."""
-        return tuple(one.name for one in self.site.systems if one.name not in self.systems or self.lane(one.name) not in lanes)
+        """The user's systems that a read on these connectors says nothing of. One whose account is not known has no connector here."""
+        return tuple(one.name for one in self.site.systems if self.lane(one.name) not in lanes)
 
     @property
     def spool_dds(self) -> tuple[str, ...]:

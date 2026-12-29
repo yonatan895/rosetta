@@ -1352,7 +1352,7 @@ async def run_tool_research(
                         excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
     # The reads of which what is not found is looked for on every system (`elsewhere`).
     looked_for: list[SourceRead] = []
-    if systems is not None and systems.open and step0 is not None:
+    if systems is not None and systems.may_lie_elsewhere and step0 is not None:
         system, name = split_system(step0.target)
         looked_for.append(SourceRead(step0.tool, name, {"dataset": name}, name).on(system))
 
