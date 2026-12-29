@@ -33,6 +33,7 @@
 0xF00001F0 strlen rp# s
 0xF0000200 stpcpy rp$ ss
 0xF0000210 strcmp rc ss
+0xF0000220 first_difference rp# ss
 0xF0002000 UPT xc -
 0xF0002010 PTFF xc -
 0xF0002020 SCKPF - -

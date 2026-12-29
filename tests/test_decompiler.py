@@ -7,10 +7,12 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -37,12 +39,13 @@ if "grow" in do:
     do["functions"][0][3] = str(p.wait())
 if "fill" in do: open("tmp/large", "wb").write(bytes(do["fill"]))
 if "hang" in do or "fill" in do: time.sleep(600)
+if "raw" in do: print(do["raw"], flush=True); time.sleep(600)
 if "error" in do: say(event="error", code=do["error"]); sys.exit(0)
 say(event="phase", name="load", ms=1)
 while "until" in do and not os.path.exists(do["until"]): time.sleep(0.005)
 say(event="phase", name="analysis", ms=1)
 f = do["functions"]
-say(event="functions", compiled="s390x zos", lost=do.get("lost", ""), base=0x2A300000, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, size if isinstance(size, list) else [[at, size]]] for n, at, size, _, _ in f])
+say(event="functions", compiled="s390x zos", gaps=do.get("gaps", []), base=0x2A300000, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, size if isinstance(size, list) else [[at, size]]] for n, at, size, _, _ in f])
 def one(i):
     say(event="text", i=i, text=f[i][3], code=f[i][4])
     while "judge" in do and not os.path.exists(do["judge"]): time.sleep(0.005)
@@ -126,10 +129,10 @@ def test_length_goes_to_the_end_of_the_last_piece_of_a_function(client):
     assert (a["function"]["offset"], a["function"]["length"], a["functions"][0]["length"]) == ("10", 0x18, 0x18)
 
 
-def test_list_alone_waits_for_every_text_and_counts_the_marks(client):
-    status, a = client().ask(program())
-    assert (status, a["function"], a["truncated"]) == (200, None, False)
-    assert [(f["name"], f["section"], f["offset"], f["marks"]) for f in a["functions"]] == [("main", "CODE", "10", 1), ("other", "MORE", "1040", 0)]
+def test_list_alone_waits_for_every_text_and_counts_marks_and_checks(client):
+    status, a = client().ask(program(functions=[*F, ["third", 0x1080, 8, "void third(void) {}", "not_checked"]]))
+    assert (status, a["function"], a["truncated"], a["functions_total"], a["checked"]) == (200, None, False, 3, 2)
+    assert [(f["name"], f["section"], f["offset"], f["marks"]) for f in a["functions"]] == [("main", "CODE", "10", 1), ("other", "MORE", "1040", 0), ("third", "MORE", "1080", 0)]
 
 
 def test_long_work_says_where_it_stands_and_the_same_bytes_fetch_it(client, tmp_path):
@@ -162,7 +165,8 @@ def test_refusal_reaches_a_client_that_still_sends_its_program(client, status, p
 
 
 @pytest.mark.parametrize(("do", "status", "code"), [({"hang": 1}, 504, "timeout"), ({"die": 3}, 413, "too_large"), ({"die": 134}, 422, "damaged"), ({"fill": 3_000_000}, 413, "too_large"),
-                                                   ({"error": "damaged"}, 422, "damaged"), ({"error": "/etc/passwd"}, 422, "damaged")])
+                                                   ({"error": "damaged"}, 422, "damaged"), ({"error": "/etc/passwd"}, 422, "damaged"),
+                                                   ({"raw": "[" * 100_000}, 422, "damaged"), ({"raw": '{"event": "text", "i": 1e999}'}, 422, "damaged")])
 def test_hostile_program_costs_one_request_and_leaves_nothing(client, monkeypatch, do, status, code):
     monkeypatch.setattr(service, "SCRATCH_MAX", 2_000_000)
     c = client(budget_s=0.5 if "hang" in do else 30.0)
@@ -174,6 +178,11 @@ def test_hostile_program_costs_one_request_and_leaves_nothing(client, monkeypatc
         os.killpg(group, 0)
     assert [p.name for f in c.folder.iterdir() for p in f.rglob("*") if p.is_file()] == []
     assert c.ask(program(), function="main")[0] == 200
+
+
+def test_program_whose_limits_cannot_be_watched_is_ended(client, monkeypatch):
+    monkeypatch.setattr(engines.Engine, "bound", lambda *a: {}["/proc"])
+    assert client().ask(program(hang=1), wait=5, function="main")[:1] == (422,)
 
 
 def test_decompiler_that_takes_too_much_storage_costs_one_function(client):
@@ -201,6 +210,40 @@ def test_program_asked_for_waits_and_one_that_nobody_waits_for_makes_room(client
     assert [f["verdict"] for f in c.finished(first)[1]["functions"]] == ["agrees", "differs"]  # taken up again, not told as finished
 
 
+def test_function_without_a_text_holds_up_no_other_program(client, tmp_path):
+    c, first = client(), program(functions=[["slow", 64, 16, None, "timeout"], F[1]], rest=str(tmp_path / "never"))
+    assert c.ask(first, function="slow")[0] == 504
+    assert c.ask(program(), wait=2, function="main")[0] == 200
+
+
+def test_program_asked_for_again_while_it_makes_room_is_no_timeout(client, tmp_path, monkeypatch):
+    c, first, come, go = client(), program(rest=str(tmp_path / "never")), threading.Semaphore(0), threading.Event()
+    assert c.ask(first, function="main")[0] == 200
+    begin, fate = service.Service._begin, engines.Engine.fate
+    monkeypatch.setattr(service.Service, "_begin", lambda *a: come.release() or begin(*a))
+    monkeypatch.setattr(engines.Engine, "fate", lambda e: go.wait(20) and fate(e))
+    with ThreadPoolExecutor() as x:
+        second = x.submit(c.ask, program(), function="main")
+        assert come.acquire(timeout=20)
+        again = x.submit(c.ask, first, function="other")
+        assert come.acquire(timeout=20)
+        go.set()
+        assert (second.result()[0], again.result()[0]) == (200, 200)
+
+
+@pytest.mark.parametrize(("limit", "most", "left"), [("KEPT_MOST", 1, 1), ("KEPT_BYTES", 2500, 1), ("KEPT_S", 0.3, 0)])
+def test_results_are_kept_within_their_limits(client, monkeypatch, limit, most, left):
+    """Storage counts the lists too, and an hour is over also when nobody asks for anything any more."""
+    monkeypatch.setattr(service, limit, most)
+    c, until = client(), time.monotonic() + 5
+    for n in (1, 2):
+        c.finished(program(n=n))
+    c.idle()
+    while len(c.service.kept) != left:
+        assert time.monotonic() < until
+        time.sleep(0.005)
+
+
 def test_text_comes_before_its_verdict_and_says_so(client, tmp_path):
     c, body = client(), program(judge=str(tmp_path / "go"))
     while (a := c.ask(body, wait=0, function="main"))[0] == 202:
@@ -216,14 +259,21 @@ def test_function_without_a_text_is_told_with_its_reason(client, said, status, c
     c, body = client(), program(functions=[F[0], ["slow", 64, 16, None, said]])
     assert c.ask(body, function="slow") == (status, {"error": code, "engine": "e", "profile": "p"})
     [one, none] = c.finished(body)[1]["functions"]
-    assert (one["why"], none["verdict"], none["why"].startswith("no text: "), why in none["why"]) == ("", "not_checked", True, True)
+    assert (one["why"], none["verdict"], none["why"].startswith("no text: "), why in none["why"]) == ("", "not_checked", True, True)  # the connector tells it by these words
 
 
-@pytest.mark.parametrize(("lost", "status", "code"), [("", 404, "not_found"), ("timeout", 504, "timeout"), ("damaged", 422, "damaged")])
-def test_function_is_denied_only_when_the_whole_program_was_looked_at(client, lost, status, code):
-    c, body = client(), program(lost=lost)
+@pytest.mark.parametrize(("gaps", "status", "code", "cut"), [([], 404, "not_found", False), (["marks", "time"], 504, "timeout", True), (["relocation", "section"], 422, "damaged", True), (["marks"], 404, "not_found", False)])
+def test_function_is_denied_only_when_the_whole_program_was_looked_at(client, gaps, status, code, cut):
+    c, body = client(), program(gaps=gaps)
     assert c.ask(body, function="PAYROLL") == (status, {"error": code, "engine": "e", "profile": "p"})
-    assert c.ask(body, function="main")[1]["truncated"] is bool(lost)
+    a = c.ask(body, function="main")[1]
+    assert (a["truncated"], a["gaps"]) == (cut, gaps[::-1])  # in the order of the list in the docs
+
+
+def test_every_word_for_a_gap_stands_in_the_docs_in_its_order():
+    said = re.findall(r"^\| `(\w+)` \| (yes|no) \|", (REPO / "docs/decompiler.md").read_text(), re.MULTILINE)
+    assert said == [(g, "no" if g == "marks" else "yes") for g in engines.GAPS]
+    assert {g for g in engines.GAPS if engines.Result(gaps=[g]).lost} == {g for g, missing in said if missing == "yes"}
 
 
 @pytest.mark.parametrize(("status", "why"), [(3, "storage"), (134, "failed")])
@@ -266,20 +316,18 @@ def test_log_holds_no_name_and_no_text_of_a_program(client, capfd, monkeypatch):
     assert not [w for w in ("main", "PAYROLL", "CHECK", "Traceback", TOKEN) if w in out.err + out.out]
 
 
-def test_kubelet_hears_of_a_worker_that_ended(client, monkeypatch, capfd):
+@pytest.mark.parametrize(("command", "kind"), [(["/no/such/program"], "FileNotFoundError"), ([sys.executable, "-I", "-S", "-c", ""], "ChildProcessError")], ids=["no process", "no engine"])
+def test_kubelet_hears_that_no_engine_can_be_had_any_more(client, monkeypatch, capfd, command, kind):
     """Else the pod stands there for ever and works out no program."""
     c = client()
     c.idle()
-
-    def no_more(*args, **more):
-        raise OSError("no process left for it")
-
-    monkeypatch.setattr(service, "Engine", no_more)
+    monkeypatch.setattr(Home, "command", lambda *a: command)
     assert c.call("GET", "/healthz") == (200, {"status": "ok"})
     c.finished(program())
+    c.ask(program(n=2), wait=0)  # one that waits makes nothing ready
     c.service.worker.join(20)
     assert (c.call("GET", "/healthz"), c.call("GET", "/readyz")[0]) == ((503, {"status": "failed"}), 503)
-    assert '{"event": "failed", "kind": "OSError"}' in capfd.readouterr().err
+    assert json.dumps({"event": "failed", "kind": kind}) in capfd.readouterr().err
 
 
 def test_mode_and_entry_of_a_load_module_stand_in_a_directory_entry_before_it(client):
@@ -436,7 +484,7 @@ def bench(tmp_path, monkeypatch):
 
     def judged(home, data):
         words = dict(x.split(":") for x in (home.module / "words").read_text().split() if ":" in x)
-        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))], early="died" in words, lost="timeout" if "late" in words else "")
+        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))], early="died" in words, gaps=["time"] if "late" in words else [])
         for i, (n, _, _) in enumerate(r.functions):
             state, _, mark = words.get(n, "agrees").partition("+")
             r.texts[i], r.verdicts[i] = "/* CHECK: x */" if mark else "x", {"state": state, "why": "", "line": -1}

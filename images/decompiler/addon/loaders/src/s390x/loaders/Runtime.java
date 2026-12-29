@@ -36,7 +36,7 @@ final class Runtime {
     private static void put(String name, String t) { if (t.endsWith("!")) { LAST.add(name); t = t.substring(0, t.length() - 1); } OPEN.remove(name); TABLE.put(name, t); }
     private static void read(String file, boolean must) {
         for (String l : lines(file, must)) {
-            int k = l.lastIndexOf(':'); if (k < 1) continue; String n = l.substring(0, k).trim(), t = l.substring(k + 1).trim(); if (n.contains("@")) n = ZosUtil.sanitize(n, "EXT");
+            int k = l.lastIndexOf(':'); if (k < 1) { ghidra.util.Msg.error(Runtime.class, "data/" + file + ": not understood: " + l); continue; } String n = l.substring(0, k).trim(), t = l.substring(k + 1).trim(); if (n.contains("@")) n = ZosUtil.sanitize(n, "EXT");
             if (t.equals("?")) { OPEN.add(n); TABLE.remove(n); } else if (t.matches(FORM + "!?")) put(n, t); else ghidra.util.Msg.error(Runtime.class, "data/" + file + ": not understood: " + l);
         }
     }

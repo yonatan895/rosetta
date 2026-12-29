@@ -36,6 +36,8 @@ What is different:
   C library is linked and the names of the mathematical services are facts that IBM publishes for those who call them; no
   text of a manual stands here.
 - Each function has a limit of time in the passes, which its caller sets; one that reached it carries a mark.
+- A load module that was cut is refused. What could not be laid, relocated or followed stands in the options of the program,
+  for a program that reads the result, and as a mark at the functions that it touches.
 - data/site holds what an installation adds: functions, instructions and their tests.
 
 tools/opcodes.tsv holds facts of the architecture (operation code, mnemonic, length, fields of the operands). It was written

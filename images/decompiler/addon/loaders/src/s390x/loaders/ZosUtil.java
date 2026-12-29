@@ -51,6 +51,18 @@ public class ZosUtil {
         return s.isEmpty() ? fallback : s;
     }
 
+    /**
+     * notes for a program that reads the result what of the module is not in Ghidra's image: "Left out" has the number for each kind (overlay=2 relocation=1), "Left out at" the first
+     * hundred places (overlay@b01000+1a0). Kinds: overlay (a section at the place of another one), section (its type is not known), text (it could not be written or belongs to no section), relocation (an address
+     * constant that was not understood keeps its value from the file).
+     */
+    static void leftOut(ghidra.program.model.listing.Program p, String kind, long at, long size) {
+        ghidra.framework.options.Options o = p.getOptions("s390x"); java.util.Map<String, Integer> n = new java.util.TreeMap<>(); int all = 0;
+        for (String s : o.getString("Left out", "").split(" ")) { int k = s.indexOf('='); if (k > 0) { int c = Integer.parseInt(s.substring(k + 1)); n.put(s.substring(0, k), c); all += c; } }
+        n.merge(kind, 1, Integer::sum); StringBuilder b = new StringBuilder(); n.forEach((k, c) -> b.append(b.length() == 0 ? "" : " ").append(k).append('=').append(c)); o.setString("Left out", b.toString());
+        if (all < 100) o.setString("Left out at", (o.getString("Left out at", "") + " " + kind + "@" + Long.toHexString(at) + "+" + Long.toHexString(size)).trim());
+    }
+
     /** Parse a hex ("0x...") or decimal image-base option value. */
     /**
      * where a program is loaded when nobody names a place. The numbers of a program must not look like places in it: from 64 KB on lie a buffer's size,

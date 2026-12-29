@@ -38,8 +38,8 @@ class Marks {
     private static final boolean HALVES = !"repaired".equals(System.getenv("S390_DECOMPILER"));        // tools/lab/w/dpat: Ghidra's decompiler with the repair needs no such marks
     private static boolean word(Program p) { return p.getDefaultPointerSize() == 8; }
     private void all(List<Function> fs) {
-        int done = 0; for (Function f : fs) { if (monitor.isCancelled()) { for (Function g : fs.subList(done, fs.size())) ShapesAnalyzer.failed(g, LEFT + "the analysis was stopped", null); return; } done++; try { one(f); } catch (Exception e) { ShapesAnalyzer.failed(f, LEFT + "the pass that writes them broke off", e); } }
-        d.flushCache(); for (Map.Entry<Function, Set<Named>> e : expected.entrySet()) { if (monitor.isCancelled()) return; try { missed(e.getKey(), e.getValue()); } catch (Exception x) { ShapesAnalyzer.failed(e.getKey(), LEFT + "the pass that looks after them broke off", x); } }
+        int done = 0; for (Function f : fs) { if (monitor.isCancelled()) { for (Function g : fs.subList(done, fs.size())) ShapesAnalyzer.failed(g, LEFT + "the analysis was stopped", null); return; } done++; try { Limit.provoked("marks"); one(f); } catch (Exception | StackOverflowError e) { ShapesAnalyzer.failed(f, LEFT + "the pass that writes them broke off", e); } }
+        d.flushCache(); for (Map.Entry<Function, Set<Named>> e : expected.entrySet()) { if (monitor.isCancelled()) return; try { Limit.provoked("missed"); missed(e.getKey(), e.getValue()); } catch (Exception | StackOverflowError x) { ShapesAnalyzer.failed(e.getKey(), LEFT + "the pass that looks after them broke off", x); } }
     }
 
     private void one(Function f) throws Exception {
@@ -49,7 +49,7 @@ class Marks {
         edge(f, h); if (HALVES && word(p)) halves(f, h);
         for (Iterator<ClangToken> i = g.tokenIterator(true); i.hasNext(); ) if (i.next() instanceof ClangVariableToken t) { if (t.getText().startsWith("stack0x")) frame(h, t); else if (t.getVarnode() != null && t.getVarnode().isConstant()) { if (!plain(h, t)) number(h, t); } }
         for (Iterator<PcodeOpAST> i = h.getPcodeOps(); i.hasNext(); ) { PcodeOp o = i.next(); signs(o); kinds(h, o); more(h, o); }
-        if (ebcdic) letters(h, g);
+        loose(g); if (ebcdic) letters(h, g);
     }
 
     /** gives one number of the text a name that says the same to a C compiler, or to a reader */
@@ -164,6 +164,7 @@ class Marks {
         switch (d.getOpcode()) {
             case PcodeOp.INT_ADD: case PcodeOp.INT_SUB: case PcodeOp.INT_MULT: case PcodeOp.INT_AND: case PcodeOp.INT_OR: case PcodeOp.INT_XOR: case PcodeOp.INT_DIV: case PcodeOp.INT_REM: case PcodeOp.INT_SDIV: case PcodeOp.INT_SREM: { Boolean a = sign(d.getInput(0), deep + 1), b = sign(d.getInput(1), deep + 1); return a == Boolean.FALSE || b == Boolean.FALSE ? Boolean.FALSE : a == null || b == null ? null : Boolean.TRUE; }
             case PcodeOp.INT_2COMP: case PcodeOp.INT_NEGATE: case PcodeOp.INT_LEFT: case PcodeOp.INT_RIGHT: case PcodeOp.INT_SRIGHT: return sign(d.getInput(0), deep + 1);
+            case PcodeOp.PIECE: return v.getSize() < 4 ? own : Boolean.FALSE;                                                    // CONCAT gives a number without a sign, whatever type the decompiler has for it
             case PcodeOp.LOAD: return type(d.getInput(1)) instanceof Pointer q && q.getDataType() != null && q.getDataType().getLength() == v.getSize() ? signed(q.getDataType()) ? Boolean.TRUE : unsigned(q.getDataType()) ? Boolean.FALSE : null : own;
             default: return own; }
     }
@@ -175,15 +176,24 @@ class Marks {
     /** a call that has fewer arguments in the text than the machine code prepares for it */
     private void prepared(HighFunction h, PcodeOp o, Function g) {
         if (g != null && (Machine.is(g.getEntryPoint().getOffset()) || "__internal".equals(g.getCallingConventionName()) || ShapesAnalyzer.Run.told(o, g) || g.getName().startsWith("__ALCAXP") || g.getSignatureSource().isHigherPriorityThan(SourceType.ANALYSIS) && !g.hasVarArgs())) return; Address at = o.getSeqnum().getTarget(); Instruction i = p.getListing().getInstructionAt(at); if (i == null || !i.getFlowType().isCall()) return;
-        int have = words(o, p.getDefaultPointerSize()); Arguments.Ready a = Arguments.at(p, h.getFunction(), at, convention(p, g)); String name = g == null ? "this call" : g.getName(); Integer says = g == null ? null : LeEntries.words(p).get(g.getEntryPoint().getOffset());
+        boolean nobody = g == null && o.getOpcode() == PcodeOp.CALL || Runtime.unknown(g); int have = words(o, p.getDefaultPointerSize()); Arguments.Ready a = Arguments.at(p, h.getFunction(), at, convention(p, g)); String name = g == null ? "this call" : g.getName(); Integer says = g == null ? null : LeEntries.words(p).get(g.getEntryPoint().getOffset());
         if (says != null && says <= have) return;                       // the compiler's own description of the function: what else stands in the registers is no argument
         if (a.count() > have) mark(p, at, "the machine code has " + a.count() + " words of arguments ready for " + name + ", the text " + (have == 0 ? "none" : "only " + have));
         else if (have == 0 && a.real() != 0) mark(p, at, "the machine code has numbers in floating point registers ready for " + name + ", the text none");
         else if (have == 0 && a.list()) mark(p, at, "register 1 points to a list of parameters for " + name + ", the text has none");
-        else if (have == 0 && Runtime.unknown(g) && a.guess() > 0) mark(p, at, "parameters of this function stand in the registers for " + name + " and may go on to it, the text has no arguments");
+        else if (have == 0 && nobody && a.guess() > 0) mark(p, at, "parameters of this function stand in the registers for " + name + " and may go on to it, the text has no arguments");
         else if (have == 0 && a.maybe() != 0 && (g == null || Runtime.unknown(g))) mark(p, at, "register " + (Integer.numberOfTrailingZeros(a.maybe()) + (convention(p, g).equals("default") ? 1 : 0)) + " has a value for " + name + " here; whether it is an argument is not certain");
     }
+    /** names of registers that stand in the text as they are: nothing in it gives them a value */
+    private static final Pattern LOOSE = Pattern.compile("(extraout|unaff|in)_[rfx]\\d+\\w*");
+    private void loose(ClangTokenGroup g) {
+        Set<String> done = new HashSet<>(); boolean body = false; for (Iterator<ClangToken> i = g.tokenIterator(true); i.hasNext(); ) {
+            ClangToken t = i.next(); String s = t.getText(); if (s == null || t.getPcodeOp() == null || !(t instanceof ClangVariableToken) || !LOOSE.matcher(s).matches() || !done.add(s)) continue; Address a = t.getPcodeOp().getSeqnum().getTarget(); int k = s.indexOf('_') + 1; String r = s.substring(k).replaceAll("_.*", "");
+            if (r.startsWith("x")) mark(p, a, s + ": the place where the comparison ended; the text does not calculate it"); else mark(p, a, s + ": what register " + r.replaceAll("[a-z]+$", "") + " holds " + (s.startsWith("extraout") ? "after the call before; the text does not show where it comes from" : "when the function begins; it is not among the parameters"));
+        }
+    }
     private void more(HighFunction h, PcodeOp o) {
+        if (o.getOpcode() == PcodeOp.CALLIND || o.getOpcode() == PcodeOp.BRANCHIND && h.getJumpTables() != null && Arrays.stream(h.getJumpTables()).noneMatch(t -> t.getSwitchAddress().equals(o.getSeqnum().getTarget()))) { Address at = o.getSeqnum().getTarget(); Instruction i = p.getListing().getInstructionAt(at); if (i != null && i.getFlowType().isJump()) mark(p, at, "this is a branch to a calculated address, and where it goes was not found: if it goes through a table of cases, they are missing in this text"); }
         // a part of a wider variable has no type in the text; when the machine takes it with its sign, the text has to say so
         if (o.getOpcode() == PcodeOp.INT_SEXT && !o.getInput(0).isConstant()) { Varnode v = o.getInput(0); HighVariable w = v.getHigh(); HighSymbol y = w == null ? null : w.getSymbol(); if (y != null && y.getSize() > v.getSize() && y.getSize() <= 8) mark(p, o.getSeqnum().getTarget(), "the part of " + y.getName() + " that is widened here is a number with a sign"); }
         if (o.getOpcode() != PcodeOp.CALL && o.getOpcode() != PcodeOp.CALLIND) return; Function g = o.getOpcode() == PcodeOp.CALL ? p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress()) : null; prepared(h, o, g);

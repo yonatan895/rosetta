@@ -17,9 +17,10 @@ import ghidra.util.exception.CancelledException;
 /**
  * Program objects as they lie in the files of z/OS UNIX and in the members of a PDSE. IBM describes them through the binder's interfaces only; the
  * layout below was read from program objects of versions 3 and 4 (31-bit standard linkage, 64-bit XPLINK), whose relocation tables decode to their
- * last byte and whose names agree with the description blocks in the text.
+ * last byte and whose names agree with the description blocks in the text. In versions 1 and 2 the text is always one piece, which is part 7 as a whole:
+ * version 1 has no table of segments, and in that of version 2 the first flag means "loaded", where it means "not loaded" in 3 and 4.
  *
- *   IEWPLMH   header: at 20 the number of parts, then for each a number, an offset and a length (12 bytes)
+ *   IEWPLMH   header: at 12 the version of the format, at 20 the number of parts, then for each a number, an offset and a length (12 bytes)
  *   part 3    attributes: at 4 attribute bytes (X'80' reentrant), at 7 the addressing mode, at 10 the storage, at 14 the entry point
  *   part 5    IEWPRDT: relocations by page: page (4), segment (2), 4 bytes, count (2), then groups
  *   part 6    IEWLIDX with IEWPSEGM (segments: length, offset in the file, address, flags) and IEWPDSIT (names of the deferred segments, C_WSA)
@@ -41,17 +42,20 @@ public class ZosProgramObjectLoader extends AbstractLibrarySupportLoader {
         final byte[] f; final Map<Integer, int[]> part = new HashMap<>(); final List<Segment> segments = new ArrayList<>(); int amode, entry; boolean reentrant, xplink; String member;
 
         Parts(byte[] f) throws IOException {
-            this.f = f; if (f.length < 0x78 || !Arrays.equals(Arrays.copyOf(f, 8), EYE)) throw new IOException("no program object"); int n = (int) u(0x14); if (n < 1 || n > 32) throw new IOException("number of parts " + n);
+            this.f = f; if (f.length < 0x78 || !Arrays.equals(Arrays.copyOf(f, 8), EYE)) throw new IOException("no program object"); int format = f[12] & 255; if (format < 1 || format > 4) throw new IOException("format " + format + " is not known (1 to 4 are)"); int n = (int) u(0x14); if (n < 1 || n > 32) throw new IOException("number of parts " + n);
             for (int k = 0; k < n; k++) part.put(ZosUtil.u16(f, 0x18 + 12 * k), new int[] { (int) u(0x1c + 12 * k), (int) u(0x20 + 12 * k) });
             int[] a = part.get(3), t = part.get(7), x = part.get(6), m = part.get(2); if (a == null || t == null || t[1] == 0) throw new IOException("no text");
             reentrant = (f[a[0] + 4] & 0x80) != 0; amode = switch (f[a[0] + 7] & 3) { case 1 -> 64; case 2, 3 -> 31; default -> 24; }; entry = (int) u(a[0] + 14); if (m != null) member = ZosUtil.ebcdicName(f, m[0], Math.min(m[1], 64));
             if (x != null) for (int p = x[0]; p + 16 < x[0] + x[1]; p += 4) {
-                if (is(p, "IEWPSEGM")) { long c = u(p + 16); for (int k = 0; k < c && p + 0x24 + 16 * k <= f.length; k++) { Segment s = new Segment(); s.length = u(p + 20 + 16 * k); s.file = u(p + 24 + 16 * k); s.flags = f[p + 32 + 16 * k] & 255; segments.add(s); } }
+                if (format > 2 && is(p, "IEWPSEGM")) { long c = u(p + 16); for (int k = 0; k < c && p + 0x24 + 16 * k <= f.length; k++) { Segment s = new Segment(); s.length = u(p + 20 + 16 * k); s.file = u(p + 24 + 16 * k); s.flags = f[p + 32 + 16 * k] & 255; segments.add(s); } }
                 if (is(p, "IEWPDSIT")) { long c = u(p + 16); for (int k = 0; k < c && p + 0x34 + 0x20 * k <= f.length; k++) { int s = ZosUtil.u16(f, p + 36 + 0x20 * k); if (s > 0 && s <= segments.size()) segments.get(s - 1).name = ZosUtil.ebcdicName(f, p + 20 + 0x20 * k, 16); } }
             }
             if (segments.isEmpty()) { Segment s = new Segment(); s.length = t[1]; s.file = t[0]; segments.add(s); }
             for (int p = t[0]; p + 8 <= Math.min(f.length, t[0] + t[1]) && !xplink; p += 4) xplink = f[p] == 0 && f[p + 1] == (byte) 0xC3 && f[p + 2] == 0 && f[p + 3] == (byte) 0xC5 && f[p + 4] == 0 && f[p + 5] == (byte) 0xC5 && f[p + 6] == 0 && f[p + 7] == (byte) 0xF1;
         }
+        /** whether anything of the text would be loaded */
+        boolean text() { int[] t = part.get(7); for (Segment s : segments) if (s.loaded() && s.file > 0 && s.file < Math.min(f.length, (long) t[0] + t[1]) && s.file + s.length > t[0]) return true; return false; }
+        static Parts read(byte[] f) throws IOException { Parts o; try { o = new Parts(f); } catch (RuntimeException e) { throw new IOException("the header or a table points behind the end of the file"); } if (!o.text()) throw new IOException("no segment that is loaded has the text"); return o; }
         long u(int a) { return ZosUtil.u32(f, a); }
         boolean is(int a, String s) { byte[] e = eye(s); return a + e.length <= f.length && Arrays.equals(Arrays.copyOfRange(f, a, a + e.length), e); }
     }
@@ -59,7 +63,7 @@ public class ZosProgramObjectLoader extends AbstractLibrarySupportLoader {
     @Override
     public Collection<LoadSpec> findSupportedLoadSpecs(ByteProvider provider) throws IOException {
         if (provider.length() < 0x100 || !Arrays.equals(provider.readBytes(0, 8), EYE)) return Collections.emptyList();
-        Parts o; try { o = new Parts(provider.readBytes(0, provider.length())); } catch (Exception e) { return Collections.emptyList(); }
+        Parts o; try { o = Parts.read(provider.readBytes(0, provider.length())); } catch (IOException e) { return List.of(new LoadSpec(this, ZosUtil.ABOVE, new LanguageCompilerSpecPair("s390x:BE:32:default", "default"), true)); }          // load says why it is refused
         return List.of(new LoadSpec(this, o.amode == 24 ? ZosUtil.BELOW : ZosUtil.ABOVE, new LanguageCompilerSpecPair(o.amode == 64 ? "s390x:BE:64:default" : "s390x:BE:32:default", o.amode == 64 && !o.xplink ? "zos" : LeEntries.linkage(o.f)), true));
     }
 
@@ -70,7 +74,8 @@ public class ZosProgramObjectLoader extends AbstractLibrarySupportLoader {
 
     @Override
     protected void load(Program program, Loader.ImporterSettings settings) throws IOException, LoadException, CancelledException {
-        MessageLog log = settings.log(); byte[] f = settings.provider().readBytes(0, settings.provider().length()); Parts o = new Parts(f); ZosImage image = new ZosImage(program, log); int A = program.getDefaultPointerSize();
+        MessageLog log = settings.log(); byte[] f = settings.provider().readBytes(0, settings.provider().length()); Parts o; try { o = Parts.read(f); } catch (IOException e) { String s = "program object is refused: " + e.getMessage(); ghidra.util.Msg.error(ZosProgramObjectLoader.class, s); throw new LoadException(s); }         // Ghidra without a window does not print the reason of a refusal
+        ZosImage image = new ZosImage(program, log); int A = program.getDefaultPointerSize();
         long base = ZosUtil.place(settings.options(), o.amode == 24);
         try {
             long at = base; int k = 0;
@@ -88,24 +93,40 @@ public class ZosProgramObjectLoader extends AbstractLibrarySupportLoader {
         catch (Exception x) { log.appendException(x); throw new LoadException("program object: " + x.getMessage()); }
     }
 
-    /** the relocation table: address constants of the same segment (1), of another one (4), and distances in two halves whose bases cancel (3) */
+    /**
+     * The relocation table: address constants of the segment itself (1; 2 with three bytes; 3 single ones, with flags, which stand on places that are no multiple of their length), and of another segment (4). The value
+     * replaces what is in the text. Flags of kind 3: X'80' the address of the segment is subtracted, X'40' another entry for the same place follows, so that the addresses cancel and the sum of both values is a distance;
+     * X'20' the constant goes on in the next page, X'10' the same entry again in the group of that page, with a negative offset. What does not fit this is left out and said.
+     */
     private static void relocate(Parts o, ZosImage image) {
         int[] r = o.part.get(5); if (r == null || r[1] < 0x20) return; int p = r[0] + 0x14, end = r[0] + r[1], n = o.segments.size(); long[] first = new long[n + 1]; for (int k = 0; k < n; k++) first[k + 1] = first[k] + (o.segments.get(k).length + 0xfff) / 0x1000;
-        int done = 0;
+        int done = 0; Map<Long, Single> single = new TreeMap<>();
         while (p + 12 <= end) {
-            long page = o.u(p); int seg = ZosUtil.u16(o.f, p + 4), all = ZosUtil.u16(o.f, p + 10); p += 12; if (seg < 1 || seg > n || all == 0) { image.log.appendMsg("relocations: page " + page + " not understood, " + done + " done"); return; }
-            Segment s = o.segments.get(seg - 1); long at = s.start + (page - first[seg - 1]) * 0x1000; Map<Integer, Long> half = new HashMap<>();
+            long page = o.u(p); int seg = ZosUtil.u16(o.f, p + 4), all = ZosUtil.u16(o.f, p + 10); p += 12; if (seg < 1 || seg > n || all == 0) { write(image, single); image.log.appendMsg("relocations: page " + page + " not understood, " + done + " done"); Segment q = o.segments.get(0); ZosUtil.leftOut(image.p, "relocation", q.start, q.length); return; }
+            Segment s = o.segments.get(seg - 1); long at = s.start + (page - first[seg - 1]) * 0x1000;
             for (int k = 0; k < all;) {
                 int t = o.f[p] & 255, z = (t & 0x80) != 0 ? 8 : 4;
-                if ((t & 0x7f) == 1) { int c = ZosUtil.u16(o.f, p + 2); p += 4; for (int j = 0; j < c; j++, p += 2 + z) { image.word(at + ZosUtil.u16(o.f, p), s.start + value(o, p + 2, z), z, null); done++; } k += Math.max(1, c); }
-                else if ((t & 0x7f) == 4) { int g = ZosUtil.u16(o.f, p + 2); long b = g >= 1 && g <= n ? o.segments.get(g - 1).start : 0; image.word(at + ZosUtil.u16(o.f, p + 4), b + value(o, p + 6, z), z, null); p += 6 + z; k++; done++; }
-                else if ((t & 0x7f) == 3) { int x = ZosUtil.u16(o.f, p + 2); long v = value(o, p + 4, z); if (half.containsKey(x)) image.word(at + x, half.get(x) + v, z, null); else half.put(x, v); p += 4 + z; k++; done++; }
+                if ((t & 0x7f) == 1 || t == 2) { int c = ZosUtil.u16(o.f, p + 2); p += 4; for (int j = 0; j < c; j++, p += 2 + z) { long a = at + ZosUtil.u16(o.f, p), v = s.start + value(o, p + 2, z); if (t != 2) image.word(a, v, z, null); else if (v >>> 24 == 0) image.word(a, v, 3, null); else ZosUtil.leftOut(image.p, "relocation", a, 3); done++; } k += Math.max(1, c); }
+                else if ((t & 0x7f) == 4) { int g = ZosUtil.u16(o.f, p + 2); long b = g >= 1 && g <= n ? o.segments.get(g - 1).start : -1, a = at + ZosUtil.u16(o.f, p + 4); if (b >= 0) image.word(a, b + value(o, p + 6, z), z, null); else ZosUtil.leftOut(image.p, "relocation", a, z); p += 6 + z; k++; done++; }
+                else if ((t & 0x7f) == 3) { long a = at + (short) ZosUtil.u16(o.f, p + 2); single.computeIfAbsent(a, q -> new Single(z, s.start)).entry(o.f[p + 1], value(o, p + 4, z)); p += 4 + z; k++; done++; }
                 else if ((t & 0x7f) == 5) { p += 4; k++; }
-                else { image.log.appendMsg("relocations: kind " + Integer.toHexString(t) + " in page " + page + " not understood, " + done + " done"); return; }
+                else { write(image, single); image.log.appendMsg("relocations: kind " + Integer.toHexString(t) + " in page " + page + " not understood, " + done + " done"); ZosUtil.leftOut(image.p, "relocation", at, Math.max(1, s.start + s.length - at)); return; }
             }
             p += (r[0] - p) & 3;
         }
+        write(image, single);
     }
+    /** the entries of kind 3 for one place */
+    private static final class Single {
+        final int size; final long segment; private long sum, addresses; private int entries; private boolean more, goesOn, bad;
+        Single(int size, long segment) { this.size = size; this.segment = segment; }
+        void entry(int flags, long v) {
+            if ((flags & 0x10) != 0) { bad |= !goesOn; return; }                    // it was read in the page before
+            entries++; bad |= entries > 1 && !more; more = (flags & 0x40) != 0; goesOn |= (flags & 0x20) != 0; sum += v; addresses += (flags & 0x80) != 0 ? -1 : 1;
+        }
+        boolean good() { return !bad && !more && (entries == 1 && addresses == 1 || entries == 2 && addresses == 0); }
+    }
+    private static void write(ZosImage image, Map<Long, Single> l) { for (Map.Entry<Long, Single> x : l.entrySet()) { Single e = x.getValue(); if (e.good()) image.word(x.getKey(), e.sum + e.addresses * e.segment, e.size, null); else ZosUtil.leftOut(image.p, "relocation", x.getKey(), e.size); } }
     private static long value(Parts o, int a, int size) { return size == 4 ? (int) o.u(a) : o.u(a) << 32 | o.u(a + 4); }
 
     /** function descriptors in the static area whose code address is the routine that binds a DLL at the first call: name and place of the code address */

@@ -34,6 +34,7 @@
 @define F_strlen "0xF00001F0"
 @define F_stpcpy "0xF0000200"
 @define F_strcmp "0xF0000210"
+@define F_first_difference "0xF0000220"
 @include "s390x_core.sinc"
 
 :LR hR1,hR2 is h_op=0x18 & hR1 & hR2 { hR1 = hR2; }
