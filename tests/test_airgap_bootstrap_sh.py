@@ -196,7 +196,10 @@ def test_bootstrap_takes_a_bundle_without_platform_images_and_names_them(bundle)
     said = _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only these files may be left out, ").stderr
     assert "). empty or damaged: sbom.json. Transfer each again." in said and said.count("FAIL") == 1
     cut.write_bytes(whole)
-    _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only ")
+    gone.append(bundle / "qdrant-image.tar")
+    gone[-1].rename(bundle.parent / gone[-1].name)
+    said = _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only ").stdout
+    assert "    qdrant-image.tar is not in this bundle: airgap:load goes on only when your registry holds exactly the signed" in said
     for path in gone:
         (bundle.parent / path.name).rename(path)
     signed = {path.name: path.read_bytes() for path in bundle.glob("*-image.tar")}

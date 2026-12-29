@@ -4970,6 +4970,14 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-29 Programs of newer compilers are read
+
+- Where the program reader is on, it and the call map also read [program objects of formats 3 and 4](agent.md#program-reader), as the compilers of C, C++ and COBOL 5 and 6 make them.
+  COBOL 5 and 6 is told as instructions. You do nothing.
+- What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-29 A question that names no z/OS system finds the right one
 
 - What Rosetta does not find on the system it chose, it looks for on the user's other ones, in the same step. The answer says where it was found

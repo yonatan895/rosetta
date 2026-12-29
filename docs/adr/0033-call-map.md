@@ -58,4 +58,6 @@ everybody); a list of libraries of ours; a tool of its own for a step (two tools
 
 - A map costs a transfer for each program, also the second time.
 - A program object that the reader refuses is named, with its format and the reason, and not followed. A call from a transaction or from inside a REXX exec is not in a load module, so no map shows it; an exec that a step starts is named.
+- Of two kinds of program objects a map shows less. COBOL 5 and 6 is told as instructions: its files, and a `CALL` by the name in a field, are not recognised, and the map says that
+  something can be missing. C with the linkage XPLINK calls through its static data: such a call has no name there, but what the program needs from outside is listed.
 - With the JCL reader the connector loads about 4 MB more; what checks a name stands in a file that both sides share, so that the agent's search does not come with it.
