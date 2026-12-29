@@ -48,17 +48,17 @@
 10. **A program object, the form of a program in a PDSE, is read where it bears itself out** (formats 1 and 2 decided 2026-12-28 by the coordinator under the maintainer's delegation, 3 and 4 proposed 2026-12-29). It was refused, because IBM does not publish its layout. But where a
    site keeps its programs in PDSEs nothing was left to read, and a call map ended at its first program.
    - **What is known of the layout.** IBM's book of data areas shows the attribute record inside an object, and marks the fields used here as no programming interface. The rest was learned
-     from 42 public objects, with their sources, a listing or the names that a compiler leaves in the code: five of format 1, from COBOL; nine of format 2, eight from the assembler and one
-     from PL/I; 28 of formats 3 and 4, from C, C++ and Enterprise COBOL 5 and 6. No part of them is kept here.
+     from 43 public objects, with their sources, a listing or the names that a compiler leaves in the code: five of format 1, from COBOL; nine of format 2, eight from the assembler and one
+     from PL/I; 29 of formats 3 and 4, from C, C++ and Enterprise COBOL 5 and 6. No part of them is kept here.
    - **What the reader relies on instead.** An object says twice where its addresses stand: the loader's list gives each place with its value, the binder's gives it with the name it belongs
      to. The two must have the same places and lengths, the values must stand in the program, and a constant for a call must hold the place of the entry it names, or zero for a name that is not there.
-     It was so at all 16,819 places and in all 4,930 constants for calls of these objects.
+     It was so at all 17,008 places and in all 4,942 constants for calls inside these objects.
    - **Its sections** must fit too: in format 1 each one that anything belongs to must be there, and from format 2 on the object's map and its records must name the same sections, entries and parts.
    - **Several classes, and static data** (formats 3 and 4). Code can stand in more than one class, and static data is loaded apart, at a place that only a run knows. So each class is told by
      itself, the static data with its own offsets and with what it holds at first. A constant that is only an offset in it is told as that, never as an address. A class that is not loaded is named, not told.
    - **Pages that hold nothing** can be missing in a copy, as in five of the objects, from libraries that were unloaded. The object notes them. The text says so where they stand and never tells
      zeros as constants; any other gap is refused.
-   - **Its list of names** stood in all 42 objects. Two have an alias, each entered at the entry name that is the same. For the program's own name the list gives 0, also where the object is entered elsewhere, so
+   - **Its list of names** stood in all 43 objects. Two have an alias, each entered at the entry name that is the same. For the program's own name the list gives 0, also where the object is entered elsewhere, so
      it is asked about aliases only. A list that does not fit together is left out, and nothing else rests on it.
    - **What stays refused,** with its format and the reason, and with nothing told of the program: every other format, an overlay, text in more than one part, names that the binder did
      not keep, a kind of record or name that is not known, and whatever does not fit together. A program is told whole or not at all; only static data over the limit is left out, and named.
