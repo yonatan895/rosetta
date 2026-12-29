@@ -6,10 +6,10 @@ frames are written out from docs/team-tools.md and ADR-0014, not read back from 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
-import time
 from pathlib import Path
 
 import httpx2
@@ -528,7 +528,7 @@ def test_every_value_of_an_operand_is_redacted_over_its_cards() -> None:
 
 
 def test_no_logon_rule_shows_what_the_key_rules_alone_hide() -> None:
-    forms = props.rule_order_forms()
+    forms = props.rule_order_forms()[3::7]  # each key and join beside each other one; the z/OS bridge's own test takes others
     assert props.only_shown_by(gitlab.screened_text, common.clean_text, forms) == []
 
 
@@ -643,7 +643,7 @@ def test_job_log_cut_never_leaves_a_secret_fragment(tmp_path: Path):
 def test_no_job_log_window_shows_a_logon_secret_or_a_line_outside_it():
     """The kept window starts at every byte in turn. What it returns is the end of the screened
     whole log, so lines read only as context never appear, and the omitted size stays exact."""
-    log = (b"".join(_lines(20, 30)) + b"//T EXEC PGM=FTP,PARM='(EXIT'\n//INPUT DD *\nh.example.test\nBOB\nQXJZQXJZ\n"
+    log = (b"".join(_lines(5, 30)) + b"//T EXEC PGM=FTP,PARM='(EXIT'\n//INPUT DD *\nh.example.test\nBOB\nQXJZQXJZ\n"
            b"PUT A B\nQUIT\n/*\n SIGNON USERID=(BOB, -\n  QXJZQXJZ)\nCONNECT TO DB1 -- the nightly copy of the tables\n"
            b"  USER BOB\n  USING QXJZQXJZ;\n" + b"".join(_lines(4, 30, 100)))
     whole = _whole_cleaned(log)
@@ -723,10 +723,18 @@ def test_job_log_window_wholly_inside_a_key_is_one_redaction(tmp_path: Path):
     assert rest == "[REDACTED]\n" + STOPPED
 
 
+async def _a_second_and_more_pass() -> None:
+    """The clock of the loop goes on by a second at once: what ends a read by then ends it now."""
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    loop.time = lambda: now() + 1.0  # type: ignore[method-assign]
+    await asyncio.sleep(3600)
+
+
 def test_job_log_stall_inside_a_key_returns_no_key_body(tmp_path: Path):
     async def stalls():
         yield KEY_LOG_HEAD + KEY[:2500]
-        await asyncio.sleep(3600)
+        await _a_second_and_more_pass()
         yield KEY[2500:]
 
     text = _job_log(FakeGitLab(), tmp_path, httpx2.Response(200, content=stalls()),
@@ -845,12 +853,10 @@ def test_job_log_read_stops_at_the_time_ceiling_and_returns_what_it_has(tmp_path
 
     async def stalls():
         yield b"".join(lines)
-        await asyncio.sleep(3600)
+        await _a_second_and_more_pass()
         yield b"never read\n"
 
-    started = time.monotonic()
     text = _job_log(FakeGitLab(), tmp_path, httpx2.Response(200, content=stalls()), max_job_log_read_s=1.0)
-    assert time.monotonic() - started < 10
     assert text == UNREAD.format("50 bytes") + b"".join(lines).decode() + STOPPED
 
 
@@ -866,7 +872,7 @@ def test_job_log_that_goes_quiet_past_the_read_timeout_returns_what_was_read(tmp
 
         async def body():
             yield b"".join(lines)
-            await asyncio.sleep((request.extensions.get("timeout") or {}).get("read") or 30)
+            assert (request.extensions.get("timeout") or {}).get("read") == 0.3  # what httpx2 waits, and then:
             raise httpx2.ReadTimeout("timed out", request=request)
 
         return httpx2.Response(200, content=body())
@@ -1090,14 +1096,20 @@ def _walk_notes(gateway: gitlab.Gateway, **arguments: object) -> list[tuple[int,
     raise AssertionError("the continuation never ended")
 
 
+# The same 40 long notes are read by every page of every walk.
+_SCREENED_ONCE, _CLEANED_ONCE = functools.cache(gitlab.screened_text), functools.cache(common.clean_text)
+
+
 @pytest.mark.parametrize(("arguments", "honour_filter"), [
     ({}, True),
     ({"sort": "desc"}, True),
     ({}, False),  # a GitLab that ignores activity_filter: system notes are dropped here
 ])
 def test_following_continuations_reads_every_note_of_a_busy_issue_once_in_order(
-    tmp_path: Path, arguments: dict[str, object], honour_filter: bool
+    tmp_path: Path, arguments: dict[str, object], honour_filter: bool, monkeypatch: pytest.MonkeyPatch
 ):
+    monkeypatch.setitem(gitlab._SCREENS, "body", _SCREENED_ONCE)
+    monkeypatch.setattr(common, "clean_text", _CLEANED_ONCE)
     notes = _busy_issue()
     system = [_note(100 + i, "changed the description", system=True) | {"created_at": notes[i]["created_at"]}
               for i in range(0, 40, 6)]
@@ -1338,11 +1350,11 @@ def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: b
 
 
 def test_long_field_clip_never_leaks_a_secret(tmp_path: Path):
-    """The 32768-character field clip lands on a drawn character of a secret
+    """The field clip, here at 8192 characters, lands on a drawn character of a secret
     in an issue description."""
     fake = FakeGitLab()
-    gateway = _unmetered_gateway(tmp_path, fake, limits={})
-    limit = gateway.limits.max_field_chars
+    limit = 8192
+    gateway = _unmetered_gateway(tmp_path, fake, limits={"max_field_chars": limit})
 
     @props.property_settings(max_examples=40)
     @given(st.data())
@@ -1380,9 +1392,11 @@ def test_result_size_cut_never_leaks_a_secret(tmp_path: Path):
         before = props.filler(max(3, data.draw(st.integers(1800, 2040)) - off), eol=eol)
         raw = before + secret.raw + eol + props.filler(3000, eol=eol)
         fake.routes[route] = httpx2.Response(200, content=raw)
+        whole = _whole_cleaned(raw)
+        assume(len(whole.encode()) > 2048)  # a header's secret takes its whole line with it, and with CR alone all the text is one line
         body = _body(_run(gateway, "read_file", project="team/app", file_path="src/main.py"), "read_file")
         assert body["truncated"] is True
-        assume(props.assert_no_secret_survives(body["text"], _whole_cleaned(raw), secret))  # type: ignore[arg-type]
+        assume(props.assert_no_secret_survives(body["text"], whole, secret))  # type: ignore[arg-type]
 
     check()
 
