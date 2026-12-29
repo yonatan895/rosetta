@@ -1356,7 +1356,8 @@ class Settings(BaseSettings):
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.
     zos_systems: str = ""
     # Goals (ADR-0029). The agent hands each order about one to the worker at this URL, with the token that both hold; without a URL
-    # there are none. The other two are read by the worker only: its log, and the agent's address for the search of the manuals.
+    # there are none. The other two are read by the worker only: its log, with a file beside it for each later form of the rows
+    # (goals/log.py), and the agent's address for the search of the manuals.
     goals_url: str = ""
     goals_token: str | None = None
     goals_store_path: str = "/data/goals.sqlite3"

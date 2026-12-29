@@ -4833,7 +4833,8 @@ Nothing is removed from the extension surface.
 
 - With the `goals` block, `/goal` starts the work without a yes, and `/steer`, `/stop` and `/resume` guide it. It can end in a report ([details](agent.md#goals)).
 - `/context` shows [how full its context is](agent.md#goals-context). Tokens from the model server's cache count a tenth of the limit.
-- The typed lines `new task on`, `answer task` and `agree` for tasks are gone. An old task goes on with `/resume`.
+- The typed lines `new task on`, `answer task` and `agree` for tasks are gone. One that names a task is answered with the command that takes its place. A task that was started under an earlier release can't go on in this one ([what to do before](deploy.md#goals-earlier))
+  (decided 2026-12-28 by the coordinator under the maintainer's delegation).
 - The deploy stops where a saved prompt of yours has a [command's name](deploy.md#owui-shared-prompts).
 
 Nothing is removed from the extension surface.

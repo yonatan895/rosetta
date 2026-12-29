@@ -79,11 +79,39 @@ TASKS_HOW = goal_orders.TASKS_HOW.format(system="SYSA", systems="SYSA")
     *((line, goal_orders.NOT_ALONE.format(example=f"/stop {CODE}")) for line in (
         f"stop task {CODE}, or wait for its end?", f"stop task {CODE}? It loops", f"cancel {CODE.upper()}?", f"עצור משימה {CODE}, או לחכות?",
         f"Why did you\nstop task {CODE}\nyesterday?")),
-    *((line, None) for line in (f"agree {CODE} on SYSA", "Yes, go ahead", f"what is the status of task {CODE}?", f"delete task {CODE}", "tasks on SYSA", "new task on SYSA: count")),
+    *((line, None) for line in ("Yes, go ahead", f"what is the status of task {CODE}?")),
 ])
 def test_what_a_message_orders(message: str, found: object) -> None:
     before = [ChatMessage(role="assistant", content=OFFER)]
     assert goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) == found
+
+
+# The lines with a code that the pages and the contract of the release before the commands told a user to write, and what each names now.
+FIRST = {
+    f"`/steer {CODE}: <your words>`": (f"answer task {CODE}: go on", f"Answer to task {CODE.upper()}: is it the second?", f"answer task {CODE}:\ntests:\ntest a", f"- To go on: `answer task {CODE}: go on`"),
+    "it starts at once": (f"agree {CODE}", f"`Agree {CODE}`?", f"I agree to {CODE}.", f"agree {CODE} on SYSA", f"agree {CODE}, but take the newest list", f"- To agree to exactly this: `agree {CODE}`"),
+    "`/steer without <names of tests>`": (f"agree {CODE} without two keys, all together", f"If a test is wrong: `agree {CODE} without two keys`", f"agree {CODE} without two keys?"),
+    f"`/progress {CODE}`": (f"result of task {CODE}", f"status of my task {CODE} on SYSA?", f"Thanks.\nresult of task {CODE}"), f"`/delete {CODE}`": (f"delete task {CODE}", f"please remove the task {CODE}"),
+    f"`/stop {CODE}`": (f"- To stop it: `stop task {CODE}`",)}
+
+
+@pytest.mark.parametrize(("line", "now"), [(line, now) for now, lines_ in FIRST.items() for line in lines_])
+def test_a_line_of_the_release_before_the_commands_is_answered_with_what_takes_its_place(line: str, now: str) -> None:
+    found = goal_orders.order(line, [], ["SYSA"], "me", {"ops"})
+    assert isinstance(found, str) and now in found and "is a line of an earlier release" in found and "give its goal again with `/goal`" in found
+    assert goal_orders.is_command(line) is (CODE in line.lower()), "so without a stream, or with a picture, it reaches no model either"
+
+
+ON_SYSA = "Show me the tasks on SYSA.\nWhich of them use the most CPU?"  # its started tasks
+
+
+@pytest.mark.parametrize("message", [
+    f"agree {CODE} to what?", "agree 1a2b3c to it", "Agree to the terms of the SMP/E licence", "answer task", "Answer to the operator: go on", f"result of task {CODE} is what kind of code?",
+    f"How do I delete task {CODE}?", "delete task TCB1", "new task on CICS: how is one attached?", "New task on SYSA does not start", "new task: how do I attach one?",
+    "tasks on SYSA wait for an ENQ, why?", "tasks on SYSA", "List all tasks on sysa?", "tasks on SYSA\nWhat is held?", "What is held?\ntasks on SYSA", ON_SYSA,
+    "new task on SYSA", "new task on SYSA: count\nthe keys?", "Start a new task on sysa\nCount?", "משימה חדשה על SYSA: ספור"])
+def test_a_question_that_only_begins_like_such_a_line_or_names_no_task_goes_to_the_manuals(message: str) -> None:
+    assert goal_orders.order(message, [], ["SYSA"], "me", {"ops"}) is None and not goal_orders.is_command(message)
 
 
 def test_with_several_systems_a_goal_names_its_own_and_none_is_guessed() -> None:
@@ -164,6 +192,24 @@ def read(message: str, *answers: str | tuple[str, str]) -> object:
     before = [ChatMessage(role=role, content=text) for turn in turns for role, text in zip(("user", "assistant"), turn, strict=True)]
     return (goal_orders.order(message, before, ["SYSA"], "me", {"ops"}) or program_orders.order(message, before, {"SYSA": ["rexx"]}, "me")
             or goal_orders.meant(message, before, "me", {"ops"}))
+
+
+def first_page(state: str, *offers: str) -> str:
+    return f"**Task {CODE} on SYSA: {state}.** Given 2026-12-20 10:00 UTC.\n\n> Count the keys.\n\n" + "\n".join(f"- {one}" for one in offers)
+
+
+TO_AGREE, TO_ANSWER, TO_STOP = "To agree to exactly this: `agree 0a0b0c0d`", f"To go on after all: `answer task {CODE}: go on`", f"To stop it: `stop task {CODE}`"
+
+
+@pytest.mark.parametrize(("message", "answers", "found"), [
+    *((words, [first_page("waits for your yes", TO_AGREE, TO_STOP)], goal_orders.FIRST_TASK.format(code=CODE)) for words in ("yes", "go on", "1: no, a key", f"what about {CODE}?", MINE)),
+    ("go on", [first_page("stopped", TO_ANSWER)], goal_orders.FIRST_TASK.format(code=CODE)), ("yes", [first_page("passed all agreed tests", TO_ANSWER), MANUALS], None),
+    ("80", [first_page("asks you something", TO_ANSWER, TO_STOP)], steered("80")), ("stop", [first_page("at work", TO_STOP)], STOPPED),
+    ("/resume", [first_page("waits for your yes", TO_AGREE)], order("resume", among=(CODE,))), ("What is a key?", [first_page("waits for your yes", TO_AGREE)], None),
+    *((words, [first_page("at work", TO_STOP), page("paused", "5a6b7c8d", OLD, "")], goal_orders.MEANT.format(shown=page("paused", "5a6b7c8d", OLD, "", named=True)))
+      for words in ("go on", f"how are {CODE} and 5a6b7c8d?"))])
+def test_under_a_page_of_the_release_before_the_commands_its_task_is_meant_and_no_line_of_it_offered(message: str, answers: list[str], found: object) -> None:
+    assert read(message, *answers) == found
 
 
 TESTS = MINE.partition("\n")[2]  # they hold question marks
@@ -384,14 +430,15 @@ def test_context_is_the_tasks_or_the_chats_own_through_the_docs_pipe_and_reaches
 @pytest.mark.parametrize("goals", [True, False])
 def test_a_command_never_reaches_the_model_of_the_manuals_and_without_goals_it_is_a_question(tools, rig: Rig, monkeypatch: pytest.MonkeyPatch, goals: bool) -> None:  # noqa: F811
     monkeypatch.setattr(app_mod.settings, "goals_url", "http://goals" if goals else "")
-    for groups, message in ((["ops"], "/steer"), (["others"], "/goal count"), (None, "/stop"), (["ops"], "/stpo")):
+    for groups, message in ((["ops"], "/steer"), (["others"], "/goal count"), (None, "/stop"), (["ops"], "/stpo"), (["ops"], f"agree {CODE}"), (["others"], f"answer task {CODE}: Yes.")):
         response, prompts = _post_as(tools, groups, _chat_payload(message))
         assert bool(prompts) is not goals, message
         assert not goals or _shown(response, True)[1]["job"] is True
-    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/effort high")), "a path and a command of the chat itself pass"
+    assert all(_post_as(tools, ["ops"], _chat_payload(line))[1] for line in ("/u/abc/x what is this file?", "/effort high", ON_SYSA, "tasks on SYSA")), "what is no command of a task passes"
     if goals:
-        for line in ("/stop", "/context"):
+        for line in ("/stop", "/context", f"agree {CODE}", f"result of task {CODE}"):
             response = tools.post("/v1/chat", json=_chat_payload(line, stream=False))
             assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
         monkeypatch.setattr(app_mod.ChatRequest, "images", property(lambda _: ("a picture",)))
-        assert goal_orders.NO_PICTURE in _post_as(tools, ["ops"], _chat_payload("/stop"))[0].text
+        for line in ("/stop", f"answer task {CODE}: go on"):
+            assert goal_orders.NO_PICTURE in _post_as(tools, ["ops"], _chat_payload(line))[0].text

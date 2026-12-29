@@ -144,10 +144,10 @@ def _parts(text: Text, look: LinesWanted | None, room: int, hides: Callable[[str
             room -= size
             found[number] = line
         return found
+    start = max(look.from_line if look else 1, text.first)
+    if start > text.last:
+        return [], [texts.PAST_END.format(last=text.last)]
     if look is None or not look.find:
-        start = max(look.from_line if look else 1, text.first)
-        if start > text.last:
-            return [], [texts.PAST_END.format(last=text.last)]
         every = range(start, text.last + 1)
         got = taken(every[::-1] if from_end and look is None else every) or {start: _cut(lines[start - text.first], 0, hides)}
         first, last = min(got), max(got)
@@ -167,9 +167,10 @@ def _parts(text: Text, look: LinesWanted | None, room: int, hides: Callable[[str
         left.pop(0)
     numbers = sorted(blocks)
     starts = [n for n in numbers if n - 1 not in blocks]
-    notes = [texts.HITS.format(n=len(where), first=max(look.from_line, text.first), last=text.last)]
+    notes = [texts.HITS.format(n=len(where), first=start, last=text.last)]
     notes += [texts.HITS_LEFT.format(n=len(left), line=left[0])] if left else []
-    return [(a, [blocks[n] for n in numbers if a <= n and (b is None or n < b)]) for a, b in zip(starts, [*starts[1:], None], strict=True)], notes
+    ends = [*starts[1:], text.last + 1][:len(starts)]  # without a hit there is no block
+    return [(a, [blocks[n] for n in numbers if a <= n < b]) for a, b in zip(starts, ends, strict=True)], notes
 
 
 def _plain(text: str) -> str:

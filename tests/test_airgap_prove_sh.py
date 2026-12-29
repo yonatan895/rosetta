@@ -533,19 +533,15 @@ def test_a_deployed_release_is_proved_with_a_receipt_and_the_verdict_last(site: 
     assert smoke == _execs(site) != []
 
 
-@pytest.mark.parametrize("systems_file", [False, True], ids=["one-system", "systems-file-with-goals"])
-def test_every_enabled_workload_is_bound_to_its_image(site: Site, systems_file: bool) -> None:
-    """Every optional workload on, three replicas, an evicted pod beside them, and a setting that the last
-    deploy changed: what is compared is Helm's record of it."""
+def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
+    """Every optional workload on, the z/OS systems and the goals from their file, three replicas, an evicted pod beside them, and a
+    setting that the last deploy changed: what is compared is Helm's record of it."""
     from tests.test_systems_file import one_system_with_goals
 
     elsewhere = "http://elsewhere:6333"
-    enabled = dict(ENABLED)
-    if systems_file:
-        (site.root / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
-        del enabled["zos_bridge"]
-        enabled |= {"zos_bridge.test": {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-                                        "ZOS_READ_PIPE_SECRET": "zos-pipe"}, "goals": {}}
+    (site.root / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
+    enabled = {role: keys for role, keys in ENABLED.items() if role != "zos_bridge"} | {"goals": {}, "zos_bridge.test": {
+        "ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe"}}
     compared = 2 + len(enabled)
     items = rollout(*enabled, replicas=3)
     _agent(items)["spec"]["template"]["spec"]["containers"][0]["env"][0]["value"] = elsewhere

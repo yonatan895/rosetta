@@ -234,7 +234,9 @@ NO_SUCH_TEST: Final = 'Nothing was done: this task has no test "{name}". Its tes
 TOO_FEW: Final = "Nothing was done: no test would stay. Say in words what is wrong with them."
 NOTHING_SAID: Final = "Nothing was done: write behind `/steer` what the task should know or do."
 NOTHING_TO_RESUME: Final = "It has ended, so there is nothing to take up again. To have more done, write `/steer` and what you want."
-NO_TASK: Final = "Nothing was done: there is no task {code} of yours. A task is kept for {days} days after its user's last order."
+# decided 2026-12-28 by the coordinator under the maintainer's delegation
+NO_TASK: Final = ("Nothing was done: there is no task {code} of yours here. A task is kept for {days} days after its user's last order. One that was started under an "
+                  "earlier release of Rosetta can't go on in this one: give its goal again with `/goal`.")
 NO_TASK_HERE: Final = "Nothing was done: this chat shows no task of yours that this could mean. `/tasks` lists all that you have."
 SOMEBODYS: Final = "a task of somebody else"
 WHICH_TASK: Final = "Which task? Nothing was done, because this can mean more than one. Write one of these lines:"
@@ -420,7 +422,7 @@ LIMIT_NAMES: Final = {"calls": "steps", "jobs": "test runs", "tokens": "what a m
 WHY_ENDED: Final = {
     "idle": "It ended because the model did nothing more: three replies in a row held neither a step nor finished programs.",
     "cut": "It ended because the model wrote too much: three replies in a row brought neither a step nor finished programs, and the last was cut at its length limit.",
-    # The first accepted, the second proposed 2026-12-28: for a row of three that was not all of this kind.
+    # Both accepted 2026-12-28. The second is for a row of three that was not all of this kind.
     "repeated": "It ended because the model server cut three replies in a row, in which the model repeated the same characters. `/resume` lets it try again.",
     "repeated_partly": ("It ended because three replies in a row brought neither a step nor finished programs. The model server cut {n} of them, in which the "
                         "model repeated the same characters."),

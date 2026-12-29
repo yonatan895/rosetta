@@ -2,6 +2,9 @@
 
 What a task is, what the model is sent, what may run and what a user is shown are all computed from its rows. Every row is written
 before anything acts on it, so a worker that was killed goes on from its rows.
+
+Rows of another form have a file of their own, and no code turns one form into another: it could turn a decision of a user around. So each
+release finds its own tasks as it left them, also on the way back.
 """
 
 from __future__ import annotations
@@ -12,15 +15,17 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
+from contextlib import closing, suppress
+from pathlib import Path
 from typing import Any, NamedTuple
 
-SCHEMA = 1
+SCHEMA = 2  # of the rows and what stands in them; the first form lies at the path of the store itself
 COPY = "copy "  # begins the kind of a row that holds the text of a copy (goals/copies.py), one kind for each
 TURN = ("question", "goes_on")  # a word of its user, with which the task works again: for the model, or only to go on where it was
 
 
 class LogHeld(RuntimeError):
-    """Another worker has the log, or it was written by a newer version."""
+    """Another worker has the log, or it was written by another version."""
 
 
 class Row(NamedTuple):
@@ -33,14 +38,15 @@ class Log:
     """Rows of a task are never changed; a task is only dropped as a whole."""
 
     def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
-        self.clock = clock
+        """The lock at `path` is that of every form, so one worker at a time has the claim, whatever its release."""
+        self.clock, self._first = clock, path
         self._lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(self._lock)
             raise LogHeld("another worker has the log of the goals") from None
-        self._db = sqlite3.connect(path, isolation_level=None)
+        self._db = sqlite3.connect(f"{path}.{SCHEMA}", isolation_level=None)
         for line in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA secure_delete=ON",
                      ("CREATE TABLE IF NOT EXISTS row (task TEXT, n INTEGER, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, "
                       "PRIMARY KEY (task, n)) WITHOUT ROWID")):
@@ -54,6 +60,21 @@ class Log:
     def close(self) -> None:
         self._db.close()
         os.close(self._lock)
+
+    def drop_first_form(self, keep_s: float) -> bool:
+        """Remove the store of the first form once its newest row is older than this; whether it did. It is only read, and with what a worker that was
+        killed left beside it. `sqlite3.Error` where it cannot be read."""
+        store, waits = Path(self._first).absolute(), Path(f"{self._first}-wal")
+        if not store.exists():
+            return False
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro{'' if waits.exists() else '&immutable=1'}", uri=True)) as found:  # else it makes files there
+            newest_ = found.execute("SELECT max(at) FROM row").fetchone()[0]
+        if newest_ is not None and self.clock() - newest_ <= keep_s:
+            return False
+        for file in (waits, Path(f"{self._first}-shm"), store):  # the store last: without its newest rows it is only older
+            with suppress(FileNotFoundError):
+                file.unlink()
+        return True
 
     def add(self, task: str, *rows: tuple[str, Any]) -> None:
         """All of the rows, or none."""

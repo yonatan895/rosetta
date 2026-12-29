@@ -4,13 +4,18 @@ script, so a test shows what holds whatever a model does, and not what a model c
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
 import random
 import re
 import sqlite3
+import subprocess
+import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
+from contextlib import suppress
 from dataclasses import asdict
 from itertools import pairwise
 from pathlib import Path
@@ -32,7 +37,7 @@ from rosetta.goals.context import told as context_told
 from rosetta.goals.door import Door, heard
 from rosetta.goals.goal import Goal, judged, only_own_failed, passed, proposal_of
 from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row, of
+from rosetta.goals.log import Log, LogHeld, Row, of
 from rosetta.goals.loop import Reply, Stop, size, tokens_of
 from rosetta.goals.model import WAITS_S, GoalModel, NoTools
 from rosetta.goals.page import page as page_of
@@ -257,7 +262,8 @@ def test_an_order_without_a_code_means_the_task_of_its_chat_and_never_one_by_cha
     assert texts.WHICH_TASK in said(rig.order("steer", text="More.", among=(second, first))), "both work"
     assert rig.order("steer", text=f"{first} More.", among=(second,))["task"]["code"] == first, "or the one that is named"
     for action in ("steer", "resume", "delete"):
-        assert said(rig.order(action, text="Mine now.", among=(theirs,))) == texts.NO_TASK_HERE
+        assert said(rig.order(action, text="Mine now.", among=(theirs,))) == texts.NO_TASK.format(code=theirs, days=30)
+        assert said(rig.order(action, text="Mine now.", among=())) == texts.NO_TASK_HERE
     assert f"`/stop {theirs}`" in said(rig.order("stop", among=(theirs,))) and states() == ["works"] * 3, "one of somebody else has to be named"
     assert rig.order("stop", among=(first,))["task"]["state"] == "stopped" and states() == ["stopped", "works", "works"]
     assert rig.order("steer", text="More.", among=(second, first))["task"]["code"] == second, "the newest, and the only one at work"
@@ -850,6 +856,17 @@ def test_three_long_members_are_fetched_once_and_looked_at_twelve_times_over_two
     assert pages[0].count("looked again, without a new read, at what was read 20") == 9 and "looked" not in pages[-1]
 
 
+def test_a_search_without_a_hit_says_so_in_every_form(tmp_path: Path) -> None:
+    ask = {"dataset": "SITE.BIG", "find": ["ABEND"]}
+    forms = ask, {**ask, "find": ["00500 "]}, {**ask, "fresh": True}, {**ask, "find": ["00500 "], "from_line": 501}, {**ask, "from_line": 4000}
+    rig = Rig(tmp_path, Script(*(line(call("dataset_read", form)) for form in forms), line(text="None.")), **keeping(Site({"SITE.BIG": member("BIG")})))
+    rig.play(new)
+    first, there, fresh, behind, past = tool_texts(rig)
+    assert all("Lines that hold it, from line 1 to 3000: 0." in one for one in (first, fresh)) and "from line 501 to 3000: 0." in behind
+    assert "BIG 00500 " in there and "BIG 0" not in first + fresh + behind + past
+    assert copy_texts.PAST_END.format(last=3000) in past and "hold it" not in past
+
+
 @pytest.mark.parametrize(("window", "compact_at", "at", "one_result"), [
     (262_144, 0, 174_175, 39_321), (400_000, 0, 311_160, 39_321), (1_000_000, 0, 911_160, 39_321), (65_536, 0, 37_012, 9_830), (262_144, 32_768, 32_768, 9_830)])
 def test_a_conversation_is_compacted_when_all_that_can_come_would_no_longer_fit(window: int, compact_at: int, at: int, one_result: int) -> None:
@@ -991,7 +1008,8 @@ def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_re
 
     class Needs(Honest):
         def said(self, messages: Sequence[Any]) -> int:
-            missing = [asks for mark, asks in wanted.items() if mark not in str(messages)]
+            seen = str(messages)
+            missing = [asks for mark, asks in wanted.items() if mark not in seen]
             self.lines = (line(missing[0]) if missing else line(call("ask_user", {"question": "All is here. Go on?"})),)
             return 0
 
@@ -1011,20 +1029,20 @@ def test_a_model_that_needs_more_at_once_than_fits_is_stopped_and_not_left_to_re
 
 def test_a_task_goes_on_with_a_model_that_can_hold_less(tmp_path: Path) -> None:
     """Neither the conversation fits then, nor the request that would sum it up. What is left out is said, and nothing but the model's own view is lost."""
-    looks = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": 1 + 250 * (2 * n + k)}) for k in (0, 1))) for n in range(22)]
-    site = Site({"SITE.BIG": member("BIG", 14_000)})
+    looks = [line(*(call("dataset_read", {"dataset": "SITE.BIG", "from_line": 1 + 250 * (2 * n + k)}) for k in (0, 1))) for n in range(12)]
+    site = Site({"SITE.BIG": member("BIG", 7_000)})
 
     def rig(window: int, *lines: dict[str, Any]) -> Rig:
         model = Honest(*lines)
         model.window = window
         return Rig(tmp_path, model, Limits(window=window, **SMALL), **keeping(site))
-    first = rig(400_000, *PLANS, *looks, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
-    assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 250_000
+    first = rig(262_144, *PLANS, *looks, line(call("ask_user", {"question": "Which?"})), line(text="Which?"))
+    assert first.play(new) == ["asks"] and len(of(first.rows(), "start")) == 1 and size(first.rows()) > 131_072
     first.log.close()
-    second, fetched = rig(262_144, *PLANS, *looks, *[line(text="Then this.")] * 9), len(site.asked)
+    second, fetched = rig(131_072, *PLANS, *looks, *[line(text="Then this.")] * 9), len(site.asked)
     assert second.play(steer("The first.")) == ["not_finished"] and len(of(second.rows(), "start")) == 2
     asked = json.loads(second.model.sent[0])
-    assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 10751" in str(asked[2:]) and "BIG 00001" not in str(asked)
+    assert asked[-1]["content"] == texts.SUM_UP and GOAL in asked[1]["content"] and "BIG 05751" in str(asked[2:]) and "BIG 00001" not in str(asked)
     assert "MY NOTE" in str(second.model.sent[1]) and "The first." in json.loads(second.model.sent[1])[-1]["content"] and len(site.asked) == fetched
     assert texts.IN_PARTS in said(second.order("result")) and size(second.rows()) < second.worker.limits.conversation
     second.log.close()
@@ -1572,27 +1590,83 @@ def test_a_task_that_began_with_the_only_account_of_its_system_goes_on_with_that
     assert "SYSA as" not in page + "".join(rig.model.sent), "with one account nobody hears of it"
 
 
-def test_a_task_of_an_earlier_release_goes_on_only_while_its_system_has_one_account(tmp_path: Path) -> None:
-    """Its rows name the system alone."""
-    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, RUN), line(text="Done.")), **zos(lambda: "KEYS"))
-    rig.log.add("0a1b2c3d", ("task", {"owner": OWNER, "system": "SYSA", "goal": GOAL, "tests": []}), ("order", {"what": "new", "groups": ["billers"]}),
-                ("read", {"call": "", "tool": "dataset_read", "source": "zos SYSA", "what": "SITE.NAMES", "came": ["complete"], "got": True, "at": "2026-12-01T10:00:00Z",
-                          "ours": [], "held": []}))
-    rig.log.add("J1AT0009", ("left", {"system": "SYSA", "number": None}))
-    two_teams(rig, ["billing"])
-    rig.order("new", text=GOAL, system="SYSA", groups=("billers",))
-    assert rig.task == "0a1b2c3d" and "SITE.NAMES" in said(rig.order("result", groups=("billers",))), "the same goal is the same task"
-    asked = two_teams(rig)
-    assert rig.play(lambda rig: None) == ["paused"] and asked == [] and rig.rows()[-1].body["text"] == texts.ACCOUNT_GONE.format(system="SYSA")
-    for team in ("payers", "billers"):
-        assert "there is no task" in said(rig.order("result", owner=OTHER, groups=(team,))), "it can be the other one's"
-    assert "waits for you" in said(rig.order("result", owner=OTHER, groups=BOTH)), "who may use every account that it can be"
-    assert rig.play(lambda rig: rig.order("steer", text="go on", groups=BOTH)) == ["paused"] and asked == []
-    asyncio.run(rig.worker._delete_left())
-    assert ("/runs/{run}", "J1AT0009") not in rig.stand.asked, "nor does either of them delete what a run left"
-    two_teams(rig, ["billing"])
-    asyncio.run(rig.worker._delete_left())
-    assert ("/runs/{run}", "J1AT0009") in rig.stand.asked and rig.play(lambda rig: rig.order("steer", text="go on", groups=("billers",))) == ["passed"]
+FIRST_TASK = "0a1b2c3d"  # began in that release
+FIRST_ROWS = (
+    ("task", {"owner": OWNER, "system": "SYSA as test", "goal": GOAL, "tests": []}), ("order", {"what": "new", "groups": ["ops"]}),
+    ("proposal", {"code": "0a0b0c0d", "text": "{}", "to_decide": ["Which list?"]}), ("yes", {"code": "0a0b0c0d", "without": ["two keys"]}))
+
+
+def first_store(folder: Path, at: float, waits: bool = False) -> dict[str, bytes]:
+    """A store of the release before this form, as a worker that ended leaves it, or with its newest row beside it as one that was killed does."""
+    ends = "db.execute('UPDATE row SET at = 0'); db.close(); db = sqlite3.connect(path, isolation_level=None); last()" if waits else "last(); db.close()"
+    write = f"""if True:
+        import json, os, sqlite3, sys
+        path, rows = sys.argv[1], json.loads(sys.argv[2])
+        db = sqlite3.connect(path, isolation_level=None)
+        for one in ("PRAGMA journal_mode=WAL", "PRAGMA user_version = 1", "CREATE TABLE row (task TEXT, n INTEGER, at REAL NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (task, n)) WITHOUT ROWID"):
+            db.execute(one)
+        for n, (kind, body) in enumerate(rows):
+            db.execute("INSERT INTO row VALUES ('{FIRST_TASK}', ?, 0, ?, ?)", (n, kind, json.dumps(body)))
+        def last(): db.execute("UPDATE row SET at = {at} WHERE kind = 'yes'")
+        {ends}
+        os._exit(0)"""
+    subprocess.run([sys.executable, "-c", write, str(folder / "goals.db"), json.dumps(FIRST_ROWS)], check=True)
+    return first_files(folder)
+
+
+def first_files(folder: Path) -> dict[str, bytes]:
+    return {end: (folder / f"goals.db{end}").read_bytes() for end in ("", "-wal") if (folder / f"goals.db{end}").exists()}
+
+
+def tidied(rig: Rig) -> None:
+    async def once() -> None:
+        rig.worker._left = asyncio.Event()  # of this loop
+        with suppress(TimeoutError):
+            await asyncio.wait_for(rig.worker.tidy(), 0.05)
+    asyncio.run(once())
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_tasks_of_the_release_before_this_form_lie_untouched_beside_those_of_this_one(tmp_path: Path, waits: bool) -> None:
+    """What stood in them could mean something else here. So a user hears that such a task can't go on, and that release finds it as it was."""
+    before = first_store(tmp_path, time.time(), waits)
+    assert len(before) == 1 + waits
+
+    rig = Rig(tmp_path, Script(*PLANS, line(WHOLE, RUN), line(text="Done.")))
+    assert rig.log.all("task") == [] and rig.order("mine")["tasks"] == rig.order("list", system="SYSA")["tasks"] == []
+    tidied(rig)
+    for action in ("result", "context", "steer", "resume", "stop", "delete"):
+        for named in ({"code": FIRST_TASK}, {"among": (FIRST_TASK,)}):
+            assert said(rig.order(action, text="Go on.", **named)) == texts.NO_TASK.format(code=FIRST_TASK, days=30)  # type: ignore[arg-type]
+    assert rig.play(new) == ["passed"] and rig.play(lambda rig: rig.order("stop")) == ["passed"]
+    with pytest.raises(LogHeld):
+        Log(str(tmp_path / "goals.db"))
+    rig.log.close()
+    with open(tmp_path / "goals.db.lock") as held:  # which is the lock of that release too
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(LogHeld):
+            Log(str(tmp_path / "goals.db"))
+    again = Rig(tmp_path, Script())
+    tidied(again)
+    assert again.task == rig.task and state_of(again.rows()) == "passed" and first_files(tmp_path) == before
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_the_store_of_the_release_before_this_form_goes_once_its_newest_row_is_too_old(tmp_path: Path, caplog: pytest.LogCaptureFixture, waits: bool) -> None:
+    caplog.set_level(logging.INFO)
+    first_store(tmp_path, 10 * DAY_S, waits)
+    days = [40.0]
+    rig = Rig(tmp_path, Script(), log=Log(str(tmp_path / "goals.db"), clock=lambda: days[0] * DAY_S))
+    tidied(rig)
+    assert (tmp_path / "goals.db").exists() and "earlier_store" not in caplog.text, "it has just 30 days"
+    days[0] = 40.1
+    tidied(rig)
+    assert {file.name for file in tmp_path.glob("goals.db*")} == {"goals.db.lock", "goals.db.2", "goals.db.2-wal", "goals.db.2-shm"} and "earlier_store_removed" in caplog.text
+    tidied(rig)
+    assert caplog.text.count("earlier_store") == 1
+    (tmp_path / "goals.db").write_text("no store at all, but longer than its head would be " * 20)
+    tidied(rig)
+    assert (tmp_path / "goals.db").exists() and '"action": "earlier_store_not_read", "error": "DatabaseError"' in caplog.text
 
 
 def test_a_run_that_no_task_knows_is_kept_in_mind_for_the_account_that_found_it_until_it_is_gone(tmp_path: Path) -> None:
@@ -1802,6 +1876,30 @@ def test_only_finished_files_that_changed_are_handed_in_and_idle_words_end_the_t
     assert idle == told and failed.startswith("Not finished.") and unchanged == texts.NOT_HANDED_IN.format(fault=texts.NOT_CHANGED)
     assert texts.WHY_ENDED["idle"] not in said(rig.order("result"))
     assert rig.play(steer("Is it quick?")) == ["passed"] and texts.WHY_ENDED["idle"] in said(rig.order("result")), "else the question had no answer at all"
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param([line(cut="length")] * 3, id="cut"), pytest.param([line(cut="repetition")] * 3, id="repeated"), pytest.param([line()] * 3, id="empty"),
+    pytest.param([line(cut="repetition"), line(), line(cut="length")], id="mixed"), pytest.param([*PLANS, *[line(text="Soon.")] * 3], id="idle"),
+    pytest.param([line(call("ask_user", {"question": "Which?"})), line(text="I wait.")], id="asks"), pytest.param([line(call("stop_here", {"why": "No manual says it."})), line(text="No.")], id="cannot"),
+    pytest.param([*PLANS, line(WHOLE, RUN), line(text="Done.")], id="passed"), pytest.param([line(call("manuals_search", {"query": "keys"}))] * 40, id="used-up")])
+def test_no_turn_ends_over_a_word_that_came_while_its_last_reply_was_written(tmp_path: Path, lines: Sequence[dict[str, Any]]) -> None:
+    words = "The data set is SITE.NEW.NAMES, not the other."
+
+    def played(last: int) -> Rig:
+        class Interrupted(Script):
+            async def ask(self, messages: Sequence[Any], tools: Sequence[Any], may_call: bool, most: int = 0) -> Reply:
+                reply = await super().ask(messages, tools, may_call, most)
+                if tools and len(self.sent) == last:
+                    assert "**Taken.**" in said(rig.order("steer", text=words))
+                return reply
+        (folder := tmp_path / str(last)).mkdir()
+        rig = Rig(folder, Interrupted(*lines), Limits(look_s=0.01, calls=30))
+        rig.play(new)
+        return rig
+    asked = len(played(0).model.sent)
+    rig = played(asked)
+    assert words not in "".join(rig.model.sent[:asked]) and words in rig.model.sent[asked] and len(of(rig.rows(), "end")) == 1
 
 
 def test_the_very_same_call_is_answered_from_what_is_there_and_ends_the_turn_when_it_comes_again_and_again(tmp_path: Path) -> None:

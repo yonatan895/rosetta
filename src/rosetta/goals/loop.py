@@ -168,8 +168,7 @@ def broken_off(rows: Sequence[Row]) -> list[tuple[str, Message]]:
 
 
 def cached_of(rows: Sequence[Row]) -> int:
-    """What the server took from its cache, over all model calls of the goal: never more than was sent, and nothing where it did not say it. A row
-    of an earlier release says it nowhere, because there "not said" and 0 were the same."""
+    """What the server took from its cache, over all model calls of the goal: never more than was sent, and nothing where it did not say it."""
     return sum(min(one.get("from_cache", 0), one["in"]) for one in of(rows, "used"))
 
 
@@ -326,6 +325,13 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             raise Refused(f"The arguments were not one JSON object: {args}. {name} takes {json.dumps(tools[name].parameters.get('properties', {}))}")
         return await tools[name].run(args, call["id"])
 
+    def ended(rows: Sequence[Row], end: Mapping[str, Any], *before: tuple[str, Any]) -> bool:
+        """The only way to the end of a turn, with the rows that stand before it. False, and no end, where a word of its user came that `rows` do not
+        hold: while the last reply was written or checked."""
+        new = len(of(log.rows(task), "question")) > len(of(rows, "question"))
+        log.add(task, *before, *([] if new else [("end", end)]))
+        return not new
+
     while True:
         rows = log.rows(task)
         sent, every = messages(rows, door), calls_of(of(rows, "message"))
@@ -354,11 +360,10 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
         if last["role"] == "assistant":
             missing = await gate(not why) if last.get("content") else texts.EMPTY
             if missing is None or missing.startswith(_IDLE) and _idle(turn) + 1 >= IDLE_MOST:
-                if len(of(log.rows(task), "question")) > len(of(rows, "question")):  # it came while the last check ran
-                    continue
-                log.add(task, ("end", _end_of_idle(turn, missing) if missing else {
-                    "why": "circles" if _circles(rows) else "together" if why == texts.TOO_MUCH_AT_ONCE else ""}))
-                return
+                if ended(rows, _end_of_idle(turn, missing) if missing else {
+                        "why": "circles" if _circles(rows) else "together" if why == texts.TOO_MUCH_AT_ONCE else ""}):
+                    return
+                continue
             log.add(task, ("message", {"role": "user", "content": missing}))
             continue
         if why and texts.LAST.format(why=why) not in [one.get("content") for one in turn]:
@@ -373,9 +378,10 @@ async def go(log: Log, task: str, model: Model, tools: Mapping[str, Tool], limit
             message.pop("tool_calls", None)
         if reply.cut and not why:
             message["content"] = message.get("content") or "(cut)"
-            ends = [("end", _end_of_idle(turn, CUTS[reply.cut]))] if _idle(turn) + 1 >= IDLE_MOST else []
-            log.add(task, used(reply, rows), ("message", message), ("message", {"role": "user", "content": CUTS[reply.cut]}), *ends)
-            if ends:
+            said = used(reply, rows), ("message", message), ("message", _user(CUTS[reply.cut]))
+            if _idle(turn) + 1 < IDLE_MOST:
+                log.add(task, *said)
+            elif ended(rows, _end_of_idle(turn, CUTS[reply.cut]), *said):
                 return
             continue
         if message.get("tool_calls"):

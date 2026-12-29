@@ -21,8 +21,8 @@ from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.goal import proposal_of
 from rosetta.goals.limits import CHARS_A_TOKEN, Limits
-from rosetta.goals.log import Log, Row
-from rosetta.goals.loop import Message, Refused, Reply
+from rosetta.goals.log import Log, Row, of
+from rosetta.goals.loop import Message, Refused, Reply, unheard
 from rosetta.goals.page import state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Sources
@@ -224,8 +224,11 @@ class Rig:
     async def rests(self, within_s: float = 20.0) -> str:
         """The state of the task once it is no longer at work."""
         async with asyncio.timeout(within_s):
-            while (state := state_of(self.rows())) == "works" or self.task in self.worker._at_work:
+            while self.task in self.worker._at_work or (state := state_of(self.rows())) == "works":
                 await asyncio.sleep(0.005)
+        rows = self.rows()  # and what holds of every play
+        assert not [n for n, row in enumerate(rows) if row.kind == "end" and unheard(rows[:n])], "a turn ended over words of its user that no request holds"
+        assert texts.OUR_FAULT not in [one["content"] for one in of(rows, "message")], "a call met a fault inside Rosetta"
         return state
 
     def rows(self) -> list[Row]:

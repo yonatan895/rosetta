@@ -2988,7 +2988,13 @@ reads, writes programs, runs and corrects them at once, and ends in a report or 
   the same, or leave out a 0.
 - **What it reads** is what the chat's [live tools](#live-tools) may read; without them it has the manuals alone. Where the namespace refuses all traffic by default, `rag-goals` needs the ways out that `rag-agent` has.
 - **What is kept:** goals, programs, passages of manuals and what was read of the site lie on the claim, for whoever may open the pod, until 30 days after the last order or until the owner deletes the task.
-- **Never put a copy of that claim or of its `goals.sqlite3` back:** goals that were stopped or deleted since would work on, and runs would be made again. After a loss begin with an empty claim; the worker then
+<a id="goals-earlier"></a>
+- **Tasks of the release that asked for `agree CODE`** (decided 2026-12-28 by the coordinator under the maintainer's delegation) can't go on in this one, which neither shows nor deletes them. Before the upgrade let them finish, or note their results and stop
+  them: the new worker deletes what their runs left on z/OS. Files that were handed out stay in the chat; other goals are given again.
+- **Their store** `goals.sqlite3` is only read, because the tasks of this release lie in `goals.sqlite3.2` beside it. The worker removes it once its newest row is 30 days old (`"action":"earlier_store_removed"`). One that cannot be read stays
+  (`earlier_store_not_read`): delete it by hand with its `-wal` and `-shm`, but never `goals.sqlite3.lock`, which keeps a second worker away.
+- **On the way back** that release finds its tasks as they were. Stop those of this release first, as below, because each worker deletes the runs that it does not know. They lie untouched until this release comes again.
+- **Never put a copy of that claim or of a store on it back:** goals that were stopped or deleted since would work on, and runs would be made again. After a loss begin with an empty claim; the worker then
   deletes what is left of its runs on z/OS.
 - **Log lines** have `"request_id":"goals"`, and those of its reads the audit tag, as the agent's: codes, counts and states, no goal, program or text of a manual.
 - **To turn it off,** let somebody who may have programs written on each system stop its tasks: `/tasks on SYST`, then `/stop CODE`. The list has the newest 20; older ones their owners find with `/tasks`.

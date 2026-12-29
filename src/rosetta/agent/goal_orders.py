@@ -56,8 +56,11 @@ _STOPS_ONE: Final = re.compile(rf"{_STOP} (?:(?:{_TASK}|(?:את )?ה?משימה)
 _AROUND: Final = " \t\r\n.:;,!-`*"
 # The head of a page of a task and the lines with commands at its end; and a program of the older loop that waits for a yes, or is at work.
 _OF_TASK, _OF_PROGRAM = (rf"[0-9a-f]{{{chars}}}" for chars in (CODE_CHARS, PROGRAM_CHARS))
-_HEAD: Final = re.compile(rf"\*\*Task (?P<code>{_OF_TASK}) on \S+(?:{AS}\S+)?: (?P<state>{'|'.join(map(re.escape, STATES.values()))})\b.*")
+# What the release before the commands called a state that has another name now.
+_FIRST_STATES: Final = {"waits for your yes": STATES["paused"], "passed all agreed tests": STATES["passed"]}
+_HEAD: Final = re.compile(rf"\*\*Task (?P<code>{_OF_TASK}) on \S+(?:{AS}\S+)?: (?P<state>{'|'.join(map(re.escape, (*STATES.values(), *_FIRST_STATES)))})\b.*")
 _OFFER: Final = re.compile(r"- .*`/(?:steer|progress|stop|resume|delete)\b.*")
+_FIRST_OFFER: Final = re.compile(rf"- .*`(?:agree|(?:answer|result of|stop) task) {_OF_TASK}\b.*")
 _WITHOUT_CODE: Final = re.compile(rf"`/(steer|progress|stop|resume|delete)\b(?! {_OF_TASK}\b)")
 _PROGRAM: Final = re.compile(rf"`(?P<line>(?P<order>agree|stop program) (?P<code>{_OF_PROGRAM}) on (?P<system>{ZOS_ACCOUNT}))`")
 _WAITS: Final = tuple(STATES[one] for one in ("asks", "paused", "not_finished"))
@@ -79,6 +82,27 @@ _OF_THE_TASK: Final = re.compile(
     rf"(?<!\w)(?:YOU|YOUR|STILL|NOW|PLEASE|אתה|אתם|עדיין|עכשיו|בבקשה|{_STOP} {_WHAT})(?!\w)|[^\w\s](?:\s|AND |THEN |SO )*(?:{_STOP}|{_GOES_ON.pattern})(?!\w)")
 _HEBREW: Final = re.compile("[\N{HEBREW LETTER ALEF}-\N{HEBREW LETTER TAV}]")
 _ITEM: Final = re.compile(r"\s*(?:(?:[-*>]|\d+\.)\s+)?")
+
+# The lines with the code of a task that the pages and the contract of that release told a user to write, as `job_orders.plain` leaves them: what each
+# was, and what is written now. In a question one counts only whole, because "agree" and the others also begin a sentence. Decided 2026-12-28 by the
+# coordinator under the maintainer's delegation, as `FIRST` and `FIRST_TASK`.
+_LABEL: Final = r"(?:- )?(?:(?:TO|IF) [^:]{1,60}: )?"  # before them on a page
+_MORE: Final = rf"(?: ON {ZOS_SYSTEM})?(?P<more>\W.*)?"
+_FIRST_LINES: Final = tuple((re.compile(form), was, now) for form, was, now in (
+    (rf"{_LABEL}(?:I )?AGREED?(?: TO)?(?: TASK)? {_CODE} WITHOUT .+", "agree {code} without …",
+     "A task starts without a yes now. To take out tests that are wrong, write `/steer without <names of tests>`."),
+    (rf"{_LABEL}(?:I )?AGREED?(?: TO)?(?: TASK)? {_CODE}{_MORE}", "agree {code}", "Nobody agrees to a task any more: it starts at once."),
+    (rf"{_LABEL}ANSWER (?:TO )?{_TASK} {_CODE}(?:\W.*)?", "answer task {code}: …", "To say something to a task, write `/steer {code}: <your words>`."),
+    (rf"{_LABEL}(?:RESULTS?|STATUS) (?:OF|FOR) {_TASK} {_CODE}{_MORE}", "result of task {code}", "To see how a task stands, write `/progress {code}`."),
+    (rf"{_LABEL}(?:DELETE|REMOVE) {_TASK} {_CODE}{_MORE}", "delete task {code}", "To delete a task, write `/delete {code}`."),
+    (rf"{_LABEL}STOP TASK {_CODE}{_MORE}", "stop task {code}", "To stop a task, write `/stop {code}`.")))
+FIRST: Final = (
+    "**Nothing was done:** `{was}` is a line of an earlier release of Rosetta. {now} A task that was started under that release can't go on in this one: "
+    "give its goal again with `/goal`."
+)
+FIRST_TASK: Final = (
+    "**Nothing was done:** task {code} was started under an earlier release of Rosetta and can't go on in this one. Give its goal again with `/goal`."
+)
 
 # accepted 2026-12-28, as every text below
 HELP: Final = (
@@ -159,6 +183,7 @@ class _Shown:
     lines: list[str]  # its head, the first line of its goal, and the lines with commands
     code: str
     task: str = ""
+    first: bool = False  # of the release before the commands
 
 
 def slash(message: str) -> re.Match[str] | None:
@@ -167,8 +192,21 @@ def slash(message: str) -> re.Match[str] | None:
 
 
 def is_command(message: str) -> bool:
-    """Of `/context` only what is for a task comes here: in an ordinary chat the docs Pipe answers it."""
-    return (found := slash(message)) is not None and found["name"].lower() in COMMANDS
+    """Of `/context` only what is for a task comes here: in an ordinary chat the docs Pipe answers it. A line of the release before the commands that
+    names a task is one too."""
+    return found["name"].lower() in COMMANDS if (found := slash(message)) else first_line(message, (), program_orders.asks(message, _is_order)) != ""
+
+
+def first_line(message: str, systems: Sequence[str], question: bool) -> str:
+    """What to answer to a message with a line that was an order about a task in the release before the commands, "" to every other one. Such a line
+    reaches no model: it would answer from the manuals as if it knew the task."""
+    for line in job_orders.said(message.split("\n")):
+        plain = job_orders.plain(program_orders.one_mark(line))
+        for form, was, now in _FIRST_LINES:
+            if (found := job_orders.taking(form, systems).fullmatch(plain)) and not (question and (found.groupdict().get("more") or "").strip(_AROUND + "?")):
+                code = found["code"].lower()
+                return FIRST.format(was=was.format(code=code), now=now.format(code=code))
+    return ""
 
 
 def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], owner: str, groups: Collection[str]) -> Order | str | None:
@@ -194,7 +232,7 @@ def order(message: str, before: Sequence[ChatMessage], systems: Sequence[str], o
         if one := _STOPS_ONE.match(plain) if question else _STOPS_ONE.fullmatch(plain):
             code = one["code"].lower()
             return "\n\n".join([NOT_ALONE.format(example=f"/stop {code}"), *_tests_left(message, code)])
-    return None
+    return first_line(message, systems, question) or None
 
 
 def _commanded(name: str, mark: str, rest: str, before: Sequence[ChatMessage], systems: Sequence[str], owner: str, groups: Collection[str]) -> Order | str:
@@ -296,6 +334,9 @@ def meant(message: str, before: Sequence[ChatMessage], owner: str, groups: Colle
         found = above or [one for one in shown[:1] if len(said) == 1 and one.state == STATES["stopped"]]
     if not found and brings:
         found = waits or at_work or [one for one in shown if one.task][:1]
+    if found and all(one.first for one in found):
+        return FIRST_TASK.format(code=found[0].task)
+    found = [one for one in found if not one.first]
     return "\n\n".join([_lines_of(found, shown), *_tests_left(message, found[0].task if len(among) > 1 else "")]) if found else None
 
 
@@ -336,7 +377,7 @@ def _shown(before: Sequence[ChatMessage]) -> list[_Shown]:
         for line in job_orders.said(blocks[1]) if blocks else ():
             if head := _HEAD.fullmatch(line):
                 new = head["code"] not in found  # else a newer answer tells how it stands
-                at = found.setdefault(head["code"], _Shown(head["state"], [line], head["code"], head["code"]))
+                at = found.setdefault(head["code"], _Shown(_FIRST_STATES.get(head["state"], head["state"]), [line], head["code"], head["code"], head["state"] in _FIRST_STATES))
             elif program := _PROGRAM.search(line):
                 # What its user wrote with the code since then agreed to it, stopped it, or asked and saw no longer that it works.
                 state = "" if program["code"] in since else "waits for your yes" if program["order"] == "agree" else STATES["works"]
@@ -344,6 +385,8 @@ def _shown(before: Sequence[ChatMessage]) -> list[_Shown]:
                     A_PROGRAM[program["order"]].format(system=program["system"]), f"- `{program['line']}`"], program["code"]))
             elif at and new and _OFFER.fullmatch(line):
                 at.lines.append(line)
+            elif at and new and _FIRST_OFFER.fullmatch(line):
+                at.first = True
             elif at and new and len(at.lines) == 1 and line.startswith(">"):
                 at.lines.append(line)  # the first line of its goal
     return list(found.values())
