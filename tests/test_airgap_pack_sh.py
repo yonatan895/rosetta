@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from scripts.airgap import reference_docs
+from scripts.airgap import image_manifest, reference_docs
 from scripts.dependency_lock import LockError
 from scripts.image_inventory import check_containerfile_bases, inventory
 
@@ -270,6 +270,14 @@ def _digests(root: Path, member: str) -> tuple[str, str]:
     return entry["digest"], manifest["config"]["digest"]
 
 
+def _platform_images_are_files_of_their_image_alone(root: Path, *images: str) -> None:
+    """Not as skopeo wrote them, with the time of the pull. What the same file means: the load suite."""
+    for image in images:
+        again = shutil.copy(root / f"pack-images/{image}-image.tar", root / "again.tar")
+        assert image_manifest.main(["repack", again, os.devnull]) == 0
+        assert (root / f"dist/{image}-image.tar").read_bytes() == Path(again).read_bytes(), image
+
+
 def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
     """Unpack the tarball of this clone elsewhere and run the bootstrap.sh in it; returns the workspace."""
     directory.mkdir()
@@ -327,6 +335,8 @@ def _is_a_verified_tarball(packed: Packed) -> None:
     assert [sbom["host_tools"][0][key] for key in ("sha256", "license", "license_file")] == [TASK_SHA256, "MIT", "task-LICENSE"]
     assert sbom["reference_docs"]["sha256"] == docs_sha
     assert [docs["id"] for docs in sbom["reference_docs"]["sets"]] == list(REFDOCS_FIXTURE_SETS)
+
+    _platform_images_are_files_of_their_image_alone(root, "qdrant", "openobserve", "otelcol")
 
     # The tarball holds these members and no other; the signed list has the checksum of each.
     signed = {"bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
@@ -449,6 +459,7 @@ def test_pack_bundles_openwebui_once_digest_recorded_and_runs_no_stdlib_shadow(p
         assert {"name": name, "ref": ref, "digest": digest} in images
         assert f"  {name}-image.tar\n" in listed
         assert f"image:{name}  [approved]" in notices
+    _platform_images_are_files_of_their_image_alone(pack_tree, "openwebui", "openwebui-proxy")
     assert "LicenseRef-Open-WebUI-License" in notices
     assert f"Open WebUI Image:    ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}\n" in record
     _bootstrap(pack_tree, tmp_path / "unpacked")
@@ -618,7 +629,7 @@ def _refdocs_cached(tmp_path: Path, entries: list, **row) -> int:
 
 def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monkeypatch, capsys):
     """What is not kept may be a link or have any name: a pinned archive has such names in its test snapshots."""
-    entries = [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE"), *(
+    entries = [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE"), tar_file(f"{DOC_ROOT}/docs/sample.zip", b"PK"), *(
         tar_file(f"{DOC_ROOT}/snapshots/{name}", b"left out\n")
         for name in ("snap\N{HORIZONTAL ELLIPSIS}shot.snap", "caf\xe9.go", "c1\x85control.go", "back\\slash.go", "del\x7f.go",
                      "new\nline.go"))]

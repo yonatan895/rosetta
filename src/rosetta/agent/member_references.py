@@ -236,7 +236,7 @@ class Dd:
     found_in: str
     line: int
     step: str = ""
-    symbols: frozenset[str] = frozenset()  # that it uses behind the EXEC of a procedure, which can give them another value
+    symbols: Mapping[str, str | None] = field(default_factory=dict)  # that it uses behind the EXEC of a procedure, with their values there; None: not known
 
 
 @dataclass(frozen=True)
@@ -261,7 +261,7 @@ class Step:
     operands: list[tuple[str, str, Told]] = field(default_factory=list)
     dds: list[Dd | Unread] = field(default_factory=list)
     inside: list[Step] = field(default_factory=list)
-    owned: set[str] = field(default_factory=set)  # symbols to which its EXEC or the PROC statement gives a value
+    owned: dict[str, str | None] = field(default_factory=dict)  # symbols to which its EXEC or the PROC statement gives a value; None: not one that is known
 
 
 @dataclass
@@ -595,11 +595,11 @@ class _Jcl:
     def header(self, statement: Statement) -> None:
         """A PROC statement: its defaults (of one given twice the first), each unless the EXEC gave a value."""
         defaults = _first(one for one in statement.operands if one.key)
-        if self.scope.caller is not None:
-            self.scope.caller.owned |= defaults.keys()
         for name, one in self.values(defaults).items():
             self.assign(name, one)
         self.take_given({name: _plain(one.value) for name, one in defaults.items()})
+        if self.scope.caller is not None:
+            self.scope.caller.owned |= {name: self.scope.symbols.get(name) for name in defaults}
 
     def take_given(self, defaults: Mapping[str, str]) -> None:
         for name, one in self.scope.given.items():
@@ -642,6 +642,8 @@ class _Jcl:
             elif one.operation == "PROC":
                 if stop == len(body):  # so nothing of the member stands behind it
                     yield self.reference("PROC", one.name or "(no name)", one.line, _NoValue("statement"))
+                if one.name in self.scope.in_stream:
+                    self.doubt(f"{ODD}a second procedure {one.name} in {self.found_in} line {one.line}")
                 self.scope.in_stream[one.name] = self.found_in, tuple(body[at - 1:stop])
                 at = stop + 1
             elif one.operation == "JOB":
@@ -665,6 +667,8 @@ class _Jcl:
                     if self.scope.behind is not None and self.scope.caller is not None and name not in self.scope.caller.owned:
                         held, number = self.scope.behind
                         held.late.append((number - (self.scope.depth > 1), f"{ODD}what SET {name} in {self.found_in} line {one.line} changes behind its procedure"))
+                    elif self.scope.caller is not None and name in self.scope.caller.owned:
+                        self.scope.caller.owned[name] = None
                     # One the EXEC gave too: which of the two holds is not decided here.
                     self.assign(name, replace(value, fault=("two_values", f"&{name}")) if name in self.scope.given else value)
             elif one.operation == "IF":
@@ -800,7 +804,7 @@ class _Jcl:
             return
         given = self.values(_first(operand for operand in one.operands
                                    if operand.key and "." not in operand.key and operand.key not in _EXEC_KEYS))
-        step.owned |= given.keys()
+        step.owned |= {name: one.value if one.fault is None else None for name, one in given.items()}
         call = Call()
         step.procedure = self.known(named.value)
         name = step.procedure.text if not step.procedure.why else ""  # else said by "searched"
@@ -853,7 +857,7 @@ class _Jcl:
         for key, line in odd.items():
             operands[key] = replace(operands.get(key, Told(key or one.written)), odd=line)
         of = self.scope.open
-        used = frozenset(match[1] for operand in one.operands for match in _SYMBOL.finditer(f"{operand.key}={operand.value}")) if of is not None else frozenset()
+        used = {match[1]: self.scope.symbols.get(match[1]) for operand in one.operands for match in _SYMBOL.finditer(f"{operand.key}={operand.value}")} if of is not None else {}
         self.behind(Dd(self.dd.partition(".")[2] or self.dd, self.place, operands, tuple(one.data), self.found_in, one.line, of.step if of is not None else "", used))
 
     def allocate(self, one: Statement) -> Iterator[Reference]:

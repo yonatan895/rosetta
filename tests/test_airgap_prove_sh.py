@@ -77,6 +77,8 @@ REFS = {
     "agent": f"{REGISTRY}/rosetta-agent:{{sha}}",
     "ingest": f"{REGISTRY}/rosetta-ingest:{{sha}}",
     "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
+    "openwebui": f"{REGISTRY}/rosetta-openwebui:v0.13.4-slim",
+    "openwebui_proxy": f"{REGISTRY}/nginxinc/nginx-unprivileged:1.30.6-alpine",
 }
 AGENT_IMAGE = f"{REGISTRY}/rosetta-agent:tag"
 # role -> (kind, workload name, container, image role)
@@ -90,6 +92,7 @@ WORKLOADS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge", "agent"),
     "zos_bridge.test": ("Deployment", "rag-mcp-ftp-test", "bridge", "agent"),
     "goals": ("Deployment", "rag-goals", "goals", "agent"),
+    "openwebui": ("Deployment", "rag-openwebui", "openwebui", "openwebui"),
 }
 REVISION = "deployment.kubernetes.io/revision"
 # What Helm recorded for the release: the agent Deployment as the chart renders it, beside another
@@ -218,6 +221,7 @@ ENABLED = {
     "gitlab_gateway": {"GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_SECRET": "gitlab-gw"},
     "zos_bridge": {"ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos", "ZOS_READ_AUDIT_SECRET": "zos-audit",
                    "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_PIPE_SECRET": "zos-pipe"},
+    "openwebui": {"OPENWEBUI_ENABLED": "true", "OPENWEBUI_SECRET": "owui"},
 }
 
 STUB_KC = r"""#!/bin/sh
@@ -243,6 +247,9 @@ case "$*" in
     [ -z "${PROBE_HOLD:-}" ] || { : > "$PROBE_HOLD"; while [ -e "$PROBE_HOLD" ]; do sleep 0.05; done; }
     [ "${PROBE_FAIL:-}" != 1 ] || { echo 'GATEWAY PROBE FAILED'; exit 1; }
     echo 'GATEWAY PROBE PASSED' ;;
+  *'exec -i deploy/rag-openwebui -c openwebui -- python3 -I -')
+    # The program itself runs in the pinned image (tests/openwebui_image_contracts.py).
+    grep -q OPENID_PROVIDER_URL && [ "${SIGNIN_FAIL:-}" != 1 ] || exit 1 ;;
   *'get secret openobserve-credentials '*)
     printf 'dGVzdA==' ;;
   *trace_arrival*)
@@ -365,8 +372,8 @@ class Site:
         root.mkdir()
         self.tmp.mkdir(parents=True)
         make_bin_tree(root, ["common.sh", "prove.sh", "smoke.sh", "code_tree.py", "image_identity.sh",
-                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh"],
-                      bytecode=False)
+                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh",
+                             "signin_check.py"], bytecode=False)
         copy_gap_tools(root)
         for name in ("kubectl", "oc"):
             write_stub(root / "bin" / name, STUB_KC)
@@ -552,14 +559,23 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
     (site.root / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
     enabled = {role: keys for role, keys in ENABLED.items() if role != "zos_bridge"} | {"goals": {}, "zos_bridge.test": {
         "ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe"}}
-    compared = 2 + len(enabled)
+    compared = 3 + len(enabled)  # Open WebUI is two: itself and its proxy, in one pod
     items = rollout(*enabled, replicas=3)
+    proxy = {"name": "proxy", "image": REFS["openwebui_proxy"]}
+    for item in items:
+        if item["metadata"]["name"] == "rag-openwebui":
+            item["spec"]["template"]["spec"]["containers"].append(proxy)
+        elif item["kind"] == "Pod" and item["metadata"]["labels"]["app"] == "rag-openwebui":
+            item["spec"]["containers"].append(proxy)
+            item["status"]["containerStatuses"].append({"name": "proxy", "ready": True, "imageID":
+                                                        f"{proxy['image'].rsplit(':', 1)[0]}@{DIGESTS['openwebui_proxy']}"})
     _agent(items)["spec"]["template"]["spec"]["containers"][0]["env"][0]["value"] = elsewhere
     evicted = pod("agent", 3)
     evicted["status"] = {"phase": "Failed", "reason": "Evicted"}
     site.listing([*items, evicted])
     site.record(RECORDED.format(image=AGENT_IMAGE).replace("http://qdrant:6333", elsewhere), revision=5)
-    result = site.run(GATEWAY_PROBE_MAX_TOKENS="64", **{key: value for keys in enabled.values() for key, value in keys.items()})
+    settings = {key: value for keys in enabled.values() for key, value in keys.items()}
+    result = site.run(GATEWAY_PROBE_MAX_TOKENS="64", **settings)
     assert result.returncode == 0, result.stderr
     out = result.stdout.splitlines()
     for line in (f"==> running images match the verified registry digests ({compared} roles)",
@@ -567,12 +583,14 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
                  f"receipt: running workloads on those images: {compared} roles",
                  "receipt: agent pods 3 of 3 Ready, all of the current revision, the same pods before and after",
                  f"receipt: code tree {served_tree_hash(SERVED)} ({SERVED_FILES} files, in each of 3 agent pods; ingest: image id only)",
+                 "receipt: Open WebUI reaches the identity provider and trusts its certificate",
                  "receipt: agent pod template equals Helm revision 5 (1 containers, 5 variables, 2 mounts, 4 volumes)"):
         assert line in out
     assert _execs(site)[:4] == [
         *(f"-n ns exec -i pod/agent-{index} -c agent -- python3 -I - list" for index in range(3)),
         "-n ns exec pod/agent-0 -c agent -- python3 /app/scripts/probe_gateway.py --max-tokens 64"]
     assert site.calls("helm.log")[-1] == "get manifest mainframe-rag --namespace ns --revision 5"
+    _refused(site.run(SIGNIN_FAIL="1", **settings), "check f (sign-in)", "FAIL: the first step of a sign-in failed")
 
 
 def _served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_pass(site: Site) -> None:

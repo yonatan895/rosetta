@@ -45,6 +45,7 @@ It answers whether the release that you applied is the one that serves. It chang
 | c. served code | every agent pod holds exactly the files of the signed commit, and runs with the settings of the last deploy |
 | d. gateway probe | the models answer from an agent pod |
 | e. smoke | a real search finds something, and the same agent pods still serve |
+| f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
@@ -58,7 +59,7 @@ ingest.
 
   - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
   - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
-  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - Sign-in: in a browser with an account of an allowed group, at the Open WebUI Route (no command).
   - A saved chat: in the same browser session (no command).
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
@@ -547,6 +548,25 @@ these records:
 The digest in an image's name and its `*_digest` can differ; that is no error
 ([why](#image-identity-across-archive-and-registry-formats)). `airgap:pack` builds nothing: it fetches the images that
 CI built for the checked-out `main` commit.
+
+<a id="lean-transfer"></a>
+### Transfer with a scanner that stops single files
+
+Unpack the tarball before the transfer and carry its files as one folder; `bootstrap.sh` checks each one there. No file of
+a bundle is a `.zip`.
+
+- **Five files may stay behind** when an earlier release put the image into your registry: `qdrant-image.tar`,
+  `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar` and `openwebui-proxy-image.tar`. You set nothing.
+  `bootstrap.sh` names what is missing, and `airgap:load` pushes nothing before the registry has shown that it holds exactly
+  the signed image.
+- **The load refuses** when the registry has no such image, or another one. Then that file has to travel: put it into the
+  workspace's `dist/` and load again. The file of an earlier bundle serves too if its checksum is the one in `SHA256SUMS`; from
+  this release on the same image is always the same file.
+- **Another file is stopped.** It must arrive with its signed checksum, so never edit or replace it. A wrapping that your scanner
+  accepts is allowed if the same file comes out again. Otherwise ask for that one file to be let through, by its checksum.
+- **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the five is not.
+- **Keep one complete bundle** of each release you may go back to. The [import into GitLab](adr/0009-gap-fork.md) and a
+  [release made at your site](runbooks/gap-release.md) need every file.
 
 <a id="bundle-image-format"></a>
 ### Images and the registry
@@ -1316,8 +1336,9 @@ WebUI's own name, logo and theme unchanged: its licence allows others only with 
 any change and the running release stays. Supply the keys and the Secret, or set `OPENWEBUI_ENABLED=false`.
 
 **CA of the identity provider.** When an enterprise CA issued the provider's certificate, set
-`OPENWEBUI_IDP_CA_FILE` to a PEM file with that CA (root and intermediates); without it nobody can sign in. With
-a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, put the CA into that bundle instead and leave this key unset.
+`OPENWEBUI_IDP_CA_FILE` to a PEM file with that CA (root and intermediates); without it nobody can sign in. A CA
+in `GATEWAY_CA_CONFIGMAP` does not count here. While the key is empty `airgap:validate` warns, and
+[`prove.sh`](#prove) stops when the sign-in cannot start.
 
 **Site procedure.**
 
@@ -2329,9 +2350,9 @@ empty list removes them all. Without the admin key it prints `shared prompts NOT
 With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
 `steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
 
-Prompts that the deploy did not make are left alone, and one that already holds your command stops it, before
-anything changes: rename it under Workspace, then Prompts, and deploy again. Users
-only read them, because a stored prompt could run a script in another user's browser.
+Prompts that the deploy did not make are left alone. When one already holds a command of the release, the deploy
+names the command and stops with the new release already answering: rename or delete the prompt under Workspace,
+then Prompts, and deploy again. Users only read them, because a stored prompt could run a script in another user's browser.
 
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
@@ -2406,7 +2427,7 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
    that people need.
 5. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
    `airgap:validate` says so. Leave them in until the release is accepted.
-6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens and keeps its text. Its model answers "Model not found"; the chat goes on once another model is chosen in it.
+6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens, keeps its text and goes on with the member's default model. A tab that was open before says "Model not found" until it is loaded again.
 
 **After it,** once the release is accepted. Until then keep the Secret keys, because the way back needs them.
 
@@ -3345,8 +3366,9 @@ menu:              # the models of the list, in this order; the first one is for
   sets an entry's groups; a change of Medium's groups does not change them.
 - *What it hides.* The three levels leave the list and still answer the chats that have them.
 - *A model taken out* is gone from its chats: they go on with the first model, whose name they show.
-- *Going back.* Take the block out and deploy: the three levels stand in the list again. Lines with /effort in older
-  chats then go to the model like any other words.
+- *Going back.* Take the block out and deploy, or deploy an earlier release: the three levels stand in the list again, and
+  a chat with a model of the menu goes on with the user's default model. A tab that was open says "Model not found" until it is
+  loaded again. Lines with /effort in older chats then go to the model like any other words.
 
 <!-- models.yaml fields: generated by operator_keys.py --write, do not edit -->
 

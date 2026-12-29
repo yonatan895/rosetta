@@ -297,8 +297,12 @@ def test_a_repository_command_taken_by_an_unmanaged_prompt_is_refused_before_any
     state, client, _ = owui
     hand = state.add("beta-two", managed=False, content="hand text")
     before = json.dumps(state.prompts[hand], sort_keys=True)
-    with pytest.raises(prompts.ProvisionError, match="taken by a prompt this installer does not manage"):
+    state.add("alpha", managed=False)
+    with pytest.raises(prompts.ProvisionError) as refused:
         prompts.provision(client, SET_A, SET_A_SHA)
+    # Every name at once, what to do, and that the rest of the deploy stands; nothing of the prompt itself.
+    assert all(part in str(refused.value) for part in ("/alpha, /beta-two", "Workspace > Prompts", "no prompt was changed"))
+    assert "hand text" not in str(refused.value)
     assert _writes(state) == []
     assert json.dumps(state.prompts[hand], sort_keys=True) == before
 
@@ -378,7 +382,7 @@ def test_the_commands_for_tasks_come_with_goals_go_without_them_and_take_no_ones
     assert "1 removed, 2 unchanged" in prompts.provision(client, SET_A, SET_A_SHA)[0] and _stored(state) == EXPECTED_A
     state.add("goal", managed=False)
     held, writes = _stored(state), len(_writes(state))
-    for more, reason in ((goals, "taken by a prompt this installer does not manage"), (_doc(("alpha", "N", "C")), "belongs to the tasks"), (goals + b" ", "goal_prompts.json differs")):
+    for more, reason in ((goals, "commands of this release: /goal;"), (_doc(("alpha", "N", "C")), "belongs to the tasks"), (goals + b" ", "goal_prompts.json differs")):
         with pytest.raises(prompts.ProvisionError, match=reason):
             prompts.provision(client, SET_A, SET_A_SHA, (more, digest if more[-1:] == b" " else hashlib.sha256(more).hexdigest()))
     assert _stored(state) == held and len(_writes(state)) == writes

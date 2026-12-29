@@ -49,10 +49,18 @@ OPENWEBUI_TAR=""
 OPENWEBUI_PROXY_TAR=""
 SUMS_REFUSED=0
 LISTED_MEMBERS=" "
+PRESENT=""
+LEFT_OUT=" "
+NL='
+'
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
     _listed=$(release_fact names "$ARTDIR/SHA256SUMS") || SUMS_REFUSED=1
+    # The lines to check here. A platform image whose file is not here is in none of them, and is left
+    # out: the registry has to hold it (check_image_digest). Every other listed file must be here.
+    PRESENT=$(release_fact present "$ARTDIR/SHA256SUMS" "$ARTDIR") || SUMS_REFUSED=1
     for member in $_listed; do
         LISTED_MEMBERS="$LISTED_MEMBERS$member "
+        case "$PRESENT$NL" in *"  $member$NL"*) ;; *) LEFT_OUT="$LEFT_OUT$member " ;; esac
         case "$member" in
             openwebui-image.tar) OPENWEBUI_TAR=$member ;;
             openwebui-proxy-image.tar) OPENWEBUI_PROXY_TAR=$member ;;
@@ -65,23 +73,37 @@ fi
 refuse_sums() {
     die "SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex characters, two spaces, one member name; each member once) — do not trust this bundle; nothing was pushed"
 }
+left_out() {
+    case "$LEFT_OUT" in *" $1 "*) return 0 ;; esac
+    return 1
+}
 LOADED_COUNT=5
 [ -n "$OPENWEBUI_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_PROXY_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
+LEFT_OUT_COUNT=0
+for member in $LEFT_OUT; do LEFT_OUT_COUNT=$((LEFT_OUT_COUNT + 1)); done
+LOADED_COUNT=$((LOADED_COUNT - LEFT_OUT_COUNT))
+dryrun_copy() {
+    if left_out "$1"; then
+        echo "[dryrun] $1 is not in the bundle: the registry has to hold the signed image as $2"
+    else
+        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$1 docker://$2"
+    fi
+}
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     [ "$SUMS_REFUSED" = 0 ] || refuse_sums
     echo "==> [dryrun] Member checksum verification skipped"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/qdrant-image.tar docker://$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/openobserve-image.tar docker://$INTERNAL_REGISTRY/openobserve/openobserve:v1.2.0"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/otelcol-image.tar docker://$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-ingest-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-agent-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA"
+    dryrun_copy "qdrant-image.tar" "$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged"
+    dryrun_copy "openobserve-image.tar" "$INTERNAL_REGISTRY/openobserve/openobserve:v1.2.0"
+    dryrun_copy "otelcol-image.tar" "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0"
+    dryrun_copy "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA"
+    dryrun_copy "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA"
     if [ -n "$OPENWEBUI_TAR" ]; then
-        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_TAR docker://$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim"
+        dryrun_copy "$OPENWEBUI_TAR" "$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim"
     fi
     if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
-        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_PROXY_TAR docker://$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine"
+        dryrun_copy "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine"
     fi
     echo "Notice: registry image identity not release-verified (dry-run pushes nothing and reads no registry)"
     echo ""
@@ -99,7 +121,7 @@ check_trusted_pub "$ARTDIR"
 (cd "$ARTDIR" && openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SHA256SUMS >/dev/null) \
     || die "SHA256SUMS signature verification failed — do not trust this bundle"
 [ "$SUMS_REFUSED" = 0 ] || refuse_sums
-(cd "$ARTDIR" && sha256sum -c SHA256SUMS)
+printf '%s\n' "$PRESENT" | (cd "$ARTDIR" && sha256sum -c -)
 
 image_format=$(release_fact fact "$ARTDIR/MANIFEST.txt" image_format) || image_format=""
 [ "$image_format" = oci-archive ] || \
@@ -137,9 +159,20 @@ trap 'exit 143' TERM
 # Digest binding: every image must equal the MANIFEST-recorded digest. One
 # verified read of the OCI layout (every blob's size and sha256 against its
 # descriptor) yields the manifest bytes that the post-push check reuses.
+# A member that is not here is the registry's to prove, before anything is pushed: the image under its
+# tag has the signed config digest, as deploy asks again later.
+QDRANT_IMAGE_TAG=v1.19.2
 check_image_digest() {
     _tar=$1
     _key=$2
+    if left_out "$_tar"; then
+        echo "==> $_tar is not in the bundle; asking the registry for the signed image"
+        (MANIFEST="$ARTDIR/MANIFEST.txt" && verify_registry_role "${_key%_digest}") || {
+            echo "$_tar is not in the bundle, and the registry did not prove that it holds that image (line above). Put $_tar of this release into $ARTDIR, or fix the access to the registry, and run airgap:load again; nothing was pushed" >&2
+            exit 1
+        }
+        return 0
+    fi
     _raw="$VERIFY_TMP/$_tar.manifest"
     _expected=$(release_fact fact "$ARTDIR/MANIFEST.txt" "$_key") || _expected=""
     [ -n "$_expected" ] || die "MANIFEST.txt has no $_key entry"
@@ -188,18 +221,11 @@ check_skopeo_tmpdir() {
         die "SKOPEO_ARGS has --tmpdir without a directory — give it a writable directory with room for the largest image member; nothing was pushed"
     _required_bytes=314572800
     for _member in qdrant-image.tar openobserve-image.tar otelcol-image.tar \
-                   "app-ingest-$IMAGE_SHA.tar" "app-agent-$IMAGE_SHA.tar"; do
+                   "app-ingest-$IMAGE_SHA.tar" "app-agent-$IMAGE_SHA.tar" $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR; do
+        ! left_out "$_member" || continue
         _member_bytes=$(wc -c < "$ARTDIR/$_member")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
     done
-    if [ -n "$OPENWEBUI_TAR" ]; then
-        _member_bytes=$(wc -c < "$ARTDIR/$OPENWEBUI_TAR")
-        [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
-    fi
-    if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
-        _member_bytes=$(wc -c < "$ARTDIR/$OPENWEBUI_PROXY_TAR")
-        [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
-    fi
     _required_kb=$(( (_required_bytes + 1023) / 1024 ))
     _tmpdir_fail=1
     if [ -d "$_tmpdir" ] && [ -w "$_tmpdir" ]; then
@@ -240,6 +266,7 @@ load() {
     src=$1
     dst=$2
     key=$3
+    ! left_out "$src" || return 0
     extra_args="${SKOPEO_ARGS:-}"
     if [ "${INSECURE_REGISTRY:-false}" = "true" ]; then
         extra_args="$extra_args --dest-tls-verify=false"
@@ -266,4 +293,5 @@ fi
 
 echo ""
 echo "Loaded $LOADED_COUNT images into $INTERNAL_REGISTRY (SHA tag: $IMAGE_SHA)."
+[ "$LEFT_OUT_COUNT" = 0 ] || echo "$LEFT_OUT_COUNT more were there already, as signed:$LEFT_OUT"
 next_step "sh scripts/tools/run-task.sh airgap:deploy"

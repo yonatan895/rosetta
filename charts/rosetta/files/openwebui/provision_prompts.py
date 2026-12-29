@@ -264,11 +264,15 @@ def provision(client: Client, raw: bytes, expected: str, goals: tuple[bytes, str
 
     # Plan everything before the first write.
     creates, updates, unchanged = [], [], 0
+    taken = sorted(want["command"] for want in wanted if (held := by_command.get(want["command"])) and
+                   (len(held) > 1 or not _managed(held[0])))
+    if taken:
+        raise ProvisionError("Open WebUI has other prompts with commands of this release: "
+                             f"{', '.join(f'/{command}' for command in taken)}; no prompt was changed. As an admin rename "
+                             "or delete each of them under Workspace > Prompts, then re-run airgap:deploy: the new release "
+                             "already answers, but the steps of the deploy after this one have not run")
     for want in wanted:
         held = by_command.get(want["command"], [])
-        if any(not _managed(item) for item in held) or len(held) > 1:
-            raise ProvisionError("a repository command is taken by a prompt this installer does not "
-                                 "manage; rename or remove that prompt, then re-run; nothing was changed")
         if not held:
             creates.append(want)
         elif _matches(held[0], want):

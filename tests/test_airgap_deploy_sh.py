@@ -4263,6 +4263,8 @@ def test_the_operator_lanes_goal_step_changes_its_files_so_that_the_deploy_start
     assert r.returncode == 0, r.stderr
     rendered = (root / "dist" / "agent-rendered.yaml").read_text()
     assert "name: rag-goals\n" in rendered and "name: rag-mcp-ftp-test\n" in rendered
+    # Without a value the server puts its own, and drift.sh calls the worker changed by hand for ever.
+    assert not re.search(r"(?m)^ *progressDeadlineSeconds: *$", rendered)
     worker, agent = rendered_env(rendered, "goals"), rendered_env(rendered, "agent")
     assert worker["LLM_MAX_MODEL_LEN"] == "131072" and [one["id"] for one in json.loads(worker["LLM_MENU"])] == ["large", "small"]
     assert agent["GOALS_URL"] == "http://rag-goals:8080"
@@ -4743,6 +4745,12 @@ def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     assert "openshift-service-ca.crt" in calls
     assert "Namespace service CA readable (PEM bundle)" in validated.stdout
     _assert_validate_left_no_trace(tree)
+    # A provider with a public CA is allowed, so a missing CA is a warning, and with the file nothing is said.
+    from scripts.airgap.config_tool import check_config
+
+    said = [line for line in validated.stderr.splitlines() if "nobody can sign in" in line]
+    assert len(said) == 1 and said[0].startswith("WARNING: config check: OPENWEBUI_IDP_CA_FILE is empty"), validated.stderr
+    assert not [line for line in check_config({**dict(OWUI_ENV), "OPENWEBUI_IDP_CA_FILE": "ca.pem"})[1] if "sign in" in line]
 
 
 # --- Tool-directed research (ADR-0017 D10): default off ---

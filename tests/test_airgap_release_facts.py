@@ -50,6 +50,7 @@ def _sums(names):
 # The fixture bundle's shape: every required member and the Open WebUI image.
 LISTED = [name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL[1:]]
 VALID_SUMS = _sums(LISTED)
+LEFT_OUT = ("openobserve-image.tar", "otelcol-image.tar", "openwebui-image.tar")
 
 # --- the forms ----------------------------------------------------------------------------------
 
@@ -303,8 +304,13 @@ def test_the_member_list_exists_once_and_matches_what_pack_and_bootstrap_name():
     assert tuple(in_pack.get(word, word) for word in signed) == MEMBERS
     bootstrap = (REPO / "scripts" / "airgap" / "bootstrap.sh").read_text()
     wanted = re.search(r'\nMEMBERS="([^"]*)"\n', bootstrap)[1].replace("$PACKED_SHA", "{sha}").split()
-    wanted += re.findall(r'\[ ! -f (\S+) \] \|\| MEMBERS="\$MEMBERS \1"', bootstrap)
+    wanted += re.search(r'\nOPTIONAL_IMAGES="([^"]*)"\n', bootstrap)[1].split()
     assert sorted(wanted) == sorted(MEMBERS)
+    # The files that may stay behind: every image but the release's own two. And a scanner may refuse a .zip.
+    platform = re.search(r'\nPLATFORM_IMAGES="([^"]*) \$OPTIONAL_IMAGES"\n', bootstrap)[1].split()
+    assert (*platform, *OPTIONAL) == release_facts.PLATFORM_IMAGE_MEMBERS
+    assert [name for name in MEMBERS if name.endswith("-image.tar")] == list(release_facts.PLATFORM_IMAGE_MEMBERS)
+    assert not [name for name in MEMBERS if name.endswith(".zip")]
 
 
 def test_the_optional_images_a_list_names():
@@ -437,6 +443,8 @@ def test_command_line_answers_absent_and_refused(tmp_path, monkeypatch, capsysbi
         "SHA256SUMS": VALID_SUMS, "twice": VALID_SUMS * 2, "blank-line": VALID_SUMS + "\n",
     }.items():
         (tmp_path / name).write_bytes(text.encode("latin-1"))
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here/qdrant-image.tar").symlink_to("nowhere")
     for question, answer in {
         "fact MANIFEST.txt sha": f"{SHA}\n",
         "fact MANIFEST.txt note": "caf\xe9 \n",
@@ -445,6 +453,8 @@ def test_command_line_answers_absent_and_refused(tmp_path, monkeypatch, capsysbi
         "gap-fields upstream upstream": "",
         "checksum SHA256SUMS repo.bundle": hashlib.sha256(b"repo.bundle").hexdigest() + "\n",
         "names SHA256SUMS": "".join(f"{name}\n" for name in LISTED),
+        # The lines to check in a directory with one of the platform images: a file of another kind is never left out.
+        "present SHA256SUMS here": _sums(name for name in LISTED if name not in LEFT_OUT),
     }.items():
         assert _main(capsysbinary, question) == (0, answer.encode("latin-1"), b""), question
     for question in ("fact MANIFEST.txt agent_digest", "origin no-origin", "checksum SHA256SUMS injected"):
@@ -453,7 +463,7 @@ def test_command_line_answers_absent_and_refused(tmp_path, monkeypatch, capsysbi
         "fact MANIFEST.txt date", "fact a-word-more sha", "fact broken sha", "origin two-origins",
         "gap-fields MANIFEST.txt upstream", "checksum twice repo.bundle", "names blank-line",
         # Not a question, or no file: a refusal, never "absent" (absent reads as no release fact).
-        "", "fact", "fact MANIFEST.txt", "fact MANIFEST.txt sha x", "names", "names SHA256SUMS x",
+        "", "fact", "fact MANIFEST.txt", "fact MANIFEST.txt sha x", "names", "names SHA256SUMS x", "present blank-line .",
         "members MANIFEST.txt", "fact missing.txt sha", "fact . sha",
     ):
         assert _main(capsysbinary, question) == (2, b"", b""), question
@@ -470,14 +480,14 @@ def test_every_command_line_question_refuses_such_a_character_in_the_bytes_it_re
     manifest, sums = tmp_path / "MANIFEST.txt", tmp_path / "SHA256SUMS"
     questions = ("fact MANIFEST.txt sha", "fact MANIFEST.txt agent_digest", "origin MANIFEST.txt",
                  "gap-fields MANIFEST.txt gap", "checksum SHA256SUMS repo.bundle", "checksum SHA256SUMS injected",
-                 "names SHA256SUMS")
+                 "names SHA256SUMS", "present SHA256SUMS .")
 
     def answers(char):
         manifest.write_bytes(_manifest_with("note", f"note: a{char}b\n").encode())
         sums.write_bytes(VALID_SUMS.replace("  repo.bundle\n", f"  repo.bundle{char}\n").encode())
         return [_main(capsysbinary, question) for question in questions]
 
-    assert [status for status, _, _ in answers("")] == [0, 3, 0, 0, 0, 3, 0]
+    assert [status for status, _, _ in answers("")] == [0, 3, 0, 0, 0, 3, 0, 0]
     for char in NOT_IN_A_LINE:
         assert answers(char) == [(2, b"", b"")] * len(questions), hex(ord(char))
     value = f"a{IN_A_LINE}b".encode() + NOT_UTF8 + b"\n"

@@ -179,6 +179,27 @@ def test_bootstrap_refuses_a_damaged_or_untrusted_bundle(bundle, tamper, needle)
     _refused(bundle, needle)
 
 
+def test_bootstrap_takes_a_bundle_without_platform_images_and_names_them(bundle):
+    """An image that is in the registry already need not travel; load asks the registry. No other file may be missing,
+    and a file of an earlier packing stays in dist/ only when it is the signed one."""
+    app = next(bundle.glob("app-agent-*.tar"))
+    away = app.rename(bundle.parent / app.name)
+    _refused(bundle, f"FAIL: {app.name} is not in this directory")
+    away.rename(app)
+    signed = {path.name: path.read_bytes() for path in bundle.glob("*-image.tar")}
+    assert len(signed) == 4
+    for name in signed:
+        (bundle / name).unlink()
+    said = _accepted(bundle).stdout
+    assert [name for name in signed if f"    {name} is not in this bundle" not in said] == []
+    dist = bundle / WORKSPACE / "dist"
+    assert not list(dist.glob("*-image.tar")) and (dist / app.name).read_bytes() == app.read_bytes()
+    (dist / "qdrant-image.tar").write_bytes(signed["qdrant-image.tar"])
+    (dist / "otelcol-image.tar").write_bytes(b"of an earlier packing")
+    _accepted(bundle)
+    assert [path.name for path in dist.glob("*-image.tar")] == ["qdrant-image.tar"]
+
+
 # --- the workflow steps that hand a bundle over -------------------------------------------------
 
 def _workflow_step(job, name):

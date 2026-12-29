@@ -37,7 +37,7 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
-  progressDeadlineSeconds: {{ include "rosetta.progressDeadline" (dict "ctx" . "own" 0) }}
+  progressDeadlineSeconds: {{ include "rosetta.progressDeadline" (dict "ctx" . "own" 600) }}
   selector:
     matchLabels:
       app: rag-goals

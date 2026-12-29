@@ -186,7 +186,8 @@ def read_list(path: Path, ident: str) -> list[str]:
 
 def selected(doc: DocSet, relative: str) -> bool:
     path = PurePosixPath(relative)
-    if any(path.full_match(p) for p in doc.exclude):
+    # Some sites' scanners stop a .zip, also one inside another archive, and with it the whole member.
+    if path.suffix.lower() == ".zip" or any(path.full_match(p) for p in doc.exclude):
         return False
     if relative in doc.listed:
         return True

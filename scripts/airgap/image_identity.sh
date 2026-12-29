@@ -29,11 +29,11 @@ inspect_args() {
     printf '%s' "$_ia"
 }
 
-# $1 = oci-archive member, $2 = file receiving its verified manifest bytes. Prints the
-# platform manifest digest; reads the layout itself so skopeo never unpacks the archive.
+# $1 = oci-archive member, $2 = file receiving its verified manifest bytes, $3 = "repack" to write the
+# member again first, so that the same image is the same file in every bundle. Prints the platform manifest digest; reads the layout itself so skopeo never unpacks the archive.
 archive_manifest() {
     _am_rc=0
-    _am_digest=$(python3 -I scripts/airgap/image_manifest.py archive "$1" "$2") || _am_rc=$?
+    _am_digest=$(python3 -I scripts/airgap/image_manifest.py "${3:-archive}" "$1" "$2") || _am_rc=$?
     case "$_am_rc" in
         0) printf '%s' "$_am_digest" ;;
         6) die "$(basename "$1"): an image blob is missing or does not match its digest — wrong image bytes; do not trust this bundle" ;;
