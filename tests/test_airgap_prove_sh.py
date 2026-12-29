@@ -39,12 +39,15 @@ from tests.helpers_airgap import (
     write_signed_manifest,
     write_stub,
 )
+from tests.test_airgap_generations_sh import in_turn, keep_python_answers
 
 GIT_ENV = {
     **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
     "GIT_AUTHOR_NAME": "Prove Tester", "GIT_AUTHOR_EMAIL": "prove@example.invalid",
     "GIT_COMMITTER_NAME": "Prove Tester", "GIT_COMMITTER_EMAIL": "prove@example.invalid",
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.environ["GIT_CONFIG_SYSTEM"],
+    # One release commit for every test, so that what the programs say of it is asked once.
+    "GIT_AUTHOR_DATE": "2026-01-02T03:04:05Z", "GIT_COMMITTER_DATE": "2026-01-02T03:04:05Z",
 }
 # The release commit: what git tracks. scripts/ci is excluded from the image by .dockerignore.
 TRACKED: dict[str, tuple[int, bytes]] = {
@@ -369,6 +372,7 @@ class Site:
             write_stub(root / "bin" / name, STUB_KC)
         write_stub(root / "bin" / "skopeo", STUB_SKOPEO)
         write_stub(root / "bin" / "helm", STUB_HELM)
+        keep_python_answers(root, STUB_KC + STUB_HELM + STUB_SKOPEO)
         _git(root, "init", "-q", "-b", "main")
         for rel, (mode, data) in TRACKED.items():
             path = root / rel
@@ -440,6 +444,11 @@ class Site:
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+@contextlib.contextmanager
+def _a_site(base: Path):
+    yield Site(base / "workspace")
+
+
 @pytest.fixture
 def site(tmp_path: Path) -> Site:
     return Site(tmp_path / "workspace")
@@ -479,6 +488,7 @@ def _tree(root: Path) -> dict[str, str]:
 @contextlib.contextmanager
 def _left_alone(site: Site):
     """No bytecode beside the programs a run starts, no file in the workspace, nothing left in TMPDIR."""
+    (site.root / "bin/python3").unlink()  # every program is started here
     before, index = _tree(site.root), _git(site.root, "status", "--porcelain", "--ignored")
     assert not any("__pycache__" in rel for rel in before)
     yield
@@ -565,7 +575,7 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
     assert site.calls("helm.log")[-1] == "get manifest mainframe-rag --namespace ns --revision 5"
 
 
-def test_served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_pass(site: Site) -> None:
+def _served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_pass(site: Site) -> None:
     """The second of three replicas differs from the commit in every way that a pod can."""
     lost = ("app/scripts/more", "app/scripts/more/last.py")
     site.serve({**{path: spec for path, spec in SERVED.items() if path not in lost},
@@ -594,7 +604,7 @@ def test_served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_
     assert [call.split(" ")[4] for call in _execs(site)] == ["pod/agent-0", "pod/agent-1"]
 
 
-def test_a_listing_that_could_not_be_read_whole_is_a_failure_not_a_skip(site: Site) -> None:
+def _a_listing_that_could_not_be_read_whole_is_a_failure_not_a_skip(site: Site) -> None:
     _refused(site.run(LIST_MODE="cut"), "check c (served code)",
              "FAIL: the agent pod's code listing is incomplete or malformed; the served code was not compared")
     # A directory that the agent's user cannot read: a fixed line, no path and no traceback.
@@ -650,7 +660,7 @@ def test_helm_is_required_before_any_read(site: Site) -> None:
     _nothing_read(site)
 
 
-def test_a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check(site: Site) -> None:
+def _a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check(site: Site) -> None:
     site.push("agent", _registry_manifest("agent", _digest("another-config")))
     result = site.run()
     _refused(result, "check a (registry images)",
@@ -659,7 +669,7 @@ def test_a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check(si
     assert site.calls() == []
 
 
-def test_pods_that_do_not_run_the_verified_images_stop_at_the_second_check(site: Site) -> None:
+def _pods_that_do_not_run_the_verified_images_stop_at_the_second_check(site: Site) -> None:
     """A workload on another image, one without a pod and one that is not there, each on its own line."""
     site.listing(rollout("splunk_gateway", agent=_digest("another-manifest"), splunk_gateway=None))
     result = site.run(**ENABLED["splunk_gateway"], **ENABLED["gitlab_gateway"])
@@ -709,14 +719,14 @@ def test_a_systems_file_makes_every_connector_a_role_and_the_dot_asks_for_any() 
         assert out == expected
 
 
-def test_a_failed_gateway_probe_stops_before_the_smoke(site: Site) -> None:
+def _a_failed_gateway_probe_stops_before_the_smoke(site: Site) -> None:
     with _left_alone(site):
         result = site.run(PROBE_FAIL="1")
     _refused(result, "check d (gateway probe)", "GATEWAY PROBE FAILED")
     assert "ACCEPTANCE REPORT" not in result.stdout
 
 
-def test_a_smoke_that_did_not_search_is_not_proved(site: Site) -> None:
+def _a_smoke_that_did_not_search_is_not_proved(site: Site) -> None:
     result = site.run(SEARCH_EXIT="3")
     _refused(result, "check e (smoke)",
              "SKIP: nothing ingested yet",
@@ -724,7 +734,7 @@ def test_a_smoke_that_did_not_search_is_not_proved(site: Site) -> None:
              "is not proved")
 
 
-def test_a_failed_smoke_keeps_its_own_message_and_exit_code(site: Site) -> None:
+def _a_failed_smoke_keeps_its_own_message_and_exit_code(site: Site) -> None:
     alone = site.run("smoke.sh", HEALTH_EXIT="1")
     result = site.run(HEALTH_EXIT="1")
     _refused(result, "check e (smoke)", "FAIL: /healthz probe did not report ok")
@@ -829,7 +839,7 @@ def test_a_question_that_the_program_does_not_know_is_no_answer(ask) -> None:
     assert (code, answer) == (2, []) and said[0].startswith("usage: ")
 
 
-def test_no_agent_pod_is_asked_while_the_rollout_is_not_complete(site: Site) -> None:
+def _no_agent_pod_is_asked_while_the_rollout_is_not_complete(site: Site) -> None:
     site.listing(_previous_revision_ready_while_the_current_is_not())
     result = site.run()
     _refused(result, "check b (running images)")
@@ -838,7 +848,7 @@ def test_no_agent_pod_is_asked_while_the_rollout_is_not_complete(site: Site) -> 
     assert _execs(site) == [] and site.calls("helm.log") == []
 
 
-def test_a_workload_held_at_zero_is_not_proved(site: Site) -> None:
+def _a_workload_held_at_zero_is_not_proved(site: Site) -> None:
     """It runs no image that could be compared. For the agent alone, its pod check refuses this as well."""
     items = rollout(qdrant=None)
     qdrant = next(item for item in items if item["kind"] == "StatefulSet")
@@ -870,7 +880,7 @@ def test_no_pod_is_named_when_the_current_revision_cannot_be_read(ask, damage) -
         2, [], ["FAIL: the agent Deployment cannot be read from the workload listing; its pods were not named"])
 
 
-@pytest.mark.parametrize("meanwhile", ["another-pod", "rollout"])
+@in_turn(_a_site, "meanwhile", ["another-pod", "rollout"])
 def test_agent_pods_that_changed_while_prove_ran_are_not_proved(site: Site, meanwhile: str) -> None:
     """The smoke asks the Deployment, so the client picks the pod: a pod that was not there at
     check b may have answered. The same name on another pod is another pod."""
@@ -917,7 +927,7 @@ def test_every_field_that_decides_what_a_container_starts_with_is_compared() -> 
         "spec.volumes[keys]", "spec.volumes[patch]", "spec.volumes[tmp]"]
 
 
-def test_a_live_pod_template_that_is_not_helms_record_is_not_proved(site: Site) -> None:
+def _a_live_pod_template_that_is_not_helms_record_is_not_proved(site: Site) -> None:
     """Each field is named by its path: a name from the cluster cannot forge a line, and no value is shown."""
     items = rollout()
     spec = _agent(items)["spec"]["template"]["spec"]
@@ -944,7 +954,7 @@ def test_a_latest_helm_revision_that_is_not_deployed_is_not_proved(ask, status: 
         f"FAIL: Helm's latest revision of the release is not deployed (status {status}); the agent pod template was not compared"])
 
 
-def test_a_status_from_helms_record_cannot_forge_a_line_of_the_output(site: Site) -> None:
+def _a_status_from_helms_record_cannot_forge_a_line_of_the_output(site: Site) -> None:
     site.record(RECORDED.format(image=AGENT_IMAGE), status="PROVED\nforged")
     result = site.run()
     _refused(result, "check c (served code)", "FAIL: Helm's latest revision of the release is not deployed (status unreadable); "
@@ -953,7 +963,27 @@ def test_a_status_from_helms_record_cannot_forge_a_line_of_the_output(site: Site
     assert not any(line.startswith("PROVED") for line in (result.stdout + result.stderr).splitlines())
 
 
-@pytest.mark.parametrize("missing", ["metadata.json", "manifest.yaml"])
+@in_turn(_a_site, "play", [
+    _a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check,
+    _pods_that_do_not_run_the_verified_images_stop_at_the_second_check, _a_workload_held_at_zero_is_not_proved,
+    _no_agent_pod_is_asked_while_the_rollout_is_not_complete, _a_live_pod_template_that_is_not_helms_record_is_not_proved,
+    _a_status_from_helms_record_cannot_forge_a_line_of_the_output,
+])
+def test_prove_stops_where_the_namespace_does_not_run_the_release(site, play):
+    """In the registry, in the pods and in Helm's record: each fault in a namespace of its own."""
+    play(site)
+
+
+@in_turn(_a_site, "play", [
+    _a_listing_that_could_not_be_read_whole_is_a_failure_not_a_skip,
+    _served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_pass, _a_failed_gateway_probe_stops_before_the_smoke,
+    _a_smoke_that_did_not_search_is_not_proved, _a_failed_smoke_keeps_its_own_message_and_exit_code,
+])
+def test_prove_stops_at_the_code_the_probe_or_the_smoke_that_fails(site, play):
+    play(site)
+
+
+@in_turn(_a_site, "missing", ["metadata.json", "manifest.yaml"])
 def test_a_helm_record_that_cannot_be_read_is_a_failure_not_a_skip(site: Site, missing: str) -> None:
     (site.state / "helm" / missing).unlink()
     _refused(site.run(), "check c (served code)",
@@ -992,7 +1022,7 @@ def test_the_checks_left_to_a_person_are_one_list_in_the_owner_document_and_in_t
 # --- how a run ends ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("sent", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)], ids=["TERM", "INT"])
+@in_turn(_a_site, ("sent", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)], ids=["TERM", "INT"])
 def test_an_interrupted_run_ends_with_the_verdict_and_leaves_no_temporary_file(site: Site, sent, code) -> None:
     """The signal reaches the script alone, and the probe passes after it: only the script itself can stop."""
     held = site.state / "probe-held"

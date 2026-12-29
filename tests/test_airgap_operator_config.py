@@ -1547,7 +1547,8 @@ models:
     assert inherited.returncode == 0, inherited.stderr
 
 
-@pytest.mark.parametrize(("line", "says"), [
+# What makes a model's settings no plain settings: the line after MODEL_A's, and what the refusal says.
+NOT_PLAIN = [
     # What the file does not take: site keys, unknown and repeated fields.
     (f"    api_key: {SUPPLIED}", "line 5: a field that models.big does not take"),
     (f"    LLM_BASE_URL: https://user:{SUPPLIED}@gw.example/v1", "line 5: a field that models.big does not take"),
@@ -1588,16 +1589,10 @@ models:
     ("    modes: [live_tools]", "must be one of research, coding"),
     ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),
     (f"    tools: [{SUPPLIED}]", "must be one of dataset_read, manuals_search"),
-    pytest.param("#" + "x" * 65536, "larger than 65536 bytes", id="too-large"),
-])
-def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):
-    done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", f"{MODEL_A}{line}\n")
-    assert (done.returncode, done.stdout) == (1, "")
-    assert done.stderr.startswith("FAIL: models.yaml") and done.stderr.count("\n") == 1
-    assert says in done.stderr and SUPPLIED not in done.stderr
-
-
-@pytest.mark.parametrize(("text", "says"), [
+    ("#" + "x" * 65536, "larger than 65536 bytes"),
+]
+# Whole files that hold not one complete model.
+NOT_COMPLETE = [
     ("", "the file is empty"),
     ("models: {}\n", "line 1: models must map each model's id to its settings"),
     ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold models and may hold levels and menu, and nothing else"),
@@ -1608,10 +1603,20 @@ def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, say
     ("models: {../a: {model: m, window: 4096}}\n", "line 1: a model's id must be 1 to 32 of a-z 0-9 and -"),
     ("models: {a: {model: m}}\n", "line 1: models.a must set window"),
     (b"models: \xff\n", "not UTF-8 text"),
-])
-def test_a_models_file_without_one_complete_model_is_refused(tmp_path, text, says):
-    done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", text)
-    assert (done.returncode, done.stdout) == (1, "") and says in done.stderr
+]
+
+
+def test_a_models_file_that_is_not_plain_settings_or_has_no_complete_model_is_refused(tmp_path):
+    """The program that common.sh runs, asked itself. That a refusal of it stops the scripts, and with which output, is claimed by
+    test_a_model_setting_outside_the_models_file_is_refused."""
+    from scripts.airgap import models_file
+
+    for text, says in [*((f"{MODEL_A}{line}\n", says) for line, says in NOT_PLAIN), *NOT_COMPLETE]:
+        (tmp_path / "models.yaml").write_bytes(text.encode() if isinstance(text, str) else text)
+        with pytest.raises(ValueError, match="^models[.]yaml") as refused:
+            models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", {}, [])
+        said = str(refused.value)
+        assert says in said and SUPPLIED not in said and "\n" not in said, (text[-80:], said)
 
 
 @pytest.mark.parametrize(("operator", "env", "says"), [

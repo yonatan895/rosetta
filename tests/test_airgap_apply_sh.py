@@ -7,6 +7,7 @@ that keeps the record ConfigMap and serves what Helm recorded as the live object
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from tests.helpers_airgap import (
     write_client_stub,
     write_stub,
 )
+from tests.test_airgap_generations_sh import in_turn, keep_python_answers
 
 SHA = "d" * 40
 SECRET = "c3VyZWx5LXNlY3JldA=="
@@ -72,20 +74,21 @@ case "$*" in
   *' get job ingest '*) printf %s "${INGEST_JOB:-}" ;;
   *' exec -i deploy/rag-agent '*) cat > /dev/null; printf '%s\n' "${LAYOUT-LAYOUT ok}" ;;
   *' --dry-run=server '*) ;;
-  *' get -f '*) exec python3 -I "$0.live" "$5" ;;
+  *' get -f '*) exec python3 -I "$0.live" "$5" "${GONE:-}" "${AGENT_IMAGE:-}" "${QDRANT_MEMORY:-}" ;;
   *) [ ! -e "$0.release" ] || exec "$0.release" "$@" ;;
 esac
 '''
 # The live objects are the ones asked for, with what was changed by hand.
-LIVE = '''import json, os, sys
+LIVE = '''import json, sys
 import yaml
-docs = [doc for doc in yaml.safe_load_all(open(sys.argv[1])) if doc and doc["kind"] + "/" + doc["metadata"]["name"] != os.environ.get("GONE")]
+_, manifest, gone, agent_image, qdrant_memory = sys.argv
+docs = [doc for doc in yaml.safe_load_all(open(manifest)) if doc and doc["kind"] + "/" + doc["metadata"]["name"] != gone]
 for doc in docs:
     doc["status"] = {"observed": 1}
-    if doc["kind"] == "Deployment" and os.environ.get("AGENT_IMAGE"):
-        doc["spec"]["template"]["spec"]["containers"][0]["image"] = os.environ["AGENT_IMAGE"]
-    if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "qdrant" and os.environ.get("QDRANT_MEMORY"):
-        doc["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] = os.environ["QDRANT_MEMORY"]
+    if doc["kind"] == "Deployment" and agent_image:
+        doc["spec"]["template"]["spec"]["containers"][0]["image"] = agent_image
+    if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "qdrant" and qdrant_memory:
+        doc["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] = qdrant_memory
 print(json.dumps({"kind": "List", "items": docs}, default=str))
 '''
 # Helm's record of a release: what an upgrade rendered; without one what this run has just rendered, as
@@ -134,6 +137,7 @@ echo {stage} >> "$STATE/stages"
 [ "$STAGE_KILLS" != {stage} ] || kill -TERM $PPID
 [ "$STAGE_FAILS" != {stage} ]
 """)
+        keep_python_answers(self.root, CLIENT + HELM + "$STAGE_KILLS $STAGE_FAILS")
         # The bastion's checkout of the settings project.
         self.folder = self.settings / "gap/config/ns"
         self.folder.mkdir(parents=True)
@@ -198,12 +202,17 @@ echo {stage} >> "$STATE/stages"
         return path.read_text().split() if path.exists() else []
 
 
+@contextlib.contextmanager
+def _a_site(base: Path):
+    yield Site(base)
+
+
 @pytest.fixture
 def site(tmp_path: Path) -> Site:
     return Site(tmp_path)
 
 
-def test_a_change_is_shown_and_nothing_is_changed(site: Site) -> None:
+def test_a_change_is_shown_and_a_person_confirms_it_with_the_name_of_the_namespace(site: Site) -> None:
     site.deployed(but="s/memory: 48Gi/memory: 32Gi/")
     site.set("QDRANT_MEMORY_LIMIT=48Gi")
     # What only the shell may set is no setting.
@@ -216,6 +225,19 @@ def test_a_change_is_shown_and_nothing_is_changed(site: Site) -> None:
     assert shown.stdout.splitlines()[-1].endswith(f"apply.sh --confirm {site.revision}")
     assert (site.stages(), site.record(), site.lock()) == (["validate"], {}, [])
     _no_secret(site, shown)
+    for typed, said in (("yes\n", "not confirmed. Nothing was changed"),
+                        # Past the question; and a result that could not be recorded later stops the run now.
+                        ("ns\n", "E_RECORD: cannot write ConfigMap")):
+        keyboard, terminal = pty.openpty()
+        os.write(keyboard, typed.encode())
+        try:
+            result = site.run("apply.sh", stdin=terminal, CLIENT_FAILS="patch configmap")
+        finally:
+            os.close(keyboard)
+            os.close(terminal)
+        assert result.returncode != 0
+        assert said in result.stderr
+        assert "deploy" not in site.stages()
 
 
 def _no_secret(site: Site, *results) -> None:
@@ -252,15 +274,30 @@ def test_a_run_that_did_not_end_with_a_proof_is_named_by_the_next_one(site: Site
     _no_secret(site, done)
 
 
-@pytest.mark.parametrize(("args", "env", "said"), [
-    (["--confirm", "HEAD"], {"uncommitted": "1"}, "E_SETTINGS_UNCOMMITTED: the folder"),
-    (["--confirm", "0" * 40], {}, "E_CONFIRM: --confirm names another revision"),
-    ([], {}, "E_APPLY_NOBODY: there is no terminal to ask on"),
-    (["--confirm", "HEAD"], {"LAYOUT": "LIVE gen1 0123456789abcdef\nLAYOUT rules_changed"}, "E_RULES_CHANGED"),
-    (["--confirm", "HEAD"], {"LOCK_HELD": "airgap:deploy|ann|elsewhere|7|2026-01-02T03:04:05Z"}, "E_CHANGE_RUNNING"),
-    (["--confirm", "HEAD"], {"STAGE_FAILS": "validate"}, ""),
-], ids=["uncommitted", "another-revision", "nobody", "index", "lock", "validate"])
-def test_apply_refuses_before_the_deploy(site: Site, args, env, said) -> None:
+UNATTENDED = ["--confirm", "HEAD", "--unattended"]
+
+
+@in_turn(_a_site, ("args", "env", "said", "release", "record"), [
+    (["--confirm", "HEAD"], {"uncommitted": "1"}, "E_SETTINGS_UNCOMMITTED: the folder", "", ""),
+    (["--confirm", "0" * 40], {}, "E_CONFIRM: --confirm names another revision", "", ""),
+    ([], {}, "E_APPLY_NOBODY: there is no terminal to ask on", "", ""),
+    (["--confirm", "HEAD"], {"LAYOUT": "LIVE gen1 0123456789abcdef\nLAYOUT rules_changed"}, "E_RULES_CHANGED", "", ""),
+    (["--confirm", "HEAD"], {"LOCK_HELD": "airgap:deploy|ann|elsewhere|7|2026-01-02T03:04:05Z"}, "E_CHANGE_RUNNING", "", ""),
+    (["--confirm", "HEAD"], {"STAGE_FAILS": "validate"}, "", "", ""),
+    # The run that auto_deploy.sh starts, beside a proof of RELEASE and a namespace that differs by RECORD. What auto_deploy.sh
+    # does after a refusal is claimed by test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure.
+    (UNATTENDED, {}, "E_UNATTENDED_RELEASE: the last proof here is not for release", "e" * 40, ""),
+    (UNATTENDED, {}, "E_UNATTENDED_RELEASE: the namespace was last deployed with other images", SHA,
+     f"s/rosetta-agent:{SHA}/rosetta-agent:{'e' * 40}/"),
+    (UNATTENDED, {"QDRANT_MEMORY": "40Gi"}, "E_UNATTENDED_QDRANT", SHA, ""),
+    (UNATTENDED, {"HELM_STATUS": "failed"}, "E_UNATTENDED_RECORD", SHA, ""),
+], ids=["uncommitted", "another-revision", "nobody", "index", "lock", "validate", "proved-another-release", "deployed-another-release",
+        "live-qdrant-changed", "deploy-incomplete"])
+def test_apply_refuses_before_the_deploy(site: Site, args, env, said, release, record) -> None:
+    if release:
+        site.deployed(but=record)
+        site.proved(release)
+    before = site.record()
     args = [site.revision if arg == "HEAD" else arg for arg in args]
     if env.get("uncommitted"):
         (site.folder / "airgap.env").write_text(SETTINGS + "RRF_K=61\n")
@@ -268,25 +305,7 @@ def test_apply_refuses_before_the_deploy(site: Site, args, env, said) -> None:
     assert result.returncode != 0
     assert said in result.stderr
     assert "deploy" not in site.stages()
-    assert "last-try" not in site.record()
-
-
-@pytest.mark.parametrize(("typed", "said"), [
-    # Past the question; and a result that could not be recorded later stops the run now.
-    ("ns\n", "E_RECORD: cannot write ConfigMap"),
-    ("yes\n", "not confirmed. Nothing was changed"),
-])
-def test_a_person_confirms_with_the_name_of_the_namespace(site: Site, typed: str, said: str) -> None:
-    keyboard, terminal = pty.openpty()
-    os.write(keyboard, typed.encode())
-    try:
-        result = site.run("apply.sh", stdin=terminal, CLIENT_FAILS="patch configmap")
-    finally:
-        os.close(keyboard)
-        os.close(terminal)
-    assert result.returncode != 0
-    assert said in result.stderr
-    assert "deploy" not in site.stages()
+    assert site.record().get("last-try") == before.get("last-try")
 
 
 def test_the_settings_are_named_by_what_is_committed_or_not_named_at_all(site: Site, tmp_path: Path, monkeypatch) -> None:
@@ -352,7 +371,7 @@ def test_the_revision_counts_the_content_of_every_file_that_a_key_names(tmp_path
         assert len(seen) == 5, key
 
 
-@pytest.mark.parametrize(("env", "setting", "code", "said"), [
+@in_turn(_a_site, ("env", "setting", "code", "said"), [
     # The same amount in another spelling is no difference.
     ({"QDRANT_MEMORY": "32768Mi"}, "", 0,
      ["NO DRIFT namespace=ns", "Merging into main, as the site wrote it: maintainers only, checked by ann"]),
@@ -411,6 +430,7 @@ def test_after_the_deploy_of_a_packed_release_nothing_is_left_to_change(site: Si
     for name in ("kubectl", "oc"):
         write_stub(site.root / f"bin/{name}.rest.release", packed.STUB_BIN.format())
     (site.root / "scripts/airgap/deploy.sh").write_bytes((REPO / "scripts/airgap/deploy.sh").read_bytes())
+    keep_python_answers(site.root, CLIENT + HELM)
 
     def look(script: str, *args: str, **env: str):
         return site.run(script, *args, SKOPEO_REGISTRY=str(site.root / "registry"), HELM_LOG=str(site.state / "helm.log"),
@@ -525,23 +545,7 @@ def test_a_merged_link_out_of_the_settings_folder_is_no_merged_file(site: Site, 
     assert config_tool.unmerged_files(*asked) == ["QDRANT_EXTRA_VALUES"]
 
 
-@pytest.mark.parametrize(("release", "record", "env", "said"), [
-    ("e" * 40, "", {}, "E_UNATTENDED_RELEASE: the last proof here is not for release"),
-    (SHA, f"s/rosetta-agent:{SHA}/rosetta-agent:{'e' * 40}/", {}, "E_UNATTENDED_RELEASE: the namespace was last deployed with other images"),
-    (SHA, "", {"QDRANT_MEMORY": "40Gi"}, "E_UNATTENDED_QDRANT"),
-    (SHA, "", {"HELM_STATUS": "failed"}, "E_UNATTENDED_RECORD"),
-], ids=["proved-another-release", "deployed-another-release", "live-qdrant-changed", "deploy-incomplete"])
-def test_the_automatic_deploy_leaves_a_release_and_a_changed_qdrant_to_a_person(site: Site, release, record, env, said) -> None:
-    """The run that auto_deploy.sh starts. What it does after a refusal is claimed by
-    test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_failure."""
-    site.deployed(but=record)
-    site.proved(release)
-    stopped = site.run("apply.sh", "--confirm", site.revision, "--unattended", **env)
-    assert stopped.returncode != 0 and said in stopped.stderr, stopped.stderr
-    assert "deploy" not in site.stages()
-
-
-@pytest.mark.parametrize(("mark", "env", "said"), [
+@in_turn(_a_site, ("mark", "env", "said"), [
     ({}, {"AUTO_DEPLOY_NAMESPACE": ""}, "E_AUTO_OFF: automatic deploy is off"),
     ({"namespace": ""}, {}, "auto-deploy does not name namespace ns"),
     ({"namespace": "production"}, {}, "auto-deploy does not name namespace ns"),
