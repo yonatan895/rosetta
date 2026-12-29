@@ -16,13 +16,15 @@ code and the C out beside each other, with the same inputs.
 
 | Verdict | What it says |
 |---|---|
-| `agrees` | the same calls, storage and result for every input that was tried, and each line of the C was reached |
-| `partly` | the same, but not every line was reached |
+| `agrees` | the same calls, storage and result for each input with which both came to an end, and at least nine of ten lines of the C were reached |
+| `partly` | the same, but fewer lines were reached |
 | `differs` | the C says something else than the machine code; `why` and `line` say what and where |
 | `not_checked` | `why` says the reason; the C may be right or wrong |
 
-A verdict comes from inputs that were tried and is no proof. `marks` are the places where the add-on itself is not sure. The add-on is made for C of the z/OS compilers. It has no names of C++ classes, and PL/I, COBOL and
-assembler are told better by [the program reader](adr/0030-program-reader.md). The service cannot tell in which language a program was written, so whoever asks has to know.
+A verdict comes from inputs that were tried and is no proof: `inputs` is their number, `lines` how many lines of the C they reached, and of how many. `marks` are the places where the add-on itself is not sure.
+
+The add-on is made for C of the z/OS compilers. Of C++ it has the names of the methods, and of a class no more than that. PL/I, COBOL and assembler are told better by [the program reader](adr/0030-program-reader.md). The service
+cannot tell in which language a program was written, so whoever asks has to know.
 
 <a id="one-request"></a>
 ## One request
@@ -31,22 +33,28 @@ assembler are told better by [the program reader](adr/0030-program-reader.md). T
 
 | In the query | |
 |---|---|
-| `function`, or `offset` | the function wanted: its name, or a byte in it, hexadecimal, from the start of the program. With neither, the list alone |
-| `section` | `offset` counts from the start of this section |
-| `entry`, `amode` | of a load module, from its directory entry: hexadecimal; 24, 31, 64 or `any`. Without a mode, `mode_assumed` is true. A program object says both itself |
+| `function`, or `offset` | the function wanted: its name, or a byte in it, hexadecimal, from the start of the program. With neither, the list alone. Of several with one name comes the first, and `same_name` counts them |
+| `section` | only with `offset`, which then counts from the start of this section |
+| `entry`, `amode` | of a load module, from its directory entry: hexadecimal; 24, 31, 64 or `any`. Without a mode 31 is assumed, and `mode_assumed` is true: with a wrong one C and verdict can both be wrong. Without an entry its start is assumed. A program object says both itself |
 | `wait` | seconds, 0 to 60, that the answer may take; 0 without it |
 
-**200:** `language`, `compiler`, `mode_assumed`, `functions_total`, `functions` (`name`, `section`, `offset`, `length`, `verdict`, `why`, `line`, `marks` as a number), `function` (the same with `marks` as texts, and
-`text`), `checked`, `truncated`, `state`, `engine`, `profile`. `line` counts from 1 in `text`, and is -1 for none. While `state` is `running`, more verdicts come; the same request gets them.
+**200:** `language`, `compiler`, `base`, `mode_assumed`, `functions_total`, `functions` (`name`, `section`, `offset`, `length`, `verdict`, `why`, `line`, `inputs`, `lines`, `marks` as a number), `function` (the same with `marks`
+as texts, `same_name` and `text`), `checked`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
+
+- **Places:** `offset` counts from the start of the program, `length` from there to the end of the last instruction, constants between included. Addresses in `text`, `marks` and made-up names (`FUN_2a3001ac`) count from `base`,
+  `line` from 1 in `text`; it is -1 for none.
+- **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or the analysis did not come to its end, or a part of the program could not be laid out: functions can be missing, or addresses in the C wrong.
+
 **202:** `state`, `phase` and `seconds`: it is at work; send the same again.
 
 | Code | Status | |
 |---|---|---|
-| `not_c`, `damaged` | 422 | no function was found; no program that can be read, or one on which Ghidra fails |
-| `too_large` | 413 | over 8 MiB, or more storage than one program may take |
-| `timeout` | 504 | no text of this function within the limits |
+| `not_c` | 422 | the whole program was looked at and has no function; routines of the runtime system do not count, here and in the list |
+| `damaged` | 422 | no program that can be read, or Ghidra fails on it or on the function wanted |
+| `too_large` | 413 | over 8 MiB, or the program or the function wanted needs more storage than it may take |
+| `timeout` | 504 | no text of the function wanted within the limits, or the analysis reached its own before it found one |
 | `busy` | 503 | another program is at work, for longer than `wait` |
-| `not_found` | 404 | no such function, or no function at this offset |
+| `not_found` | 404 | the whole program was looked at and has no such function, or none at this offset |
 
 The function wanted is worked out and checked first, then all others. One program at a time: a second one waits, but not for functions that nobody asked for. `GET /healthz` and `GET /readyz` need no token; `/readyz` names
 engine and profile.
@@ -56,7 +64,7 @@ engine and profile.
 
 Nobody vouches for a program. It gets a Java process of its own, started before it comes, and shares it with no other. Afterwards every other process in the pod is ended, also a shell from `oc exec`, and its folder is gone.
 
-- **Time:** each function and the whole program have a limit, in the profile. A program over it still gives the function that was asked for, if that one can be had.
+- **Time:** each function, each pass of the analysis over one, and the whole program have a limit, in the profile. A program over it still gives the function that was asked for, if that one can be had.
 - **Storage:** taken from the pod's limit. Java has a fixed share. When one function lets the decompiler grow beyond the rest, that decompiler is ended and the function has no text.
 - **Disk:** 768 MiB, 512 MiB in one file.
 - **Results** stay in the server's storage, under the digest of the bytes: at most 32, 48 MiB, one hour.
@@ -68,7 +76,7 @@ Measured on 2 CPUs and 3 GiB until the function and its verdict were there: 37 K
 ## The image
 
 `images/decompiler/`: `pins.txt` names Ghidra and the Java runtime as their makers publish them; `addon/` and `checker/` are ours, each from one commit; `engine/` drives them; `own/` holds programs of ours for the
-regression. Build it on the connected host only, from the root of the repository, without a network:
+regression; `NOTICE` says whose parts are in the image, under which licence, and where their sources are. Build it on the connected host only, from the root of the repository, without a network:
 
 ```bash
 python3 images/decompiler/build.py fetch FOLDER
@@ -95,27 +103,27 @@ The other commands are called the same way. Each prints one screen and ends with
 | Command | |
 |---|---|
 | `new FOLDER [PROFILE]` | a folder with the texts of the image's profile, or of this one |
-| `build FOLDER` | compiles, in about 6 s; an error names file and line |
+| `build FOLDER` | compiles, in about 6 s; an error names file and line, and each line of the tables of functions that was not understood |
 | `check FOLDER PROGRAM...` | runs programs and says of each function what the checker found; the texts stand in `FOLDER/out` |
 | `regress FOLDER` | the engine's programs and those in `FOLDER/programs`, in about a minute |
-| `compare FOLDER` | function by function against the profile before: lost, wrong without a mark, better |
+| `compare FOLDER` | function by function against the profile before: lost, different without a mark, no longer found, better |
 | `undo FOLDER` | back to the build before the last |
 | `seal FOLDER VERSION` | writes `decompiler-profile-VERSION.json` and prints its digest |
 
 | What is wrong | Where to change it in `FOLDER` |
 |---|---|
-| parameters or result of a function of a library | `data/site/functions.txt`, one line `name:letters` |
+| parameters or result of a function of a library | `data/site/functions.txt`, one line `name:letters`; the head of `data/names/functions.txt` explains the letters |
 | an instruction | `data/site/instructions.sinc`, one constructor; it replaces the add-on's with the same operation code |
 | registers of a calling convention | `data/languages/*.cspec` |
-| limits, options of the analysis and of the decompiler | `settings.json`: `limits`, `analysis`, `decompiler` |
+| limits, options of the analysis and of the decompiler | `settings.json`: `limits`, `analysis` (Ghidra's names of its options), `decompiler`; names, ranges and defaults stand in `LIMITS` and `DECOMPILER` of `src/rosetta/decompiler/profile.py` |
 
 1. Lay a program that shows the fault into `FOLDER/programs`, so that the regression keeps it. A load module needs its directory entry before it, behind the 12 octets `ZOSPDS21`, 0001 and its length; without
    that its start and its mode are assumed.
 2. `check` it, and read the C and the reason. Change one thing. `build`, `check`, `compare`.
 3. Go on only when something is better and nothing is lost. Else `undo`.
 
-**The seal** is refused when a function that was right is not any more, also from `agrees` to `partly`, or when one is wrong without a mark that was not so before. Checker, regression and seal belong to the engine, so no change
-in the folder can loosen them. The seal is a record, not a signature: at a site the digest that the operator names decides.
+**The seal** is refused when a function without a difference has one now or is not checked any more, also from `agrees` to `partly`, or when one differs without a mark that did not so before. A regression that did not work out
+every program whole is none and is not kept. Checker, regression and seal belong to the engine, so no change in the folder can loosen them. The seal is a record, not a signature: at a site the digest that the operator names decides.
 
 **After a release with another engine** a profile is refused. `new FOLDER OLD` takes the site's own files over, and each other text that the add-on has not changed since, and names the rest. Then `seal` again.
 

@@ -25,6 +25,8 @@ import ghidra.program.model.listing.Program;
 import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.util.DefaultLanguageService;
 import ghidra.program.util.GhidraProgramUtilities;
+import ghidra.util.DefaultErrorLogger;
+import ghidra.util.Msg;
 import ghidra.util.task.TaskMonitor;
 import ghidra.util.task.TimeoutTaskMonitor;
 import java.io.*;
@@ -51,6 +53,7 @@ public final class Engine {
         Map<String, String> set = new LinkedHashMap<>(); for (String l : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) { int k = l.indexOf('\t'); if (k > 0) set.put(l.substring(0, k), l.substring(k + 1)); }
         System.setProperty("s390x.function.seconds", set.get("limit.refine_s")); // the add-on's passes read it
         HeadlessGhidraApplicationConfiguration c = new HeadlessGhidraApplicationConfiguration(); c.setInitializeLogging(false); Application.initializeApplication(new GhidraApplicationLayout(new File(a[2])), c);
+        Msg.setErrorLogger(new DefaultErrorLogger() { @Override public void error(Object who, Object what, Throwable why) { broke |= String.valueOf(what).contains("Analysis Task: "); } });
         for (String l : List.of("s390x:BE:32:default", "s390x:BE:64:default")) DefaultLanguageService.getLanguageService().getLanguage(new LanguageID(l)).getDefaultCompilerSpec();
         if (a.length > 5) { say = new PrintStream(OutputStream.nullOutputStream()); Engine w = new Engine(set, true, threads); w.asked.add(-1); w.program(Files.readAllBytes(Path.of(a[5])), folder.resolve("own")); say = out(); }
         event("{\"event\":\"ready\",\"ms\":" + (System.nanoTime() - t0) / 1000000 + "}");
@@ -62,13 +65,15 @@ public final class Engine {
     }
 
     private void program(byte[] bytes, Path base) throws Exception {
-        long t = System.nanoTime(), end = t + limit("program_s") * 1_000_000_000L; Program p; Object me = new Object();
+        long t = System.nanoTime(), end = t + limit("program_s") * 1_000_000_000L; Program p; Object me = new Object(); MessageLog said = new MessageLog();
         List<Class<? extends Loader>> loaders = new ArrayList<>(List.of(s390x.loaders.ZosLoadModuleLoader.class, s390x.loaders.ZosProgramObjectLoader.class)); if (all) loaders.addAll(List.of(s390x.loaders.ZosGoffLoader.class, ElfLoader.class));
-        try { p = ProgramLoader.builder().source(bytes).name("program").loaders(loaders).load().getPrimaryDomainObject(me); } catch (IOException | RuntimeException e) { throw new Ends("damaged"); }
+        try { p = ProgramLoader.builder().source(bytes).name("program").loaders(loaders).log(said).load().getPrimaryDomainObject(me); } catch (IOException | RuntimeException e) { throw new Ends("damaged"); }
         long low = Long.MAX_VALUE; for (MemoryBlock b : p.getMemory().getBlocks()) if (ours(b)) low = Math.min(low, b.getStart().getOffset()); if (low == Long.MAX_VALUE) throw new Ends("damaged");
-        t = phase("load", t); boolean whole = analyse(p); t = phase("analysis", t);
+        long at = p.getImageBase().getOffset(); if (at < low && low - at < 1 << 24) low = at; // places count from the start of the program, also when its first section is not here
+        t = phase("load", t); String lost = analyse(p); t = phase("analysis", t);
+        if (lost.isEmpty() && LEFT.matcher(said.toString()).find()) lost = "damaged";
         Export x = new Export(p, decompiler(), limit("function_s"), TaskMonitor.DUMMY); List<Function> l = new ArrayList<>(); for (Function f : p.getFunctionManager().getFunctions(true)) if (!x.outside(f) && !Bridge.runtime(x.block(f)) && x.names(f).stream().noneMatch(Bridge::runtime)) l.add(f);
-        if (l.isEmpty()) throw new Ends("not_c"); event(listed(p, l, low, whole));
+        if (l.isEmpty()) throw new Ends(lost.isEmpty() ? "not_c" : lost); event(listed(p, l, low, lost));
         texts = new String[l.size()]; tried = new boolean[l.size()]; judged = new boolean[l.size()]; long room = limit("text_mb") * 1_000_000L; Integer first = asked.take(); if (first >= 0) asked.addFirst(first);
         for (int next = 0; next < l.size(); ) {
             Integer w = asked.poll();
@@ -80,24 +85,30 @@ public final class Engine {
     }
     /** the C of the functions, null where none was got; which were tried; which have their verdict */
     private String[] texts; private boolean[] tried, judged;
-    private void text(Export x, List<Function> l, int i) { if (tried[i]) return; tried[i] = true; try { texts[i] = x.text(l.get(i)); } catch (RuntimeException | StackOverflowError | LinkageError e) { /* of this function there is no text */ } event("{\"event\":\"text\",\"i\":" + i + ",\"text\":" + Export.q(texts[i]) + "}"); }
+    private void text(Export x, List<Function> l, int i) { if (tried[i]) return; tried[i] = true; String none = "damaged"; try { texts[i] = x.text(l.get(i)); none = x.none; } catch (RuntimeException | StackOverflowError | LinkageError e) { /* the decompiler failed on it */ } event("{\"event\":\"text\",\"i\":" + i + ",\"text\":" + Export.q(texts[i]) + ",\"code\":\"" + none + "\"}"); }
     private static boolean ours(MemoryBlock b) { return b.isLoaded() && !b.isOverlay() && !b.getName().equals("MACHINE") && !b.getName().equals("EXTERNAL"); }
     private static long phase(String n, long t) { long now = System.nanoTime(); event("{\"event\":\"phase\",\"name\":\"" + n + "\",\"ms\":" + (now - t) / 1000000 + "}"); return now; }
 
-    /** false: broken off at its limit of time */
-    private boolean analyse(Program p) throws Ends {
-        AutoAnalysisManager m = AutoAnalysisManager.getAnalysisManager(p); int tx = p.startTransaction("analysis");
+    /** what the loaders tell only their log: a section, a text or an address that they left out */
+    private static final java.util.regex.Pattern LEFT = java.util.regex.Pattern.compile("could not |relocations: (page|kind) .*not understood|RLD apply failed");
+    /** a pass of the analysis broke off: Ghidra goes on without it and tells only its log */
+    private static volatile boolean broke;
+    /** why it did not come to its end, timeout or damaged, else empty */
+    private String analyse(Program p) throws Ends {
+        AutoAnalysisManager m = AutoAnalysisManager.getAnalysisManager(p); int tx = p.startTransaction("analysis"); broke = false;
         try {
             m.initializeOptions(); Options o = p.getOptions(Program.ANALYSIS_PROPERTIES);
+            for (String n : o.getOptionNames()) if (n.endsWith("Analysis Decompiler Timeout (sec)")) o.setInt(n, limit("refine_s")); // Ghidra's own passes too
             for (Map.Entry<String, String> e : set.entrySet()) if (e.getKey().startsWith("analysis.")) { String n = e.getKey().substring(9), v = e.getValue(); if (!o.contains(n)) throw new Ends("profile"); switch (o.getType(n)) { case BOOLEAN_TYPE -> o.setBoolean(n, Boolean.parseBoolean(v)); case INT_TYPE -> o.setInt(n, Integer.parseInt(v)); case LONG_TYPE -> o.setLong(n, Long.parseLong(v)); default -> throw new Ends("profile"); } }
-            m.initializeOptions(); m.reAnalyzeAll(null); TimeoutTaskMonitor until = TimeoutTaskMonitor.timeoutIn(limit("analysis_s"), TimeUnit.SECONDS); m.startAnalysis(until); boolean late = until.didTimeout(); until.finished(); GhidraProgramUtilities.markProgramAnalyzed(p); return !late;
+            m.initializeOptions(); m.reAnalyzeAll(null); TimeoutTaskMonitor until = TimeoutTaskMonitor.timeoutIn(limit("analysis_s"), TimeUnit.SECONDS); m.startAnalysis(until); boolean late = until.didTimeout(); until.finished(); GhidraProgramUtilities.markProgramAnalyzed(p);
+            return late ? "timeout" : broke || !p.getOptions("s390x").getString("Broke off", "").isEmpty() ? "damaged" : "";
         } finally { p.endTransaction(tx, true); }
     }
 
-    private static String listed(Program p, List<Function> l, long low, boolean whole) {
+    private static String listed(Program p, List<Function> l, long low, String lost) {
         List<String> blocks = new ArrayList<>(), fs = new ArrayList<>(); for (MemoryBlock b : p.getMemory().getBlocks()) if (ours(b)) blocks.add("[" + Export.q(b.getName()) + "," + (b.getStart().getOffset() - low) + "," + b.getSize() + "]");
         for (Function f : l) { List<String> body = new ArrayList<>(); for (AddressRange r : f.getBody()) body.add("[" + (r.getMinAddress().getOffset() - low) + "," + r.getLength() + "]"); fs.add("[" + Export.q(f.getName()) + "," + (f.getEntryPoint().getOffset() - low) + "," + Export.list(body) + "]"); }
-        return "{\"event\":\"functions\",\"compiled\":" + Export.q(p.getLanguageID() + " " + p.getCompilerSpec().getCompilerSpecID()) + ",\"whole\":" + whole + ",\"sections\":" + Export.list(blocks) + ",\"list\":" + Export.list(fs) + "}";
+        return "{\"event\":\"functions\",\"compiled\":" + Export.q(p.getLanguageID() + " " + p.getCompilerSpec().getCompilerSpecID()) + ",\"lost\":\"" + lost + "\",\"base\":" + low + ",\"sections\":" + Export.list(blocks) + ",\"list\":" + Export.list(fs) + "}";
     }
 
     /** the function that somebody waits for, else the next one that is left; -1 when none is or the time is over */

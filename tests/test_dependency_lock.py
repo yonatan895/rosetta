@@ -1224,6 +1224,14 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
         check_containerfile_bases(root)
 
 
+def test_containerfile_check_admits_the_decompilers_archives_in_its_own_recipe_only(tmp_path):
+    root = _containerfile_tree(tmp_path)
+    recipe = root / "images/Containerfile.agent"
+    recipe.write_text(recipe.read_text() + "RUN --mount=type=bind,from=archives,target=/a true\n")
+    with pytest.raises(locks.LockError, match="non-stage image"):
+        check_containerfile_bases(root)
+
+
 @pytest.mark.parametrize("old, new, message", [
     (locks.BASE_IMAGE + " AS build", locks.BASE_IMAGE[:-8] + "0" * 8 + " AS build", "base digest differs"),
     (locks.BASE_IMAGE + "\nUSER", locks.BASE_IMAGE[:-8] + "0" * 8 + "\nUSER", "base digest differs"),

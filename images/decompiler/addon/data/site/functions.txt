@@ -1,5 +1,8 @@
 # Functions of libraries and of other modules that the add-on does not know (SITE-GUIDE.md, way B). One in each line:  name:letters
-# First letter the result, then one for each parameter: v nothing, i int, u unsigned, h short, l long, z size, c char, s text, p address, d double, f float;
-# "." at the end: any number more; "!" at the end: does not come back. "name:?" for a function whose parameters stay unknown: each call gets a CHECK mark.
-# The name as the text prints it: "_" where the module has "@". No letter for a 64-bit number in a 31-bit program: write name:? (SITE-GUIDE.md, known limits).
-# A line here replaces the one of the add-on with the same name. Every line needs its evidence: a program compiled here, and its listing.
+# First letter the result, then one for each parameter: v nothing, i int, u unsigned, h short, l long, z size, c char, s text, p address, d double, f float,
+# L 64 bits with sign (long long), U 64 bits without; D div_t, E ldiv_t, G lldiv_t (results only); * before a letter: the address of such a number, for a
+# function that takes its numbers by address. "." at the end: any number more; "!" at the end: does not come back.
+# "name:?" for a function whose parameters stay unknown: each call gets a CHECK mark.
+# The name as the text prints it: "_" where the module has "@".
+# In 31-bit programs with standard linkage nothing proves where a 64-bit result comes back: the add-on takes registers 15 and 0, and marks each such call.
+# A line here replaces the one of the add-on with the same name (addon/data/names/functions.txt). Every line needs its evidence: a program compiled here, and its listing.

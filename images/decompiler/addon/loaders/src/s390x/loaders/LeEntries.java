@@ -33,6 +33,11 @@ final class LeEntries {
         return s;
     }
 
+    private static final Map<Program, Map<Long, Integer>> WORDS = new WeakHashMap<>();
+    /** words of the parameter list by the descriptions that the compiler left with the functions, by the address of the function; none for a list of varying length */
+    static synchronized Map<Long, Integer> words(Program p) {
+        return WORDS.computeIfAbsent(p, q -> { Map<Long, Integer> m = new HashMap<>(); for (Entry e : find(q)) if (e.parms() >= 0 && !e.varargs()) m.put(e.at(), e.parms() / q.getDefaultPointerSize()); return m; });
+    }
     static List<Entry> find(Program p) {
         List<Entry> out = new ArrayList<>();
         for (MemoryBlock m : p.getMemory().getBlocks()) {

@@ -11,7 +11,7 @@ final class Mem {
     private static final VarHandle L = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN), I = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN), S = MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.BIG_ENDIAN);
     final World w; final Input in; final Nodes t; final HashMap<Long, Page> pages = new HashMap<>(); private final Page[] near = new Page[64];
     /** address and length of every change, where somebody wants to know */
-    List<long[]> journal;
+    List<long[]> journal; /** where the function itself wrote since its last call */ List<long[]> since;
     Mem(World w, Input in, Nodes t) { this.w = w; this.in = in; this.t = t; }
 
     Page page(long a) { Page g = near[(int) (a >>> 10) & 63]; return g != null && g.base == (a & -SIZE) ? g : find(a); }
@@ -37,7 +37,7 @@ final class Mem {
     }
     byte[] bytes(long a, int n) { byte[] r = new byte[n]; for (int i = 0; i < n; ) { Page g = page(a + i); int o = (int) (a + i) & SIZE - 1, k = Math.min(n - i, SIZE - o); System.arraycopy(g.d, o, r, i, k); i += k; } return r; }
     void store(long a, int n, long v, int node) {
-        if (journal != null) journal.add(new long[] { a, n });
+        if (journal != null) journal.add(new long[] { a, n }); if (since != null) since.add(new long[] { a, n });
         int o = (int) a & SIZE - 1;
         if (o + n <= SIZE) {
             Page g = change(a); byte[] d = g.d; switch (n) { case 1 -> d[o] = (byte) v; case 2 -> S.set(d, o, (short) v); case 4 -> I.set(d, o, (int) v); case 8 -> L.set(d, o, v); default -> { long x = v; for (int i = n - 1; i >= 0; i--) { d[o + i] = (byte) x; x >>= 8; } } }
@@ -50,7 +50,7 @@ final class Mem {
     }
     /** makes sure that n bytes from a can be changed */
     void check(long a, int n) { for (long x = a; x < a + n; x = (x & -SIZE) + SIZE) { Page g = page(x); if (!g.writable) { Fault f = Fault.check(4, x); f.write = true; throw f; } } }
-    void put(long a, byte[] b, int from, int n, int node) { if (journal != null) journal.add(new long[] { a, n }); for (int i = 0; i < n; ) { Page g = change(a + i); int o = (int) (a + i) & SIZE - 1, k = Math.min(n - i, SIZE - o); System.arraycopy(b, from + i, g.d, o, k); mark(g, o, k, node, n - i - k); i += k; } }
+    void put(long a, byte[] b, int from, int n, int node) { if (journal != null) journal.add(new long[] { a, n }); if (since != null) since.add(new long[] { a, n }); for (int i = 0; i < n; ) { Page g = change(a + i); int o = (int) (a + i) & SIZE - 1, k = Math.min(n - i, SIZE - o); System.arraycopy(b, from + i, g.d, o, k); mark(g, o, k, node, n - i - k); i += k; } }
     void put(long a, byte[] b) { put(a, b, 0, b.length, 0); }
     /** what another function writes: from now on a new input */
     void written(long a, byte[] b, int epoch) {

@@ -68,7 +68,7 @@ final class Native implements Cpu.Watch {
     private void putf(int kind, int epoch, int x, Program.Var v, long h) { Long y = in.get(kind, epoch, x, 8); long a = y != null ? y : number(h, v != null && v.length() == 4); c.fp.sl(x, a, t.cell(kind, epoch, x, a, 8)); }
 
     Log run(Input in) {
-        this.in = in; t.clear(); Mem m = new Mem(w, in, t); c.storage(m, t); c.forget(); Arrays.fill(c.rn, 0); Arrays.fill(c.fn, 0); Arrays.fill(c.vl, 0); Arrays.fill(c.ar, 0); c.cc = 0; c.pm = 0; c.fpc = 0; c.ck = 0; c.mode = w.wide ? 64 : 31; log = new Log(); log.m = m; frames.clear(); linkage.clear(); depth = answers = fresh = written = 0;
+        this.in = in; t.clear(); Mem m = new Mem(w, in, t); c.storage(m, t); c.forget(); Arrays.fill(c.rn, 0); Arrays.fill(c.fn, 0); Arrays.fill(c.vl, 0); Arrays.fill(c.ar, 0); c.cc = 0; c.pm = 0; c.fpc = 0; c.ck = 0; c.mode = w.wide ? 64 : 31; log = new Log(); log.m = m; if (le && w.spRegister == 13) m.since = new ArrayList<>(); frames.clear(); linkage.clear(); depth = answers = fresh = written = 0;
         for (int i = 0; i < 16; i++) { if (i < 8) { Program.Var v = null; for (Program.Var q : w.parameters) if (!q.places().isEmpty() && q.places().get(0).fregister() == i) v = q; putf(Nodes.FLOATING, 0, i, v, in.draw(i, 21)); } else c.fp.sl(i, number(in.draw(i, 21), false), 0); put(Nodes.REGISTER, 0, i, w.parameter(i, 0), in.draw(i, 7)); }
         long stop = w.wide ? w.stop : w.stop | 0x80000000L; fix(w.spRegister, w.sp); fix(w.linkRegister, stop); if (w.spRegister == 13 && !(w.parameter(15, 0) != null && !le)) fix(15, f.entry); if (le) { fix(12, w.caa); if (f.convention.equals("__le")) fix(1, w.firstParameter); } if (w.spRegister == 4 && w.environment != 0) fix(5, w.environment); for (long[] a : f.assumed) if (a[0] != w.linkRegister) fix((int) a[0], a[1]); for (Map.Entry<Integer, Long> b : bases.entrySet()) fix(b.getKey(), b.getValue());
         if (f.convention.equals("__internal")) { int x = back(); if (x >= 0) fix(x, stop); }
@@ -139,7 +139,7 @@ final class Native implements Cpu.Watch {
         after = -1; Log.Event e = event(Log.CALL, pc, to, g); log.events.add(e); if (noreturn(g)) { e.ends = true; end(); return; } answer(e, g); c.pc = c.wrap(back); if (!(c.pc >= w.stop && c.pc < w.stop + 16)) { log.end = Log.CUT; if (inside(c.pc)) log.on = c.pc; log.cut = "goes on elsewhere behind " + g.name; throw new Stop(); }
     }
     private void finish(Frame q) {
-        List<long[]> j = c.m.journal; c.m.journal = null; TreeMap<Long, Long> u = new TreeMap<>(); if (j != null) for (long[] x : j) u.merge(x[0], x[1], Math::max);
+        List<long[]> j = c.m.journal; c.m.journal = null; if (c.m.since != null) c.m.since.clear(); TreeMap<Long, Long> u = new TreeMap<>(); if (j != null) for (long[] x : j) u.merge(x[0], x[1], Math::max);
         for (Map.Entry<Long, Long> x : u.entrySet()) q.e.writes.add(new Log.Write(x.getKey(), c.m.bytes(x.getKey(), (int) (long) x.getValue()))); q.e.after = c.r.clone(); q.e.fafter = Arrays.copyOf(c.vh, 16);
     }
     private void transfer(long pc, long n, Info q) {
@@ -160,9 +160,13 @@ final class Native implements Cpu.Watch {
     static final class Stop extends RuntimeException { Stop() { super(null, null, false, false); } }
     private boolean noreturn(Program.Fn g) { for (int i = 0; i < 4 && g != null; i++) { if (g.noreturn) return true; g = g.thunk < 0 ? null : p.at.get(g.thunk); } return false; }
     /** whether a function reads this register as it gets it, or somebody has to assume so */
+    /** whether a function has no more to it than the way into another module */
+    boolean stub(Program.Fn g) { int n = 0; try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1]; ) { Info i = info(a); if (i.name == null || ++n > 12) return false; if (away(i, a)) return true; a += i.length; } } catch (Fault e) { return true; } return false; }
+    /** goes on through a register that is not the one for the way back: into another module */
+    private boolean away(Info i, long a) { long raw = c.fetch(a); return raw >>> 40 == 0x07 && (raw >>> 36 & 15) == 15 && (raw >>> 32 & 15) != w.linkRegister && (raw >>> 32 & 15) != 0; }
     boolean reads(Program.Fn g, int x, boolean told) {
         if (told) for (Program.Var v : g.params) for (Program.Place q : v.places()) if (q.register() == x) return true; Boolean known = reads.get(g.entry * 16 + x); if (known != null) return known; boolean r = g.body.isEmpty(), done = false;
-        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null) { r = done = true; break; } if ((i.reads >> x & 1) != 0 && idle(i, a, x)) done = true; else if ((i.reads >> x & 1) != 0 && !(i.name.startsWith("STM") && w.spRegister == 15)) r = done = true; else if ((i.writes >> x & 1) != 0 || i.link >= 0 && x < 4 && w.spRegister == 4) done = true; a += i.length; } } catch (Fault e) { r = true; } reads.put(g.entry * 16 + x, r); return r;
+        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null) { r = done = true; break; } if ((i.reads >> x & 1) != 0 && idle(i, a, x)) done = true; else if ((i.reads >> x & 1) != 0 && !(i.name.startsWith("STM") && w.spRegister == 15)) r = done = true; else if ((i.writes >> x & 1) != 0 || i.link >= 0 && x < 4 && w.spRegister == 4) done = true; if (!done && away(i, a)) r = done = true; a += i.length; } } catch (Fault e) { r = true; } reads.put(g.entry * 16 + x, r); return r;
     }
     private final Map<Long, Long> words = new HashMap<>();
     /** the words of its parameter list that a function reads, as bits: register 1 points to it, and whatever that is copied to */
@@ -176,7 +180,7 @@ final class Native implements Cpu.Watch {
             at &= ~i.writes; a += i.length; if (at == 0) break; } } catch (Fault e) { /* what is known so far */ } words.put(g.entry, r); return r;
     }
     /** the instruction takes the register only because it works on a pair or on a part of it, as compilers write it when the old content does not matter */
-    private boolean idle(Info i, long a, int x) { long raw = c.fetch(a); return (i.name.equals("IC") || i.name.equals("ICY")) && Cpu.f(raw, 36) == x && Cpu.f(raw, 28) != x && Cpu.f(raw, 32) != x || i.name.startsWith("RISB") && Cpu.f(raw, 36) == x && Cpu.f(raw, 32) != x || (i.name.startsWith("SRD") || i.name.startsWith("SLD")) && (Cpu.f(raw, 36) | 1) == x && (x & 1) == 1; }
+    private boolean idle(Info i, long a, int x) { long raw = c.fetch(a); return (i.name.equals("IILF") || i.name.equals("IIHF")) && Cpu.f(raw, 36) == x || x == 2 && i.name.equals("TRT") || (i.name.equals("IC") || i.name.equals("ICY")) && Cpu.f(raw, 36) == x && Cpu.f(raw, 28) != x && Cpu.f(raw, 32) != x || i.name.startsWith("RISB") && Cpu.f(raw, 36) == x && Cpu.f(raw, 32) != x || (i.name.startsWith("SRD") || i.name.startsWith("SLD")) && (Cpu.f(raw, 36) | 1) == x && (x & 1) == 1; }
     /** the registers in which arguments go */
     int passing() { return w.spRegister == 15 ? 0x3c : w.spRegister == 4 ? 0xe : 0; }
     /** whether a function works with the content of this register before anything else is put there; only keeping it does not count */
@@ -195,7 +199,12 @@ final class Native implements Cpu.Watch {
         Log.Event e = new Log.Event(); if (tr != null && depth == 0) tr.append("\n-- event ").append(log.events.size() + 1); e.kind = kind; e.site = site; e.target = target; e.fn = g; System.arraycopy(c.r, 0, e.r, 0, 16); System.arraycopy(c.vh, 0, e.f, 0, 16); e.sp = c.r[w.spRegister]; e.list = new long[0]; if (depth > 0) return e; e.digest = c.m.digest();
         long at = w.spRegister == 13 ? c.wrap(c.r[1]) : w.spRegister == 15 ? e.sp + 160 : e.sp + (w.wide ? 2176 : 2112); long[] l = new long[24]; int k = 0; try { for (; k < l.length; k++) l[k] = c.m.load(at + (long) k * slot, slot); } catch (Fault x) { /* the storage ends here */ } e.list = Arrays.copyOf(l, k);
         Set<Long> had = new HashSet<>(); for (int i = 0; i < 16 + k; i++) { long a = c.wrap(i < 16 ? c.r[i] : l[i - 16]); if (!w.stack(a) || !had.add(a)) continue; int n = (int) Math.min(256, w.stackHigh - a); byte[] fl = new byte[n]; for (int j = 0; j < n; j++) fl[j] = (byte) c.m.flag(a + j); e.seen.add(new Log.Seen(a, c.m.bytes(a, n), fl)); }
-        e.fresh = kind == Log.CALL ? fresh & (w.spRegister == 15 ? 0x3c : w.spRegister == 4 ? 0xe : 0) : 0; e.by = by.clone(); e.used = used; if (kind == Log.CALL && g != null && "IMPORTED".equals(g.source)) for (Program.Var v : g.params) for (Program.Place q : v.places()) if (q.register() >= 0) used.add(by[q.register()]); fresh = 0; return e;
+        e.fresh = kind == Log.CALL ? fresh & (w.spRegister == 15 ? 0x3c : w.spRegister == 4 ? 0xe : 0) : 0; e.by = by.clone(); e.used = used; if (kind == Log.CALL && g != null && "IMPORTED".equals(g.source)) for (Program.Var v : g.params) for (Program.Place q : v.places()) if (q.register() >= 0) used.add(by[q.register()]);
+        // standard linkage: register 1 was set for this call and points to words of the frame that were stored for it, one after the other
+        if (c.m.since != null) { if (kind == Log.CALL && (fresh >> 1 & 1) != 0 && w.stack(at)) for (int i = 0; i < 16; i++) { boolean in = false; for (long[] x : c.m.since) if (x[0] <= at + 4 * i && x[0] + x[1] >= at + 4 * i + 4) { in = true; break; } if (!in) break; e.words |= 1L << i; } c.m.since.clear(); }
+        // the first call: registers for parameters that nobody has changed since the start still hold what the caller gave
+        if (kind == Log.CALL && w.spRegister != 13 && log.events.stream().noneMatch(x -> x.kind == Log.CALL)) for (Program.Var v : f.params) for (Program.Place q : v.places()) if (q.register() > 0 && q.register() < 7 && (written >> q.register() & 1) == 0) e.through |= 1L << q.register();
+        fresh = 0; if (kind == Log.CALL && g != null && !"__internal".equals(g.convention) && !"MACHINE".equals(g.block)) by[result()] = -1; return e;             // the result comes from there, not from what was set in its register before
     }
     /** what comes back: a result that suits the type of the callee, and values that nobody should use in the registers that a call may change */
     private void answer(Log.Event e, Program.Fn g) {

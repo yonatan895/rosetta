@@ -41,6 +41,9 @@ BODIES: Final = 4  # requests with a program at one time
 START_S: Final = 120.0  # an engine that is not ready by then never will be
 HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
 AMODE = {"24": 0, "31": 2, "64": 1, "any": 3}
+WHY: Final = {"timeout": "it takes longer than the limit", "too_large": "it needs more storage than it may take", "damaged": "the decompiler failed on it"}
+NOT_REACHED: Final = {"timeout": "not reached within the limits of time and text", "too_large": "not reached, because the storage for one program was used up",
+                      "damaged": "not reached, because the decompiler failed before"}
 
 
 def log(what: str, **values: object) -> None:
@@ -168,14 +171,16 @@ class Service:
                     self.asked.add(i)
                     engine.ask(i)
                 self.changed.notify_all()
+        else:
+            fate = engine.fate()
+            with self.changed:
+                r.early, r.code = True, r.code or ("" if r.left else fate)
         stop.set()
         engine.end()
         if self.alone:
             self.clean()
         with self.changed:
             r.over, r.phase = True, "done"
-            if not r.functions and not r.code:
-                r.code = "too_large"  # it ended without a word: its storage was not enough
             self.now, self.engine, self.ready = None, None, False
             self._keep(r)
             self.changed.notify_all()
@@ -203,7 +208,7 @@ class Service:
         if place.none:
             return not r.left
         i = place.of(r)
-        return i < 0 or i in r.verdicts or i in r.texts and not r.left
+        return i < 0 or i in r.verdicts or i in r.missing or i in r.texts and not r.left
 
     def _begin(self, key: str, data: bytes, place: Place, until: float) -> Result | None:
         while self.now is not None and self.now.key != key:
@@ -236,9 +241,11 @@ class Service:
                         if place.none and (late or r.over or len(r.texts) == len(r.functions)):
                             return self.listed(r, None, assumed)
                         if i < 0 and not place.none:
-                            return self.refused("not_found")
-                        if i in r.texts and (late or r.over or i in r.verdicts or r.texts[i] is None):
-                            return self.listed(r, i, assumed) if r.texts[i] is not None else self.refused("timeout")
+                            return self.refused(r.lost or "not_found")
+                        if i in r.missing:
+                            return self.refused(r.missing[i])
+                        if i in r.texts and (late or r.over or i in r.verdicts):
+                            return self.listed(r, i, assumed)
                         if i >= 0 and r is self.now and self.engine and i not in self.asked:
                             self.asked.add(i)
                             self.engine.ask(i)
@@ -255,16 +262,16 @@ class Service:
 
     def one(self, r: Result, i: int, text: bool) -> dict[str, Any]:
         (name, at, body), marks = r.functions[i], r.marks(i)
-        why = "no text" if r.texts.get(i, "") is None else "the limit of time was reached" if r.over else "running"
-        v = r.verdicts.get(i) or {"state": "not_checked", "why": why, "line": -1}
-        out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": sum(n for _, n in body),
-               "verdict": v["state"], "why": v["why"], "line": v["line"], "marks": marks[:200] if text else len(marks)}
-        return {**out, "text": (r.texts[i] or "")[:ANSWER_CHARS]} if text else out
+        why = f"no text: {WHY[r.missing[i]]}" if i in r.missing else "running" if not r.over else "another program was next" if r.left else NOT_REACHED.get(r.code, NOT_REACHED["timeout"])
+        v = r.verdicts.get(i) or {"state": "not_checked", "why": why, "line": -1, "inputs": 0, "lines": [0, 0]}
+        out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": max(a + n for a, n in body) - at,
+               "verdict": v["state"], "why": v["why"], "line": v["line"], "inputs": v["inputs"], "lines": v["lines"], "marks": marks[:200] if text else len(marks)}
+        return {**out, "text": (r.texts[i] or "")[:ANSWER_CHARS], "same_name": sum(f[0] == name for f in r.functions)} if text else out
 
     def listed(self, r: Result, i: int | None, assumed: bool) -> tuple[int, dict[str, Any]]:
         order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])
-        return 200, {"language": "C", "compiler": r.compiled, "mode_assumed": assumed, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
-                     "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or not r.whole or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
+        return 200, {"language": "C", "compiler": r.compiled, "base": f"{r.base:X}", "mode_assumed": assumed, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
+                     "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or r.lost != "" or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
                      "checked": len(r.verdicts), "state": "done" if r.over else "running", **self.names}
 
 
@@ -314,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             q = {"": ""}
         offset, wait, entry, amode = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode"))
         place = Place(q.pop("section", ""), int(offset, 16) if HEX.fullmatch(offset) else None, q.pop("function", ""))
-        if q or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (wait.isdigit() and int(wait[:4]) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
+        if q or bool(place.function and offset or place.section and not offset) or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (wait.isdigit() and int(wait[:4]) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
             return self._say(400, {"error": "bad_request"})
         if not self.bodies.acquire(blocking=False):
             return self._say(503, {"error": "busy"})
@@ -336,8 +343,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def chosen(where: Path, engine: str) -> dict[str, Any]:
     """The one profile that the settings name, else the one of the image."""
+    wanted = os.environ.get("DECOMPILER_PROFILE_DIGEST", "")
+    if where != ROOT / "profile/profile.json" and not wanted:
+        raise profile.Refused("digest: the settings name none, so this may be any profile")
     p = profile.read(where.read_bytes())
-    profile.usable(p, engine, os.environ.get("DECOMPILER_PROFILE_DIGEST") or None)
+    profile.usable(p, engine, wanted or None)
     return p
 
 
@@ -357,7 +367,7 @@ def prepare(given: Path, folder: Path) -> None:
     p = chosen(given, (ROOT / "ENGINE").read_text().strip())
     module = folder / "s390x"
     if Home(ROOT, module, folder / "none").lay(p["files"]):
-        raise profile.Refused("files: the instructions do not compile")
+        raise profile.Refused("files: the add-on does not take them")
     profile.built(p, module)
     (folder / "profile.json").write_bytes(given.read_bytes())
 

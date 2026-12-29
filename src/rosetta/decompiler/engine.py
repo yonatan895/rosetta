@@ -36,6 +36,10 @@ CODES: Final = {"not_c": 422, "damaged": 422, "too_large": 413, "timeout": 504, 
 STATES: Final = ("agrees", "partly", "differs", "not_checked")
 
 
+def _code(said: object) -> str:
+    return str(said) if said in CODES else "damaged"
+
+
 @dataclass(frozen=True)
 class Home:
     """Where the engine lies, which add-on data it takes and what it may use."""
@@ -51,7 +55,7 @@ class Home:
     def java(self, *arguments: object, scratch: Path) -> list[str]:
         r = self.root
         return [str(r / "jre/bin/java"), f"-Xmx{self.heap_mb}m", "-Xss4m", "-XX:MaxMetaspaceSize=256m", "-XX:ReservedCodeCacheSize=128m", "-XX:MaxDirectMemorySize=64m",
-                "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:+ExitOnOutOfMemoryError", "-Djava.awt.headless=true", "-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-Dlog4j2.level=OFF",
+                "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:+ExitOnOutOfMemoryError", "-XX:+DisplayVMOutputToStderr", "-Xlog:disable", "-Djava.awt.headless=true", "-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-Dlog4j2.level=OFF",
                 f"-Djava.io.tmpdir={scratch}/tmp", f"-Dapplication.tempdir={scratch}/tmp", f"-Dapplication.cachedir={scratch}/cache", f"-Dapplication.settingsdir={scratch}/settings", f"-Duser.home={scratch}",
                 f"-Dghidra.external.modules={self.module}", "-cp", (r / "classpath").read_text().replace("\n", ":").strip(":"), *map(str, arguments)]
 
@@ -105,9 +109,12 @@ class Result:
     sections: list[tuple[str, int, int]] = field(default_factory=list)
     functions: list[tuple[str, int, list[tuple[int, int]]]] = field(default_factory=list)  # name, place, extent
     texts: dict[int, str | None] = field(default_factory=dict)  # None: the decompiler gave none
+    missing: dict[int, str] = field(default_factory=dict)  # the code of a function without a text
     verdicts: dict[int, dict[str, Any]] = field(default_factory=dict)
     compiled: str = ""
-    whole: bool = True  # the analysis came to its end
+    base: int = 0  # the address that the program was laid at: names and marks in a text hold addresses, all else counts from here
+    lost: str = ""  # the code of an analysis that did not come to its end: functions can be missing
+    early: bool = False  # the engine ended without a word
     bytes: int = 0
     waiting: int = 0  # requests that wait for it
     left: bool = False  # ended for another program, before it had gone through all functions
@@ -119,16 +126,18 @@ class Result:
             if kind == "phase":
                 self.phase = {"load": "analysis", "analysis": "text", "text": "check"}.get(str(e["name"]), self.phase)
             elif kind == "functions":
-                self.compiled, self.whole = str(e["compiled"])[:80], e["whole"] is True
+                self.compiled, self.lost, self.base = str(e["compiled"])[:80], str(e["lost"]) and _code(e["lost"]), int(e["base"])
                 self.sections = [(str(n)[:80], int(a), int(s)) for n, a, s in e["sections"]]
                 self.functions = [(str(n)[:200], int(a), [(int(x), int(y)) for x, y in body]) for n, a, body in e["list"]]
             elif kind == "text" and 0 <= int(e["i"]) < len(self.functions):
                 self.texts[int(e["i"])] = text = None if e["text"] is None else str(e["text"])
                 self.bytes += len(text or "")
+                if text is None:
+                    self.missing[int(e["i"])] = _code(e["code"])
             elif kind == "verdict" and self.texts.get(int(e["i"])) and e["state"] in STATES:
-                self.verdicts[int(e["i"])] = {"state": e["state"], "why": str(e["why"])[:200], "line": int(e["line"])}
+                self.verdicts[int(e["i"])] = {"state": e["state"], "why": str(e["why"])[:200], "line": int(e["line"]), "inputs": int(e["inputs"]), "lines": [int(e["lines"]), int(e["of"])]}
             elif kind == "error":
-                self.code = e["code"] if e["code"] in CODES else "damaged"
+                self.code = _code(e["code"])
                 return True
             elif kind == "end":
                 return True
@@ -210,6 +219,13 @@ class Engine:
             return False
         self._kill()
         return True
+
+    def fate(self) -> str:
+        """The code for an engine that ended without a word. Java ends with 3 when its storage is used up, and the system
+        kills what takes more than the container has; anything else is no question of storage."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            return "too_large" if self.process.wait(10) in (3, -signal.SIGKILL) else "damaged"
+        return "damaged"
 
     def _kill(self) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):

@@ -43,12 +43,12 @@ class Marks {
     }
 
     private void one(Function f) throws Exception {
-        DecompileResults r = d.decompileFunction(f, 60, monitor); HighFunction h = r == null ? null : r.getHighFunction(); ClangTokenGroup g = r == null ? null : r.getCCodeMarkup(); if (h == null || g == null) { ShapesAnalyzer.failed(f, LEFT + "the decompiler gave no answer within 60 seconds", null); return; }
-        if (types.find(f, h)) { r = d.decompileFunction(f, 60, monitor); h = r == null ? null : r.getHighFunction(); g = r == null ? null : r.getCCodeMarkup(); if (h == null || g == null) { ShapesAnalyzer.failed(f, LEFT + "the decompiler gave no answer within 60 seconds", null); return; } }
+        DecompileResults r = Limit.read(d, f, monitor); HighFunction h = r == null ? null : r.getHighFunction(); ClangTokenGroup g = r == null ? null : r.getCCodeMarkup(); if (h == null || g == null) { Limit.none(f, LEFT.replace("because ", "")); return; }
+        if (types.find(f, h)) { r = Limit.read(d, f, monitor); h = r == null ? null : r.getHighFunction(); g = r == null ? null : r.getCCodeMarkup(); if (h == null || g == null) { Limit.none(f, LEFT.replace("because ", "")); return; } }
         named.clear(); texts.clear(); for (Iterator<ClangToken> i = g.tokenIterator(true); i.hasNext(); ) if (i.next() instanceof ClangVariableToken t && t.getVarnode() != null && t.getVarnode().isConstant()) texts.put(t.getVarnode(), t.getText());
         edge(f, h); if (HALVES && word(p)) halves(f, h);
         for (Iterator<ClangToken> i = g.tokenIterator(true); i.hasNext(); ) if (i.next() instanceof ClangVariableToken t) { if (t.getText().startsWith("stack0x")) frame(h, t); else if (t.getVarnode() != null && t.getVarnode().isConstant()) { if (!plain(h, t)) number(h, t); } }
-        for (Iterator<PcodeOpAST> i = h.getPcodeOps(); i.hasNext(); ) { PcodeOp o = i.next(); signs(o); kinds(h, o); more(o); }
+        for (Iterator<PcodeOpAST> i = h.getPcodeOps(); i.hasNext(); ) { PcodeOp o = i.next(); signs(o); kinds(h, o); more(h, o); }
         if (ebcdic) letters(h, g);
     }
 
@@ -142,7 +142,7 @@ class Marks {
     private void expect(HighFunction h, PcodeOp o, Varnode v, String n) throws Exception { expected.computeIfAbsent(h.getFunction(), k -> new LinkedHashSet<>()).add(new Named(o.getSeqnum().getTarget(), n)); name(h, v, n); }
     /** the decompiler does not always take such a name: then a mark stands there */
     private void missed(Function f, Set<Named> want) throws Exception {
-        DecompileResults r = d.decompileFunction(f, 60, monitor); ClangTokenGroup g = r == null ? null : r.getCCodeMarkup(); if (g == null) return; Map<String, Integer> have = new HashMap<>();
+        DecompileResults r = Limit.read(d, f, monitor); ClangTokenGroup g = r == null ? null : r.getCCodeMarkup(); if (g == null) { Limit.none(f, LEFT.replace("because ", "")); return; } Map<String, Integer> have = new HashMap<>();
         for (Iterator<ClangToken> i = g.tokenIterator(true); i.hasNext(); ) if (i.next() instanceof ClangVariableToken t && t.getVarnode() != null && t.getVarnode().isConstant()) have.merge(t.getText(), 1, Integer::sum);
         Map<String, List<Named>> by = new LinkedHashMap<>(); for (Named n : want) by.computeIfAbsent(n.name, k -> new ArrayList<>()).add(n);
         for (Map.Entry<String, List<Named>> e : by.entrySet()) if (have.getOrDefault(e.getKey(), 0) < e.getValue().size()) for (Named n : e.getValue()) mark(p, n.at, "the machine calculates without signs here, with " + e.getKey());
@@ -169,11 +169,27 @@ class Marks {
     }
     private static boolean unsigned(DataType t) { if (t instanceof TypeDef d) t = d.getBaseDataType(); return t instanceof AbstractIntegerDataType i && !i.isSigned() && !(t instanceof BooleanDataType); }
     /** storage taken from the stack while the function runs (alloca) moves the stack pointer; the decompiler does not follow that */
-    private void more(PcodeOp o) {
+    static String convention(Program p, Function g) { String c = g == null ? null : g.getCallingConventionName(); return c == null || c.equals(Function.UNKNOWN_CALLING_CONVENTION_STRING) || c.equals(Function.DEFAULT_CALLING_CONVENTION_STRING) ? p.getCompilerSpec().getDefaultCallingConvention().getName() : c; }
+    /** how many words of parameters a call has in the text */
+    static int words(PcodeOp o, int word) { int n = 0; for (int k = 1; k < o.getNumInputs(); k++) n += Math.max(1, (o.getInput(k).getSize() + word - 1) / word); return n; }
+    /** a call that has fewer arguments in the text than the machine code prepares for it */
+    private void prepared(HighFunction h, PcodeOp o, Function g) {
+        if (g != null && (Machine.is(g.getEntryPoint().getOffset()) || "__internal".equals(g.getCallingConventionName()) || ShapesAnalyzer.Run.told(o, g) || g.getName().startsWith("__ALCAXP") || g.getSignatureSource().isHigherPriorityThan(SourceType.ANALYSIS) && !g.hasVarArgs())) return; Address at = o.getSeqnum().getTarget(); Instruction i = p.getListing().getInstructionAt(at); if (i == null || !i.getFlowType().isCall()) return;
+        int have = words(o, p.getDefaultPointerSize()); Arguments.Ready a = Arguments.at(p, h.getFunction(), at, convention(p, g)); String name = g == null ? "this call" : g.getName(); Integer says = g == null ? null : LeEntries.words(p).get(g.getEntryPoint().getOffset());
+        if (says != null && says <= have) return;                       // the compiler's own description of the function: what else stands in the registers is no argument
+        if (a.count() > have) mark(p, at, "the machine code has " + a.count() + " words of arguments ready for " + name + ", the text " + (have == 0 ? "none" : "only " + have));
+        else if (have == 0 && a.real() != 0) mark(p, at, "the machine code has numbers in floating point registers ready for " + name + ", the text none");
+        else if (have == 0 && a.list()) mark(p, at, "register 1 points to a list of parameters for " + name + ", the text has none");
+        else if (have == 0 && Runtime.unknown(g) && a.guess() > 0) mark(p, at, "parameters of this function stand in the registers for " + name + " and may go on to it, the text has no arguments");
+        else if (have == 0 && a.maybe() != 0 && (g == null || Runtime.unknown(g))) mark(p, at, "register " + (Integer.numberOfTrailingZeros(a.maybe()) + (convention(p, g).equals("default") ? 1 : 0)) + " has a value for " + name + " here; whether it is an argument is not certain");
+    }
+    private void more(HighFunction h, PcodeOp o) {
         // a part of a wider variable has no type in the text; when the machine takes it with its sign, the text has to say so
         if (o.getOpcode() == PcodeOp.INT_SEXT && !o.getInput(0).isConstant()) { Varnode v = o.getInput(0); HighVariable w = v.getHigh(); HighSymbol y = w == null ? null : w.getSymbol(); if (y != null && y.getSize() > v.getSize() && y.getSize() <= 8) mark(p, o.getSeqnum().getTarget(), "the part of " + y.getName() + " that is widened here is a number with a sign"); }
-        if (o.getOpcode() != PcodeOp.CALL) return; Function g = p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress());
+        if (o.getOpcode() != PcodeOp.CALL && o.getOpcode() != PcodeOp.CALLIND) return; Function g = o.getOpcode() == PcodeOp.CALL ? p.getFunctionManager().getFunctionAt(o.getInput(0).getAddress()) : null; prepared(h, o, g);
+        if (g != null && Runtime.unknown(g) && !Runtime.open(g.getName()) && !g.getName().startsWith("__ALCAXP")) mark(p, o.getSeqnum().getTarget(), "nothing here says what " + g.getName() + " takes and gives back; the arguments are what the registers and the stack hold for it");
         if (g != null && Runtime.open(g.getName())) mark(p, o.getSeqnum().getTarget(), "what " + g.getName() + " takes and gives back is not known; the arguments here are a guess from the registers");
+        if (g != null && g.getReturn().getVariableStorage().getVarnodeCount() == 2 && convention(p, g).equals("__le") && o.getOutput() != null) mark(p, o.getSeqnum().getTarget(), Runtime.PAIR);
         if (g != null && g.getName().startsWith("__ALCAXP")) mark(p, o.getSeqnum().getTarget(), "takes storage from the stack (alloca), new storage at each call; the variable of the frame that is named for it next has the same name for all of them");
     }
     private final Set<String> compared = new HashSet<>();
@@ -215,7 +231,7 @@ class Marks {
     }
     private void halves(Function f, HighFunction h) throws Exception {
         if (whole == null) { whole = new DecompInterface(); whole.setOptions(new Whole()); whole.toggleCCode(false); whole.toggleSyntaxTree(true); whole.openProgram(p); }
-        DecompileResults r = whole.decompileFunction(f, 60, monitor); if (r == null || r.getHighFunction() == null) { ShapesAnalyzer.failed(f, LEFT + "the decompiler gave no answer within 60 seconds", null); return; }
+        DecompileResults r = whole.decompileFunction(f, Limit.SECONDS, monitor); if (r == null || r.getHighFunction() == null) { ShapesAnalyzer.failed(f, LEFT + Limit.REASON.substring(8), null); return; }
         Set<Address> here = places(h).keySet(); for (Address a : places(r.getHighFunction()).keySet()) if (!here.contains(a)) { Instruction i = p.getListing().getInstructionAt(a); if (i != null) mark(p, a, "what " + i.getMnemonicString() + " at " + a + " calculates is not in the text; the decompiler may have taken one half of a register for 0"); }
     }
 

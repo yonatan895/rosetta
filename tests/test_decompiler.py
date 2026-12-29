@@ -31,7 +31,8 @@ data = sys.stdin.buffer.read(number())
 do = json.loads(data[data.index(b"{"):])
 open("notes", "wb").write(data)
 if do.get("child"): subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)"])
-if "die" in do: sys.exit(3)
+def die(status): print("Terminating due to an error", flush=True); time.sleep(0.05); os._exit(status)
+if "die" in do: die(do["die"])
 if "grow" in do:
     os.symlink(sys.executable, "decompile"); p = subprocess.Popen(["./decompile", "-I", "-S", "-c", f"x = bytearray({do['grow']}); import time; time.sleep(600)"])
     do["functions"][0][3] = str(p.wait())
@@ -42,13 +43,14 @@ say(event="phase", name="load", ms=1)
 while "until" in do and not os.path.exists(do["until"]): time.sleep(0.005)
 say(event="phase", name="analysis", ms=1)
 f = do["functions"]
-say(event="functions", compiled="s390x zos", whole=True, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, [[at, size]]] for n, at, size, _, _ in f])
+say(event="functions", compiled="s390x zos", lost=do.get("lost", ""), base=0x2A300000, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, size if isinstance(size, list) else [[at, size]]] for n, at, size, _, _ in f])
 def one(i):
-    say(event="text", i=i, text=f[i][3])
+    say(event="text", i=i, text=f[i][3], code=f[i][4])
     while "judge" in do and not os.path.exists(do["judge"]): time.sleep(0.005)
-    if f[i][3] is not None: say(event="verdict", i=i, state=f[i][4], why="", line=-1)
+    if f[i][3] is not None: say(event="verdict", i=i, state=f[i][4], why="", line=-1, inputs=7, lines=3, of=4)
 first = number()
 if first >= 0: one(first)
+if "then" in do: die(do["then"])
 while "rest" in do and not os.path.exists(do["rest"]): time.sleep(0.005)
 for i in range(len(f)):
     if i != first: one(i)
@@ -114,9 +116,15 @@ def client(tmp_path, monkeypatch):
 @pytest.mark.parametrize("where", [{"function": "main"}, {"offset": "2F"}, {"section": "CODE", "offset": "10"}])
 def test_function_comes_with_its_verdict_and_what_is_not_sure(client, where):
     status, a = client().ask(program(), **where)
-    assert (status, a["functions_total"], a["engine"], a["profile"], a["mode_assumed"]) == (200, 2, "e", "p", False)
-    assert a["function"] == {"name": "main", "section": "CODE", "offset": "10", "length": 32, "verdict": "agrees", "why": "", "line": -1,
-                             "marks": ["half of r3"], "text": F[0][3]}
+    assert (status, a["functions_total"], a["engine"], a["profile"], a["mode_assumed"], a["base"]) == (200, 2, "e", "p", False, "2A300000")
+    assert a["function"] == {"name": "main", "section": "CODE", "offset": "10", "length": 32, "verdict": "agrees", "why": "", "line": -1, "inputs": 7, "lines": [3, 4],
+                             "marks": ["half of r3"], "text": F[0][3], "same_name": 1}
+
+
+def test_length_goes_to_the_end_of_the_last_piece_of_a_function(client):
+    """Constants stand between the pieces, so the sum of these ends before the last instruction does."""
+    a = client().ask(program(functions=[["main", 0x10, [[0x10, 4], [0x20, 8]], "x", "agrees"]]), offset="22")[1]
+    assert (a["function"]["offset"], a["function"]["length"], a["functions"][0]["length"]) == ("10", 0x18, 0x18)
 
 
 def test_list_alone_waits_for_every_text_and_counts_the_marks(client):
@@ -139,14 +147,15 @@ def test_long_work_says_where_it_stands_and_the_same_bytes_fetch_it(client, tmp_
 @pytest.mark.parametrize(("status", "code", "path", "token", "headers"), [
     (401, "unauthorized", "/v1/c", "another", {}), (401, "unauthorized", "/v1/c", "", {}), (404, "no_such_path", "/v1/d", TOKEN, {}),
     (411, "length_required", "/v1/c", TOKEN, {"Transfer-Encoding": "chunked"}), (413, "too_large", "/v1/c", TOKEN, {"Content-Length": str((8 << 20) + 1)}),
-    *[(400, "bad_request", "/v1/c?" + q, TOKEN, {}) for q in ("file=/etc/passwd", "offset=xyz", "offset=1000000", "wait=61", "wait=-1", "amode=32", "function=" + "f" * 201)]])
+    *[(400, "bad_request", "/v1/c?" + q, TOKEN, {}) for q in ("file=/etc/passwd", "offset=xyz", "offset=1000000", "wait=61", "wait=-1", "amode=32", "function=" + "f" * 201,
+                                                                          "function=main&offset=10", "function=main&section=CODE", "section=CODE")]])
 def test_request_that_is_not_one_starts_nothing(client, status, code, path, token, headers):
     c = client()
     assert c.call("POST", path, b"", token, **headers) == (status, {"error": code})
     assert c.service.now is None
 
 
-@pytest.mark.parametrize(("do", "status", "code"), [({"hang": 1}, 504, "timeout"), ({"die": 1}, 413, "too_large"), ({"fill": 3_000_000}, 413, "too_large"),
+@pytest.mark.parametrize(("do", "status", "code"), [({"hang": 1}, 504, "timeout"), ({"die": 3}, 413, "too_large"), ({"die": 134}, 422, "damaged"), ({"fill": 3_000_000}, 413, "too_large"),
                                                    ({"error": "damaged"}, 422, "damaged"), ({"error": "/etc/passwd"}, 422, "damaged")])
 def test_hostile_program_costs_one_request_and_leaves_nothing(client, monkeypatch, do, status, code):
     monkeypatch.setattr(service, "SCRATCH_MAX", 2_000_000)
@@ -195,10 +204,32 @@ def test_text_comes_before_its_verdict_and_says_so(client, tmp_path):
     assert c.ask(body, function="main")[1]["function"]["verdict"] == "agrees"
 
 
-def test_function_without_a_text_within_its_limit_is_told_so(client):
-    c, body = client(), program(functions=[F[0], ["slow", 64, 16, None, ""]])
-    assert c.ask(body, function="slow") == (504, {"error": "timeout", "engine": "e", "profile": "p"})
-    assert [(f["verdict"], f["why"]) for f in c.finished(body)[1]["functions"]] == [("agrees", ""), ("not_checked", "no text")]
+@pytest.mark.parametrize(("said", "status", "code", "why"), [("timeout", 504, "timeout", "longer than"), ("too_large", 413, "too_large", "more storage"), ("damaged", 422, "damaged", "failed"),
+                                                             ("/etc/passwd", 422, "damaged", "failed")])
+def test_function_without_a_text_is_told_with_its_reason(client, said, status, code, why):
+    c, body = client(), program(functions=[F[0], ["slow", 64, 16, None, said]])
+    assert c.ask(body, function="slow") == (status, {"error": code, "engine": "e", "profile": "p"})
+    [one, none] = c.finished(body)[1]["functions"]
+    assert (one["why"], none["verdict"], none["why"].startswith("no text: "), why in none["why"]) == ("", "not_checked", True, True)
+
+
+@pytest.mark.parametrize(("lost", "status", "code"), [("", 404, "not_found"), ("timeout", 504, "timeout"), ("damaged", 422, "damaged")])
+def test_function_is_denied_only_when_the_whole_program_was_looked_at(client, lost, status, code):
+    c, body = client(), program(lost=lost)
+    assert c.ask(body, function="PAYROLL") == (status, {"error": code, "engine": "e", "profile": "p"})
+    assert c.ask(body, function="main")[1]["truncated"] is bool(lost)
+
+
+@pytest.mark.parametrize(("status", "why"), [(3, "storage"), (134, "failed")])
+def test_functions_behind_the_end_of_an_engine_that_died_are_not_told_as_out_of_time(client, status, why):
+    c, body = client(), program(then=status)
+    assert c.ask(body, function="main")[1]["function"]["verdict"] == "agrees"
+    [one, none] = c.finished(body)[1]["functions"]
+    assert (one["verdict"], none["verdict"], why in none["why"]) == ("agrees", "not_checked", True)
+
+
+def test_two_functions_of_one_name_are_counted(client):
+    assert client().ask(program(functions=[F[0], [*F[0][:1], 0x200, 8, "void main(void) {}", "agrees"]]), function="main")[1]["function"]["same_name"] == 2
 
 
 def test_engine_that_died_while_nobody_asked_is_nobodys_fault(client):
@@ -245,7 +276,7 @@ def test_mode_and_entry_of_a_load_module_stand_in_a_directory_entry_before_it(cl
 
 
 RECORD = {"against": None, "built": {"s390x64.sla": "1" * 64}, "functions": 2, "gained_wrong": 0, "lost": 0, "programs": 1, "set": "2" * 64, "table": "3" * 64,
-          "now": {"right": 2, "not checkable": 0, "wrong with a mark": 0, "wrong without a mark": 0}}
+          "now": {"no difference": 2, "not checked": 0, "differs with a mark": 0, "differs without a mark": 0}}
 OWN = (REPO / "src/rosetta/decompiler/ENGINE").read_text().strip()
 
 
@@ -279,6 +310,15 @@ def test_bastion_and_service_refuse_what_must_not_run(tmp_path, monkeypatch, cap
     assert (said if wanted is None else "not the profile") in capfd.readouterr().err
 
 
+def test_service_runs_no_profile_that_no_setting_names(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(service, "ROOT", tmp_path)
+    monkeypatch.delenv("DECOMPILER_PROFILE_DIGEST", raising=False)
+    (tmp_path / "ENGINE").write_text(OWN)
+    (tmp_path / "given.json").write_bytes(profile.written(made()))
+    assert service.main(["prepare", str(tmp_path / "given.json"), str(tmp_path)]) == 1
+    assert "the settings name none" in capfd.readouterr().err
+
+
 def test_bastion_finds_the_profile_by_its_digest_alone(tmp_path):
     for n in ("7", "8"):
         (tmp_path / f"decompiler-profile-{n}.json").write_bytes(profile.written(made(version=n)))
@@ -288,12 +328,43 @@ def test_bastion_finds_the_profile_by_its_digest_alone(tmp_path):
     assert (run.returncode, run.stdout.strip(), run.stderr) == (0, str(tmp_path / "decompiler-profile-8.json"), "")
 
 
-def test_recorded_engine_is_the_one_of_these_sources():
-    """Else a profile sealed for one engine would run on another: python3 images/decompiler/build.py engine"""
+@pytest.mark.parametrize("missing", ["folder", "file"])
+def test_what_the_bastion_cannot_read_is_not_told_as_absent(tmp_path, capfd, missing):
+    if missing == "file":
+        (tmp_path / "decompiler-profile-7.json").mkdir()  # as unreadable as one without permission, also for root
+    assert profile.main(["f" * 64, str(tmp_path / "none" if missing == "folder" else tmp_path)]) == 1
+    assert "cannot be read" in capfd.readouterr().err
+
+
+@pytest.fixture(scope="module")
+def build():
     spec = importlib.util.spec_from_file_location("decompiler_build", REPO / "images/decompiler/build.py")
-    build = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(build)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_recorded_engine_is_the_one_of_these_sources(build):
+    """Else a profile sealed for one engine would run on another: python3 images/decompiler/build.py engine"""
     assert build.engine(REPO / "images/decompiler", REPO / "src/rosetta/decompiler") == OWN
+
+
+def test_notice_of_the_image_names_the_versions_that_it_is_built_from():
+    """Another version can bring other parts, under other licences: read its lists, and write down where its source is."""
+    notice = (REPO / "images/decompiler/NOTICE").read_text()
+    pins = [line.split() for line in (REPO / "images/decompiler/pins.txt").read_text().splitlines() if line[:1] != "#"]
+    assert [name for name, version, *_ in pins if version not in notice] == []
+
+
+def test_archive_that_came_cut_does_not_stand_in_the_way_of_the_next_try(build, tmp_path):
+    (tmp_path / "to").mkdir()
+    (tmp_path / "jdk.tar.gz").write_bytes(b"whole")
+    (tmp_path / "pins.txt").write_text(f"jdk 1 {build.sha(tmp_path / 'jdk.tar.gz')} {(tmp_path / 'jdk.tar.gz').as_uri()}\n")
+    (tmp_path / "jdk.tar.gz").write_bytes(b"who")
+    with pytest.raises(SystemExit, match="is not the archive"):
+        build.archives(tmp_path / "to", tmp_path, fetch=True)
+    (tmp_path / "jdk.tar.gz").write_bytes(b"whole")
+    assert build.archives(tmp_path / "to", tmp_path, fetch=True)["jdk"].read_bytes() == b"whole"
 
 
 def test_generators_write_what_stands_beside_them_and_a_profile_has_the_last_word(tmp_path):
@@ -335,12 +406,12 @@ def bench(tmp_path, monkeypatch):
         to = home.module / "data/languages"
         to.mkdir(parents=True)
         (to / "s390x64.sla").write_text(json.dumps(files))
-        (home.module / "words").write_text(files.get("site/functions.txt", ""))
+        (home.module / "words").write_text(files.get("site/functions.txt", (root / "addon/source/data/site/functions.txt").read_text()))
         return "line 1: no viable alternative" if "bad" in files.get("languages/core.sinc", "") else ""
 
     def judged(home, data):
         words = dict(x.split(":") for x in (home.module / "words").read_text().split() if ":" in x)
-        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))])
+        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))], early="died" in words, lost="timeout" if "late" in words else "")
         for i, (n, _, _) in enumerate(r.functions):
             state, _, mark = words.get(n, "agrees").partition("+")
             r.texts[i], r.verdicts[i] = "/* CHECK: x */" if mark else "x", {"state": state, "why": "", "line": -1}
@@ -352,11 +423,6 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(workbench, "judged", judged)
     (root / "profile").mkdir()
     return tmp_path
-
-
-def start(bench, words):
-    """The image's own profile has these verdicts."""
-    (bench / "root/addon/source/data/site/functions.txt").write_text(words)
 
 
 @pytest.mark.parametrize(("before", "after", "code"), [
@@ -373,6 +439,28 @@ def test_seal_is_given_only_when_nothing_right_is_lost_and_nothing_wrong_is_new(
     assert (len(sealed), "NOT SEALED" in capsys.readouterr().out) == (1 - code, bool(code))
     for f in sealed:
         profile.usable(profile.read(f.read_bytes()), OWN, None)
+
+
+def test_function_that_is_no_longer_found_is_told_also_when_it_was_not_right(capsys):
+    assert workbench.screen([("p", "10", "f", "differs", 0)], []) == (0, 0)
+    assert "no longer found: 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fate", ["died", "late"])
+def test_regression_that_did_not_see_a_whole_program_is_none_and_is_not_kept(bench, capsys, fate):
+    w = bench / "w"
+    assert [workbench.main(["first"]), workbench.main(["new", str(w)])] == [0, 0]
+    (w / "data/site/functions.txt").write_text(f"{fate}:x")
+    assert workbench.main(["regress", str(w)]) == 2
+    assert ("not worked out whole: a.bin" in capsys.readouterr().err, list((w / "tables").iterdir())) == (True, [])
+    assert workbench.main(["check", str(w), str(bench / "root/own/a.bin")]) == 0
+    assert "functions can be missing" in capsys.readouterr().out
+
+
+def test_image_gets_no_profile_from_an_engine_that_died(bench, capsys):
+    (bench / "root/addon/source/data/site/functions.txt").write_text("died:x")
+    assert workbench.main(["first"]) == 2
+    assert ("not worked out whole" in capsys.readouterr().err, (bench / "root/profile/profile.json").exists()) == (True, False)
 
 
 def test_workbench_from_a_new_folder_to_a_sealed_profile_and_back(bench, capsys):

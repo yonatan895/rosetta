@@ -114,10 +114,12 @@ final class Export {
         return "{\"function\":" + q(f.getName()) + ",\"entry\":" + num(f.getEntryPoint()) + ",\"block\":" + q(block(f)) + ",\"names\":" + list(names) + ",\"thunk\":" + (th == null ? "null" : "[" + q(th.getName()) + "," + num(th.getEntryPoint()) + "]")
             + ",\"external\":" + f.isExternal() + "," + signature(f) + ",\"assumed\":" + assumed(f) + ",\"body\":" + list(body);
     }
+    /** why the last function has no text: timeout, too_large or damaged; empty when it has one. The decompiler proper dies of its limits of storage and stack */
+    String none = ""; private static final java.util.regex.Pattern LARGE = java.util.regex.Pattern.compile("process died|buffer size exceeded|maximum allowable instructions");
     /** the C of one function, null where the decompiler gives none; `write` will write it */
     String text(Function f) {
         long t = System.nanoTime(); DecompileResults r = d.decompileFunction(f, limit, monitor); long ms = (System.nanoTime() - t) / 1000000;
-        DecompiledFunction c = r.getDecompiledFunction(); HighFunction h = r.getHighFunction(); StringBuilder x = new StringBuilder();
+        DecompiledFunction c = r.getDecompiledFunction(); none = c != null ? "" : r.isTimedOut() ? "timeout" : LARGE.matcher(String.valueOf(r.getErrorMessage())).find() ? "too_large" : "damaged"; HighFunction h = r.getHighFunction(); StringBuilder x = new StringBuilder();
         if (h != null) {
             List<String> vs = new ArrayList<>(), gs = new ArrayList<>(), calls = new ArrayList<>(), cover = new ArrayList<>();
             Iterator<HighSymbol> it = h.getLocalSymbolMap().getSymbols();
