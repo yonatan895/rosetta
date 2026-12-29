@@ -398,7 +398,7 @@ _WITH_C: Final = replace(TOOLS[PROGRAM_TOOL], check=partial(program_request, c=T
 
 def records(settings: Settings) -> Mapping[str, ToolRecord]:
     """`TOOLS` as this site has them."""
-    return MappingProxyType({**TOOLS, PROGRAM_TOOL: _WITH_C}) if settings.zowe_mcp_program_c else TOOLS
+    return MappingProxyType({**TOOLS, PROGRAM_TOOL: _WITH_C}) if settings.zowe_mcp_enabled and settings.zowe_mcp_program_c else TOOLS
 
 
 # The tools that take the name of a data set, a library or a pattern of names.
