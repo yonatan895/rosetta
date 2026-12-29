@@ -894,6 +894,6 @@ def observation_from_result(
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         lag_s=lag_s, counted=counted,
-        counts=runs_counted(rows) if window is None and read.sent["template"] == "job-steps" else "",
+        counts=runs_counted(rows) if window is None and read.sent.get("template") == "job-steps" else "",
         numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )
