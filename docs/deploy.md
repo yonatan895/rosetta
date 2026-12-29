@@ -2726,7 +2726,8 @@ Ask also how many refused accesses suspend the user, within what time, and what 
 *Refused names.* z/OS usually answers the same for a name that does not exist and one the user may not read, and each attempt can count against
 the user. So with `security-product` a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
 no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
-Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
+
+*Looks on other systems.* Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
 fewer than half are used, 2 of 4 and 6 of 12. Each connector counts by itself: where the systems share one security product, the names of one person
 add up there, 4 on the first system and 2 on each other one.
 

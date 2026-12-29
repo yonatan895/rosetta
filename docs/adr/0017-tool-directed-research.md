@@ -630,7 +630,8 @@ a correct-looking answer about the wrong system. ADR-0012 owns the connectors.
 - **A question that names no system** (2026-12-29) may be read on all systems of its user. Until then code chose the default
   and kept to it: a thing on another system ended as not found, and a planner that named the right one was refused. Now code
   chooses where a request without `system` goes: to the system that the user named last in the chat, else to the one that the
-  turn's own reads show, else to the default. What that one does not show, or gives no answer to, is looked for once on each
+  turn's own reads show, else to the default.
+- **What that one does not have** (2026-12-29). What it does not show, or gives no answer to, is looked for once on each
   other connector, in the same step; an empty list is a miss too. After a refused logon there is no such look: systems may share the users of one
   security product, which suspends a user after a few. A call map is made only where it is asked for: it is many reads.
 - Such looks belong to the call that missed: they count among the z/OS reads of a question, not among the planner's calls. They leave
