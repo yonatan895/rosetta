@@ -181,7 +181,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
         'hexadecimal digits, for place. place needs an offset.'
     )),
-    # PROPOSED BYTES, PENDING THE MAINTAINER, sent only while the site's keys for programs and for call maps are on (ADR-0033).
+    # Decided 2026-12-28 by the coordinator under the maintainer's delegation, sent only while the site's keys for programs and for call maps are on (ADR-0033).
     MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
         "- zos_program_map: says which programs a step of a job runs, which those call, and so on, up to 20 programs of z/OS load "
         "libraries, with the step's libraries and DD statements, the source members of the same names, and what could not be resolved "

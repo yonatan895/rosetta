@@ -4847,7 +4847,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-28 The call map can start at a step of a job (proposed 2026-12-28)
+## 2026-12-28 The call map can start at a step of a job (decided 2026-12-28)
 
 - Where the call map is switched on, a question about one step gives [its programs, their sources and its DD statements](agent.md#step-map), and what could not be found.
 - Write [`sources`](deploy.md#site-map-sources) into your site map first: without it no source is named.
@@ -4855,7 +4855,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-28 Programs of a PDSE are read (proposed 2026-12-28)
+## 2026-12-28 Programs of a PDSE are read (decided 2026-12-28)
 
 - Where the program reader is on, it and the call map now read [program objects of formats 1 and 2](agent.md#program-reader), the form in a PDSE. You change nothing.
 - One that is refused is named with format and reason. What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.

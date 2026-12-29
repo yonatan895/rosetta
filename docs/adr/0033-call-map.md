@@ -2,7 +2,7 @@
 
 - **Status:** proposed 2026-12-27, with the texts for the model and the limits; the direction was accepted that day. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and uses the process and the rules of [ADR-0030](0030-program-reader.md). **No real z/OS system has answered it;** stand-ins did.
-  Amended 2026-12-28 (proposed): it can start at a step of a job (decision 7), and a transfer that failed closes only its library (decision 3).
+  Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it can start at a step of a job (decision 7), and a transfer that failed closes only its library (decision 3).
 - **Context:** A program that failed, or that must be understood, calls others. With `zos_program_text` the model reads them one by one, a step of its turn and a session for each,
   and nobody sees who calls whom.
 - **Decision:** One more read-only operation, `zos_program_map`, starts at one load module, reads those that it calls and those that these call, and returns who calls whom, with
@@ -30,7 +30,7 @@
    "Called by" counts the programs of this map, with `?` where no certain call leads there. A call that is not followed stays in the map, with the reason, and a section that was not read to
    its end is named. A map that was cut, by a limit, the time or a refusal over FTP, reads `truncated`. A library that z/OS did not give is named at the top, and alone does not make it so.
 6. **What a program does not hold** is not guessed: DB2 tables stand in the DBRM and in DB2, so the map gives the DBRM. The run-time libraries, CICS and DB2 are named on one line and not followed.
-7. **It can start at a step of a job** (proposed 2026-12-28), for that is how people name what failed. The connector reads the JCL itself, with the rules that the chat uses for
+7. **It can start at a step of a job** (decided 2026-12-28 by the coordinator under the maintainer's delegation), for that is how people name what failed. The connector reads the JCL itself, with the rules that the chat uses for
    [members read together](../agent.md#members-together), so the step, its programs, their sources and its DD statements come from one session and one moment. STEPLIB, else JOBLIB, then
    the link list as the site map names it give the libraries; the link pack area stays unknown, and the map says so. The agent adds the site map's facts of the one system, never the model.
    - **Which programs are opened.** The step's own always. The others, once the site map names `sources` for any load library, only those of libraries that have it: a vendor's modules would

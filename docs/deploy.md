@@ -2127,7 +2127,7 @@ to `D IPLINFO`, `D SYMBOLS` and the like, and the answer says how old the reply 
 The z/OS user needs READ to that library.
 
 <a id="site-map-sources"></a>
-*Sources of programs* (proposed 2026-12-28). `sources`, optional at a role of load libraries, names the roles
+*Sources of programs* (decided 2026-12-28 by the coordinator under the maintainer's delegation). `sources`, optional at a role of load libraries, names the roles
 whose libraries hold the sources of its programs, at most 8, the best first. The [map of a step](#program-map)
 then names the source members of each program, and it opens programs only from libraries with this field;
 programs of other libraries, for example a vendor's, are named and not opened. Without the field at any role
