@@ -478,7 +478,7 @@ def test_a_long_dump_comes_as_its_first_and_last_lines_with_the_lines_of_its_hea
     result, _ = _output({7: ("CEEDUMP", _dump(10_000))}, ddname="CEEDUMP")
     head, rows = _parts(result)
     assert head == [
-        "This file is spool_id 7: CEEDUMP, step STEP7, size 99.",
+        "This file of JOB04711 is spool_id 7: CEEDUMP, step STEP7, size 99.",
         "The package name QTLOC.QTCOLL.QTSTDB2.1A2B3C4D5E6F7081: location QTLOC, collection QTCOLL, program QTSTDB2, consistency token 1A2B3C4D5E6F7081.",
         "SQLCODE 00000018J is the number -181: COBOL shows the sign of a number in its last digit.",
         "Lines looked through: 1 to 10000, which is the end of the file.",
@@ -549,7 +549,7 @@ _SYSTEM = f""" IEF236I ALLOC. FOR QTSTJOB GO RUN1
  IEF033I  JOB/QTSTJOB /STOP  2026361.0216
 """
 _TOLD = [
-    "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 5.",
+    "How the steps of job QTSTJOB ended, listed by Rosetta from the messages of z/OS in this file, in their order. Steps found: 5.",
     "RUN1.GO: return code 0000", "RUN2.GO: return code 0012", "SKIP: not executed because of a condition (IEF202I)", "LAST: abend S0C7",
     "AFTER: refused before it began (IEF212I)",
     "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: 1.",
@@ -575,7 +575,7 @@ def test_the_job_log_tells_abends_and_nothing_that_a_program_wrote_there(clock: 
                      clock + "IEF450I QTSTJOB GO RUN2 - ABEND=S222 U0000 REASON=00000000", clock + "IEF404I QTSTJOB - ENDED - TIME=02.14.16", ""))
     lines = _output({2: ("JESMSGLG", log)}, ddname="JESMSGLG")[0]["content"][0]["text"].split("\n")[1:-1]
     assert lines == [
-        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.",
+        "How the steps of job QTSTJOB ended, listed by Rosetta from the messages of z/OS in this file, in their order. Steps found: 1.",
         "RUN2.GO: cancelled, abend S222",
         _EXIT_TABLE,
         "This rests on the whole file, lines 1 to 6, up to the end of the job.", *log.splitlines()]
@@ -607,7 +607,7 @@ def test_a_log_without_its_end_never_reads_as_if_nothing_failed(lines: int, over
         "This rests on the whole file, lines 1 to 3, up to the end of the job."]),
     ("JESMSGLG", [" 02.14.11 JOB04711  -STEPNAME PROCSTEP    RC   EXCP", " 02.14.11 JOB04711  -RUN1     GO          08     52",
                   " 02.14.12 JOB04711  IEF450I QTSTJOB *OMVSEX - ABEND=SEC6 U0000 REASON=0000FF09", " 02.14.12 JOB04711  $HASP395 QTSTJOB ENDED - ABEND=SEC6"], [
-        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 1.", "*OMVSEX: abend SEC6",
+        "How the steps of job QTSTJOB ended, listed by Rosetta from the messages of z/OS in this file, in their order. Steps found: 1.", "*OMVSEX: abend SEC6",
         "The job: ENDED - ABEND=SEC6 ($HASP395).", _EXIT_TABLE, "The job has 2 files JESMSGLG. Only this one was read.",
         "This rests on the whole file, lines 1 to 4, up to the end of the job."]),
     ("JESYSMSG", [" IEF375I  JOB/QTSTJOB /START 2026361.0214", " IEF375I  JOB/QTSTJOB /START 2026361.0215", " IEF033I  JOB/QTSTJOB /STOP  2026361.0216"], [
@@ -620,7 +620,7 @@ def test_a_log_without_its_end_never_reads_as_if_nothing_failed(lines: int, over
         "The job has 2 files JESMSGLG. Only this one was read.", "This rests on the whole file, lines 1 to 1, up to the end of the job."]),
     ("JESYSMSG", [" IAT4401 LOCATE FOR STEP=LOADIT DD=IN1 DSN=QTST.IN", " IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR",
                   " IAT4401 LOCATE FOR STEP=\xe0LOAD DD=IN1 DSN=QTST.IN", " IAT4405 LOCATE ERROR"], [
-        "How the steps of job QTSTJOB ended, from the messages of z/OS in this file, in their order. Steps found: 2.",
+        "How the steps of job QTSTJOB ended, listed by Rosetta from the messages of z/OS in this file, in their order. Steps found: 2.",
         "LOADIT: refused before it began (IAT4404)", "a step whose name cannot be shown here: refused before it began (IAT4405)",
         "The job has 2 files JESYSMSG. Only this one was read.",
         "This rests on the whole file, lines 1 to 4. They do not show the end of the job, so ends of steps may be missing."]),
@@ -641,8 +641,9 @@ _UNSHOWN = "a step whose name cannot be shown here"
 
 @pytest.mark.parametrize(("log", "rows"), [
     # What BPXBATCH starts has no IEF236I.
-    ([_ran("STEP10"), f" IEF142I QTSTJOB *OMVSEX - STEP WAS EXECUTED - COND CODE 0127\n{_over('*OMVSEX')}\n", _ran("STEP20")],
-     ["STEP10: return code 0000", "*OMVSEX: return code 0127", "STEP20: return code 0000"]),
+    ([_ran("STEP10"), f" IEF142I QTSTJOB *OMVSEX - STEP WAS EXECUTED - COND CODE 0127\n{_over('*OMVSEX')}\n", _ran("STEP20"),
+      _ran("STEP30", end="IEF272I {} - STEP WAS NOT EXECUTED.")],
+     ["STEP10: return code 0000", "*OMVSEX: return code 0127", "STEP20: return code 0000", "STEP30: not executed"]),
     # A small letter is the sign @ in another code page. The second one is told as over only.
     ([_ran("STEP10"), _ran("\xe0LOAD", end="IEF472I {} - COMPLETION CODE - SYSTEM=0C7 USER=0000"), f"{_over('\xe0COPY')}\n"],
      ["STEP10: return code 0000", f"{_UNSHOWN}: abend S0C7", f"{_UNSHOWN}: ended, no message says how"]),
@@ -662,7 +663,10 @@ def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[st
     unsure = sum("not certain" in row for row in rows)
     assert said[0].endswith(f"Steps found: {len(rows)}{f', of these not certain: {unsure}' if unsure else ''}.")
     assert said[1:len(rows) + 1] == rows
-    assert said[len(rows) + 1 + bool(unsure)] == f"This rests on the whole file, lines 1 to {text.count(chr(10))}, up to the end of the job."
+    behind = ["After *OMVSEX, the last step that ended otherwise than with 0000: 1 ran and ended with 0000 (STEP20), 1 not executed."]
+    behind = behind if "*OMVSEX" in text else []
+    assert said[len(rows) + 1 + bool(unsure):][:len(behind)] == behind
+    assert said[len(rows) + 1 + bool(unsure) + len(behind)] == f"This rests on the whole file, lines 1 to {text.count(chr(10))}, up to the end of the job."
 
 
 @pytest.mark.parametrize(("log", "status", "rows"), [

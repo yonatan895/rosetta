@@ -4917,7 +4917,7 @@ Nothing is removed from the extension surface.
 - A list of a job's files says when its JCL, `JESJCL`, is there and not read. To let it be read, add it to [`ZOS_READ_SPOOL_DDS`](deploy.md#job-output).
 - A read of program output says which number a `SQLCODE` like `00000018J` is (-181), and what the parts of the package name of -805 are. One of
   `JESJCL` says which number is the statement's.
-- The lines before `JESMSGLG` no longer speak of tables that an exit wrote.
+- The lines before `JESMSGLG` no longer speak of tables that an exit wrote; those before `JESYSMSG` say what ran after the last step that did not end with 0000.
 
 Nothing is removed from the extension surface.
 

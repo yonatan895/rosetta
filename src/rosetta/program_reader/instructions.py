@@ -156,6 +156,7 @@ def at_failure(i: Instruction, place: int) -> list[str]:
                      + (f', in a CEEDUMP under "Storage around GPR{one.base}"' if inside else ""))
     if shown:
         said.append(f"What {name} works on, in a dump of this failure (GPR: the register's address there; + in hexadecimal): {'; '.join(shown)}."
+                    " An offset in a message is a place in the program's code, not the address of one of these."
                     + (" It must be a packed number: digits 0 to 9, and a sign A to F in the last half byte. If it is not, that is the S0C7."
                        if i.name in CHECKED else ""))
     return said

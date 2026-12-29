@@ -40,7 +40,7 @@ LAST_LINES: Final = 50
 # Fixed lines of a result (PROPOSED 2026-12-26, sent only where a site lists DD names).
 FILES_LINE = "Files of this job that can be read here: {n}. A size is in bytes or in records, as z/OS lists it."
 FILE_ROW = "spool_id {id}: {dd}{step}{procstep}{size}"
-FILE_LINE = "This file is {row}{among}."
+FILE_LINE = "This file of {job} is {row}{among}."
 AMONG = ", one of {n} files {dd} of this job"
 OTHER_FILES_LINE = "Other files of this job: {n}. Their DD names are not on the site's list, so they cannot be read here."
 # What COBOL's DISPLAY makes of a signed number: the sign stands in the last digit, } and J to R for 0 to 9 and minus.
@@ -52,7 +52,8 @@ _PACKAGE: Final = re.compile(r"\bPACKAGE NAME\W{1,5}(?P<shown>(?P<location>\w{1,
 JCL: Final = "JESJCL"
 STATEMENTS_LINE = "The first number of a row counts the lines of this file; the one behind it, if there is one, is the number of the JCL statement."
 JCL_LINE = ("Not read: JESJCL, which lists the JCL statements of this job and of the procedures it calls. The site can let it be read: "
-            "ZOS_READ_SPOOL_DDS, or spool_dds of this system.")
+            "ZOS_READ_SPOOL_DDS, or spool_dds of this system. JESYSMSG also has the DD names "
+            "that were allocated, unless the job's MSGLEVEL left them out.")
 FILES_NOT_SHOWN_LINE = "Files not shown: {n}."
 FILES_MISSING_LINE = "The job may have more files: z/OS did not list them all, or a line of its list could not be read."
 SEVERAL_LINE = ('The job has {n} files {dd}, so none was read. Name the one of the step in question by its "spool_id" beside '
@@ -187,7 +188,7 @@ def job_output(
         [file] = named
         if wanted is None and dd in bridge.ALLOWED_JES_DDS:
             return bridge.jes_spool_read(backend, jid, str(file.spool_id), config=config, clock=clock, detail=detail)
-        notes.append(FILE_LINE.format(row=_row(file), among=AMONG.format(n=len(of_dd), dd=dd) if len(of_dd) > 1 else ""))
+        notes.append(FILE_LINE.format(job=jid, row=_row(file), among=AMONG.format(n=len(of_dd), dd=dd) if len(of_dd) > 1 else ""))
         room = room_for_lines(config)
         scan = (OutputScan(config.encoding, ceiling=config.spool_stream_max_bytes, room=room) if wanted is None
                 else LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes, room=room))

@@ -182,7 +182,7 @@ Fields in these lines, with the value they have at first; it can be another one 
     (1, {"show": "place", "offset": "230"}, (  # as the CEEDUMP of its S0C7 gives it
         "-> 0230 AP      16(4,R8),1(3,R7) is the instruction at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
         "\n022C BC cannot end with S0C7: it checks no packed number.\n", "16(4,R8) is 4 bytes at GPR8+10, in a CEEDUMP under \"Storage around GPR8\"; ",
-        "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". It must be a packed number: ",
+        "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". An offset in a message is a place in the program's code, not the address of one of these. It must be a packed number: ",
         "\nFields of 0230, the value they have at first, and what can set them:\n", " L1+001(P3)\n    no statement that sets it was found")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),

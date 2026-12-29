@@ -2647,7 +2647,7 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
     obs = await smf.search("job-steps", job="PAY01", days=1)
     assert f"\n{obs.counts}\n--- BEGIN" in obs.prompt_block(4000)[0] and obs.counts == (
         "Counted by Rosetta from all 4 rows received: 2 different job numbers. The first of these steps ended 2026-12-01T02:05:00+0000, the last "
-        "2026-12-01T02:14:00+0000, in the run JOB00131. How often each step ended with each code: S1 0012 2 times; S2 0 once (JOB00131); "
+        "2026-12-01T02:14:00+0000, in the run JOB00131, of which 3 rows are here. How often each step ended with each code: S1 0012 2 times; S2 0 once (JOB00131); "
         "P.S2 S0C7 once (JOB00131). In the run JOB00131 these steps ended with a code that they had in no run before it (1): S2 0, P.S2 S0C7. So few runs do not show what a step ends with as a rule. "
         "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which.")
     assert "cannot be told, because a job number is missing" in splunk_tool.runs_counted(runs) and "0012 3 times" in splunk_tool.runs_counted(runs)

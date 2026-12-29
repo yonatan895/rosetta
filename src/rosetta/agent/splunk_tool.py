@@ -189,7 +189,7 @@ _JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
 RUNS_LINE: Final = "Counted by Rosetta from all {rows} rows received: {runs}. The first of these steps ended {first}, the last {last}{latest}."
 RUNS: Final = "{n} different job numbers"
 RUNS_NOT_KNOWN: Final = "how many runs they are cannot be told, because a job number is missing"
-LATEST_RUN: Final = ", in the run {number}"
+LATEST_RUN: Final = ", in the run {number}, of which {rows} rows are here"
 CODES_LINE: Final = "How often each step ended with each code: {steps}."
 SAME_LINE: Final = "Every step of the run {number} ended with the same code as in each run before it ({n})."
 OTHER_LINE: Final = "In the run {number} these steps ended with a code that they had in no run before it ({n}): {steps}."
@@ -864,7 +864,7 @@ def runs_counted(rows: Sequence[object]) -> str:
             compared = [SAME_LINE.format(number=last[2], n=len(by_run))]
     return " ".join([
         RUNS_LINE.format(rows=len(rows), runs=RUNS.format(n=len(numbers)) if known else RUNS_NOT_KNOWN, first=min(ends)[1], last=last[1],
-                         latest=LATEST_RUN.format(number=last[2]) if known else ""),
+                         latest=LATEST_RUN.format(number=last[2], rows=sum(end[2] == last[2] for end in ends)) if known else ""),
         CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and len(numbers) < FEW_RUNS else []), NOT_RUN_LINE])
 
 
