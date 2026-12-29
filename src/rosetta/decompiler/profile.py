@@ -5,9 +5,10 @@ It is made and sealed on the workbench and taken unchanged by the service. It na
 carries its own digest. The add-on's texts stand in it only where they differ from the engine's own; no program code
 and nothing compiled does, so the file fits a ConfigMap. The bastion runs this file alone (python3 -I, Python 3.9):
 
-    python3 -I -B src/rosetta/decompiler/profile.py decompiler-profile-7.json DIGEST ENGINE
+    python3 -I -B src/rosetta/decompiler/profile.py DIGEST FOLDER
 
-A refusal names the place in the file, never its text."""
+prints the path of the file decompiler-profile*.json in FOLDER that has this digest, when the engine of this release may
+run it. A refusal names the place in the file, never its text."""
 
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ DECOMPILER: dict[str, tuple[int, int] | None] = {
     "line_width": (60, 200), "max_instructions": (1000, 1_000_000), "max_jump_table": (16, 65536), "max_payload_mb": (10, 200)}
 # Limits: lowest, highest, and what holds where a profile says nothing.
 LIMITS: dict[str, tuple[int, int, int]] = {
-    "program_s": (30, 3600, 600), "analysis_s": (10, 1800, 300), "function_s": (5, 300, 60), "check_ms": (500, 60000, 4000), "text_mb": (1, 32, 16)}
+    "program_s": (30, 3600, 600), "analysis_s": (10, 1800, 300), "function_s": (5, 300, 60), "check_ms": (500, 60000, 4000), "text_mb": (1, 32, 16), "refine_s": (5, 60, 60)}
 RIGHT, UNSURE, MARKED, WRONG = "right", "not checkable", "wrong with a mark", "wrong without a mark"
 
 
@@ -90,13 +91,14 @@ def read(data: bytes) -> dict[str, Any]:
         p = json.loads(data.decode())
     except ValueError:
         raise Refused("the file is no JSON") from None
-    _need(isinstance(p, dict) and set(p) <= {"before", "digest", "engine", "files", "format", "record", "settings", "version"}, "a name at the top is not known")
+    _need(isinstance(p, dict) and set(p) <= {"base", "before", "digest", "engine", "files", "format", "record", "settings", "version"}, "a name at the top is not known")
     _need(p.get("format") == FORMAT, f"format: this release reads {FORMAT}")
     _need(VERSION.fullmatch(str(p.get("version", ""))), "version: a name of up to 32 letters, digits, dots and dashes")
     _need(DIGEST.fullmatch(str(p.get("engine", ""))), "engine: not a digest")
     _need(p.get("before") is None or DIGEST.fullmatch(str(p["before"])), "before: not a digest")
     files = p.get("files")
     _need(isinstance(files, dict) and all(FILE.fullmatch(k) and not k.endswith(".sla") and isinstance(v, str) for k, v in files.items()), "files: a name or a text that a profile cannot have")
+    _need(isinstance(p.get("base"), dict) and set(p["base"]) <= set(files) and all(DIGEST.fullmatch(str(v)) for v in p["base"].values()), "base: not the digests of texts that the files replace")
     _settings(p.get("settings"), "settings")
     if "record" in p:
         _record(p["record"])
@@ -131,16 +133,31 @@ def lines(p: dict[str, Any], **fixed: int) -> str:
     return "\n".join(out) + "\n"
 
 
+def found(wanted: str, folder: Path) -> Path:
+    """The file with the profile of this digest."""
+    _need(DIGEST.fullmatch(wanted), "the digest is not 64 digits of 0 to 9 and a to f")
+    refused: dict[str, str] = {}
+    for f in sorted(folder.glob("decompiler-profile*.json")):
+        try:
+            if read(f.read_bytes())["digest"] == wanted:
+                return f
+        except Refused as no:
+            refused[f.name] = str(no)
+    raise Refused("no file decompiler-profile*.json has this digest" + "".join(f"; {n}: {why}" for n, why in refused.items()))
+
+
 def main(argv: list[str]) -> int:
     try:
-        name, wanted, engine = argv
-        usable(read(Path(name).read_bytes()), engine, wanted)
+        wanted, folder = argv
+        f = found(wanted, Path(folder))
+        usable(read(f.read_bytes()), Path(__file__).with_name("ENGINE").read_text().strip(), wanted)
     except Refused as no:
         print(f"decompiler profile refused: {no}", file=sys.stderr)
         return 1
     except (OSError, ValueError):
-        print("use: profile.py FILE DIGEST ENGINE", file=sys.stderr)
+        print("use: profile.py DIGEST FOLDER", file=sys.stderr)
         return 2
+    print(f)
     return 0
 
 

@@ -109,6 +109,7 @@ class Result:
     whole: bool = True  # the analysis came to its end
     bytes: int = 0
     waiting: int = 0  # requests that wait for it
+    left: bool = False  # ended for another program, before it had gone through all functions
 
     def heard(self, e: dict[str, Any]) -> bool:
         """Takes one event of the engine; True ends the run."""
@@ -184,14 +185,24 @@ class Engine:
                     n += os.lstat(os.path.join(where, name)).st_blocks * 512
         return n
 
+    def dead(self) -> bool:
+        """It has ended. What it started and left behind is ended too, so that the events come to their end."""
+        if self.process.poll() is None:
+            return False
+        self._kill()
+        return True
+
+    def _kill(self) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.process.pid, signal.SIGKILL)
+
     def end(self) -> None:
         """Ends it with all that it started and removes its folder; may be called twice and by two threads."""
         with self._once:
             if self._ended:
                 return
             self._ended = True
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            self._kill()
             self.process.wait()
             for pipe in (self.process.stdin, self.process.stdout):
                 if pipe:

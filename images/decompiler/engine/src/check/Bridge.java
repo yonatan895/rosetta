@@ -7,7 +7,7 @@ import java.util.*;
 
 /** The door of the checker for the engine: one program, one function at a time. */
 public final class Bridge {
-    /** state: agrees, partly, differs, not_checked; cause: the number of the checker's list, 0 for none; line: of the text, -1 for none */
+    /** state: agrees, partly, differs, not_checked; cause: the number of the checker's list, 0 for none; line: of the text, the first is 1, -1 for none */
     public record Verdict(String state, int cause, String why, int line, int done, int inputs, int lines, int of, long ms) {}
     private final Program p; private final String header; private final Map<Long, Program.Fn> at = new HashMap<>();
     public Bridge(Path export) throws IOException {
@@ -24,7 +24,7 @@ public final class Bridge {
             try { v = j.judge(f, f.c); if (v.state == Judge.NOT && v.why.equals("?")) v.why = "too few inputs come to an end"; cause = Cli.cause(v); }
             catch (RuntimeException | StackOverflowError e) { v = new Judge.Verdict(); cause = Cli.BROKEN; }
             int n = cause; String why = n == 0 ? "" : Cli.CAUSES.stream().filter(c -> c.n() == n).findFirst().get().text();
-            return new Verdict(v.state == Judge.DIFFERS ? "differs" : v.state == Judge.NOT ? "not_checked" : Cli.whole(v) ? "agrees" : "partly", n, why, v.d == null ? -1 : v.d.line, v.done, v.inputs, v.lines, v.of, v.ms);
+            return new Verdict(v.state == Judge.DIFFERS ? "differs" : v.state == Judge.NOT ? "not_checked" : Cli.whole(v) ? "agrees" : "partly", n, why, v.d == null ? -1 : v.d.line + 1, v.done, v.inputs, v.lines, v.of, v.ms);
         }
     }
     public One one() { return new One(); }

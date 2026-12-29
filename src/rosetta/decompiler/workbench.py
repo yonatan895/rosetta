@@ -1,7 +1,8 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """The workbench: where a profile of the decompiler is changed, tried and sealed. The service never runs it.
 
-    new FOLDER [PROFILE]     a folder to work in, with the texts of the image's profile or of the one in this file
+    new FOLDER [PROFILE]     a folder to work in, with the texts of the image's profile or of the one in this file; from a
+                             profile for another engine it takes what still fits and says what does not
     build FOLDER             compiles what stands in FOLDER/data and FOLDER/settings.json
     check FOLDER PROGRAM...  runs programs with it and judges each function against the machine code
     regress FOLDER           the same for the programs of the engine and those in FOLDER/programs, kept as a table
@@ -44,6 +45,10 @@ class Stop(Exception):
     """What the person or agent at the workbench has to know; ends the command."""
 
 
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def texts(folder: Path) -> dict[str, str]:
     return {str(f.relative_to(folder)): f.read_text() for f in sorted(folder.glob("*/*")) if f.is_file() and f.suffix != ".sla"}
 
@@ -54,7 +59,7 @@ def draft(folder: Path) -> dict[str, Any]:
     if gone := sorted(set(base) - set(now)):
         raise Stop(f"missing in data: {', '.join(gone[:SHOWN])}. A file may be empty, but it has to be there")
     p = {"format": profile.FORMAT, "version": "draft", "engine": (ROOT / "ENGINE").read_text().strip(), "before": before(folder)["digest"],
-         "files": {k: v for k, v in now.items() if base.get(k) != v}, "settings": json.loads((folder / "settings.json").read_text())}
+         "files": (files := {k: v for k, v in now.items() if base.get(k) != v}), "base": {k: sha(base[k]) for k in files if k in base}, "settings": json.loads((folder / "settings.json").read_text())}
     return profile.read(profile.written(p))
 
 
@@ -183,7 +188,7 @@ def sealed(p: dict[str, Any], against: str | None, table_: list[Row], lost: int,
 
 def first() -> int:
     """At the build of the image: its own profile, which is the add-on as it is."""
-    p = profile.read(profile.written({"format": profile.FORMAT, "version": "draft", "engine": (ROOT / "ENGINE").read_text().strip(), "before": None, "files": {}, "settings": {}}))
+    p = profile.read(profile.written({"format": profile.FORMAT, "version": "draft", "engine": (ROOT / "ENGINE").read_text().strip(), "before": None, "files": {}, "base": {}, "settings": {}}))
     to = ROOT / "profile"
     home = lay(p, to)
     changed = [n for n, t in texts(home.module / "data").items() if t != (BASE / n).read_text()]
@@ -199,20 +204,35 @@ def first() -> int:
     return 0
 
 
-def new(folder: Path, given: Path | None) -> int:
-    p = profile.read((given or ROOT / "profile/profile.json").read_bytes())
-    profile.usable(p, (ROOT / "ENGINE").read_text().strip(), None)
-    if folder.exists() and any(folder.iterdir()):
-        raise Stop("the folder is not empty")
+def fill(folder: Path, files: dict[str, str], settings: dict[str, Any]) -> None:
+    """The add-on's texts with these in their place, and the settings."""
+    shutil.rmtree(folder / "data", ignore_errors=True)
     shutil.copytree(BASE, folder / "data", ignore=shutil.ignore_patterns("*.h"))
-    for n, t in p["files"].items():
+    for n, t in files.items():
         (folder / "data" / n).parent.mkdir(exist_ok=True)
         (folder / "data" / n).write_text(t)
-    for n in ("programs", "tables", "history"):
-        (folder / n).mkdir()
-    (folder / "settings.json").write_text(json.dumps(p["settings"], indent=1) + "\n")
-    (folder / "before.json").write_bytes(profile.written(p))
+    (folder / "settings.json").write_text(json.dumps(settings, indent=1) + "\n")
+
+
+def new(folder: Path, given: Path | None) -> int:
+    own = profile.read((ROOT / "profile/profile.json").read_bytes())
+    p = profile.read(given.read_bytes()) if given else own
+    if folder.exists() and any(folder.iterdir()):
+        raise Stop("the folder is not empty")
+    old: list[str] = []
+    if p["engine"] == own["engine"]:
+        profile.usable(p, own["engine"], None)
+    else:  # the site's own lines go on; another text only where the add-on has still the one that it replaced
+        base = {n: sha(t) for n, t in texts(BASE).items()}
+        old = [n for n in p["files"] if not n.startswith("site/") and base.get(n) != p["base"].get(n)]
+    for n in ("programs", "tables", "history", *(["old"] if old else [])):
+        (folder / n).mkdir(parents=True)
+    fill(folder, {n: t for n, t in p["files"].items() if n not in old}, p["settings"])
+    (folder / "before.json").write_bytes(profile.written(p if p["engine"] == own["engine"] else own))
     print(f"{folder}: profile {p['version']} {p['digest'][:16]}. Change data/ and settings.json, then: build")
+    for n in old:
+        (folder / "old" / n.replace("/", "-")).write_text(p["files"][n])
+        print(f"not taken over: {n}. The add-on has another text there now; yours is old/{n.replace('/', '-')}")
     return 0
 
 
@@ -235,10 +255,12 @@ def check(folder: Path, files: list[Path]) -> int:
     for n, (name, r) in enumerate(got):
         t: list[Row] = [("", f"{at:X}", f, r.verdicts.get(i, {}).get("state", "not_checked"), len(r.marks(i))) for i, (f, at, _) in enumerate(r.functions)]
         print(f"{name[:40]}: {r.code or json.dumps(counts(t))}")
-        for i, row in enumerate(t):
+        doubt = [i for i, row in enumerate(t) if kind(row) != RIGHT]
+        for i in doubt[:SHOWN]:
             v = r.verdicts.get(i, {})
-            if kind(row) != RIGHT and i < SHOWN * 4:
-                print(f"  {row[1]:>6} {row[2][:40]:40} {kind(row)}: {v.get('why', 'no text')}, line {v.get('line', -1)}")
+            print(f"  {t[i][1]:>6} {t[i][2][:40]:40} {kind(t[i])}: {v.get('why', 'no text')}" + (f", line {v['line']}" if v.get("line", -1) > 0 else ""))
+        if len(doubt) > SHOWN:
+            print(f"  and {len(doubt) - SHOWN} more")
         to = out / f"{n + 1:03}"
         to.mkdir(parents=True)
         for i, (_, at, _) in enumerate(r.functions):
@@ -271,12 +293,7 @@ def undo(folder: Path) -> int:
     if len(all_) < 2:
         raise Stop("there is no build before the last")
     p = profile.read(all_[-2].read_bytes())
-    shutil.rmtree(folder / "data")
-    shutil.copytree(BASE, folder / "data", ignore=shutil.ignore_patterns("*.h"))
-    for n, t in p["files"].items():
-        (folder / "data" / n).parent.mkdir(exist_ok=True)
-        (folder / "data" / n).write_text(t)
-    (folder / "settings.json").write_text(json.dumps(p["settings"], indent=1) + "\n")
+    fill(folder, p["files"], p["settings"])
     all_[-1].unlink()
     print(f"back to {p['digest'][:16]}")
     return 0

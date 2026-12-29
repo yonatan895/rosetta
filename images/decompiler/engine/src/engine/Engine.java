@@ -49,6 +49,7 @@ public final class Engine {
     public static void main(String[] a) throws Exception {
         say = out(); System.setOut(System.err); long t0 = System.nanoTime(); Path folder = Path.of(a[0]); int threads = Integer.parseInt(a[3]);
         Map<String, String> set = new LinkedHashMap<>(); for (String l : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) { int k = l.indexOf('\t'); if (k > 0) set.put(l.substring(0, k), l.substring(k + 1)); }
+        System.setProperty("s390x.function.seconds", set.get("limit.refine_s")); // the add-on's passes read it
         HeadlessGhidraApplicationConfiguration c = new HeadlessGhidraApplicationConfiguration(); c.setInitializeLogging(false); Application.initializeApplication(new GhidraApplicationLayout(new File(a[2])), c);
         for (String l : List.of("s390x:BE:32:default", "s390x:BE:64:default")) DefaultLanguageService.getLanguageService().getLanguage(new LanguageID(l)).getDefaultCompilerSpec();
         if (a.length > 5) { say = new PrintStream(OutputStream.nullOutputStream()); Engine w = new Engine(set, true, threads); w.asked.add(-1); w.program(Files.readAllBytes(Path.of(a[5])), folder.resolve("own")); say = out(); }

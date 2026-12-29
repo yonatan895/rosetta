@@ -4,7 +4,12 @@
 
 ARCHIVES holds the two archives of pins.txt as their makers publish them. Nothing is fetched here. OUT gets the parts of
 Ghidra that an engine without a window needs, a Java runtime of the modules that they need, the add-on, the checker and
-our engine compiled from the sources beside this file, and the profile of the image."""
+our engine compiled from the sources beside this file, and the profile of the image.
+
+    python3 images/decompiler/build.py engine
+
+writes src/rosetta/decompiler/ENGINE, the digest of all that decides about a text, a verdict or a seal. A profile is made
+for one engine. Run it after a change of one of these files; the build of the image refuses another digest."""
 
 import hashlib
 import os
@@ -34,6 +39,14 @@ def sha(f: Path) -> str:
         while b := r.read(1 << 20):
             h.update(b)
     return h.hexdigest()
+
+
+def engine(source: Path, package: Path) -> str:
+    """The digest of the inputs, so that it is the same wherever the image is built."""
+    parts = [source / "build.py", source / "pins.txt", source / "addon/Module.manifest", *(package / n for n in ("engine.py", "profile.py", "workbench.py")),
+             *(f for d in ("addon/data", "addon/loaders", "addon/tools", "checker/src", "engine/src") for f in (source / d).rglob("*") if f.suffix != ".pyc"), *(source / "own").glob("*.*")]
+    names = {str(f.relative_to(source if f.is_relative_to(source) else package)): sha(f) for f in parts if f.is_file()}
+    return hashlib.sha256("".join(f"{d}  {n}\n" for n, d in sorted(names.items())).encode()).hexdigest()
 
 
 def archives(where: Path, source: Path) -> dict[str, Path]:
@@ -80,6 +93,11 @@ def ghidra(archive: Path, work: Path, out: Path) -> None:
 
 
 def main(a: list[str]) -> int:
+    if a == ["engine"]:
+        here = Path(__file__).resolve().parent
+        package = here.parents[1] / "src/rosetta/decompiler"
+        (package / "ENGINE").write_text(engine(here, package) + "\n")
+        return 0
     where, source, out = map(Path, a)
     work = Path("/tmp/work")
     shutil.rmtree(work, ignore_errors=True)
@@ -115,11 +133,10 @@ def main(a: list[str]) -> int:
         if f.exists():
             shutil.copytree(f, out / "addon/source" / n) if f.is_dir() else shutil.copy(f, out / "addon/source" / n)
     shutil.copytree(source / "own", out / "own", ignore=shutil.ignore_patterns("c"))
-    # The engine is what decides about texts, verdicts and seals. A profile is made for one engine.
     package = Path("/build/package/rosetta/decompiler")
-    parts = [f for n in ("addon", "checker", "engine", "own", "build.py", "pins.txt") for f in ([source / n] if (source / n).is_file() else (source / n).rglob("*")) if f.is_file()]
-    names = {str(f.relative_to(source)): sha(f) for f in parts} | {n: sha(package / n) for n in ("engine.py", "profile.py", "workbench.py")}
-    (out / "ENGINE").write_text(hashlib.sha256("".join(f"{d}  {n}\n" for n, d in sorted(names.items())).encode()).hexdigest() + "\n")
+    if (digest := engine(source, package)) != (package / "ENGINE").read_text().strip():
+        raise SystemExit(f"src/rosetta/decompiler/ENGINE is not {digest}: run images/decompiler/build.py engine")
+    (out / "ENGINE").write_text(digest + "\n")
     shutil.rmtree(work)
     run(sys.executable, "-B", "-m", "rosetta.decompiler.workbench", "first", env={**os.environ, "PYTHONPATH": "/build/package"})
     for f in [out, *out.rglob("*")]:
