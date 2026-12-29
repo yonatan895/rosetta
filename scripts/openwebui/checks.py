@@ -1031,6 +1031,14 @@ def check_zos_agent_env(live_env: list[dict], rendered_env: list[dict], unreacha
     return _v("zos-agent-env", ok, names=names, equal_to_render=live == render, unreachable=unreachable_lines)
 
 
+def check_zos_c(text: str) -> Verdict:
+    """The answer for acceptance.sh zos-c's program, which adds 3 to a number: that statement as C, and the check against
+    the machine code went over it without a difference."""
+    found = {"decompiled": "made by a decompiler" in text, "statement": "+ 3;" in text,
+             "checked": "Checked against the machine code: no difference" in text}
+    return _v("zos-c", all(found.values()), chars=len(text), **found)
+
+
 def check_zos_network(probes: dict[str, int]) -> Verdict:
     """egress_probe.py exit codes: an outside pod reaches the agent but not the bridge; the agent reaches the
     bridge; the bridge reaches neither the agent nor the API server."""

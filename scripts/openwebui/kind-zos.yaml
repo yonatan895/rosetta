@@ -2,6 +2,7 @@
 # production manifests. acceptance.sh renders @PLACEHOLDERS@ and creates the Secrets before applying.
 #   zos-mock-fixtures            synthetic mock members: OPSNOTE is on the rendered allowlist, HIDDEN is not
 #   kind-kubelet-probes-mcp-ftp  Kind only: kubelet probes come from the node address, which OpenShift's SDN admits without a policy
+#   kind-kubelet-probes-decompiler  the same for the pod of acceptance.sh zos-c
 #   zos-read-client              the Docs-path caller outside the agent, which the bridge's NetworkPolicy
 #                                must refuse; holds the Pipe's two secrets (the z/OS read's and tool
 #                                research's own) and the key it signs a user's groups with, as
@@ -29,6 +30,16 @@ spec:
   ingress:
     - from: [{ipBlock: {cidr: "@NODE_IP@/32"}}]
       ports: [{protocol: TCP, port: 8081}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: kind-kubelet-probes-decompiler, namespace: @APP_NS@}
+spec:
+  podSelector: {matchLabels: {app: rag-decompiler}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ipBlock: {cidr: "@NODE_IP@/32"}}]
+      ports: [{protocol: TCP, port: 8080}]
 ---
 # Default-deny egress admits this pod to the namespace's pods, so a refusal is the bridge's own policy.
 apiVersion: v1

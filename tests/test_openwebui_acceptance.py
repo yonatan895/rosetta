@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.airgap import decompiler_image
 
 from tests.helpers_eval_local import free_port
 
@@ -1385,7 +1386,7 @@ def test_the_openwebui_lane_runs_team_tools_after_the_acceptance_behind_the_gate
     # Only the chart's policies govern the gateway's egress, as for Open WebUI (a namespace-wide allow
     # would be unioned into them and the gateway's blocked probes would prove nothing).
     boundary = steps[_team_step(steps, "Close the network boundary")]["run"]
-    assert "values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]" in boundary
+    assert "values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp, rag-decompiler]" in boundary
 
 
 def test_the_openwebui_lane_runs_zos_read_after_team_tools_behind_the_gate_and_keeps_evidence():
@@ -1393,13 +1394,14 @@ def test_the_openwebui_lane_runs_zos_read_after_team_tools_behind_the_gate_and_k
     team = _team_step(steps, "Team tools acceptance")
     zos = _team_step(steps, "z/OS dataset reads acceptance")
     assert zos == team + 1
-    step = steps[zos]
-    assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
-    assert step["run"].strip().endswith("sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read")
+    for step, phase in ((steps[zos], "zos-read"), (steps[zos + 1], "zos-c")):
+        assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
+        assert step["run"].strip().endswith(f"sh rehearsal-infra/scripts/openwebui/acceptance.sh {phase}")
     evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
-    for item in ("logs/zos-read.json", "logs/apply-zos-bridge.log", "zos-bridge.log"):
+    for item in ("logs/zos-read.json", "logs/apply-zos-bridge.log", "zos-bridge.log", "logs/zos-c.json", "decompiler.log"):
         assert item in evidence
-    assert "/zos/" not in evidence and "render-zos" not in evidence  # the state directory holds the bridge token
+    # The state directories hold the bridge's and the decompiler's token.
+    assert "/zos/" not in evidence and "render-zos" not in evidence and "/zos-c/" not in evidence
 
 
 def test_the_kind_splunk_stand_ins_render_every_placeholder_and_are_restricted():
@@ -1797,7 +1799,8 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', body)))
     docs = _kind_zos()
     kinds = sorted(f"{d['kind']}/{d['metadata']['name']}" for d in docs)
-    assert kinds == ["ConfigMap/zos-mock-fixtures", "NetworkPolicy/kind-kubelet-probes-mcp-ftp", "Pod/zos-read-client"]
+    assert kinds == ["ConfigMap/zos-mock-fixtures", "NetworkPolicy/kind-kubelet-probes-decompiler",
+                     "NetworkPolicy/kind-kubelet-probes-mcp-ftp", "Pod/zos-read-client"]
     pod = next(d for d in docs if d["kind"] == "Pod")
     verdict = checks.check_pod_security(pod)
     assert verdict.ok, verdict.detail
@@ -1830,11 +1833,10 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     probe_turn = acceptance_py[acceptance_py.index("    def stream_probe("):]
     assert '"secret_file": TOOLS_PIPE_SECRET_FILE' in probe_turn[:probe_turn.index("\n    def ", 1)]
     assert pod["spec"]["securityContext"]["runAsGroup"] == 0 and "fsGroup" not in pod["spec"]["securityContext"]
-    probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
-    assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
-    assert probe["spec"]["policyTypes"] == ["Ingress"]
-    assert probe["spec"]["ingress"] == [{"from": [{"ipBlock": {"cidr": "172.18.0.2/32"}}],
-                                         "ports": [{"protocol": "TCP", "port": 8081}]}]
+    probes = [d["spec"] for d in docs if d["kind"] == "NetworkPolicy"]
+    assert probes == [{"podSelector": {"matchLabels": {"app": app}}, "policyTypes": ["Ingress"],
+                       "ingress": [{"from": [{"ipBlock": {"cidr": "172.18.0.2/32"}}], "ports": [{"protocol": "TCP", "port": port}]}]}
+                      for app, port in (("rag-mcp-ftp", 8081), ("rag-decompiler", 8080))]
 
 
 def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_denies_the_other_member(tmp_path):
@@ -1966,6 +1968,37 @@ prepare_state; zos_read
     assert "--patch-file" in (state / "patches.log").read_text()
     rendered_kind = (state / "render" / "zos.yaml").read_text()
     assert "@" not in "".join(line for line in rendered_kind.splitlines() if not line.lstrip().startswith("#"))
+    from rosetta.mcp import bridge, server
+    from rosetta.mcp.mock import mock_session_factory
+
+    # After it, zos-c: the image that the load of the bundle put beside the agent's, and a member that the bridge reads.
+    for name in ("scripts", "tests"):
+        (repo / name).symlink_to(ROOT / name)
+    proc = subprocess.run(["sh", "-c", script.replace("prepare_state; zos_read", "prepare_state; zos_c")], capture_output=True,
+                          text=True, check=False, cwd=tmp_path)
+    assert proc.returncode == 0 and proc.stdout.rstrip().endswith("PHASE zos-c"), proc.stderr
+    applied = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all((state / "zos-c" / "chart.yaml").read_text()) if d}
+    pod = applied["Deployment", "rag-decompiler"]["spec"]["template"]["spec"]
+    assert pod["containers"][0]["image"] == f"kind-registry:5000/rosetta-decompiler:{decompiler_image.tag(ROOT)}"
+    env = {e["name"]: e.get("value") for e in applied["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["MCP_PROGRAM_READER"] == "true" and env["MCP_LIBRARY_ALLOWLIST"] == "LANEZOS.LOAD"
+    volume = json.loads((state / "patched-rag-mcp-ftp.json").read_text())["spec"]["template"]["spec"]["volumes"][0]
+    assert volume["name"] == mock["spec"]["template"]["spec"]["volumes"][0]["name"]
+    for item in volume["configMap"]["items"]:
+        (tmp_path / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(state / "zos-c" / item["key"], tmp_path / item["path"])
+    config = bridge.FTPConfig(host="h", user="u", password="p", transport_mode="plain", plain_ftp_accepted=True, program_reader=True,
+                              library_allowlist=bridge.parse_library_allowlist(["LANEZOS.LOAD"]))
+    read = server._run_tool("zos_program_text", {"library": "LANEZOS.LOAD", "member": "LANEC", "show": "overview"}, config,
+                            mock_session_factory(tmp_path))
+    assert "LANEC: a load module of 16 bytes in 1 sections" in read["content"][0]["text"], read
+
+
+def test_only_the_statement_with_a_check_that_ran_passes_as_c():
+    said = "C of X, made by a decompiler\nChecked against the machine code: no difference\n return *(int *)*param_1 + 3;"
+    assert checks.check_zos_c(said).ok
+    for part in ("made by a decompiler", "+ 3;", "Checked against the machine code: no difference"):
+        assert not checks.check_zos_c(said.replace(part, "")).ok, part
 
 
 def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_prints_it(tmp_path):
