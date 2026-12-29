@@ -63,6 +63,7 @@ FIRST_OF: Final = "of the first {count}, "
 SAME_NAME: Final = "{count} functions of the program have this name, and this is one of them. show c with an offset gives another, show c alone lists them."
 LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
 MORE: Final = "and {count} more"
+MISSING: Final = "The decompiler did not get through the whole program, so functions can be missing here."
 RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
                   "some minutes later.")
 NONE: Final = "There is no C of {target}: {why}."
@@ -162,7 +163,8 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, c
     if one is None:
         lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'], NAME_MAX)}" for f in functions[:FUNCTIONS_MAX]]
         more = [MORE.format(count=in_all - len(lines))] if in_all > len(lines) else []
-        return "\n".join([head, *notes, total, LIST, *lines, *more]), bool(more) or said["truncated"] is True
+        missing = [MISSING] if said["truncated"] is True else []
+        return "\n".join([head, *notes, *missing, total, LIST, *lines, *more]), bool(more or missing)
     begin, length, line, text = int(one["offset"], 16), int(one["length"]), int(one["line"]), str(one["text"])
     place = next(((str(name) or "without a name", begin - at) for name, at, size in order["sections"] if at <= begin < at + size), None)
     top = [head, PLACE.format(name=_word(one["name"], NAME_MAX), length=length, begin=begin,

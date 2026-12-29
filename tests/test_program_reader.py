@@ -1237,7 +1237,7 @@ def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(deco
 
 
 def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with_the_compilers_that_it_names(decompiler: SimpleNamespace) -> None:
-    decompiler.reply = _c_answer(functions=70)
+    decompiler.reply = 200, {**_c_answer(functions=70)[1], "truncated": True}
     old = program_object(2, load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE}))
     new = _FORMAT_4 + ebcdic("5650ZOS   ") + bytes.fromhex("0204 2026001F") + ebcdic(" PASSWORD=ZQ7KEY9J ") + b"password=ZQ7KEY9J\0"
     said = [_call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")[0] for data in (old, new)]
@@ -1245,7 +1245,7 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     assert read_module(bodies[0]).text == read_module(old).text and [len(body) for body in bodies] == [len(old), len(new)]
     assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
     assert "a program object (format 4)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
-    assert "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
+    assert all(program_c.MISSING in text for text in said) and "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
     decompiler.reply = _c_answer(text="x = 1;\n" * 40_000)
     long, result, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="4A")
     assert program_c.CUT in long and len(long) < 140_000 and result["structuredContent"] == {"truncated": True}
