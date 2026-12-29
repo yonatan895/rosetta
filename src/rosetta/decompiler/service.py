@@ -68,8 +68,12 @@ class Place:
 
 
 class Service:
-    def __init__(self, home: Home, folder: Path, limits: dict[str, int], names: dict[str, str], alone: bool) -> None:
-        self.home, self.folder, self.limits, self.names, self.alone = home, folder, limits, names, alone
+    """`budget_s`: the longest that one program may take. `alone`: no other process belongs in this container."""
+
+    tick = 1.0
+
+    def __init__(self, home: Home, folder: Path, budget_s: float, names: dict[str, str], alone: bool) -> None:
+        self.home, self.folder, self.budget_s, self.names, self.alone = home, folder, budget_s, names, alone
         self.changed = threading.Condition()
         self.kept: OrderedDict[str, tuple[float, Result]] = OrderedDict()
         self.now: Result | None = None
@@ -80,7 +84,16 @@ class Service:
         self.ready = False
         self.closing = False
         self.clean()
-        threading.Thread(target=self._work, daemon=True).start()
+        self.worker = threading.Thread(target=self._work, daemon=True)
+        self.worker.start()
+
+    def close(self) -> None:
+        with self.changed:
+            self.closing = True
+            if self.engine:
+                self.engine.end()
+            self.changed.notify_all()
+        self.worker.join(20)
 
     # ---- the one worker
 
@@ -112,22 +125,26 @@ class Service:
             if not self._start():
                 assert self.engine
                 self.engine.end()
-                time.sleep(5)
+                if not self.closing:
+                    time.sleep(5)
                 continue
             with self.changed:
-                self.changed.wait_for(lambda: self.job is not None)
-                assert self.job is not None and self.now and self.engine
+                self.changed.wait_for(lambda: self.job is not None or self.closing)
+                assert self.engine
+                if self.closing or self.engine.dead():  # it died while nobody asked: no program's fault
+                    self.engine.end()
+                    continue
+                assert self.job is not None and self.now
                 r, data, engine = self.now, self.job, self.engine
                 self.job = None
             self._run(engine, r, data)
 
     def _run(self, engine: Engine, r: Result, data: bytes) -> None:
         began, stop = time.monotonic(), threading.Event()
-        budget = self.limits["program_s"] + 2 * self.limits["function_s"] + 60
 
         def watch() -> None:
-            while not stop.wait(1):
-                late, full = time.monotonic() - began > budget, engine.used() > SCRATCH_MAX
+            while not stop.wait(self.tick) and not engine.dead():
+                late, full = time.monotonic() - began > self.budget_s, engine.used() > SCRATCH_MAX
                 if late or full:
                     with self.changed:
                         r.code = r.code or ("timeout" if late else "too_large")
@@ -172,9 +189,20 @@ class Service:
         r = self.now
         return r is not None and r.waiting == 0 and bool(r.functions) and all(i < 0 or i in r.verdicts for i in self.asked)
 
+    @staticmethod
+    def _enough(r: Result, place: Place) -> bool:
+        """What is kept of a program answers this question; else it is taken up again, this function first."""
+        if not r.functions:
+            return True
+        if place.none:
+            return not r.left
+        i = place.of(r)
+        return i < 0 or i in r.verdicts or i in r.texts and not r.left
+
     def _begin(self, key: str, data: bytes, place: Place, until: float) -> Result | None:
         while self.now is not None and self.now.key != key:
             if self._idle() and self.engine:
+                self.now.left = True
                 self.engine.end()
             left = until - time.monotonic()
             if not self.changed.wait(max(0.0, min(1.0, left))) and left <= 0:
@@ -188,8 +216,7 @@ class Service:
         key, until = hashlib.sha256(data).hexdigest(), time.monotonic() + wait
         with self.changed:
             r: Result | None = self.kept.get(key, (0.0, None))[1]
-            i = -1 if r is None or place.none else place.of(r)
-            if r is None or r.functions and not place.none and i >= 0 and i not in r.texts:  # it ended before it came to this function
+            if r is None or not self._enough(r, place):
                 r = self._begin(key, data, place, until)
             del data
             if r is None:
@@ -222,7 +249,8 @@ class Service:
 
     def one(self, r: Result, i: int, text: bool) -> dict[str, Any]:
         (name, at, body), marks = r.functions[i], r.marks(i)
-        v = r.verdicts.get(i) or {"state": "not_checked", "why": ("the limit of time was reached" if r.texts.get(i) else "no text") if r.over else "running", "line": -1}
+        why = "no text" if r.texts.get(i, "") is None else "the limit of time was reached" if r.over else "running"
+        v = r.verdicts.get(i) or {"state": "not_checked", "why": why, "line": -1}
         out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": sum(n for _, n in body),
                "verdict": v["state"], "why": v["why"], "line": v["line"], "marks": marks[:200] if text else len(marks)}
         return {**out, "text": (r.texts[i] or "")[:ANSWER_CHARS]} if text else out
@@ -340,14 +368,14 @@ def main(argv: list[str]) -> int:
     settings.write_text(profile.lines(p))
     home = Home(ROOT, where / "s390x", settings, int(env.get("DECOMPILER_HEAP_MB", "1200")), threads=int(env.get("DECOMPILER_THREADS", "2")))
     Handler.token = token
-    Handler.service = Service(home, folder, profile.limits(p), {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
+    limit = profile.limits(p)
+    Handler.service = Service(home, folder, limit["program_s"] + 2 * limit["function_s"] + 60, {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
     log("start", engine=engine[:16], profile=p["digest"][:16], version=p["version"])
     server = ThreadingHTTPServer(("", int(env.get("DECOMPILER_PORT", "8080"))), Handler)
     server.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     server.serve_forever()
-    if Handler.service.engine:
-        Handler.service.engine.end()
+    Handler.service.close()
     return 0
 
 
