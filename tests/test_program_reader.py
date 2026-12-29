@@ -1246,19 +1246,24 @@ _C_PROGRAM = _made_by("5650ZOS", 2) + _made_by("569623400", 1) + load_module({"Q
 def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(decompiler: SimpleNamespace) -> None:
     remark = ebcdic("PASSWORD=ZQ7KEY9J")
     origin = b"\x08\0\x02\x26\x36\x0c" + bytes([len(remark)]) + remark
-    data = b"\x80" + bytes([len(origin) + 1]) + origin + _C_PROGRAM
+    # A record for a test, and one of text that a later one covers, with a value in each code: nobody sees them in the program.
+    secret = ebcdic("PASSWORD=ZQ7KEY9J ")
+    covered = secret + b" password=ZQ7KEY9J "
+    where = _C_PROGRAM.index(b"\1" + bytes(12))
+    data = b"\x80" + bytes([len(origin) + 1]) + origin + _C_PROGRAM[:where] + b"\x40\0\0" + bytes([len(secret)]) + secret \
+        + b"\1" + bytes(14) + bytes([len(covered)]) + covered + _C_PROGRAM[where:]
     decompiler.reply = _c_answer(verdict="differs", why="another value is stored", line=3, text="int report(void)\n{\n  p = \"PASSWORD=ZQ7\x1b\"\n}\n",
                                  marks=[f"mark {n}" for n in range(5)])
     text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": 40}, show="c", section="QTSTMAIN", offset="a")
     assert "tool=zos_program_text target=QTST.LOAD(QTSTPGM)" in text
     (query, body), = decompiler.seen
     assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 33 and "section" not in query
-    assert ebcdic("ZQ7") not in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
+    assert ebcdic("ZQ7") not in body and b"ZQ7" not in body and b" password=" + 8 * b"\\" in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
     assert result["structuredContent"] == {"truncated": False} and "ZQ7" not in text and "\x1b" not in text
     for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04",
                  "report, 60 bytes from offset 4A on, which is section QTSTMAIN, offset 0 in the section.", "Section QTSTMAIN, offsets in the section; add 4A for",
                  "Lines from 0 to before 3C of 46, all", "\n  0006 CLC ", "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
-                 "3 bytes of this function are hidden", "so 31 bits were assumed", "7 inputs were tried to the end and reached 9 of 10 lines", "FUN_00b00000, count from B00000:", "found in the program: 1; "):
+                 "3 bytes of this function are hidden", "so 31 bits were assumed", "7 inputs were tried to the end and reached 9 of 10 lines", "FUN_00b00000, count from B00000:", "found in the program: 1; ", "1 not checked so far, and not all have"):
         assert 0 < text.index(line) < text.index("int report(void)"), line
     for within, offset, why in ((3, "4A", "no time or room for the instructions; show part with offset 4A gives them"), (40, "FFFF", "reader knows no section there")):
         decompiler.reply = _c_answer(offset=offset, text="int x;")
@@ -1300,17 +1305,17 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     ([], {}, None, None), (["marks"], {}, None, program_c.UNMARKED), (["section"], {"truncated": True}, "a section of the program", None),
     (["relocation", "marks"], {"truncated": True}, "an address inside the program was not set", f"{program_c.WRONG_ADDRESS}\n{program_c.UNMARKED}"),
     # A word that this connector does not know, and an answer that says that something is missing and not what.
-    (["broken_off", "news"], {"truncated": True}, "its analysis broke off in part", None), ([], {"truncated": True}, "its analysis broke off in part", None),
+    (["overlay", "news", "more"], {"truncated": True}, "the program has overlays, which it does not read; its analysis broke off in part", None), ([], {"truncated": True}, "its analysis broke off in part", None),
     ([], {"truncated": True, "functions_total": 2001}, None, None),
 ], ids=["nothing", "marks", "section", "relocation", "unknown", "unsaid", "list-cut"])
 def test_what_the_decompiler_left_out_is_said_with_the_list_and_with_the_c(
     gaps: list[str], more: dict[str, Any], says: str | None, of_c: str | None, decompiler: SimpleNamespace) -> None:
     for shown in {}, {"text": "return 1;"}:
-        decompiler.reply = 200, {**_c_answer(**shown)[1], "gaps": gaps, **more}
+        decompiler.reply = 200, {**_c_answer(**shown)[1], "gaps": gaps, "state": "done", **more}
         text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", **({"offset": "4A"} if shown else {}))
         assert (program_c.MISSING.format(why=says) in text) if says else "left something out" not in text, text
         assert (of_c in text) if of_c and shown else program_c.WRONG_ADDRESS not in text and program_c.UNMARKED not in text, text
-        assert program_c.CUT not in text and (result["structuredContent"]["truncated"] or not more)
+        assert program_c.CUT not in text and "so far" not in text and (result["structuredContent"]["truncated"] or not more)
 
 
 def _named(*products: str) -> bytes:
