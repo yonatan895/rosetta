@@ -144,13 +144,13 @@ public class ZosGoffLoader extends AbstractLibrarySupportLoader {
             int f = r[k] & 255, kind = r[k + 1] >> 4 & 15, action = r[k + 2] >> 1 & 127, size = r[k + 4] & 255; boolean store = (r[k + 2] & 1) != 0; k += 8;
             if ((f & 0x80) == 0) { target = (int) ZosUtil.u32(r, k); k += 4; } if ((f & 0x40) == 0) { place = (int) ZosUtil.u32(r, k); k += 4; }
             if ((f & 0x20) == 0) { offset = ZosUtil.u32(r, k); k += 4; if ((f & 2) != 0) { offset = offset << 32 | ZosUtil.u32(r, k); k += 4; } }
-            Item to = m.items.get(target), at = m.items.get(place); if (to == null || at == null) { n[1]++; continue; } if (at.at < 0) continue; long p = at.at + offset, v; String name = to.name; Item here = to;
+            Item to = m.items.get(target), at = m.items.get(place); if (to == null || at == null) { n[1]++; ZosUtil.leftOut(image.p, "relocation", at == null || at.at < 0 ? 0 : at.at + offset, size); continue; } if (at.at < 0) continue; long p = at.at + offset, v; String name = to.name; Item here = to;
             if (to.type > PR) here = known.get(to.name);
-            if (here == null || here.at < 0) { Address x = to.type > PR ? image.external(to.name) : null; if (x == null) { n[1]++; continue; } v = kind == 7 ? 0 : x.getOffset(); }
+            if (here == null || here.at < 0) { Address x = to.type > PR ? image.external(to.name) : null; if (x == null) { n[1]++; ZosUtil.leftOut(image.p, "relocation", p, size); continue; } v = kind == 7 ? 0 : x.getOffset(); }
             else if (kind == 7) v = here.home == null || here.home.at < 0 ? 0 : here.home.at;
-            else if (kind == 1) v = here.at - statics; else if (kind == 0) v = here.at; else if (kind == 6) { v = here.at - p >> 1; } else { n[1]++; continue; }
-            if (size != 2 && size != 3 && size != 4 && size != 8 || action > 1) { n[1]++; continue; }
-            try { long was = store ? 0 : image.word(p, size); image.word(p, action == 1 ? was - v : was + v, size, name); n[0]++; } catch (Exception e) { n[1]++; }
+            else if (kind == 1) v = here.at - statics; else if (kind == 0) v = here.at; else if (kind == 6) { v = here.at - p >> 1; } else { n[1]++; ZosUtil.leftOut(image.p, "relocation", p, size); continue; }
+            if (size != 2 && size != 3 && size != 4 && size != 8 || action > 1) { n[1]++; ZosUtil.leftOut(image.p, "relocation", p, size); continue; }
+            try { long was = store ? 0 : image.word(p, size); image.word(p, action == 1 ? was - v : was + v, size, name); n[0]++; } catch (Exception e) { n[1]++; ZosUtil.leftOut(image.p, "relocation", p, size); }
         }
     }
 }

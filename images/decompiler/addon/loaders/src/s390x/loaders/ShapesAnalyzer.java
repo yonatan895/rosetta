@@ -29,7 +29,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         List<Function> no = new ArrayList<>(); for (Function f : p.getFunctionManager().getFunctions(set, true)) { ghidra.program.model.mem.MemoryBlock b = p.getMemory().getBlock(f.getEntryPoint()); if (b != null && b.getName().startsWith("C_WSA") && !b.isExecute() && f.getSignatureSource() != SourceType.USER_DEFINED) no.add(f); }
         for (Function f : no) { AddressSetView body = f.getBody(); p.getFunctionManager().removeFunction(f.getEntryPoint()); p.getListing().clearCodeUnits(body.getMinAddress(), body.getMaxAddress(), false); }
         List<Function> fs = new ArrayList<>(); for (Function f : p.getFunctionManager().getFunctions(set, true)) if (!Machine.is(f.getEntryPoint().getOffset()) && !f.isThunk() && !f.isExternal() && p.getMemory().getBlock(f.getEntryPoint()) != null && p.getListing().getInstructionAt(f.getEntryPoint()) != null) fs.add(f);
-        if (!fs.isEmpty()) new Run(p, monitor, log).go(fs); return true;
+        if (!fs.isEmpty()) new Run(p, monitor, log).go(fs); if (!monitor.isCancelled()) p.getOptions("s390x").setString("Remarks", "written"); return true;                  // a program that reads the text sees by this that the pass came to its end
     }
 
     /** a pass that broke off is seen where the reader looks, in front of the function, and in the log */
@@ -57,23 +57,32 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
 
         static final String LOST = "the result and the parameters may be wrong, because the pass that writes them down broke off";
         void go(List<Function> fs) {
+            try { Limit.provoked("all"); } catch (RuntimeException e) { for (Function f : fs) failed(f, "the types, parameters, the result and other remarks may be missing, because the pass that works them out broke off", e); d.dispose(); return; }
             String before = p.getOptions("s390x").getString("Broke off", ""); if (!before.isEmpty()) for (Function f : fs) failed(f, "branches, calls and constants may be missing, because the pass that follows the program broke off (" + before + ")", null);
+            for (String s : p.getOptions("s390x").getString("Left out at", "").split(" ")) {
+                String[] q = s.split("[@+]"); if (q.length != 3) continue; Address a = p.getAddressFactory().getDefaultAddressSpace().getAddress(Long.parseLong(q[1], 16)); AddressSet at = new AddressSet(a, a.add(Math.max(1, Long.parseLong(q[2], 16)) - 1));
+                Set<Function> here = new HashSet<>(); for (AddressIterator i = p.getReferenceManager().getReferenceDestinationIterator(at, true); i.hasNext(); ) for (ghidra.program.model.symbol.Reference r : p.getReferenceManager().getReferencesTo(i.next())) here.add(p.getFunctionManager().getFunctionContaining(r.getFromAddress()));
+                for (Function f : fs) if (f.getBody().intersects(at) || here.contains(f)) failed(f, q[0].equals("overlay") ? "another section of the program lies at the place of this function or of its data (overlay) and is not in this image" : q[0].equals("section") ? "a section of an unknown type to which this function belongs or refers is not in this image" : q[0].equals("text") ? "a part of the text of this function could not be written into the image" : "an address constant of this function was not understood and has the value that it has in the file", null);
+            }
             try {
                 try { VariableStorage o = p.getCompilerSpec().getDefaultCallingConvention().getReturnLocation(Undefined.getUndefinedDataType(word), p); if (o != null && o.isRegisterStorage()) from0 = o.getMinAddress().getOffset(); } catch (Exception x) { /* no such register */ }
                 Register x = p.getRegister("f0"); if (x != null && !hex) for (Function f : fs) readAfter.addAll(new Left(f, x, false).callees);
                 Register general = from0 < 0 ? null : p.getRegister(p.getAddressFactory().getRegisterSpace().getAddress(from0), word); if (general != null) for (Function f : fs) wanted.addAll(new Left(f, general, false).callees);      // the decompiler does not connect the register with a call it takes to be without a result
+                wider(fs); for (Function f : fs) if (wide.contains(f.getEntryPoint())) try { if (Function.UNKNOWN_CALLING_CONVENTION_STRING.equals(f.getCallingConventionName())) f.setCallingConvention(Marks.convention(p, f)); f.setCustomVariableStorage(true); f.setReturn(LongLongDataType.dataType, both(f), SourceType.DEFAULT); if (DEBUG) System.err.println("WIDE " + f.getName() + " " + f.getSignatureSource()); real.put(f, LongLongDataType.dataType); } catch (Exception e) { wide.remove(f.getEntryPoint()); failed(f, "the result has 64 bits in two registers, the text shows one of them", e); } d.flushCache();
                 int done = 0; for (Function f : fs) { if (monitor.isCancelled()) { for (Function g : fs.subList(done, fs.size())) failed(g, "the types, parameters and the result were not worked out, because the analysis was stopped", null); return; } done++; try {
-                    HighFunction h = read(f); if (h == null) { Limit.none(f, "the types, parameters and the result were not worked out, "); continue; } for (int k = 0; k < 3 && (single(f, h) | tables.missing(f, h, d, monitor)); k++) { d.flushCache(); HighFunction again = read(f); if (again == null) break; h = again; } DataType t = h.getFunctionPrototype().getReturnType(), r = t instanceof AbstractFloatDataType ? null : real(f, false, t == null || t instanceof VoidDataType);
+                    Limit.provoked("types"); HighFunction h = read(f); if (h == null) { Limit.none(f, "the types, parameters and the result were not worked out, "); continue; } for (int k = 0; k < 3 && (single(f, h) | tables.missing(f, h, d, monitor)); k++) { d.flushCache(); HighFunction again = read(f); if (again == null) break; h = again; } DataType t = h.getFunctionPrototype().getReturnType(), r = t instanceof AbstractFloatDataType ? null : real(f, false, t == null || t instanceof VoidDataType);
                     if (r != null) {
                         // what the number is made of was not read before: the parameters are looked for again
                         real.put(f, r); boolean own = f.getSignatureSource() == SourceType.DEFAULT; if (Function.UNKNOWN_CALLING_CONVENTION_STRING.equals(f.getCallingConventionName())) f.setCallingConvention(p.getCompilerSpec().getDefaultCallingConvention().getName()); f.setReturnType(r, SourceType.ANALYSIS); d.flushCache(); HighFunction again = read(f);
                         if (own && again != null) { f.updateFunction(null, new ReturnParameterImpl(r, f.getCallingConvention().getReturnLocation(r, p), p), inputs(f, again), FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.ANALYSIS); d.flushCache(); again = read(f); } if (again != null) h = again;
                     }
-                    uses(f, h); signature(f, h); } catch (Exception e) { failed(f, "the types, parameters and the result were not worked out, because the pass that reads their use broke off", e); } }
-                for (Map.Entry<Address, int[]> e : statics.entrySet()) variable(e.getKey(), e.getValue());
+                    uses(f, h); signature(f, h); } catch (Exception | StackOverflowError e) { failed(f, "the types, parameters and the result were not worked out, because the pass that reads their use broke off", e); } }
+                try { Limit.provoked("variables"); for (Map.Entry<Address, int[]> e : statics.entrySet()) variable(e.getKey(), e.getValue()); } catch (RuntimeException | StackOverflowError e) { for (Function f : fs) failed(f, "variables outside of the functions may have no type or a wrong one, because the pass that finds it broke off", e); }
                 d.flushCache();
-                results(fs); new Marks(p, d, monitor, (f, h) -> uses(f, h) | refit(f, h)).go(fs);
-            } catch (RuntimeException e) { for (Function f : fs) failed(f, "the types, parameters and the result may be missing, because the pass that works them out broke off", e); } finally { d.dispose(); }
+                try { Limit.provoked("results"); results(fs); } catch (RuntimeException | StackOverflowError e) { for (Function f : fs) failed(f, LOST, e); }
+                for (Function f : maybe) if (!wide.contains(f.getEntryPoint())) f.setComment((f.getComment() == null ? "" : f.getComment() + "\n") + Marks.CHECK + "register 0 has a value at the end that nothing here reads; if the result has 64 bits, that is its right half");
+                new Marks(p, d, monitor, (f, h) -> uses(f, h) | refit(f, h)).go(fs);
+            } catch (RuntimeException | StackOverflowError e) { for (Function f : fs) failed(f, "the types, parameters, the result and other remarks may be missing, because the pass that works them out broke off", e); } finally { d.dispose(); }
         }
 
         /** the registers for parameters whose value on entry a function reads, in the order of the calling convention */
@@ -161,9 +170,11 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
             try { f.addLocalVariable(at < 0 && at + t.getLength() > 0 ? new LocalVariableImpl(null, 0, t, new VariableStorage(p, new Varnode(p.getAddressFactory().getStackSpace().getAddress(at), t.getLength())), p) : new LocalVariableImpl(null, t, (int) at, p), SourceType.ANALYSIS); return true; }
             catch (Exception e) { failed(f, "the variable at " + (at < 0 ? "-" : "") + "0x" + Long.toHexString(Math.abs(at)) + " in the stack frame has " + t.getLength() + " bytes, but stands here in parts", e); return false; }
         }
+        /** a member function of a class has the linkage of all others here */
+        private String linkage(HighFunction h) { String s = h.getFunctionPrototype().getModelName(); return "__thiscall".equals(s) ? p.getCompilerSpec().getDefaultCallingConvention().getName() : s; }
         /** a call through a pointer: the decompiler guesses its arguments. A register for parameters that was set on the straight way to the call and is read by nobody is one */
         boolean pointers(Function f, HighFunction h) {
-            boolean changed = guessed(f, h); if (word != 8 || !"__xplink".equals(h.getFunctionPrototype().getModelName())) { if (changed) d.flushCache(); return changed; }
+            boolean changed = guessed(f, h); if (word != 8 || !"__xplink".equals(linkage(h))) { if (changed) d.flushCache(); return changed; }
             for (Iterator<PcodeOpAST> it = h.getPcodeOps(); it.hasNext(); ) {
                 PcodeOpAST o = it.next(); if (o.getOpcode() != PcodeOp.CALLIND) continue; Address call = o.getSeqnum().getTarget(); int have = o.getNumInputs() - 1; if (have >= 3 || asked.contains(call)) continue;
                 boolean real = false; for (int k = 1; k <= have; k++) real |= o.getInput(k).getHigh() != null && o.getInput(k).getHigh().getDataType() instanceof AbstractFloatDataType; if (real) continue;
@@ -174,6 +185,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
                     for (Object x : i.getResultObjects()) { int k = parameter(x); if (k > 0 && !done[k]) { done[k] = true; if (!read[k]) n = Math.max(n, k); else object |= k == 1; } }
                     for (Object x : i.getInputObjects()) { int k = parameter(x); if (k > 0 && !done[k]) read[k] = true; }
                 }
+                if (n == 0 && have == 0) { Arguments.Ready ready = Arguments.at(p, f, call, "__xplink"); if (ready.real() == 0) n = Math.min(3, ready.count()); } if (DEBUG) System.err.println("POINTER " + call + " have " + have + " n " + n + " " + object);
                 if (n == 0 && have == 0 && object) { n = 1; Marks.mark(p, call, "register 1 has this value here; whether it is an argument is not certain"); } if (n <= have) continue; asked.add(call);
                 try {
                     FunctionDefinitionDataType d = new FunctionDefinitionDataType("call_" + call, p.getDataTypeManager()); ParameterDefinition[] a = new ParameterDefinition[n]; for (int k = 0; k < n; k++) a[k] = new ParameterDefinitionImpl(null, Undefined.getUndefinedDataType(8), null);
@@ -229,7 +241,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         /** XPLINK, 64 bits: the caller keeps 8 bytes for each parameter in a register. Code that is not optimised puts the whole register there and reads the end of it, as long as the parameter is: that end becomes a number of its own, with its sign */
         private Set<Long> homes = Set.of(); private final Map<String, DataType> homeTypes = new HashMap<>();        // by function and register
         boolean home(Function f, HighFunction h, Map<Long, Varnode> away) {
-            homes = new HashSet<>(); if (word != 8 || !"__xplink".equals(h.getFunctionPrototype().getModelName())) return false; boolean changed = false;
+            homes = new HashSet<>(); if (word != 8 || !"__xplink".equals(linkage(h))) return false; boolean changed = false;
             for (int k = 0; k < 3; k++) {
                 long at = 2176 + 8 * k, register = p.getRegister("r" + (k + 1)).getOffset(); boolean stored = false, whole = false; int n = 0, signed = 0, unsigned = 0; List<Varnode> ends = new ArrayList<>();
                 for (Iterator<PcodeOpAST> it = h.getPcodeOps(); it.hasNext() && !whole; ) {
@@ -263,7 +275,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         }
         /** variables in the stack frame; one that is read but written nowhere, behind one whose address went to another function, is a part of that one */
         boolean frame(Function f, HighFunction h, Map<Long, Varnode> away) throws Exception {
-            flows(h); long top = "__xplink".equals(h.getFunctionPrototype().getModelName()) ? 2048 : 0;           // the frame ends where that of the caller begins
+            flows(h); long top = "__xplink".equals(linkage(h)) ? 2048 : 0;           // the frame ends where that of the caller begins
             boolean changed = false; List<HighSymbol> own = new ArrayList<>(); Iterator<HighSymbol> it = h.getLocalSymbolMap().getSymbols();
             while (it.hasNext()) { HighSymbol s = it.next(); if (!s.isParameter() && s.getStorage().isStackStorage() && !s.isTypeLocked() && !homes.contains(s.getStorage().getStackOffset() & ~7L)) own.add(s); }
             own.sort(Comparator.comparingLong(s -> s.getStorage().getStackOffset()));
@@ -358,7 +370,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
                 if (!fr && n < 4 && s.isRegisterStorage()) { s = new VariableStorage(p, new Varnode(s.getMinAddress().getNewAddress(s.getMinAddress().getOffset() / word * word + word - 4), 4)); t = t instanceof AbstractIntegerDataType u && u.isSigned() ? IntegerDataType.dataType : UnsignedIntegerDataType.dataType; n = 4; }      // the caller spreads a short number over the register: a function that cuts it again gets more than that
                 par.add(new ParameterImpl("param_" + (k + 1), t, s, p, SourceType.DEFAULT));
             }
-            if (!given) par = order(par);
+            if (!given) par = joined(f, h, order(par));
             if (fp >= 3 && gp >= 4) return;                                                                     // saves all the registers that can hold parameters: any number of them
             if (more) variable.add(f); DataType r = q.getReturnType(); boolean none = r instanceof VoidDataType || r == null; DataType real = this.real.get(f); if (real != null) { back.put(f, real); pars.put(f, given ? null : par); return; } boolean part = !none && r.getLength() < Math.min(4, word); back.put(f, none || part ? null : result(f, h, r)); if (none || part) last.put(f, new HashSet<>()); if (part) wanted.add(f.getEntryPoint());         // a part of the register: what the rest holds is seen when the whole is asked for
             pars.put(f, given ? null : par); if (given) { DataType[] w = new DataType[m.getNumParams()]; for (int k = 0; k < w.length && k < f.getParameterCount(); k++) if (f.getParameter(k).getSource() != SourceType.USER_DEFINED && Undefined.isUndefined(f.getParameter(k).getDataType()) && f.getParameter(k).getLength() == 8) { HighSymbol x = m.getParamSymbol(k); w[k] = x.getStorage().isStackStorage() ? shorter(x, x.getStorage().size()) : null; if (w[k] == null) w[k] = narrow(x); } smaller.put(f, w); }
@@ -442,6 +454,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         void set(Function f, DataType r) throws Exception {
             List<Parameter> par = pars.get(f); if (Function.UNKNOWN_CALLING_CONVENTION_STRING.equals(f.getCallingConventionName())) f.setCallingConvention(p.getCompilerSpec().getDefaultCallingConvention().getName());
             if (par == null) { DataType[] w = smaller.remove(f); for (int k = 0; w != null && k < w.length; k++) if (w[k] != null) f.getParameter(k).setDataType(w[k], SourceType.ANALYSIS); f.setReturnType(r, SourceType.ANALYSIS); return; }
+            if (wide.contains(f.getEntryPoint())) { f.updateFunction(null, new ReturnParameterImpl(r, both(f), p), par, FunctionUpdateType.CUSTOM_STORAGE, true, SourceType.ANALYSIS); return; }
             List<Parameter> plain = new ArrayList<>(); for (Parameter x : par) plain.add(new ParameterImpl(x.getName(), x.getDataType(), p, SourceType.DEFAULT));
             f.updateFunction(null, new ReturnParameterImpl(r, p), plain, FunctionUpdateType.DYNAMIC_STORAGE_FORMAL_PARAMS, true, SourceType.ANALYSIS); boolean same = f.getParameterCount() == par.size();
             for (int k = 0; same && k < par.size(); k++) same = f.getParameter(k).getVariableStorage().equals(par.get(k).getVariableStorage());
@@ -487,7 +500,7 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
         long from0 = -1;                                                                                                       // where the result register stands
         /** what a function leaves in a register at its end */
         class Left {
-            boolean only, always; int size; final Set<Address> callees = new HashSet<>();                                      // set for nobody here; set on every way to the end; functions after whose call the register is read
+            boolean only, always, every, plain; int size; final Set<Address> callees = new HashSet<>();                                      // set for nobody here; set on every way to the end; functions after whose call the register is read
             /** "handed": what a called function gives back in the register counts as set here */
             Left(Function f, Register x, boolean handed) {
                 long at = x.getOffset(); List<Instruction> l = new ArrayList<>(); Map<Address, Integer> where = new HashMap<>(); for (Instruction i : p.getListing().getInstructions(f.getBody(), true)) { where.put(i.getAddress(), l.size()); l.add(i); }
@@ -495,24 +508,85 @@ public class ShapesAnalyzer extends AbstractAnalyzer {
                 for (int k = 0; k < n; k++) {
                     Instruction i = l.get(k); ghidra.program.model.symbol.FlowType t = i.getFlowType(); List<Integer> to = new ArrayList<>(); call[k] = t.isCall(); if (i.getFallThrough() != null && where.containsKey(i.getFallThrough())) to.add(where.get(i.getFallThrough()));
                     for (Address a : i.getFlows()) if (Machine.is(a.getOffset())) call[k] = false;
-                    if (call[k]) { if (handed) for (Address a : i.getFlows()) { Function g = p.getFunctionManager().getFunctionAt(a); if (g != null && g.getReturnType() instanceof AbstractFloatDataType) { sets[k] = true; width[k] = g.getReturnType().getLength(); } } }
+                    if (call[k]) { if (handed) for (Address a : i.getFlows()) { Function g = p.getFunctionManager().getFunctionAt(a); if (g != null && g.getReturnType() instanceof AbstractFloatDataType) { sets[k] = true; width[k] = g.getReturnType().getLength(); } else if (wide.contains(a) && at < 0x80) { sets[k] = true; width[k] = 4; } } }
                     else {
                         for (Address a : i.getFlows()) if (where.containsKey(a)) to.add(where.get(a)); else if (!Machine.is(a.getOffset())) reads[k] = true;
-                        for (PcodeOp o : i.getPcode()) { for (Varnode v : o.getInputs()) if (v.isRegister() && v.getOffset() < at + 8 && v.getOffset() + v.getSize() > at && !sets[k]) reads[k] = true; Varnode w = o.getOutput(); if (w != null && w.isRegister() && w.getOffset() < at + x.getNumBytes() && w.getOffset() + w.getSize() > at) { sets[k] = true; width[k] = w.getSize(); moved |= o.getOpcode() == PcodeOp.COPY && o.getInput(0).isRegister() && o.getInput(0).getOffset() < 0x80; } if (o.getOpcode() == PcodeOp.STORE && o.getInput(2).isRegister() && o.getInput(2).getOffset() == at) kept[k] = true; }
+                        boolean zero = CLEARS.contains(i.getMnemonicString()) && i.getRegister(0) != null && i.getRegister(0).equals(i.getRegister(1)) || i.getMnemonicString().matches("ICY?") && Arrays.stream(i.getOpObjects(1)).noneMatch(q -> q instanceof Register b && b.getBaseRegister().getOffset() == (at & ~7L)); for (PcodeOp o : i.getPcode()) { for (Varnode v : o.getInputs()) if (!zero && v.isRegister() && v.getOffset() < at + 8 && v.getOffset() + v.getSize() > at && !sets[k]) reads[k] = true; Varnode w = o.getOutput(); if (w != null && w.isRegister() && w.getOffset() < at + x.getNumBytes() && w.getOffset() + w.getSize() > at) { sets[k] = true; width[k] = w.getSize(); moved |= o.getOpcode() == PcodeOp.COPY && o.getInput(0).isRegister() && o.getInput(0).getOffset() < 0x80; } if (o.getOpcode() == PcodeOp.STORE && o.getInput(2).isRegister() && o.getInput(2).getOffset() == at) kept[k] = true; }
                     }
-                    end[k] = t.isTerminal() && !t.isCall(); any |= sets[k]; next[k] = to.stream().mapToInt(Integer::intValue).toArray();
+                    end[k] = !t.isCall() && (t.isTerminal() || t.isJump() && t.isComputed() && i.getFlows().length == 0); any |= sets[k]; next[k] = to.stream().mapToInt(Integer::intValue).toArray();
                 }
                 boolean[] own = new boolean[n], all = new boolean[n], sure = new boolean[n], after = new boolean[n]; Arrays.fill(sure, true);         // read later here; or by a caller; set on every way from the start; read after a call
                 for (boolean go = true; go; ) { go = false; for (int k = n - 1; k >= 0; k--) {
                     boolean a = false, b = end[k], c = false; for (int q : next[k]) { a |= own[q]; b |= all[q]; c |= after[q]; } boolean s = sets[k] || call[k], r = reads[k] || call[k]; a = r || !s && a; b = r || !s && b; c = reads[k] || !s && c;
                     if (a != own[k] || b != all[k] || c != after[k]) { own[k] = a; all[k] = b; after[k] = c; go = true; } } }
-                for (int k = 0; k < n; k++) { boolean a = false, b = end[k], c = false; for (int q : next[k]) { a |= own[q]; b |= all[q]; c |= after[q]; } if (sets[k] && !a && b) { only = true; size = Math.max(size, width[k]); } if (call[k] && c) for (Address q : l.get(k).getFlows()) callees.add(q); }
+                for (int k = 0; k < n; k++) { boolean a = false, b = end[k], c = false; for (int q : next[k]) { a |= own[q]; b |= all[q]; c |= after[q]; } if (sets[k] && !a && b) { only = true; plain |= call[k] || deliberate(l.get(k)); size = Math.max(size, width[k]); } if (call[k] && c) for (Address q : l.get(k).getFlows()) callees.add(q); }
                 boolean[] in = new boolean[n]; Arrays.fill(in, true); Integer first = where.get(start); if (first == null || !any) { always = false; return; } in[first] = false;
                 for (boolean go = true; go; ) { go = false; for (int k = 0; k < n; k++) { boolean o = sets[k] || in[k] && !call[k]; for (int q : next[k]) if (in[q] && !o) { in[q] = false; go = true; } } }
+                if (at < 0x80) {                                                                                            // a function that nobody describes may have set it
+                    boolean[] on = new boolean[n], may = new boolean[n]; Arrays.fill(on, true); on[first] = false; for (int k = 0; k < n; k++) if (call[k]) { may[k] = true; for (Address q : l.get(k).getFlows()) { Function g = p.getFunctionManager().getFunctionAt(q); may[k] &= g == null || Runtime.unknown(g); } }
+                    for (boolean go = true; go; ) { go = false; for (int k = 0; k < n; k++) { boolean o = sets[k] || may[k] || on[k] && !call[k]; for (int q : next[k]) if (on[q] && !o) { on[q] = false; go = true; } } }
+                    every = true; for (int k = 0; k < n; k++) if (end[k]) every &= sets[k] || on[k];
+                }
                 always = true; boolean ends = false; for (int k = 0; k < n; k++) if (end[k]) { ends = true; always &= sets[k] || in[k]; } boolean[] out = new boolean[n]; for (boolean go = true; go; ) { go = false; for (int k = n - 1; k >= 0; k--) { boolean b = end[k]; for (int q : next[k]) b |= out[q] && !sets[q] && !call[q]; if (b != out[k]) { out[k] = b; go = true; } } } for (int k = 0; k < n; k++) if (kept[k] && out[k]) moved = true;       // the way to the end is free after k
-                always &= ends && !moved;                                                                          // a place to keep a general register, or a number on its way into storage: no result if (size == 0 && always) for (int k = 0; k < n; k++) if (sets[k]) size = Math.max(size, width[k]);
+                every &= ends; always &= ends && !moved;                                                                          // a place to keep a general register, or a number on its way into storage: no result if (size == 0 && always) for (int k = 0; k < n; k++) if (sets[k]) size = Math.max(size, width[k]);
             }
         }
+        /** not an instruction that fills the register beside another one, or only to set the condition code */
+        private boolean deliberate(Instruction i) {
+            if (BESIDE.contains(i.getMnemonicString()) || i.getMnemonicString().equals("LR") && i.getRegister(1) != null && i.getRegister(1).getBaseRegister().getName().startsWith("r13")) return false; boolean sets = false; for (PcodeOp o : i.getPcode()) sets |= condition(o.getOutput()); if (!sets) return true;
+            Instruction n = i.getNext(); for (int k = 0; k < 6 && n != null; k++, n = n.getNext()) { if (n.getFlowType().isJump() && n.getFlowType().isConditional()) return false; boolean again = false; for (PcodeOp o : n.getPcode()) { for (Varnode v : o.getInputs()) if (!again && condition(v)) return false; again |= condition(o.getOutput()); } if (again || !n.hasFallthrough()) return true; } return true;
+        }
+        /** with the same register twice these make a zero and do not read it; IC puts a byte into what is left there */
+        private static final Set<String> CLEARS = Set.of("SR", "SLR", "XR", "SGR", "SLGR", "XGR");
+        private boolean condition(Varnode v) { Register r = v == null || !v.isRegister() ? null : p.getRegister(v.getAddress(), v.getSize()); return r != null && r.getName().startsWith("CC"); }
+        /** the left half of a register of 64 bits is put into the left register of the result right before the end, and the right register is that one: one number of 64 bits */
+        private boolean divided(Function f, Register l, Register r) {
+            for (Instruction i : p.getListing().getInstructions(f.getBody(), true)) {
+                String m = i.getMnemonicString(); boolean s = m.equals("SRLG") && i.getNumOperands() == 3; if (!s && !m.startsWith("RISBG")) continue; if (!same(i, 0, l) || !same(i, 1, r)) continue;
+                if (s ? !(i.getOpObjects(2).length == 1 && i.getScalar(2) != null && i.getScalar(2).getUnsignedValue() == 32) : !(number(i, 2) == 32 && (number(i, 3) & 63) == 63 && (m.endsWith("Z") || (number(i, 3) & 128) != 0) && number(i, 4) == 32)) continue;
+                Instruction n = i; for (int k = 0; k < 24; k++) { ghidra.program.model.symbol.FlowType t = n.getFlowType(); if (t.isTerminal() || t.isJump() && t.isComputed() && n.getFlows().length == 0) return true; if (t.isCall() || t.isConditional()) break; n = p.getListing().getInstructionAt(t.isJump() ? n.getFlows()[0] : n.getMaxAddress().add(1)); if (n == null) break; boolean set = false; for (Object x : n.getResultObjects()) if (x instanceof Register q) set |= q.getBaseRegister().equals(l.getBaseRegister()) || q.getBaseRegister().equals(r.getBaseRegister()); if (set) break; }
+            }
+            return false;
+        }
+        private static long number(Instruction i, int k) { return k < i.getNumOperands() && i.getScalar(k) != null ? i.getScalar(k).getUnsignedValue() : -1; }
+        private static boolean same(Instruction i, int k, Register r) { return i.getRegister(k) != null && i.getRegister(k).getBaseRegister().equals(r.getBaseRegister()); }
+        private static final Set<String> BESIDE = Set.of("D", "DR", "DL", "DLR", "M", "MR", "MFY", "ML", "MLR", "DSG", "DSGR", "DSGF", "DSGFR", "DLG", "DLGR", "MLG", "MLGR", "TRT", "TRTR", "TRTE", "MVCL", "MVCLE", "MVCLU", "CLCL", "CLCLE", "CLCLU", "MVST", "CLST", "SRST", "CUSE", "CKSM", "CFC", "BCT", "BCTR", "BRCT", "BXH", "BXLE", "BRXH", "BRXLE", "LTR", "LT", "ICM");
+
+        // ------------------------------------------------------------ numbers of 64 bits in 31-bit programs
+        /** functions that give back 64 bits in two registers */
+        final Set<Address> wide = new HashSet<>(); private final Set<Function> maybe = new HashSet<>();
+        /** the register with the other half of such a result: its left one with XPLINK, else the right one; null where there is none */
+        private Register second(Function f) { String c = Marks.convention(p, f); return word != 4 ? null : p.getRegister(c.equals("__xplink") ? "r2" : c.equals("__le") ? "r0" : c.equals("default") ? "r3" : "none"); }
+        private Register half(Function f, boolean left) { boolean le = Marks.convention(p, f).equals("__le"); return p.getRegister(left ? le ? "r15" : "r2" : le ? "r0" : "r3"); }
+        private VariableStorage both(Function f) throws Exception { return new VariableStorage(p, half(f, true), half(f, false)); }
+        /** the second register is set on every way to the end and nobody here reads it: a caller does, or the instruction would not be there */
+        private void wider(List<Function> fs) {
+            if (word != 4) return; Set<Address> read = new HashSet<>(); Map<Function, Register> of = new LinkedHashMap<>();
+            for (Function f : fs) { Register r = second(f); if (r == null) continue; Set<Address> q = new Left(f, r, false).callees; if (DEBUG && !q.isEmpty()) System.err.println("SECOND " + f.getName() + " reads it after " + q); read.addAll(q); if (open(f)) of.put(f, r); }
+            for (boolean go = true; go; ) { go = false; for (Map.Entry<Function, Register> e : of.entrySet()) { Function f = e.getKey(); if (wide.contains(f.getEntryPoint())) continue; Left x = new Left(f, e.getValue(), true); boolean le = Marks.convention(p, f).equals("__le"); if (le && x.every && x.only && x.plain && !read.contains(f.getEntryPoint())) maybe.add(f);        // no program says that this linkage uses register 0 for the right half: a caller has to show it
+                if (x.every && (!le && x.only && x.plain || read.contains(f.getEntryPoint()) || divided(f, half(f, true), half(f, false)))) { go |= wide.add(f.getEntryPoint()); if (DEBUG) System.err.println("WIDE " + f.getName() + " " + x.only + " " + x.plain + " " + read.contains(f.getEntryPoint())); } } }
+        }
+        /** two registers for parameters that the function puts together to one number */
+        private List<Parameter> joined(Function f, HighFunction h, List<Parameter> l) throws Exception {
+            if (word != 4) return l; List<Address> r = new ArrayList<>(); for (VariableStorage s : f.getCallingConvention() == null ? p.getCompilerSpec().getDefaultCallingConvention().getPotentialInputRegisterStorage(p) : f.getCallingConvention().getPotentialInputRegisterStorage(p)) if (s.getRegister() != null && s.getRegister().getName().startsWith("r")) r.add(s.getMinAddress());
+            TreeMap<Integer, DataType> two = new TreeMap<>();
+            for (Iterator<PcodeOpAST> i = h.getPcodeOps(); i.hasNext(); ) {
+                PcodeOpAST o = i.next(); int c = o.getOpcode(), a = -1, b = -1; if (o.getOutput() == null || o.getOutput().getSize() != 8) continue; Varnode x = o.getInput(0), y = o.getNumInputs() > 1 ? o.getInput(1) : null;
+                if (c == PcodeOp.PIECE && x.getSize() == 4) { a = entry(r, x); b = entry(r, y); } else if (c == PcodeOp.INT_OR || c == PcodeOp.INT_ADD || c == PcodeOp.INT_XOR) { a = left(r, x); b = right(r, y); if (a < 0 || b < 0) { a = left(r, y); b = right(r, x); } }
+                if (a < 0 || b != a + 1 || two.containsKey(a - 1) || two.containsKey(b)) continue; int[] e = new int[3]; sign(o.getOutput(), e, new HashSet<>()); two.merge(a, e[0] > 0 || e[1] == 0 ? LongLongDataType.dataType : UnsignedLongLongDataType.dataType, (u, v) -> u instanceof LongLongDataType ? u : v);
+            }
+            if (two.isEmpty()) return l; Parameter[] at = new Parameter[r.size()]; List<Parameter> rest = new ArrayList<>(), out = new ArrayList<>(); int last = two.lastKey() + 1; for (Parameter q : l) { int k = r.indexOf(q.getVariableStorage().getMinAddress()); if (k < 0) rest.add(q); else { at[k] = q; last = Math.max(last, k); } }
+            for (int k = 0; k <= last; k++) { DataType t = two.get(k); String n = "param_" + (out.size() + 1); if (t != null) { out.add(new ParameterImpl(n, t, new VariableStorage(p, new Varnode(r.get(k), 4), new Varnode(r.get(k + 1), 4)), p, SourceType.DEFAULT)); k++; } else out.add(new ParameterImpl(n, at[k] == null ? Undefined.getUndefinedDataType(4) : at[k].getDataType(), at[k] == null ? new VariableStorage(p, new Varnode(r.get(k), 4)) : at[k].getVariableStorage(), p, SourceType.DEFAULT)); }
+            for (Parameter q : rest) out.add(new ParameterImpl("param_" + (out.size() + 1), q.getDataType(), q.getVariableStorage(), p, SourceType.DEFAULT)); return out;
+        }
+        /** which of these registers has this value on entry, or -1; a register of 64 bits counts by its right half */
+        private int entry(List<Address> r, Varnode v) {
+            for (int k = 0; k < 6; k++) { if (v.isInput()) return !v.isRegister() ? -1 : r.indexOf(v.getSize() == 8 ? v.getAddress().add(4) : v.getAddress()); PcodeOp o = v.getDef(); if (o == null) return -1; int c = o.getOpcode(); if (c != PcodeOp.COPY && c != PcodeOp.CAST && !(c == PcodeOp.SUBPIECE && o.getInput(1).getOffset() == 0 && v.getSize() == 4)) return -1; v = o.getInput(0); }
+            return -1;
+        }
+        private int left(List<Address> r, Varnode v) { PcodeOp o = v == null ? null : v.getDef(); if (o == null || o.getOpcode() != PcodeOp.INT_LEFT || !o.getInput(1).isConstant() || o.getInput(1).getOffset() != 32) return -1; PcodeOp q = o.getInput(0).getDef(); return entry(r, q != null && (q.getOpcode() == PcodeOp.INT_ZEXT || q.getOpcode() == PcodeOp.INT_SEXT) ? q.getInput(0) : o.getInput(0)); }
+        private int right(List<Address> r, Varnode v) { PcodeOp o = v == null ? null : v.getDef(); if (o == null) return -1; return o.getOpcode() == PcodeOp.INT_AND && o.getInput(1).isConstant() && o.getInput(1).getOffset() == 0xffffffffL || o.getOpcode() == PcodeOp.INT_ZEXT && o.getInput(0).getSize() == 4 ? entry(r, o.getInput(0)) : -1; }
+
         final Map<Function, DataType> real = new HashMap<>(); final Set<Address> readAfter = new HashSet<>(); static final String REAL = "f0 holds this number at the end; nothing here shows that a caller takes it as the result";
         /** a floating point number as the result, or null */
         DataType real(Function f, boolean handed, boolean nothing) {

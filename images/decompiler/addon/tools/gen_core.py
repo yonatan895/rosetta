@@ -69,6 +69,7 @@ execute rc np
 strlen rp# s
 stpcpy rp$ ss
 strcmp rc ss
+first_difference rp# ss
 """.strip().split("\n")
 F = {l.split()[0]: "0x%X" % (0xF0000000 + 16 * i) for i, l in enumerate(FN)}
 COND = {1: ("O", "CC3"), 2: ("H", "CC2"), 3: ("NLE", "!CC01"), 4: ("L", "CC1"), 5: ("NHE", "!CC02"), 6: ("LH", "!CC03"), 7: ("NE", "!CC0"), 8: ("E", "CC0"), 9: ("NLH", "CC03"), 10: ("HE", "CC02"), 11: ("NL", "!CC1"), 12: ("LE", "CC01"), 13: ("NH", "!CC2"), 14: ("NO", "!CC3")}

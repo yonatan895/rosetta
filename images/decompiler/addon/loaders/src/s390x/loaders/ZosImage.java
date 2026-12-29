@@ -47,7 +47,7 @@ final class ZosImage {
         try {
             byte[] was = new byte[size], b = new byte[size]; mem.getBytes(at(a), was); for (int k = size - 1; k >= 0; k--, v >>= 8) b[k] = (byte) v;
             mem.setBytes(at(a), b); p.getRelocationTable().add(at(a), Relocation.Status.APPLIED, 0, new long[0], was, name);
-        } catch (Exception e) { log.appendMsg("relocation at " + Long.toHexString(a) + ": " + e.getMessage()); }
+        } catch (Exception e) { log.appendMsg("relocation at " + Long.toHexString(a) + ": " + e.getMessage()); ZosUtil.leftOut(p, "relocation", a, size); }
     }
 
     void label(long a, String name) { if (name != null && !name.isBlank()) try { p.getSymbolTable().createLabel(at(a), name.replace(' ', '_'), SourceType.IMPORTED); } catch (Exception e) { log.appendMsg("name " + name + ": " + e.getMessage()); } }

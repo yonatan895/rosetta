@@ -108,7 +108,7 @@ final class Native implements Cpu.Watch {
         while (true) {
             long pc = c.pc; if (depth > 0 && pc == frames.peek().back && pc >= stop && pc < stop + 16) { Frame q = frames.pop(); if (--depth == 0) { finish(q); fresh = 0; } }
             if (depth == 0 && pc != f.entry && targets.contains(pc) && pc != after) { Program.Fn g = p.at.get(pc); if (g != null && f.in(pc) && !g.block.equals("EXTERNAL") && (site(prev, pc) || !shown(pc))) { after = pc; tail(prev, pc, g); continue; } } after = -1; prev = pc;
-            if (pc >= stop && pc < stop + 16) { log.end = depth > 0 ? Log.CUT : Log.RETURN; if (depth > 0) log.cut = "a subroutine leaves the function"; log.dead = (fresh >> result() & 1) != 0 ? by[result()] : 0; if (depth == 0 && f.result != null && !"void".equals(f.result.type())) used.add(by[result()]); return; }
+            if (pc >= stop && pc < stop + 16) { log.end = depth > 0 ? Log.CUT : Log.RETURN; if (depth > 0) log.cut = "a subroutine leaves the function"; log.dead = (fresh >> result() & 1) != 0 ? by[result()] : 0; log.half = 0; if (depth == 0 && second() >= 0 && (fresh >> second() & 1) != 0 && PUT.matcher(info(by[second()]).name).matches()) log.half = by[second()]; if (depth == 0 && f.result != null && !"void".equals(f.result.type())) used.add(by[result()]); return; }
             if (depth > 0 && pc == frames.peek().back) { Frame q = frames.pop(); if (--depth == 0) { finish(q); fresh = 0; } }
             if (++log.steps > limit) throw new Fault(Fault.LIMIT, 0, 0, "too many steps"); Info q = info(pc); if (depth == 0) { int i = (int) ((pc - low) >> 1); if (i >= 0) covered.set(i); }
             Log.Event e = null; if (q.shown != null && depth == 0) { e = event(Log.SYSTEM, pc, q.shown.entry, q.shown); c.m.journal = new ArrayList<>(); }
@@ -166,7 +166,7 @@ final class Native implements Cpu.Watch {
     private boolean away(Info i, long a) { long raw = c.fetch(a); return raw >>> 40 == 0x07 && (raw >>> 36 & 15) == 15 && (raw >>> 32 & 15) != w.linkRegister && (raw >>> 32 & 15) != 0; }
     boolean reads(Program.Fn g, int x, boolean told) {
         if (told) for (Program.Var v : g.params) for (Program.Place q : v.places()) if (q.register() == x) return true; Boolean known = reads.get(g.entry * 16 + x); if (known != null) return known; boolean r = g.body.isEmpty(), done = false;
-        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null) { r = done = true; break; } if ((i.reads >> x & 1) != 0 && idle(i, a, x)) done = true; else if ((i.reads >> x & 1) != 0 && !(i.name.startsWith("STM") && w.spRegister == 15)) r = done = true; else if ((i.writes >> x & 1) != 0 || i.link >= 0 && x < 4 && w.spRegister == 4) done = true; if (!done && away(i, a)) r = done = true; a += i.length; } } catch (Fault e) { r = true; } reads.put(g.entry * 16 + x, r); return r;
+        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null) { r = done = true; break; } if (x == 2 && i.name.equals("TRT")) { done = true; break; } if ((i.reads >> x & 1) != 0 && idle(i, a, x)) done = true; else if ((i.reads >> x & 1) != 0 && !(i.name.startsWith("STM") && w.spRegister == 15)) r = done = true; else if ((i.writes >> x & 1) != 0 || i.link >= 0 && x < 4 && w.spRegister == 4) done = true; if (!done && away(i, a)) r = done = true; a += i.length; } } catch (Fault e) { r = true; } reads.put(g.entry * 16 + x, r); return r;
     }
     private final Map<Long, Long> words = new HashMap<>();
     /** the words of its parameter list that a function reads, as bits: register 1 points to it, and whatever that is copied to */
@@ -180,19 +180,23 @@ final class Native implements Cpu.Watch {
             at &= ~i.writes; a += i.length; if (at == 0) break; } } catch (Fault e) { /* what is known so far */ } words.put(g.entry, r); return r;
     }
     /** the instruction takes the register only because it works on a pair or on a part of it, as compilers write it when the old content does not matter */
-    private boolean idle(Info i, long a, int x) { long raw = c.fetch(a); return (i.name.equals("IILF") || i.name.equals("IIHF")) && Cpu.f(raw, 36) == x || x == 2 && i.name.equals("TRT") || (i.name.equals("IC") || i.name.equals("ICY")) && Cpu.f(raw, 36) == x && Cpu.f(raw, 28) != x && Cpu.f(raw, 32) != x || i.name.startsWith("RISB") && Cpu.f(raw, 36) == x && Cpu.f(raw, 32) != x || (i.name.startsWith("SRD") || i.name.startsWith("SLD")) && (Cpu.f(raw, 36) | 1) == x && (x & 1) == 1; }
+    private boolean idle(Info i, long a, int x) { long raw = c.fetch(a); return (i.name.equals("IILF") || i.name.equals("IIHF")) && Cpu.f(raw, 36) == x || (i.name.equals("IC") || i.name.equals("ICY")) && Cpu.f(raw, 36) == x && Cpu.f(raw, 28) != x && Cpu.f(raw, 32) != x || i.name.startsWith("RISB") && Cpu.f(raw, 36) == x && Cpu.f(raw, 32) != x || (i.name.startsWith("SRD") || i.name.startsWith("SLD")) && (Cpu.f(raw, 36) | 1) == x && (x & 1) == 1; }
     /** the registers in which arguments go */
     int passing() { return w.spRegister == 15 ? 0x3c : w.spRegister == 4 ? 0xe : 0; }
     /** whether a function works with the content of this register before anything else is put there; only keeping it does not count */
     boolean takes(Program.Fn g, int x) {
         long k = g.entry * 16 + x + (1L << 60); Boolean known = reads.get(k); if (known != null) return known; boolean r = false, done = false; int m = 1 << x;
-        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null || i.name.equals("?") || i.link >= 0) { done = true; break; } if ((i.reads & m) != 0) { if (idle(i, a, x)) { done = true; break; } if (!i.name.startsWith("ST")) { r = done = true; break; } long raw = c.fetch(a); if ((i.reads & m) != 0 && (raw >>> 40 == 0x90 || raw >>> 40 == 0xEB) && Cpu.f(raw, 28) != x) { done = true; break; } r = done = true; break; } if ((i.writes & m) != 0 || i.name.startsWith("B") && !i.name.startsWith("BR") || i.name.startsWith("BR")) { done = true; break; } a += i.length; } } catch (Fault e) { r = false; } reads.put(k, r); return r;
+        try { for (long[] b : g.body) for (long a = b[0]; a < b[0] + b[1] && !done; ) { Info i = info(a); if (i.name == null || i.name.equals("?") || i.link >= 0 || x == 2 && i.name.equals("TRT")) { done = true; break; } if ((i.reads & m) != 0) { if (idle(i, a, x)) { done = true; break; } if (!i.name.startsWith("ST")) { r = done = true; break; } long raw = c.fetch(a); if ((i.reads & m) != 0 && (raw >>> 40 == 0x90 || raw >>> 40 == 0xEB) && Cpu.f(raw, 28) != x) { done = true; break; } r = done = true; break; } if ((i.writes & m) != 0 || i.name.startsWith("B") && !i.name.startsWith("BR") || i.name.startsWith("BR")) { done = true; break; } a += i.length; } } catch (Fault e) { r = false; } reads.put(k, r); return r;
     }
     private final Map<Long, Boolean> reads = new HashMap<>();
     /** whether the callers use the result of this function: 1 one does, 0 nobody known does, -1 there are no callers to ask */
     int wanted(Program.Fn f) {
         int n = -1, x = result(); for (Program.Fn g : p.functions) for (Program.Call o : g.ops) if (o.target() == f.entry) { n = Math.max(n, 0); try { long a = o.site() + info(o.site()).length; for (int k = 0; k < 16; k++) { Info i = info(a); if (i.name == null || i.link >= 0) break; if ((i.reads >> x & 1) != 0) return 1; if ((i.writes >> x & 1) != 0 || i.name.startsWith("BR") || i.name.equals("BC") && (c.fetch(a) >>> 36 & 15) == 15) break; a += i.length; } } catch (Fault e) { /* no code there */ } } return n;
     }
+    /** 31 bits: the register with the other half of a result of 64 bits; -1 where nothing says that there is one */
+    int second() { return w.slot != 4 ? -1 : w.spRegister == 15 ? 3 : w.spRegister == 4 ? 2 : -1; }
+    /** instructions that put a value into a register for its own sake, not beside another one and not to compare */
+    private static final java.util.regex.Pattern PUT = java.util.regex.Pattern.compile("L[RGHAYF]?|L[GHAYF][RYIFH]*|LL.*|S[RL][LA][GK]?|RISB.*|MS.*");
     int result() { return w.spRegister == 15 ? 2 : w.spRegister == 4 ? 3 : 15; }
 
     private Log.Event event(int kind, long site, long target, Program.Fn g) {

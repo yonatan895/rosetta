@@ -15,5 +15,5 @@ final class Log {
         /** the k-th word of the parameters in storage */
         long word(int k) { return k < list.length ? list[k] : 0; }
     }
-    final List<Event> events = new ArrayList<>(); int end; Fault fault; final long[] r = new long[16], f = new long[16]; Mem m; int steps; long dead, on = -1; String cut;          // dead: the instruction that wrote the register of the result last, where nobody used the value before the end
+    final List<Event> events = new ArrayList<>(); int end; Fault fault; final long[] r = new long[16], f = new long[16]; Mem m; int steps; long dead, half, on = -1; String cut;          // dead: the instruction that wrote the register of the result last, where nobody used the value before the end
 }

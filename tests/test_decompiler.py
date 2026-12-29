@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -44,7 +45,7 @@ say(event="phase", name="load", ms=1)
 while "until" in do and not os.path.exists(do["until"]): time.sleep(0.005)
 say(event="phase", name="analysis", ms=1)
 f = do["functions"]
-say(event="functions", compiled="s390x zos", lost=do.get("lost", ""), base=0x2A300000, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, size if isinstance(size, list) else [[at, size]]] for n, at, size, _, _ in f])
+say(event="functions", compiled="s390x zos", gaps=do.get("gaps", []), base=0x2A300000, sections=[["CODE", 0, 4096], ["MORE", 4096, 4096]], list=[[n, at, size if isinstance(size, list) else [[at, size]]] for n, at, size, _, _ in f])
 def one(i):
     say(event="text", i=i, text=f[i][3], code=f[i][4])
     while "judge" in do and not os.path.exists(do["judge"]): time.sleep(0.005)
@@ -258,14 +259,21 @@ def test_function_without_a_text_is_told_with_its_reason(client, said, status, c
     c, body = client(), program(functions=[F[0], ["slow", 64, 16, None, said]])
     assert c.ask(body, function="slow") == (status, {"error": code, "engine": "e", "profile": "p"})
     [one, none] = c.finished(body)[1]["functions"]
-    assert (one["why"], none["verdict"], none["why"].startswith("no text: "), why in none["why"]) == ("", "not_checked", True, True)
+    assert (one["why"], none["verdict"], none["why"].startswith("no text: "), why in none["why"]) == ("", "not_checked", True, True)  # the connector tells it by these words
 
 
-@pytest.mark.parametrize(("lost", "status", "code"), [("", 404, "not_found"), ("timeout", 504, "timeout"), ("damaged", 422, "damaged")])
-def test_function_is_denied_only_when_the_whole_program_was_looked_at(client, lost, status, code):
-    c, body = client(), program(lost=lost)
+@pytest.mark.parametrize(("gaps", "status", "code", "cut"), [([], 404, "not_found", False), (["marks", "time"], 504, "timeout", True), (["relocation", "section"], 422, "damaged", True), (["marks"], 404, "not_found", False)])
+def test_function_is_denied_only_when_the_whole_program_was_looked_at(client, gaps, status, code, cut):
+    c, body = client(), program(gaps=gaps)
     assert c.ask(body, function="PAYROLL") == (status, {"error": code, "engine": "e", "profile": "p"})
-    assert c.ask(body, function="main")[1]["truncated"] is bool(lost)
+    a = c.ask(body, function="main")[1]
+    assert (a["truncated"], a["gaps"]) == (cut, gaps[::-1])  # in the order of the list in the docs
+
+
+def test_every_word_for_a_gap_stands_in_the_docs_in_its_order():
+    said = re.findall(r"^\| `(\w+)` \| (yes|no) \|", (REPO / "docs/decompiler.md").read_text(), re.MULTILINE)
+    assert said == [(g, "no" if g == "marks" else "yes") for g in engines.GAPS]
+    assert {g for g in engines.GAPS if engines.Result(gaps=[g]).lost} == {g for g, missing in said if missing == "yes"}
 
 
 @pytest.mark.parametrize(("status", "why"), [(3, "storage"), (134, "failed")])
@@ -476,7 +484,7 @@ def bench(tmp_path, monkeypatch):
 
     def judged(home, data):
         words = dict(x.split(":") for x in (home.module / "words").read_text().split() if ":" in x)
-        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))], early="died" in words, lost="timeout" if "late" in words else "")
+        r = engines.Result(functions=[(n, i, [(i, 1)]) for i, n in enumerate(("f", "g"))], early="died" in words, gaps=["time"] if "late" in words else [])
         for i, (n, _, _) in enumerate(r.functions):
             state, _, mark = words.get(n, "agrees").partition("+")
             r.texts[i], r.verdicts[i] = "/* CHECK: x */" if mark else "x", {"state": state, "why": "", "line": -1}

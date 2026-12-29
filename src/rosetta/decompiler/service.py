@@ -307,7 +307,7 @@ class Service:
 
     def listed(self, r: Result, i: int | None, assumed: bool) -> tuple[int, dict[str, Any]]:
         order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])
-        return 200, {"language": "C", "compiler": r.compiled, "base": f"{r.base:X}", "mode_assumed": assumed, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
+        return 200, {"language": "C", "compiler": r.compiled, "base": f"{r.base:X}", "mode_assumed": assumed, "gaps": r.gaps, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
                      "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or r.lost != "" or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
                      "checked": checked(r), "state": "done" if r.over else "running", **self.names}
 
