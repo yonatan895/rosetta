@@ -1233,7 +1233,7 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     assert read_module(bodies[0]).text == read_module(old).text and [len(body) for body in bodies] == [len(old), len(new)]
     assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
     assert "a program object (format 4)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
-    assert "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it." in said[0]
+    assert "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
     overview, _, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over)
     assert "was not read: it is a program object of format 4" in overview and "show c gives its functions as C" in overview
 

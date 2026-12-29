@@ -25,8 +25,10 @@
    once, so other reads keep their threads.
 7. **Its failure is a sentence.** Each code of the service has fixed words of ours, and so has silence. Neither the readiness of the connector nor another read depends on it.
 8. **Tuned before, strict after.** A workbench, the same image started by hand, changes a profile, checks it and seals it only when nothing was lost. A site names the profile by its digest;
-   the service refuses any other. Nothing of it can be changed by a request.
-9. **The image is ours and named by its sources.** The tag is a digest of what the image is built from, so it stays the same over releases that do not change it, and a transfer may leave it out.
+   the service refuses any other. Nothing of it can be changed by a request. The checker, the regression programs and the seal are no part of a profile: who tunes cannot loosen the rule that
+   judges the result. Java code of the add-on changes only with a release.
+9. **One Java process for one program,** never used again. What a hostile or damaged program did to it ends with it, together with its folder.
+10. **The image is ours and named by its sources.** The tag is a digest of what the image is built from, so it stays the same over releases that do not change it, and a transfer may leave it out.
 
 *Refused:* Ghidra in the connector (Java and foreign programs beside the z/OS password); a tool of its own (a longer prompt, two tools for one program); a store of results (it would outlive
 the right to read); C++ class names, PL/I, assembler and COBOL through it, for now.

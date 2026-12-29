@@ -137,7 +137,7 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     out = [HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])]
     counted = Counter(str(f["verdict"]) for f in functions)
     total = COUNTS.format(total=int(said["functions_total"]), counts=", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
-                          so_far="" if said["state"] == "done" else " so far, for the check goes on")
+                          so_far="" if said["state"] == "done" else " so far, and not all have been looked at yet")
     notes = [MODE] if said["mode_assumed"] is True else []
     if one is None:
         lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'])}" for f in functions[:FUNCTIONS_MAX]]
