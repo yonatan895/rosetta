@@ -2346,7 +2346,7 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
 # The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
 _TOOL_TEXTS_SHA256 = {
     "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
-    "dataset_lines": "a738796b735cc686", "job_status": "0eee7d7428884385", "jes_spool_read": "3fe6a46b42a53756",
+    "dataset_lines": "a738796b735cc686", "job_status": "6ca27081c2978cb4", "jes_spool_read": "3fe6a46b42a53756",
     "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
     "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb", "search_code": "3671e6907752f07c",
     "list_repository_tree": "6675a79ae3533554", "list_pipelines": "cbdd04e13a980346", "list_pipeline_jobs": "66756ca2ea414ab4",
@@ -4884,6 +4884,7 @@ def _job_ask(tool: str, **args: object) -> str:
 @pytest.mark.parametrize(("tool", "args", "target", "commands"), [
     ("job_status", {"job_id": "JOB00123"}, "JOB00123", ["LIST JOB00123"]),
     ("job_status", {"job_name": "PAYROLL", "owner": "READER"}, "PAYROLL/READER", ["LIST"]),
+    ("job_status", {"job_name": "PAYROLL"}, "PAYROLL", ["LIST"]),  # a job that runs, or never started, has no other way to its number
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}, "JOB00123(JESMSGLG)",
      ["LIST JOB00123", "RETR JOB00123.2"]),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESYSMSG"}, "JOB00123(JESYSMSG)",
@@ -4927,7 +4928,7 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("job_status", {"job_id": "job00123"}), ("job_status", {"job_id": "JOB0012"}),
     ("job_status", {"job_id": "JOB00123*"}), ("job_status", {"job_id": "JOB００123"}),
     ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
-    ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
+    ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAY*"}), ("job_status", {"owner": "READER"}),
     ("job_status", {}),  # would list every job
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
@@ -4960,6 +4961,8 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
     ("Did the payroll job post?", [_job_ask("jes_spool_read", job_id="JOB04799", ddname="JESMSGLG")], 1, [],
      "invalid_arguments"),
     ("Did QBMPAY5 end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER")], 1, [], "invalid_arguments"),
+    ("Did QBMPAY5 end?", [_job_ask("job_status", job_name="QBMPAY5"), '{"done": true}'], 1, [("job_status", "QBMPAY5", 1)], "model_done"),
+    ("Did the payroll job post?", [_job_ask("job_status", job_name="QBMPAY5")], 1, [], "invalid_arguments"),
     ("Did the payroll job post?", [_ask("PAY.JOB04788"), _job_ask("job_status", job_id="JOB04788")], 1,
      [("dataset_read", "PAY.JOB04788", 1)], "invalid_arguments"),
     ("Did QBMPAY5 of QBMOPER end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER"),
@@ -4967,7 +4970,7 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
 ], ids=["named-in-query-any-case", "a-log-of-a-number-above-99999", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
-        "a-log-of-a-job-named-nowhere", "name-named-owner-not", "named-only-by-a-reads-target",
+        "a-log-of-a-job-named-nowhere", "name-named-owner-not", "name-alone", "name-alone-named-nowhere", "named-only-by-a-reads-target",
         "named-by-a-status-to-the-zos-ceiling"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
     searched: str, replies: list[str], per_step: int, calls: list, stop: str,

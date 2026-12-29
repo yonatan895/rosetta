@@ -703,8 +703,8 @@ def test_job_status_exact_target_and_prefix_allowlist_guardrails() -> None:
     fake = FakeFTP()
     fake.jes_lines = list(JES_FIXTURE)
     for cfg, asked, code in (
-        ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"),
-        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
+        ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"), ({}, {"job_name": "PAY*"}, "invalid_params:"),
+        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name
         ({"jes_jobname_prefixes": (), "jes_owner_prefixes": ()}, {"job_id": "JOB00123"}, "denied:"),
     ):
         refused = bridge.job_status(_jes(fake, **cfg), **asked)

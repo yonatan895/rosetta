@@ -48,7 +48,8 @@
      `splunk_context` is unchanged; observations are a sibling block, never a
      replacement.
   2. **First supported operation: `job_status`.** One exact `JOBnnnnn` or `Jnnnnnnn` id per
-     request (`job_name` + `owner` only when both are exact). A wildcard or
+     request (`job_name` + `owner` only when both are exact; since ADR-0012's
+     amendment of 2026-12-29, proposed, also an exact `job_name` alone). A wildcard or
      unfiltered listing is forbidden. It is the only operation approved to
      reach an answer prompt. `dataset_read`, `uss_read` and `jes_spool_read`
      stay in the code allowlist (closed set of four, mirrored by client,

@@ -4929,3 +4929,11 @@ Nothing is removed from the extension surface.
 - The model also reads whether the last run ended otherwise than those before it.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 A job is found by its name alone
+
+- `job_status` no longer needs the owner beside the job name. So a chat also finds a job that still runs or never started. What may be
+  listed does not change: [your lists, where you keep them, and z/OS](adr/0012-zos-dataset-read-pilot.md) decide.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.

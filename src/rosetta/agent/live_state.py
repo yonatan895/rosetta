@@ -1031,14 +1031,15 @@ def _exact(pattern: re.Pattern[str], value: object) -> bool:
 
 
 def job_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
-    """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or by its exact name and owner,
-    `NAME/OWNER`."""
+    """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or of the jobs with one exact name,
+    `NAME`, or with one name and owner, `NAME/OWNER`."""
     if set(args) == {"job_id"} and _exact(_EXACT_JOB_ID_RE, args["job_id"]):
         return SourceRead("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
-    if set(args) != {"job_name", "owner"} or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
+    if set(args) not in ({"job_name"}, {"job_name", "owner"}) or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
         return None
-    name = f"{args['job_name']}/{args['owner']}"
-    return SourceRead("job_status", name, {"job_name": args["job_name"], "owner": args["owner"]}, name)
+    sent = {key: args[key] for key in ("job_name", "owner") if key in args}
+    name = "/".join(sent.values())
+    return SourceRead("job_status", name, sent, name)
 
 
 def spool_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:

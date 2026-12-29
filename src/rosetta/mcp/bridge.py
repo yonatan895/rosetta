@@ -1465,8 +1465,8 @@ def _check_job_status_policy(
         if owner is not None and owner != ""
         else None
     )
-    if clean_id is None and not (clean_name and clean_owner):
-        raise _InvalidParamsError("job_status requires an exact job_id or exact job_name + owner")
+    if clean_id is None and not clean_name:
+        raise _InvalidParamsError("job_status requires an exact job_id or an exact job_name")
     if JOBS in config.security_product_decides:
         return clean_name, clean_owner, clean_id
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
@@ -2057,7 +2057,7 @@ def job_status(
         if listing.filters_not_set and not matched_any_target:
             raise JobFiltersNotSet("the job filters were not confirmed")
         filters_not_set = () if clean_id else listing.filters_not_set
-        target_label = clean_id or f"{clean_name}/{clean_owner}"
+        target_label = clean_id or (f"{clean_name}/{clean_owner}" if clean_owner else clean_name)
         # Counts only. `truncated` tells the agent that this list proves no absence.
         left_out = {
             name: value

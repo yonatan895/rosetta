@@ -1460,7 +1460,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `member_list` (proposed) | the members of one library | `library`, optionally `prefix` |
 | `dataset_list` | the names of the data sets that fit a pattern | `pattern`: the first qualifier written out, then `*`, `%` or `**` |
 | `dataset_lines` | the lines of one data set that hold a text, or its lines from a number on | `dataset` with `find` (1 to 3 texts of 2 to 64 characters), `from_line`, or both |
-| `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name and owner | `job_id`, or `job_name` and `owner` |
+| `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name | `job_id`, or `job_name`, optionally with `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`), `section`, `offset`, `bytes_at_psw` |
 | `zos_program_map` (proposed) | [which programs one calls](#program-map), and those call; or [what one step of a job runs](#step-map) | `library`, `member`, optionally `libraries`, up to 8; or `job`, optionally `step` |
@@ -2400,7 +2400,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `member_list` (proposed) | one `LIST` of the library's entry and, when it is on disk, one of its members |
 | `dataset_list` | one `LIST` of the pattern, after z/OS confirmed that it recalls and mounts nothing; else none |
 | `dataset_lines` | one `RETR`, looked through while it arrives and broken off when no more is needed |
-| `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name and owner |
+| `job_status` (proposed for tool research) | one `LIST` of jobs, by id or by name, optionally of one owner |
 | `jes_spool_read` (proposed for tool research) | one `LIST` of the job, then one `RETR` of one of its files |
 | `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
 | `zos_program_map` (proposed) | one `LIST` of each library's entry and one of its members, then one binary `RETR` for each program; for a step also one `RETR` for each member of JCL |
