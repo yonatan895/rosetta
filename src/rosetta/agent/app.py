@@ -1413,6 +1413,8 @@ async def _attach_tool_research(
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
+    said = tuple(message.content for message in core_input.messages or [] if message.role == "user")
+
     async def read(asked: SourceRead, step: int, timeout_s: float) -> Observation:
         if (asked.tool not in catalogue or SOURCE_TOOLS.get(asked.tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
@@ -1430,8 +1432,8 @@ async def _attach_tool_research(
         with use_span(owner.span, end_on_exit=False) if SOURCE_TOOLS[asked.tool] == "zos" else contextlib.nullcontext():
             return await live_reads.read_live(
                 settings, live_reads.LiveClients(zowe_mcp, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas), asked, tag,
-                request_id=request.state.request_id, step=step, timeout_s=timeout_s, max_chars=PLAN_OBSERVATION_CHARS,
-                investigation=start is not None)
+                said=said or ("\n".join(core_input.searched_texts),), request_id=request.state.request_id, step=step, timeout_s=timeout_s,
+                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None)
 
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
@@ -1456,7 +1458,6 @@ async def _attach_tool_research(
         finally:
             audit_call(request.state.request_id, tag, "manuals", "manuals_search", step=step, degraded=degraded)
 
-    said = tuple(message.content for message in core_input.messages or [] if message.role == "user")
     if start is not None:
         ledger, core_input.report = await run_investigation(
             start, emit=emit, searched=core_input.searched_texts, hits=core_input.hits or [],

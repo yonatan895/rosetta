@@ -520,7 +520,7 @@ class Guidance:
             meant: tuple[System, ...] = tuple(one for one in turn.site.systems if one.name in turn.systems)
             self._why = "named" if turn.why in ("library", "only") else turn.why
         else:
-            meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+            meant, self._why = self.map.meant(said) if self.map else ((), "unclear")
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(names_apart(said[-1]).upper())
@@ -552,19 +552,6 @@ class Guidance:
                 self._wanted.append(name)
 
     # ---- the site map ----
-
-    @staticmethod
-    def _meant(site: SiteMap, said: Sequence[str]) -> tuple[tuple[System, ...], str]:
-        """The systems the turn is about and why: those the question names, else those of the user's
-        last message that names any (an answer or an excerpt never decides), else the site's default.
-        None when that message seems to name a system the map does not have, or without a default."""
-        for back, text in enumerate(reversed(said)):
-            if named := site.named_systems((text,)):
-                return named, "earlier" if back else "named"
-            if site.seems_unknown((text,)):
-                return (), "unknown"
-        default = site.default()
-        return ((default,), "default") if default else ((), "unclear")
 
     def systems(self) -> tuple[System, ...]:
         return self._systems

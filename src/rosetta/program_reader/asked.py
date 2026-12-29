@@ -48,9 +48,10 @@ _STEP: Final = re.compile(rf"{MVS_MEMBER}(?:\.{MVS_MEMBER})?")
 
 @dataclass(frozen=True, slots=True)
 class SiteFacts:
-    """What the agent adds of the site map for the one system that is read, never the model: system symbols, procedure libraries and
+    """What the agent adds of the site map for the one `system` that is read, never the model: system symbols, procedure libraries and
     libraries of the link list in search order, and by load library those that hold the sources of its programs."""
 
+    system: str = ""
     symbols: Mapping[str, str] = field(default_factory=dict)
     procedures: tuple[str, ...] = ()
     link: tuple[str, ...] = ()
@@ -71,13 +72,13 @@ class MapAsked:
 
 
 def _site(given: Any) -> SiteFacts | None:
-    if not isinstance(given, dict) or not set(given) <= {"symbols", "procedures", "link", "sources"}:
+    if not isinstance(given, dict) or not set(given) <= {"system", "symbols", "procedures", "link", "sources"}:
         return None
-    symbols, sources = given.get("symbols", {}), given.get("sources", {})
+    system, symbols, sources = given.get("system", ""), given.get("symbols", {}), given.get("sources", {})
     lists = [given.get("procedures", []), given.get("link", []), *(sources.values() if isinstance(sources, dict) else [None])]
-    if not isinstance(symbols, dict) or not all(isinstance(one, list) and all(isinstance(name, str) for name in one) for one in lists):
+    if not isinstance(system, str) or not isinstance(symbols, dict) or not all(isinstance(one, list) and all(isinstance(name, str) for name in one) for one in lists):
         return None
-    return SiteFacts({str(name): str(text) for name, text in symbols.items()}, tuple(lists[0]), tuple(lists[1]),
+    return SiteFacts(system, {str(name): str(text) for name, text in symbols.items()}, tuple(lists[0]), tuple(lists[1]),
                      {library: tuple(names) for library, names in sources.items()})
 
 

@@ -110,13 +110,14 @@ async def start_splunk_offers(settings: Settings, gateway: SplunkGateway) -> tup
 
 
 async def read_live(
-    settings: Settings, clients: LiveClients, asked: SourceRead, tag: str, *, request_id: str, step: int, timeout_s: float,
-    max_chars: int, investigation: bool = False,
+    settings: Settings, clients: LiveClients, asked: SourceRead, tag: str, *, said: Sequence[str], request_id: str, step: int,
+    timeout_s: float, max_chars: int, investigation: bool = False,
 ) -> Observation:
-    """One checked read of a tool that the caller offered to a user who may use its source, audited with the user's tag."""
+    """One checked read of a tool that the caller offered to a user who may use its source, audited with the user's tag. "said" are the
+    user's own messages, oldest first."""
     kind, source = TOOLS[asked.tool].kind, SOURCE_TOOLS[asked.tool]
     if asked.tool == MAP_TOOL and "job" in asked.sent:  # the connector has no site map, and the model does not write what it says
-        asked = replace(asked, sent={**asked.sent, "site": for_step(settings.site_map(), bare(asked.system), asked.sent["job"])})
+        asked = replace(asked, sent={**asked.sent, "site": for_step(settings.site_map(), bare(asked.system), said, asked.sent["job"])})
     if kind is not None and issubclass(kind, ZosObservation):
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is

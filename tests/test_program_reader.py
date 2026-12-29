@@ -946,6 +946,13 @@ _NOT_GIVEN = "z/OS did not give it: for example it does not exist, or the z/OS u
      {"libraries": [LIBRARY, OTHER], "attributes": {OTHER: dataclasses.replace(LOAD, dsorg="PO-E")}},
      ("2. QTSTB in QTST.OTHER, called by 1 ?.", "CALL QTSTA, left open, at MAIN+000A ? -> 1",
       "CALL QTSTC, left open, at MAIN+0010 ? -> not followed: it is a program object of format 4; only formats 1 and 2 are read"), ["QTSTA", "QTSTB", "QTSTC"]),
+    # By another name of it: where that one enters it only a program object says, and only for a name that stands at its place.
+    ({"QTSTA": _caller("INNER", "QTSTOLD"), f"{OTHER}(QTSTB)": program_object(1, _TWO_WAYS, names={"QTSTB": 0, "INNER": 0x2C, "QTSTOLD": 0})},
+     {"libraries": [OTHER], "listings": {OTHER: MemberListing("load", (MemberRow("QTSTB"), MemberRow("INNER", alias_of="QTSTB"), MemberRow("QTSTOLD", alias_of="QTSTB")), 3, 0, False)}},
+     ("CALL INNER, left open, at MAIN+000A ? -> 2, an alias of QTSTB, entered at INNER\n",
+      "CALL QTSTOLD, left open, at MAIN+0010 ? -> 2, an alias of QTSTB, which can have an entry of its own\n", "2. QTSTB in QTST.OTHER, called by 1 ?, 2 ?. Sections: MAIN, INNER\n"), ["QTSTA", "QTSTB"]),
+    ({"INNER": program_object(1, _TWO_WAYS, names={"QTSTB": 0, "INNER": 0x2C})}, {"member": "INNER"},
+     ("1. INNER in QTST.LOAD, an alias of QTSTB, entered at INNER, called by 1 ?. Sections: MAIN, INNER\n",), ["INNER"]),
     ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "attributes": {OTHER: DatasetAttributes("migrated")}},
      ("Not searched: QTST.OTHER, it is not on disk, or its entry does not say so.",), ["QTSTA"]),
     ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "attributes": {OTHER: dataclasses.replace(LOAD, recfm="FB")}},
@@ -975,7 +982,7 @@ _NOT_GIVEN = "z/OS did not give it: for example it does not exist, or the z/OS u
     ({"QTSTA": _caller("QTSTB", "QTSTC", "GONE"), f"{OTHER}(QTSTB)": _caller("QTSTC", "GONE"), f"{OTHER}(QTSTC)": _caller("QTSTB", "NOWHERE"), "GONE": OSError("gone")}, {"libraries": [LIBRARY, OTHER], "cut": True},
      ("2. QTSTB in QTST.OTHER, called by 1 ?, 3 ?.", "3. QTSTC in QTST.OTHER, called by 1 ?, 2 ?.", "CALL QTSTC, left open, at MAIN+000A ? -> 3", "CALL GONE, left open, at MAIN+0010 ? -> not followed: the read failed",
       "CALL NOWHERE, left open, at MAIN+0010 ? -> not followed: not in the libraries searched\n"), ["QTSTA", "QTSTB", "QTSTC"]),
-], ids=["loop", "order", "not-there", "cut-directory", "unread-rows", "no-answer", "question-refused", "refused-now", "not-permitted", "program-object", "not-on-disk", "no-library", "no-program", "too-large", "limit", "link", "failed-transfer", "broken-session", "no-time", "address-and-name", "name-alone", "run-time-name", "run-time-routine", "place-without-a-name", "known-already"])
+], ids=["loop", "order", "not-there", "cut-directory", "unread-rows", "no-answer", "question-refused", "refused-now", "not-permitted", "program-object", "alias", "asked-by-alias", "not-on-disk", "no-library", "no-program", "too-large", "limit", "link", "failed-transfer", "broken-session", "no-time", "address-and-name", "name-alone", "run-time-name", "run-time-routine", "place-without-a-name", "known-already"])
 def test_a_map_reads_each_program_once_and_says_why_it_stops(programs: dict[str, bytes | Exception], how: dict[str, Any], said: tuple[str, ...], read: list[str], monkeypatch, _in_this_process) -> None:
     monkeypatch.setattr(program_text, "MEMBER_MAX_BYTES", 2000)
     monkeypatch.setattr(program_map, "PROGRAMS_MAX", how.get("most", 20))

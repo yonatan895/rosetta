@@ -186,10 +186,12 @@ _READS_M = f"//P1 EXEC PGM=X\n{_DD}&A..CNTL(M)\n"
     # The first library that has the name; with two JCLLIB statements the order is not known.
     (f"{_LIB}//S EXEC P\n", {"PROD.A(P)": "x", "PROD.B(P)": "x"}, ["PROD.A(P)"], ("PROD.A(P)", "read", "")),
     (f"{_LIB}// JCLLIB ORDER=PROD.C\n//S EXEC P\n", {}, [], ("P", "not_followed", "order")),
+    # A null statement ends the job: what stands behind it is not used, up to the next JOB.
+    (f"{_STEP}{_DD}ONE.CNTL(M)\n//\n//S EXEC P\n{_DD}TWO.CNTL(M)\n", {}, ["ONE.CNTL(M)"], ("S", "not_followed", "ended")),
 ], ids=["own-by-symbol", "own-quoted", "system-symbol", "system-symbol-lost-include", "same-proc", "same-set", "same-exec",
         "twice-exec", "twice-proc", "twice-set", "nested-exec-value", "nested-default", "set-ends", "two-values", "override-nested",
         "include-override", "include-override-lost", "override-no-data-set", "override-empty", "if-include-set", "quoted", "null-value",
-        "two-libraries", "two-jcllibs"])
+        "two-libraries", "two-jcllibs", "null-statement"])
 def test_a_name_is_what_the_jcl_rules_make_of_it_or_is_not_followed(job, members, sent, last):
     """MVS JCL Reference, "Procedures and symbols": a name that is read is the one the job uses."""
     made, result = _run({JOB: "//J JOB 1\n" + job, "*": "x", **members}, site=SITE)

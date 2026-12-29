@@ -137,6 +137,18 @@ class SiteMap:
             return self.systems[0]
         return next((one for one in self.systems if one.name == self.default_system), None)
 
+    def meant(self, said: Sequence[str]) -> tuple[tuple[System, ...], str]:
+        """The systems that the user's messages are about, oldest first, and why: those the last one names,
+        else those of the last before it that names any (an answer or an excerpt never decides), else the
+        default. None when that message seems to name a system the map does not have, or without a default."""
+        for back, text in enumerate(reversed(said)):
+            if named := self.named_systems((text,)):
+                return named, "earlier" if back else "named"
+            if self.seems_unknown((text,)):
+                return (), "unknown"
+        default = self.default()
+        return ((default,), "default") if default else ((), "unclear")
+
     def seems_unknown(self, texts: Sequence[str]) -> bool:
         """Whether a text has a word in upper case, in no dotted name, that differs from a system's
         name in one character only: most likely a system the file does not have. The default would
