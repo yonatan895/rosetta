@@ -4889,6 +4889,8 @@ Nothing is removed from the extension surface.
 - `site_map_check --read` took each library with more than one member for a fault and stopped with exit code 3. Such a library is now `OK`.
   One that is not on disk is `NOT GIVEN`, and the run goes on. You do nothing.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-29 The planner searches seven days for a job that is named
 
 - The line of `splunk_search` now says 7 days for a job, and one day for everything else, as before
