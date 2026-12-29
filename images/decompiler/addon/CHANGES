@@ -10,7 +10,6 @@ the one to ask about it.
 
 Files of the author that we changed; each says so in one of its first lines:
 
-    data/languages/s390x.ldefs                                the languages and their file names
     data/languages/s390x.opinion                              which language a file gets
     loaders/src/s390x/loaders/ZosGoffLoader.java              object modules, mostly written anew
     loaders/src/s390x/loaders/ZosLoadModuleLoader.java        load modules
@@ -19,7 +18,8 @@ Files of the author that we changed; each says so in one of its first lines:
 
 Files of the author that stand here unchanged: LICENSE, NOTICE, Module.manifest, loaders/src/s390x/loaders/PdsDirectory.java.
 All others are ours, under the same licence. The author's documents, tests, scripts and the files of the instruction set
-(data/languages/s390x.slaspec, s390x.pspec, s390x*.cspec and what they include) are left out; ours replace the latter.
+(data/languages/s390x.slaspec, s390x.pspec, s390x*.cspec and what they include) are left out; ours replace the latter. The
+author's data/languages/s390x.ldefs is replaced too: tools/gen_specs.py, which is ours, writes a file of that name.
 
 What is different:
 
