@@ -408,6 +408,9 @@ class _Side:
         session.files.update({f"'{name}'": text.encode() for name, text in self.files.items()})
         session.mvs_lists.update({f"'{library}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", library)]
                                   for library in (name.partition("(")[0] for name in self.files)})
+        for name in self.files:
+            library, _, member = name.rstrip(")").partition("(")
+            session.mvs_lists.setdefault(f"'{library}(*)'", ["Name     VV.MM    Created       Changed     Size  Init   Mod   Id"]).append(member)
         return session
 
     def answer(self, request):
@@ -501,6 +504,8 @@ def test_the_check_of_the_site_map_asks_with_each_account_of_a_system(sides, mon
     monkeypatch.setattr("rosetta.agent.zowe_mcp.build_zowe_mcp", lambda _: _client(sides, _TEAMS))
     for one in ("pay", "billing"):
         sides[one].config = replace(sides[one].config, enabled_tools=("dataset_read", "member_list"))
+        # The check looks at one row only: a library with more members is given all the same.
+        sides[one].files |= {"PAY.JCL(NIGHT2)": "TOO", "PAY.JCL(NIGHT3)": "TOO"}
     assert site_map_check.main(["--read"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"OK          {n} roles.joblib on {system}, library 1: given" for n, system in ((1, "SYSA"), (2, "SYST as billing"))]

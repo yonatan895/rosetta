@@ -4883,3 +4883,10 @@ Nothing is removed from the extension surface.
   what it had thought. If that is cut too, the text names `LLM_THINKING_RESERVE_TOKENS_COMPLEX`. No limit has changed, and you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The check of the site map goes on past large and migrated libraries (decided 2026-12-29)
+
+- `site_map_check --read` took each library with more than one member for a fault and stopped with exit code 3. Such a library is now `OK`.
+  One that is not on disk is `NOT GIVEN`, and the run goes on. You do nothing.
+
+Nothing is removed from the extension surface.

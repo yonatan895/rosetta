@@ -445,6 +445,10 @@ def test_the_check_stops_before_it_uses_up_what_the_chats_share():
     names = [name for _, name in site_map_check.places(site)]
     assert len(said) == len(names) == len(set(names)) == 18
     assert not any(name in line for name in names for line in said)
+    said.clear()
+    # A migrated library is a fact about this library and no refused name: the run goes on.
+    assert site_map_check.check(site, lambda name: "not_online" if name in names[:3] else None, say=said.append) == 1
+    assert [line.split()[0] for line in said] == ["NOT"] * 3 + ["OK"] * 15
 
 
 class _ManualsDefault:
