@@ -549,6 +549,25 @@ The digest in an image's name and its `*_digest` can differ; that is no error
 ([why](#image-identity-across-archive-and-registry-formats)). `airgap:pack` builds nothing: it fetches the images that
 CI built for the checked-out `main` commit.
 
+<a id="lean-transfer"></a>
+### Transfer with a scanner that stops single files
+
+Unpack the tarball before the transfer and carry its files as one folder; `bootstrap.sh` checks each one there. No file of
+a bundle is a `.zip`.
+
+- **Five files may stay behind** when an earlier release put the image into your registry: `qdrant-image.tar`,
+  `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar` and `openwebui-proxy-image.tar`. You set nothing.
+  `bootstrap.sh` names what is missing, and `airgap:load` pushes nothing before the registry has shown that it holds exactly
+  the signed image.
+- **The load refuses** when the registry has no such image, or another one. Then that file has to travel: put it into the
+  workspace's `dist/` and load again. The file of an earlier bundle serves too if its checksum is the one in `SHA256SUMS`; from
+  this release on the same image is always the same file.
+- **Another file is stopped.** It must arrive with its signed checksum, so never edit or replace it. A wrapping that your scanner
+  accepts is allowed if the same file comes out again. Otherwise ask for that one file to be let through, by its checksum.
+- **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the five is not.
+- **Keep one complete bundle** of each release you may go back to. The [import into GitLab](adr/0009-gap-fork.md) and a
+  [release made at your site](runbooks/gap-release.md) need every file.
+
 <a id="bundle-image-format"></a>
 ### Images and the registry
 

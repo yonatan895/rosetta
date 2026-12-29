@@ -184,20 +184,21 @@ echo "==> Image digests (bound into MANIFEST, verified on load)"
 # Archive digests are the platform manifest digest from one verified read of each OCI
 # layout, so a manifest-list pin differs from its *_digest by construction. MANIFEST keeps
 # the requested pin (ref line) and the bundled bytes (*_digest), which load re-verifies.
+# The platform images are packed again without times: a site may keep their files from bundle to bundle.
 IMAGE_MANIFESTS="$TASK_TMP/image-manifests"
 mkdir "$IMAGE_MANIFESTS"
 INGEST_DIGEST=$(archive_manifest "$DIST/app-ingest-$IMAGE_SHA.tar" "$IMAGE_MANIFESTS/ingest")
 AGENT_DIGEST=$(archive_manifest "$DIST/app-agent-$IMAGE_SHA.tar" "$IMAGE_MANIFESTS/agent")
-QDRANT_DIGEST=$(archive_manifest "$DIST/qdrant-image.tar" "$IMAGE_MANIFESTS/qdrant")
-OPENOBSERVE_DIGEST=$(archive_manifest "$DIST/openobserve-image.tar" "$IMAGE_MANIFESTS/openobserve")
-OTELCOL_DIGEST=$(archive_manifest "$DIST/otelcol-image.tar" "$IMAGE_MANIFESTS/otelcol")
+QDRANT_DIGEST=$(archive_manifest "$DIST/qdrant-image.tar" "$IMAGE_MANIFESTS/qdrant" repack)
+OPENOBSERVE_DIGEST=$(archive_manifest "$DIST/openobserve-image.tar" "$IMAGE_MANIFESTS/openobserve" repack)
+OTELCOL_DIGEST=$(archive_manifest "$DIST/otelcol-image.tar" "$IMAGE_MANIFESTS/otelcol" repack)
 OPENWEBUI_DIGEST=""
 if [ -n "$OPENWEBUI_TAR" ]; then
-    OPENWEBUI_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_TAR" "$IMAGE_MANIFESTS/openwebui")
+    OPENWEBUI_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_TAR" "$IMAGE_MANIFESTS/openwebui" repack)
 fi
 OPENWEBUI_PROXY_DIGEST=""
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
-    OPENWEBUI_PROXY_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_PROXY_TAR" "$IMAGE_MANIFESTS/openwebui_proxy")
+    OPENWEBUI_PROXY_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_PROXY_TAR" "$IMAGE_MANIFESTS/openwebui_proxy" repack)
 fi
 INGEST_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/ingest")
 AGENT_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/agent")

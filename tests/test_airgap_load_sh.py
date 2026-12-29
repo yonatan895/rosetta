@@ -2,6 +2,7 @@
 proves what the registry serves after each push. The forms of MANIFEST.txt and SHA256SUMS are judged in
 test_airgap_release_facts.py."""
 
+import io
 import json
 import re
 import shutil
@@ -313,6 +314,41 @@ def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(loa
     assert f"registry={REGISTRY}/rehearsal " in _passes_the_stage(load_tree, **env)
 
 
+# --- an image that is in the registry already ---
+
+
+def test_load_goes_on_without_an_image_file_only_when_the_registry_holds_the_signed_image(load_tree):
+    """Asked before the first push. The registry's own manifest of the image counts too: the configuration is signed."""
+    dist = load_tree / "dist"
+    _make_artifacts(dist, optional=("openwebui", "openwebui_proxy"))
+    app = (dist / TAR["agent"]).rename(load_tree / TAR["agent"])
+    _refused_before_any_push(load_tree, f"{TAR['agent']}: No such file")
+    app.rename(dist / TAR["agent"])
+
+    left_out = ("qdrant", "openwebui_proxy")
+    for image in left_out:
+        (dist / TAR[image]).unlink()
+    _stored(load_tree, "").parent.mkdir(parents=True)
+    _stored(load_tree, REF["qdrant"]).write_bytes(_manifest(_config_of("qdrant"), b"layer, compressed again"))
+    for served, reason in ((None, "cannot read back registry image"), ("an older one", "is not the packed image")):
+        if served:
+            _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of(served), b"layer"))
+        refused = _run_load(load_tree)
+        assert refused.returncode == 1 and reason in refused.stderr, refused.stderr
+        assert f"{TAR['openwebui_proxy']} is not in the bundle, and the registry did not prove" in refused.stderr
+        assert _calls(load_tree, "copy") == []
+
+    _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of("openwebui_proxy"), b"layer"))
+    (load_tree / "skopeo.log").unlink()
+    run = _run_load(load_tree)
+    assert run.returncode == 0, run.stderr
+    assert f"Loaded 5 images into {REGISTRY} " in run.stdout and "2 more were there already" in run.stdout
+    assert [call.split("docker://")[1] for call in _calls(load_tree, "copy")] == [
+        REF[image] for image in TAG if image not in left_out]
+    calls = (load_tree / "skopeo.log").read_text().splitlines()
+    assert calls[:2] == [f"inspect --raw docker://{REF[image]}" for image in left_out]
+
+
 # --- refused for what an archive holds ---
 # List and signature hold here: only the MANIFEST's digests and the archive's own descriptors show the difference.
 
@@ -417,6 +453,26 @@ def test_the_archive_reader_wants_plain_members_with_one_name_each(tmp_path, nam
     with tarfile.open(path, "a") as archive:
         archive.addfile(added)
     assert _read_archive(path) == 4
+
+
+def test_the_same_image_packed_again_is_the_same_file(tmp_path):
+    """A site keeps the file of an earlier bundle: other times, another order and another index name nothing new."""
+    first, second = tmp_path / "first.tar", tmp_path / "second.tar"
+    raw = _write_member(first, "qdrant")
+    members, index, _ = _open(first)
+    index["annotations"] = {"packed": "again"}
+    members["index.json"] = json.dumps(index).encode()
+    with tarfile.open(second, "w") as archive:
+        for name, data in reversed(members.items()):
+            item = tarfile.TarInfo(name)
+            item.mtime, item.uname, item.type = 1_700_000_000, "packer", tarfile.DIRTYPE if data is None else tarfile.REGTYPE
+            item.size = len(data or b"")
+            archive.addfile(item, io.BytesIO(data or b""))
+    assert first.read_bytes() != second.read_bytes()
+    for path in (first, second):
+        assert image_manifest.main(["repack", str(path), str(tmp_path / "manifest")]) == 0
+        assert (tmp_path / "manifest").read_bytes() == raw
+    assert first.read_bytes() == second.read_bytes()
 
 
 # --- skopeo's own directory has to hold the largest archive ---

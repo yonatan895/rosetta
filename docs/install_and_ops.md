@@ -321,7 +321,8 @@ copy. Give `signing.pub` to the operators by another way than the bundle: it is 
 
 This step carries the tested bundle to the site and unpacks it into a workspace of its own. First complete [the release
 gate](release-verification.md) and [its record](release-record.md) for exactly this tarball: a missing or failed check blocks
-the transfer. Never rebuild or repack it afterwards.
+the transfer. Never rebuild or repack it afterwards. If a scanner stops single files, [some may stay
+behind](deploy.md#lean-transfer).
 
 On the bastion, once the tarball and its `.sha256` file have arrived:
 
@@ -342,7 +343,7 @@ sh bootstrap.sh
 cd qdrant-pdf-rag
 ```
 
-`bootstrap.sh` checks the signature and every member, clones the code, compares its commit with the manifest and installs the
+`bootstrap.sh` checks the signature and every file, clones the code, compares its commit with the manifest and installs the
 pinned Task runner, all without a network. It creates `airgap.env` only where there is none. When it refuses or was
 interrupted, read [signing and provenance](deploy.md#4-signing-and-provenance) before you try again.
 

@@ -4868,3 +4868,11 @@ Nothing is removed from the extension surface.
   check. It now tells [which offset means which](agent.md#program-reader), and shows the fields of both. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 Images that your registry holds need not travel (decided 2026-12-29)
+
+- Leave out the file of any of [five images](deploy.md#lean-transfer) that an earlier release loaded. You set nothing: `airgap:load` goes on only when the registry
+  holds exactly the signed image.
+- These files are now the same in every bundle that has the same image. The reference docs hold no `.zip` any more.
+
+Nothing is removed from the extension surface.

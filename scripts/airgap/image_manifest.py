@@ -3,13 +3,16 @@
 image identity, SBOM inventory, gap release, dev kit).
 
 Exit 3: archive manifest checksum mismatch; 4: invalid single-image structure; 5: image mismatch;
-6: an archive blob differs from its descriptor. Archives pack.sh copies with `--preserve-digests`
+6: an archive blob differs from its descriptor. "repack" rewrites an archive so that its bytes depend on the
+image alone. Archives pack.sh copies with `--preserve-digests`
 keep the registry's manifest bytes, so their digest is the platform manifest digest; a gap
 release's replaced app archive does not (load compares config digests)."""
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
 import re
 import sys
 import tarfile
@@ -222,12 +225,35 @@ def open_blob(archive: tarfile.TarFile, image: OciImage, digest: str) -> IO[byte
     return stream
 
 
+def repack_archive(path: Path) -> None:
+    """Write a verified archive again as a function of its image: the image's blobs by name, no time or owner."""
+    partial = path.with_name(path.name + ".partial")
+    with tarfile.open(path, "r:") as source, tarfile.open(partial, "w", format=tarfile.USTAR_FORMAT) as out:
+        image = read_archive(source)
+        manifest = json.loads(image.manifest_raw)
+        index = {"schemaVersion": 2, "manifests": [
+            {"mediaType": manifest["mediaType"], "digest": image.digest, "size": len(image.manifest_raw)}]}
+        for digest in sorted({image.digest, manifest["config"]["digest"], *image.layers}):
+            item = tarfile.TarInfo("blobs/sha256/" + digest[7:])
+            item.size = image.blobs[item.name].size
+            with open_blob(source, image, digest) as stream:
+                out.addfile(item, stream)
+        for name, value in (("index.json", index), ("oci-layout", {"imageLayoutVersion": "1.0.0"})):
+            raw = json.dumps(value, separators=(",", ":")).encode()
+            item = tarfile.TarInfo(name)
+            item.size = len(raw)
+            out.addfile(item, io.BytesIO(raw))
+    os.replace(partial, path)
+
+
 def main(argv: list[str]) -> int:
     try:
         if argv == ["config"]:
             print(image_config(sys.stdin.buffer.read())[0])
-        elif len(argv) == 3 and argv[0] == "archive":
-            # Verified manifest bytes go to argv[2]; stdout is their digest.
+        elif len(argv) == 3 and argv[0] in ("archive", "repack"):
+            # Verified manifest bytes go to argv[2]; stdout is their digest. A repacked file is read again.
+            if argv[0] == "repack":
+                repack_archive(Path(argv[1]))
             with tarfile.open(argv[1], "r:") as archive:
                 image = read_archive(archive)
             Path(argv[2]).write_bytes(image.manifest_raw)
