@@ -681,6 +681,7 @@ Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in 
 | Splunk gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`, `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT` |
 | GitLab gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `GITLAB_GATEWAY_CPU_REQUEST`, `GITLAB_GATEWAY_MEMORY_REQUEST`, `GITLAB_GATEWAY_CPU_LIMIT`, `GITLAB_GATEWAY_MEMORY_LIMIT` |
 | z/OS bridge, when on | 1 for each connector | 50m, 128Mi | 500m, 512Mi | `ZOS_BRIDGE_CPU_REQUEST`, `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`, `ZOS_BRIDGE_MEMORY_LIMIT` |
+| Decompiler, when on | 1 | 1, 1Gi | 2, 3Gi | `DECOMPILER_CPU_REQUEST`, `DECOMPILER_MEMORY_REQUEST`, `DECOMPILER_CPU_LIMIT`, `DECOMPILER_MEMORY_LIMIT` |
 
 **Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod before
 it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The ingest pod
@@ -1981,6 +1982,27 @@ It opens no program that the reader could not. One question then reads up to 20 
 z/OS user, and lists those libraries. It can start at [a step of a job](agent.md#step-map) too, and then also reads up to 20 members of JCL and lists the
 [source libraries](#site-map-sources).
 
+<a id="decompiler"></a>
+**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function of a program that a C compiler made, also of the PDSE formats
+that the program reader does not read. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
+the program reader only, with the values behind words like `PASSWORD=` hidden, and reaches nothing itself. The C is not the source; a check against the machine code
+stands in front of it.
+
+1. **Turn on.** Create a Secret with the key `decompiler-token`, then set `DECOMPILER_ENABLED=true` and `DECOMPILER_SECRET`:
+
+   ```sh
+   python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > token
+   oc create secret generic decompiler --from-file=decompiler-token=token && rm token
+   ```
+
+   The bundle can leave the image out when your registry has it. The pod needs 1 CPU and 1Gi, at most 2 and 3Gi ([sizes](#site-sizing-keys)). A large function can need
+   more than a minute: give a turn time with [`TOOL_RESEARCH_STAGE_BUDGET_S`](#owui-tool-research).
+2. **Look.** `oc logs deploy/rag-decompiler` shows sizes, times and codes, never a name or a text of a program. Each answer in a chat says how many functions agree.
+   After a change of the Secret, run `oc rollout restart deploy/rag-decompiler` and restart the connectors.
+3. **Another profile.** A profile holds what was tuned on the workbench. Put its file `decompiler-profile*.json` beside `airgap.env` and set `DECOMPILER_PROFILE` to its digest. A deploy
+   refuses a file that was changed, not sealed, or made for another engine. To go back, set the digest before, or nothing for the image's own.
+4. **Turn off.** `DECOMPILER_ENABLED=false` and a deploy remove the pod. Nothing is stored.
+
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
 [systems file](#systems-file), lets the model read a `.class` file, or a class in a `.jar`, in z/OS UNIX. **Everybody in the groups can then read
@@ -2598,6 +2620,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
 | `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
 | `ZOS_READ_PROGRAM_MAP` | `false` | `true`, with the program reader: [the call map of a program](#program-map) |
+| `DECOMPILER_ENABLED`, `DECOMPILER_SECRET`, `DECOMPILER_PROFILE` | `false` | `true`, with the program reader: [C of a program](#decompiler) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |

@@ -159,6 +159,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `feedback/` | ratings, export, report | [agent](agent.md#answer-feedback) |
 | `mcp/` | z/OS bridge (FTP, z/OSMF, test stand-in) | [agent](agent.md#source-observations) |
 | `program_reader/` | a load module, a program object or a Java class as text, in a process of its own of the bridge, off by default | [ADR-0030](adr/0030-program-reader.md), [ADR-0031](adr/0031-java-reader.md), [ADR-0033](adr/0033-call-map.md) |
+| `decompiler/` | C of a program that a C compiler made, by Ghidra in a pod of its own without a way out; profiles and the workbench to tune them; off by default | [ADR-0034](adr/0034-decompiler.md) |
 | `gateways/` | Splunk and GitLab gateways | [team tools](team-tools.md) |
 | `zos_jobs/` | assemble, disassemble and read dumps on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md), [ADR-0032](adr/0032-dumps-read-by-ipcs.md) |
 | `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |

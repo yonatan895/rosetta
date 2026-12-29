@@ -3,6 +3,7 @@
 - **Status:** accepted in direction 2026-12-26; this text, the texts for the model and the limits are proposed. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and D6. **No real z/OS system has sent it a program;** the transfers were tested with stand-ins, the
   reading with public programs. Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it reads program objects of formats 1 and 2 too (decision 10).
+  Where a site has the decompiler, a masked copy of a program goes to that service and to nothing else ([ADR-0034](0034-decompiler.md)).
 - **Context:** When a program fails, a message or a dump gives an offset in it, and often neither its source nor its listing is at hand. What ran is in the load
   library, which `dataset_read` refuses because it holds no text.
 - **Decision:** One more read-only operation, `zos_program_text`, transfers one member of a load library as bytes and returns text about it: an overview, the

@@ -4960,3 +4960,11 @@ Nothing is removed from the extension surface.
 - The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 C of a compiled program, off by default
+
+- New keys `DECOMPILER_ENABLED`, `DECOMPILER_SECRET`, `DECOMPILER_PROFILE` and four for its size: a chat can ask for one function of a C program
+  [as C](deploy.md#decompiler), made by Ghidra in a pod of its own. Needs the program reader. Off, nothing changes.
+- The planning prompt changes where you switch it on: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
