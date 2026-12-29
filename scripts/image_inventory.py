@@ -151,7 +151,7 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', r
 
 
 # Named build contexts (docker build --build-context): directories, not registry images.
-BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools'})
+BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools', 'archives'})
 
 # `COPY --from=X`, `ADD --from=X` and `RUN --mount=...,from=X`: X must be an earlier
 # stage alias or a BUILD_CONTEXTS name; anything else is an unpinned external image.
@@ -159,7 +159,8 @@ FROM_SOURCE = re.compile(r'(?:--from=|--mount=[^\s]*?\bfrom=|(?<=,)from=)([^\s,]
 
 
 def check_containerfile_bases(root: Path) -> None:
-    """Every images/Containerfile.* FROM must be locks.BASE_IMAGE or an earlier stage alias.
+    """Every FROM of our recipes (images/Containerfile.* and the decompiler's, which lies with the
+    sources of its image) must be locks.BASE_IMAGE or an earlier stage alias.
 
     The pin is locks.BASE_IMAGE; images.txt (what pack.sh labels the SBOM with)
     and the lock's base_image reference must agree with it, and each Containerfile
@@ -186,6 +187,7 @@ def check_containerfile_bases(root: Path) -> None:
     files = sorted((root / 'images').glob('Containerfile.*'))
     if not files:
         raise locks.LockError('no images/Containerfile.* to verify')
+    files += (root / 'images/decompiler').glob('Containerfile')
     for path in files:
         approved = {locks.BASE_IMAGE}
         if rpm_pin is not None and path.relative_to(root).as_posix() == kit.RECIPE:

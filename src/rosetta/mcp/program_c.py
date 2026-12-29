@@ -53,7 +53,7 @@ NONE: Final = "There is no C of {target}: {why}."
 INSTEAD: Final = " show place and part give its instructions."
 WHY: Final[Mapping[str, str]] = {
     "not_c": "the decompiler found no function in it",
-    "damaged": "the decompiler could not take it apart",
+    "damaged": "the decompiler could not work with it, because the program is damaged or because the decompiler failed on it",
     "too_large": "it is too large for the decompiler",
     "timeout": "the decompiler did not finish it in the time that it has for one program",
     "busy": "the decompiler is at work for others; the same request some minutes later may bring it",
@@ -137,7 +137,7 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     out = [HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])]
     counted = Counter(str(f["verdict"]) for f in functions)
     total = COUNTS.format(total=int(said["functions_total"]), counts=", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
-                          so_far="" if said["state"] == "done" else " so far, for the check goes on")
+                          so_far="" if said["state"] == "done" else " so far, and not all have been looked at yet")
     notes = [MODE] if said["mode_assumed"] is True else []
     if one is None:
         lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'])}" for f in functions[:FUNCTIONS_MAX]]

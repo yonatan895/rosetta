@@ -22,7 +22,7 @@ public final class Bridge {
         public Verdict judge(long entry, long ms) {
             Program.Fn f = at.get(entry); if (f == null) return new Verdict("not_checked", 0, "the decompiler gave no text", -1, 0, 0, 0, 0, 0); j.time = ms * 1_000_000; Judge.Verdict v; int cause;
             try { v = j.judge(f, f.c); if (v.state == Judge.NOT && v.why.equals("?")) v.why = "too few inputs come to an end"; cause = Cli.cause(v); }
-            catch (RuntimeException | StackOverflowError e) { v = new Judge.Verdict(); cause = Cli.BROKEN; }
+            catch (RuntimeException | StackOverflowError | LinkageError e) { v = new Judge.Verdict(); cause = Cli.BROKEN; }
             int n = cause; String why = n == 0 ? "" : Cli.CAUSES.stream().filter(c -> c.n() == n).findFirst().get().text();
             return new Verdict(v.state == Judge.DIFFERS ? "differs" : v.state == Judge.NOT ? "not_checked" : Cli.whole(v) ? "agrees" : "partly", n, why, v.d == null ? -1 : v.d.line + 1, v.done, v.inputs, v.lines, v.of, v.ms);
         }

@@ -69,6 +69,8 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
 # on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
 HOST_PYTHON_SCRIPTS = [*sorted((REPO / "scripts" / "airgap").glob("*.py")),
                        REPO / "src" / "rosetta" / "tool_names.py",
+                       # A deploy finds and checks the decompiler's profile with it.
+                       REPO / "src" / "rosetta" / "decompiler" / "profile.py",
                        # The Splunk gateway's rules for its file, which model_config runs (_splunk_file).
                        *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py"))]
 # The registry, the tunables it reads and the scripts that import them: standard library only.

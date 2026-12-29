@@ -2003,7 +2003,7 @@ stands in front of it.
    more than a minute: give a turn time with [`TOOL_RESEARCH_STAGE_BUDGET_S`](#owui-tool-research).
 2. **Look.** `oc logs deploy/rag-decompiler` shows sizes, times and codes, never a name or a text of a program. Each answer in a chat says how many functions agree.
    After a change of the Secret, run `oc rollout restart deploy/rag-decompiler` and restart the connectors.
-3. **Another profile.** A profile holds what was tuned on the workbench. Put its file `decompiler-profile*.json` beside `airgap.env` and set `DECOMPILER_PROFILE` to its digest. A deploy
+3. **Another profile.** A profile holds what was tuned on the [workbench](decompiler.md#the-workbench). Put its file `decompiler-profile*.json` beside `airgap.env` and set `DECOMPILER_PROFILE` to its digest. A deploy
    refuses a file that was changed, not sealed, or made for another engine. To go back, set the digest before, or nothing for the image's own.
 4. **Turn off.** `DECOMPILER_ENABLED=false` and a deploy remove the pod. Nothing is stored.
 

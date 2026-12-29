@@ -29,7 +29,7 @@ MAKERS_OF_C: Final = frozenset(product for product, name in MAKERS.items() if "C
 CAN_BE_HAD: Final = "A C compiler made at least a part of it: show c gives its functions as C, one for each request."
 NO_C: Final = "There is no C of {name}: {why}."
 NOT_SPLIT: Final = "The sections of {name} are not known here. Ask with function, or with an offset from the start of the program and no section."
-NOT_SAID: Final = "not named in it"
+NOT_SAID: Final = "not named in it, so it may be no C program at all"
 _TOLD: Final = 5  # makers of one list
 _REMARKS: Final = 8  # the origin records with the texts of IDENTIFY
 # A compiler's record in a program object: the product, its version and release packed, the day packed as YYYYDDD.
