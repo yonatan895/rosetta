@@ -414,14 +414,16 @@ take names from. A site has naming rules and system symbols; a model applies suc
   system does not define is not used there. A symbolic name in a text that was read is given to the planner as its exact
   name, unless the JCL sets that symbol itself.
 - **S27.** Code picks the entries that the question names; the file is never shown whole. A question that names no
-  system is about the one the user named last, else the default. With no default, or when the question seems to name a
+  system is about the one the user named last, else the default, and goes on to the libraries of the others when those of
+  that one were tried (2026-12-29). With no default, or when the question seems to name a
   system that the file does not have, no library is placed and the answer asks. Only the user's own messages decide. The answer says of
   which system it is, and why.
 - **S28.** The planner may name a kind of library in place of a data set, and code puts in the site's first library not
   yet tried. The same happens to a manual's own library name that neither the user nor a read gave. The answer states a
   replaced name. A full name in the question is read as asked.
-- **S29.** After a miss the planner is given the next library of the order, one name only. Every exact name of the map on
-  the turn's systems counts as named; nothing else is loosened.
+- **S29.** After a miss the planner is given the next library of the order, one name only; after the last one, in a question
+  that names no system, the first one of the next system. Every exact name of the map on the turn's systems counts as named;
+  nothing else is loosened.
 - **S30.** The answer gets the entries as the site's convention, never as a citation. A stored command reply comes with
   its age, or with the statement that its age is not known.
 
@@ -625,17 +627,30 @@ a correct-looking answer about the wrong system. ADR-0012 owns the connectors.
 
 - Code decides which systems a turn may read, from the user's words, groups and the site map. The planner picks among
   those with the argument `system`. An answer, an excerpt or a text that was read never adds one.
+- **A question that names no system** (2026-12-29) may be read on all systems of its user. Until then code chose the default
+  and kept to it: a thing on another system ended as not found, and a planner that named the right one was refused. Now code
+  chooses where a request without `system` goes: to the system that the user named last in the chat, else to the one that the
+  turn's own reads show, else to the default.
+- **What that one does not have** (2026-12-29). What it does not show, or gives no answer to, is looked for once on each
+  other connector, in the same step; an empty list is a miss too. After a refused logon there is no such look: systems may share the users of one
+  security product, which suspends a user after a few. A call map is made only where it is asked for: it is many reads.
+- Such looks belong to the call that missed: they count among the z/OS reads of a question, not among the planner's calls. They leave
+  half of the refused names to people (ADR-0012).
+- With a site map alone there is one connector and nothing to look on by itself. The planner is offered the libraries of the next
+  system instead.
+- A question that names a system is read there and nowhere else.
 - When no system is known, no z/OS read is made and the answer opens with one question to the user. The other sources go
   on.
 - A turn's limits count over all systems; reads in flight count for each connector, so one that hangs takes no slot of
   another.
 - Each z/OS name is written `SYSTEM:NAME`. A read that found nothing says that this holds for that system. The answer
-  says which system was read and why, unless the question named it.
+  says which system was read and why, unless the question named it, and on which systems nobody looked.
 - The qualification of D8 has no row for this. A site with several systems asks questions of its own first.
 
-*Refused:* asking in every turn that names no system (most sites have a default); reading on every system at once (more
-logons, and refused names that nobody asked about); a system's name in the tool's name (the list would grow with the
-site).
+*Refused:* asking in every turn that names no system (most sites have a default); reading on every system at once, before one
+has missed (more logons, and refused names that nobody asked about); leaving the look on the other systems to the planner (one more
+planning call for each, and a model that stops at the first miss); a system's name in the tool's name (the list would grow with
+the site).
 
 ### D4. Who asks, and what is recorded
 

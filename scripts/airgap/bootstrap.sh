@@ -128,6 +128,7 @@ fi
 PLATFORM_IMAGES="qdrant-image.tar openobserve-image.tar otelcol-image.tar $OPTIONAL_IMAGES"
 PRESENT=""
 LEFT_OUT=""
+MISSING=""
 for item in $MEMBERS; do
     if [ -e "$item" ] || [ -L "$item" ]; then
         PRESENT="$PRESENT $item"
@@ -135,7 +136,7 @@ for item in $MEMBERS; do
     fi
     case " $PLATFORM_IMAGES " in
         *" $item "*) LEFT_OUT="$LEFT_OUT $item" ;;
-        *) echo "FAIL: $item is not in this directory. Transfer it again: only these files may be left out, when your registry holds the image: $PLATFORM_IMAGES." >&2; exit 1 ;;
+        *) MISSING="$MISSING $item" ;;
     esac
 done
 # $1 = directory, $2 = members: each is there with its signed checksum.
@@ -147,21 +148,26 @@ check_members() {
     ' SHA256SUMS) || return 1
     printf '%s\n' "$_lines" | (cd "$1" && sha256sum -c -)
 }
+BAD=""
+MAY_GO=""
 check_members . "$PRESENT" || {
-    BAD=""
-    MAY_GO=""
     for item in $PRESENT; do
         ! check_members . "$item" >/dev/null 2>&1 || continue
         BAD="$BAD $item"
         case " $PLATFORM_IMAGES " in *" $item "*) MAY_GO="$MAY_GO $item" ;; esac
     done
     [ -z "$MAY_GO" ] || MAY_GO=" If your registry holds the image already, you may delete$MAY_GO instead: airgap:load then asks the registry for it."
-    echo "FAIL: empty or damaged:$BAD. Transfer each again.$MAY_GO" >&2
-    exit 1
 }
 for item in $LEFT_OUT; do
     echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
 done
+# One refusal for all of them, since each round can be another transfer.
+[ -z "$MISSING$BAD" ] || {
+    [ -z "$MISSING" ] || MISSING=" not in this directory:$MISSING (only these files may be left out, when your registry holds the image: $PLATFORM_IMAGES)."
+    [ -z "$BAD" ] || BAD=" empty or damaged:$BAD."
+    echo "FAIL:$MISSING$BAD Transfer each again.$MAY_GO" >&2
+    exit 1
+}
 # A gap bundle is never trust-on-first-use (ADR-0009 F2): with no anchor set,
 # and now that SHA256SUMS has authenticated MANIFEST.txt, refuse origin: gap
 # and refuse gap metadata on a non-gap MANIFEST.

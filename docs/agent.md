@@ -1583,7 +1583,7 @@ Each is off by default; the link leads to its key, cost and check.
 - **Several reads per step** (proposed; [key](deploy.md#reads-per-step)). The model may also reply `{"reads": [{"tool": …, "args": …}, …]}`, and these reads run at the same time. A refused one is dropped and counted in `refused_reads`; the loop ends only when all are refused. For the whole agent process each source has a limit on the reads beside the first. A z/OS read keeps its place until the bridge has answered, even when nobody waits for it any more.
 - **Replan** ([key](deploy.md#tool-research-replan)). After a step that made no call (no valid action, or every read refused) the planner is told why and asked once more, but not twice in a row. Not after a trap, a failed planning call or a limit on steps or time.
 - **Guidance** ([key](deploy.md#tool-research-guidance)). The planner sees up to 8 names of the site that fit the question, and after a call that brought nothing what was wrong, with up to 3 close names. Up to 3 such corrections a turn keep the loop going, in place of Replan. When a data set could not be read, the answer names those that fit. The bridge still decides each read.
-- **Site map** ([key](deploy.md#site-map)). With guidance on, the planner sees the site's exact library names for the kinds and systems a question names. A kind of library, or a manual's example name such as `SYS1.PARMLIB`, becomes the site's first library not yet tried, and the answer states it. When it is not clear which system is meant, such a request is refused. A name that the user or a read gave is never replaced, and a member list is made of the library asked for.
+- **Site map** ([key](deploy.md#site-map)). With guidance on, the planner sees the site's exact library names for the kinds and systems a question names. A kind of library, or a manual's example name such as `SYS1.PARMLIB`, becomes the site's first library not yet tried, and the answer states it. When a question names no system, those of the other systems follow; when it is not clear which one is meant, such a request is refused. A name that the user or a read gave is never replaced, and a member list is made of the library asked for.
 - **Notes** ([key](deploy.md#tool-research-notes)). Of a long read the planner sees the part that fits the question, with line numbers, and may keep notes on lines it saw. The agent copies the noted line itself, so a note cannot invent one. Notes decide which part of a long read the answer prompt keeps; their words never enter it, a log or a record.
 
 ### Details of single tools
@@ -2130,6 +2130,10 @@ A site can run one connector (a z/OS bridge) for each z/OS service user, each fo
 
 Only the user's own messages count, never an answer, an excerpt or a read text. When code chose a system that the question did not name, the answer says which one was read and why.
 
+**A question that names no system** (2026-12-29). Steps 3 and 4 then say only where a request without `system` goes; before the default comes the one system on which this turn's own reads show the job or data set. The model sees all the user's systems and may name one. Without a default it asks.
+
+What such a read misses (not found, an empty list, not on disk, no answer) is looked for once on each other connector, in the same step, while [fewer than half of the refused names](deploy.md#zos-no-lists) are used. After a refused logon it is not, as systems may share their users; a call map is made only where it is asked for. The answer says where nobody looked.
+
 **Never another system in its place.** When the named system is not open to the user, has no connector or looks mistyped, z/OS is not read: the facts of one system would pass for those of another. An answer that needed the read then begins by asking which of the user's systems is meant. A reply that is only a system's name goes on with the question before it.
 
 **Several accounts on one system** (2026-12-26). Two teams can each have a connector for `SYST`. A user who may use one of them writes and reads `SYST` and learns of no other. Who may use both is asked, and answers `pay` or `SYST as pay`, with the name of the entry in the systems file. That account holds until the user names another; closing lines and lists show it, and the model never chooses it.
@@ -2138,7 +2142,7 @@ Only the user's own messages count, never an answer, an excerpt or a read text. 
 
 **`SYSTEM:NAME`.** Prompts, the list of reads, citations, `observations` and summaries write every name so, and a user can too, always without the account. The audit line also has `system`, and `connector` where several have it. "Not found" holds for that system only, and the answer says this.
 
-**Several systems in one turn.** The model picks among them with the argument `system`; any other is refused. What a read leads to (members, libraries, lists, jobs) stays on its system. An ordinary answer makes one read, so it reads only when one system is meant, and else asks.
+**Several systems in one turn.** The model picks among them with the argument `system`; any other is refused. What a read leads to (members, libraries, lists, jobs) stays on its system. An ordinary answer makes one read, and after a miss the looks above; where the question names two systems, or none is known, it asks.
 
 **A shortened chat** keeps its system. The [chat summary](#chat-auto-compact) states the one named last, and the docs Pipe sends the user's messages that it left out in `left_out`: the newest, at most 8,000 characters. They serve this choice only and enter no prompt, search, record or log. When it is not known what they said, the agent asks and does not take the default.
 
@@ -2431,7 +2435,7 @@ Deploy owns the [sessions](deploy.md#zos-session-cap), the [times](deploy.md#zos
 - A job id is `JOB` and 5 to 7 digits, or `J` and 7. Two ids with the same number are the same job.
 - `RC=` and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are known completions. Other text is shown after "completion as listed:", or "class or completion as listed:" when it may be the job class, and is never taken for a code.
 - A list by name, with its owner or without, starts with one line for each thing it left out: jobs beyond the server's own limit, lines that could not be read, started tasks, TSO sessions and job groups, and jobs that the bridge's lists do not permit, as a number only. It then reads `truncated`.
-- An empty list reads `truncated` too: z/OS lists only jobs that are still on the spool and that its user may see. After a search by id it says that only the number was looked for: a job whose name has the form of an id is found by its name with its owner.
+- An empty list reads `truncated` too: z/OS lists only jobs that are still on the spool and that its user may see. After a search by id it says that only the number was looked for: a job whose name has the form of an id is found by its name with its owner. After a search by a name of that form (JOB4711, STC04711) it says that no number was looked for, and how one is given.
 - z/OS can refuse the filters for owner, name and status and still answer with code 200. The bridge counts a filter as set only when z/OS confirms it. Without that a job that fits is shown, and a list by name and owner names the filter and reads `truncated`; when no job fits, the answer is `jes_unavailable`, never "not found".
 - A log is `not_found` when JES lists the job without it. When JES does not list the job it is `not_found` too, or `not_on_spool` where the security product decides; there it counts as a [refused name](deploy.md#zos-no-lists). When the job's files were not all listed it is `upstream_error`, because the log may be there.
 
@@ -2468,7 +2472,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
 | `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
-| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes |
+| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system that was left out for the limit's sake |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library` | a library was named without a member |
 | `dry_run` | `dry_run` | planned and not sent |

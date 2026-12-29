@@ -39,6 +39,15 @@ from rosetta.agent.answer_research import (
     plan_retry_cap_sync,
     screen_followup_query,
 )
+from rosetta.agent.elsewhere import (
+    NOT_ASKED,
+    answered,
+    asked_on,
+    looks,
+    missed,
+    not_looked_for,
+    take_in,
+)
 from rosetta.agent.follow import (
     LISTING_TOOL,
     READS_MAX,
@@ -896,12 +905,17 @@ def systems_section(turn: TurnSystems | None) -> str:
         HINTS_HEADING, data_open(SITE_HINTS_DATA), *map(_neutralize, hints), data_close(SITE_HINTS_DATA)])] if hints else [])])
 
 
-def systems_said(turn: TurnSystems | None, observations: Sequence[Observation]) -> tuple[str, str]:
-    """A ledger's `opening` and `closing`."""
+def systems_said(turn: TurnSystems | None, observations: Sequence[Observation], guide: Guidance | None = None,
+                 looked_for: Collection[SourceRead] = ()) -> tuple[str, str]:
+    """A ledger's `opening` and `closing`: the question which system is meant, when none is known, and where z/OS was read and was not."""
     if turn is None:
-        return "", ""
+        return guide.question(observations) if guide is not None else "", ""
+    made = [obs for obs in observations if isinstance(obs, ZosObservation)]
+    # Where the question names no system, those that said something: a call without an answer read nothing there.
+    said = ([*filter(answered, made)] or made[:1]) if turn.open else made
+    read = turn.closing([obs.target for obs in said])
     return (turn.question() if turn.wanted and not turn.systems else "",
-            turn.closing([obs.target for obs in observations if isinstance(obs, ZosObservation)]))
+            " ".join(filter(None, (read, not_looked_for(turn, guide, observations, looked_for)))))
 
 
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
@@ -1138,11 +1152,13 @@ async def to_its_end[T](call: Callable[..., T], *args: object) -> T:
 @dataclass(frozen=True)
 class _Admitted:
     """One read of a step that passed every check and its number among the turn's calls of its source;
-    `connector`, at a site with several z/OS ones, the name of the one it goes to."""
+    `connector`, at a site with several z/OS ones, the name of the one it goes to, and `look_on` whether what is not
+    found there is looked for on the others."""
 
     read: SourceRead
     number: int
     connector: str = ""
+    look_on: bool = False
 
     @property
     def source(self) -> str:
@@ -1301,7 +1317,9 @@ async def run_tool_research(
     for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
     a prompt that does not fit with them is asked as with the key off. No bound moves.
     `systems` are the turn's z/OS systems at a site with several: the planner may name one of them, code
-    checks it, and each z/OS target carries it. While none is known the first z/OS read asked for is
+    checks it, and each z/OS target carries it. Where the question names none, what is not found on the system that
+    code chose is looked for once on each other connector, in the same step (`elsewhere`): these reads count in the
+    bounds of a question and not as calls. While none is known the first z/OS read asked for is
     refused, no z/OS tool is offered after it, and the answer opens with the question which one is meant.
     `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
     `excerpt_chars` how many excerpts it shows and how much of each (None: the PLAN_ constants)."""
@@ -1332,6 +1350,11 @@ async def run_tool_research(
     site_lines, explore_lines = SiteLines(splunk_offers), ExploreLines(splunk_offers)
     memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
                         excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
+    # The reads of which what is not found is looked for on every system (`elsewhere`).
+    looked_for: list[SourceRead] = []
+    if systems is not None and systems.may_lie_elsewhere and step0 is not None:
+        system, name = split_system(step0.target)
+        looked_for.append(SourceRead(step0.tool, name, {"dataset": name}, name).on(system))
 
     def _finish(stop_reason: ToolStopReason, on_refusal: bool = False) -> ToolLedger:
         notes.ended()
@@ -1344,7 +1367,7 @@ async def run_tool_research(
                                  window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
-        opening, closing = systems_said(systems, observations)
+        opening, closing = systems_said(systems, observations, guide, looked_for)
         ledger = ToolLedger(
             tuple(observations) if memory is None else cast(
                 tuple[Observation, ...], memory.turn_reads(observations, _in_call_order(observations, searches))),
@@ -1401,7 +1424,7 @@ async def run_tool_research(
     # Requests refused before anything was sent, which only the total counts (the guidance key).
     unsent = sum(1 for obs in observations if guide is not None and guide.unsent(obs))
     calls["zos"] = len(observations) - unsent
-    # Members (and member lists) read beyond the one call they were counted as.
+    # Reads made beyond the one call they were counted as: members (and member lists), and looks on other systems.
     members_read = 0
     asked: set[SourceRead] = {SourceRead("dataset_read", obs.target, shown=obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
@@ -1519,6 +1542,30 @@ async def run_tool_research(
             limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
                               LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
             list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
+
+    async def _look_on(reads: Sequence[SourceRead], step: int) -> list[SourceRead]:
+        """Look for what these reads missed once on each other connector, all at the same time and as far as the bounds of the
+        question and the stage's time go; the looks that brought a text."""
+        nonlocal members_read
+        room = min(ZOS_READS_MAX - calls["zos"], LIVE_READS_MAX - sum(calls.values()) - unsent) - members_read
+        further = looks(systems, guide, reads, asked, observations)[:max(0, room)] if systems is not None and reads else []
+        if not further or systems is None or _left() <= 0:
+            return []
+        notes.started("read")
+        made = await _together([_make(_Admitted(one, 0, systems.lane(split_system(one.key)[0])), step, solo=False, further=True)
+                                for one in further])
+        notes.ended()
+        found: list[SourceRead] = []
+        for one, result in zip(further, made, strict=True):
+            if not isinstance(result, ZosObservation):
+                continue  # the stage's time ran out: the answer says that it was not looked for there
+            if result.code != NOT_ASKED:
+                asked.add(one)
+            members_read += 1
+            take_in(observations, result)
+            if result.has_content and not missed(result):
+                found.append(one)
+        return found
 
     lanes: Mapping[str, Callable[[_Admitted, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
         "read": _read_one, "search": _search_one,
@@ -1656,6 +1703,9 @@ async def run_tool_research(
             view=view, observation_chars=observation_chars, max_excerpts=max_excerpts, excerpt_chars=excerpt_chars,
         )
 
+    if step0 is not None and missed(step0):
+        await _look_on([*looked_for], 0)
+
     while True:
         if steps >= max_steps:
             return _bound("step_limit")
@@ -1788,10 +1838,11 @@ async def run_tool_research(
                 if may_follow and followed is None and len(named) == 1 and asked_for.tool == FOLLOW_TOOL:
                     args, with_members = taken(asked_for.args)
                     asked_for = replace(asked_for, args=args)
-                system, no_system = "", False
+                system, no_system, look_on = "", False, False
                 if systems is not None and SOURCE_TOOLS.get(asked_for.tool or "") == "zos" and asked_for.tool in catalogue:
                     systems.wanted = True
-                    if (there := systems.take(asked_for.args)) is not None:
+                    there, look_on = asked_on(systems, asked_for.tool, asked_for.args, observations)
+                    if there is not None:
                         asked_for, system = replace(asked_for, args=there[0]), there[1]
                     no_system = there is None
                     no_library = "system" if no_system and systems.systems else ""
@@ -1844,7 +1895,7 @@ async def run_tool_research(
                     if refusal is None:
                         ahead[source] = ahead.get(source, 0) + 1
                         admitted.append(_Admitted(checked, calls.get(source, 0) + ahead[source],
-                                                  systems.lane(system) if systems is not None and system else ""))
+                                                  systems.lane(system) if systems is not None and system else "", look_on))
                 if refusal is not None:
                     turned_down.append(refusal)
                     asked_for = as_search(asked_for, splunk_offers)
@@ -1882,21 +1933,33 @@ async def run_tool_research(
                     continue
                 return _finish(turned_down[0], True)
             in_a_row = False
+            looked_for += [one.read for one in admitted if one.look_on]
 
             if with_members:
                 # Counted as one z/OS call; its own bound and the question's hold the reads of members.
+                root = admitted[0]
                 notes.started("read")
-                result_map = await _follow(admitted[0], step)
+                result_map = await _follow(root, step)
                 notes.ended()
                 last_called = (FOLLOW_TOOL,)
                 asked.update(SourceRead(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
                              if obs.tool == FOLLOW_TOOL)
                 members_read += max(0, len(result_map.observations) - 1)
-                observations.extend(result_map.observations)
+                for made_there in result_map.observations:
+                    take_in(observations, made_there)
                 if result_map.observations and guide is not None and guide.unsent(result_map.observations[0]):
                     unsent += 1
                 else:
                     calls["zos"] += 1
+                if root.look_on and any(map(missed, result_map.observations[:1])) and (
+                        elsewhere := await _look_on([root.read], step)):
+                    # Its members are read on the system that has it; the look has read the member itself.
+                    root = replace(root, read=elsewhere[0], connector=systems.lane(split_system(elsewhere[0].key)[0]) if systems else "")
+                    notes.started("read")
+                    result_map = await _follow(root, step)
+                    notes.ended()
+                    members_read += len(result_map.observations)
+                    observations.extend(result_map.observations)
                 if result_map.root_read:
                     followed = result_map
                 step_span.set_attributes({
@@ -1952,11 +2015,13 @@ async def run_tool_research(
                         unsent += 1
                     else:
                         calls[one.source] += 1
-                    observations.append(result)
+                    take_in(observations, result)
                     if solo:
                         step_span.set_attributes(
                             {"rag.tool_step_source": one.source, "rag.tool_step_outcome": result.outcome}
                         )
+            await _look_on([one.read for one, result in zip(admitted, made, strict=True)
+                            if one.look_on and isinstance(result, ZosObservation) and missed(result)], step)
             if any(result is None for result in made):
                 # The stage's time ran out before a read of the step could start.
                 return _finish("stage_budget")

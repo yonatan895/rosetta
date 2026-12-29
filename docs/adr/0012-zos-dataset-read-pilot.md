@@ -307,7 +307,10 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach, and their user
    needs more rights than reading (ADR-0027).
 5. Every name carries its system, from the check of a request to the audit line (`SYSA:SYS1.PARMLIB(IEASYS00)`). "Not
-   found" is said of that system only.
+   found" is said of that system only. When the question named none, the agent looks on the user's other connectors too
+   ([rule](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). It marks these calls, and a connector
+   refuses one with `not_asked` once half of its limit on refused names is used, for the person or for all (2026-12-29). So 2 of 4 names of
+   a person and 6 of 12 of all stay for what somebody asked for there.
 6. A call names its system, and a connector refuses a call for another one before any logon.
 7. A refused logon stops its own connector only. Deploy asks the running connectors first, and refuses to start a pod
    with a password that was refused and not changed since ([the check](../deploy.md#zos-logon-stop)).
@@ -326,8 +329,11 @@ The product cannot prove that an entry's host is the system that it names; the o
 connectors share one label, so one `EgressIP` on it is one address for all their users.
 
 *Refused:* one bridge with several passwords (a fault or a leak would open all systems); a system that the model names
-freely (a wrong guess reads the wrong one and looks right); a name without its system where only one is meant (the
-chat's next question may mean another); an account that the model chooses (nobody would see with whose rights it acts); a
+against the question (a wrong guess reads the wrong one and looks right); a limit of its own for the looks on other systems (the
+security product counts all refused names together); a name without its system where only one is meant (the
+chat's next question may mean another).
+
+*Refused for the entries:* an account that the model chooses (nobody would see with whose rights it acts); a
 title for an account (the site has named its entry); a list of names in the entry (item 2); keeping the count of refused
 logons on a volume (one more thing to lose, and a corrected password would need a second step).
 

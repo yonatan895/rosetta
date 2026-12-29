@@ -4969,3 +4969,20 @@ Nothing is removed from the extension surface.
 - What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 A question that names no z/OS system finds the right one
+
+- What Rosetta does not find on the system it chose, it looks for on the user's other ones, in the same step. The answer says where it was found
+  and where nobody looked ([how](agent.md#several-zos-systems)). Nothing to set; with one system nothing changes.
+- These looks use at most half of the [refused names](deploy.md#zos-no-lists). At a site with several systems the planning prompt changes: after the
+  upgrade ask some questions that name no system.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The SMF 30 searches can show the system
+
+- To turn it on, add `system=<field>` to `TOOL_RESEARCH_SPLUNK_SMF30`, the Splunk field that holds SMF30SID, and deploy. The rows then show on
+  which system a step ran, and z/OS is read there first ([contract](team-tools.md#splunk-step-system)).
+- Without it nothing changes and nothing is refused; the check command says that it is missing.
+
+Nothing is removed from the extension surface.
