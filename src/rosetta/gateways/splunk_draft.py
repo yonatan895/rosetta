@@ -75,8 +75,9 @@ _KNOWN: Final[Mapping[str, tuple[str, str, str]]] = {
     "SMF30JBN": ("job", "name", "job or session name"),
     "SMF30JNM": ("job_id", "name", "JES job identifier"),
     "SMF30PGM": ("program", "name", "program name of the step"),
-    "SMF30STM": ("step", "name", "step name"),
-    "SMF30PSN": ("proc_step", "name", "step name that called the procedure"),
+    # The name on EXEC PGM= and, blank outside a procedure, that on the EXEC of the procedure (z/OS 2.2 MVS SMF, pages 293 and 294).
+    "SMF30STM": ("step", "name", "step name; of a step in a procedure, its name there"),
+    "SMF30PSN": ("calling_step", "name", "step of the job that called the procedure, blank outside one"),
     "SMF30STN": ("step_number", "number", "step number"),
     "SMF30CLS": ("job_class", "name", "job class"),
     "SMF30SCC": ("completion_code", "name", "step completion code"),

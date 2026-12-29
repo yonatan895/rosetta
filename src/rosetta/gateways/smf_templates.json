@@ -91,7 +91,7 @@
     "template_names": [
       "job",
       "step",
-      "proc_step",
+      "calling_step",
       "program",
       "completion_code",
       "abend_code",
@@ -116,7 +116,7 @@
     "own_names": {
       "job": "job",
       "step": "step",
-      "procstep": "proc_step",
+      "procstep": "calling_step",
       "program": "program",
       "completion": "completion_code",
       "abend": "abend_code"
@@ -144,7 +144,7 @@
     {
       "name": "job-steps",
       "tool": "smf_job_steps",
-      "description": "The steps of one job: step, procedure step, program, completion and abend codes, and when each step ended.",
+      "description": "The steps of one job: step, the job step that called its procedure, program, completion and abend codes, and when each step ended.",
       "sources": [
         "smf30"
       ],
@@ -156,7 +156,7 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\" <<smf30.job>>=\"{job}\""
       },
-      "pipeline": "<<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, proc_step, program, completion_code, abend_code"
+      "pipeline": "<<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS calling_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, calling_step, program, completion_code, abend_code"
     },
     {
       "name": "failed-steps",
@@ -179,7 +179,7 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\""
       },
-      "pipeline": "| eval mfr_cc=tonumber(<<e:smf30.completion>>) | where (isnotnull(<<e:smf30.abend>>) AND <<e:smf30.abend>>!=\"\") OR mfr_cc>0 <<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, proc_step, program, completion_code, abend_code"
+      "pipeline": "| eval mfr_cc=tonumber(<<e:smf30.completion>>) | where (isnotnull(<<e:smf30.abend>>) AND <<e:smf30.abend>>!=\"\") OR mfr_cc>0 <<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS calling_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, calling_step, program, completion_code, abend_code"
     },
     {
       "name": "jobs-by-dataset",

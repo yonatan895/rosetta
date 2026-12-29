@@ -1649,8 +1649,8 @@ SMF_NAMES: dict[str, Any] = {
                  "dataset": "H_DSN", "record_type": "H_RTY"},
 }
 _STEPS = ('| sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename F_JOB AS job, '
-          'F_STEP AS step, F_PSTEP AS proc_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
-          '| table ended, job, step, proc_step, program, completion_code, abend_code')
+          'F_STEP AS step, F_PSTEP AS calling_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
+          '| table ended, job, step, calling_step, program, completion_code, abend_code')
 _SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
          'last_seen=strftime(last_seen, "%Y-%m-%dT%H:%M:%S%z")')
 

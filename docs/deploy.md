@@ -1936,9 +1936,9 @@ say `pass`. Validate, deploy, and ask: "What does README.md in the <name> reposi
 To rotate an `agent-secret` change the Secret, then restart the agent and that gateway.
 
 <a id="tool-research-job-tools"></a>
-**The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
+**The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job, or of the jobs with one exact name, and of one job its
 `JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines, with [how each step ended](agent.md#step-ends) before it. They never list jobs by a pattern and never
-change a job.
+change a job. z/OS lists a job, and gives its output, only with READ to its `JESSPOOL` resource ([what else decides](adr/0012-zos-dataset-read-pilot.md)).
 
 To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read
 (`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` or both), run the [site probe](#zos-read-deploy)

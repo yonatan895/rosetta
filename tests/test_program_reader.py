@@ -83,15 +83,18 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
 
 
 @pytest.mark.parametrize(("asked", "said"), [
-    ({}, ("load module of 106 bytes in 2 sections", "000000     58 QTSTMAIN", "00003A     48 QTSTTAB", "needs from outside: QTSTSUB",
+    ({}, ("load module of 106 bytes in 2 sections", "000000     58 QTSTMAIN", "00003A     48 QTSTTAB", "needs from outside, called or not: QTSTSUB",
           "QTSTSUB: QTSTMAIN+A", "AMOUNT IS NOT A NUMBER", "TABLE OF NAMES")),
     ({"show": "place", "offset": "12", "bytes_at_psw": "98EC D00C"}, (
         "Offset 12 of the program is QTSTMAIN+12.", "The bytes given stand at this place.", ">>  000C AP    D001C(4),D0020(3)",
         "D001C: at first P'0'; set by 000C.", "D0020: at first C'ABC'; set by nothing seen here.")),
+    # As the line DATA AT PSW of a symptom dump has them: from 6 bytes in front of the PSW on.
+    ({"show": "place", "offset": "12", "bytes_at_psw": "FA32C016 C01A98EC D00C07FE"}, (
+        "The bytes given stand 6 bytes in front of this place, where the line DATA AT PSW of a symptom dump begins.", ">>  000C AP ")),
     # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
-    ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> begins there: the one that failed when a CEE message or a CEEDUMP gave the offset",
+    ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> is the one at the offset: the one that failed when a CEE message or a CEEDUMP gave the offset",
                                         "D001C: at first P'0'; set by 000C.")),
-    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "The PSW itself holds an address, not these bytes.")),
+    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "Either they are not the program's: a PSW holds an address, ")),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
     ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
@@ -99,7 +102,7 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "part", "section": "QTSTTAB"}, ("\n D0000 C'TABLE OF NAMES",)),
     ({"show": "part", "section": "QTSTTAB", "offset": "30"}, ("Offset 30 is not inside section QTSTTAB, which ends before offset 30.",)),
     ({"show": "part", "section": "NOPE"}, ("has no section NOPE. Its sections: QTSTMAIN, QTSTTAB.",)),
-], ids=["overview", "place", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
+], ids=["overview", "place", "data-at-psw", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
 def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
@@ -177,7 +180,9 @@ Fields in these lines, with the value they have at first; it can be another one 
         " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement that sets it was found, nor one that sets its address\n",
         "\nIt stands in P-0222, with which the program begins.\n")),
     (1, {"show": "place", "offset": "230"}, (  # as the CEEDUMP of its S0C7 gives it
-        "-> 0230 AP      16(4,R8),1(3,R7) begins at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
+        "-> 0230 AP      16(4,R8),1(3,R7) is the instruction at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
+        "\n022C BC cannot end with S0C7: it checks no packed number.\n", "16(4,R8) is 4 bytes at GPR8+10, in a CEEDUMP under \"Storage around GPR8\"; ",
+        "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". An offset in a message is a place in the program's code, not the address of one of these. It must be a packed number: ",
         "\nFields of 0230, the value they have at first, and what can set them:\n", " L1+001(P3)\n    no statement that sets it was found")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
@@ -1168,7 +1173,7 @@ async def test_a_planner_goes_from_the_overview_to_the_place_that_failed_and_eac
         {"show": "place"}, {}, {"show": "place", "section": "QTSTMAIN", "offset": "12"}, {"member": "OTHER"})), '{"done": true}')
     ledger = await _run(model, read, catalogue=settings.tool_research_tool_names(), searched=("Why did QTSTPGM fail?",), settings=settings)
     prompts, record = _prompts(model), TOOLS[TOOL]
-    assert record.line in prompts[0] and record.usage in prompts[1] and "needs from outside: QTSTSUB" in prompts[2]
+    assert record.line in prompts[0] and record.usage in prompts[1] and "needs from outside, called or not: QTSTSUB" in prompts[2]
     assert ">>  000C AP" in prompts[3]
     said, at = [obs.ledger_line() for obs in ledger.observations], f"read from z/OS, acquired_at {_AT}, outcome: complete."
     assert said[:2] == [f"[z/OS observation] {LIBRARY}(QTSTPGM): program {words} {at}" for words in ("overview", "place QTSTMAIN 12")]

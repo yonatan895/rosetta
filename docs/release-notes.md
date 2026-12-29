@@ -4889,4 +4889,71 @@ Nothing is removed from the extension surface.
 - `site_map_check --read` took each library with more than one member for a fault and stopped with exit code 3. Such a library is now `OK`.
   One that is not on disk is `NOT GIVEN`, and the run goes on. You do nothing.
 
+## 2026-12-29 The planner searches seven days for a job that is named
+
+- The line of `splunk_search` now says 7 days for a job, and one day for everything else, as before
+  ([why](adr/0017-tool-directed-research.md)). These searches read more records: look at their run time in Splunk once.
+- The planning prompt changes for every model that has `splunk_search`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The program tool knows the line DATA AT PSW
+
+- That line of a symptom dump begins 6 bytes in front of the PSW. Copied as it stands into `bytes_at_psw`, `zos_program_text` answered that another version
+  of the program had run. It now finds the bytes there and says so. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 A job number that was used again
+
+- When the number asked about now belongs to a job of another name, the model is told to look for the job by its name. In a test with one invented case it
+  found the right run 4 of 4 times, before 1 of 4; twice it named both failures and did not decide for one.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The draft of a Splunk source names the step that called a procedure
+
+- A new draft calls the field SMF30PSN `calling_step`, no longer `proc_step`: it holds the job's step, not the procedure's. Catalogues in use stay as they are.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Job steps from Splunk come with their runs counted
+
+- Before the rows of `smf_job_steps` the model now reads how many job numbers they hold, from when to when, and how often each step ended with each
+  code. In a test it had counted wrong, and had called a code a failure that the step ends with every night. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The place of a failure says where the dump shows its values
+
+- `zos_program_text` names for the instruction at a failing place the register and distance of each value, and the heading of a CEEDUMP that shows it. It
+  says when S0C7 cannot come from an instruction. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Reads of a job say more of what they do not show
+
+- A list of a job's files says when its JCL, `JESJCL`, is there and not read. To let it be read, add it to [`ZOS_READ_SPOOL_DDS`](deploy.md#job-output).
+- A read of program output says which number a `SQLCODE` like `00000018J` is (-181), and what the parts of the package name of -805 are. One of
+  `JESJCL` says which number is the statement's.
+- The lines before `JESMSGLG` no longer speak of tables that an exit wrote; those before `JESYSMSG` say what ran after the last step that did not end with 0000.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Rows of job steps say which step called the procedure
+
+- The searches `smf_job_steps` and `smf_failed_steps` show the field `procstep` as `calling_step`, no longer as `proc_step`. The old name was wrong,
+  and answers exchanged the two steps. Your setting stays; [check your fields once](team-tools.md#splunk-step-names).
+- A program of yours that reads these rows from the gateway needs the new name.
+- The model also reads whether the last run ended otherwise than those before it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 A job is found by its name alone
+
+- `job_status` no longer needs the owner beside the job name. So a chat also finds a job that still runs or never started. What may be
+  listed does not change: [your lists, where you keep them, and z/OS](adr/0012-zos-dataset-read-pilot.md) decide.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
 Nothing is removed from the extension surface.

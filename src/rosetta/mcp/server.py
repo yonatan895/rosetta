@@ -381,7 +381,7 @@ TOOL_SCHEMAS: dict[str, dict] = {
         },
     },
     "job_status": {
-        "description": "Query one exact batch job (exact job_id or exact job_name + owner) "
+        "description": "Query one exact batch job (exact job_id) or the jobs of one exact job_name, optionally of one owner, "
         "within the configured JES prefix allowlist.",
         "inputSchema": {
             "type": "object",

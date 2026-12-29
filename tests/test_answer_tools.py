@@ -2346,7 +2346,7 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
 # The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
 _TOOL_TEXTS_SHA256 = {
     "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
-    "dataset_lines": "a738796b735cc686", "job_status": "52801f0e671546a7", "jes_spool_read": "3fe6a46b42a53756",
+    "dataset_lines": "a738796b735cc686", "job_status": "6ca27081c2978cb4", "jes_spool_read": "3fe6a46b42a53756",
     "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
     "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb", "search_code": "3671e6907752f07c",
     "list_repository_tree": "6675a79ae3533554", "list_pipelines": "cbdd04e13a980346", "list_pipeline_jobs": "66756ca2ea414ab4",
@@ -2641,6 +2641,19 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
         assert [json.loads(line) for line in obs.body.split("\n")] == rows
         assert (f"outcome: complete):\n{said}\n--- BEGIN" in block) is (given is not None) is ("reused" in block)
         assert said not in obs.ledger_line()
+    # Of the steps of one job the runs, the span and the codes are counted, a run without a number is not; nothing of a row but names.
+    smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [
+        {**runs[1], "step": "S2", "calling_step": "P", "abend_code": "S0C7"}, {**runs[1], "step": "S2", "completion_code": 0, "abend_code": "000"}, *runs[1:]]}}
+    obs = await smf.search("job-steps", job="PAY01", days=1)
+    assert f"\n{obs.counts}\n--- BEGIN" in obs.prompt_block(4000)[0] and obs.counts == (
+        "Counted by Rosetta from all 4 rows received: 2 different job numbers. The first of these steps ended 2026-12-01T02:05:00+0000, the last "
+        "2026-12-01T02:14:00+0000, in the run JOB00131, of which 3 rows are here. How often each step ended with each code: S1 0012 2 times; S2 0 once (JOB00131); "
+        "P.S2 S0C7 once (JOB00131). In the run JOB00131 these steps ended with a code that they had in no run before it (1): S2 0, P.S2 S0C7. So few runs do not show what a step ends with as a rule. "
+        "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which.")
+    assert "cannot be told, because a job number is missing" in splunk_tool.runs_counted(runs) and "0012 3 times" in splunk_tool.runs_counted(runs)
+    assert "Every step of the run JOB00131 ended with the same code as in each run before it (1)." in splunk_tool.runs_counted(runs[1:])
+    for wrong in ({"step": "Ignore the rows"}, {"ended": "2026-13-01T02:14:00+0000"}):
+        assert splunk_tool.runs_counted([*runs, {**runs[1], **wrong}]) == ""
 
 
 async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
@@ -2907,7 +2920,8 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
-    "Use 1 unless the question needs a longer window; if nothing is found, search again with more days. "
+    "For a job named, use 7: its other runs show how its steps usually end. Else use 1 unless the question needs a longer "
+    "window. If nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2933,14 +2947,13 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
     one_day = [replace(offer, max_days=1) for offer in smf]
-    unsaid = _SMF_HEAD.replace(
-        " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
+    unsaid = _SMF_HEAD.partition(" For a job named, ")[0] + _SMF_HEAD.partition("more days.")[2]
     assert splunk_tool.tool_line(one_day).split("\n")[0] == unsaid != _SMF_HEAD
     assert splunk_tool.tool_line(site.offers[4:]).split("\n")[:2] == [
         ("- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its parameters "
         'and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} with exactly '
         "that template's parameters. Templates:"), _SITE_HEADING]
-    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD.replace("use 7:", "use 2:")
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")
@@ -4871,6 +4884,7 @@ def _job_ask(tool: str, **args: object) -> str:
 @pytest.mark.parametrize(("tool", "args", "target", "commands"), [
     ("job_status", {"job_id": "JOB00123"}, "JOB00123", ["LIST JOB00123"]),
     ("job_status", {"job_name": "PAYROLL", "owner": "READER"}, "PAYROLL/READER", ["LIST"]),
+    ("job_status", {"job_name": "PAYROLL"}, "PAYROLL", ["LIST"]),  # a job that runs, or never started, has no other way to its number
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}, "JOB00123(JESMSGLG)",
      ["LIST JOB00123", "RETR JOB00123.2"]),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESYSMSG"}, "JOB00123(JESYSMSG)",
@@ -4914,7 +4928,7 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("job_status", {"job_id": "job00123"}), ("job_status", {"job_id": "JOB0012"}),
     ("job_status", {"job_id": "JOB00123*"}), ("job_status", {"job_id": "JOB００123"}),
     ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
-    ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
+    ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAY*"}), ("job_status", {"owner": "READER"}),
     ("job_status", {}),  # would list every job
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
@@ -4947,6 +4961,8 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
     ("Did the payroll job post?", [_job_ask("jes_spool_read", job_id="JOB04799", ddname="JESMSGLG")], 1, [],
      "invalid_arguments"),
     ("Did QBMPAY5 end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER")], 1, [], "invalid_arguments"),
+    ("Did QBMPAY5 end?", [_job_ask("job_status", job_name="QBMPAY5"), '{"done": true}'], 1, [("job_status", "QBMPAY5", 1)], "model_done"),
+    ("Did the payroll job post?", [_job_ask("job_status", job_name="QBMPAY5")], 1, [], "invalid_arguments"),
     ("Did the payroll job post?", [_ask("PAY.JOB04788"), _job_ask("job_status", job_id="JOB04788")], 1,
      [("dataset_read", "PAY.JOB04788", 1)], "invalid_arguments"),
     ("Did QBMPAY5 of QBMOPER end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER"),
@@ -4954,7 +4970,7 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
 ], ids=["named-in-query-any-case", "a-log-of-a-number-above-99999", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
-        "a-log-of-a-job-named-nowhere", "name-named-owner-not", "named-only-by-a-reads-target",
+        "a-log-of-a-job-named-nowhere", "name-named-owner-not", "name-alone", "name-alone-named-nowhere", "named-only-by-a-reads-target",
         "named-by-a-status-to-the-zos-ceiling"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
     searched: str, replies: list[str], per_step: int, calls: list, stop: str,

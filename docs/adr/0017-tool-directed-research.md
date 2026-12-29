@@ -322,7 +322,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `member_list` (proposed) | an exact library, and optionally the first characters of the members | the same |
 | `dataset_list` | a pattern of names with a named first qualifier | the same |
 | `dataset_lines` | one exact name, with a text to find, a line number or both | the same |
-| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
+| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name, also with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
 | `zos_program_text` (proposed) | one exact load library and member, which text of it, a section and an offset | the same as for `dataset_read`. A key of its own offers it, not the list of tools ([ADR-0030](0030-program-reader.md)) |
 | `zos_java_text` (proposed) | one exact path of a z/OS UNIX file, the class in it, a method, a line or an offset | z/OS alone. A key of its own offers it ([ADR-0031](0031-java-reader.md)) |
 | `zos_program_map` (proposed) | one exact member of a load library, and up to 8 exact libraries; or one exact member with JCL, and a step's name | As `zos_program_text`, for each program it reads, and as `dataset_read` for each member of JCL. A key of its own offers it beside that tool ([ADR-0033](0033-call-map.md)) |
@@ -341,6 +341,8 @@ the gateways stay the authority: the agent adds checks and never removes one.
   log.
 - The line of a fixed Splunk search tells the model to use one day unless the question needs more, and to search again
   with more days when nothing is found (2026-12-22). The only number shown was the longest window, which invited a search of all of it. It is advice: code fills in nothing.
+- For a job that is named it says 7 days (accepted by the maintainer 2026-12-29). In a test with 30 invented failures one day often missed the run
+  asked about, the further searches used up the limit, and nothing showed how the job usually ends.
 
 **Refused.** *A client that offers whatever a server lists:* a change of the server would widen the list. *SPL written
 by the model* (ADR-0015 D2). *Showing the model the site's list of data sets:* it turns a read by exact name into a
@@ -356,7 +358,7 @@ z/OS call of D2.
   A list longer than `TOOL_RESEARCH_LISTING_ROWS` (50) is cut and stated as `truncated`. It replaces D3's "member
   listing stays excluded".
 - **`job_status` and `jes_spool_read`** (proposed). Whether a job ended, and with which code, stands in its status and
-  log. A job is read only when its id, or its name and owner, stand in the question, an excerpt or a read of this turn.
+  log. A job is read only when its id, or its name and the owner if one is given, stand in the question, an excerpt or a read of this turn.
   A job id inside a read passes that check, and two short names are often ordinary words, so the bridge's own lists or
   the security product are the guard.
 - **`dataset_list`** (2026-12-24). Without it the planner could only guess whole names. While the security product

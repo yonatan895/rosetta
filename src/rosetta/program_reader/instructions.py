@@ -128,6 +128,40 @@ def decode(data: bytes, at: int) -> Instruction | None:
 REGISTERS: Final = {"r": "R", "p": "R", "f": "F", "v": "V", "a": "A", "c": "C"}
 
 
+# Decimal instructions that check their packed operands, and ordinary ones that no data exception can come from (z/Architecture Principles of
+# Operation, data exception). What is in neither, as EX, ED or a floating point instruction, gets no word.
+CHECKED: Final = frozenset({"AP", "SP", "CP", "MP", "DP", "ZAP", "SRP", "CVB", "CVBY", "CVBG"})
+UNCHECKED: Final = frozenset("""A AH AHI AR BAL BALR BAS BASR BC BCR BCT BCTR BRAS BRASL BRC BRCL BRCT C CH CHI CL CLC CLI CLR CR IC L LA LARL LAY
+LH LHI LM LR LTR MVC MVI N NC NI NR O OC OI OR PACK S SH SR ST STC STH STM TM UNPK X XC XI XR""".split())  # noqa: SIM905
+_AROUND: Final = 0x40  # bytes from a register's address on that a CEEDUMP prints under its heading
+
+
+def at_failure(i: Instruction, place: int) -> list[str]:
+    """Where a dump of the failure shows the storage that this instruction works on, and whether S0C7 can come from it."""
+    name = f"{place:04X} {i.name}"
+    if i.name in UNCHECKED:
+        said = [f"{name} cannot end with S0C7: it checks no packed number."]
+    else:
+        said = []
+    # The first operand of ZAP is only written; the second one of SRP is a number.
+    addresses = i.addresses[1:] if i.name == "ZAP" else i.addresses[:1] if i.name == "SRP" else i.addresses
+    shown = []
+    for one in addresses if set("ls") & set(i.facts) else ():
+        if not one.base or one.vector is not None:
+            continue
+        length = one.length or i.length
+        where = f"GPR{one.base}" + (f"+GPR{one.indexed}" if one.indexed else "") + f"{one.displacement:+X}"
+        inside = not one.indexed and 0 <= one.displacement <= _AROUND - max(length, 1)
+        shown.append(f"{address_text(one)} is {f'{length} bytes' if length else 'storage'} at {where}"
+                     + (f', in a CEEDUMP under "Storage around GPR{one.base}"' if inside else ""))
+    if shown:
+        said.append(f"What {name} works on, in a dump of this failure (GPR: the register's address there; + in hexadecimal): {'; '.join(shown)}."
+                    " An offset in a message is a place in the program's code, not the address of one of these."
+                    + (" It must be a packed number: digits 0 to 9, and a sign A to F in the last half byte. If it is not, that is the S0C7."
+                       if i.name in CHECKED else ""))
+    return said
+
+
 def address_text(address: Address) -> str:
     """A storage operand as an assembler programmer writes it, with registers by number."""
     inner = [str(address.length)] if address.length is not None else []
