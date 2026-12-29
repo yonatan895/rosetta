@@ -4893,7 +4893,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-29 The planner searches seven days for a job that is named
 
-- The line of `splunk_search` now says 7 days for a job, and one day for everything else, as before
+- The line of `splunk_search` now says 7 days for a job when the question gives no number of days, and one day for everything else, as before
   ([why](adr/0017-tool-directed-research.md)). These searches read more records: look at their run time in Splunk once.
 - The planning prompt changes for every model that has `splunk_search`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
@@ -4957,6 +4957,7 @@ Nothing is removed from the extension surface.
 - `job_status` no longer needs the owner beside the job name. So a chat also finds a job that still runs or never started. What may be
   listed does not change: [your lists, where you keep them, and z/OS](adr/0012-zos-dataset-read-pilot.md) decide. A list says how many jobs
   your lists left out.
+- A name that only a manual's excerpt gives is not looked up.
 - The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
 Nothing is removed from the extension surface.

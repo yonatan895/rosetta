@@ -241,6 +241,8 @@ JOBS_OTHER_KINDS_LINE = (
 )
 JOBS_NOT_PERMITTED_LINE = "Jobs left out because the lists of this bridge do not permit them: {n}."
 JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
+# After it when a number was asked for: a job may have a name of that form, and none was looked for.
+JOBS_NO_NUMBER_LINE = "Only the job number was looked for. A job whose name has this form is found by its name with its owner."
 JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}."
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
@@ -2087,7 +2089,7 @@ def job_status(
             *([JOBS_NOT_PERMITTED_LINE.format(n=not_permitted)] if not_permitted else []),
         ]
         result = _tool_result(
-            "\n".join([*notes, "".join(rendered) or JOBS_NONE_LINE]),
+            "\n".join([*notes, "".join(rendered) or (f"{JOBS_NONE_LINE} {JOBS_NO_NUMBER_LINE}" if clean_id else JOBS_NONE_LINE)]),
             truncated,
             frame_tool="job_status",
             frame_target=target_label,

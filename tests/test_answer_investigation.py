@@ -747,6 +747,12 @@ async def test_only_a_name_that_stands_in_a_text_is_read_where_no_list_holds_it(
         _reply(causes=_CAUSES, reads=maps), _THIRD, _ANSWER, message=f"investigate Why did {_NIGHT} fail? See LAB1.MORE.", zowe_mcp_security_product_decides="datasets",
         catalogue=("dataset_read", "zos_program_map"), tool_research_tools="dataset_read", zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
     assert len(ran.reads) == 1 and "LAB1.MORE" in ran.reads[0] and "its name stands in no text that is held" in ran.prompts[1]
+    # A job's name that only an excerpt gives, a manual's example, is none; one that a read gives is.
+    jobs = [{"tool": "job_status", "args": {"job_name": name}} for name in ("QBMPAY", "NIGHT01")]
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=jobs[:1]), _reply(reads=[_read(_NIGHT)]), _reply(reads=jobs), _ANSWER, message="investigate Why did the payroll job fail?",
+        hits=[_passage("given", "When a QBMPAY job abends, IEF450I names the code.")], catalogue=("dataset_read", "job_status"))
+    assert ran.reads == [_NIGHT, "NIGHT01"], ran.reads
     # A GitLab project too, where projects can be searched for; the words of a search name none.
     found = GitLabProjects("list_projects", 'projects=permitted text="pay"', "complete", None, _AT, '{"project": "team/pay"}', rows=1)
     guess, right = ({"tool": "list_commits", "args": {"project": path}} for path in ("team/payroll", "team/pay"))
