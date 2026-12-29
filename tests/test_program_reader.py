@@ -94,7 +94,7 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
     ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> is the one at the offset: the one that failed when a CEE message or a CEEDUMP gave the offset",
                                         "D001C: at first P'0'; set by 000C.")),
-    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "Either they are not the program's: a PSW holds an address, ")),
+    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "Either they are not the program's: a PSW holds an address, ", "Or the offset counts from another place. ")),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
     ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
@@ -108,6 +108,16 @@ def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...])
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
     assert [one for one in said if one not in text] == [], text
     assert text.startswith(bridge.OBS_BEGIN_PREFIX) and backend.calls.count(("stream_dataset", LIBRARY, "QTSTPGM", "binary")) == 1
+
+
+def test_a_place_says_what_an_instruction_worked_on_only_if_it_is_the_one_that_failed() -> None:
+    """Kills: the storage of the AP that never ran told as the cause, where the ZAP in front of it failed."""
+    # 6 ZAP WORK(4),INPUT(3); C AP TOTAL(4),WORK(4); INPUT is C'ABC', and WORK is not filled yet.
+    code = bytes.fromhex("90ECD00C 05C0 F832C016C01A FA33C012C016 98ECD00C 07FE 0000000C 00000000") + ebcdic("ABC")
+    lines = _call(load_module({"QTSTMAIN": code}), show="place", offset="C")[0].split("\n")
+    for name, there in (("0006 ZAP", "26(3,R12) is 3 bytes at GPR12+1A"), ("000C AP", "22(4,R12) is 4 bytes at GPR12+16")):
+        [said] = [line for line in lines if there in line]
+        assert said.startswith(f"If {name} is the one that failed, it worked on this storage, ") and "one that is not ends it with S0C7" in said
 
 
 def test_a_long_part_says_where_it_goes_on() -> None:
@@ -182,7 +192,7 @@ Fields in these lines, with the value they have at first; it can be another one 
     (1, {"show": "place", "offset": "230"}, (  # as the CEEDUMP of its S0C7 gives it
         "-> 0230 AP      16(4,R8),1(3,R7) is the instruction at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
         "\n022C BC cannot end with S0C7: it checks no packed number.\n", "16(4,R8) is 4 bytes at GPR8+10, in a CEEDUMP under \"Storage around GPR8\"; ",
-        "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". An offset in a message is a place in the program's code, not the address of one of these. It must be a packed number: ",
+        "If 0230 AP is the one that failed, it worked on this storage, ", "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". An offset in a message is a place in the program's code, not the address of one of these. Each must then be a packed number: ",
         "\nFields of 0230, the value they have at first, and what can set them:\n", " L1+001(P3)\n    no statement that sets it was found")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),

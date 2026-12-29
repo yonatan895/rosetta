@@ -137,7 +137,8 @@ _AROUND: Final = 0x40  # bytes from a register's address on that a CEEDUMP print
 
 
 def at_failure(i: Instruction, place: int) -> list[str]:
-    """Where a dump of the failure shows the storage that this instruction works on, and whether S0C7 can come from it."""
+    """Where a dump of the failure shows the storage that this instruction worked on, if it is the one that failed, and whether S0C7 can come
+    from it. Only one of the two at a place failed: the registers and the storage of the dump are those of that one's time."""
     name = f"{place:04X} {i.name}"
     if i.name in UNCHECKED:
         said = [f"{name} cannot end with S0C7: it checks no packed number."]
@@ -155,9 +156,9 @@ def at_failure(i: Instruction, place: int) -> list[str]:
         shown.append(f"{address_text(one)} is {f'{length} bytes' if length else 'storage'} at {where}"
                      + (f', in a CEEDUMP under "Storage around GPR{one.base}"' if inside else ""))
     if shown:
-        said.append(f"What {name} works on, in a dump of this failure (GPR: the register's address there; + in hexadecimal): {'; '.join(shown)}."
+        said.append(f"If {name} is the one that failed, it worked on this storage, in a dump of the failure (GPR: the register's address there; + in hexadecimal): {'; '.join(shown)}."
                     " An offset in a message is a place in the program's code, not the address of one of these."
-                    + (" It must be a packed number: digits 0 to 9, and a sign A to F in the last half byte. If it is not, that is the S0C7."
+                    + (" Each must then be a packed number: digits 0 to 9, and a sign A to F in the last half byte; one that is not ends it with S0C7."
                        if i.name in CHECKED else ""))
     return said
 

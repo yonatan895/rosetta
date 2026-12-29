@@ -41,7 +41,7 @@ NOT_CERTAIN_LINE = "Not certain: z/OS does not confirm there that the step was o
 NOT_LISTED_LINE = "Steps not listed here for lack of room: {what}."
 KINDS: Final = ("{n} with an abend or an end that is not clear", "{n} with another return code than 0000", "{n} not executed",
                 "{n} with return code 0000")
-# Of a file that tells every step: an answer that says "all later steps were skipped" is often wrong.
+# Of a file that tells every step, and how each ended from the last failure on: an answer that says "all later steps were skipped" is often wrong.
 BEHIND_LINE = "After {step}, the last step that ended otherwise than with 0000: {ran} ran and ended with 0000{names}, {left} not executed."
 REPLACED_LINE = "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: {n}."
 JOB_LINE = "The job: {words} ({id})."
@@ -250,7 +250,7 @@ class StepEnds:
         said = [JOB_LINE.format(words=words, id=number) for number, words in self._of_job.items()]
         if self._dd != JOB_LOG and self._whole and self._job_ended and self._starts < 2 and all(end.certain for end in self._ends):
             last = max((at for at, end in enumerate(self._ends) if end.kind < 2), default=len(self._ends))
-            behind = self._ends[last + 1:]
+            behind = self._ends[last + 1:] if last < len(self._ends) and self._ends[last].how not in (NO_WORD, NO_END) else []
             ran = [end.shown for end in behind if end.kind == 3]
             if behind:
                 said.append(BEHIND_LINE.format(step=self._ends[last].shown, ran=len(ran), left=len(behind) - len(ran),

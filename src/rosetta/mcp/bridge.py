@@ -239,6 +239,8 @@ DATASETS_TIME_CAP_LINE = (
 JOBS_OTHER_KINDS_LINE = (
     "Started tasks, TSO sessions and job groups left out: {n}. Only batch jobs are read."
 )
+JOBS_NOT_PERMITTED_LINE = "Jobs left out because the lists of this bridge do not permit them: {n}."
+JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
 JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}."
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
@@ -2008,10 +2010,10 @@ def job_status(
         matched_any_target = False
         allowed_any = False
         truncated = False
-        other_kinds = as_listed = 0
+        other_kinds = as_listed = not_permitted = 0
 
         def _accept(job: JobRecord) -> bool:
-            nonlocal used, matched_any_target, allowed_any, truncated, other_kinds, as_listed
+            nonlocal used, matched_any_target, allowed_any, truncated, other_kinds, as_listed, not_permitted
             name = job.name.upper()
             jid = job.job_id.upper()
             own = job.owner.upper()
@@ -2027,6 +2029,7 @@ def job_status(
                 return True
             matched_any_target = True
             if not _matches_jes_prefixes(cfg, name, own):
+                not_permitted += 1
                 return True
             allowed_any = True
             piece = f"{name} {jid} {status}"
@@ -2063,6 +2066,7 @@ def job_status(
             name: value
             for name, value in (
                 ("other_kinds", other_kinds),
+                ("not_permitted", not_permitted),
                 ("unread_lines", listing.unread_lines),
                 ("server_limit", listing.server_limit),
                 ("filters_not_set", len(filters_not_set)),
@@ -2074,15 +2078,16 @@ def job_status(
             *([JOBS_SERVER_LIMIT_LINE] if listing.server_limit else []),
             *([JOBS_LEFT_OUT_LINE.format(n=listing.unread_lines)] if listing.unread_lines else []),
             *([JOBS_OTHER_KINDS_LINE.format(n=other_kinds)] if other_kinds else []),
+            *([JOBS_NOT_PERMITTED_LINE.format(n=not_permitted)] if not_permitted else []),
         ]
         result = _tool_result(
-            "\n".join([*notes, "".join(rendered) or "No matching jobs."]),
+            "\n".join([*notes, "".join(rendered) or JOBS_NONE_LINE]),
             truncated,
             frame_tool="job_status",
             frame_target=target_label,
         )
         facts = {
-            **({"truncated": True, **left_out} if left_out else {}),
+            **({"truncated": True, **left_out} if left_out or not rendered else {}),
             **({"completions_as_listed": as_listed} if as_listed else {}),
         }
         return {**result, "structuredContent": facts} if facts else result

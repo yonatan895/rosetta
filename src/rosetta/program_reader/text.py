@@ -691,7 +691,7 @@ class Text:
             out.append("The bytes given were not compared: some of those that stand at this place are hidden.")
         elif there:
             out.append("The bytes given do NOT stand at this place. Either they are not the program's: a PSW holds an address, and a dump shows the bytes that stand there. "
-                       "Or another version of the program ran, or its storage was changed; then what follows may be wrong.")
+                       "Or the offset counts from another place. Or another version of the program ran, or its storage was changed; then what follows may be wrong.")
         if told:
             return self.elsewhere(s, "\n".join([*out, *told]))
         if enterprise_cobol.is_yours(self.m, s):

@@ -925,7 +925,7 @@ def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str
     for out in (bridge.job_status(_jes(fake), job_id=asked), bridge.jes_spool_read(_jes(fake), asked, "2")):
         assert _said(out).startswith("invalid_params:") and fake.commands == []
     # A started task of the same number is not the job.
-    assert _status_of(task, job_id="JOB00123")[0].endswith("No matching jobs.")
+    assert _status_of(task, job_id="JOB00123")[0].endswith(bridge.JOBS_NONE_LINE)
     fake.jes_lines = [_JES_HEAD, *task]
     assert _said(bridge.jes_spool_read(_jes(fake), "JOB00123", "2")).startswith("not_found:")
 
@@ -954,7 +954,7 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
     # A row of another name, and the lines every listing has, are left out as before, without a word.
     usual = ["OTHERJOB STC00999 OTHERUSR ACTIVE A", "", "--------", "1 spool files"]
     for job, shown in ((["PAYROLL  JOB00123 READER   OUTPUT A        RC=0000"], "PAYROLL JOB00123 OUTPUT RC=0000"),
-                       ([], "No matching jobs.")):
+                       ([], bridge.JOBS_NONE_LINE)):
         body, stated, fake = _status_of([*job, *rows, *usual], Replying())
         assert (body, stated) == (f"{note}\n{shown}", {"truncated": True, **facts})
         assert len(_sent(fake, "LIST")) == 1
@@ -962,6 +962,16 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
             route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]))
         assert held.outcome == "truncated" and held.shortfall() is not None
         assert held.ledger_line().endswith("Only part of the text was used.")
+
+
+@pytest.mark.parametrize(("rows", "body", "facts"), [
+    (["PAYROLL  JOB00123 READER   OUTPUT A        RC=0000", "PAYROLL  JOB00140 OPSBAT   OUTPUT A        ABEND=S0C7"],
+     "Jobs left out because the lists of this bridge do not permit them: 1.\nPAYROLL JOB00123 OUTPUT RC=0000", {"not_permitted": 1}),
+    ([], "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see.", {}),
+], ids=["off-the-list-of-owners", "none"])
+def test_a_job_list_by_name_alone_says_that_a_failed_run_may_be_missing(rows: list[str], body: str, facts: dict) -> None:
+    """Kills: a complete list on which the job ended with 0000, while a run of it was dropped, or is off the spool."""
+    assert _status_of(rows, job_name="PAYROLL")[:2] == (body, {"truncated": True, **facts})
 
 
 @pytest.mark.parametrize(("before", "job_id", "note", "facts"), [
