@@ -1271,7 +1271,7 @@ def test_a_compiler_that_is_not_known_is_no_proof_against_c(data: bytes, said: s
     text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c",
                        **({"function": "f0"} if data.startswith(_FORMAT_4) else {"offset": "3C"} if "not named" in said else {"offset": "1"}))
     assert said in text and "program: 3000; of the first 2, 0 no difference" in text and len(decompiler.seen) == 1
-    assert ("2 functions of the program have this name" in text) is data.startswith(_FORMAT_4)
+    assert ("2 functions of the program have this name" in text) is ("so more of them can have this name" in text) is data.startswith(_FORMAT_4)
 
 
 @pytest.mark.parametrize(("reply", "said"), [

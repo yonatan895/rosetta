@@ -48,6 +48,7 @@ CUT: Final = "This is not everything: the C is longer than can be shown, or the 
 COUNTS: Final = "Functions found in the program: {total}; {counts}{so_far}."
 FIRST_OF: Final = "of the first {count}, "
 SAME_NAME: Final = "{count} functions of the program have this name, and this is one of them. show c with an offset gives another, show c alone lists them."
+NAMES_CUT: Final = "Not all functions of the program are listed here, so more of them can have this name."
 LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
 MORE: Final = "and {count} more"
 RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
@@ -151,6 +152,8 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     out.append(f"Function {_word(one['name'], NAME_MAX)}, {length} bytes from offset {begin:X} on.")
     if order["function"] and (count := sum(f["name"] == one["name"] for f in functions)) > 1:
         out.append(SAME_NAME.format(count=count))
+    if order["function"] and len(functions) < in_all:
+        out.append(NAMES_CUT)
     out.append(VERDICTS[one["verdict"]].format(why=f": {why}" if (why := _word(one["why"], 200)) else ""))
     if 0 < line <= len(lines := text.split("\n")) and one["verdict"] == "differs":
         out.append(AT_LINE.format(line=line, text=_word(lines[line - 1], 160)))

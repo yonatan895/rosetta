@@ -16,8 +16,8 @@
    IDENTIFY and symbols for a test, is not sent. Of a program object that the program reader refuses, the same words are looked for in the whole member.
 3. **The pod has no way out,** not even to the name server, no z/OS account, no Kubernetes token, a read-only file system, and a Secret of its own: with the connector's token a pod that
    reads foreign programs could ask the connector for reads. Only connectors that read programs reach it. One service is enough for several connectors.
-4. **C only of what a C compiler made,** by the compilers that the program's records name; for others the answer names the compiler. A program without such records is tried, and the
-   answer says that its compiler is not named.
+4. **C only of what a C compiler made,** by the compilers that the program's records name; for others the answer names the compiler. Unknown is not "no": a
+   program without records, or with a product that is not known here, is tried, and the answer says so.
 5. **Doubt stands in front.** The head says that a decompiler made the text and that names and types are its own. "No difference" is told as no proof; "differs" and "not checked" are told
    before the C, with the line. The C is text from outside, with the frame and the filters of every read.
 6. **One longer read, no ticket.** A C read may take 45 s beyond the time of a z/OS read, and the connector waits in it without a session. A second request in the same turn would cost
