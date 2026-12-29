@@ -656,7 +656,10 @@ _UNSHOWN = "a step whose name cannot be shown here"
     ([_ran("FIRST"), _ran("RUN2", over=""), _ran("LAST")], ["FIRST: return code 0000", "RUN2: return code 0000", "LAST: return code 0000"]),
     ([_ran("FIRST"), _ran("RUN2", over="", end="IEF472I {} - COMPLETION CODE - SYSTEM=806 USER=0000 REASON=00000004")],
      ["FIRST: return code 0000", "RUN2: abend S806"]),
-], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend"])
+    # Nobody knows how COPY ended, so nothing is said of what ran after a last failure.
+    ([_ran("LOAD", end="IEF472I {} - COMPLETION CODE - SYSTEM=0C7 USER=0000"), f" IEF236I ALLOC. FOR QTSTJOB COPY\n{_over('COPY')}\n", _ran("SEND")],
+     ["LOAD: abend S0C7", "COPY: ended, no message says how", "SEND: return code 0000"]),
+], ids=["BPXBATCH", "cannot-be-shown", "a-programs-line", "in-such-a-step", "no-procedure-step-name", "its-abend", "an-end-not-told"])
 def test_a_step_with_an_unusual_name_or_none_is_told_like_any_other(log: list[str], rows: list[str]) -> None:
     text = "".join(log) + " IEF375I  JOB/QTSTJOB /START 2026361.0214\n IEF033I  JOB/QTSTJOB /STOP  2026361.0216\n"
     said = _output({3: ("JESYSMSG", text)}, ddname="JESYSMSG")[0]["content"][0]["text"].split("\n")[1:]

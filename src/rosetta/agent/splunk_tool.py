@@ -190,9 +190,12 @@ RUNS_LINE: Final = "Counted by Rosetta from all {rows} rows received: {runs}. Th
 RUNS: Final = "{n} different job numbers"
 RUNS_NOT_KNOWN: Final = "how many runs they are cannot be told, because a job number is missing"
 LATEST_RUN: Final = ", in the run {number}, of which {rows} rows are here"
-CODES_LINE: Final = "How often each step ended with each code: {steps}."
-SAME_LINE: Final = "Every step of the run {number} ended with the same code as in each run before it ({n})."
-OTHER_LINE: Final = "In the run {number} these steps ended with a code that they had in no run before it ({n}): {steps}."
+CODES_LINE: Final = "How often each step ended with each code, in these rows: {steps}."
+# A run can be here in part only (the window begins in it, or the rows were cut): a step is compared with the runs that have a row for it.
+SAME_LINE: Final = "Each step of the run {number} has the same codes in its rows as in those of each earlier run here ({n})."
+OTHER_LINE: Final = ("In the run {number} these steps ended with a code that is in none of their rows from earlier runs "
+                     "(in brackets: how many earlier runs have a row for the step): {steps}.")
+NO_ROW_LINE: Final = "No earlier run here has a row for {n} of the steps of the run {number}, so they are not compared: {steps}."
 FEW_RUNS_LINE: Final = "So few runs do not show what a step ends with as a rule."
 NOT_RUN_LINE: Final = "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which."
 FEW_RUNS: Final = 5  # below it, FEW_RUNS_LINE
@@ -853,19 +856,23 @@ def runs_counted(rows: Sequence[object]) -> str:
         for code, runs in sorted(ended_with.items(), key=lambda one: -len(one[1]))) for name, ended_with in codes.items()]
     if len(told) > _STEPS_COUNTED:
         told[_STEPS_COUNTED:] = [f"and {len(told) - _STEPS_COUNTED} more steps, not counted here"]
-    compared = []
+    compared, fewest = [], len(numbers)
     if known and len(numbers) > 1:
         latest = by_run.pop(last[2])
-        new = [f"{name} {code}" for name, ended_with in latest.items() for code in ended_with
-               if not any(code in run.get(name, ()) for run in by_run.values())]
+        earlier = {name: [run[name] for run in by_run.values() if name in run] for name in latest}
+        new = [(name, code) for name, ended_with in latest.items() for code in dict.fromkeys(ended_with)
+               if earlier[name] and not any(code in run for run in earlier[name])]
         if new:
-            compared = [OTHER_LINE.format(number=last[2], n=len(by_run), steps=", ".join(new[:_STEPS_COUNTED]))]
+            fewest = min(len(earlier[name]) for name, _ in new) + 1
+            compared = [OTHER_LINE.format(number=last[2], steps=", ".join(f"{name} {code} ({len(earlier[name])})" for name, code in new[:_STEPS_COUNTED]))]
         elif all(run == latest for run in by_run.values()):
             compared = [SAME_LINE.format(number=last[2], n=len(by_run))]
+        if alone := [name for name, runs in earlier.items() if not runs]:
+            compared.append(NO_ROW_LINE.format(n=len(alone), number=last[2], steps=", ".join(alone[:_STEPS_COUNTED])))
     return " ".join([
         RUNS_LINE.format(rows=len(rows), runs=RUNS.format(n=len(numbers)) if known else RUNS_NOT_KNOWN, first=min(ends)[1], last=last[1],
                          latest=LATEST_RUN.format(number=last[2], rows=sum(end[2] == last[2] for end in ends)) if known else ""),
-        CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and len(numbers) < FEW_RUNS else []), NOT_RUN_LINE])
+        CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and min(fewest, len(numbers)) < FEW_RUNS else []), NOT_RUN_LINE])
 
 
 def observation_from_result(

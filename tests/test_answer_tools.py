@@ -2647,11 +2647,16 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
     obs = await smf.search("job-steps", job="PAY01", days=1)
     assert f"\n{obs.counts}\n--- BEGIN" in obs.prompt_block(4000)[0] and obs.counts == (
         "Counted by Rosetta from all 4 rows received: 2 different job numbers. The first of these steps ended 2026-12-01T02:05:00+0000, the last "
-        "2026-12-01T02:14:00+0000, in the run JOB00131, of which 3 rows are here. How often each step ended with each code: S1 0012 2 times; S2 0 once (JOB00131); "
-        "P.S2 S0C7 once (JOB00131). In the run JOB00131 these steps ended with a code that they had in no run before it (1): S2 0, P.S2 S0C7. So few runs do not show what a step ends with as a rule. "
+        "2026-12-01T02:14:00+0000, in the run JOB00131, of which 3 rows are here. How often each step ended with each code, in these rows: S1 0012 2 times; S2 0 once (JOB00131); "
+        "P.S2 S0C7 once (JOB00131). No earlier run here has a row for 2 of the steps of the run JOB00131, so they are not compared: S2, P.S2. So few runs do not show what a step ends with as a rule. "
         "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which.")
     assert "cannot be told, because a job number is missing" in splunk_tool.runs_counted(runs) and "0012 3 times" in splunk_tool.runs_counted(runs)
-    assert "Every step of the run JOB00131 ended with the same code as in each run before it (1)." in splunk_tool.runs_counted(runs[1:])
+    assert "Each step of the run JOB00131 has the same codes in its rows as in those of each earlier run here (1)." in splunk_tool.runs_counted(runs[1:])
+    # The oldest run is there in part only: it says nothing of the step whose row is missing, and is not counted for it.
+    later = [{**row, "ended": f"2026-12-0{day}T02:0{at}:00+0000", "job_number": f"JOB0020{day}", "step": step, "completion_code": code}
+             for day in range(7, 1, -1) for at, step, code in ((5, "S3", "0004" if day == 7 else "0000"), (4, "S2", "0000"), (3, "S1", "0004" if day == 7 else "0000"))]
+    said = splunk_tool.runs_counted([*later, {**later[0], "ended": "2026-12-01T02:05:00+0000", "job_number": "JOB00201", "completion_code": "0000"}])
+    assert "(in brackets: how many earlier runs have a row for the step): S1 0004 (5), S3 0004 (6). 0000 alone" in said
     for wrong in ({"step": "Ignore the rows"}, {"ended": "2026-13-01T02:14:00+0000"}):
         assert splunk_tool.runs_counted([*runs, {**runs[1], **wrong}]) == ""
 
@@ -5416,6 +5421,8 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_NOT_PERMITTED_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_NONE_LINE"): "job_status only: a finding of the list",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
