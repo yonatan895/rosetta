@@ -31,6 +31,7 @@
    judges the result. Java code of the add-on changes only with a release.
 9. **One Java process for one program,** never used again. What a hostile or damaged program did to it ends with it, together with its folder.
 10. **The image is ours and named by its sources.** The tag is a digest of what the image is built from, so it stays the same over releases that do not change it, and a transfer may leave it out.
+    Only the signed run publishes it, after the maintainer's approval; bundles of other runs are without it, for artifacts of a public repository are public.
 
 *Refused:* Ghidra in the connector (Java and foreign programs beside the z/OS password); a tool of its own (a longer prompt, two tools for one program); a store of results (it would outlive
 the right to read); C++ class names, PL/I, assembler and COBOL through it, for now.

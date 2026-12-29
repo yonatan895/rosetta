@@ -585,13 +585,14 @@ def test_only_manual_main_dispatch_signs_and_nightly_packs_ephemeral():
         assert (out.stdout.strip() == "trusted") is trusted, f"{where}: trusted flag"
 
 
-def test_the_signed_run_builds_the_decompiler_image_only_where_the_registry_says_it_has_none(tmp_path):
+def test_only_the_signed_run_publishes_the_decompiler_image_and_builds_it_only_where_the_registry_says_it_has_none(tmp_path):
     """The tag names the sources, so what stands under it is never made again: a site has it already. A registry that
-    does not answer is no reason to build, and only main writes where a release takes its image from."""
+    does not answer is no reason to build. Any other run neither asks nor publishes: its bundle is without the image."""
     import yaml
 
     jobs = yaml.safe_load((REPO / ".github" / "workflows" / "e2e.yml").read_text())["jobs"]
     look, *build = jobs["image-decompiler"]["steps"][1:]
+    assert jobs["image-decompiler"]["environment"] == jobs["airgap-package"]["environment"]  # the maintainer's approval
     assert all(step["if"] == "steps.image.outputs.missing == 'true'" for step in build)
     wrote = [step.get("run", "") for step in build]
     done = [next(i for i, run in enumerate(wrote) if word in run) for word in ("docker build", "pytest", "check_junit_clean.py", "docker push")]
@@ -599,18 +600,20 @@ def test_the_signed_run_builds_the_decompiler_image_only_where_the_registry_says
     pack = next(s for s in jobs["airgap-package"]["steps"] if s.get("name") == "airgap-pack")
     assert pack["env"]["AIRGAP_DECOMPILER_IMAGE"] == "${{ needs.image-decompiler.outputs.image }}"
     write_stub(tmp_path / "docker", '#!/bin/sh\ncase "$1" in login) cat >/dev/null ;; buildx) echo "$SAID" >&2; exit "$RC" ;; *) exit 9 ;; esac\n')
-    for ref, place, rc, said, missing in (
-        (_MAIN_REF, "ghcr.io/owner", 0, "Name: it", "false"),
-        ("refs/heads/feature", "ghcr.io/owner/branch", 1, "ERROR: ghcr.io/x: not found", "true"),
-        (_MAIN_REF, "ghcr.io/owner", 1, "ERROR: 503 Service Unavailable", None),
+    for event, ref, rc, said, missing in (
+        ("workflow_dispatch", _MAIN_REF, 0, "Name: it", "false"),
+        ("workflow_dispatch", _MAIN_REF, 1, "ERROR: ghcr.io/x: not found", "true"),
+        ("workflow_dispatch", _MAIN_REF, 1, "ERROR: 503 Service Unavailable", None),
+        ("workflow_dispatch", "refs/heads/feature", 1, "ERROR: ghcr.io/x: not found", "false"),
+        ("schedule", _MAIN_REF, 1, "ERROR: ghcr.io/x: not found", "false"),
     ):
         out = tmp_path / "out"
         out.write_text("")
         run = subprocess.run(["bash", "-e", "-c", look["run"]], cwd=REPO, capture_output=True, text=True, check=False, env={
-            "PATH": system_path(tmp_path), "GITHUB_REPOSITORY_OWNER": "Owner", "GITHUB_REF": ref, "GITHUB_OUTPUT": str(out),
+            "PATH": system_path(tmp_path), "GITHUB_REPOSITORY_OWNER": "Owner", "GITHUB_REF": ref, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(out),
             "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_TOKEN": "t", "GITHUB_ACTOR": "a", "RC": str(rc), "SAID": said})
-        image = f"image={place}/rosetta-decompiler:{decompiler_image.tag(REPO)}"
-        assert out.read_text().split() == ([image] if missing is None else [image, f"missing={missing}"]), run.stderr
+        image = [f"image=ghcr.io/owner/rosetta-decompiler:{decompiler_image.tag(REPO)}"] if (event, ref) == ("workflow_dispatch", _MAIN_REF) else []
+        assert out.read_text().split() == (image if missing is None else [*image, f"missing={missing}"]), run.stderr
         assert (run.returncode == 0) == (missing is not None)
 
 

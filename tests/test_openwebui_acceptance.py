@@ -1397,6 +1397,10 @@ def test_the_openwebui_lane_runs_zos_read_after_team_tools_behind_the_gate_and_k
     for step, phase in ((steps[zos], "zos-read"), (steps[zos + 1], "zos-c")):
         assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
         assert step["run"].strip().endswith(f"sh rehearsal-infra/scripts/openwebui/acceptance.sh {phase}")
+    # The decompiler's image of this lane is built before the boundary and goes to the lane's own registry alone.
+    own = _team_step(steps, "Decompiler image of this lane")
+    assert steps[own - 2]["if"] == "matrix.lane == 'openwebui'" and own < _team_step(steps, "Close the network boundary")
+    assert re.findall(r"docker://([^/]+)/", steps[own]["run"]) == ["kind-registry:5000"] and "docker push" not in steps[own]["run"]
     evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
     for item in ("logs/zos-read.json", "logs/apply-zos-bridge.log", "zos-bridge.log", "logs/zos-c.json", "decompiler.log"):
         assert item in evidence

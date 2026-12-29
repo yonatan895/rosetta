@@ -280,7 +280,7 @@ runbook](#upgrade-and-recovery-runbook).
 This step makes the one file that crosses to the site. Only the connected `main` branch builds images; the bundle takes them
 from the registry by the full commit SHA.
 
-**From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment. It packs the
+**From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment, once for the decompiler's image and once for the bundle. It packs the
 commit that `main` points to at that moment, and only that run signs with the release key ([who holds
 it](deploy.md#4-signing-and-provenance)). The artifact `sneakernet-bundle-<sha>` holds the tarball, its digest, `MANIFEST.txt`
 and `PACKING_RECORD.txt` for 90 days. Other runs pack too, marked `signed: ephemeral`: never take one to a site.
