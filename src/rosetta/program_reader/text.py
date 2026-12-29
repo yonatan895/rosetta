@@ -662,7 +662,7 @@ class Text:
             head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
         if f.code and not f.frames:
-            text, whole = statements.part(self, s, start, stop, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            text, whole = statements.part(self, s, start, stop, head, LINES_MAX * (4 if length else 1), room - len(ELSEWHERE) - 1)
             return self.elsewhere(s, text), whole
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)

@@ -34,7 +34,7 @@ WAITING: Final = threading.BoundedSemaphore(3)
 
 HEAD: Final = ("C of {target}, made by a decompiler from the machine code of {what}. It is not the source: names, types and the order of the statements are the "
                "decompiler's. Compiler: {makers}. Offsets count from the start of the program.")
-MODE: Final = "The member does not say its addressing mode, so one was assumed."
+MODE: Final = "The member does not say its addressing mode, so 31 bits were assumed. In another mode both this C and its check are wrong."
 VERDICTS: Final[Mapping[str, str]] = {
     "agrees": "Checked against the machine code: no difference with the inputs that were tried. That is no proof.",
     "partly": "Checked against the machine code in part only{why}. No difference was seen in that part, which is no proof.",
@@ -42,6 +42,8 @@ VERDICTS: Final[Mapping[str, str]] = {
     "not_checked": "THIS C WAS NOT CHECKED against the machine code{why}. Say so when you use it.",
 }
 WORDS: Final[Mapping[str, str]] = {"agrees": "no difference seen", "partly": "checked in part", "differs": "DIFFERS", "not_checked": "not checked"}
+REACHED: Final = "{inputs} inputs were tried to the end and reached {reached} of {lines} lines of the C."
+ADDRESSES: Final = "Addresses in the C, also in a name such as FUN_{base:08x}, count from {base:X}: take that off for the offset in the program."
 AT_LINE: Final = "The difference was seen at line {line}: {text}"
 MARKED: Final = "Marked as doubtful by the decompiler, {count} in all: {marks}."
 HIDDEN: Final = "{count} bytes of this function are hidden as possible secrets, so its C can be wrong there."
@@ -59,7 +61,6 @@ CUT: Final = "This is not everything: the C is longer than can be shown, or the 
 COUNTS: Final = "Functions found in the program: {total}; {counts}{so_far}."
 FIRST_OF: Final = "of the first {count}, "
 SAME_NAME: Final = "{count} functions of the program have this name, and this is one of them. show c with an offset gives another, show c alone lists them."
-NAMES_CUT: Final = "Not all functions of the program are listed here, so more of them can have this name."
 LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
 MORE: Final = "and {count} more"
 RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
@@ -167,11 +168,11 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, c
     top = [head, PLACE.format(name=_word(one["name"], NAME_MAX), length=length, begin=begin,
                               where=IN_SECTION.format(section=place[0], offset=place[1]) if place else NO_SECTION)]
     out = []
-    if order["function"] and (count := sum(f["name"] == one["name"] for f in functions)) > 1:
+    if (count := int(one["same_name"])) > 1:
         out.append(SAME_NAME.format(count=count))
-    if order["function"] and len(functions) < in_all:
-        out.append(NAMES_CUT)
     out.append(VERDICTS[one["verdict"]].format(why=f": {why}" if (why := _word(one["why"], 200)) else ""))
+    if (inputs := int(one["inputs"])) > 0:
+        out.append(REACHED.format(inputs=inputs, reached=int(one["lines"][0]), lines=int(one["lines"][1])))
     if 0 < line <= len(lines := text.split("\n")) and one["verdict"] == "differs":
         out.append(AT_LINE.format(line=line, text=_word(lines[line - 1], 160)))
     if one["marks"]:
@@ -180,7 +181,7 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, c
         out.append(HIDDEN.format(count=count))
     elif order["masked"]:
         out.append(ASTERISKS)
-    out += [*notes, total, ""]
+    out += [*notes, total, ADDRESSES.format(base=int(said["base"], 16)), ""]
     left = room - len("\n".join([*top, *out])) - len(ALONE) - len(NOT_BESIDE) - len(CUT) - 4
     cut = said["truncated"] is True or len(text) > left
     out += [text[:left].strip("\n"), *([CUT] if cut else [])]

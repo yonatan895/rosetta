@@ -1194,14 +1194,14 @@ def _made_by(product: str, section: int) -> bytes:
 
 
 def _function(**more: Any) -> dict[str, Any]:
-    return {"name": "report", "section": "TEXT", "offset": "4A", "length": 60, "verdict": "agrees", "why": "", "line": -1, "marks": 0, **more}
+    return {"name": "report", "section": "TEXT", "offset": "4A", "length": 60, "verdict": "agrees", "why": "", "line": -1, "marks": 0, "inputs": 7, "lines": [9, 10], **more}
 
 
 def _c_answer(functions: int = 1, **shown: Any) -> tuple[int, dict[str, Any]]:
-    one = _function(**shown) if shown else None
+    one = _function(**{"same_name": 1, **shown}) if shown else None
     listed = [_function(name=f"f{n}", offset=f"{n:X}", verdict="not_checked", why="running") for n in range(functions)]
     return 200, {"language": "C", "compiler": "s390", "mode_assumed": True, "functions_total": functions, "functions": listed, "function": one, "truncated": False,
-                 "checked": 0, "state": "running"}
+                 "checked": 0, "state": "running", "base": "b00000"}
 
 
 _C_PROGRAM = _made_by("5650ZOS", 2) + _made_by("569623400", 1) + load_module({"QTSTTAB": TABLE + bytes(26), "QTSTMAIN": VALUE_USED})
@@ -1222,14 +1222,14 @@ def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(deco
     for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04",
                  "report, 60 bytes from offset 4A on, which is section QTSTMAIN, offset 0 in the section.", "Section QTSTMAIN, offsets in the section; add 4A for",
                  "Lines from 0 to before 3C of 46, all", "\n  0006 CLC ", "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
-                 "3 bytes of this function are hidden", "so one was assumed", "found in the program: 1; "):
+                 "3 bytes of this function are hidden", "so 31 bits were assumed", "7 inputs were tried to the end and reached 9 of 10 lines", "FUN_00b00000, count from B00000:", "found in the program: 1; "):
         assert 0 < text.index(line) < text.index("int report(void)"), line
     for within, offset, why in ((3, "4A", "no time or room for the instructions; show part with offset 4A gives them"), (40, "FFFF", "reader knows no section there")):
         decompiler.reply = _c_answer(offset=offset, text="int x;")
         text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": within}, show="c", function="report")
         assert "Only the C stands here, because " in text and why in text and "\nint x;" in text and "  0006 " not in text
         assert result["structuredContent"] == {"truncated": within == 3}
-    for length, room, more in ((14, 262144, False), (60, 7500, True)):  # the instructions end with the function, or where the room does
+    for length, room, more in ((14, 262144, False), (60, 8000, True)):  # the instructions end with the function, or where the room does
         decompiler.reply = _c_answer(length=length, text="int x;")
         text, result, _ = _call(data, over={**decompiler.over, "max_bytes": room}, show="c", function="report")
         assert "  000C R3" in text and "  0028 ABEND" not in text and ("ask for the part from offset" in text) is more and "\nint x;" in text
@@ -1278,12 +1278,12 @@ def test_what_no_c_compiler_made_is_not_sent(data: bytes, asked: dict[str, str],
 ], ids=["no-record", "product-not-known", "assembler-alone-not-read", "product-not-known-not-read", "both-not-read"])
 def test_a_compiler_that_is_not_known_is_no_proof_against_c(data: bytes, said: str, decompiler: SimpleNamespace) -> None:
     status, answer = _c_answer()
-    decompiler.reply = status, {**answer, "functions": answer["functions"] * 2, "functions_total": 3000, "function": _function(name="f0", marks=[], text="x")}
+    decompiler.reply = status, {**answer, "functions": answer["functions"] * 2, "functions_total": 3000, "function": _function(name="f0", marks=[], text="x", same_name=2 if data.startswith(_FORMAT_4) else 1, inputs=0)}
     text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c",
                        **({"function": "f0"} if data.startswith(_FORMAT_4) else {"offset": "3C"} if "not named" in said else {"offset": "1"}))
     assert said in text and "program: 3000; of the first 2, 0 no difference" in text and len(decompiler.seen) == 1
     assert ("Only the C stands here, because the program reader does not read this program. C alone led to more wrong" in text) is ("First its instructions as" not in text) is data.startswith(_FORMAT_4)
-    assert ("2 functions of the program have this name" in text) is ("so more of them can have this name" in text) is data.startswith(_FORMAT_4)
+    assert "inputs were tried" not in text and ("2 functions of the program have this name" in text) is data.startswith(_FORMAT_4)
 
 
 @pytest.mark.parametrize(("reply", "said"), [
