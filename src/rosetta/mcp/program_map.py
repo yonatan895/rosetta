@@ -166,7 +166,9 @@ class _Walk:
 
     def why(self, result: bridge.ToolError) -> str:
         said = WHY.get(result.code, FAILED)
-        if result.code == bridge.NAMES_HELD:
+        if self.step and result.code in ("program_too_large", "program_not_whole"):  # with more room or time it could be read
+            self.cut = True
+        elif result.code == bridge.NAMES_HELD:
             self.over, self.cut = said, True
         elif result.code == bridge.TIMEOUT or result.code not in WHY:  # nobody knows what such a session still gives
             self.over, self.cut = self.over or ENDED, True

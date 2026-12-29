@@ -34,12 +34,14 @@
    their names begin. A program of the site can begin so too: the map of a step looks for it first in those libraries of the step for which the site map names sources.
 7. **It can start at a step of a job** (decided 2026-12-28 by the coordinator under the maintainer's delegation), for that is how people name what failed. The connector reads the JCL itself, with the rules that the chat uses for
    [members read together](../agent.md#members-together), so the step, its programs, their sources and its DD statements come from one session and one moment. STEPLIB, else JOBLIB, then
-   the link list as the site map names it give the libraries; the link pack area, searched before the link list, stays unknown, and the map says so. The agent adds the site map's facts, never the model: those of the system that the user's messages are about. The map names that system.
+   what the site map names of the link list give the libraries; the link pack area, searched before the link list, stays unknown, and the map says so. The agent adds the site map's facts, never the model: those of the system that the user's messages are about. The map names that system.
    - **A step is put together as z/OS does it,** in one place, by the rules of the *MVS JCL Reference*. What stands behind the `EXEC` of a procedure changes only the operands that it codes, a
      concatenation place by place; DD statements reach one level of procedures. The first of two with one name holds. `DUMMY` and `NULLFILE` are no data set. `COND` without a step's name is
      for all steps, `PARM` for the first. A null statement ends the job. The `IF` around a step, and `COND`, `RESTART` and `TYPRUN` of its job, are named.
-   - **What these rules leave open is said at the step,** never chosen: an override that fits no step or two, one of two equal names that is to be changed, `PARMDD`, `DDNAME`, a backward
-     reference, and what z/OS would not accept.
+   - **Only a form on the reader's list is told as certain.** The operands, statements and commands that are carried out, or that change nothing of a step, are listed in the code; each other one that could change its
+     program, libraries, `PARM`, data sets or whether it runs puts a line on exactly that step, "not worked out: ...; what follows may differ", and sets `truncated`. Nothing is guessed beside it.
+   - **What the rules leave open is said there too,** never chosen: an override that fits no step or two, one of two equal names that is to be changed, `PARMDD`, a backward
+     reference, a library on a volume of its own, and what z/OS would not accept.
    - **A search has three answers:** there, not there, or not known, because a library was not searched or a member was read in part. What was taken from behind something that is not known
      has a doubt, on exactly that step, program, exec or source. A symbol without a certain value stays as it is written.
    - **One place collects** what was cut and what is not known, and makes from it both the words and `truncated`.

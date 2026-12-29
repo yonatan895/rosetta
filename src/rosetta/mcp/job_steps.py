@@ -14,7 +14,16 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
-from rosetta.agent.member_references import GENERATION, NOT_FOLLOWED, Dd, Job, Step, Told, Unread
+from rosetta.agent.member_references import (
+    GENERATION,
+    NOT_FOLLOWED,
+    Dd,
+    Job,
+    Step,
+    Told,
+    Unread,
+    not_carried,
+)
 from rosetta.zos_names import exact_dataset_name
 
 # --- what the map says (decided 2026-12-29 by the coordinator under the maintainer's delegation)
@@ -25,6 +34,7 @@ BEHIND_NOTHING: Final = ", not read: it stands behind one without a data set"
 SECOND: Final = ", not used: the first DD statement of this name holds"
 NO_LIBRARY: Final = "it is no library"
 BY_NAME: Final = "the DD statement that it names is not looked for here"
+NOT_CARRIED: Final = "not worked out here"
 IN_UNREAD: Final = "a {name} in {what}"  # as a library that is searched
 UNREAD: Final = "it was not read in full"
 # Doubts on a step.
@@ -115,7 +125,8 @@ def _file(name: str, place: int, dd: Dd) -> File:
     if "DYNAM" in of:
         said = "DYNAM"
     if not data_set.text:
-        return File(name, place, said=said or NAMELESS, why="; ".join(whys))
+        odd = ", ".join(told.text if told.text in ("", key) or not key else f"{key}={told.text}" for key, told in of.items() if told.odd)
+        return File(name, place, said=said or odd or NAMELESS, why="; ".join(whys) or (NOT_CARRIED if odd and not said else ""))
     known = exact_dataset_name(data_set.text) or GENERATION.fullmatch(data_set.text) is not None
     if data_set.why or not known or "SYSOUT" in others:  # with SYSOUT the name is no data set's
         return File(name, place, said=", ".join(filter(None, (said, f"DSN={data_set.text}" if said else data_set.text))),
@@ -185,6 +196,7 @@ def _put_together(own: Sequence[Dd | Unread], over: Sequence[Dd | Unread], doubt
                 if place in first and _IN_STREAM & first[place].operands.keys() and not (_IN_STREAM | {"NULLOVRD"}) & dd.operands.keys():
                     doubts.append(NOT_DATA.format(name=name))
                 first[place] = _merged(first[place], dd) if place in first else dd
+        doubts += [told.odd for dd in first.values() for told in dd.operands.values() if told.odd]
         ended = False  # a program gets no more behind a data set that is none
         for place, dd in sorted(first.items()):
             file = _file(name, place, dd)
@@ -259,7 +271,8 @@ class Ran:
 
 
 def steps_of(job: Job) -> Iterator[Ran]:
-    of_job = _put_together(job.dds, (), [])
+    in_job = list[str]()
+    of_job = _put_together(job.dds, (), in_job)
 
     def ran(step: Step, by: Step | None, operands: Operands, first: bool, doubts: Sequence[str]) -> Iterator[Ran]:
         """`by` calls the procedure in which this step stands, with `operands`."""
@@ -269,9 +282,13 @@ def steps_of(job: Job) -> Iterator[Ran]:
             for number, one in enumerate(step.inside):
                 yield from ran(one, step, mine, not number, doubts)
             return
-        dds = _put_together(step.dds, [dd for dd in by.dds if isinstance(dd, Unread) or (dd.step == step.name if dd.step else first)] if by else (), doubts)
+        over = [dd for dd in by.dds if isinstance(dd, Unread) or (dd.step == step.name if dd.step else first)] if by else []
+        doubts += [not_carried(f"&{name}", f"of DD {dd.name} in {dd.found_in} line {dd.line}, to which the procedure gives a value too")
+                   for dd in over if by and isinstance(dd, Dd) for name in sorted(dd.symbols & by.owned)]
+        dds = _put_together(step.dds, over, doubts)
         held = {key: value for key, of, value in reversed(mine) if not of}
         own = dds.of("STEPLIB")
+        doubts += [*(value.odd for value in held.values() if value.odd), *(in_job if not own else ())]
         libraries = dds.libraries("STEPLIB") + (() if own else of_job.libraries("JOBLIB"))
         read = [*(own or of_job.of("JOBLIB")), *(file for name in _READ for file in dds.of(name))]
         doubts += [ON_VOLUME.format(name=file.name, data_set=file.data_set) for file in read if file.volume]
@@ -279,5 +296,5 @@ def steps_of(job: Job) -> Iterator[Ran]:
                   f"{step.found_in} line {step.line}" + (f", called in {by.found_in} line {by.line}" if by else ""),
                   step.program, step.procedure, held.get("PARM", Told()), held.get("PARMDD", Told()), held.get("COND", Told()), dds, libraries,
                   step.under, tuple(dict.fromkeys(doubts)))
-    for one in job.steps:
-        yield from ran(one, None, (), False, ())
+    for number, one in enumerate(job.steps):
+        yield from ran(one, None, (), False, [why for first, why in job.late if number >= first])

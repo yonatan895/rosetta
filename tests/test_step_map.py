@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 import subprocess
 import sys
@@ -172,6 +173,15 @@ def test_tso_reads_several_inputs_as_one(first: str, db2: str, reasons: list[str
 ])
 def test_commands_that_were_not_read_are_not_told_as_missing(systsin: str, why: str) -> None:
     assert part(step({f"{JCL}(JOB)": f"//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD {systsin}\n"})[0], "Not resolved:")[-1] == f"- {why}"
+
+
+def test_commands_behind_the_part_that_was_read_are_not_known() -> None:
+    card = " CALL 'QTST.LOAD(QTSTA)'\n" + "/* MORE */\n" * 9999 + " CALL 'QTST.LOAD(QTSTB)'\n"
+    lines, there = step({f"{JCL}(JOB)": f"//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD DSN={JCL}(CARD),DISP=SHR\n", f"{JCL}(CARD)": card}, max_bytes=8192)
+    assert "- the rest of QTST.JCL(CARD) was not read: SYSTSIN" in part(lines, "Not resolved:") and there.truncated
+    lines, there = step({f"{JCL}(JOB)": f"//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n{card}"}, max_bytes=8192)
+    assert part(lines, "Programs:")[1:] == ["QTSTA not found CALL in SYSTSIN line 1", "(no name) not followed SYSTSIN"] and there.truncated
+    assert "- the rest of QTST.JCL(JOB) was not read: SYSTSIN" in part(lines, "Not resolved:")
 
 
 def test_a_procedure_that_was_not_found_is_told_with_the_libraries_that_were_searched() -> None:
@@ -400,12 +410,12 @@ def test_a_step_has_its_own_libraries_or_else_those_of_its_job_and_then_the_link
     text = f"//ONE JOB\n//JOBLIB DD DSN={MORE},DISP=SHR\n//A EXEC PGM=QTSTA\n//B EXEC PGM=QTSTA\n//STEPLIB DD DSN={LOAD},DISP=SHR\n//TWO JOB\n//C EXEC PGM=QTSTA\n"
     told = {name: step({f"{JCL}(JOB)": text}, name, {"link": [LINK]})[0] for name in "ABC"}
     assert {name: lines[2].partition(": ")[2].partition(". ")[0] for name, lines in told.items()} == {"A": f"{MORE}, {LINK}", "B": f"{LOAD}, {LINK}", "C": LINK}
-    assert all(part(lines, "Not resolved:")[0].startswith("- not in the step's libraries nor in the link list: z/OS takes it from the link pack area, or") for lines in told.values())
+    assert all(part(lines, "Not resolved:")[0].startswith("- not in the step's libraries nor in what the site map names of the link list: z/OS takes it from the link pack area or the rest of that list, or") for lines in told.values())
 
 
 def test_a_program_of_the_link_list_can_stand_in_the_link_pack_area_too() -> None:
     lines, _ = step({f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": program("QTSTA", "QTSTB"), f"{LINK}(QTSTB)": program("QTSTB", "QTSTA")}, site={**PAIRED, "link": [LINK]})
-    assert f"in this order: {LOAD}, {LINK}. Not searched: the link pack area, into which z/OS looks before the link list." in lines[2]
+    assert f"in this order: {LOAD}, {LINK}. Not searched: the link pack area, into which z/OS looks before the link list, and what the site map does not name of that list." in lines[2]
     assert part(lines, "Programs:")[1:] == [f"QTSTA {LOAD} EXEC PGM", "section QTSTA part of QTSTA 2024-03-11 10:22:40", "CALL QTSTB ? not followed"]
     assert "- found behind what was not searched (the link pack area): QTSTB (QTSTA)" in part(lines, "Not resolved:")
 
@@ -450,7 +460,7 @@ def test_a_member_from_behind_a_library_that_was_not_searched_puts_the_doubt_on_
         lines, there = step({f"{JCL}(JOB)": f"// JCLLIB ORDER=({first},{PROC})\n{text}", **CALLED}, name)
         doubt = doubt.replace(GONE, said)
         assert lines[0].partition(" It is not certain that z/OS takes this step so: ")[2] == (f"{doubt}." if doubt else "")
-        assert not there.truncated, "a library that z/OS did not give does not cut the map"
+        assert there.truncated == bool(doubt), "a step in doubt is not told as a whole; a library that z/OS did not give alone does not cut the map"
 
 
 def test_the_list_of_steps_marks_those_in_doubt() -> None:
@@ -480,7 +490,7 @@ def test_a_program_from_behind_a_library_that_was_not_searched_is_in_doubt(coded
     first = coded.removeprefix("DSN=").replace("'", "")
     assert part(lines, "Programs:")[1:] == [f"QTSTA ? {LOAD} EXEC PGM", "section QTSTA part of QTSTA 2024-03-11 10:22:40", f"CALL QTSTA ? {LOAD} above"]
     assert f"- found behind what was not searched ({first}): QTSTA, QTSTA (QTSTA)" in part(lines, "Not resolved:")
-    assert f"in this order: {first} (not searched: {why}), {LOAD}. " in lines[2]
+    assert f"in this order: {first} (not searched: {why}), {LOAD}. " in "\n".join(lines[2:4])
 
 
 def test_a_library_that_an_unread_include_can_name_is_one_that_was_not_searched() -> None:
@@ -642,7 +652,7 @@ def test_procedures_call_each_other_over_as_many_levels_as_z_os_accepts() -> Non
 def test_a_procedure_that_calls_itself_ends_where_z_os_ends_it() -> None:
     lines, there = step({f"{JCL}(JOB)": "//RUN EXEC AGAIN\n", f"{PROC}(AGAIN)": "//RUN EXEC AGAIN\n//X DD DUMMY\n"}, "")
     assert part(lines, "Not resolved:")[0] == "- z/OS does not accept procedures that call each other over more than 15 levels: EXEC AGAIN of QTST.PROC(AGAIN) line 1"
-    assert lines[0].endswith(" so: X of QTST.PROC(AGAIN) line 2 is for a step that calls another procedure, which z/OS does not accept.") and not there.truncated
+    assert lines[0].endswith(" so: X of QTST.PROC(AGAIN) line 2 is for a step that calls another procedure, which z/OS does not accept.") and there.truncated
 
 
 @pytest.mark.parametrize(("last", "marked", "missing"), [
@@ -712,3 +722,106 @@ def test_a_step_is_taken_with_the_system_that_the_user_means() -> None:
         (None, "", ("What does it run on SYSC?",), JCL), (None, "", ("Does it run on SYSA and SYSB?",), JCL),
         ("SYSB", "", ("What does it run on SYSA?",), "QTST.TEST.LOAD"), ("SYSB", "SYSB", ("What does it run on SYSA?",), JCL)):
         assert for_step(load(SITE_MAP), on, said, f"{library}(JOB)").get("system") == system, (on, said, library)
+
+
+TSO_STEP = "//ONE EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n{}\n/*\n//TWO EXEC PGM=QTSTB\n"
+
+
+@pytest.mark.parametrize(("text", "one", "two"), [
+    # What nobody thought of: an operand, a statement and a command that do not exist.
+    ("//ONE EXEC PGM=QTSTB,NEWOP=YES\n//TWO EXEC PGM=QTSTB\n", "NEWOP=YES of EXEC ONE in {job} line 1", ""),
+    ("//ONE EXEC PGM=QTSTB\n//IN DD DSN=QTST.IN,NEWOP=(A,B)\n//TWO EXEC PGM=QTSTB\n", "NEWOP=(A,B) of DD IN in {job} line 2", ""),
+    ("//ONE EXEC PGM=QTSTB\n//X NEWSTMT A=B\n//TWO EXEC PGM=QTSTB\n", "//X NEWSTMT A=B in {job} line 2", "//X NEWSTMT A=B in {job} line 2"),
+    (TSO_STEP.format(" NEWCMD 'A B'"), "NEWCMD 'A B' in SYSTSIN line 1", ""),
+    # What is known and not carried out.
+    ("//ONE EXEC PGM=QTSTB\n//IN DD DDNAME=LATER\n//TWO EXEC PGM=QTSTB\n", "DDNAME=LATER of DD IN in {job} line 2", ""),
+    ("//ONE EXEC PGM=QTSTB\n//IN DD *,SYMBOLS=JCLONLY\n A\n//TWO EXEC PGM=QTSTB\n", "SYMBOLS=JCLONLY of DD IN in {job} line 2", ""),
+    ("//ONE EXEC PGM=QTSTB\n//STEPCAT DD DSN=QTST.CAT,DISP=SHR\n//TWO EXEC PGM=QTSTB\n", "//STEPCAT DD DSN=QTST.CAT,DISP=SHR in {job} line 2", ""),
+    ("//JOBLIB DD DDNAME=X\n//ONE EXEC PGM=QTSTB\n//TWO EXEC PGM=QTSTB\n//STEPLIB DD DSN=QTST.LOAD,DISP=SHR\n", "DDNAME=X of DD JOBLIB in {job} line 1", ""),
+    ("//ONE EXEC PGM=QTSTB,PARM=(LIST,SIZE=MAX)\n//TWO EXEC PGM=QTSTB\n", "PARM=(LIST,SIZE=MAX) of EXEC ONE in {job} line 1", ""),
+    ("// JCLLIB PROCLIB=PROC01\n//ONE EXEC PGM=QTSTB\n//TWO EXEC PGM=QTSTB\n", *["PROCLIB=PROC01 of JCLLIB in {job} line 1"] * 2),
+    ("//J JOB SCHENV=QTSTA\n//ONE EXEC PGM=QTSTB\n//K JOB\n//TWO EXEC PGM=QTSTB\n", "SCHENV=QTSTA of JOB J in {job} line 1", ""),
+    ("/*JOBPARM T=5,SYSAFF=SYSB\n//ONE EXEC PGM=QTSTB\n//TWO EXEC PGM=QTSTB\n", *["/*JOBPARM T=5,SYSAFF=SYSB in {job} line 1"] * 2),
+    ("//*MAIN CLASS=A,\n//*SYSTEM=SYSB\n//ONE EXEC PGM=QTSTB\n//TWO EXEC PGM=QTSTB\n", *["//*MAIN CLASS=A,SYSTEM=SYSB in {job} line 2"] * 2),
+    ("//ONE EXEC PGM=QTSTB\n//*DATASET DDNAME=SYSIN,J=YES\n//TWO EXEC PGM=QTSTB\n", *["//*DATASET DDNAME=SYSIN,J=YES in {job} line 2"] * 2),
+    ("//* %%SET %%A=B\n//ONE EXEC PGM=QTSTB\n%%INCLIB QTST.JCL %%INCMEM X\n//TWO EXEC PGM=QTSTB\n", *["%%INCLIB QTST.JCL %%INCMEM X in {job} line 3"] * 2),
+    # A symbol in the place of an operand, and one whose value holds more of them.
+    ("// SET D=DUMMY\n//ONE EXEC PGM=QTSTB\n//IN DD &D,DSN=QTST.IN\n//TWO EXEC PGM=QTSTB\n", "&D of DD IN in {job} line 3", ""),
+    ("// SET D=\n//ONE EXEC PGM=QTSTB\n//IN DD &D.DSN=QTST.IN\n//TWO EXEC PGM=QTSTB\n", "&D.DSN=QTST.IN of DD IN in {job} line 3", ""),
+    ("// SET C='COND=ONLY'\n//ONE EXEC PGM=QTSTB,&C\n//TWO EXEC PGM=QTSTB\n", "&C of EXEC ONE in {job} line 2", ""),
+    ("// SET U='3390,VOL=SER=A'\n//ONE EXEC PGM=QTSTB\n//IN DD DSN=QTST.IN,UNIT=&U\n//TWO EXEC PGM=QTSTB\n", "UNIT=&U of DD IN in {job} line 3", ""),
+    # A SET in a procedure holds behind it, unless PROC or EXEC gives the symbol a value; and these can hold in the DD statements behind EXEC.
+    ("//ONE EXEC SETS\n//TWO EXEC PGM=QTSTB\n", "", "what SET LIB in {proc} line 2 changes behind its procedure"),
+    ("//ONE EXEC SETS\n//IN DD DSN=QTST.&ENV,DISP=SHR\n// SET LIB=A\n//TWO EXEC PGM=QTSTB\n", "&ENV of DD IN in {job} line 2, to which the procedure gives a value too", "what SET LIB in {proc} line 2 changes behind its procedure"),
+    ("//ONE EXEC PGM=QTSTB,\n//".ljust(39) + "PARM=LATE\n//TWO EXEC PGM=QTSTB\n", "//ONE EXEC PGM=QTSTB, in {job} line 1", ""),
+    # With a mark in column 72 and no remark the next line can be one.
+    ("//ONE EXEC PGM=QTSTB\n//IN DD DSN=QTST.IN".ljust(92) + "X\n//  DD DSN=QTST.MORE\n//TWO EXEC PGM=QTSTB\n", *["//  DD DSN=QTST.MORE in {job} line 3"] * 2),
+    ("//ONE EXEC PGM=QTSTB\n//IN DD DSN=QTST.IN".ljust(92, "N") + "LONGER\n//TWO EXEC PGM=QTSTB\n", "//IN DD DSN=QTST.IN" + "N" * 52 + " in {job} line 2", ""),
+    *((TSO_STEP.format(f" {command}\n CALL 'QTST.LOAD(QTSTA)'"), f"{command} in SYSTSIN line 1", "") for command in (
+        "ALLOC FI(IN) DA('QTST.IN') SHR", "TSOLIB ACTIVATE DA('QTST.LOAD')", "ALTLIB ACTIVATE APPLICATION(EXEC) DA('QTST.EXEC')", "DSN SYSTEM(&SSID)", "LOGOFF",
+        "CALL 'QTST.LOAD(QTSTA)' 'abc'", "CALL 'QTST.LOAD(QTSTA)' 'abc' ASIS", "ISPSTART PANEL(QTSTP)", "EX 'QTST.EXEC(QTSTX)' CLIST")),
+    *((TSO_STEP.format(f" DSN SYSTEM(DB2A)\n {command}\n END"), f"{command} in SYSTSIN line 2", "") for command in ("RUN PROGRAM (QTSTA)", "RUN PROG(QTSTA) NEWOP(X)", "RUN CP", "ABEND")),
+    (TSO_STEP.format(" DSN SYSTEM(&SSID)\n RUN PROG(QTSTA)"), "DSN SYSTEM(&SSID) in SYSTSIN line 1", ""),
+    (TSO_STEP.format(" CALL 'QTST.MORE.LOAD(QTSTA)'").replace("//SYSTSIN", "//STEPLIB DD DSN=QTST.LOAD,DISP=SHR\n//SYSTSIN"), "QTSTA, which is not in QTST.MORE.LOAD, by CALL in SYSTSIN line 1", ""),
+])
+def test_a_form_that_is_not_carried_out_is_told_at_the_steps_that_it_can_change(text: str, one: str, two: str) -> None:
+    members = {f"{JCL}(JOB)": text, f"{PROC}(SETS)": "//SETS PROC ENV=A\n// SET LIB=LOAD,ENV=B\n//RUN EXEC PGM=QTSTB\n", f"{LOAD}(QTSTA)": program("QTSTA", "QTSTA")}
+    for name, line in (("ONE", one), ("TWO", two)):
+        lines, there = step(members, name)
+        told = f"Not worked out: {line.format(job='QTST.JCL(JOB)', proc='QTST.PROC(SETS)')}; what follows may differ."
+        assert (lines[1] == told) == there.truncated == bool(line) and ("Not worked out: " in lines[1]) == bool(line), lines[:2]
+
+
+def test_what_changes_nothing_of_a_step_puts_no_doubt_on_it() -> None:
+    lines, there = step({f"{JCL}(JOB)": "//J JOB (1,2),'A NAME',CLASS=A,MSGCLASS=X,NOTIFY=&SYSUID,\n//  REGION=0M,TIME=(1,30)\n/*JOBPARM LINES=20,NOLOG\n/*ROUTE PRINT RMT1\n//*MAIN CLASS=A,HOLD=YES\n"
+                                            "//*DATASET FOR THE MONTH\n//*MAIN PROGRAM OF THE MONTH\n// SET NEWSYM=1\n//O OUTPUT DEST=RMT1,NEWOP=1\n"
+                                            f"//RUN EXEC PGM=QTSTA,REGION=0M,TIME=1440,ACCT=(1,2),PARM=(A,,'B C',)\n//STEPLIB DD DSN={LOAD},DISP=SHR\n"
+                                            "//OUT DD DSN=QTST.OUT,DISP=(NEW,CATLG,DELETE),UNIT=SYSDA,\n//  SPACE=(TRK,(1,1),RLSE),DCB=(RECFM=FB,LRECL=80)\n//LIST DD SYSOUT=(*,,F1),OUTPUT=*.O\n",
+                         f"{LOAD}(QTSTA)": COMPILED + load_module({"QTSTA": bytes.fromhex("07FE0000")}), f"{SOURCE}(QTSTA)": ""})
+    assert (lines[0], there.truncated) == ("Step RUN of QTST.JCL(JOB) runs PGM=QTSTA (QTST.JCL(JOB) line 10).", False)
+    assert part(lines, "Programs:")[1] == "QTSTA QTST.LOAD EXEC PGM, PARM A,,B C,"
+
+
+def test_a_remark_goes_on_in_the_next_line_when_column_72_is_marked() -> None:
+    lines, there = step({f"{JCL}(JOB)": "//RUN EXEC PGM=QTSTA  RUNS THE".ljust(71) + "X\n" + "//  EXEC PGM=OF THE MONTH".ljust(71) + "X\n//  SET BY NIGHT\n" + f"//STEPLIB DD DSN={LOAD},DISP=SHR\n"})
+    assert f"in this order: {LOAD}." in lines[2] and not there.truncated
+
+
+def test_each_start_of_a_program_is_told_with_its_own_plan_and_parm() -> None:
+    systsin = " DSN SYSTEM(DB2A)\n RUN PROG(QTSTA) PLAN(P1) PARMS('X(1),Y')\n END\n DSN S(DB2B)\n RUN PROG(QTSTA) -\n  PLAN(P2) PARMS('A,+\n   B') {}\n END\n CALL *(QTSTA)\n"
+    members = {f"{LOAD}(QTSTA)": program("QTSTA", "QTSTB"), f"{LOAD}(QTSTB)": program("QTSTB"), f"{MORE}(QTSTB)": program("QTSTB")}
+    for library, doubts in (("", 1), (f"LIB('{MORE}')", 2)):
+        lines, there = step({f"{JCL}(JOB)": f"//RUN EXEC PGM=IKJEFT01\n//STEPLIB DD DSN={LOAD},DISP=SHR\n//SYSTSIN DD *\n{systsin.format(library)}", **members})
+        assert [one for one in part(lines, "Programs:") if one.startswith("QTSTA")] == [
+            "QTSTA QTST.LOAD RUN in SYSTSIN line 2, DB2 DB2A, plan P1, PARM X(1),Y", "QTSTA QTST.LOAD RUN in SYSTSIN line 5, DB2 DB2B, plan P2, PARM A,B, above", "QTSTA QTST.LOAD CALL in SYSTSIN line 9, above"]
+        assert lines[1].startswith("Not worked out: what QTSTA calls with the libraries of RUN in SYSTSIN line 5; ") == there.truncated == (doubts == 2)
+
+
+def test_nothing_in_the_jcl_or_the_commands_ends_the_map() -> None:
+    draw = random.Random(7)
+    jcl = ["//", "//A", " EXEC ", " DD ", "PGM=", "IKJEFT01", "DFSRRC00", "IRXJCL", "PARM=", "(", ")", "'", ",", "&", "&&", "&A", ".", "=", "*", "DATA", "SET ", " PROC ", " PEND", " IF ", " THEN", "INCLUDE MEMBER=", "/*", "//*MAIN ", "\n", "\n//", "\n//SYSTSIN DD *\n"]
+    tso = ["DSN ", "RUN ", "CALL ", "EX ", "ISPSTART ", "TSOEXEC", "PROG(", "'", "(", ")", "-", "+", "\n", "\n ", "%", "*", "/*", "QTSTA", " ", "&", "PARM", "CMD("]
+    lines, _ = step({f"{JCL}(JOB)": "//MINE PROC\n//RUN EXEC PGM=QTSTA\n// PEND\n//ONE EXEC MINE\n//OTHER PROC\n//TWO EXEC PGM=QTSTB\n"}, "")
+    assert lines[0].startswith("Step ONE.RUN of ") and "- the statement is not complete or not known: PROC OTHER of QTST.JCL(JOB) line 5" in part(lines, "Not resolved:")
+    for _ in range(150):
+        text = "".join(draw.choices(jcl, k=25))
+        for job in (f"//RUN EXEC PGM=QTSTA\n{text}", "//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n" + "".join(draw.choices(tso, k=25)), "//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n -\n\n"):
+            assert step({f"{JCL}(JOB)": job}, "")[0][0].startswith("Step")
+
+
+def test_a_program_that_did_not_arrive_whole_makes_the_map_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    for code, why in (("program_not_whole", "it did not arrive whole"), ("program_too_large", "it is too large, or the time was too short to read it")):
+        monkeypatch.setattr(program_map._Walk, "read", lambda *_, code=code, **__: program_text.refused(code))
+        lines, there = step({f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": b""})
+        assert f"- {why}: QTSTA" in part(lines, "Not resolved:") and there.truncated
+
+
+def test_a_file_whose_dd_name_is_set_at_run_time_is_no_dd_of_that_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = {"sections": [{"name": "QTSTA", "made": "", "when": "", "patched": "", "links": [], "files": ["a DD name set at run time (input)"], "more": 0}], "needs": [], "left": []}
+    monkeypatch.setattr(program_map._Walk, "read", lambda *_, **__: facts)
+    lines, _ = step({f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": b""})
+    assert "- the DD name is set when the program runs: a file of QTSTA (QTSTA)" in part(lines, "Not resolved:") and part(lines, "DD statements:")[1:] == ["STEPLIB QTST.LOAD"]
+
+
+def test_a_text_with_two_slashes_is_no_jcl() -> None:
+    assert [jcl_rules.what_is("QTST.C(MAIN)", text) for text in ("//\n// A PROGRAM\n//\nint main() {}\n", "/*REXX*/\nSAY 1\n", "//A DD DUMMY\n")] == ["other", "rexx", "jcl"]

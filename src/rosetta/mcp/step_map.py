@@ -54,6 +54,7 @@ type Row = tuple[str, ...]
 HEAD: Final = "Step {step} of {job} runs {what} ({where})."
 UNDER: Final = " Whether it runs is decided by {places}."
 DOUBT: Final = " It is not certain that z/OS takes this step so: {doubts}."
+ODD: Final = "Not worked out: {what}; what follows may differ."
 LEGEND: Final = (
     "It shows what stands in the JCL and in the load modules now, not what ran. ? marks what is not certain: the name was found, not that this program "
     "is meant. A source is a member with the name of the section or of its program. Its date is no proof: a copy keeps an old date, and saving it without a change sets a new one."
@@ -66,7 +67,7 @@ OUTSIDE: Final = "no library of the step"  # these two hold what the step's own 
 SEARCHED: Final = f"Libraries for programs, in this order: {{libraries}}. Not searched: {LPA}{{link}}."
 NOT_SEARCHED: Final = "{library} (not searched: {why})"
 NOT_FOR_ALL: Final = "{library} (not searched for every name: {why})"
-BEFORE_LINK: Final = f", into which z/OS looks before {LINK_LIST}"
+BEFORE_LINK: Final = f", into which z/OS looks before {LINK_LIST}, and what the site map does not name of that list"
 NO_LINK: Final = f" and {LINK_LIST}, which the site map does not name"
 LINK_NOT_KNOWN: Final = f" and {LINK_LIST}, which is not known here"
 FIRST: Final = " For {program} and what it calls {libraries} was searched first."
@@ -106,6 +107,8 @@ NO_COMMAND: Final = "no program of this name in the libraries that were searched
 NO_EXECS: Final = "the step has no library for an exec behind {names}"
 NOT_READ: Final = "{what} was not read"
 NO_PROGRAM: Final = "neither PARM nor SYSTSIN names a program"
+NOT_CLEAR: Final = "what it starts is not worked out here"
+AT_RUN_TIME: Final = "the DD name is set when the program runs"
 NO_PREFIX: Final = "its library is named without the prefix of the job's user"
 IN_DD: Final = "its PARM stands behind DD {dd}, which is not worked out here"
 SYMBOL_LEFT: Final = "a symbol in its name is not filled in here"
@@ -136,6 +139,7 @@ class Run:
     libraries: tuple[str, ...] = ()  # searched before those of the step
     said: str = ""  # plan, PSB, arguments
     why: str = ""  # nothing of it can be looked for
+    odd: str = ""  # as it stands, for its form is not carried out here: it can start a program, or change what the others find
 
 
 TSO: Final = frozenset(["IKJEFT01", "IKJEFT1A", "IKJEFT1B"])
@@ -145,31 +149,50 @@ _IMS_PROGRAM: Final = frozenset(["DLI", "DBB", "BMP", "IFP", "ULU", "UDR"])  # t
 _IMS_DBD: Final = frozenset(["ULU", "UDR"])  # ... or a DBD
 _NAME: Final = r"[A-Z@#$][A-Z0-9@#$]{0,7}"
 _TSOEXEC: Final = re.compile(r"^TSOEXEC\s+", re.IGNORECASE)  # starts the command behind it
-_CALL: Final = re.compile(rf"CALL\s+(?:'([^'()]+)\(({_NAME})\)'|\*\(({_NAME})\)|[^\s'()]*\(({_NAME})\))\s*(?:'([^']*)')?", re.IGNORECASE)
-_EXEC: Final = re.compile(rf"(?:EX|EXEC)\s+'([^'()]+)\(({_NAME})\)'", re.IGNORECASE)
-_DSN: Final = re.compile(r"DSN\b(?:.*\bS(?:YSTEM)?\((\w+)\))?", re.IGNORECASE)
-_KEYED: Final = {name: re.compile(rf"\b{word}\(\s*('?)([^')]*)'?\s*\)", re.IGNORECASE)
-                 for name, word in (("program", "PROG(?:RAM)?"), ("plan", "PLAN"), ("library", "LIB(?:RARY)?"), ("PARM", "PARMS?"))}
-_ISPF: Final = re.compile(rf"ISPSTART\b.*\b(PGM|CMD)\(%?({_NAME})", re.IGNORECASE)
-_OF_DSN: Final = frozenset(["ABEND", "BIND", "DCLGEN", "FREE", "REBIND", "SPUFI"])  # its own commands beside RUN and END; else it takes those of TSO
-_NO_START: Final = frozenset(  # commands of TSO itself
-    ["ALLOC", "ALLOCATE", "ALTLIB", "ATTRIB", "CANCEL", "DEL", "DELETE", "EXECUTIL", "FREE", "LISTA", "LISTALC", "LISTBC", "LISTC", "LISTCAT", "LISTD", "LISTDS", "LOGOFF", "OUTPUT", "PRINTDS", "PROF", "PROFILE", "RECEIVE", "RENAME", "SEND", "STATUS", "SUBMIT", "TIME", "TRANSMIT", "TSOLIB", "XMIT"])
+# The forms of commands that are carried out, each in full: one that is written otherwise is "odd".
+_STRING: Final = "'((?:[^']|'')*)'"
+_EXEC: Final = rf"EX(?:EC)?\s+'([^'()]+)\(({_NAME})\)'(?:\s*{_STRING})?(?:\s+(?:EXEC|LIST|NOLIST|PROMPT|NOPROMPT))*"
+_STARTS: Final = {word: re.compile(form, re.IGNORECASE) for word, form in {
+    "DSN": rf"DSN(?:\s+S(?:YSTEM)?\(\s*({_NAME})\s*\))?(?:\s+(?:RETRY|TEST)\(\s*[0-9]+\s*\))*",
+    "CALL": rf"CALL\s+(?:'([^'()]+)\(({_NAME})\)'|\*\(({_NAME})\)|[^\s'()]*\(({_NAME})\))(?:\s*{_STRING})?",
+    "EX": _EXEC,
+    "EXEC": _EXEC,
+    "ISPSTART": rf"ISPSTART\s+(?:PGM\(({_NAME})\)(?:\s+PARM\(([^()]*)\))?|CMD\((%?)({_NAME})(\s[^()]*)?\))"
+                r"(?:\s+(?:NOLOGO|PASSLIB|NEWAPPL(?:\([A-Z0-9]+\))?|(?:BDISPMAX|BREDIMAX|BATSCRW|BATSCRD)\([0-9]+\)))*",
+}.items()}
+_KEYED: Final = re.compile(rf"\s*([A-Z]+)\(\s*(?:{_STRING}|([^'()]*))\s*\)", re.IGNORECASE)
+_RUN: Final = {"PROGRAM": "program", "PROG": "program", "PLAN": "plan", "LIBRARY": "library", "LIB": "library", "PARMS": "parm", "PARM": "parm"}
+_OF_DSN: Final = frozenset(["BIND", "DCLGEN", "FREE", "REBIND", "SPUFI"])  # its own commands beside RUN and END; else it takes those of TSO
+_NO_START: Final = frozenset(  # commands of TSO itself that start nothing and change nothing of what is found
+    ["CANCEL", "DEL", "DELETE", "LISTA", "LISTALC", "LISTBC", "LISTC", "LISTCAT", "LISTD", "LISTDS", "OUTPUT", "PRINTDS", "PROF", "PROFILE", "RECEIVE", "SEND", "STATUS", "SUBMIT", "TIME", "TRANSMIT", "XMIT"])
+_CHANGES: Final = frozenset(["ALLOC", "ALLOCATE", "ALTLIB", "ATTRIB", "EXECUTIL", "FREE", "LOGOFF", "RENAME", "TSOLIB"])  # ... and those that can
 
 
 def commands(records: Sequence[str]) -> Iterator[tuple[int, str]]:
-    """TSO commands with the number of their first record. One that ends with - or + goes on in the next; the last 8 of 80 characters are a number."""
-    text, begun = "", 0
-    for number, record in enumerate(records, 1):
-        line = re.sub(r"/\*.*?(?:\*/|$)", " ", record[:72] if re.fullmatch("[0-9]{8}", record[72:80]) else record).strip()
-        text, begun = (text + line, begun) if text else (line, number)
-        if text.endswith(("-", "+")):
-            text = text[:-1] + " "
-            continue
-        if text:
-            yield begun, text
-        text = ""
-    if text.strip():
+    """TSO commands with the number of their first record. One that ends with - or + goes on in the next, behind + without its first blanks; the last
+    8 of 80 characters are a number."""
+    text, begun, goes_on = "", 0, ""
+    for number, record in enumerate((*records, ""), 1):
+        line = re.sub(r"/\*.*?(?:\*/|$)", " ", record[:72] if re.fullmatch("[0-9]{8}", record[72:80]) else record).rstrip()
+        text, begun = (text + (line.lstrip() if goes_on == "+" else line), begun) if goes_on else (line, number)
+        goes_on = text[-1] if text.endswith(("-", "+")) else ""
+        if goes_on:
+            text = text[:-1]
+        elif text.strip():
+            yield begun, text.strip()
+    if text.strip() and goes_on:
         yield begun, text.strip()
+
+
+def _keys(text: str) -> dict[str, tuple[str, bool]] | None:
+    """KEY(value) and KEY('value') of RUN, and whether the value has apostrophes; None where anything else stands there."""
+    found, at = dict[str, tuple[str, bool]](), 0
+    while at < len(text):
+        if (match := _KEYED.match(text, at)) is None or match[1].upper() not in _RUN:
+            return None
+        found[_RUN[match[1].upper()]] = (match[2].replace("''", "'"), True) if match[2] is not None else (match[3].strip(), False)
+        at = match.end()
+    return found
 
 
 def of_tso(inputs: Iterable[tuple[Sequence[str] | None, str]]) -> Iterator[Run]:
@@ -182,28 +205,32 @@ def of_tso(inputs: Iterable[tuple[Sequence[str] | None, str]]) -> Iterator[Run]:
         for number, text in commands(records or ()):
             text = _TSOEXEC.sub("", text)
             at, word = f"in {where} line {number}", text.split()[0].upper()
+            match = _STARTS[word].fullmatch(text) if word in _STARTS else None
             if word == "RUN" and (system or lost):
-                quoted, said = {}, {}
-                for name, rule in _KEYED.items():
-                    quoted[name], said[name] = (match[1], match[2].strip()) if (match := rule.search(text)) else ("", "")
-                about = f"DB2 {system or 'not known'}, plan {said['plan'] or said['program']}" + (f", PARM {said['PARM']}" if said["PARM"] else "")
-                yield Run(f"RUN {at}", said["program"].upper(), libraries=(said["library"].upper(),) if quoted["library"] else (), said=about,
-                          why=NO_PROGRAM if not said["program"] else NO_PREFIX if said["library"] and not quoted["library"] else "")
-            elif match := _DSN.match(text):
+                held = _keys(text[len(word):]) or {}
+                (program, _), (plan, _), (library, quoted), (parm, _) = (held.get(key, ("", False)) for key in ("program", "plan", "library", "parm"))
+                about = f"DB2 {system or 'not known'}, plan {plan or program}" + (f", PARM {parm}" if parm else "")
+                yield Run(f"RUN {at}", program.upper(), libraries=(library.upper(),) if quoted else (), said=about, why=NO_PREFIX if library and not quoted else "") if program else Run(at, odd=text)
+            elif match is None:
+                if word == "END":
+                    system = ""
+                elif word in _STARTS or word in _CHANGES and not (system and word in _OF_DSN) or not (known := re.fullmatch(f"%?{_NAME}", word)) and not (system and word[0] in "-*"):
+                    yield Run(at, odd=text)
+                    system = "not known" if word == "DSN" else system
+                elif known and word not in _NO_START and not (system and word in _OF_DSN):
+                    yield Run(f"command {at}", "" if word[0] == "%" else word, word.lstrip("%"), said=text[len(word):].strip())
+            elif word == "DSN":
                 system = match[1].upper() if match[1] else "of the site's default"
-            elif word == "END":
-                system = ""
-            elif match := _CALL.match(text):
+            elif word == "CALL":
                 library, member, standard, alone, parm = match.groups()
-                yield Run(f"CALL {at}", (member or standard or alone).upper(), libraries=(library.upper(),) if library else (),
-                          said=f"PARM {parm}" if parm else "", why=NO_PREFIX if alone else "")
-            elif match := _EXEC.match(text):
-                yield Run(f"EXEC {at}", exec=match[2].upper(), libraries=(match[1].upper(),))
-            elif match := _ISPF.match(text):
-                program = match[1].upper() == "PGM"
-                yield Run(f"ISPSTART {at}", match[2].upper() if program else "", "" if program else match[2].upper())
-            elif word not in _NO_START and not (system and word in _OF_DSN) and re.fullmatch(f"%?{_NAME}", word):
-                yield Run(f"command {at}", "" if word[0] == "%" else word, word.lstrip("%"), said=text[len(word):].strip())
+                yield Run(at, odd=text) if parm and parm != parm.upper() else Run(
+                    f"CALL {at}", (member or standard or alone).upper(), libraries=(library.upper(),) if library else (),
+                    said=f"PARM {parm.replace("''", "'")}" if parm else "", why=NO_PREFIX if alone else "")
+            elif word == "ISPSTART":
+                program, parm, alone, command, rest = (one or "" for one in match.groups())
+                yield Run(f"ISPSTART {at}", (program or ("" if alone else command)).upper(), command.upper(), said=f"PARM {parm}" if parm else rest.strip())
+            else:
+                yield Run(f"EXEC {at}", exec=match[2].upper(), libraries=(match[1].upper(),), said=(match[3] or "").replace("''", "'"))
 
 
 def runs_of(ran: Ran, read: Read) -> list[Run]:
@@ -218,8 +245,12 @@ def runs_of(ran: Ran, read: Read) -> list[Run]:
         inputs: list[tuple[Sequence[str] | None, str]] = [([parm.text], "PARM")] if parm.text else []
         for file in ran.dds.of("SYSTSIN"):
             library, _, member = file.data_set.partition("(")
-            got = read(library, member[:-1]) if member and not file.library.why else None
-            inputs.append((file.data, "SYSTSIN") if file.data is not None else (() if file.nothing else got and got[0].split("\n"), file.data_set or file.text))
+            text, whole = (read(library, member[:-1]) if member and not file.library.why else None) or (None, True)
+            records = text if text is None else text.split("\n") if whole else text.split("\n")[:-1]  # the last one can be cut
+            inputs.append((file.data, "SYSTSIN") if file.data is not None else (() if file.nothing else records, file.data_set or file.text))
+            inputs += [] if whole else [(None, f"the rest of {file.data_set}")]
+        if any(one.last == "SYSTSIN" for one in ran.dds.unread):  # its data can go on there
+            inputs.append((None, ran.dds.missing))
         found += of_tso(inputs)
         if ran.dds.missing and not ran.dds.of("SYSTSIN"):
             found.append(Run("SYSTSIN", why=NOT_IN_READ.format(unread=ran.dds.missing)))
@@ -229,14 +260,16 @@ def runs_of(ran: Ran, read: Read) -> list[Run]:
             found.append(Run(f"{program}, region type {region}", name, said=f"DBD {psb}" if region in _IMS_DBD else f"PSB {psb or name}"))
     elif match := re.match(rf"({_NAME})(?:\s+(.*))?$", parm.text, re.IGNORECASE):
         found.append(Run(program, exec=match[1].upper(), said=match[2] or ""))
-    if not found:
-        return [Run(program, why=NO_PROGRAM)] if program in TSO else [Run("EXEC PGM", program, said=f"PARM {parm.text}" if parm.text else "")]
+    if program in TSO and all(run.odd for run in found):
+        found.append(Run(program, why=NOT_CLEAR if found else NO_PROGRAM))
+    elif not found:
+        found = [Run("EXEC PGM", program, said=f"PARM {parm.text}" if parm.text else ""), Run(f"of {program}", odd=f"PARM {parm.text}" if parm.text else "the PARM that is missing")]
     return [_named(run, parm.why) for run in found]
 
 
 def _named(run: Run, why: str) -> Run:
     """Nothing is looked for under a name in which a symbol is left, or in a library whose name is none."""
-    if run.why:
+    if run.why or run.odd:
         return run
     if "&" in "".join((run.program, run.exec, *run.libraries)):
         return replace(run, why=why or SYMBOL_LEFT)
@@ -429,7 +462,8 @@ class _Tree:
     def __init__(self, reading: Reading) -> None:
         self.walk, self.reading, self.gaps = reading.walk, reading, reading.gaps
         self.rows: list[Row] = []
-        self.told = set[int]()
+        self.told: dict[int, list[str]] = {}  # with the libraries that were searched when its calls were told
+        self.differ: list[str] = []  # programs that are met again where others are searched
         self.alike: dict[str, dict[str, str]] = {}  # by the program that calls them: names like those of the run-time library, with the library that has them
         self.needed = set[str]()  # such names of which no call was seen
 
@@ -437,10 +471,13 @@ class _Tree:
         where = program.library + as_alias(program, asked)
         sections = program.facts["sections"]
         alone = depth and len(sections) == 1 and sections[0]["name"] == program.name
+        order = [library.name for library in self.walk.libraries]
         if program.number in self.told:
-            self.rows.append(("  " * depth + label, where, "above"))
+            self.rows.append(("  " * depth + label, where, f"{about}, above" if about else "above"))
+            if self.told[program.number] != order and program.to:
+                self.differ.append(program.name)
             return
-        self.told.add(program.number)
+        self.told[program.number] = order
         self.rows.append(("  " * depth + label, where, self.made(sections[0]) if alone else about))
         callers = {link.to.partition("+")[0]: one["name"] for one in sections for link in one["links"] if link.way == HERE and link.to}
         out = [(section["name"] or "(no name)", list(self.calls(section, program)), section) for section in sections]
@@ -507,7 +544,7 @@ def nowhere(link: Sequence[str]) -> Callable[[Mapping[str, str]], str]:
     def said(unless: Mapping[str, str]) -> str:
         if them := [one for one in unless if one not in (LPA, LINK_LIST)]:
             return NOT_THERE.format(where="the libraries that were searched", rest=f"{', '.join(them)} (not searched for it), from {outside}")
-        return NOT_THERE.format(where="the step's libraries nor in the link list" if link else "the step's libraries", rest=outside)
+        return NOT_THERE.format(where="the step's libraries nor in what the site map names of the link list" if link else "the step's libraries", rest=f"{outside} or the rest of that list" if link else outside)
     return said
 
 
@@ -527,13 +564,19 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
     walk, gaps, site = reading.walk, reading.gaps, reading.site
     called = one.procedure.text or one.procedure.why
     what = f"procedure {one.procedure.text}, of which no step was read" if called else f"PGM={one.program.text}" + (f", COND={one.cond.text}" if one.cond.text else "")
-    head = HEAD.format(step=one.path, job=target, what=what, where=one.where)
-    head += (UNDER.format(places=gaps.few(one.under, DOUBTS_MAX)) if one.under else "") + (DOUBT.format(doubts=gaps.few(one.doubts, DOUBTS_MAX, "; ")) if one.doubts else "")
+    odd, doubts = ([why for why in one.doubts if why.startswith(jcl.ODD) == of_form] for of_form in (True, False))
+
+    def head() -> list[str]:
+        """Made last: also a command can be of a form that is not carried out. A step that is not certain is not told as a whole."""
+        gaps.cut |= bool(odd or doubts)
+        said = HEAD.format(step=one.path, job=target, what=what, where=one.where) + (UNDER.format(places=gaps.few(one.under, DOUBTS_MAX)) if one.under else "")
+        said += DOUBT.format(doubts=gaps.few(doubts, DOUBTS_MAX, "; ")) if doubts else ""
+        return [said, *([ODD.format(what=gaps.few([why.removeprefix(jcl.ODD) for why in dict.fromkeys(odd)], DOUBTS_MAX, "; "))] if odd else [])]
     for operand, value in (("PARM ", one.parm), ("PARM in DD ", one.parm_dd), ("COND=", one.cond)):
         if value.why:
             gaps.left(value.why, operand + value.text)
     if called:
-        return [head, *_facts_of(site), *gaps.told()]
+        return [*head(), *_facts_of(site), *gaps.told()]
 
     def places(them: Iterable[jcl.Told]) -> list[_Library]:
         return [_Library(place.text, why=place.why) if place.why else walk.library(place.text) for place in them]
@@ -541,6 +584,9 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
     order = [*its, _Library(LPA, why=OUTSIDE), *(map(walk.library, site.link) if site.link else [_Library(LINK_LIST, why=OUTSIDE)])]
     tree, not_read, first_said = _Tree(reading), list[tuple[str, str]](), ""
     for run in runs_of(one, reading.text):
+        if run.odd:
+            odd.append(jcl.not_carried(run.odd, run.how))
+            continue
         about = run.how + (f", {run.said}" if run.said else "")
         if run.why:
             tree.rows.append((run.program or run.exec or "(no name)", "not followed", about))
@@ -566,6 +612,11 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
                 if len(walk.programs) > before:
                     walk.run(way.program)
                 tree.add(way.program, label, run.program, about)
+                if run.how.startswith("CALL") and run.libraries and way.program.library not in run.libraries:
+                    odd.append(jcl.not_carried(f"{run.program}, which is not in {run.libraries[0]}, by", run.how))
+                if tree.differ:
+                    odd.append(jcl.not_carried(f"what {', '.join(tree.differ)} calls with the libraries of", run.how))
+                    tree.differ = []
                 continue
         behind = ("SYSEXEC", *(["SYSPROC"] if run.how != REXX else []))  # outside TSO only the first one is searched
         execs = [reading.place(jcl.Told(name)) for name in run.libraries] or [reading.place(told) for told in one.dds.libraries(*behind)]
@@ -580,6 +631,8 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
         searched = [library.name for library in execs if library.name not in sought.unless]
         whys = [NO_COMMAND if run.program else "", "" if execs else NO_EXECS.format(names=" or ".join(behind)), _missing(searched, unless, NO_EXEC)]
         gaps.left("; ".join(filter(None, whys)), run.exec)
+        if run.program:  # neither a command of TSO nor one of the libraries that were searched
+            odd.append(jcl.not_carried(f"{run.exec} {run.said}".strip(), run.how.removeprefix("command ")))
     of_sources, used = list[Row](), dict[str, list[str]]()
     for program in walk.programs:
         named = [section["name"] for section in program.facts["sections"] if section["name"]]
@@ -588,7 +641,10 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
                 also = [program.name] if section["name"] == named[0] and program.name not in named else []
                 of_sources += sources_of(reading, program.library, [section["name"], *also], section["when"], section["patched"])
             for file in section["files"]:
-                used.setdefault(file.partition(" ")[0], []).append(program.name)
+                if file[:1].islower():
+                    gaps.left(AT_RUN_TIME, f"a file of {section['name']} ({program.name})")
+                else:
+                    used.setdefault(file.partition(" ")[0], []).append(program.name)
     for library, name in not_read:
         of_sources += sources_of(reading, library, [name])
     by = {name: gaps.few(list(dict.fromkeys(them)), USERS_MAX) for name, them in used.items()}
@@ -599,7 +655,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
     sources = gaps.table(("Section", "Compiled", "Member", "Changed", "By the dates"), of_sources, "the sources")
     dds = gaps.table(("DD", "Data set", "Used by, of the programs read"), files, "the DD statements")
     run_time = tree.of_run_time()
-    return [head, LEGEND, " ".join([_searched(order, site) + first_said, *_facts_of(site)]), "", "Programs:", *programs, *([""] if run_time else []), *run_time, *gaps.told(),
+    return [*head(), LEGEND, " ".join([_searched(order, site) + first_said, *_facts_of(site)]), "", "Programs:", *programs, *([""] if run_time else []), *run_time, *gaps.told(),
             "", "Sources:", *sources, "", "DD statements:", *dds]
 
 
@@ -617,14 +673,15 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
     rows: list[Row] = []
     for one in chosen or them:
         runs = runs_of(one, reading.text)
-        for doubt in one.doubts:
-            gaps.left(doubt, one.path)
+        doubts = [*one.doubts, *(jcl.not_carried(run.odd, run.how) for run in runs if run.odd)]
+        for doubt in doubts:
+            gaps.short(doubt, one.path)
         for run in runs:
             if run.why and (run.program or run.exec):
                 gaps.left(run.why, f"{run.program or run.exec} of {one.path}")
-        rows.append((one.path + (" ?" if one.doubts else ""),
+        rows.append((one.path + (" ?" if doubts else ""),
                      f"procedure {one.procedure.text}, of which no step was read" if one.procedure.text or one.procedure.why else f"PGM={one.program.text}",
-                     "; ".join(f"{run.program or run.exec or run.why} ({run.how})" for run in runs if run.program != one.program.text)))
+                     "; ".join(f"{run.program or run.exec or run.why} ({run.how})" for run in runs if run.program != one.program.text and not run.odd)))
     begin = "" if not step else MANY if chosen else NO_STEP if all_known else NO_STEP_SEEN
     steps = gaps.table(("Step", "Runs", "Starts"), rows, "the steps")
     return [begin.format(job=target, step=step) + STEPS.format(job=target), *steps, *(["", *facts] if (facts := _facts_of(reading.site)) else []), *gaps.told()]
