@@ -4585,6 +4585,8 @@ def test_the_operator_lanes_goal_step_changes_its_files_so_that_the_deploy_start
     assert r.returncode == 0, r.stderr
     rendered = (root / "dist" / "agent-rendered.yaml").read_text()
     assert "name: rag-goals\n" in rendered and "name: rag-mcp-ftp-test\n" in rendered
+    # Without a value the server puts its own, and drift.sh calls the worker changed by hand for ever.
+    assert not re.search(r"(?m)^ *progressDeadlineSeconds: *$", rendered)
     worker, agent = rendered_env(rendered, "goals"), rendered_env(rendered, "agent")
     assert worker["LLM_MAX_MODEL_LEN"] == "131072" and [one["id"] for one in json.loads(worker["LLM_MENU"])] == ["large", "small"]
     assert agent["GOALS_URL"] == "http://rag-goals:8080"
