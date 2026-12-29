@@ -925,9 +925,23 @@ def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str
     for out in (bridge.job_status(_jes(fake), job_id=asked), bridge.jes_spool_read(_jes(fake), asked, "2")):
         assert _said(out).startswith("invalid_params:") and fake.commands == []
     # A started task of the same number is not the job.
-    assert _status_of(task, job_id="JOB00123")[0].endswith(bridge.JOBS_NONE_LINE)
+    # A name can have the form of a number, so that no number was found says nothing of such a job.
+    assert _status_of(task, job_id="JOB00123")[0].endswith(f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NUMBER_LINE}")
     fake.jes_lines = [_JES_HEAD, *task]
     assert _said(bridge.jes_spool_read(_jes(fake), "JOB00123", "2")).startswith("not_found:")
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ({"job_name": "JOB123"}, True), ({"job_name": "J123"}, True), ({"job_name": "STC00123"}, True), ({"job_name": "S0000123"}, True),
+    ({"job_name": "JOB00123", "owner": "READER"}, True), ({"job_name": "PAYROLLX"}, False), ({"job_name": "JOBS123"}, False), ({"job_name": "T100"}, False),
+])
+def test_an_empty_answer_to_a_name_like_a_job_number_says_that_no_number_was_looked_for(asked: dict[str, str], said: bool) -> None:
+    """The jobs of these numbers stand on the spool: only their names are others."""
+    fake = FakeFTP()
+    fake.jes_lines = [_JES_HEAD, "PAYROLL  JOB00123 READER   OUTPUT A        RC=0008", "CICSPROD STC00123 READER   ACTIVE A"]
+    out = bridge.job_status(_jes(fake, **_OPEN_JOBS), **asked)
+    assert (f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NAME_LINE}\n" if said else f"{bridge.JOBS_NONE_LINE}\n") in _said(out)
+    assert out["structuredContent"]["truncated"] is True
 
 
 _LIMIT = "JESENTRYLIMIT of 200 reached.  Additional entries not displayed"

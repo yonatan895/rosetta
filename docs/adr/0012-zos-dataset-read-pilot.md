@@ -119,6 +119,8 @@ typing errors would stop everybody); a separate switch (one more key that can co
 - `job_status` takes one exact job id, or a job name with its owner. No pattern such as `PAY*`.
 - The name alone is enough too (accepted by the maintainer 2026-12-29). Nobody who asks about a job knows its owner, and a job that runs, waits
   or never started stands in no SMF record, so its number could not be found.
+- A name alone that has the form of a job id is taken as the id, because models send ids so. A job that really has such a name is found with
+  its owner, and an empty answer to an id says so.
 - What may be listed by a name alone does not change: the
   site's prefixes of names and owners, where it keeps them, are applied to every job of the list, and z/OS lists a job only for a
   user with READ to its `JESSPOOL` resource. The `SDSF` resources `ISFCMD.DSP.INPUT`, `.ACTIVE` and `.OUTPUT` decide which states

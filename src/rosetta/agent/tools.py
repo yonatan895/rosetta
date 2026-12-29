@@ -146,8 +146,8 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
         'digits or J and 7 digits>"}, or {"job_name": "<exact job name>"} for the jobs of that name, optionally with '
-        '"owner": "<exact owner user id>". Use it for a job named in the query, an excerpt or an '
-        "observation; by its name also for a job that runs, waits or never started, since Splunk knows only steps that "
+        '"owner": "<exact owner user id>". Use it for a job named in the query or an observation, not for a name that '
+        "only an excerpt gives; by its name also for a job that runs, waits or never started, since Splunk knows only steps that "
         "ended. Job numbers are used again: when the job of a number has another name than the one asked about, look for "
         "the job by its name. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
         "never shows that no other job exists."

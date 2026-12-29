@@ -232,6 +232,11 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "That job is named in neither the query, an excerpt nor an observation, so it was not "
         "asked for."
     ),
+    "unnamed_job_name": (
+        "That job name, or its owner, is given by neither the user, a read of this turn nor the site map, so it was not looked "
+        "up. What only an excerpt gives is an example. If only the owner is missing, ask with the job name alone. Else take a "
+        "name from a read, or finish, so that the answer asks for it."
+    ),
     "splunk_template": (
         "That template is not offered. Use a template name listed above, written exactly so."
     ),
@@ -420,7 +425,8 @@ def refusal_text(
         return REFUSAL_TEXTS[reason]
     if unnamed:
         return REFUSAL_TEXTS["unnamed_pattern" if tool == "dataset_list" else
-                             "unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
+                             "unnamed_dataset" if tool in DATASET_TOOLS else
+                             "unnamed_job_name" if "job_name" in (args or {}) else "unnamed_job"]
     args = args or {}
     if tool == "splunk_search" and set(args) == {"template", "parameters"} and not any(
             offer.name == args["template"] for offer in splunk_offers):

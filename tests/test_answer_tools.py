@@ -2346,7 +2346,7 @@ def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_pack
 # The first 16 digits of the SHA-256 of what a prompt says of each tool: its line, and the text after a refused request.
 _TOOL_TEXTS_SHA256 = {
     "dataset_read": "349c28e36cc10b67", "member_list": "2d2a13ed1d3645d6", "dataset_list": "90eed3cea58a7a5e",
-    "dataset_lines": "a738796b735cc686", "job_status": "6ca27081c2978cb4", "jes_spool_read": "3fe6a46b42a53756",
+    "dataset_lines": "a738796b735cc686", "job_status": "a4a8db9cd09cd0b1", "jes_spool_read": "3fe6a46b42a53756",
     "splunk_search": "85982de699ed6596", "splunk_explore": "7bdebc23f5be7fe7", "read_file": "a88b560eac463ada",
     "read_job_log": "bd56b759db8fe0d1", "manuals_search": "5ccfe1ed296e5ddb", "search_code": "3671e6907752f07c",
     "list_repository_tree": "6675a79ae3533554", "list_pipelines": "cbdd04e13a980346", "list_pipeline_jobs": "66756ca2ea414ab4",
@@ -2925,8 +2925,8 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
-    "For a job named, use 7: its other runs show how its steps usually end. Else use 1 unless the question needs a longer "
-    "window. If nothing is found, search again with more days. "
+    "Use the number of days that the question gives. If it gives none, use 7 for a job named, else 1 unless the question "
+    "needs a longer window. If nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2952,13 +2952,13 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
     one_day = [replace(offer, max_days=1) for offer in smf]
-    unsaid = _SMF_HEAD.partition(" For a job named, ")[0] + _SMF_HEAD.partition("more days.")[2]
+    unsaid = _SMF_HEAD.partition(" Use the number of days ")[0] + _SMF_HEAD.partition("more days.")[2]
     assert splunk_tool.tool_line(one_day).split("\n")[0] == unsaid != _SMF_HEAD
     assert splunk_tool.tool_line(site.offers[4:]).split("\n")[:2] == [
         ("- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its parameters "
         'and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} with exactly '
         "that template's parameters. Templates:"), _SITE_HEADING]
-    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD.replace("use 7:", "use 2:")
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD.replace("use 7 ", "use 2 ")
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")
@@ -4948,6 +4948,20 @@ def test_any_other_job_action_is_refused_before_any_call(tool: str, args: dict):
     assert _checked(_action(tool, {"job_id": "JOB00123"}), _CATALOGUE) == "unknown_tool"
 
 
+@pytest.mark.parametrize("number", ["JOB04711", "JOB123456", "J0004711"])
+def test_a_job_number_sent_as_a_name_is_the_request_of_that_number(number: str):
+    """Kills: the number looked up as a name, which is denied or finds nothing though the job is there, and a name and a
+    number that count as one request. With an owner it stays a name, which a job may really have."""
+    by_number = answer_tools.validated_read(_action("job_status", {"job_id": number}), _JOB_CATALOGUE)
+    as_name = answer_tools.validated_read(_action("job_status", {"job_name": number}), _JOB_CATALOGUE)
+    assert as_name == by_number and as_name.sent == {"job_id": number} and as_name.shown == number
+    names = [{"job_name": name} for name in ("JOB4711", "J004711", "JOBS4711", "STC04711")]
+    for args in (*names, *([{"job_name": number, "owner": "QBMOPER"}] if len(number) == 8 else [])):
+        named = answer_tools.validated_read(_action("job_status", args), _JOB_CATALOGUE)
+        assert named.sent == args and named != by_number
+        assert _checked(_action("job_status", {"job_id": named.key}), _JOB_CATALOGUE) == "invalid_arguments"
+
+
 def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
     return live_state.ZosJobStatus(target=target, outcome="complete", acquired_at=_NOW, body=body,
                                    byte_count=len(body))
@@ -4974,9 +4988,14 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                      _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG"),
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
+    ("Did JOB04711 post?", [_job_ask("job_status", job_name="JOB04711"), _job_ask("job_status", job_id="JOB04711")], 1,
+     [("job_status", "JOB04711", 1)], "repeated_action"),
+    ("Did JOB04711 of QBMOPER post?", [_job_ask("job_status", job_name="JOB04711", owner="QBMOPER"),
+                                       _job_ask("job_status", job_name="JOB04711"), '{"done": true}'], 1,
+     [("job_status", "JOB04711/QBMOPER", 1), ("job_status", "JOB04711", 2)], "source_call_limit"),
 ], ids=["named-in-query-any-case", "a-log-of-a-number-above-99999", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
         "a-log-of-a-job-named-nowhere", "name-named-owner-not", "name-alone", "name-alone-named-nowhere", "named-only-by-a-reads-target",
-        "named-by-a-status-to-the-zos-ceiling"])
+        "named-by-a-status-to-the-zos-ceiling", "a-number-as-a-name-then-as-a-number", "a-name-like-a-number-then-the-number"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
     searched: str, replies: list[str], per_step: int, calls: list, stop: str,
 ):
@@ -4990,6 +5009,27 @@ async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_
     assert (reads.calls, ledger.stop_reason) == (calls, stop)
     tools = model.calls[0]["messages"][1].content  # type: ignore[index]
     assert all(TOOLS[tool].line in tools for tool in _JOB_CATALOGUE)
+
+
+# A job's name counts where the user or the site gives it. An excerpt gives names too, but a manual's are its examples,
+# while a number in an excerpt still counts.
+@pytest.mark.parametrize(("asked", "said", "replies", "calls"), [
+    ("Why did the payroll job fail?", (), [_job_ask("job_status", job_name="QBMPAY")], []),
+    ("Why did job JOB04711 fail?", (), [_job_ask("job_status", job_name="JOB04711", owner="QBMPAY")], []),
+    ("Why did the payroll job fail?", (), [_job_ask("job_status", job_id="JOB04799")], [("job_status", "JOB04799", 1)]),
+    ("And why did it fail?", ("Did qbmpay run?", "And why did it fail?"), [_job_ask("job_status", job_name="QBMPAY")],
+     [("job_status", "QBMPAY", 1)]),
+    ("Why did JOB04711 fail?", (), [_job_ask("job_status", job_id="JOB04711"), _job_ask("job_status", job_name="QBMPAY")],
+     [("job_status", "JOB04711", 1), ("job_status", "QBMPAY", 2)]),
+], ids=["name-in-an-excerpt", "owner-in-an-excerpt", "number-in-an-excerpt", "said-before", "in-a-read"])
+async def test_a_job_name_that_only_an_excerpt_gives_is_not_looked_up(asked: str, said: tuple, replies: list, calls: list):
+    reads = Reads({"JOB04711": _status_obs("JOB04711", "QBMPAY JOB04711 OUTPUT RC=0004")})
+    model = ScriptedModel(*replies, '{"done": true}')
+    ledger = await _run(model, reads, catalogue=_JOB_CATALOGUE, searched=(asked,), said=said,
+                        hits=[_hit(text="When a QBMPAY job such as JOB04799 abends, IEF450I names the code.")],
+                        settings=_guided(tool_research_tools=",".join(_JOB_CATALOGUE), tool_research_max_zos_calls=4))
+    assert (reads.calls, ledger.stop_reason) == (calls, "model_done")
+    assert (tool_guidance.REFUSAL_TEXTS["unnamed_job_name"] in _prompts(model)[1]) is (not calls)
 
 
 _NAMES_FROM_NOWHERE = {  # the question, what the model asks for, the read made when nothing refuses it
@@ -5423,6 +5463,8 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_NOT_PERMITTED_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_NONE_LINE"): "job_status only: a finding of the list",
+    ("rosetta.mcp.bridge", "JOBS_NO_NUMBER_LINE"): "job_status only: a finding of the list",
+    ("rosetta.mcp.bridge", "JOBS_NO_NAME_LINE"): "job_status only: a finding of the list",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
@@ -6132,6 +6174,7 @@ async def test_a_refused_guess_is_answered_with_the_sites_names_and_costs_no_rea
     ('{"tool": "uss_read", "args": {}}', "unknown_tool"),
     ('{"tool": "job_status", "args": {"job_id": "PAYROLL"}}', "job_status"),
     ('{"tool": "job_status", "args": {"job_id": "JOB04711"}}', "unnamed_job"),
+    ('{"tool": "job_status", "args": {"job_name": "QBMPAY"}}', "unnamed_job_name"),
     ('{"tool": "manuals_search", "args": {"text": "x"}}', "manuals_search"),
     (_search_ask("What is LFAREA?"), "duplicate_query"),
 ])

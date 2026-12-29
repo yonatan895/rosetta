@@ -1032,7 +1032,10 @@ def _exact(pattern: re.Pattern[str], value: object) -> bool:
 
 def job_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or of the jobs with one exact name,
-    `NAME`, or with one name and owner, `NAME/OWNER`."""
+    `NAME`, or with one name and owner, `NAME/OWNER`. A name alone that has the form of an id is that id, the same
+    request: models send it so. So no name has the key of an id, and a job with such a name is found with its owner."""
+    if set(args) == {"job_name"} and _exact(_EXACT_JOB_ID_RE, args["job_name"]):
+        args = {"job_id": args["job_name"]}
     if set(args) == {"job_id"} and _exact(_EXACT_JOB_ID_RE, args["job_id"]):
         return SourceRead("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
     if set(args) not in ({"job_name"}, {"job_name", "owner"}) or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
