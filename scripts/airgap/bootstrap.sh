@@ -158,6 +158,9 @@ check_members . "$PRESENT" || {
     done
     [ -z "$MAY_GO" ] || MAY_GO=" If your registry holds the image already, you may delete$MAY_GO instead: airgap:load then asks the registry for it."
 }
+for item in $LEFT_OUT; do
+    echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
+done
 # One refusal for all of them, since each round can be another transfer.
 [ -z "$MISSING$BAD" ] || {
     [ -z "$MISSING" ] || MISSING=" not in this directory:$MISSING (only these files may be left out, when your registry holds the image: $PLATFORM_IMAGES)."
@@ -165,9 +168,6 @@ check_members . "$PRESENT" || {
     echo "FAIL:$MISSING$BAD Transfer each again.$MAY_GO" >&2
     exit 1
 }
-for item in $LEFT_OUT; do
-    echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
-done
 # A gap bundle is never trust-on-first-use (ADR-0009 F2): with no anchor set,
 # and now that SHA256SUMS has authenticated MANIFEST.txt, refuse origin: gap
 # and refuse gap metadata on a non-gap MANIFEST.

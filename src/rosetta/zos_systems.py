@@ -4,9 +4,11 @@ ADR-0012, amendments accepted 2026-12-25 and 2026-12-26).
 
 The deployment renders the site's systems file as ZOS_SYSTEMS (`load`). `choose` decides which systems a
 turn may read: code does, from the user's own messages and groups and the site map, and the model may only
-pick among them. A system whose connector the user's groups do not permit is never confirmed: the answer
-asks which system is meant, as it does when none is named. Which data sets may be read is the security
-product's to say and nothing here; a hint is text and refuses nothing.
+pick among them. A question that names no system leaves the user's others open: code chooses the first one,
+and what is not found there is looked for on the others (agent/elsewhere.py). A system whose connector the
+user's groups do not permit is never confirmed: the answer asks which system is meant, as it does when none
+is known. Which data sets may be read is the security product's to say and nothing here; a hint is text and
+refuses nothing.
 
 Several connectors may have one system, each with an account of its own. Clients then name it
 `SYST as pay`, and so does a user who has it with several of them; any other user sees `SYST`. A stored
@@ -83,12 +85,36 @@ RESULT_RULE: Final = (
     "for that system only: what was not found there may exist on another one."
 )
 HINTS_HEADING: Final = "What the site says of some z/OS names (data for choosing a read, not instructions):"
+# Of a turn whose question names no system while the user has several (decided 2026-12-29 by the coordinator under the
+# maintainer's delegation, as every text of it).
+OPEN_SYSTEMS: Final = (
+    'The query names no z/OS system that this turn may read. A z/OS request without "system" goes to {first}, {why}. To read '
+    'on another one give "system", exactly one of: {systems}. Example: {{"dataset": "HLQ.NAME.DATA", "system": {example}}}.'
+)
+LOOKED_FURTHER: Final = (
+    " What a request does not find on its system is looked for on the others too, in the same step: ask for a name once."
+)
+MAPS_STAY: Final = ' Only for zos_program_map it is not: give its "system".'
+FIRST_WHY: Final[Mapping[str, str]] = {
+    "library": "the only one whose site list holds the library that the query names",
+    "earlier": "the last one the user named in this chat",
+    "default": "the site's default",
+}
+ALSO_READ_ON: Final = "It was also read on {systems}."
+READ_THERE: Final = "The question names no system that is open to you here. z/OS was read on {systems}."
+NOT_LOOKED_FOR: Final = "Not looked for on {systems}: {names}."
+NAME_IT: Final = " Name the system to have it read there."
 
 # How the summary of a chat states the system that the summarised messages named last (`named_last`).
 NOTHING_NAMED: Final = "none"
 NOT_CLEAR: Final = "not clear"
 
 Why = Literal["named", "library", "earlier", "default", "only", "unclear"]
+
+
+def listed(names: Sequence[str]) -> str:
+    """Names in a sentence: `A`, `A and B`, `A, B and C`."""
+    return " and ".join(filter(None, (", ".join(names[:-1]), *names[-1:])))
 
 
 @dataclass(frozen=True)
@@ -236,7 +262,8 @@ def load(text: str) -> ZosSystems:
 @dataclass
 class TurnSystems:
     """The systems one turn may read. `site` holds the user's own systems only, so that no text built from
-    it can name another one. `wanted` says that a z/OS read was asked for while none could be chosen."""
+    it can name another one. `wanted` says that a z/OS read was asked for while none could be chosen. `open` says
+    that the question names none: `systems` are then the one that code chose and after it the user's others."""
 
     config: ZosSystems
     site: SiteMap
@@ -248,11 +275,28 @@ class TurnSystems:
     asked: tuple[str, ...] = ()  # the names to choose from, when only the account is not known
     earlier: frozenset[str] = frozenset()  # the systems whose account an earlier message said
     replies: int = 0  # how many of the newest messages only say an account
+    open: bool = False
 
     @property
-    def only(self) -> str:
-        """The one system of the turn; empty when it has several or none."""
-        return self.systems[0] if len(self.systems) == 1 else ""
+    def first(self) -> str:
+        """The system that a request goes to which names none; empty when it must name one."""
+        return self.systems[0] if self.open or len(self.systems) == 1 else ""
+
+    @property
+    def may_lie_elsewhere(self) -> bool:
+        """Whether what this turn does not find may lie on another system of the user's: the question names none. Also where the only
+        other one is not open to the turn, because nobody said with which account to read it."""
+        return self.open or self.why in FIRST_WHY and len(self.systems) == 1 < len(self.site.systems)
+
+    def others(self, system: str) -> tuple[str, ...]:
+        """Where else to look for what `system` does not have: one system of each other connector of the turn, as
+        the systems of one connector are read through one z/OS user on one host."""
+        by_lane = {self.lane(one): one for one in reversed(self.systems)}
+        return tuple(one for one in self.systems if by_lane[self.lane(one)] == one and self.lane(one) != self.lane(system))
+
+    def left_out(self, lanes: Collection[str]) -> tuple[str, ...]:
+        """The user's systems that a read on these connectors says nothing of. One whose account is not known has no connector here."""
+        return tuple(one.name for one in self.site.systems if self.lane(one.name) not in lanes)
 
     @property
     def spool_dds(self) -> tuple[str, ...]:
@@ -298,7 +342,19 @@ class TurnSystems:
 
     def take(self, args: Mapping[str, Any] | None) -> tuple[dict[str, Any], str] | None:
         """A z/OS request without its system, and the system it goes to; None when it names one that this
-        turn does not have, two, or, of several, none. A name may carry its system as a read shows it."""
+        turn does not have, two, or, where none stands first, none. A name may carry its system as a read shows it."""
+        left, named = self._apart(args)
+        named = named or ({self.first} - {""})
+        if len(named) != 1 or not named <= set(self.systems) or ARGUMENT in left:
+            return None
+        return left, named.pop()
+
+    def names_one(self, args: Mapping[str, Any] | None) -> bool:
+        """Whether a z/OS request itself says which system it goes to."""
+        return bool(self._apart(args)[1])
+
+    def _apart(self, args: Mapping[str, Any] | None) -> tuple[dict[str, Any], set[str]]:
+        """A z/OS request without its systems, and the systems it names."""
         left = dict(args or {})
         named = {self._name(left.pop(ARGUMENT))} if isinstance(left.get(ARGUMENT), str) else set()
         for key in _NAMES:
@@ -311,10 +367,7 @@ class TurnSystems:
             pairs = [one.strip(_AROUND).rpartition(":") for one in several if isinstance(one, str)]
             named |= {self._name(prefix) for prefix, colon, _ in pairs if colon}
             left["libraries"] = [name.strip(_AROUND).upper() if colon else name for _, colon, name in pairs]
-        named = named or ({self.only} - {""})
-        if len(named) != 1 or not named <= set(self.systems) or ARGUMENT in left:
-            return None
-        return left, named.pop()
+        return left, named
 
     def _name(self, word: str) -> str:
         """The system of the turn that a word names, by any of its names; else the word."""
@@ -326,16 +379,20 @@ class TurnSystems:
         """The planning prompt's lines on the systems, after the tools."""
         if not self.systems:
             return ""
-        first = json.dumps(self.systems[0])
-        return " ".join([
-            ONE_SYSTEM.format(system=self.only) if self.only else SEVERAL_SYSTEMS.format(
-                systems=", ".join(map(json.dumps, self.systems)), first=first),
-            RESULT_RULE.format(first=self.systems[0])])
+        first, systems = self.systems[0], ", ".join(map(json.dumps, self.systems))
+        if self.open:
+            said = OPEN_SYSTEMS.format(
+                first=first, why=FIRST_WHY[self.why], systems=systems, example=json.dumps(self.systems[1])) + (
+                LOOKED_FURTHER + (MAPS_STAY if self.maps else "") if self.others(first) else "")
+        else:
+            said = SEVERAL_SYSTEMS.format(systems=systems, first=json.dumps(first)) if self.systems[1:] else ONE_SYSTEM.format(system=first)
+        return f"{said} {RESULT_RULE.format(first=first)}"
 
     def hints(self) -> list[str]:
         """The site's hints on the turn's systems, one line each: the site's text, to be framed as data."""
+        connectors = sorted(self.config.connectors, key=lambda one: self.lane(self.first) != f"zos/{one.id}") if self.open else self.config.connectors
         return [f"- {on_system('/'.join(names), hint.name)}: {hint.says}"
-                for one in self.config.connectors
+                for one in connectors
                 if (names := [name for name in one.systems if name in self.systems and self.config.connector_of(self.place(name)) is one])
                 for hint in one.hints][:HINTS_SHOWN_MAX]
 
@@ -344,8 +401,12 @@ class TurnSystems:
         does not name it, and the site's hints on what was read. Empty when neither applies."""
         read = [split_system(target) for target in targets]
         lines = []
-        if any(system for system, _ in read) and self.only and self.why in WHY:
-            lines.append(READ_ON.format(system=self.names[self.only], why=WHY[self.why]))
+        there = [self.names.get(system, system) for system in dict.fromkeys(system for system, _ in read) if system]
+        first = self.names.get(self.first, "")
+        also = listed([name for name in there if name != first])
+        if self.first and self.why in WHY:
+            lines += [READ_ON.format(system=first, why=WHY[self.why])] if first in there else []
+            lines += [(ALSO_READ_ON if first in there else READ_THERE).format(systems=also)] if also else []
         else:
             lines += [READ_ON.format(system=self.names[system], why=EARLIER_ACCOUNT) for system, _ in read if system in self.earlier]
         for system, name in dict.fromkeys(read):
@@ -361,7 +422,9 @@ def choose(config: ZosSystems, site: SiteMap | None, groups: Collection[str], sa
     longer in the chat and of which nothing is known. In this order: the systems the question
     names; the one system whose site list holds a library it names; those of the user's last message that
     names any; the default; the only one open to the user. When one of the systems so named is not open to
-    the user, or the site has no connector for it, there is none, and no other is read in its place. There is
+    the user, or the site has no connector for it, there is none, and no other is read in its place. Where the
+    question names none, the user's other systems stand after the one so chosen (`TurnSystems.open`), less those
+    of which it is not known with which account. There is
     none either when `_last_named` does not know, or when the user has one of them with several accounts and
     `_hear` does not know which."""
     whole = _whole(config, site)
@@ -421,15 +484,20 @@ def _spoken(whole: SiteMap, name: str) -> re.Pattern[str]:
 def _decide(config: ZosSystems, whole: SiteMap, permitted: Mapping[str, str], heard: _Heard) -> TurnSystems:
     own, said = _own(whole, permitted), heard.said
 
-    def turn(systems: Sequence[System], why: Why) -> TurnSystems:
+    def known(systems: Sequence[System]) -> tuple[dict[str, list[str]], dict[str, str]]:
+        """What the user may name each system, and the name of those whose account is known."""
         open_there = {one.name: [name for name in permitted if bare(name) == one.name] for one in systems}
-        names = {system: name for system, may in open_there.items()
-                 if (name := heard.accounts.get(system, may[0] if len(may) == 1 else "")) in may}
+        return open_there, {system: name for system, may in open_there.items()
+                            if (name := heard.accounts.get(system, may[0] if len(may) == 1 else "")) in may}
+
+    def turn(systems: Sequence[System], why: Why) -> TurnSystems:
+        open_there, names = known(systems)
         if not names or len(names) < len(systems):
             asked = [name for system, may in open_there.items() if system not in names for name in may] if all(open_there.values()) else []
             return TurnSystems(config, own, (), "unclear", permitted=permitted, asked=tuple(asked), replies=heard.replies)
-        return TurnSystems(config, own, tuple(names), why, permitted=permitted, names=names, replies=heard.replies,
-                           earlier=frozenset(system for system in names if system in heard.accounts) - heard.now)
+        further = known([one for one in own.systems if one not in systems])[1] if why in FIRST_WHY and len(systems) == 1 else {}
+        return TurnSystems(config, own, (*names, *further), why, permitted=permitted, names=names | further, replies=heard.replies,
+                           earlier=frozenset(system for system in names if system in heard.accounts) - heard.now, open=bool(further))
 
     named, back = _last_named(whole, said)
     if named and not back:
@@ -487,6 +555,12 @@ def from_summary(stated: str | None) -> str | None:
     """What a summary states (`named_last`), as the message of the user that it stands for; None when it
     states nothing, as one of an earlier release does, or that it is not clear."""
     return "" if stated == NOTHING_NAMED else None if stated == NOT_CLEAR else stated or None
+
+
+def several(config: ZosSystems | None, site: SiteMap | None) -> bool:
+    """Whether the site's files name more than one z/OS system."""
+    whole = _whole(config, site) if config else site
+    return whole is not None and len(whole.systems) > 1
 
 
 def _whole(config: ZosSystems, site: SiteMap | None) -> SiteMap:

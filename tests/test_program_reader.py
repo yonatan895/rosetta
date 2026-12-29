@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -57,7 +58,7 @@ from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
 LIBRARY = "QTST.LOAD"
 LOAD = DatasetAttributes("online", "U", 0, 32760, "PO")
 TOOL = "zos_program_text"
-_FORMAT_4 = ebcdic("IEWPLMH ") + bytes.fromhex("00000078 04000000") + bytes(80)
+_FORMAT_5 = ebcdic("IEWPLMH ") + bytes.fromhex("00000078 05000000") + bytes(80)
 _NOT_TOLD = {"truncated": True, "truncation": "program_object"}
 
 
@@ -598,10 +599,10 @@ def test_nothing_is_transferred_that_the_library_s_entry_rules_out(entry: Datase
 
 
 @pytest.mark.parametrize(("data", "member", "whole", "said"), [
-    (program_object(2, failing_program()), "QTSTPGM", True, "QTSTPGM: a program object (format 2) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
+    (program_object(4, failing_program()), "QTSTPGM", True, "QTSTPGM: a program object (format 4) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
     (program_object(2, failing_program(), names={"QTSTPGM": 0, "QTSTTAB": 0x3A}), "QTSTTAB", True, (
         "\nEntry: QTSTTAB, by the object's own list of names. QTSTTAB is an alias; the program's own name, QTSTPGM, is entered at QTSTMAIN.\n")),
-    (_FORMAT_4, "QTSTPGM", False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 4; only formats 1 and 2 are read. Look for its source or its "
+    (_FORMAT_5, "QTSTPGM", False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 5; only formats 1 to 4 are read. Look for its source or its "
                         "compile listing; AMBLIST lists it, which a person has to run.\n")),
 ], ids=["read", "alias", "refused"])
 def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, member: str, whole: bool, said: str) -> None:
@@ -611,8 +612,8 @@ def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, me
 
 @pytest.mark.parametrize("asked", [
     {"show": "listing"}, {"offset": "12"}, {"show": "place"}, {"show": "place", "offset": "0x12"}, {"show": "part", "bytes_at_psw": "00"},
-    {"show": "part", "section": "A B"}, {"member": "A*"},
-], ids=lambda asked: "-".join(asked.values()))
+    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"},
+], ids=lambda asked: "-".join(asked.values())[:20])
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
@@ -649,6 +650,29 @@ def test_a_value_behind_a_key_word_is_shown_in_no_way() -> None:
         assert "The bytes given were not compared: some of those" in program.place("QTSTMAIN", 0x39, guess)
 
 
+# As compilers of C begin and end a function. QTSTMAIN: by the mark CEE, and with room for its frame from the routine at R12+31C, which comes back behind a word.
+# QTSTSUB: C++, entered behind the mark. The third by the mark of XPLINK, where it is entered behind 16 bytes.
+_OF_C = load_module({
+    "QTSTMAIN": bytes.fromhex("47F0F024 01C3C5C5 000000A0 00000A48 47F0F001 58F0C31C 184E 05EF 00000000 47F0F034 90E5D00C 58E0D04C 5500C314 4720F014"
+                              "50D0E004 18DE 0530 58F0301C 4DE0F010 47000000 58D0D004 58E0D00C 9825D01C 051E 0707 00000060 00000000"),
+    "QTSTSUB": bytes.fromhex("47F0F001 01C3C5C5 00000080 00000A48 90E5D00C 1BFF 98E5D00C 47F0E004"),
+    "QTSTXPL": bytes(2) + bytes.fromhex("00C300C500C500F1 00000000 00000080 1838 0D76 0700 1812 47F07004"),
+}, addresses=(0x58,))
+
+
+def test_functions_of_c_are_followed_from_their_marks_to_their_return() -> None:
+    program = Text(read_module(_OF_C))
+    main, sub, by_xplink = (program.part(name, 0, 9000)[0].split("(at first) behind a service")[1] for name in ("QTSTMAIN", "QTSTSUB", "QTSTXPL"))
+    assert "\n  001A call the address in R15 (it stands at R12+31C)\n L0020 goto L0034\n" in main and "\n  0040 call QTSTSUB+10\n  0048 R13 = " in main and "\n  0054 return" in main
+    assert "\n  0010 save the caller's R14 to R5\n  0014 R15 = 0\n" in sub and "\n  001A goto R14+4" in sub
+    assert "\n  0012 R3 = R8\n  0014 call the address in R6\n  0018 R1 = R2\n  001A return" in by_xplink
+    assert not re.search("(?m)^[?]|SVC|CEE'", main + sub + by_xplink), "the marks and lengths are no instructions, and all others are reached"
+    assert "Its functions are called by XPLINK of Language Environment. At the entry R1 to R3 hold" in program.part("QTSTXPL", 0, 9000)[0]
+    place = program.place("QTSTMAIN", 0x54, b"")
+    assert "\n->  0054 BALR  R1,R14  ; returns\n" in place and "0054 BALR cannot end with S0C7" in place
+    assert json.loads(links.told(program, float("inf"))[0])["sections"][0]["links"] == [["CALL", "QTSTSUB+10", "", 0x40, True, "here"]]
+
+
 def test_text_behind_a_call_that_does_not_come_back_is_no_instruction() -> None:
     body = bytes.fromhex("90ECD00C 05C0 18F5 05EF") + ebcdic("PASSWORD=ZQ7KEY9J") + bytes(9)
     text = _call(load_module({"QTSTMAIN": body}), show="place", offset="13")[0]
@@ -660,6 +684,14 @@ def test_a_value_that_looks_like_instructions_is_not_taken_for_them() -> None:
     body = bytes.fromhex("90ECD00C 05C0 98ECD00C 07FE") + b"\0" + ebcdic("PASSWORD=&-&-&-&-") + bytes.fromhex("1B33 4780C010 5030D008 07FE")
     text = _call(load_module({"QTSTMAIN": body}), show="place", offset="16")[0]
     assert "No instruction is known there" in text and "? 001E SR    R3,R3" in text and "? 0016" not in text
+
+
+def test_a_password_in_ascii_is_not_shown_and_instructions_that_give_the_letters_are_told() -> None:
+    """TM 119(7),16 holds the letters pw, and the byte behind the next one the sign =. A text does not have what is no character between them."""
+    text = _call(failing_program(QTSTDATA=b" password=ZQ7KEY9;".ljust(40)), show="part", section="QTSTDATA")[0]
+    assert "X'2070617373776F72643D5C5C5C5C5C5C5C3B" in text and "bytes 000A to 0010." in text
+    text = _call(load_module({"QTSTMAIN": bytes.fromhex("90ECD00C 05C0 91107077 1B3D 47F0C00E 00000000 98ECD00C 07FE")}), show="part")[0]
+    assert "  000A R3 = R3 - R13\n  0014 restore" in text and "Hidden" not in text
 
 
 def test_an_instruction_behind_a_key_word_is_told_as_it_stands() -> None:
@@ -963,10 +995,10 @@ _NOT_GIVEN = "z/OS did not give it: for example it does not exist, or the z/OS u
     ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "over": {"library_allowlist": (LIBRARY,)}},
      ("Not searched: QTST.OTHER, the lists of this connector do not permit it.", "not in the libraries searched; not searched for it: QTST.OTHER"), ["QTSTA"]),
     # Program objects of a PDSE: one is read as a load module is, one is of a format that is not.
-    ({"QTSTA": _caller("QTSTB", "QTSTC"), f"{OTHER}(QTSTB)": program_object(1, _caller("QTSTA")), f"{OTHER}(QTSTC)": _FORMAT_4},
+    ({"QTSTA": _caller("QTSTB", "QTSTC"), f"{OTHER}(QTSTB)": program_object(1, _caller("QTSTA")), f"{OTHER}(QTSTC)": _FORMAT_5},
      {"libraries": [LIBRARY, OTHER], "attributes": {OTHER: dataclasses.replace(LOAD, dsorg="PO-E")}},
      ("2. QTSTB in QTST.OTHER, called by 1 ?.", "CALL QTSTA, left open, at MAIN+000A ? -> 1",
-      "CALL QTSTC, left open, at MAIN+0010 ? -> not followed: it is a program object of format 4; only formats 1 and 2 are read"), ["QTSTA", "QTSTB", "QTSTC"]),
+      "CALL QTSTC, left open, at MAIN+0010 ? -> not followed: it is a program object of format 5; only formats 1 to 4 are read"), ["QTSTA", "QTSTB", "QTSTC"]),
     # By another name of it: where that one enters it only a program object says, and only for a name that stands at its place.
     ({"QTSTA": _caller("INNER", "QTSTOLD"), f"{OTHER}(QTSTB)": program_object(1, _TWO_WAYS, names={"QTSTB": 0, "INNER": 0x2C, "QTSTOLD": 0})},
      {"libraries": [OTHER], "listings": {OTHER: MemberListing("load", (MemberRow("QTSTB"), MemberRow("INNER", alias_of="QTSTB"), MemberRow("QTSTOLD", alias_of="QTSTB")), 3, 0, False)}},
@@ -1024,6 +1056,10 @@ def test_what_a_map_leaves_out_of_a_program_makes_it_truncated(monkeypatch, _in_
             program_text.KEPT.clear()
             text, result, _ = _map(programs)
             assert said in text and result["structuredContent"] == {"truncated": True}, text
+    program_text.KEPT.clear()
+    compiler = b"\x04\x80\x01\0" + ebcdic("5655EC6   ") + bytes.fromhex("0604 23100F")
+    text, result, _ = _map({"QTSTA": b"\x80" + bytes([len(compiler) + 1]) + compiler + _caller("QTSTX")})
+    assert "Not looked through to the end, so calls and files can be missing: MAIN\n" in text and result["structuredContent"] == {"truncated": True}, "Enterprise COBOL 6"
     began: list[int] = []
 
     def begin(self: views.Compiled, *how: Any) -> None:
@@ -1139,8 +1175,8 @@ def test_a_map_asked_for_in_another_form_reaches_no_server(asked: dict[str, Any]
 
 def test_a_first_program_that_is_not_read_is_an_error_and_a_second_map_starts_no_process(_in_this_process) -> None:
     assert _map({}, member="QTSTX")[0].startswith("not_found: ")
-    text, result, _ = _map({"QTSTA": _FORMAT_4})
-    assert "QTST.LOAD(QTSTA) was not read: it is a program object of format 4;" in text and result["structuredContent"] == _NOT_TOLD
+    text, result, _ = _map({"QTSTA": _FORMAT_5})
+    assert "QTST.LOAD(QTSTA) was not read: it is a program object of format 5;" in text and result["structuredContent"] == _NOT_TOLD
     assert _map({"QTSTA": b"NO PROGRAM"})[0].startswith("not_a_program: ")
     _in_this_process.clear()
     programs = {"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}
@@ -1259,7 +1295,7 @@ def test_a_map_is_one_read_that_the_answer_cites(member: str, line: str, outcome
 
     class Connector(_Connector):
         def call_tool(self, _name: str, arguments: dict[str, Any], *_: Any, **__: Any) -> dict[str, Any]:
-            text, result, _ = _map({"QTSTA": _caller(), "QTSTF": _FORMAT_4}, **{key: value for key, value in arguments.items() if key != "library"})
+            text, result, _ = _map({"QTSTA": _caller(), "QTSTF": _FORMAT_5}, **{key: value for key, value in arguments.items() if key != "library"})
             if result["isError"]:
                 raise ZoweMCPError(*_classify_tool_error([{"type": "text", "text": text}]))
             return result

@@ -3841,10 +3841,10 @@ def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_oth
 
 def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     """Each set key is one source of the gateway's templates; an unset key is none."""
-    both = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=SMF30_RAW + "good_code=0000,subtype_value=STEP:4,job_number=F8",
+    both = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=SMF30_RAW + "good_code=0000,subtype_value=STEP:4,job_number=F8,system=F9",
                                TOOL_RESEARCH_TOOLS="manuals_search")
     assert both["splunk"]["smf"] == {"smf30": {**SMF30_MAPPED, "subtype_value": "STEP:4", "good_code": "0000",
-                                                  "job_number": "F8"}}
+                                                  "job_number": "F8", "system": "F9"}}
     # The site's own marked template alone is enough; without one the refusals below hold.
     (tmp_path / "own.json").write_text(json.dumps(_marked_doc(1)))
     own = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, ROUTE_TIMEOUT_S="600",
@@ -4013,7 +4013,8 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
 
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
-                 "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "
+                 "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, "
+                 "job_number, system; "
                  "the other name is not shown",
                  id="a name outside the source's"),
     pytest.param(SMF30_RAW.replace("abend=F6,", ""), "TOOL_RESEARCH_SPLUNK_SMF30 must name each of index, sourcetype, "
