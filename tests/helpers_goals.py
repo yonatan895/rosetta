@@ -8,24 +8,31 @@ import functools
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx2
 
 from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.config import Settings
 from rosetta.goals import texts
 from rosetta.goals.goal import proposal_of
-from rosetta.goals.limits import Limits
-from rosetta.goals.log import Log, Row
-from rosetta.goals.loop import Message, Refused, Reply
+from rosetta.goals.limits import CHARS_A_TOKEN, Limits
+from rosetta.goals.log import Log, Row, of
+from rosetta.goals.loop import Message, Refused, Reply, unheard
 from rosetta.goals.page import state_of
 from rosetta.goals.place import Place
 from rosetta.goals.reads import Sources
 from rosetta.goals.worker import Order, Worker
+from rosetta.mcp import bridge
+from rosetta.mcp.backend import JobDetail, JobRecord, SpoolFileInfo
+from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.regexes import MSG_RE
 from tests.fake_runs import Stand
+from tests.mock_zos_backend import MockZosBackend
 
 OWNER, OTHER = "a" * 64, "b" * 64
 SYSTEMS = {"default": "", "connectors": [
@@ -53,7 +60,7 @@ output:
 |REPORT KEYS
 |{SECRET} 2
 ```"""
-PROPOSAL = {
+PLAN = {
     "goal": "Count the lines of each key, after the line REPORT KEYS. Empty lines are left out.", "start": "RUN",
     "files": [{"name": "COUNT", "language": "awk", "does": "counts"}, {"name": "RUN", "language": "sh", "does": "the title, then COUNT"}],
     "tests": [{"name": "two keys", "start": "COUNT", "input": "A 1\nB 1\nA 2\n", "output": "A 2\nB 1"},
@@ -69,10 +76,13 @@ def count(show: str, only: str = "") -> dict[str, Any]:
 RUN = call("write_file", {"name": "RUN", "text": "echo REPORT KEYS\nawk -f COUNT\n"})
 WRONG, RIGHT = count('print o[i] "=" n[o[i]]'), count("print o[i], n[o[i]]")  # RIGHT but for empty lines
 WHOLE = count("print o[i], n[o[i]]", only="NF ")
-PROPOSES = (line(call("manuals_search", {"query": "names of reports"})), line(call("propose", PROPOSAL)), line(text="I propose this."))
+PLANS = (line(call("manuals_search", {"query": "names of reports"})), line(call("plan", PLAN)))
 # Wrong at first, then wrong only where nothing shows it, then right.
-WAY = (*PROPOSES, line(WRONG, RUN), line(call("run_test", {"test": "two keys"})), line(RIGHT), line(call("run_test", {"test": "all together"})),
+WAY = (*PLANS, line(WRONG, RUN), line(call("run_test", {"test": "two keys"})), line(RIGHT), line(call("run_test", {"test": "all together"})),
        line(text="Done."), line(WHOLE), line(text="Done now."))
+
+
+SHORTER = texts.FROM_HERE.partition("{")[0]  # stands in the last message of a conversation that was compacted
 
 
 class Script:
@@ -84,14 +94,16 @@ class Script:
         self.sent: list[str] = []  # in the conversation, not to the second writer
         self.heard: list[str] = []  # by the second writer
         self.may: list[bool] = []
+        self.before = 0  # the lines before the last compaction
         self.offered: list[list[str]] = []  # the names of the tools with each request
 
     silent_since: float | None = None
+    called = "large", "medium"
 
     async def check(self) -> None:
         pass
 
-    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool) -> Reply:
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
         if not tools:
             self.heard.append(messages[-1]["content"])
             return Reply({"content": self.second.pop(0) if len(self.second) > 1 else self.second[0]}, answer_tokens=10)
@@ -99,17 +111,19 @@ class Script:
         assert len(self.sent) < 300, "it is asked for ever"
         self.may.append(may_call)
         self.offered.append([tool["function"]["name"] for tool in tools])
-        if messages[-1]["content"] == texts.HANDOVER:
+        if messages[-1]["content"] == texts.SUM_UP:
+            self.before = self.said(messages)
             return Reply({"content": self.note})
         found = self.lines[min(self.said(messages), len(self.lines) - 1)]
         line_ = found() if callable(found) else found
         if not may_call:
             return Reply({"content": line_["text"] or "That is all."}, prompt_tokens=line_.get("size", 1000), answer_tokens=10)
-        return Reply({"content": line_["text"], "reasoning_content": "because", "tool_calls": line_["calls"]}, line_.get("cut", False),
+        return Reply({"content": line_["text"], "reasoning_content": "because", "tool_calls": line_["calls"]}, line_.get("cut", ""),
                      line_.get("size", 1000), answer_tokens=10)
 
     def said(self, messages: Sequence[Message]) -> int:
-        return sum(one["role"] == "assistant" for one in messages)
+        begun = max((at for at, one in enumerate(messages) if one["role"] == "user" and SHORTER in one["content"]), default=-1)
+        return (self.before if begun >= 0 else 0) + sum(one["role"] == "assistant" for one in messages[begun + 1:])
 
 
 class Zowe:
@@ -121,6 +135,38 @@ class Zowe:
     def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
         self.asked.append(arguments)
         return {"content": [{"type": "text", "text": self.text()}]}
+
+
+class Site(Zowe):
+    """The connector as it is, over data sets and job logs (JESMSGLG) in memory, which a test may change at any time."""
+
+    def __init__(self, files: dict[str, str], logs: dict[str, str] | None = None) -> None:
+        super().__init__(lambda: "")
+        self.files, self.logs = files, logs or {}
+
+    def call_tool(self, name: str, arguments: Mapping[str, str], timeout_s: float | None = None, **_caller: Any) -> dict[str, Any]:
+        self.asked.append({"tool": name, **arguments})
+        details = {job: JobDetail(job=JobRecord("PAYROLL", job, "READER", "OUTPUT"), spool_files=[SpoolFileInfo(2, "JESMSGLG")]) for job in self.logs}
+        system = MockZosBackend(datasets=dict(self.files), job_details=details, spools={(job, "2"): log for job, log in self.logs.items()})
+        config = bridge.FTPConfig(host="h", user="u", password="p", dataset_allowlist=("SITE.NAMES", *self.files), jes_jobname_prefixes=("PAY",), jes_owner_prefixes=("READER",))
+        does = {"dataset_read": partial(bridge.dataset_read, system, config=config), "dataset_lines": partial(dataset_lines, system, config),
+                "jes_spool_read": partial(bridge.jes_spool_read, system, config=config)}
+        result = does[name](**arguments)
+        if result["isError"]:
+            raise ZoweMCPError(*_classify_tool_error(result["content"]))
+        return result
+
+
+class Honest(Script):
+    """It counts what it is sent, as the loop estimates it, and takes nothing that does not fit into its window with the longest answer."""
+
+    window = 262_144
+
+    async def ask(self, messages: Sequence[Message], tools: Sequence[Message], may_call: bool, most: int = 0) -> Reply:
+        reply = await super().ask(messages, tools, may_call, most)
+        tokens = int(len(json.dumps([messages, tools], ensure_ascii=False)) / CHARS_A_TOKEN)
+        assert not tools or tokens + (most or Limits(window=self.window).answer) <= self.window, "the server refuses what does not fit"
+        return replace(reply, prompt_tokens=tokens)
 
 
 async def search(query: str) -> Sequence[Mapping[str, Any]]:
@@ -166,8 +212,11 @@ class Rig:
         finally:
             await self.worker.end([running])
 
-    def order(self, action: str, code: str = "", text: str = "", owner: str = OWNER, groups: Sequence[str] = ("ops",), system: str = "") -> dict[str, Any]:
-        found = self.worker.order(Order(action=action, owner=owner, groups=tuple(groups), system=system, code=code or (self.task if action != "new" else ""), text=text))
+    def order(self, action: str, code: str = "", text: str = "", owner: str = OWNER, groups: Sequence[str] = ("ops",), system: str = "",
+              among: Sequence[str] | None = None) -> dict[str, Any]:
+        """`among` are the tasks that the chat shows, in place of the code of one."""
+        code = code or (self.task if action != "new" and among is None else "")
+        found = self.worker.order(Order(action=action, owner=owner, groups=tuple(groups), system=system, code=code, text=text, among=tuple(among or ())))
         if action == "new":
             self.task = found["task"].get("code", "")
         return found
@@ -175,18 +224,21 @@ class Rig:
     async def rests(self, within_s: float = 20.0) -> str:
         """The state of the task once it is no longer at work."""
         async with asyncio.timeout(within_s):
-            while (state := state_of(self.rows())) == "works" or self.task in self.worker._at_work:
+            while self.task in self.worker._at_work or (state := state_of(self.rows())) == "works":
                 await asyncio.sleep(0.005)
+        rows = self.rows()  # and what holds of every play
+        assert not [n for n, row in enumerate(rows) if row.kind == "end" and unheard(rows[:n])], "a turn ended over words of its user that no request holds"
+        assert texts.OUR_FAULT not in [one["content"] for one in of(rows, "message")], "a call met a fault inside Rosetta"
         return state
 
     def rows(self) -> list[Row]:
         return self.log.rows(self.task)
 
-    def proposed(self) -> str:
-        """The code of the newest proposal."""
-        proposal = proposal_of(self.rows())
-        assert proposal is not None
-        return proposal.code
+    def names(self) -> list[str]:
+        """The tests of the newest plan."""
+        plan = proposal_of(self.rows())
+        assert plan is not None
+        return [case.test.name for case in plan.cases]
 
     def play(self, *steps: Callable[[Rig], object]) -> list[str]:
         """Give each order and wait until the task rests; the state after each."""
@@ -204,8 +256,12 @@ def new(rig: Rig) -> object:
     return rig.order("new", text=GOAL, system="SYSA")
 
 
-def agree(rig: Rig) -> object:
-    return rig.order("agree", rig.proposed())
+def steer(text: str) -> Callable[[Rig], object]:
+    return lambda rig: rig.order("steer", text=text)
+
+
+def resume(rig: Rig) -> object:
+    return rig.order("resume")
 
 
 def said(found: Mapping[str, Any], kind: str = "") -> str:

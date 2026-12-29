@@ -4520,7 +4520,7 @@ SHIPPED_EMPTY = {
                "defaultSystem nodeNames",
     "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
     "groupStatement": "secretName",
-    "goals": "secretName",
+    "goals": "secretName model",
     "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
     "pullSecret": "name",
 }

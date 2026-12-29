@@ -20,6 +20,9 @@ it waits MOCK_PACED_PLAN_MS and returns a strict planning reply. Research mode: 
 Tool research: one manuals_search, then {"done": true} once the prompt lists a follow-up
 search. /v1/embeddings answers 503 for an input holding MOCK_PACED_FAULT_MARKER (8-64
 letters/digits), so the first retrieval of a question that carries it fails.
+A goal (docs/openwebui-dev.md, the only requests with tools): one call for each request, after
+MOCK_PACED_PLAN_MS: a search of the manuals again and again, until a user message holds GOAL_ENDS;
+then a report that rests on the newest passage, then text.
 Rerank (CI gateway lane): POST .../score (vLLM text_1/text_2) and .../rerank (query/documents);
 candidate i of n scores (i+1)/n, reversing the order: proves the leg engaged, not quality.
 GET /stats counts requests per route, probe vs search. MOCK_RERANK_FAULT: score_unavailable
@@ -257,6 +260,30 @@ def _plan_content(kind: str, messages: list) -> str:
     return json.dumps({"tool": "manuals_search", "args": {"query": PLAN_QUERY}})
 
 
+# What the lane's user writes so that the goal ends (acceptance.py GOAL_ENDS; a test pins the two).
+GOAL_ENDS = "Write the report now."
+_SEARCHED_RE = re.compile(r"lane question (\d+)")
+
+
+def _goal_call(req: dict, messages: list) -> tuple[str, dict] | None:
+    """The next call of the model that works on a goal, None where it writes text."""
+    offered = [str((tool.get("function") or {}).get("name")) for tool in req.get("tools") or []]
+    if not offered or req.get("tool_choice") == "none":
+        return None
+    results = [str(m.get("content")) for m in messages if m.get("role") == "tool"]
+    if offered == ["echo"]:  # the worker's check that tool calls go there and back
+        return None if results else ("echo", {"word": "ok"})
+    calls = [c.get("function") or {} for m in messages for c in m.get("tool_calls") or []]
+    if any(c.get("name") == "report" for c in calls):
+        return None
+    found = [r.partition("EXCERPTS_DATA>>>\n")[2].split("\n") for r in results if "EXCERPTS_DATA>>>\n" in r]
+    if found and any(GOAL_ENDS in str(m.get("content")) for m in messages if m.get("role") == "user"):
+        return "report", {"report": "The manuals describe the command.", "rests_on": [found[-1][2][:160]],
+                          "not_checked": ["This is a stand-in, so no model read the passages."]}
+    asked = [int(n) for c in calls for n in _SEARCHED_RE.findall(str(c.get("arguments")))]
+    return "manuals_search", {"query": f"IEA500I operator command, lane question {max(asked, default=0) + 1}"}
+
+
 def _first_line(lines: list[str], limit: int = 160) -> str:
     for line in lines:
         stripped = line.strip()
@@ -347,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
         messages = req.get("messages")
         if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
             self._send(400, {"error": {"message": "'messages' must be a list of objects"}})
+            return
+        if req.get("stream") and (call := _goal_call(req, messages)):
+            time.sleep(0 if call[0] == "echo" else PACED_PLAN_MS / 1000.0)
+            self._send_call(str(req.get("model")), *call, sum(len(str(m.get("content"))) // 4 for m in messages))
             return
         select_limit = _select_limit(messages)
         plan = _plan_kind(messages) if select_limit is None else None
@@ -449,6 +480,23 @@ class Handler(BaseHTTPRequestHandler):
             },
             headers=pace_headers,
         )
+
+    def _send_call(self, model: str, name: str, args: dict, prompt_tokens: int) -> None:
+        """One tool call as vLLM streams it: the name, then the arguments, then the end with the usage."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        begun = {"index": 0, "id": f"call_{prompt_tokens}", "type": "function", "function": {"name": name, "arguments": ""}}
+        for delta, finish in (({"role": "assistant", "tool_calls": [begun]}, None),
+                              ({"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(args)}}]}, None),
+                              ({}, "tool_calls")):
+            chunk = {"id": "chatcmpl-mock-deterministic", "object": "chat.completion.chunk", "model": model,
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                     **({"usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 20,
+                                   "total_tokens": prompt_tokens + 20}} if finish else {})}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
     def _score(self) -> None:
         req = self._read_json()

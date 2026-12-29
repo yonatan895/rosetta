@@ -146,7 +146,7 @@ TASK_ANSWERED = "Answered by the service for tasks"
 # The buttons under an answer about a task (docs/agent.md#task-buttons): the orders that the agent says fit next, in the row that Open
 # WebUI has for follow-ups. A press sends the text as its user's next message, so only a whole order of these forms is one.
 ORDERS_MAX = 5
-_ORDER = re.compile(r"(?:(?:agree|(?:result of|stop) task) [0-9a-f]{8}|(?:agree|(?:result of|stop) program) [0-9a-f]{12}"
+_ORDER = re.compile(r"/(?:progress|resume|stop)(?: [0-9a-f]{8})?|(?:(?:agree|(?:result of|stop) program) [0-9a-f]{12}"
                     r"|result of J[0-9][0-9A-Z][ADT][0-9A-Z]{4})(?: on [A-Z0-9#$@]{1,8})?")
 # Whatever the agent could read as an exact data set name in a question holds this.
 _NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
@@ -239,6 +239,11 @@ NEEDS_EFFORT_HIGH = "This was answered as an ordinary question: an investigation
 # the chart; RAG_LEVELS and RAG_MENU hold the `window` of the others. All texts: accepted 2026-12-28
 _CONTEXT = re.compile(r"`*/context[!.,:;?\N{ARABIC QUESTION MARK}\N{FULLWIDTH QUESTION MARK}\N{INTERROBANG}]*(?=\s|`|\Z)(?P<rest>.*)",
                       re.IGNORECASE | re.DOTALL)
+# While goals are reached (ADR-0029; the chart sets this with the agent's GOALS_URL) the line belongs to a task where its
+# code follows or the chat shows one, and the agent answers it. Both are read as the agent reads them (goal_orders.py).
+GOALS_ENV = "RAG_GOALS"
+_TASK_CODE = re.compile(r"\s*(?:task\s+)?[0-9a-f]{8}(?![\w#$@])", re.IGNORECASE)
+_TASK_HEAD = re.compile(r"\*\*Task [0-9a-f]{8} on \S+(?: as \S+)?: [a-z ]+\.\*\*.*")
 WINDOW_ENV = "RAG_CHAT_WINDOW"
 WINDOW_MAX_TOKENS = 1_048_576
 CONTEXT_PARTS = {"manuals": "Manuals", "conversation": "This conversation", "live": "Live sources",
@@ -1035,11 +1040,45 @@ def _context_rest(message: object) -> str | None:
     return None if found is None else found["rest"].strip(" \t\r\n`")
 
 
+def _shows_task(message: object) -> bool:
+    """Whether an answer has the head of a task's page, outside code blocks."""
+    fence = ""
+    for line in map(_visible, _text(message.get("content")).split("\n")) if (
+            isinstance(message, dict) and message.get("role") == "assistant") else ():
+        if fence:
+            fence = "" if line.startswith(fence) and not line.strip(fence[0]) else fence
+        elif line.startswith(_FENCES):
+            fence = line[:len(line) - len(line.lstrip(line[0]))]
+        elif _TASK_HEAD.fullmatch(line):
+            return True
+    return False
+
+
+def _context_of_task(messages: list[Any], rest: str, user_valves: object, limits: ChatLimits) -> bool:
+    """Whether the newest message, /context, is for a task. A page counts only where it is still sent: of any other the
+    agent knows no more."""
+    if os.environ.get(GOALS_ENV) != "true":
+        return False
+    if _TASK_CODE.match(rest):
+        return True
+    built, _ = _build(messages, user_valves, images_on=False, max_images=0, max_image_bytes=0, limits=limits)
+    sent = fit_chat(built, limits)[0] if isinstance(built, dict) else None
+    return sent is not None and any(map(_shows_task, sent["messages"]))
+
+
 def _without_context(messages: list[Any]) -> list[Any]:
-    """The chat without its /context messages and the reply to each."""
+    """The chat without the /context messages that were answered here, and the reply to each. A task's page stays, as after
+    any other command."""
     asked = [_context_rest(message) is not None for message in messages]
-    return [message for message, mine, before in zip(messages, asked, [False, *asked[:-1]], strict=True)
-            if not mine and not (before and isinstance(message, dict) and message.get("role") == "assistant")]
+    goals = os.environ.get(GOALS_ENV) == "true"
+    kept: list[Any] = []
+    for index, message in enumerate(messages):
+        if index and asked[index - 1] and isinstance(message, dict) and message.get("role") == "assistant":
+            if goals and _shows_task(message):
+                kept += [messages[index - 1], message]
+        elif not asked[index]:
+            kept.append(message)
+    return kept
 
 
 def _held(value: object) -> dict[str, Any] | None:
@@ -1367,7 +1406,7 @@ def _offered(final: dict[str, Any]) -> list[str]:
     """The orders for the buttons, a stop last: Open WebUI writes the first one into the empty field when somebody presses Tab."""
     orders = final.get("orders")
     found = [one for one in orders if isinstance(one, str) and _ORDER.fullmatch(one)] if isinstance(orders, list) else []
-    return sorted(found[:ORDERS_MAX], key=lambda one: one.startswith("stop"))
+    return sorted(found[:ORDERS_MAX], key=lambda one: one.startswith(("stop", "/stop")))
 
 
 async def _store_offered(orders: list[str], metadata: object) -> None:
@@ -1747,9 +1786,11 @@ class Pipe:
             last, rest = messages[-1], _context_rest(messages[-1])
             messages = _without_context(messages)
             if rest is not None:
-                told = await _context_answer(messages, model_id, level, chat_limits(body.get("model"), 0).at, __metadata__,
-                                             (__user__ or {}).get("id"))
-                return f"{told}\n\n{CONTEXT_ALONE}" if rest or _image_urls(last["content"]) else told
+                limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
+                if not _context_of_task([*messages, last], rest, user_valves, limits):
+                    told = await _context_answer(messages, model_id, level, limits.at, __metadata__, (__user__ or {}).get("id"))
+                    return f"{told}\n\n{CONTEXT_ALONE}" if rest or _image_urls(last["content"]) else told
+                messages.append(last)
         images_on = chosen["images"] if chosen is not None else other_levels().get(
             level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)

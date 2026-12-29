@@ -85,6 +85,8 @@ WORKLOADS = {
     "splunk_gateway": ("Deployment", "rag-splunk-gateway", "gateway", "agent"),
     "gitlab_gateway": ("Deployment", "rag-gitlab-gateway", "gateway", "agent"),
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge", "agent"),
+    "zos_bridge.test": ("Deployment", "rag-mcp-ftp-test", "bridge", "agent"),
+    "goals": ("Deployment", "rag-goals", "goals", "agent"),
 }
 REVISION = "deployment.kubernetes.io/revision"
 # What Helm recorded for the release: the agent Deployment as the chart renders it, beside another
@@ -532,21 +534,27 @@ def test_a_deployed_release_is_proved_with_a_receipt_and_the_verdict_last(site: 
 
 
 def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
-    """Every optional workload on, three replicas, an evicted pod beside them, and a setting that the last
-    deploy changed: what is compared is Helm's record of it."""
+    """Every optional workload on, the z/OS systems and the goals from their file, three replicas, an evicted pod beside them, and a
+    setting that the last deploy changed: what is compared is Helm's record of it."""
+    from tests.test_systems_file import one_system_with_goals
+
     elsewhere = "http://elsewhere:6333"
-    items = rollout(*ENABLED, replicas=3)
+    (site.root / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
+    enabled = {role: keys for role, keys in ENABLED.items() if role != "zos_bridge"} | {"goals": {}, "zos_bridge.test": {
+        "ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe"}}
+    compared = 2 + len(enabled)
+    items = rollout(*enabled, replicas=3)
     _agent(items)["spec"]["template"]["spec"]["containers"][0]["env"][0]["value"] = elsewhere
     evicted = pod("agent", 3)
     evicted["status"] = {"phase": "Failed", "reason": "Evicted"}
     site.listing([*items, evicted])
     site.record(RECORDED.format(image=AGENT_IMAGE).replace("http://qdrant:6333", elsewhere), revision=5)
-    result = site.run(GATEWAY_PROBE_MAX_TOKENS="64", **{key: value for keys in ENABLED.values() for key, value in keys.items()})
+    result = site.run(GATEWAY_PROBE_MAX_TOKENS="64", **{key: value for keys in enabled.values() for key, value in keys.items()})
     assert result.returncode == 0, result.stderr
     out = result.stdout.splitlines()
-    for line in ("==> running images match the verified registry digests (7 roles)",
+    for line in (f"==> running images match the verified registry digests ({compared} roles)",
                  f"receipt: image openobserve {DIGESTS['openobserve']}",
-                 "receipt: running workloads on those images: 7 roles",
+                 f"receipt: running workloads on those images: {compared} roles",
                  "receipt: agent pods 3 of 3 Ready, all of the current revision, the same pods before and after",
                  f"receipt: code tree {served_tree_hash(SERVED)} ({SERVED_FILES} files, in each of 3 agent pods; ingest: image id only)",
                  "receipt: agent pod template equals Helm revision 5 (1 containers, 5 variables, 2 mounts, 4 volumes)"):

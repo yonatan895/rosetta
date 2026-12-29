@@ -281,7 +281,7 @@ class Session:
         once and saves the message from a background task. chat_models is the stored model list (default
         [model]); another one stands in for a chat saved with a different model. WATCH, when given, takes
         what the caller judges and never records: "polls", the saved message's status texts at each poll
-        as (seconds, texts), and "content_sha256" of the saved message's stripped text."""
+        as (seconds, texts), "content" of the saved message, and "content_sha256" of its stripped text."""
         uid, aid = str(uuid.uuid4()), str(uuid.uuid4())
         chat_models = chat_models or [model]
         now = int(time.time())
@@ -320,6 +320,7 @@ class Session:
                 break
             time.sleep(3)
         if watch is not None:
+            watch["content"] = message.get("content") or ""
             watch["content_sha256"] = hashlib.sha256((message.get("content") or "").strip().encode()).hexdigest()
         sources = message.get("sources") or []
         # The saved message decides content and sources; the reply contributes only timing.

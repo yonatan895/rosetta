@@ -416,10 +416,10 @@ deploy() {
     k apply -f "$STATE/render/dev-app.yaml" > "$STATE/logs/apply-dev-app.log"
     k apply -f "$STATE/render/support.yaml" > "$STATE/logs/apply-support.log"
     apply_stack
-    k -n owui-idp rollout status deploy/dex --timeout=300s
+    stand_in_ready owui-idp dex
     k -n "$APP_NS" rollout status deploy/agent-relay --timeout=300s
     k -n "$APP_NS" rollout status deploy/rag-openwebui --timeout=900s
-    k -n owui-router rollout status deploy/router --timeout=300s
+    stand_in_ready owui-router router
 }
 
 relay() {

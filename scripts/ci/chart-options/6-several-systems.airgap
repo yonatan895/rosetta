@@ -1,7 +1,8 @@
 # z/OS reads from several systems: one connector for each service user, from a systems file. One of
-# them runs jobs and programs that a model writes, and a worker reaches goals with them. One gateway alone.
+# them runs jobs and programs that a model writes, and a worker reaches goals with them and the second served model.
+# One gateway alone.
 LLM_BASE_URL=https://gateway.example.invalid/v1
-LLM_MODEL_REASONING=reasoner
+LLM_MODELS_FILE=models-options.yaml
 GATEWAY_CA_CONFIGMAP=gateway-ca
 OPENWEBUI_ENABLED=true
 OPENWEBUI_SECRET=docs-secrets
@@ -19,7 +20,7 @@ ZOS_READ_ENABLED_TOOLS=dataset_read,member_list,job_status
 TOOL_RESEARCH_ENABLED=true
 TOOL_RESEARCH_GUIDANCE_ENABLED=true
 SITE_MAP_FILE=site-map-options.yaml
-TOOL_RESEARCH_TOOLS=dataset_read,member_list,job_status,read_file
+TOOL_RESEARCH_TOOLS=manuals_search,dataset_read,member_list,job_status,read_file
 TOOL_RESEARCH_GITLAB_SECRET=tools-gitlab
 GITLAB_GATEWAY_ENABLED=true
 GITLAB_GATEWAY_SECRET=gitlab-gateway
@@ -27,4 +28,5 @@ GITLAB_GATEWAY_CONFIG_FILE=deploy/gateways/gitlab-gateway.example.json
 GITLAB_GATEWAY_CA_FILE=scripts/ci/chart-options/ca.pem
 GITLAB_GATEWAY_EGRESS_CIDRS=192.0.2.33/32
 GITLAB_TOOL_GROUPS=team-example,docs-admins
+RESEARCH_MODE_ENABLED=true
 TOOL_RESEARCH_PIPE_SECRET=tools-pipe

@@ -949,6 +949,13 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _task_window_fits_the_model(self) -> Settings:
+        """Restated by scripts/airgap/model_config.py (require_task_window_fits), which also judges LLM_GOAL_COMPACT_AT_TOKENS, as the worker does."""
+        if self.llm_goal_window_tokens and not 65_536 <= self.llm_goal_window_tokens <= self.llm_max_model_len:
+            raise ValueError(f"LLM_GOAL_WINDOW_TOKENS must be 0 or from 65536 to {self.llm_max_model_len}, which is LLM_MAX_MODEL_LEN")
+        return self
+
     def chat_body_limit(self) -> int:
         """The most characters one chat request may hold: the request-size guard, or with
         auto-compact on the characters a chat of that many tokens can have. Of several served
@@ -1349,11 +1356,19 @@ class Settings(BaseSettings):
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.
     zos_systems: str = ""
     # Goals (ADR-0029). The agent hands each order about one to the worker at this URL, with the token that both hold; without a URL
-    # there are none. The other two are read by the worker only: its log, and the agent's address for the search of the manuals.
+    # there are none. The other two are read by the worker only: its log, with a file beside it for each later form of the rows
+    # (goals/log.py), and the agent's address for the search of the manuals.
     goals_url: str = ""
     goals_token: str | None = None
     goals_store_path: str = "/data/goals.sqlite3"
     goals_search_url: str = ""
+    # What a goal reads of a file is kept with it and looked at there (ADR-0029, decision 11; goals/copies.py).
+    goals_keep_reads: bool = False
+    goals_model: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,31})?$")  # the id of the served model that works on goals; empty: the first
+    # Of each served model (goals/limits.py): the tokens of its window that a goal may use, 0: all of it up to 262,144; and those at which the
+    # conversation is compacted, 0: as late as it can be.
+    llm_goal_window_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    llm_goal_compact_at_tokens: int = Field(default=0, ge=0, le=900_000)
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

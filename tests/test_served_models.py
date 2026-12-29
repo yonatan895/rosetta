@@ -55,7 +55,7 @@ def model(index: int) -> dict[str, str]:
     key has that many values."""
     efforts = [("low", "medium"), ("medium", "high"), ("high", "xhigh"), ("low", "xhigh"), ("medium", "xhigh")][index]
     return {
-        "LLM_MODEL_REASONING": f"gateway-{index}", "LLM_MAX_MODEL_LEN": str(40000 + 1000 * index),
+        "LLM_MODEL_REASONING": f"gateway-{index}", "LLM_MAX_MODEL_LEN": str(70000 + 1000 * index),
         "LLM_RESERVED_OUTPUT_TOKENS": str(1000 + index), "LLM_ANSWER_OUTPUT_CEILING": str(9000 + index),
         "STATE_OF_PLAY_MAX_TOKENS": str(500 + index),
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE": str(2000 + index),
@@ -80,6 +80,7 @@ def model(index: int) -> dict[str, str]:
         "LLM_MODES": ("research", "research,coding", "research", "coding", "none")[index],
         "LLM_TEMPERATURE": ("0", "0.35", "0.7", "1.5", "2")[index],
         # Fits the window above with both reserves.
+        "LLM_GOAL_WINDOW_TOKENS": str(65536 + index), "LLM_GOAL_COMPACT_AT_TOKENS": str(32768 + index),
         "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
         "ANSWER_NEAR_TOKENS": str(900 + index),
         "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
@@ -531,7 +532,7 @@ def test_with_a_menu_a_request_names_a_model_and_one_of_its_levels(monkeypatch, 
 
 def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatch, gateway):
     document = json.loads(catalogue_env(0, 1)["LLM_MODELS"])
-    document["models"][0]["settings"].update(LLM_MAX_MODEL_LEN="2048", CHAT_COMPACT_AT_TOKENS="0")
+    document["models"][0]["settings"].update(LLM_MAX_MODEL_LEN="2048", CHAT_COMPACT_AT_TOKENS="0", LLM_GOAL_WINDOW_TOKENS="0", LLM_GOAL_COMPACT_AT_TOKENS="0")
     with (pytest.raises(RuntimeError, match="^model m1: LLM_MAX_MODEL_LEN is 2048, and the reserves leave no room"),
           agent(monkeypatch, gateway, 0, 1, LLM_MODELS=json.dumps(document))):
         pass
@@ -594,7 +595,7 @@ def test_the_credential_belongs_to_the_call_and_one_callers_refusal_stays_theirs
 
 
 def test_the_endpoints_list_marks_each_model_and_changes_no_answer(monkeypatch, gateway, servable_representation_gate):
-    gateway.cards = [{"id": "gateway-0", "max_model_len": 40000}, {"id": "gateway-1", "max_model_len": 1000}]
+    gateway.cards = [{"id": "gateway-0", "max_model_len": 70000}, {"id": "gateway-1", "max_model_len": 1000}]
 
     def states(client) -> dict:
         deadline = time.monotonic() + 10

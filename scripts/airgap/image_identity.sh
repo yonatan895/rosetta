@@ -98,8 +98,8 @@ RUNNING_INVENTORY=""
 # Every image the application release renders, from the resolve_* selections: OpenObserve with
 # bundled tracing (ADR-0006), otelcol when also metrics on. Sets DEPLOY_IMAGES (registry
 # read-back), RUNNING_IMAGES (workloads bound to those digests after rollout) and LATE_IMAGES
-# (the gateways and the bridge: they run the agent image and deploy binds each after its own,
-# later rollout). The feedback pod runs the agent image: no extra registry read-back, but its
+# (the gateways, the bridge and the goals' worker: they run the agent image and deploy binds each
+# after its own, later rollout). The feedback pod runs the agent image: no extra registry read-back, but its
 # own StatefulSet is bound to the verified agent digest.
 select_release_images() {
     DEPLOY_IMAGES="qdrant agent"
@@ -155,9 +155,9 @@ verify_running_images() {
     image_identity_enforced || return 0
     _vp_pairs=""
     for _vp_role in "$@"; do
-        # These workloads run the agent image, bound to their own workload.
+        # A role without an image of its own runs the agent image, in its own workload (check_pod_images.py).
         _vp_src=$_vp_role
-        case "$_vp_role" in feedback|splunk_gateway|gitlab_gateway|zos_bridge|zos_bridge.*) _vp_src=agent ;; esac
+        (image_role_ref "$_vp_role") >/dev/null 2>&1 || _vp_src=agent
         _vp_upper=$(printf '%s' "$_vp_src" | tr 'a-z' 'A-Z')
         eval "_vp_digest=\${IMAGE_DIGEST_${_vp_upper}:-}"
         [ -n "$_vp_digest" ] || die "internal: no verified digest for $_vp_role"

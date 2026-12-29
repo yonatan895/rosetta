@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from rosetta.agent.goal_orders import COMMANDS
 from tests.helpers_openwebui import docs_pipe
 
 FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
@@ -339,11 +340,15 @@ def test_an_invalid_repository_file_is_refused_before_the_key_is_used(owui, raw,
     assert state.requests == []
 
 
-def test_the_shipped_repository_file_is_valid():
+def test_the_shipped_repository_files_are_valid():
     raw = (FILES / "prompts.json").read_bytes()
     held = {prompt["command"]: prompt["content"] for prompt in prompts.load_prompts(raw)}
     # The blank after it, or Enter would open the "/" menu again.
     assert held["context"] == "/context " and docs_pipe._context_rest({"role": "user", "content": held["context"]}) == ""
+    goals = prompts.load_prompts((FILES / "goal_prompts.json").read_bytes())
+    assert [one["command"] for one in goals] == [name for name in COMMANDS if name not in held], "the menu offers all that the agent reads, each once"
+    # The menu puts the content into the field and opens again on a "/" without a blank behind it, so that Enter would never send.
+    assert all(one["content"] == f"/{one['command']} " for one in goals)
 
 
 def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):
@@ -352,15 +357,31 @@ def test_with_a_menu_effort_stands_among_the_prompts_and_goes_with_it(owui):
     state, client, _ = owui
     menu = json.dumps([{"levels": {"medium": {}, "low": {}}}, {"levels": {"high": {}, "medium": {}}}])
     own = prompts.effort_prompt(menu)
-    prompts.provision(client, SET_A, SET_A_SHA, own)
+    prompts.provision(client, SET_A, SET_A_SHA, own=own)
     assert state.by_command()["effort"]["content"] == '/effort {{effort | select:options=["low","medium","high"]:default="medium"}} '
     assert prompts.load_prompts(json.dumps({"prompts": own}).encode()) == own
     state.requests.clear()
-    prompts.provision(client, SET_A, SET_A_SHA, own)
+    prompts.provision(client, SET_A, SET_A_SHA, own=own)
     assert _writes(state) == []
     assert prompts.effort_prompt("") == []
-    prompts.provision(client, SET_A, SET_A_SHA, prompts.effort_prompt(""))
+    prompts.provision(client, SET_A, SET_A_SHA, own=prompts.effort_prompt(""))
     assert set(state.by_command()) == {"alpha", "beta-two"}
+
+
+def test_the_commands_for_tasks_come_with_goals_go_without_them_and_take_no_ones_place(owui):
+    state, client, _ = owui
+    goals = _doc(("goal", "Give a task", "/goal "))
+    digest = hashlib.sha256(goals).hexdigest()
+    assert "3 managed (3 created" in prompts.provision(client, SET_A, SET_A_SHA, (goals, digest))[0]
+    assert "3 unchanged" in prompts.provision(client, SET_A, SET_A_SHA, (goals, digest))[0]
+    assert _stored(state)["goal"] == ("Give a task", "/goal ", [PUBLIC_READ], True, True)
+    assert "1 removed, 2 unchanged" in prompts.provision(client, SET_A, SET_A_SHA)[0] and _stored(state) == EXPECTED_A
+    state.add("goal", managed=False)
+    held, writes = _stored(state), len(_writes(state))
+    for more, reason in ((goals, "taken by a prompt this installer does not manage"), (_doc(("alpha", "N", "C")), "belongs to the tasks"), (goals + b" ", "goal_prompts.json differs")):
+        with pytest.raises(prompts.ProvisionError, match=reason):
+            prompts.provision(client, SET_A, SET_A_SHA, (more, digest if more[-1:] == b" " else hashlib.sha256(more).hexdigest()))
+    assert _stored(state) == held and len(_writes(state)) == writes
 
 
 def test_a_mounted_file_that_is_not_this_release_is_refused_with_a_rerun_message(owui):
@@ -430,7 +451,17 @@ def test_main_checks_both_hashes_and_reads_the_key_from_stdin_only(owui, capsys,
     assert "installer" in err and "wait a minute, then re-run airgap:deploy" in err
     assert state.requests == []
     monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    assert prompts.main([SET_A_SHA, installer_sha, SET_A_SHA]) == 1 and "goal_prompts.json is missing" in capsys.readouterr().err
+    assert state.requests == []
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
     assert prompts.main([SET_A_SHA, installer_sha]) == 0
     out = capsys.readouterr().out
     assert out.startswith("shared prompts converged: 2 managed (2 created,")
     assert KEY not in out and "Synthetic template" not in out
+    # The commands for tasks and the entry of a menu of models come side by side.
+    goals = _doc(("goal", "Give a task", "/goal "))
+    (tmp_path / "goal_prompts.json").write_bytes(goals)
+    monkeypatch.setenv(prompts.MENU_ENV, '[{"levels": {"low": {}}}]')
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    assert prompts.main([SET_A_SHA, installer_sha, hashlib.sha256(goals).hexdigest()]) == 0
+    assert set(state.by_command()) == {"alpha", "beta-two", "goal", "effort"}

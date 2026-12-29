@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -236,7 +237,8 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
     [ "$n" -gt "${{OWUI_MOUNT_STALE:-0}}" ] || dir="$OWUI_MOUNT_STALE_DIR"
     while [ "$1" != "--" ]; do shift; done; shift
     [ "$1 $2 $3" = "python3 -I -c" ] || {{ echo "unexpected mount check: $*" >&2; exit 1; }}
-    exec python3 -I -c "$4" "$dir" ;;
+    code=$4; shift 5
+    exec python3 -I -c "$code" "$dir" "$@" ;;
   *'exec -i deploy/rag-openwebui '*)
     tee "${{OWUI_EXEC_STDIN:-/dev/null}}" >/dev/null
     [ "${{OWUI_EXEC_FAIL:-}}" != 1 ] || {{ echo 'FAIL: docs Pipe provisioning refused: x' >&2; exit 1; }}
@@ -786,6 +788,8 @@ ROLE_REFS = {
     "agent": f"reg.internal/rosetta-agent:{IMAGE_SHA}",
     "openobserve": "reg.internal/openobserve/openobserve:v1.2.0",
     "otelcol": "reg.internal/otel/opentelemetry-collector-contrib:0.160.0",
+    "openwebui": "reg.internal/rosetta-openwebui:v0.13.4-slim",
+    "openwebui_proxy": "reg.internal/nginxinc/nginx-unprivileged:1.30.6-alpine",
 }
 ROLE_REPOS = {
     "qdrant": "reg.internal/qdrant/qdrant",
@@ -868,11 +872,31 @@ def _write_pods(tree, digests: dict[str, str], namespace: str = "ns", **override
     (tree[0] / "pods.json").write_text(json.dumps({"items": items}))
 
 
-def _manifest(tree, chart_sha=None, sha=IMAGE_SHA, config_digests=True, origin="upstream", key=None):
+def _runs_as_rendered(tree, digests: dict[str, str]) -> Path:
+    """From here on the cluster runs what the deploy renders, from the first look at it after the render; the file then holds its list."""
+    root, listed = tree[0], tree[0] / "as-rendered.json"
+    (root / "digests.json").write_text(json.dumps({ref.rpartition(":")[0]: digests[role] for role, ref in ROLE_REFS.items()}))
+    kubectl, look = root / "bin/kubectl.rest", "*'get deployments,statefulsets,replicasets,pods '*'-o json'*)\n"
+    assert kubectl.read_text().count(look) == 1
+    rendered = [str(root / f"dist/{part}-rendered.yaml") for part in ("agent", "qdrant")]
+    run = shlex.join([sys.executable, str(REPO / "tests/helpers_as_rendered.py"), str(root / "digests.json"), str(listed), *rendered])
+    kubectl.write_text(kubectl.read_text().replace(look, f"{look}    [ -e {listed} ] || {run} || exit 1\n    cat {listed}; exit 0 ;;\n  @never@)\n"))
+    return listed
+
+
+def _front_end_facts(tree) -> list[str]:
+    """What a packed MANIFEST says of the front end's two images, whose pins _owui_deploy sets."""
+    set_openwebui_pin(tree[0], GOOD_PIN)
+    pins = dict(line.split() for line in (tree[0] / "images.txt").read_text().splitlines() if line and not line.startswith("#"))
+    return [f"{role}: {ref.rpartition(':')[0]}@{pin}" for role, name in (("openwebui", "/rosetta-openwebui:"), ("openwebui_proxy", "/nginx-unprivileged:"))
+            for ref, pin in pins.items() if name in ref]
+
+
+def _manifest(tree, chart_sha=None, sha=IMAGE_SHA, config_digests=True, origin="upstream", key=None, facts=()):
     dist = tree[0] / "dist"
     dist.mkdir(exist_ok=True)
     write_git_identity_stub(tree[0], sha)  # a claimed release needs a resolvable checkout
-    lines = [f"sha: {sha}"]
+    lines = [f"sha: {sha}", *facts]
     if chart_sha is not None:
         lines.append(f"chart_sha256: {chart_sha}")
     if config_digests:
@@ -2378,14 +2402,14 @@ _LIVE_ENV = f"NAMESPACE='{LIVE_NS}'\nINTERNAL_REGISTRY='reg.live'\n"
 _GAP_REFUSED = "FAIL: gap release rehearsal refused (the STOP line above names the reason); nothing was changed"
 
 
-def _gap_release(tree, qdrant_digest=_FIXED_A, namespace=REH_NS, gap_tag=None):
+def _gap_release(tree, qdrant_digest=_FIXED_A, namespace=REH_NS, gap_tag=None, facts=()):
     """A verified gap bundle in the executing tree, its images loaded and running.
     `gap_tag` packs another signed bundle of the same code (another identity)."""
     root = tree[0]
     copy_gap_tools(root)
     write_git_identity_stub(root, IMAGE_SHA)
     lines = [f"sha: {IMAGE_SHA}", f"chart_sha256: {sha256_bytes(_chart(tree).read_bytes())}",
-             f"qdrant_digest: {qdrant_digest}"]
+             f"qdrant_digest: {qdrant_digest}", *facts]
     lines += [f"{role}_config_digest: {_config_of(role)}" for role in ROLE_REFS]
     if gap_tag:
         lines += ["origin: gap", GAP_MANIFEST_LINES.replace("gap-release-1", gap_tag).rstrip("\n")]
@@ -4101,23 +4125,6 @@ def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
     assert "rag-splunk-gateway" not in log and "splunk" not in log
 
 
-def test_splunk_gateway_deploy_checks_secrets_renders_and_waits(tree):
-    r = _splunk_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    assert ("==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), Secret splunk-gw; only the agent "
-            "calls it, for the groups in SPLUNK_TOOL_GROUPS; egress only to DNS and SPLUNK_EGRESS_CIDRS") in r.stdout
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    for _api, kind, name in SPLUNK_OBJECTS:
-        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
-    log = _helm_log(tree)
-    flat = log.replace("\n", " ")
-    # Key presence (go-template), and the shape of the agent's own secret, before the release.
-    assert flat.index('get secret splunk-gw -o go-template={{if index .data "splunk-mcp-token"}}') < flat.index("upgrade")
-    assert flat.index("get secret tools-splunk -o jsonpath={.data['agent-secret']}") < flat.index("upgrade")
-    assert log.index("deploy/rag-splunk-gateway") > log.index("upgrade")
-    _assert_no_secret_is_shown(tree, r)
-
-
 @pytest.mark.parametrize(("limits_file", "wait"), [("", 330), ("deploy:\n  rollout_wait_s: 900\n", 900)])
 def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree, limits_file, wait):
     """A first enable may crash-loop until the site config is right: the docs
@@ -4208,7 +4215,9 @@ def _gateway_pods(tree, digest: str, name: str = "rag-splunk-gateway", container
     ("splunk_gateway", "rag-splunk-gateway", "gateway"),
     ("gitlab_gateway", "rag-gitlab-gateway", "gateway"),
     ("zos_bridge", "rag-mcp-ftp", "bridge"),  # the z/OS bridge runs the agent image too
-], ids=["splunk_gateway", "gitlab_gateway", "zos_bridge"])
+    ("zos_bridge.testa", "rag-mcp-ftp-testa", "bridge"),
+    ("goals", "rag-goals", "goals"),
+], ids=["splunk_gateway", "gitlab_gateway", "zos_bridge", "connector", "goals"])
 @pytest.mark.parametrize("running", ["agent", "other"])
 def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree, running, role, name, container):
     """image_identity.sh maps the role deploy.sh adds after rollout to the verified agent digest."""
@@ -4351,28 +4360,6 @@ def test_gitlab_gateway_is_off_by_default_and_the_deploy_is_unchanged(plain):
     assert "gitlab" not in _helm_log(tree)
 
 
-def test_gitlab_gateway_deploy_checks_secrets_renders_and_waits(tree):
-    """The agent gets its own secret at the gateway by reference: no value is rendered, logged or printed."""
-    r = _gitlab_deploy(tree)
-    assert r.returncode == 0, r.stderr
-    assert ("==> GitLab gateway on: Deployment rag-gitlab-gateway (1 replica, agent image), Secret gitlab-gw; only the agent "
-            "calls it, for the groups in GITLAB_TOOL_GROUPS; egress only to DNS and GITLAB_GATEWAY_EGRESS_CIDRS") in r.stdout
-    assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
-    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    for _api, kind, name in GITLAB_OBJECTS:
-        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
-    assert "rag-splunk-gateway" not in rendered
-    log = _helm_log(tree)
-    flat = log.replace("\n", " ")
-    assert flat.index('get secret gitlab-gw -o go-template={{if index .data "gitlab-token"}}') < flat.index("upgrade")
-    assert flat.index("get secret tools-gitlab -o jsonpath={.data['agent-secret']}") < flat.index("upgrade")
-    assert _deployment_secret_refs(tree, "rag-agent", "agent")["TOOL_RESEARCH_GITLAB_SECRET"] == {
-        "secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
-    assert log.index("deploy/rag-gitlab-gateway") > log.index("upgrade")
-    assert "deploy/rag-splunk-gateway" not in log
-    _assert_no_secret_is_shown(tree, r)
-
-
 def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     # What is compared with the release's images, and that it differs, is judged above; here, that each role is.
     with (tree[0] / "scripts/airgap/image_identity.sh").open("a") as script:
@@ -4381,7 +4368,9 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     assert r.returncode == 0, r.stderr
     assert re.findall("(?m)^compared: (.*)$", r.stdout) == [
         "qdrant agent openobserve openwebui openwebui_proxy", "splunk_gateway", "gitlab_gateway"]
-    assert "==> Splunk gateway on:" in r.stdout and "==> GitLab gateway on:" in r.stdout
+    assert ("==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), Secret splunk-gw; only the agent "
+            "calls it, for the groups in SPLUNK_TOOL_GROUPS; egress only to DNS and SPLUNK_EGRESS_CIDRS") in r.stdout
+    assert "==> GitLab gateway on:" in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in SPLUNK_OBJECTS + GITLAB_OBJECTS:
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), (kind, name)
@@ -4390,14 +4379,23 @@ def test_both_gateways_deploy_check_both_secrets_and_wait_for_both(tree):
     upgrade = flat.index("upgrade")
     for secret in ("tools-splunk", "tools-gitlab"):
         assert flat.index(f"get secret {secret} -o jsonpath={{.data['agent-secret']}}") < upgrade, secret
+    for secret, key in (("splunk-gw", "splunk-mcp-token"), ("gitlab-gw", "gitlab-token")):
+        assert flat.index(f'get secret {secret} -o go-template={{{{if index .data "{key}"}}}}') < upgrade, secret
     for name in ("deploy/rag-splunk-gateway", "deploy/rag-gitlab-gateway"):
         assert log.index(name) > log.index("upgrade"), name
     _assert_no_secret_is_shown(tree, r)
 
 
 def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
+    """With the GitLab gateway alone. The agent gets its own secret there by reference: no value is rendered, logged or printed."""
     r = _gitlab_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-gitlab-gateway"))
     assert r.returncode != 0
+    assert ("==> GitLab gateway on: Deployment rag-gitlab-gateway (1 replica, agent image), Secret gitlab-gw; only the agent "
+            "calls it, for the groups in GITLAB_TOOL_GROUPS; egress only to DNS and GITLAB_GATEWAY_EGRESS_CIDRS") in r.stdout
+    assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
+    assert "rag-splunk-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text() + _helm_log(tree)
+    assert _deployment_secret_refs(tree, "rag-agent", "agent")["TOOL_RESEARCH_GITLAB_SECRET"] == {
+        "secretKeyRef": {"name": "tools-gitlab", "key": "agent-secret"}}
     assert ("GitLab gateway rag-gitlab-gateway is not Ready within 330s; the rest of the release, the docs front "
             "end included, is deployed.") in r.stderr
     assert "GITLAB_GATEWAY_ENABLED=false" in r.stderr
@@ -4495,22 +4493,14 @@ def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
         assert value not in text and ZOS_PIPE_SECRET not in text
 
 
-def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
-    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
-    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
-    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
-    passes every guard of z/OS reads and tool research at the chart's request deadline and
-    renders the bridge with the lane's member, both tools and research mode, and gives the
-    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
-    start-up rules accept the environment the pod is given."""
-    from rosetta.config import Settings
-
+def _operator_lane(tree, state: Path) -> tuple[Path, dict[str, str]]:
+    """The Open WebUI operator lane's airgap.env after its tool-research step, in the tree, and what deploy.sh is started with."""
     root, _log = tree
     # The cluster stand-in answers for tool research's Secret under the lane's name for it.
     kubectl = root / "bin" / "kubectl.rest"
     assert "'get secret tools-pipe '" in kubectl.read_text()
     kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
-    text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
+    text, site = operator_lane_tool_env(state, {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns", "STORAGE_CLASS": "standard", "IMAGE_SHA": IMAGE_SHA,
         "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-embed@ci", "DENSE_DIM": "1024",
         "CORPUS_PVC": "corpus"})
@@ -4528,6 +4518,21 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
         "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_STATEMENT_B64": b64(GROUP_STATEMENT),
     }
     connected_checkout(env)
+    return env_file, env
+
+
+def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_switches(tree, tmp_path_factory):
+    """The Open WebUI operator lane's airgap.env as its last step leaves it (the example, the
+    lane's model lines from the workflow, `acceptance.sh operator site-env`, then
+    `tools-env`), read from the file by the real common.sh, mapper and Helm: the deploy
+    passes every guard of z/OS reads and tool research at the chart's request deadline and
+    renders the bridge with the lane's member, both tools and research mode, and gives the
+    agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
+    start-up rules accept the environment the pod is given."""
+    from rosetta.config import Settings
+
+    root = tree[0]
+    _env_file, env = _operator_lane(tree, tmp_path_factory.mktemp("owui-state"))
     r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
     assert r.returncode == 0, r.stderr
     assert "==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools dataset_read" in r.stdout
@@ -4557,6 +4562,35 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     with pytest.raises(ValueError, match="strictly below REQUEST_DEADLINE_S"):
         Settings(_env_file=None, **{**{n: v for n, v in given.items() if n in Settings.model_fields},
                                     "request_deadline_s": "252"})
+
+
+def test_the_operator_lanes_goal_step_changes_its_files_so_that_the_deploy_starts_the_worker(tree, tmp_path_factory):
+    """The step's own edits of airgap.env and models.yaml, as the workflow runs them, on the files that the steps before
+    it leave, with the systems file of `goals-file`: the deploy takes them and renders the connector and the worker.
+    With a key for one z/OS system left beside the file it refuses."""
+    root, state = tree[0], tmp_path_factory.mktemp("owui-state")
+    env_file, env = _operator_lane(tree, state)
+    steps = yaml.safe_load((REPO / ".github/workflows/e2e.yml").read_text())["jobs"]["kind-live-rehearsal"]["steps"]
+    runs = [step["run"] for step in steps if step.get("name", "").startswith(("Open WebUI with a menu", "Open WebUI with a goal"))]
+    edits = re.findall(r"^(?:\$OWUI [a-z]+-file .*|sed -i (?:.*\\\n)*.*)$", "\n".join(runs).replace("gapbox/qdrant-pdf-rag/", ""), re.MULTILINE)
+    assert len(edits) == 5, edits
+    lane = {"PATH": system_path(root / "bin"), "OWUI": f"sh {REPO}/scripts/openwebui/acceptance.sh operator", "ENV_FILE": str(env_file),
+            "KIND_NAME": "gapbox", "APP_NS": "ns", "OWUI_STATE": str(state), "KUBECTL": str(state / "no-kubectl")}
+    done = subprocess.run(["bash", "-ec", "\n".join(edits)], cwd=root, env=lane, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    env["FAKE_GOALS_TOKEN_B64"] = b64("Go5_-" * 8)
+    # A dry run judges and renders the same files; how a deploy waits for the worker the tests below hold.
+    env |= {"AIRGAP_DRYRUN": "1", "ROUTE_DESTINATION_CA_FILE": str(REPO / "charts/rosetta/ci/openwebui-route-ca.pem")}
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode == 0, r.stderr
+    rendered = (root / "dist" / "agent-rendered.yaml").read_text()
+    assert "name: rag-goals\n" in rendered and "name: rag-mcp-ftp-test\n" in rendered
+    worker, agent = rendered_env(rendered, "goals"), rendered_env(rendered, "agent")
+    assert worker["LLM_MAX_MODEL_LEN"] == "131072" and [one["id"] for one in json.loads(worker["LLM_MENU"])] == ["large", "small"]
+    assert agent["GOALS_URL"] == "http://rag-goals:8080"
+    env_file.write_text(env_file.read_text() + "ZOS_FTP_HOST=zos.lane.invalid\n")
+    r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
+    assert r.returncode != 0 and "ZOS_FTP_HOST is set while ZOS_SYSTEMS_FILE selects systems.yaml" in r.stderr
 
 
 def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
@@ -4665,20 +4699,60 @@ def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
     assert re.search(r'METRICS_ENABLED\n\s+value: "true"', rendered, re.MULTILINE)
 
 
-def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
-    from tests.test_systems_file import GOALS
+def _goals_env(tree) -> dict[str, str]:
+    """The settings of a site whose systems file has one connector with programs, and goals."""
+    from tests.test_systems_file import one_system_with_goals
 
-    file = yaml.safe_load(GOALS.replace("ca_file: /work/settings/zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem"))
-    file["connectors"] = {"test": file["connectors"]["test"]}  # the cluster stand-in has one value for every token
-    file.pop("default_system", None)
-    (tree[0] / "systems.yaml").write_text(json.dumps(file, default=str), encoding="utf-8")
-    env = {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
-           "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
-           "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), "FAKE_GOALS_TOKEN_B64": b64("Go5_-" * 8)}
-    r = _owui_deploy(tree, *env.items(), ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
+    (tree[0] / "systems.yaml").write_text(one_system_with_goals(), encoding="utf-8")
+    return {"ZOS_READ_ENABLED": "true", "ZOS_SYSTEMS_FILE": "systems.yaml", "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_PIPE_SECRET": "zos-pipe",
+            "LLM_BASE_URL": "https://gateway.example.invalid/v1", "LLM_MODEL_REASONING": "m", "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN),
+            "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), "FAKE_GOALS_TOKEN_B64": b64("Go5_-" * 8)}
+
+
+def test_a_release_with_everything_on_compares_each_workload_that_it_renders(tree):
+    """From a signed bundle, which a dry run and a plain checkout do not compare: with each role that this release can select
+    the deploy ends, and only then does it record its promotion. One role without a digest or a workload stops it after
+    everything was changed."""
+    selects = (REPO / "scripts/airgap/image_identity.sh").read_text().partition("select_release_images() {")[2].partition("\n}")[0]
+    roles = {role for some in re.findall(r'_IMAGES="(?:\$\w+_IMAGES )?([a-z_ ]+)"', selects) for role in some.split()}
+    _own_clock(tree)
+    _gap_release(tree, namespace="ns", facts=_front_end_facts(tree))
+    digests = _load_all(tree)
+    env = {**dict(_gitlab_env(tree, splunk=True, TOOL_RESEARCH_AUDIT_SECRET=None)), **_goals_env(tree), "METRICS_ENABLED": "true"}
+    env["TOOL_RESEARCH_TOOLS"] += ",dataset_read"
+    settings = (*FEEDBACK_ENV, *env.items(), *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
+    listed = _runs_as_rendered(tree, digests)
+    # What a deploy asks and does beside its images other tests hold. Here it costs the time of a second deploy.
+    with (tree[0] / "scripts/airgap/preflight.sh").open("a") as script:
+        script.write("".join(f"\n{name}() {{ :; }}" for name in (
+            "require_splunk_gateway_secrets", "require_gitlab_gateway_secrets", "require_zos_read_secrets", "require_tool_research_secrets",
+            "require_group_statement_secret", "require_department_keys", "refuse_stopped_logons", "describe_tunables",
+            "verify_openwebui_route", "load_dashboard", "provision_openwebui_pipe", "provision_openwebui_prompts"))
+            + '\npreflight_cluster_state() { SERVED_WINDOW=verified; }\nhelm() { [ "$1" = lint ] || command helm "$@"; }\n')
+    # The worker's last start, of the deploy before this one, ran out of its time.
+    done = _owui_deploy(tree, *settings, _verdicts(tree, "rag-goals", reads=2), pipe_text=ZOS_PIPE)
+    assert done.returncode == 0, done.stderr
+    workloads = [one["metadata"]["name"] for one in json.loads(listed.read_text())["items"] if one["kind"] in ("Deployment", "StatefulSet")]
+    compared = [int(n) for n in re.findall(r"running images match the verified registry digests \((\d+) roles\)", done.stdout)]
+    # Every role that the function names is on, and the one connector; no workload is left out, and the front end has two images.
+    assert sum(compared) == len(roles) + 1 == len(workloads) + 1, (compared, roles, workloads)
+    assert "Gap release promotion recorded in dist/gap-promotion.txt" in done.stdout and (tree[0] / _MARKER).is_file()
+
+
+def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_ready(tree):
+    """Before that it puts the commands for tasks into the menu of the chat, from the file of this release alone."""
+    env = _goals_env(tree)
+    stale = _stale_mount(tree, stale_reads=2, stale_file="goal_prompts.json")
+    (tree[0] / "stale-mount/docs_pipe.py").write_text(ZOS_PIPE)
+    r = _owui_deploy(tree, *env.items(), *stale, ("ROLLOUT_FAIL_TARGET", "deploy/rag-goals"), pipe_text=ZOS_PIPE)
     assert r.returncode != 0 and "rag-goals, is not Ready within 180s" in r.stderr and "enabled: false under goals" in r.stderr, r.stdout + r.stderr
     log = _helm_log(tree)
     assert log.index("deploy/rag-goals") > log.index("deploy/rag-mcp-ftp-test") > log.index("upgrade")
+    commands = (tree[0] / "charts/rosetta/files/openwebui/goal_prompts.json").read_bytes()
+    [mounted] = [one for one in yaml.safe_load_all((tree[0] / "dist/agent-rendered.yaml").read_text()) if one and one["metadata"]["name"] == "rag-openwebui-pipe"]
+    sha = hashlib.sha256(commands).hexdigest()
+    assert mounted["data"]["goal_prompts.json"].encode() == commands and mounted["metadata"]["annotations"]["rosetta/goal-prompts-sha256"] == sha
+    assert _mount_reads(tree) == 3 and re.search(rf"provision_prompts\.py\n[0-9a-f]{{64}}\n[0-9a-f]{{64}}\n{sha}\n", log)
 
 
 def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):

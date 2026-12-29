@@ -51,7 +51,7 @@ KC=${KC:-$(kc)}
 command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 
 # (a) reads back what deploy reads back, and the ingest image; (b) binds what deploy binds,
-# the gateways and the bridge included (deploy checks each after its own rollout).
+# the gateways, the bridge and the goals' worker included (deploy checks each after its own rollout).
 select_release_images
 REGISTRY_ROLES="$DEPLOY_IMAGES ingest"
 RUNNING_ROLES="$RUNNING_IMAGES$LATE_IMAGES"

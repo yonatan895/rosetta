@@ -41,7 +41,8 @@ sh scripts/openwebui/acceptance.sh run
 ```
 
 `KIND_NAME`, `APP_NS` and `OWUI_STATE` must be set. `acceptance.py` collects, `checks.py` judges; every rule there has a counterexample in
-its tests. The results (ids and states only) are in `diagnostics/openwebui/` of the run. A failed lane is a fault of the product or of
+its tests. The results (ids and states only) are in `diagnostics/openwebui/` of the run; when the test IdP or the router was not
+ready, `apply-support.log` there holds their pods, events and logs. A failed lane is a fault of the product or of
 the lane: never weaken a rule to make it pass.
 
 | Subject | What must hold |
@@ -124,7 +125,7 @@ documentation service could not be reached. Retry; if it persists, contact the o
 <a id="slow-model-tools"></a>
 ### Slow model with tool research
 
-The last step but one of the operator lane: `acceptance.sh operator tools-prepare`, `tools-env` (prints the lines for `airgap.env`), the operator's
+The last step but two of the operator lane: `acceptance.sh operator tools-prepare`, `tools-env` (prints the lines for `airgap.env`), the operator's
 own `airgap:validate` and `airgap:deploy`, then `paced-tools`. Four slow turns run at once: a tool-research question through Open WebUI, and a
 tool-research, an ordinary and a research-mode turn straight at the agent. It proves:
 
@@ -135,10 +136,23 @@ tool-research, an ordinary and a research-mode turn straight at the agent. It pr
 
 ### A menu of models
 
-The last step of the operator lane: `acceptance.sh operator menu-file` prints a `models.yaml` with a [menu](deploy.md#model-menu) of two
+The last step but one of the operator lane: `acceptance.sh operator menu-file` prints a `models.yaml` with a [menu](deploy.md#model-menu) of two
 entries over the one stand-in model; after the operator's own `airgap:deploy`, `menu` proves that an ordinary user sees these two and no
 answer level, that `/effort` and `/context` stand in the `/` menu, and that each model, a level set with `/effort` and a chat from
 before the menu are answered.
+
+### A goal
+
+The last step of the operator lane, and the only one of any lane with the worker of [goals](deploy.md#goals). `acceptance.sh operator
+goals-prepare` makes its Secrets, `goals-file` prints the `systems.yaml` that takes the place of the keys for one z/OS system. After the
+operator's own `airgap:deploy`, `goals` gives one goal with `/goal` in Open WebUI and proves that:
+
+- the worker takes it and searches the manuals, one step after another, as `/progress` shows;
+- the task goes on by itself after its worker's pod was killed at work, with the steps that it had;
+- `/stop` stops it, `/resume` lets it go on, and after `/steer` it ends in a report that names a passage.
+
+The stand-in model asks for a search each time until its user writes that the report is due. No z/OS answers: the connector runs as it is
+deployed, but at an address that nobody has. So no program of a goal and none of its reads of z/OS are proven on a cluster.
 
 ### Not proven here
 

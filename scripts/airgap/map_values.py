@@ -271,7 +271,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         *model_config.ACCESS_CHECKS, _idp_ca, *model_config.TEAM_CHECKS, *areas.values(), _site_map_is_used,
         model_config.require_zos_bridge_agent_bounds, model_config.require_research_mode_starts,
         model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
-        model_config.require_callers_keys_encrypted, model_config.require_chat_compact_fits,
+        model_config.require_callers_keys_encrypted, model_config.require_chat_compact_fits, model_config.require_task_window_fits,
         model_config.require_splunk_templates_fit, limits_file.require_limits_fit, _route_ca,
         model_config.sized("INGEST"), model_config.sized("AGENT"), _digests_are_whole,
         own("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"), model_config.openobserve_is_bundled,

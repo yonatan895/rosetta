@@ -29,6 +29,8 @@
 #                          against mock_vllm.py MOCK_PACED_*
 #   ... operator menu-file|menu   the models.yaml of a site with a menu of models; after that deploy: the
 #                          picker, the `/` menu and one turn of each model
+#   ... operator goals-prepare|goals-file|goals   the Secrets of a site with goals; its systems.yaml; after
+#                          that deploy: one goal from /goal to its report, its worker's pod killed at work
 #
 # Inputs (KIND_NAME, APP_NS, OWUI_STATE have no defaults, so a typo cannot touch another cluster):
 #   KIND_NAME   Kind cluster (node container $KIND_NAME-control-plane)
@@ -102,9 +104,9 @@ deploy() {
     check_render "$STATE/render"
     k apply -f "$STATE/render/support.yaml" > "$STATE/logs/apply-support.log"
     apply_stack
-    k -n owui-idp rollout status deploy/dex --timeout=300s
+    stand_in_ready owui-idp dex
     k -n "$APP_NS" rollout status deploy/rag-openwebui --timeout=900s
-    k -n owui-router rollout status deploy/router --timeout=300s
+    stand_in_ready owui-router router
 }
 
 PF_PIDS=""
@@ -141,6 +143,7 @@ start_forwards() {
         i=$((i + 1))
         if [ "$i" -ge 60 ]; then
             $PYH health "$STATE" || true
+            stand_ins_kept
             forwards_said
             die "Open WebUI or the test IdP is not reachable through the port-forwards"
         fi
@@ -515,7 +518,7 @@ operator_prepare() {
     k -n "$APP_NS" create secret generic rag-openwebui --from-file="$STATE/owui-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     sha256sum "$WS/charts/rosetta/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$STATE/render/pipe.sha256"
-    k -n owui-idp rollout status deploy/dex --timeout=300s
+    stand_in_ready owui-idp dex
 }
 
 admit_route() {  # the router stand-in serves the stored Route: its host, destination CA and timeout
@@ -527,9 +530,9 @@ admit_route() {  # the router stand-in serves the stored Route: its host, destin
     k -n owui-router create configmap trial-ca --from-file=ca.crt="$STATE/render/route-ca.crt" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     support
-    # nginx resolves the Service at start; a recreated Service (rollback on) needs a new router pod.
+    # nginx reads its configuration and the Route's CA at start only.
     k -n owui-router rollout restart deploy/router >/dev/null
-    k -n owui-router rollout status deploy/router --timeout=300s
+    stand_in_ready owui-router router
 }
 
 operator_admin() {
@@ -702,6 +705,61 @@ menu: {large: , small: }
 EOF
 }
 
+# docs/deploy.md#goals on what tools-prepare left: the two Secrets that a systems file with goals names
+# besides those of the z/OS read, with the lane's one model key. Kind only: the probes of the new pod.
+operator_goals_prepare() {
+    prepare_state
+    require_workspace
+    goals_dir="$STATE/goals"
+    mkdir -p "$goals_dir"; chmod 700 "$goals_dir"
+    ( umask 077
+      [ -s "$goals_dir/goals-token" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$goals_dir/goals-token"
+      k -n "$APP_NS" get secret test-gateway-keys -o 'jsonpath={.data.llm-api-key}' | base64 -d > "$goals_dir/llm-api-key" )
+    [ -s "$goals_dir/llm-api-key" ] || die "Secret test-gateway-keys has no llm-api-key"
+    k -n "$APP_NS" create secret generic rag-goals-lane --from-file="$goals_dir/goals-token" \
+        --from-file="$goals_dir/llm-api-key" --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-programs-lane --from-file="$goals_dir/llm-api-key" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    set -- $(kind_net)
+    k -n "$APP_NS" apply -f - >/dev/null <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: kind-kubelet-probes-goals}
+spec:
+  podSelector: {matchLabels: {app: rag-goals}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ipBlock: {cidr: "$2/32"}}]
+      ports: [{protocol: TCP, port: 8080}]
+EOF
+}
+
+# The systems file that takes the place of tools-env's keys for one system. Its connector says which
+# languages it runs without a word to z/OS, so nothing has to answer at that address (192.0.2.0/24 is
+# documentation-only): the lane's goal reads manuals and starts no program.
+operator_goals_file() {
+    cat <<EOF
+connectors:
+  test:
+    systems: [SYST]
+    groups: [docs-readers, owui-admins]
+    user_secret: rag-mcp-ftp
+    token_secret: rag-zos-bridge
+    ftp: {host: zos.lane.invalid, host_ip: 192.0.2.21, passive_ports: 50000-50009, transport: plain, plain_accepted: true}
+    jobs:
+      enabled: true
+      groups: [docs-readers]
+      prefix: LANE.WORK
+      volume: LANE01
+      job_prefix: LANE
+      job_card: |
+        //@JOB@ JOB (ACCT),'@ID@',CLASS=T,MSGCLASS=X,MSGLEVEL=(1,1)
+        //*MAIN SYSTEM=SYST,FAILURE=CANCEL
+      programs: {enabled: true, languages: [rexx], key_secret: rag-programs-lane, sysname: SYST, gateway_ip: 192.0.2.41}
+goals: {enabled: true, secret: rag-goals-lane}
+EOF
+}
+
 operator_run() {
     prepare_state
     require_workspace
@@ -731,6 +789,9 @@ operator() {
         paced-tools) operator_paced_tools ;;
         menu-file) operator_menu_file ;;
         menu) prepare_state; require_workspace; admit_route; start_forwards; phase menu ;;
+        goals-prepare) operator_goals_prepare ;;
+        goals-file) operator_goals_file ;;
+        goals) prepare_state; require_workspace; admit_route; start_forwards; phase goals ;;
         *) sed -n '2,/^set -eu/p' "$0" | sed '$d' >&2; exit 2 ;;
     esac
 }
