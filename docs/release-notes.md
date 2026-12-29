@@ -4898,3 +4898,10 @@ Nothing is removed from the extension surface.
 - In the fixed searches the two columns stand the other way round for steps in a procedure: [what they show, and how to check your fields](team-tools.md#splunk-step-names).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 Job steps from Splunk come with their runs counted
+
+- Before the rows of `smf_job_steps` the model now reads how many job numbers they hold, from when to when, and how often each step ended with each
+  code. In a test it had counted wrong, and had called a code a failure that the step ends with every night. You do nothing.
+
+Nothing is removed from the extension surface.

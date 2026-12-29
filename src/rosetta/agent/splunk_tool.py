@@ -23,6 +23,7 @@ import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import cache
 from importlib import resources
 from types import MappingProxyType
@@ -180,6 +181,20 @@ JOB_NUMBER_LINE: Final = (
     '"unknown" means that a record gave no job number, so its run cannot be told from another.'
 )
 _JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
+# Stated before the rows of a job's steps, counted from all of them: a model that counts rows itself is often wrong, and that a step ends
+# with the same code in every run is seen only by comparing the runs. It says what was recorded, never what is usual or right.
+RUNS_LINE: Final = "Counted by Rosetta from all {rows} rows received: {runs}. The first of these steps ended {first}, the last {last}{latest}."
+RUNS: Final = "{n} different job numbers"
+RUNS_NOT_KNOWN: Final = "how many runs they are cannot be told, because a job number is missing"
+LATEST_RUN: Final = ", in the run {number}"
+CODES_LINE: Final = "How often each step ended with each code: {steps}."
+FEW_RUNS_LINE: Final = "So few runs do not show what a step ends with as a rule."
+NOT_RUN_LINE: Final = "SMF has 0000 also for a step that did not run; the job's JESYSMSG tells which did not."
+FEW_RUNS: Final = 5  # below it, FEW_RUNS_LINE
+_STEPS_COUNTED: Final = 40  # steps of CODES_LINE
+# What of a row may stand in these lines; a row with anything else leaves them out.
+_COUNTED_RE: Final = re.compile(r"[A-Z0-9@#$*]{0,8}")
+_ENDED_RE: Final = re.compile(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}[+-][0-9]{4}")
 # The tool line of a deployment that offers its own templates only.
 SITE_ONLY_HEAD: Final = (
     "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
@@ -663,6 +678,8 @@ class SplunkObservation(SourceResult):
     counted: bool = False
     # An SMF search whose rows carry a job number.
     numbered: bool = False
+    # What `runs_counted` says of the rows of a job's steps.
+    counts: str = ""
 
     @staticmethod
     def _asked(read: SourceRead) -> dict[str, Any]:
@@ -719,7 +736,7 @@ class SplunkObservation(SourceResult):
     def _header(self, omitted_chars: int) -> str:
         if self.window is None:
             what = "a fixed search of the site's Splunk SMF records"
-            note = JOB_NUMBER_LINE if self.numbered else ""
+            note = "\n".join(filter(None, (JOB_NUMBER_LINE if self.numbered else "", self.counts)))
             if self.limits is not None:
                 note = " ".join(self.limits) if self.received else self.limits[0]
         else:
@@ -797,6 +814,43 @@ def kept_rows(rows: Sequence[object]) -> list[str]:
     return lines
 
 
+def runs_counted(rows: Sequence[object]) -> str:
+    """How many runs the rows of one job's steps hold, from when to when, and how often each step ended with which code. "" where a row
+    does not have the names and codes of such a search."""
+    codes: dict[str, dict[str, list[str]]] = {}
+    numbers: set[str] = set()
+    ends: list[tuple[datetime, str, str]] = []
+    for row in reversed(rows):  # they come with the last first
+        if not isinstance(row, dict):
+            return ""
+        step, within, number, code, abend, ended = (
+            "" if row.get(name) is None else str(row[name]).strip()
+            for name in ("step", "proc_step", "job_number", "completion_code", "abend_code", "ended"))
+        abend = abend if abend.strip("0") else ""  # nothing but zeros is no abend
+        if not (step and all(map(_COUNTED_RE.fullmatch, (step, within, code, abend))) and _ENDED_RE.fullmatch(ended)):
+            return ""
+        number = number if number and _COUNTED_RE.fullmatch(number) else ""
+        numbers.add(number)
+        try:
+            ends.append((datetime.fromisoformat(ended), ended, number))
+        except ValueError:  # a date that there is not
+            return ""
+        name = f"{step} (proc_step {within})" if within else step
+        codes.setdefault(name, {}).setdefault(abend or code or "no code", []).append(number)
+    if not rows:
+        return ""
+    known, last = "" not in numbers, max(ends, key=lambda end: end[0])
+    told = [f"{name} " + ", ".join(
+        f"{code} {len(runs)} times" if len(runs) > 1 else f"{code} once" + (f" ({runs[0]})" if runs[0] and len(numbers) > 1 else "")
+        for code, runs in sorted(ended_with.items(), key=lambda one: -len(one[1]))) for name, ended_with in codes.items()]
+    if len(told) > _STEPS_COUNTED:
+        told[_STEPS_COUNTED:] = [f"and {len(told) - _STEPS_COUNTED} more steps, not counted here"]
+    return " ".join([
+        RUNS_LINE.format(rows=len(rows), runs=RUNS.format(n=len(numbers)) if known else RUNS_NOT_KNOWN, first=min(ends)[1], last=last[1],
+                         latest=LATEST_RUN.format(number=last[2]) if known else ""),
+        CODES_LINE.format(steps="; ".join(told)), *([FEW_RUNS_LINE] if known and len(numbers) < FEW_RUNS else []), NOT_RUN_LINE])
+
+
 def observation_from_result(
     read: SourceRead, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
@@ -823,5 +877,6 @@ def observation_from_result(
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         lag_s=lag_s, counted=counted,
+        counts=runs_counted(rows) if window is None and read.sent["template"] == "job-steps" else "",
         numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )
