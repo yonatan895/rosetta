@@ -4970,3 +4970,11 @@ Nothing is removed from the extension surface.
   upgrade ask some questions that name no system.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The SMF 30 searches can show the system
+
+- To turn it on, add `system=<field>` to `TOOL_RESEARCH_SPLUNK_SMF30`, the Splunk field that holds SMF30SID, and deploy. The rows then show on
+  which system a step ran, and z/OS is read there first ([contract](team-tools.md#splunk-step-system)).
+- Without it nothing changes and nothing is refused; the check command says that it is missing.
+
+Nothing is removed from the extension surface.

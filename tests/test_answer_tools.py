@@ -2655,6 +2655,11 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
         "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which.")
     assert "cannot be told, because a job number is missing" in splunk_tool.runs_counted(runs) and "0012 3 times" in splunk_tool.runs_counted(runs)
     assert "Each step of the run JOB00131 has the same codes in its rows as in those of each earlier run here (1)." in splunk_tool.runs_counted(runs[1:])
+    # A job of one name on two systems is two jobs, also with one number.
+    on_two = splunk_tool.runs_counted([{**runs[1], "system": "SYST"}, {**runs[1], "system": "SYSA"}])
+    assert "2 different job numbers on SYSA and SYST." in on_two and "Each step of the run SYSA:JOB00131 has the same codes" in on_two
+    assert splunk_tool.runs_counted([{**one, "system": "SYST"} for one in runs]) == splunk_tool.runs_counted(runs)
+    assert splunk_tool.runs_counted([{**runs[1], "system": "SYST"}, runs[1]]) == "", "whose run is it that names no system?"
     # The oldest run is there in part only: it says nothing of the step whose row is missing, and is not counted for it.
     later = [{**row, "ended": f"2026-12-0{day}T02:0{at}:00+0000", "job_number": f"JOB0020{day}", "step": step, "completion_code": code}
              for day in range(7, 1, -1) for at, step, code in ((5, "S3", "0004" if day == 7 else "0000"), (4, "S2", "0000"), (3, "S1", "0004" if day == 7 else "0000"))]
