@@ -559,9 +559,11 @@ a bundle is a `.zip`.
   `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar` and `openwebui-proxy-image.tar`. You set nothing.
   `bootstrap.sh` names what is missing, and `airgap:load` pushes nothing before the registry has shown that it holds exactly
   the signed image.
-- **The load refuses** when the registry has no such image, or another one. Then that file has to travel: put it into the
-  workspace's `dist/` and load again. The file of an earlier bundle serves too if its checksum is the one in `SHA256SUMS`; from
-  this release on the same image is always the same file.
+- **The load refuses** when the registry has no such image, or another one, and names every file that has to travel: put them
+  into the workspace's `dist/` and load again. The file of an earlier bundle serves too if its checksum is the one in
+  `SHA256SUMS`: from this release on the same image is always the same file. Files of bundles packed before it cannot stand in.
+- **The proof covers the image's manifest and config**, not the layers that the registry stores: if a pull fails later, put that
+  file into `dist/` and load again.
 - **Another file is stopped.** It must arrive with its signed checksum, so never edit or replace it. A wrapping that your scanner
   accepts is allowed if the same file comes out again. Otherwise ask for that one file to be let through, by its checksum.
 - **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the five is not.

@@ -169,7 +169,9 @@ def _refused(bundle, needle, env=None, *, cloned=False):
 
 @pytest.mark.parametrize(("tamper", "needle"), [
     (lambda bundle: (bundle / "SHA256SUMS").unlink(), "FAIL: SHA256SUMS not found in current directory"),
-    (lambda bundle: (bundle / "qdrant-image.tar").write_bytes(b"corrupt"), "qdrant-image.tar: FAILED"),
+    (lambda bundle: [(bundle / name).write_bytes(b"") for name in ("sbom.json", "qdrant-image.tar")],
+     "FAIL: empty or damaged: qdrant-image.tar sbom.json. Transfer each again. If your registry holds the image already, you may"
+     + " delete qdrant-image.tar instead: "),
     (lambda bundle: (bundle / "SHA256SUMS").write_text(
         (bundle / "SHA256SUMS").read_text() + "0" * 64 + "  injected\n"),
      "FAIL: SHA256SUMS signature verification failed"),
