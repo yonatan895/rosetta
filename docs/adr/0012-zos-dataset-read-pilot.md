@@ -331,7 +331,9 @@ connectors share one label, so one `EgressIP` on it is one address for all their
 *Refused:* one bridge with several passwords (a fault or a leak would open all systems); a system that the model names
 against the question (a wrong guess reads the wrong one and looks right); a limit of its own for the looks on other systems (the
 security product counts all refused names together); a name without its system where only one is meant (the
-chat's next question may mean another); an account that the model chooses (nobody would see with whose rights it acts); a
+chat's next question may mean another).
+
+*Refused for the entries:* an account that the model chooses (nobody would see with whose rights it acts); a
 title for an account (the site has named its entry); a list of names in the entry (item 2); keeping the count of refused
 logons on a volume (one more thing to lose, and a corrected password would need a second step).
 
