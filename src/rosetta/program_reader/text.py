@@ -646,12 +646,13 @@ class Text:
             return f"Offset {offset:X} is not inside a section of this program, which ends before offset {len(self.m.text):X}."
         return s, offset - s.at
 
-    def part(self, name: str, offset: int, room: int) -> tuple[str, bool]:
-        """The lines of a section from an offset on, and whether they reach its end."""
+    def part(self, name: str, offset: int, room: int, length: int = 0) -> tuple[str, bool]:
+        """The lines of a section from an offset on, and whether they reach its end, or that of `length` bytes."""
         meant = self.meant(name, offset)
         if isinstance(meant, str):
             return meant, True
         s, start = meant
+        stop = min(s.length, start + length) if length else s.length
         head = "Section {}, offsets in the section; add {:X} for the offset in the program.".format(s.name or "without a name", s.at)
         told = self.told(s, lambda one: one.part(start, "\n".join([head, *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
         if told:
@@ -661,11 +662,13 @@ class Text:
             head += " " + NOT_UNDERSTOOD
         f = self.flow(s.number)
         if f.code and not f.frames:
-            text, whole = statements.part(self, s, start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            text, whole = statements.part(self, s, start, stop, head, LINES_MAX, room - len(ELSEWHERE) - 1)
             return self.elsewhere(s, text), whole
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)
         for at, line in self.lines(s, start, brief=True):
+            if at >= stop:
+                break
             room -= len(line) + 1
             if len(out) == LINES_MAX or room < 0:
                 head += f"\nLines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones."

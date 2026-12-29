@@ -72,7 +72,8 @@ def order(data: bytes, program: Text, name: str, section: str, offset: int, func
         text = NO_C.format(name=name, of=f"section {sections[0].name or 'at this place'}" if meant else "the program", makers=first(others, _TOLD))
         silent = [f"{one.name or 'the section'} at {one.at:X}" for one in sections if not one.compilers]
         return {"text": text + (NOT_RECORDED.format(sections=first(silent, _TOLD)) if silent else ""), "whole": True}
-    return _sent(compilers, masked_member(data, m), data, function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True)
+    return _sent(compilers, masked_member(data, m), data, function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True,
+                 sections=[[one.name, one.at, one.length] for one in m.sections.values() if one.length])
 
 
 def order_unread(data: bytes, name: str, section: str, offset: int, function: str) -> dict[str, Any]:
@@ -84,7 +85,7 @@ def order_unread(data: bytes, name: str, section: str, offset: int, function: st
     if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers) and any(_product(said) not in _ASSEMBLERS for said in compilers):
         return {"text": NO_C.format(name=name, of="the program", makers=first(others, _TOLD)), "whole": True}
     values = _secrets(data)[1] | _secrets(data, IN_ASCII)[1]
-    return _sent(compilers, _masked(data, values), data, function, at=offset or None, what=f"a program object (format {data[12]})", hidden=[], read=False)
+    return _sent(compilers, _masked(data, values), data, function, at=offset or None, what=f"a program object (format {data[12]})", hidden=[], read=False, sections=[])
 
 
 def _others(compilers: Iterable[str]) -> list[str]:

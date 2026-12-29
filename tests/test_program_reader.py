@@ -1216,13 +1216,24 @@ def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(deco
     text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": 40}, show="c", section="QTSTMAIN", offset="a")
     assert "tool=zos_program_text target=QTST.LOAD(QTSTPGM)" in text
     (query, body), = decompiler.seen
-    assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 38 and "section" not in query
+    assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 33 and "section" not in query
     assert ebcdic("ZQ7") not in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
     assert result["structuredContent"] == {"truncated": False} and "ZQ7" not in text and "\x1b" not in text
-    for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04", "report, 60 bytes from offset 4A on.",
-                 "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
+    for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04",
+                 "report, 60 bytes from offset 4A on, which is section QTSTMAIN, offset 0 in the section.", "Section QTSTMAIN, offsets in the section; add 4A for",
+                 "Lines from 0 to before 3C of 46, all", "\n  0006 CLC ", "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
                  "3 bytes of this function are hidden", "so one was assumed", "found in the program: 1; "):
         assert 0 < text.index(line) < text.index("int report(void)"), line
+    for within, offset, why in ((3, "4A", "no time or room for the instructions; show part with offset 4A gives them"), (40, "FFFF", "reader knows no section there")):
+        decompiler.reply = _c_answer(offset=offset, text="int x;")
+        text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": within}, show="c", function="report")
+        assert "Only the C stands here, because " in text and why in text and "\nint x;" in text and "  0006 " not in text
+        assert result["structuredContent"] == {"truncated": within == 3}
+    for length, room, more in ((14, 262144, False), (60, 7500, True)):  # the instructions end with the function, or where the room does
+        decompiler.reply = _c_answer(length=length, text="int x;")
+        text, result, _ = _call(data, over={**decompiler.over, "max_bytes": room}, show="c", function="report")
+        assert "  000C R3" in text and "  0028 ABEND" not in text and ("ask for the part from offset" in text) is more and "\nint x;" in text
+        assert result["structuredContent"] == {"truncated": more}
 
 
 def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with_the_compilers_that_it_names(decompiler: SimpleNamespace) -> None:
@@ -1271,6 +1282,7 @@ def test_a_compiler_that_is_not_known_is_no_proof_against_c(data: bytes, said: s
     text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c",
                        **({"function": "f0"} if data.startswith(_FORMAT_4) else {"offset": "3C"} if "not named" in said else {"offset": "1"}))
     assert said in text and "program: 3000; of the first 2, 0 no difference" in text and len(decompiler.seen) == 1
+    assert ("Only the C stands here, because the program reader does not read this program. C alone led to more wrong" in text) is ("First its instructions as" not in text) is data.startswith(_FORMAT_4)
     assert ("2 functions of the program have this name" in text) is ("so more of them can have this name" in text) is data.startswith(_FORMAT_4)
 
 

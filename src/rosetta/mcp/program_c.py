@@ -24,6 +24,8 @@ from rosetta.tool_names import PROGRAM_TOOL as TOOL
 ANSWER_MAX: Final = 4 << 20  # bytes of the service's answer
 WAIT_MAX_S: Final = 60  # that the service takes for its own wait
 MARGIN_S: Final = 2.0  # of the call's time, for the way there and back
+BESIDE_S: Final = 5.0  # of it, for the program reader's instructions of the function
+BESIDE_ROOM: Final = 2000  # characters without which these are not begun
 FUNCTIONS_MAX: Final = 60  # of one list
 NAME_MAX: Final = 128  # a request takes no longer one
 MARKS_MAX: Final = 3  # of the marks at a function, which are much alike
@@ -44,6 +46,15 @@ AT_LINE: Final = "The difference was seen at line {line}: {text}"
 MARKED: Final = "Marked as doubtful by the decompiler, {count} in all: {marks}."
 HIDDEN: Final = "{count} bytes of this function are hidden as possible secrets, so its C can be wrong there."
 ASTERISKS: Final = "Asterisks can stand for bytes that are hidden as possible secrets."
+PLACE: Final = "Function {name}, {length} bytes from offset {begin:X} on, which is {where}."
+IN_SECTION: Final = "section {section}, offset {offset:X} in the section"
+NO_SECTION: Final = "in no section that is known here"
+# The instructions come first: so it was measured, and what is certain then stands before what is doubtful.
+BESIDE: Final = "First its instructions as the program reader tells them, with offsets in the section. Its C stands behind them."
+ALONE: Final = "Only the C stands here, because {why}. C alone led to more wrong answers in tests than C beside the instructions: say what rests on it alone."
+NOT_READABLE: Final = "the program reader does not read this program"
+NOT_PLACED: Final = "the program reader knows no section there"
+NOT_BESIDE: Final = "there was no time or room for the instructions; show part with offset {begin:X} gives them"
 CUT: Final = "This is not everything: the C is longer than can be shown, or the program was not worked out whole."
 COUNTS: Final = "Functions found in the program: {total}; {counts}{so_far}."
 FIRST_OF: Final = "of the first {count}, "
@@ -70,9 +81,10 @@ class Masked(dict[str, Any]):
     """What a request for C has once z/OS has answered: the masked member and where in it the C is asked for. The call
     goes on when its session has ended, so no session is held while the decompiler works."""
 
-    def __init__(self, target: str, order: Mapping[str, Any]) -> None:
+    def __init__(self, target: str, order: Mapping[str, Any], beside: Callable[[int, int, int, float], dict[str, Any] | None] | None = None) -> None:
+        """`beside`: the program reader's text for a begin, a length, a room and a time, where it reads the program."""
         super().__init__(content=[], isError=False)
-        self.target, self.order = target, order
+        self.target, self.order, self.beside = target, order, beside
 
 
 class _NoAnswer(Exception):
@@ -88,11 +100,12 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
     else:
         none = ""
         try:
-            status, said = _ask(config, asked.order, until, clock)
+            one = asked.order["function"] or asked.order["at"] is not None
+            status, said = _ask(config, asked.order, until, BESIDE_S if asked.beside and one else 0.0, clock)
             if status == 202:
                 text = RUNNING.format(target=asked.target, seconds=max(1, int(clock() - began)))
             elif status == 200:
-                text, cut = _in_words(asked, said, bridge._spool_budget(config.max_bytes)[0] // 2)
+                text, cut = _in_words(asked, said, bridge._spool_budget(config.max_bytes)[0] // 2, until - MARGIN_S, clock)
             elif (why := WHY.get(str(said.get("error")))) is not None:
                 none = why
             else:
@@ -106,9 +119,10 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
     return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=asked.target), "structuredContent": {"truncated": cut}}
 
 
-def _ask(config: bridge.FTPConfig, order: Mapping[str, Any], until: float, clock: Callable[[], float]) -> tuple[int, dict[str, Any]]:
+def _ask(config: bridge.FTPConfig, order: Mapping[str, Any], until: float, after_s: float, clock: Callable[[], float]) -> tuple[int, dict[str, Any]]:
+    """`after_s`: of the time, for what follows the answer."""
     member, left = base64.b64decode(order["member"]), until - clock()
-    query = {"wait": str(min(WAIT_MAX_S, max(0, int(left - MARGIN_S)))), **({} if order["at"] is None else {"offset": f"{order['at']:X}"}),
+    query = {"wait": str(min(WAIT_MAX_S, max(0, int(left - MARGIN_S - after_s)))), **({} if order["at"] is None else {"offset": f"{order['at']:X}"}),
              **({"function": order["function"]} if order["function"] else {})}
     where = urllib.parse.urlsplit(config.decompiler_url)
     connection = http.client.HTTPConnection(where.hostname or "", where.port or 80, timeout=max(1.0, min(5.0, left)))
@@ -135,10 +149,10 @@ def _word(said: object, most: int = 80) -> str:
     return re.sub(r"[^ -~]+", " ", str(said)).strip()[:most]
 
 
-def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, bool]:
+def _in_words(asked: Masked, said: Mapping[str, Any], room: int, until: float, clock: Callable[[], float]) -> tuple[str, bool]:
     """The text, and whether it was cut."""
     order, one, functions = asked.order, said["function"], said["functions"]
-    out = [HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])]
+    head = HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])
     counted = Counter(str(f["verdict"]) for f in functions)
     in_all = int(said["functions_total"])
     total = COUNTS.format(total=in_all, counts=(FIRST_OF.format(count=len(functions)) if len(functions) < in_all else "") + ", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
@@ -147,9 +161,12 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     if one is None:
         lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'], NAME_MAX)}" for f in functions[:FUNCTIONS_MAX]]
         more = [MORE.format(count=in_all - len(lines))] if in_all > len(lines) else []
-        return "\n".join([*out, *notes, total, LIST, *lines, *more]), bool(more) or said["truncated"] is True
+        return "\n".join([head, *notes, total, LIST, *lines, *more]), bool(more) or said["truncated"] is True
     begin, length, line, text = int(one["offset"], 16), int(one["length"]), int(one["line"]), str(one["text"])
-    out.append(f"Function {_word(one['name'], NAME_MAX)}, {length} bytes from offset {begin:X} on.")
+    place = next(((str(name) or "without a name", begin - at) for name, at, size in order["sections"] if at <= begin < at + size), None)
+    top = [head, PLACE.format(name=_word(one["name"], NAME_MAX), length=length, begin=begin,
+                              where=IN_SECTION.format(section=place[0], offset=place[1]) if place else NO_SECTION)]
+    out = []
     if order["function"] and (count := sum(f["name"] == one["name"] for f in functions)) > 1:
         out.append(SAME_NAME.format(count=count))
     if order["function"] and len(functions) < in_all:
@@ -164,9 +181,16 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     elif order["masked"]:
         out.append(ASTERISKS)
     out += [*notes, total, ""]
-    left = room - len("\n".join(out)) - len(CUT) - 2
+    left = room - len("\n".join([*top, *out])) - len(ALONE) - len(NOT_BESIDE) - len(CUT) - 4
     cut = said["truncated"] is True or len(text) > left
-    return "\n".join([*out, text[:left].strip("\n"), *([CUT] if cut else [])]), cut
+    out += [text[:left].strip("\n"), *([CUT] if cut else [])]
+    beside, left = None, left - min(len(text), left)
+    if asked.beside and place and left >= BESIDE_ROOM:
+        beside = asked.beside(begin, length, left, until - clock())
+    if beside:
+        return "\n".join([*top, BESIDE, "", beside["text"], "", *out]), cut or beside["whole"] is not True
+    why = NOT_READABLE if asked.beside is None else NOT_BESIDE.format(begin=begin) if place else NOT_PLACED
+    return "\n".join([*top, ALONE.format(why=why), *out]), cut or (asked.beside is not None and place is not None)
 
 
 def within_s(config: bridge.FTPConfig, given: object) -> float:

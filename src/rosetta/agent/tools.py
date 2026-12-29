@@ -389,7 +389,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
 # zos_program_text where the site has a decompiler (ADR-0034), which is off by default.
 _WITH_C: Final = replace(TOOLS[PROGRAM_TOOL], check=partial(program_request, c=True), line=TOOLS[PROGRAM_TOOL].line.replace(
     "<overview, place or part>", "<overview, place, part or c>").replace("With bytes_at_psw, the storage", (
-        'c, for a program that a C compiler made, also one that the other shows do not read: one function as C, by "function": "<its name, as a traceback gives '
+        'c, for a program that a C compiler made, also one that the other shows do not read: one function as C, beside its instructions where those can be read, by "function": "<its name, as a traceback gives '
         'it>" or by an offset, and with neither the list of its functions. A decompiler makes it from the machine code, so it is not the source; its head says how '
         "far it was checked. It can take a minute. With bytes_at_psw, the storage")), usage=TOOLS[PROGRAM_TOOL].usage.replace(
             "overview, place or part, ", "overview, place, part or c, ").replace("for place and part", "for place, part and c")

@@ -152,6 +152,20 @@ def no_load_library(backend: ZosBackend, dsn: str) -> dict[str, Any] | None:
     return None
 
 
+def instructions(config: bridge.FTPConfig, target: str, data: bytes, member: str, begin: int, length: int, room: int, within_s: float) -> dict[str, Any] | None:
+    """The reader's text of so many bytes of a program from an offset on, to stand beside their C; None without the time
+    for it. `data`: what z/OS sent for this request."""
+    until = KEPT.clock() + within_s
+    if within_s < MARGIN_S or not READERS.acquire(timeout=within_s - MARGIN_S):
+        return None
+    try:
+        answer = told(config, target, data, {"name": member, "show": "part", "section": "", "offset": begin, "there": "", "room": room, "length": length},
+                      until - KEPT.clock())
+    finally:
+        READERS.release()
+    return answer if isinstance(answer.get("text"), str) else None
+
+
 def program_text(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -201,7 +215,7 @@ def program_text(
         if "why" in answer:
             return not_read(TOOL, target, answer["why"], f" {CAN_BE_HAD}" if answer.get("in_c") is True else "")
         if "c" in answer:
-            return program_c.Masked(target, answer["c"])
+            return program_c.Masked(target, answer["c"], partial(instructions, config, target, bytes(data), member) if answer["c"]["read"] else None)
         return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
                 "structuredContent": {"truncated": answer["whole"] is not True}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
