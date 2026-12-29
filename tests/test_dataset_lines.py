@@ -460,13 +460,16 @@ def test_a_file_whose_dd_name_is_not_listed_is_never_opened(over: dict, asked: d
 @pytest.mark.parametrize(("job", "says"), [
     ({}, "The job has 2 files JESMSGLG, so none was read."), ({"status": "HELD"}, "The job has not run yet"), ({"cut": True}, "The job may have more files")])
 def test_a_second_log_a_job_that_waits_and_a_list_that_was_cut_bring_the_list_and_no_file(job: dict, says: str) -> None:
-    listed, opened = _output({2: ("JESMSGLG", "A\n"), 8: ("JESMSGLG", "B\n")}, ddname="JESMSGLG", **job)
+    jcl = _output({3: ("JESJCL", "        1 //QTSTJOB JOB\n")}, over={"spool_dds": ("JESJCL",)}, ddname="JESJCL")[0]["content"][0]["text"]
+    assert "\nThe first number of a row counts the lines of this file; the one behind it, if there is one, is the number of the JCL statement.\n" in jcl
+    listed, opened = _output({2: ("JESMSGLG", "A\n"), 8: ("JESMSGLG", "B\n"), 3: ("JESJCL", "C\n")}, ddname="JESMSGLG", **job)
+    assert "\nNot read: JESJCL, which lists the JCL statements of this job and of the procedures it calls. The site can let it be read: ZOS_READ_SPOOL_DDS" in listed["content"][0]["text"]
     assert listed["content"][0]["text"].split("\n")[1].startswith(says) and opened == []
 
 
 def _dump(lines: int) -> str:
     """A dump of 133 characters a line, over several blocks: headings at lines 3, 12, 4000 and 9000, a password near both ends."""
-    text = {3: "1CEE3DMP V9: invented", 12: " Traceback:", 4000: "0Storage for Active Routines:", 9000: "0Storage for active routines:",
+    text = {3: "1CEE3DMP V9: invented", 12: " Traceback:", 20: " SQLCODE IS 00000018J, WAS 0803N", 21: " OR PACKAGE NAME QTLOC.QTCOLL.QTSTDB2.1A2B3C4D5E6F7081", 4000: "0Storage for Active Routines:", 9000: "0Storage for active routines:",
             5000: " NO Traceback: HERE", **dict.fromkeys((9, lines - 9), " USER QTST PASSWORD(QTSECRET)")}
     return "".join(text.get(n, f" {n:08X}  00000000 40404040").ljust(133) + "\r\n" for n in range(1, lines + 1))
 
@@ -476,6 +479,8 @@ def test_a_long_dump_comes_as_its_first_and_last_lines_with_the_lines_of_its_hea
     head, rows = _parts(result)
     assert head == [
         "This file is spool_id 7: CEEDUMP, step STEP7, size 99.",
+        "The package name QTLOC.QTCOLL.QTSTDB2.1A2B3C4D5E6F7081: location QTLOC, collection QTCOLL, program QTSTDB2, consistency token 1A2B3C4D5E6F7081.",
+        "SQLCODE 00000018J is the number -181: COBOL shows the sign of a number in its last digit.",
         "Lines looked through: 1 to 10000, which is the end of the file.",
         'Lines shown: 1 to 150 and 9951 to 10000. For other lines ask again with "from_line", or with "find" for a text.',
         "Headings of a dump, each with the line where it first stands: CEE3DMP 3; Traceback 12; Storage for Active Routines 4000 (2 times, last 9000).",
@@ -493,7 +498,7 @@ def test_a_long_dump_comes_as_its_first_and_last_lines_with_the_lines_of_its_hea
 def test_a_dump_whose_end_was_not_reached_says_so_and_claims_no_last_lines(over: dict, clock: Any, said: str) -> None:
     result, _ = _output({7: ("CEEDUMP", _dump(50_000))}, over=over, clock=clock and clock.__next__, ddname="CEEDUMP")
     head, rows = _parts(result)
-    assert said in head[1] and list(rows) == [*range(1, 151)] and not result["structuredContent"]["end"]
+    assert said in head[3] and list(rows) == [*range(1, 151)] and not result["structuredContent"]["end"]
 
 
 # --- the agent's side of a job's output ---------------------------------------------------------
@@ -550,8 +555,7 @@ _TOLD = [
     "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: 1.",
     "This rests on the whole file, lines 1 to 24, up to the end of the job.",
 ]
-_EXIT_TABLE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
-               "a table that an exit wrote here is not read.")
+_EXIT_TABLE = "These lines tell abends. The messages on return codes, and on steps that were not executed, are in JESYSMSG."
 
 
 def test_a_read_of_a_jobs_log_first_says_how_each_step_ended_and_then_brings_what_it_brought() -> None:

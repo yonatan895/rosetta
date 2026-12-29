@@ -43,8 +43,7 @@ KINDS: Final = ("{n} with an abend or an end that is not clear", "{n} with anoth
                 "{n} with return code 0000")
 REPLACED_LINE = "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: {n}."
 JOB_LINE = "The job: {words} ({id})."
-JOB_LOG_LINE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
-                "a table that an exit wrote here is not read.")
+JOB_LOG_LINE = "These lines tell abends. The messages on return codes, and on steps that were not executed, are in JESYSMSG."
 RUNS_LINE = "The job was started {n} times in this file."
 RUNS_LISTED = " The steps of every start are listed."  # not in the job log, which tells abends only
 FILES_LINE = "The job has {n} files {dd}. Only this one was read."
