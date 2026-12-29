@@ -4905,3 +4905,10 @@ Nothing is removed from the extension surface.
   code. In a test it had counted wrong, and had called a code a failure that the step ends with every night. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The place of a failure says where the dump shows its values
+
+- `zos_program_text` names for the instruction at a failing place the register and distance of each value, and the heading of a CEEDUMP that shows it. It
+  says when S0C7 cannot come from an instruction. You do nothing.
+
+Nothing is removed from the extension surface.
