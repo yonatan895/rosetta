@@ -26,16 +26,19 @@ _CHARACTERS: Final = [
     c if 32 <= ord(c) < 127 or c in "¬¢£" else "."
     for c in (_IN_1047.get(code, bytes([code]).decode("cp037")) for code in range(256))
 ]
+# What a key word is looked for in: each byte as its character, a line end where it is none. The second is for programs with ASCII texts.
+IN_EBCDIC: Final = "".join(c if c != "." or code == 0x4B else "\n" for code, c in enumerate(_CHARACTERS)).encode("latin-1")
+IN_ASCII: Final = bytes(code if 32 <= code < 127 else 10 for code in range(256))
 _PROGRAM_OBJECT: Final = "IEWPLMH".encode("cp037")
 _FIRST_BYTES: Final = (0x20, 0x40, 0x80)  # of the record that opens a load module
 # A value behind a key word, in the characters of the program, where a line end stands for what is no character.
 _SECRET: Final = re.compile(rf"(?i)\b((?:{VALUE_WORDS})[ \n]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})")
 
 
-def _secrets(text: bytes) -> tuple[set[int], set[int]]:
+def _secrets(text: bytes, characters: bytes = IN_EBCDIC) -> tuple[set[int], set[int]]:
     """Where key words such as PASSWORD= stand with their sign, and where the values behind them stand. The bridge's
     filter reads the finished lines, and a line can end between the two."""
-    said = "".join(c if c != "." or code == 0x4B else "\n" for code, c in zip(text, ebcdic(text), strict=True))
+    said = text.translate(characters).decode("latin-1")
     words: set[int] = set()
     values: set[int] = set()
     for found in _SECRET.finditer(said):
@@ -127,6 +130,10 @@ class Module:
         if any(place in self.hidden and place not in code for place in range(at, at + len(there))):
             return None
         return self._as_it_is[at : at + len(there)] == there
+
+    def differs(self, at: int, record: bytes) -> bool:
+        """Whether other bytes stand at a place than this record of the member has for it."""
+        return self._as_it_is[at : at + len(record)] != record
 
     def section_at(self, at: int) -> Section | None:
         return next((section for section in self.sections.values() if section.holds(at)), None)

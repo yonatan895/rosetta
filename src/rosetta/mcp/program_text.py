@@ -12,12 +12,14 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Hashable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, get_args
 
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, program_c
 from rosetta.mcp.backend import ZosBackend
 from rosetta.program_reader import asked as request
+from rosetta.program_reader.compiled_c import CAN_BE_HAD
 from rosetta.tool_names import PROGRAM_TOOL as TOOL
 
 # A member holds more than the program: its records, its symbols and where its addresses stand.
@@ -98,9 +100,9 @@ def refused(code: bridge.ProgramErrorCode) -> dict[str, Any]:
     return bridge._tool_error(code, MESSAGES[code])
 
 
-def not_read(tool: str, target: str, why: str) -> dict[str, Any]:
+def not_read(tool: str, target: str, why: str, but: str = "") -> dict[str, Any]:
     """What is said of a program object that the reader refuses: a text, since the reason stands in no table of the agent."""
-    return {**bridge._tool_result(NOT_READ.format(target=target, why=why), frame_tool=tool, frame_target=target),
+    return {**bridge._tool_result(NOT_READ.format(target=target, why=why) + but, frame_tool=tool, frame_target=target),
             "structuredContent": {"truncated": True, "truncation": "program_object"}}
 
 
@@ -158,7 +160,8 @@ def program_text(
     proves what it holds now and that z/OS lets this user read it. At most `at_once` programs at a time, Java files included."""
     try:
         dsn, member = bridge._check_dataset_policy(config, args["library"], args["member"])
-        wanted = request.asked(args)
+        has_c = bool(config.decompiler_url)
+        wanted = request.asked(args, has_c)
         if wanted is None or member is None:
             raise bridge._InvalidParamsError("no text of a program is asked for")
         if (refusal := no_load_library(backend, dsn)) is not None:
@@ -187,14 +190,18 @@ def program_text(
             if (within_s := left()) < MARGIN_S:
                 raise TimeoutError("no time is left to read the program")
             body_room, _, _ = bridge._spool_budget(config.max_bytes)
-            answer = told(config, target, bytes(data), {"name": member, "show": wanted.show, "section": wanted.section,
-                                              "offset": wanted.offset, "there": wanted.there, "room": body_room // 2}, within_s)
+            order = {"name": member, "show": wanted.show, "section": wanted.section, "offset": wanted.offset, "there": wanted.there,
+                     "room": body_room // 2, **({"c": True, "function": wanted.function} if has_c else {})}
+            # What goes to the decompiler is a program and no finished text, so it is not kept.
+            answer = (read_apart if wanted.show == request.C else partial(told, config, target))(bytes(data), order, within_s)
         finally:
             READERS.release()
         if "code" in answer:
             return refused(answer["code"])
         if "why" in answer:
-            return not_read(TOOL, target, answer["why"])
+            return not_read(TOOL, target, answer["why"], f" {CAN_BE_HAD}" if answer.get("in_c") is True else "")
+        if "c" in answer:
+            return program_c.Masked(target, answer["c"])
         return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
                 "structuredContent": {"truncated": answer["whole"] is not True}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -20,6 +21,7 @@ from opentelemetry import propagate
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
+from rosetta.program_reader.asked import wait_s
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, ZOS_TOOLS
 from rosetta.zos_names import bare
 from rosetta.zos_systems import ZosSystems
@@ -158,12 +160,12 @@ class HttpZoweMCP:
         except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError, KeyError, TypeError) as exc:
             raise ZoweMCPError("unknown", "z/OS connector gave no answer to an order") from exc
 
-    def _post(self, payload: dict, timeout_s: float | None = None) -> dict:
+    def _post(self, payload: dict, timeout_s: float | None = None, longer: float = 0.0) -> dict:
         headers = self._headers()
         try:
             resp = self._http().post(
                 f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers,
-                timeout=self._wait(self._timeout if timeout_s is None else min(self._timeout, timeout_s)),
+                timeout=self._wait(self._timeout if timeout_s is None else min(self._timeout + longer, timeout_s)),
             )
             if resp.status_code in (401, 403):
                 raise ZoweMCPError("unauthorized", "live state authentication failed")
@@ -202,12 +204,17 @@ class HttpZoweMCP:
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         params: dict[str, object] = {"name": name, "arguments": arguments}
-        meta = {key: value for key, value in (("rosetta/audit-tag", caller), ("rosetta/system", system)) if value}
+        meta: dict[str, object] = {key: value for key, value in (("rosetta/audit-tag", caller), ("rosetta/system", system)) if value}
+        # A request for C is worked on by the decompiler behind the connector, which is told how long somebody waits.
+        longer = wait_s(arguments) if name == PROGRAM_TOOL else 0.0
+        if longer:
+            timeout_s = min(self._timeout + longer, math.inf if timeout_s is None else timeout_s)
+            meta["rosetta/within-s"] = max(1, int(timeout_s))
         if meta:
             params["_meta"] = meta
         result = self._post(
             {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/call", "params": params},
-            timeout_s,
+            timeout_s, longer,
         )
         note_parts(result)
         if not isinstance(result, dict) or not isinstance(result.get("content"), list):

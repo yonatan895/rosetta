@@ -88,7 +88,7 @@ _ZOS_READ: Final = re.compile(
     re.ASCII,
 )
 _ZOS_PROGRAM: Final = re.compile(
-    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+) read from z/OS{_WHEN}, "
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+|as C(?: of [A-Za-z0-9_$#@:~.]+| at (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+)?) read from z/OS{_WHEN}, "
     rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)})?",
     re.ASCII,
 )

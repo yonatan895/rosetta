@@ -428,7 +428,7 @@ def refusal_text(
     if tool in DATASET_TOOLS and tool != "dataset_list":
         name = args.get(TOOLS[tool].names)
         if not isinstance(name, str) or (tool == "dataset_read" and set(args) != {"dataset"}):
-            return REFUSAL_TEXTS[tool]
+            return tools[tool].usage
         if "*" in name or "%" in name:
             return REFUSAL_TEXTS["wildcard"] + (
                 REFUSAL_TEXTS["wildcard_list"] if listing and tool in _CONTENT_TOOLS else "") + (
@@ -436,7 +436,7 @@ def refusal_text(
         if _GENERATION_RE.search(name):
             return REFUSAL_TEXTS["generation"]
         if exact_dataset_name(name):
-            return REFUSAL_TEXTS[tool]  # a member or another argument beside a library
+            return tools[tool].usage  # a member or another argument beside a library
         return REFUSAL_TEXTS["spelling" if exact_dataset_name(name.strip("' ").upper()) else "grammar"]
     return tools[tool].usage
 

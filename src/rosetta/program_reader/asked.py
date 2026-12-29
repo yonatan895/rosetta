@@ -12,7 +12,10 @@ from typing import Any, Final
 from rosetta.zos_names import MVS_MEMBER
 
 SHOWS: Final = ("overview", "place", "part")
+C: Final = "c"  # of the decompiler, asked for only where the site has one (ADR-0034)
+C_WAIT_S: Final = 45.0  # that a request for C may take longer than any other
 NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
+_FUNCTION: Final = re.compile(r"[A-Za-z_$#@][A-Za-z0-9_$#@:~.]{0,127}")
 _SECTION: Final = re.compile(r"[A-Za-z#$@_][A-Za-z0-9#$@_-]{0,7}")
 _OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
 _BYTES: Final = re.compile(r"(?:[0-9A-Fa-f]{2}){1,32}")
@@ -26,17 +29,22 @@ class Asked:
     section: str = ""
     offset: int = 0
     there: str = ""  # the storage that a dump shows at this place, in hexadecimal digits
+    function: str = ""  # for C, in place of an offset
 
     def arguments(self) -> dict[str, str]:
         return {"show": self.show, **({"section": self.section} if self.section else {}),
                 **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" else {}),
-                **({"bytes_at_psw": self.there} if self.there else {})}
+                **({"bytes_at_psw": self.there} if self.there else {}), **({"function": self.function} if self.function else {})}
 
     @property
     def words(self) -> str:
         """What it is, for a line that states the read."""
         if self.show == "overview":
             return "program overview"
+        if self.show == C and not (self.section or self.offset):
+            return f"program as C{f' of {self.function}' if self.function else ''}"
+        if self.show == C:
+            return f"program as C at {f'{self.section} ' if self.section else ''}{self.offset:X}"
         return f"program {self.show} {f'{self.section} ' if self.section else ''}{self.offset:X}"
 
 
@@ -98,14 +106,22 @@ def map_asked(args: Mapping[str, Any]) -> MapAsked | None:
     return MapAsked(library, member, tuple(more) if library in more else (library, *more))
 
 
-def asked(args: Mapping[str, Any]) -> Asked | None:
-    """The request that these arguments make beside the member they name; None when they make none."""
-    if not set(args) <= NAMES or not all(isinstance(value, str) for value in args.values()):
+def wait_s(args: Mapping[str, Any]) -> float:
+    """What the agent and the connector add to the time of a request for C, which the decompiler works on."""
+    return C_WAIT_S if args.get("show") == C else 0.0
+
+
+def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
+    """The request that these arguments make beside the member they name; None when they make none. `c`: C may be asked for."""
+    if not set(args) <= (NAMES | {"function"} if c else NAMES) or not all(isinstance(value, str) for value in args.values()):
+        return None
+    function = args.get("function", "")
+    if function and (args.get("show") != C or args.get("section") or args.get("offset") or not _FUNCTION.fullmatch(function)):
         return None
     show, section, offset = args.get("show", "overview"), args.get("section", ""), args.get("offset", "")
     there = re.sub(r"\s", "", args.get("bytes_at_psw", ""))
-    if (show not in SHOWS or (section and (show == "overview" or not _SECTION.fullmatch(section)))
+    if (show not in ((*SHOWS, C) if c else SHOWS) or (section and (show == "overview" or not _SECTION.fullmatch(section)))
             or (offset and (show == "overview" or not _OFFSET.fullmatch(offset))) or (show == "place" and not offset)
             or (there and (show != "place" or not _BYTES.fullmatch(there)))):
         return None
-    return Asked(show, section, int(offset or "0", 16), there.upper())
+    return Asked(show, section, int(offset or "0", 16), there.upper(), function)

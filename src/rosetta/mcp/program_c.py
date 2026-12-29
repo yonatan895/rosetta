@@ -1,0 +1,166 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""The C of one program (ADR-0034): the connector sends the masked member that it read for this request to the
+decompiler's service and says in its own words what came back. Nothing of the program is kept here."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import http.client
+import json
+import re
+import sys
+import threading
+import time
+import urllib.parse
+from collections import Counter
+from collections.abc import Callable, Mapping
+from typing import Any, Final
+
+from rosetta.mcp import bridge
+from rosetta.program_reader.asked import C_WAIT_S
+from rosetta.tool_names import PROGRAM_TOOL as TOOL
+
+ANSWER_MAX: Final = 4 << 20  # bytes of the service's answer
+WAIT_MAX_S: Final = 60  # that the service takes for its own wait
+MARGIN_S: Final = 2.0  # of the call's time, for the way there and back
+FUNCTIONS_MAX: Final = 60  # of one list
+MARKS_MAX: Final = 3  # of the marks at a function, which are much alike
+# Requests that wait for the service at one time. Each holds a thread of the connector, and the other reads need theirs.
+WAITING: Final = threading.BoundedSemaphore(3)
+
+HEAD: Final = ("C of {target}, made by a decompiler from the machine code of {what}. It is not the source: names, types and the order of the statements are the "
+               "decompiler's. Compiler: {makers}. Offsets count from the start of the program.")
+MODE: Final = "The member does not say its addressing mode, so one was assumed."
+VERDICTS: Final[Mapping[str, str]] = {
+    "agrees": "Checked against the machine code: no difference with the inputs that were tried. That is no proof.",
+    "partly": "Checked against the machine code in part only{why}. No difference was seen in that part, which is no proof.",
+    "differs": "THIS C DIFFERS FROM THE MACHINE CODE{why}. Do not rely on it.",
+    "not_checked": "THIS C WAS NOT CHECKED against the machine code{why}. Say so when you use it.",
+}
+WORDS: Final[Mapping[str, str]] = {"agrees": "no difference seen", "partly": "checked in part", "differs": "DIFFERS", "not_checked": "not checked"}
+AT_LINE: Final = "The difference was seen at line {line}: {text}"
+MARKED: Final = "Marked as doubtful by the decompiler, {count} in all: {marks}."
+HIDDEN: Final = "{count} bytes of this function are hidden as possible secrets, so its C can be wrong there."
+ASTERISKS: Final = "Asterisks can stand for bytes that are hidden as possible secrets."
+CUT: Final = "This is not everything: the C is longer than can be shown, or the program was not worked out whole."
+COUNTS: Final = "Functions of C found in the program: {total}; {counts}{so_far}."
+LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
+MORE: Final = "and {count} more"
+RUNNING: Final = ("The C of {target} is not ready: the decompiler is still at work on it after {seconds} seconds and goes on. The same request some minutes later "
+                  "brings it.")
+NONE: Final = "There is no C of {target}: {why}."
+INSTEAD: Final = " show place and part give its instructions."
+WHY: Final[Mapping[str, str]] = {
+    "not_c": "the decompiler found no function in it",
+    "damaged": "the decompiler could not take it apart",
+    "too_large": "it is too large for the decompiler",
+    "timeout": "the decompiler did not finish it in the time that it has for one program",
+    "busy": "the decompiler is at work for others; the same request some minutes later may bring it",
+    "not_found": "the decompiler knows no function of this name or at this place; show c without either lists them",
+}
+NO_ANSWER: Final = "the decompiler gave no answer; its operator can see why"
+
+
+class Masked(dict[str, Any]):
+    """What a request for C has once z/OS has answered: the masked member and where in it the C is asked for. The call
+    goes on when its session has ended, so no session is held while the decompiler works."""
+
+    def __init__(self, target: str, order: Mapping[str, Any]) -> None:
+        super().__init__(content=[], isError=False)
+        self.target, self.order = target, order
+
+
+class _NoAnswer(Exception):
+    """In place of an answer; it holds a word for the log, nothing of the service's."""
+
+
+def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """The answer of the call. `until`: when its caller stops waiting. A decompiler that is down or slow costs this
+    request its C and no other read anything."""
+    began, cut, text = clock(), False, ""
+    if not WAITING.acquire(blocking=False):
+        none = WHY["busy"]
+    else:
+        none = ""
+        try:
+            status, said = _ask(config, asked.order, until, clock)
+            if status == 202:
+                text = RUNNING.format(target=asked.target, seconds=max(1, int(clock() - began)))
+            elif status == 200:
+                text, cut = _in_words(asked, said, bridge._spool_budget(config.max_bytes)[0] // 2)
+            elif (why := WHY.get(str(said.get("error")))) is not None:
+                none = why
+            else:
+                raise _NoAnswer(f"status {status}")
+        except (_NoAnswer, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"mcp bridge: the decompiler gave no answer: {exc if isinstance(exc, _NoAnswer) else type(exc).__name__}", file=sys.stderr, flush=True)
+            none = NO_ANSWER
+        finally:
+            WAITING.release()
+    text = text or NONE.format(target=asked.target, why=none) + (INSTEAD if asked.order["read"] else "")
+    return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=asked.target), "structuredContent": {"truncated": cut}}
+
+
+def _ask(config: bridge.FTPConfig, order: Mapping[str, Any], until: float, clock: Callable[[], float]) -> tuple[int, dict[str, Any]]:
+    member, left = base64.b64decode(order["member"]), until - clock()
+    query = {"wait": str(min(WAIT_MAX_S, max(0, int(left - MARGIN_S)))), **({} if order["at"] is None else {"offset": f"{order['at']:X}"}),
+             **({"function": order["function"]} if order["function"] else {})}
+    where = urllib.parse.urlsplit(config.decompiler_url)
+    connection = http.client.HTTPConnection(where.hostname or "", where.port or 80, timeout=max(1.0, min(5.0, left)))
+    with contextlib.closing(connection):
+        connection.connect()
+        assert connection.sock is not None
+        connection.sock.settimeout(max(1.0, left))
+        connection.request("POST", f"/v1/c?{urllib.parse.urlencode(query)}", body=member, headers={
+            "Authorization": f"Bearer {config.decompiler_token}", "Content-Type": "application/octet-stream"})
+        reply = connection.getresponse()
+        body = bytearray()
+        while piece := reply.read1(1 << 16):
+            body += piece
+            if len(body) > ANSWER_MAX or clock() > until:
+                raise _NoAnswer("too long")
+        said = json.loads(body)
+        if not isinstance(said, dict):
+            raise _NoAnswer("no object")
+        return reply.status, said
+
+
+def _word(said: object, most: int = 80) -> str:
+    """A name or a reason that the service gives, on one line and no longer than this."""
+    return re.sub(r"[^ -~]+", " ", str(said)).strip()[:most]
+
+
+def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, bool]:
+    """The text, and whether it was cut."""
+    order, one, functions = asked.order, said["function"], said["functions"]
+    out = [HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])]
+    counted = Counter(str(f["verdict"]) for f in functions)
+    total = COUNTS.format(total=int(said["functions_total"]), counts=", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
+                          so_far="" if said["state"] == "done" else " so far, for the check goes on")
+    notes = [MODE] if said["mode_assumed"] is True else []
+    if one is None:
+        lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'])}" for f in functions[:FUNCTIONS_MAX]]
+        more = [MORE.format(count=int(said["functions_total"]) - len(lines))] if len(functions) > len(lines) else []
+        return "\n".join([*out, *notes, total, LIST, *lines, *more]), bool(more) or said["truncated"] is True
+    begin, length, line, text = int(one["offset"], 16), int(one["length"]), int(one["line"]), str(one["text"])
+    out.append(f"Function {_word(one['name'])}, {length} bytes from offset {begin:X} on.")
+    out.append(VERDICTS[one["verdict"]].format(why=f": {why}" if (why := _word(one["why"], 200)) else ""))
+    if 0 < line <= len(lines := text.split("\n")) and one["verdict"] == "differs":
+        out.append(AT_LINE.format(line=line, text=_word(lines[line - 1], 160)))
+    if one["marks"]:
+        out.append(MARKED.format(count=len(one["marks"]), marks="; ".join(_word(mark, 120) for mark in one["marks"][:MARKS_MAX])))
+    if count := sum(max(0, min(end, begin + length) - max(start, begin)) for start, end in order["hidden"]):
+        out.append(HIDDEN.format(count=count))
+    elif order["masked"]:
+        out.append(ASTERISKS)
+    out += [*notes, total, ""]
+    left = room - len("\n".join(out)) - len(CUT) - 2
+    cut = said["truncated"] is True or len(text) > left
+    return "\n".join([*out, text[:left].strip("\n"), *([CUT] if cut else [])]), cut
+
+
+def within_s(config: bridge.FTPConfig, given: object) -> float:
+    """How long the caller of a request for C waits for its answer: what it says, up to what the agent may wait."""
+    most = (config.call_timeout_s or bridge.AGENT_CALL_TIMEOUT_DEFAULT_S) + C_WAIT_S
+    return min(most, float(given)) if isinstance(given, int) and not isinstance(given, bool) and given > 0 else most

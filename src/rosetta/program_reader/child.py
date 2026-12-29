@@ -20,10 +20,11 @@ MEMORY_MAX: Final = 256 << 20
 SECONDS_MAX: Final = 60  # of the processor; the connector ends the process earlier
 
 
-def answer(data: bytes, name: str, show: str, section: str, offset: int, there: str, seconds: float, room: int) -> dict[str, Any]:
+def answer(data: bytes, name: str, show: str, section: str, offset: int, there: str, seconds: float, room: int, c: bool = False,
+           function: str = "") -> dict[str, Any]:
     """`seconds`: after which an overview looks through no further section; after twice as many a COBOL program is told
-    as far as it was read. `room`: characters of the answer."""
-    from rosetta.program_reader import links
+    as far as it was read. `room`: characters of the answer. `c`: the site has a decompiler."""
+    from rosetta.program_reader import compiled_c, links
     from rosetta.program_reader.load_module import Refused, read
     from rosetta.program_reader.text import Text
 
@@ -32,6 +33,10 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         program = Text(read(data), now + 2 * seconds)
         if show == "overview":
             text, whole = program.overview(name, now + seconds)
+            if c and any(map(compiled_c.in_c, program.m.sections.values())):
+                text = text.replace("\n", f"\n{compiled_c.CAN_BE_HAD}\n", 1)  # behind its first line, where every reader of a long text sees it
+        elif show == "c":
+            return compiled_c.order(data, program, name, section, offset, function)
         elif show == "links":  # for the call map, never a request's own word
             text, whole = links.told(program, now + seconds, section)
         elif show == "place":
@@ -39,7 +44,11 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int, there: 
         else:
             text, whole = program.part(section, offset, room)
     except Refused as refused:
-        return {"why": refused.why} if refused.why else {"code": refused.code}
+        if refused.why and show == "c":
+            return compiled_c.order_unread(data, name, section, offset, function)
+        if refused.why:
+            return {"why": refused.why, **({"in_c": True} if c and any(map(compiled_c.is_c, compiled_c.makers_in(data))) else {})}
+        return {"code": refused.code}
     except (MemoryError, RecursionError):
         return {"code": "program_too_large"}
     return {"text": text[:room], "whole": whole and len(text) <= room}

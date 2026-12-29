@@ -110,8 +110,17 @@ def read(data: bytes) -> Module:
     raise Refused("", f"it is a program object of format {form}{why}")
 
 
+def _parts(data: bytes) -> dict[int, tuple[int, int]]:
+    return {_half(row, 0): (_word(row, 4), _word(row, 8)) for row in _rows(data, 24, _word(data, 20), 12)}
+
+
+def text_place(data: bytes) -> tuple[int, int]:
+    """Where the program's text begins in an object that was read, and its length."""
+    return _parts(data)[_TEXT]
+
+
 def _take(data: bytes, form: int, module: Module) -> None:
-    parts = {_half(row, 0): (_word(row, 4), _word(row, 8)) for row in _rows(data, 24, _word(data, 20), 12)}
+    parts = _parts(data)
     (start, size), (tables, _), (loader, loader_size) = parts[_TEXT], parts[_BINDER], parts[_LOADER]
     said = parts[_ATTRIBUTES][0]
     more = said + _half(data, said)

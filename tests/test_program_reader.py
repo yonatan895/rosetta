@@ -7,10 +7,14 @@ import dataclasses
 import json
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
+import httpx2
 import pytest
 
 from rosetta import zos_systems
@@ -18,8 +22,9 @@ from rosetta.agent import live_state
 from rosetta.agent.answer_tools import datasets_named
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
-from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
-from rosetta.mcp import bridge, program_map, program_text, server
+from rosetta.agent.zowe_mcp import HttpZoweMCP, SystemsZoweMCP, ZoweMCPError, _classify_tool_error
+from rosetta.goals import copies
+from rosetta.mcp import bridge, program_c, program_map, program_text, server
 from rosetta.mcp.backend import (
     DatasetAttributes,
     LogonFailed,
@@ -1146,6 +1151,146 @@ def test_a_first_program_that_is_not_read_is_an_error_and_a_second_map_starts_no
     programs = {"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}
     first, second = _map(programs), _map(programs)
     assert first[0] == second[0] and _in_this_process == ["QTSTA", "QTSTB"] and _read_of(second[2]) == [f"{LIBRARY}(QTSTA)", f"{LIBRARY}(QTSTB)"]
+
+
+# --- C of a program, made by the decompiler (ADR-0034) -----------------------------------------
+
+_SENTENCE = "made by a decompiler from the machine code of "
+
+
+@pytest.fixture
+def decompiler() -> Iterator[SimpleNamespace]:
+    """A stand-in that keeps to the service's contract: `reply` is what it answers, `seen` what it was sent."""
+    stand_in = SimpleNamespace(reply=(200, {}), seen=[])
+
+    class Service(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            where = urlsplit(self.path)
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            right = where.path == "/v1/c" and self.headers["Authorization"] == "Bearer decompiler-token-1"
+            stand_in.seen.append((dict(parse_qsl(where.query)), body))
+            status, said = stand_in.reply if right else (401, {"error": "unauthorized"})
+            out = said if isinstance(said, bytes) else json.dumps({**said, "engine": "e1", "profile": "p1"}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    stand_in.over = {"decompiler_url": f"http://127.0.0.1:{http.server_port}", "decompiler_token": "decompiler-token-1"}
+    yield stand_in
+    http.shutdown()
+    http.server_close()
+
+
+def _made_by(product: str, section: int) -> bytes:
+    """The origin record that names the compiler of a section."""
+    said = (0x8000 + section).to_bytes(2, "big") + b"\0" + ebcdic(product.ljust(10)) + bytes.fromhex("0204 24001F")
+    return b"\x80" + bytes([len(said) + 2]) + b"\x04" + said
+
+
+def _function(**more: Any) -> dict[str, Any]:
+    return {"name": "report", "section": "TEXT", "offset": "4A", "length": 60, "verdict": "agrees", "why": "", "line": -1, "marks": 0, **more}
+
+
+def _c_answer(functions: int = 1, **shown: Any) -> tuple[int, dict[str, Any]]:
+    one = _function(**shown) if shown else None
+    listed = [_function(name=f"f{n}", offset=f"{n:X}", verdict="not_checked", why="running") for n in range(functions)]
+    return 200, {"language": "C", "compiler": "s390", "mode_assumed": True, "functions_total": functions, "functions": listed, "function": one, "truncated": False,
+                 "checked": 0, "state": "running"}
+
+
+_C_PROGRAM = _made_by("5650ZOS", 2) + _made_by("569623400", 1) + load_module({"QTSTTAB": TABLE + bytes(26), "QTSTMAIN": VALUE_USED})
+
+
+def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(decompiler: SimpleNamespace) -> None:
+    remark = ebcdic("PASSWORD=ZQ7KEY9J")
+    origin = b"\x08\0\x02\x26\x36\x0c" + bytes([len(remark)]) + remark
+    data = b"\x80" + bytes([len(origin) + 1]) + origin + _C_PROGRAM
+    decompiler.reply = _c_answer(verdict="differs", why="another value is stored", line=3, text="int report(void)\n{\n  p = \"PASSWORD=ZQ7\x1b\"\n}\n",
+                                 marks=[f"mark {n}" for n in range(5)])
+    text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": 40}, show="c", section="QTSTMAIN", offset="a")
+    (query, body), = decompiler.seen
+    assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 38 and "section" not in query
+    assert ebcdic("ZQ7") not in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
+    assert result["structuredContent"] == {"truncated": False} and "ZQ7" not in text and "\x1b" not in text
+    for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04", "report, 60 bytes from offset 4A on.",
+                 "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
+                 "3 bytes of this function are hidden", "so one was assumed", "found in the program: 1; "):
+        assert 0 < text.index(line) < text.index("int report(void)"), line
+
+
+def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with_the_compilers_that_it_names(decompiler: SimpleNamespace) -> None:
+    decompiler.reply = _c_answer(functions=70)
+    old = program_object(2, load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE}))
+    new = _FORMAT_4 + ebcdic("5650ZOS   ") + bytes.fromhex("0204 2026001F") + ebcdic(" PASSWORD=ZQ7KEY9J ") + b"password=ZQ7KEY9J\0"
+    said = [_call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")[0] for data in (old, new)]
+    bodies = [body for _, body in decompiler.seen]
+    assert read_module(bodies[0]).text == read_module(old).text and [len(body) for body in bodies] == [len(old), len(new)]
+    assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
+    assert "a program object (format 4)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
+    assert "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it." in said[0]
+    overview, _, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over)
+    assert "was not read: it is a program object of format 4" in overview and "show c gives its functions as C" in overview
+
+
+@pytest.mark.parametrize(("asked", "why"), [
+    ({}, "no C compiler made it, but High Level Assembler (569623400 version 02.04"), ({"section": "QTSTMAIN"}, "no C compiler made section QTSTMAIN, but High"),
+    ({"section": "NONE"}, "This program has no section NONE."),
+])
+def test_what_no_c_compiler_made_is_not_sent(asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
+    text, result, _ = _call(_made_by("569623400", 1) + failing_program(), over=decompiler.over, show="c", **asked)
+    assert why in text and not result["isError"] and decompiler.seen == []
+
+
+@pytest.mark.parametrize(("reply", "said"), [
+    ((202, {"state": "running", "phase": "analysis", "seconds": 3}), "is not ready: the decompiler is still at work on it after 1 seconds"),
+    *(((422, {"error": code}), why) for code, why in program_c.WHY.items()),
+    ((401, {"error": "SECRET WORDS"}), program_c.NO_ANSWER), ((200, b"[]"), program_c.NO_ANSWER), ((200, {"functions": 7}), program_c.NO_ANSWER),
+    ((200, b" " * (program_c.ANSWER_MAX + 1)), program_c.NO_ANSWER), (None, program_c.NO_ANSWER),
+], ids=lambda one: str(one[0]) if isinstance(one, tuple) else "" if one else "down")
+def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: str, decompiler: SimpleNamespace, capfd) -> None:
+    decompiler.reply = reply
+    over = decompiler.over if reply else {**decompiler.over, "decompiler_url": "http://127.0.0.1:1"}
+    text, result, _ = _call(_C_PROGRAM, over=over, show="c")
+    assert said in text and not result["isError"] and "SECRET" not in text + capfd.readouterr().err
+    overview, _, _ = _call(_C_PROGRAM, over=over)
+    assert "in 2 sections" in overview and overview.index("show c gives its functions as C") < overview.index("Names it needs")
+
+
+def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNamespace) -> None:
+    text, result, backend = _call(failing_program(), show="c")
+    assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
+    offered = [server._schema(TOOL, bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, **over)) for over in ({}, decompiler.over)]
+    assert offered[0] is server.TOOL_SCHEMAS[TOOL] and offered[1]["inputSchema"]["properties"]["show"]["enum"] == ["overview", "place", "part", "c"]
+    off, on = (tools_for(_settings(zowe_mcp_program_reader=True, zowe_mcp_program_c=c), None) for c in (False, True))
+    asked = {"library": LIBRARY, "member": "QTSTPGM", "show": "c", "function": "report"}
+    assert off is TOOLS and off[TOOL].check(asked, (), {}) is None and "decompiler" not in off[TOOL].line + off[TOOL].usage
+    assert on[TOOL].line.count(" c") > off[TOOL].line.count(" c") and "place, part or c," in on[TOOL].usage
+    read = on[TOOL].check(asked, (), {})
+    assert read is not None and live_state.longer_wait(read) == 45.0 and dict(read.sent) == asked
+    assert not copies.keeps(TOOL, asked) and copies.keeps(TOOL, {**asked, "show": "part"})  # its check may go on
+    words = [live_state.ZosProgram.of(on[TOOL].check({**asked, **more}, (), {}), live_state.LiveResult("live", texts=("x",), acquired_at=_AT)).ledger_line()  # type: ignore[arg-type]
+             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"})]
+    assert [line.partition("): ")[2].partition(" read")[0] for line in words] == ["program as C of report", "program as C at QTSTMAIN 1A"]
+    assert all(parse_line(line) == EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", "complete", _AT) for line in words)
+
+
+def test_the_connector_is_told_how_long_the_agent_waits_for_c() -> None:
+    sent: list[tuple[float, dict[str, Any]]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append((request.extensions["timeout"]["read"], json.loads(request.content)["params"].get("_meta", {})))
+        return httpx2.Response(200, json={"result": {"content": [], "isError": False}})
+
+    client = HttpZoweMCP(_settings(zowe_mcp_base_url="http://bridge", zowe_mcp_timeout_s=15.0), httpx2.Client(transport=httpx2.MockTransport(answer)))
+    for show, within in (("c", None), ("c", 21.5), ("part", 60.0)):
+        client.call_tool(TOOL, {"library": LIBRARY, "member": "QTSTPGM", "show": show}, within)
+    assert sent == [(60.0, {"rosetta/within-s": 60}), (21.5, {"rosetta/within-s": 21}), (15.0, {})]
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------
