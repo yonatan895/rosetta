@@ -121,7 +121,19 @@ check_trusted_pub "$ARTDIR"
 (cd "$ARTDIR" && openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SHA256SUMS >/dev/null) \
     || die "SHA256SUMS signature verification failed — do not trust this bundle"
 [ "$SUMS_REFUSED" = 0 ] || refuse_sums
-printf '%s\n' "$PRESENT" | (cd "$ARTDIR" && sha256sum -c -)
+printf '%s\n' "$PRESENT" | (cd "$ARTDIR" && sha256sum -c -) || {
+    _bad=$(printf '%s\n' "$PRESENT" | while IFS= read -r _line; do
+        (cd "$ARTDIR" && printf '%s\n' "$_line" | sha256sum -c - >/dev/null 2>&1) || printf ' %s' "${_line#*  }"
+    done)
+    # No file is under /dev/null, so this list has every file that may never be left out.
+    _must=$(release_fact present "$ARTDIR/SHA256SUMS" /dev/null)
+    _may=""
+    for member in $_bad; do
+        case "$_must$NL" in *"  $member$NL"*) ;; *) _may="$_may $member" ;; esac
+    done
+    [ -z "$_may" ] || _may=" If your registry holds the image already, you may delete$_may instead: airgap:load then asks the registry for it."
+    die "missing, empty or damaged:$_bad. Transfer each again into $ARTDIR.$_may Nothing was pushed."
+}
 
 image_format=$(release_fact fact "$ARTDIR/MANIFEST.txt" image_format) || image_format=""
 [ "$image_format" = oci-archive ] || \
@@ -159,20 +171,11 @@ trap 'exit 143' TERM
 # Digest binding: every image must equal the MANIFEST-recorded digest. One
 # verified read of the OCI layout (every blob's size and sha256 against its
 # descriptor) yields the manifest bytes that the post-push check reuses.
-# A member that is not here is the registry's to prove, before anything is pushed: the image under its
-# tag has the signed config digest, as deploy asks again later.
-QDRANT_IMAGE_TAG=v1.19.2
+# A member that is not here is the registry's to prove (check_left_out).
 check_image_digest() {
     _tar=$1
     _key=$2
-    if left_out "$_tar"; then
-        echo "==> $_tar is not in the bundle; asking the registry for the signed image"
-        (MANIFEST="$ARTDIR/MANIFEST.txt" && verify_registry_role "${_key%_digest}") || {
-            echo "$_tar is not in the bundle, and the registry did not prove that it holds that image (line above). Put $_tar of this release into $ARTDIR, or fix the access to the registry, and run airgap:load again; nothing was pushed" >&2
-            exit 1
-        }
-        return 0
-    fi
+    ! left_out "$_tar" || return 0
     _raw="$VERIFY_TMP/$_tar.manifest"
     _expected=$(release_fact fact "$ARTDIR/MANIFEST.txt" "$_key") || _expected=""
     [ -n "$_expected" ] || die "MANIFEST.txt has no $_key entry"
@@ -198,6 +201,57 @@ fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     check_image_digest "$OPENWEBUI_PROXY_TAR" openwebui_proxy_digest
 fi
+
+# Before anything is pushed: the image under the tag of each left-out member has the signed config digest, as
+# deploy asks again later. Each more file can cost a site another transfer, so all are asked for and one refusal
+# names them all. A registry that cannot be reached, or refuses the login, is asked once: it told nothing.
+QDRANT_IMAGE_TAG=v1.19.2
+check_left_out() {
+    _found=""
+    _needed=""
+    _untold=""
+    _unasked=""
+    _access=""
+    MANIFEST="$ARTDIR/MANIFEST.txt"
+    for _tar in $LEFT_OUT; do
+        if [ -n "$_access" ]; then
+            _unasked="$_unasked $_tar"
+            continue
+        fi
+        echo "==> $_tar is not in the bundle; asking the registry for the signed image"
+        ask_registry_role "$(printf '%s' "${_tar%-image.tar}" | tr - _)"
+        _cause=""
+        case "$_vr_rc" in
+            0) echo "==> registry image verified: $_vr_ref@$_vr_digest"; continue ;;
+            3) case "$_vr_said" in
+                   *"pinging container registry"*) _access="the registry could not be reached, or skopeo could not use its answer (a certificate, a proxy)" ;;
+                   *"authentication required"*|*"invalid username/password"*) _access="the registry did not accept the login, or there is none" ;;
+                   *"manifest unknown"*|*"name unknown"*|*"repository name not known to registry"*) _cause="the registry has no image $_vr_ref" ;;
+               esac ;;
+            4) _cause="$_vr_ref is not a single image" ;;
+            5) _cause="$_vr_ref is another image" ;;
+            *) die "cannot compare $_vr_ref with the signed MANIFEST (line above); nothing was pushed" ;;
+        esac
+        if [ -n "$_cause" ]; then
+            _needed="$_needed $_tar"
+            _found="$_found    $_tar: $_cause$NL"
+            continue
+        fi
+        printf '%s\n' "${_vr_said:-skopeo failed without a word}" >&2
+        if [ -n "$_access" ]; then
+            _unasked=" $_tar"
+        else
+            _untold="$_untold $_tar"
+        fi
+    done
+    [ -n "$_needed$_untold$_unasked" ] || return 0
+    _advice=""
+    [ -z "$_access" ] || _advice="$_access (skopeo's words above). That does not say which of these files you need:$_unasked. Repair the access first.$NL"
+    [ -z "$_needed" ] || _advice="${_advice}the registry does not hold the signed image of each file that is not in the bundle:$NL${_found}Put$_needed of this release into $ARTDIR. First check that an earlier release was loaded into $INTERNAL_REGISTRY: with a wrong INTERNAL_REGISTRY every image is missing.$NL"
+    [ -z "$_untold" ] || _advice="${_advice}skopeo's words above do not tell whether the registry holds the images of$_untold. Clear that up with the registry's owner, or put the files into $ARTDIR.$NL"
+    die "${_advice}Then run airgap:load again; nothing was pushed."
+}
+check_left_out
 
 # skopeo ignores TMPDIR when unpacking an oci-archive (/var/tmp unless --tmpdir). The site
 # bastion may only have a writable work dir: before the first push, require the selected

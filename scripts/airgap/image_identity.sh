@@ -66,24 +66,29 @@ image_role_ref() {
     esac
 }
 
+# Asks the registry for the image under a role's tag. Sets _vr_ref; _vr_rc: 0 the packed config digest, 3 no image was
+# read, 4 not a single image, else another one; _vr_said, skopeo's own words; and _vr_digest. The caller judges.
+ask_registry_role() {
+    _vr_ref=$(image_role_ref "$1")
+    _vr_expected=$(release_fact fact "$MANIFEST" "${1}_config_digest") || _vr_expected=""
+    [ -n "$_vr_expected" ] || die "packed MANIFEST has no ${1}_config_digest — repack the bundle with this release's pack.sh; the registry image cannot be verified"
+    _vr_tmp=$(mktemp) || die "cannot create a temporary file"
+    _vr_rc=0
+    # shellcheck disable=SC2046
+    _vr_said=$(skopeo inspect --raw $(inspect_args) "docker://$_vr_ref" 2>&1 > "$_vr_tmp") || _vr_rc=3
+    [ "$_vr_rc" != 0 ] ||
+        _vr_digest=$(python3 -I scripts/airgap/image_manifest.py registry "$_vr_tmp" "$_vr_expected") || _vr_rc=$?
+    rm -f "$_vr_tmp"
+}
+
 # Requires the packed config digest at the registry tag; exports IMAGE_DIGEST_<ROLE>.
 verify_registry_role() {
-    _vr_role=$1
-    _vr_ref=$(image_role_ref "$_vr_role")
-    _vr_upper=$(printf '%s' "$_vr_role" | tr 'a-z' 'A-Z')
-    _vr_expected=$(release_fact fact "$MANIFEST" "${_vr_role}_config_digest") || _vr_expected=""
-    [ -n "$_vr_expected" ] || die "packed MANIFEST has no ${_vr_role}_config_digest — repack the bundle with this release's pack.sh; the registry image cannot be verified"
-    _vr_tmp=$(mktemp) || die "cannot create a temporary file"
-    # shellcheck disable=SC2046
-    skopeo inspect --raw $(inspect_args) "docker://$_vr_ref" > "$_vr_tmp" || {
-        rm -f "$_vr_tmp"
-        die "cannot read back registry image $_vr_ref — it is not verified; load the bundle or fix registry access"
-    }
-    _vr_rc=0
-    _vr_digest=$(python3 -I scripts/airgap/image_manifest.py registry "$_vr_tmp" "$_vr_expected") || _vr_rc=$?
-    rm -f "$_vr_tmp"
+    ask_registry_role "$1"
+    _vr_upper=$(printf '%s' "$1" | tr 'a-z' 'A-Z')
+    [ -z "$_vr_said" ] || printf '%s\n' "$_vr_said" >&2
     case "$_vr_rc" in
         0) ;;
+        3) die "cannot read back registry image $_vr_ref — it is not verified; load the bundle or fix registry access" ;;
         4) die "registry image $_vr_ref is not a single-image manifest — a tag must resolve to exactly the packed image" ;;
         *) die "registry image $_vr_ref is not the packed image (config digest differs from the signed MANIFEST) — the tag was swapped or never loaded; nothing was deployed" ;;
     esac

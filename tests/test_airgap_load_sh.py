@@ -65,14 +65,17 @@ REF = {image: f"{REGISTRY}/{tag}" for image, tag in TAG.items()}
 
 # A registry with one file for each tag: the manifest that the last push stored. Beside the bundle's archives,
 # .skopeo-stub/pushed/<member>.raw is what a push of the member stores (nothing without that file), and an archive in
-# .skopeo-stub/swap takes the member's place just before skopeo opens it. Every call is logged.
+# .skopeo-stub/swap takes the member's place just before skopeo opens it. Every call is logged. With SKOPEO_FAILS every
+# read ends with these words.
 STUB_SKOPEO = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$SKOPEO_LOG"
 stored() { printf '%s/registry/%s.raw' "$SKOPEO_STATE" "$(printf '%s' "${1#docker://}" | tr '/:@' '___')"; }
 verb=$1
 for arg in "$@"; do from=$to; to=$arg; done
 case "$verb $from" in
-  "inspect "*) cat "$(stored "$to")" || exit 1 ;;
+  "inspect "*)
+    [ -z "${SKOPEO_FAILS:-}" ] || { echo "$SKOPEO_FAILS" >&2; exit 1; }
+    cat "$(stored "$to")" 2>/dev/null || { echo "reading manifest in ${to#docker://}: manifest unknown" >&2; exit 1; } ;;
   "copy docker://"*) cp "$(stored "$from")" "$(stored "$to")" ;;
   "copy oci-archive:"*)
     archive=${from#oci-archive:}
@@ -199,8 +202,10 @@ def test_load_corrupted_checksum_fails(load_tree):
     away.rename(load_tree / "dist/sbom.json")
     with (load_tree / "dist" / TAR["qdrant"]).open("ab") as archive:
         archive.write(bytes(512))
-    refused = _refused_before_any_push(load_tree, "computed checksum did NOT match")
+    (load_tree / "dist/sbom.json").write_bytes(b"")
+    refused = _refused_before_any_push(load_tree, "FAIL: missing, empty or damaged: sbom.json qdrant-image.tar.")
     assert "qdrant-image.tar: FAILED" in refused.stdout
+    assert "If your registry holds the image already, you may delete qdrant-image.tar instead" in refused.stderr
 
 
 _LIST_REFUSED = ("FAIL: SHA256SUMS is not the checksum list this release writes (each line: 64 lowercase hex "
@@ -328,28 +333,47 @@ def test_load_goes_on_without_an_image_file_only_when_the_registry_holds_the_sig
     _refused_before_any_push(load_tree, f"{TAR['agent']}: No such file")
     app.rename(dist / TAR["agent"])
 
-    left_out = ("qdrant", "openwebui_proxy")
+    left_out = ("qdrant", "otelcol", "openwebui_proxy")
     for image in left_out:
         (dist / TAR[image]).unlink()
     _stored(load_tree, "").parent.mkdir(parents=True)
     _stored(load_tree, REF["qdrant"]).write_bytes(_manifest(_config_of("qdrant"), b"layer, compressed again"))
-    for served, reason in ((None, "cannot read back registry image"), ("an older one", "is not the packed image")):
-        if served:
-            _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of(served), b"layer"))
-        refused = _run_load(load_tree)
-        assert refused.returncode == 1 and reason in refused.stderr, refused.stderr
-        assert f"{TAR['openwebui_proxy']} is not in the bundle, and the registry did not prove" in refused.stderr
-        assert _calls(load_tree, "copy") == []
+    _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of("an older one"), b"layer"))
+    # One refusal names every file that has to travel, each with its cause.
+    refused = _run_load(load_tree)
+    assert refused.returncode == 1 and _calls(load_tree, "copy") == []
+    assert f"    {TAR['otelcol']}: the registry has no image {REF['otelcol']}\n" in refused.stderr
+    assert f"    {TAR['openwebui_proxy']}: {REF['openwebui_proxy']} is another image\n" in refused.stderr
+    assert f"Put {TAR['otelcol']} {TAR['openwebui_proxy']} of this release into {dist}" in refused.stderr
+    assert TAR["qdrant"] not in refused.stderr and "load the bundle" not in refused.stderr
 
-    _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of("openwebui_proxy"), b"layer"))
+    for image in left_out[1:]:
+        _stored(load_tree, REF[image]).write_bytes(_manifest(_config_of(image), b"layer"))
     (load_tree / "skopeo.log").unlink()
     run = _run_load(load_tree)
     assert run.returncode == 0, run.stderr
-    assert f"Loaded 5 images into {REGISTRY} " in run.stdout and "2 more were there already" in run.stdout
+    assert f"Loaded 4 images into {REGISTRY} " in run.stdout and "3 more were there already" in run.stdout
     assert [call.split("docker://")[1] for call in _calls(load_tree, "copy")] == [
         REF[image] for image in TAG if image not in left_out]
     calls = (load_tree / "skopeo.log").read_text().splitlines()
-    assert calls[:2] == [f"inspect --raw docker://{REF[image]}" for image in left_out]
+    assert calls[:3] == [f"inspect --raw docker://{REF[image]}" for image in left_out]
+
+
+@pytest.mark.parametrize(("words", "asked", "says"), [
+    ("pinging container registry reg: dial tcp: connection refused", 1, "the registry could not be reached"),
+    ("reading manifest v1 in reg/x: authentication required", 1, "the registry did not accept the login"),
+    # Quay's answer both for a repository that does not exist and for one that the login may not read.
+    ("reading manifest v1 in reg/x: unauthorized: access to the requested resource is not authorized", 2,
+     "skopeo's words above do not tell whether"),
+], ids=["no-connection", "login", "not-told"])
+def test_load_names_no_file_to_transfer_when_the_registry_did_not_say_what_it_holds(load_tree, words, asked, says):
+    _make_artifacts(load_tree / "dist")
+    for image in ("qdrant", "otelcol"):
+        (load_tree / "dist" / TAR[image]).unlink()
+    refused = _run_load(load_tree, SKOPEO_FAILS=words)
+    assert refused.returncode == 1 and refused.stderr.count(words) == asked == len(_calls(load_tree, ""))
+    assert says in refused.stderr and f"{TAR['qdrant']} {TAR['otelcol']}" in refused.stderr
+    assert "of this release into" not in refused.stderr
 
 
 # --- refused for what an archive holds ---

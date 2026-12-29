@@ -147,7 +147,18 @@ check_members() {
     ' SHA256SUMS) || return 1
     printf '%s\n' "$_lines" | (cd "$1" && sha256sum -c -)
 }
-check_members . "$PRESENT"
+check_members . "$PRESENT" || {
+    BAD=""
+    MAY_GO=""
+    for item in $PRESENT; do
+        ! check_members . "$item" >/dev/null 2>&1 || continue
+        BAD="$BAD $item"
+        case " $PLATFORM_IMAGES " in *" $item "*) MAY_GO="$MAY_GO $item" ;; esac
+    done
+    [ -z "$MAY_GO" ] || MAY_GO=" If your registry holds the image already, you may delete$MAY_GO instead: airgap:load then asks the registry for it."
+    echo "FAIL: empty or damaged:$BAD. Transfer each again.$MAY_GO" >&2
+    exit 1
+}
 for item in $LEFT_OUT; do
     echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
 done
