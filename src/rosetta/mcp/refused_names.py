@@ -14,6 +14,10 @@ rules, all in this process (the bridge runs one replica; a restart clears them):
 A name that is still on its way counts as refused, so that calls at the same time cannot pass a
 limit together. Where only such names reach a limit, the next one waits for their answers.
 
+A look that nobody asked for (`further`: the agent looks on another system for what the first one does not
+have) is sent only while less than half of a limit is used. The other half stays for the names that people
+and their questions ask for on this system.
+
 A limit of 0 is none (docs/deploy.md#zos-no-lists says when).
 
 The server gives one reply for a name that does not exist and a name the user may not read, so both
@@ -39,7 +43,7 @@ GOOD_MAX: Final = 1000
 GOOD_REFUSALS_MAX: Final = 3
 ANSWER_S: Final = 10.0  # the longest that a new name waits for the answers to others
 
-Verdict = Literal["sent", "repeated", "not_cataloged", "held"]
+Verdict = Literal["sent", "repeated", "not_cataloged", "held", "kept"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,18 +74,21 @@ class RefusedNames:
         self._charged: deque[Charge] = deque()
         self._good: OrderedDict[str, int] = OrderedDict()  # source -> refusals in a row since read
 
-    def ask(self, name: AskedName, caller: str) -> tuple[Verdict, Charge | None]:
-        """The verdict, and the charge `settle` takes (None for a name in a source known to read)."""
+    def ask(self, name: AskedName, caller: str, *, further: bool = False) -> tuple[Verdict, Charge | None]:
+        """The verdict, and the charge `settle` takes (None for a name in a source known to read). A
+        `further` look that is not sent while the caller's own names still are is told so by a word of its own."""
         with self._answered:
-            self._answered.wait_for(lambda: self._verdict(name, caller) != "wait", ANSWER_S)
-            verdict = self._verdict(name, caller)
+            self._answered.wait_for(lambda: self._verdict(name, caller, further) != "wait", ANSWER_S)
+            verdict = self._verdict(name, caller, further)
+            if verdict == "wait" or verdict == "held":
+                return "kept" if further and self._verdict(name, caller, False) == "new" else "held", None
             if verdict != "new":
-                return ("held" if verdict == "wait" else verdict), None
+                return verdict, None
             charge = Charge(self._clock(), caller)
             self._charged.append(charge)
             return "sent", charge
 
-    def _verdict(self, name: AskedName, caller: str) -> Verdict | Literal["new", "wait"]:
+    def _verdict(self, name: AskedName, caller: str, further: bool) -> Verdict | Literal["new", "wait"]:
         now = self._clock()
         self._until = {exact: kept for exact, kept in self._until.items() if kept[0] > now}
         while self._charged and self._charged[0].at <= now - WINDOW_S:
@@ -91,8 +98,11 @@ class RefusedNames:
         if name.source in self._good:
             return "sent"
 
+        def full(most: int, used: int) -> bool:
+            return most > 0 and used >= (most // 2 if further else most)
+
         def reached(charged: Sequence[Charge]) -> bool:
-            return 0 < CALLER_MAX <= sum(one.caller == caller for one in charged) or 0 < BRIDGE_MAX <= len(charged)
+            return full(CALLER_MAX, sum(one.caller == caller for one in charged)) or full(BRIDGE_MAX, len(charged))
         if not reached(list(self._charged)):
             return "new"
         return "held" if reached([one for one in self._charged if one.refused]) else "wait"

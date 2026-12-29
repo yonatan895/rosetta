@@ -1329,9 +1329,9 @@ def test_the_connector_is_told_how_long_the_agent_waits_for_c() -> None:
         return httpx2.Response(200, json={"result": {"content": [], "isError": False}})
 
     client = HttpZoweMCP(_settings(zowe_mcp_base_url="http://bridge", zowe_mcp_timeout_s=15.0), httpx2.Client(transport=httpx2.MockTransport(answer)))
-    for show, within in (("c", None), ("c", 21.5), ("part", 60.0)):
-        client.call_tool(TOOL, {"library": LIBRARY, "member": "QTSTPGM", "show": show}, within)
-    assert sent == [(60.0, {"rosetta/within-s": 60}), (21.5, {"rosetta/within-s": 21}), (15.0, {})]
+    for show, within, further in (("c", None, False), ("c", 21.5, True), ("part", 60.0, False)):
+        client.call_tool(TOOL, {"library": LIBRARY, "member": "QTSTPGM", "show": show}, within, further=further)
+    assert sent == [(60.0, {"rosetta/within-s": 60}), (21.5, {"rosetta/further": True, "rosetta/within-s": 21}), (15.0, {})]
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------

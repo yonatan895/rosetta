@@ -153,7 +153,7 @@ JavaErrorCode = Literal["not_java", "java_damaged", "java_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
-    "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
+    "not_in_code_page", "is_library", "not_on_spool", "not_cataloged", "not_asked",
 ] | ProgramErrorCode | JavaErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -181,6 +181,10 @@ NOT_CATALOGED_MESSAGE = (
     "the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it")
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
+# Of a look that nobody asked for on this system (decided 2026-12-29 by the coordinator under the maintainer's delegation).
+NOT_ASKED: Final = "not_asked"
+NOT_ASKED_MESSAGE = (
+    "names were refused a short time ago; those that are left are kept for requests that name this system")
 NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
@@ -1616,14 +1620,15 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
 
 
 def send_unlisted(
-    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
+    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]], *, further: bool = False
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
-    remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
+    remembered; a new name past a limit is `names_held`, of a `further` look past its half `not_asked`, and
+    nothing is sent. A job that JES does not
     list is counted like a refusal and reads as `not_on_spool`; a log that a listed job does not have
     stays `not_found` and is not counted. A name that the catalog does not show is counted like a refusal
     and reads as `not_cataloged`, where lists of names may be asked for."""
-    verdict, charge = config.refused_names.ask(name, caller)
+    verdict, charge = config.refused_names.ask(name, caller, further=further)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
     if verdict == "not_cataloged":
@@ -1631,6 +1636,8 @@ def send_unlisted(
     if verdict == "held":
         print("mcp bridge: a new name was not sent: too many refused names", file=sys.stderr, flush=True)
         return _tool_error(NAMES_HELD, NAMES_HELD_MESSAGE)
+    if verdict == "kept":
+        return _tool_error(NOT_ASKED, NOT_ASKED_MESSAGE)
     refused = read = not_cataloged = False
     try:
         result = call()

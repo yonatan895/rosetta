@@ -69,6 +69,7 @@ from rosetta.agent.answer_tools import (
     time_before_reserve,
     validated_read,
 )
+from rosetta.agent.elsewhere import asked_on, logon_refused, looks, missed
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
@@ -203,6 +204,8 @@ async def run_investigation(
     word = "failed"
     try:
         one.open(step0)
+        if step0 is not None:
+            await one.look_on_from(step0)
         await one.run()
         report, word = await one.verdict()
     except Exception as exc:
@@ -254,6 +257,7 @@ class _Round:
         self.site_lines = SiteLines(splunk_offers)
         self.may_follow = self.settings.tool_research_follow_enabled and FOLLOW_TOOL in catalogue
         self.with_members: set[str] = set()  # members the reply in hand asks for with those they use
+        self.look_on: set[str] = set()  # reads of which what is not found is looked for on the other systems (agent/elsewhere.py)
         self.followed_names: list[str] = []
         self.newest: list[Read] = []  # the texts the next prompt shows
         self.faults: tuple[str, ...] = ()
@@ -275,8 +279,10 @@ class _Round:
         self.opened = True
         if step0 is not None:
             # The read of the data set the question itself names, made before any planning.
-            planned = Planned(SourceRead(step0.tool, step0.target, shown=step0.target, system=split_system(step0.target)[0]))
+            system, name = split_system(step0.target)
+            planned = Planned(SourceRead(step0.tool, step0.target, {"dataset": name}, step0.target, system))
             self.calls["zos"] += 1
+            self.look_on |= {planned.asked.key} if self.systems is not None and self.systems.open else set()
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
 
@@ -443,10 +449,10 @@ class _Round:
         if self.may_follow and action.tool == FOLLOW_TOOL:
             args, members = taken(action.args)
             action = replace(action, args=args)
-        system = ""
+        system, look_on = "", False
         if self.systems is not None and SOURCE_TOOLS.get(action.tool or "") == "zos" and action.tool in self.catalogue:
             self.systems.wanted = True
-            there = self.systems.take(action.args)
+            there, look_on = asked_on(self.systems, action.tool, action.args, self._observations())
             if there is None:
                 return "invalid_arguments" if self.systems.systems else "system_not_known"
             action, system = replace(action, args=there[0]), there[1]
@@ -482,6 +488,8 @@ class _Round:
         checked = checked.on(system)
         if members:
             self.with_members.add(checked.key)
+        if look_on:
+            self.look_on.add(checked.key)
         return checked
 
     # --- the reads of a step ---
@@ -502,8 +510,34 @@ class _Round:
                 await self._read_with_members(planned)
             else:
                 unread = self.state.unread.get(asked.key)
-                await self._read(planned, None if unread is None or unread.read is None else (unread.read, unread.at))
+                await self._look_on(asked, await self._read(
+                    planned, None if unread is None or unread.read is None else (unread.read, unread.at)))
         self.emit(log_text.so_far_line(self.state, self.most))
+
+    async def look_on_from(self, step0: ZosObservation) -> None:
+        await self._look_on(self.state.reads[-1].planned.asked, step0)
+
+    async def _look_on(self, asked: SourceRead, made: Observation) -> SourceRead | None:
+        """Look for what a read did not find once on each other connector, each look a read of this round with a line of its own; the
+        first that has it."""
+        if self.systems is None or asked.key not in self.look_on or not missed(made):
+            return None
+        found = None
+        for one in looks(self.systems, self.guide, [asked], [read.planned.asked for read in self.state.reads], self._observations()):
+            if self.end is None and self._left() <= 0:
+                self.end = "time"
+            if self.end is not None or self._refused_call(one.tool) or logon_refused(self._observations()):
+                break
+            if self._lane(one) not in self.off and (there := await self._read(Planned(one))).has_content and not missed(there):
+                found = found or one
+        if found is None:
+            self._count_refused(asked, made)
+            if self.end is None and self.refused >= REFUSED_NAMES_MAX:
+                self.end, self.end_source = "refused_names", "zos"
+        return found
+
+    def _count_refused(self, asked: SourceRead, made: Observation) -> None:
+        self.refused += made.code in NAME_REFUSED and asked.shown.partition("(")[0] not in self.libraries
 
     async def _read(self, planned: Planned, named_in: tuple[int, Place] | None = None) -> Observation:
         asked, source = planned.asked, SOURCE_TOOLS[planned.asked.tool]
@@ -526,10 +560,11 @@ class _Round:
         self.newest.append(self.state.reads[-1])
         self.emit(log_text.read_end(observation))
         self.mid_line = False
-        source, library, code = observation.source, planned.asked.shown.partition("(")[0], observation.code
+        source, code = observation.source, observation.code
         if observation.has_content:
-            self.libraries.add(library)
-        self.refused += code in NAME_REFUSED and library not in self.libraries
+            self.libraries.add(planned.asked.shown.partition("(")[0])
+        if not planned.asked.further and planned.asked.key not in self.look_on:  # else it counts once none has it (`_look_on`)
+            self._count_refused(planned.asked, observation)
         self.calls[source] -= code == NOT_IN_CODE_PAGE  # refused before z/OS was asked
         lane = self._lane(planned.asked)
         self.busy[lane] = self.busy[lane] + 1 if code in _BUSY else 0
@@ -573,6 +608,9 @@ class _Round:
             site=lambda: site_of(*(guide.site_on(root.key) if guide is not None else (None, ())), root.sent["dataset"]),
             limits=Limits(min(READS_MAX, self.most - len(state.reads), self.limits["zos"] - self.calls["zos"])),
             list_first=LISTING_TOOL in self.catalogue and self.settings.zos_names_unlisted("datasets"))
+        if not followed.root_read and followed.observations and (there := await self._look_on(root, followed.observations[0])):
+            await self._read_with_members(Planned(there))  # the look has read the member itself
+            return
         self.followed_names.append(followed.names())
         self.emit("".join(map(log_text.unread_line, state.not_reached(followed.entries))))
 
@@ -772,7 +810,8 @@ class _Round:
         state, made = self.state, self._observations()
         noted = {at: frozenset((note.line, 0, len(note.text)) for note in state.notes if note.read == read.number)
                  for at, read in enumerate(state.reads)}
-        opening, closing = systems_said(self.systems, made)
+        opening, closing = systems_said(self.systems, made, self.guide, [
+            read.planned.asked for read in state.reads if read.planned.asked.key in self.look_on])
         return ToolLedger(
             cast(tuple[Observation, ...], TurnReads(made, noted)),
             _STOPS.get(self.end, "model_done") if self.end is not None else "model_done",

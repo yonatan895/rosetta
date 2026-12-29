@@ -43,6 +43,7 @@ from rosetta.agent.answer_tools import (
     STOP_SENTENCES,
     _neutralize,
 )
+from rosetta.agent.elsewhere import NOT_ASKED
 from rosetta.agent.source_result import age_text, seconds_since
 from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
@@ -384,7 +385,7 @@ def _ledger_reads(paragraph: str, offers: Sequence[SplunkOffer],
         if not line.startswith(prefix):
             continue
         read = parse_line(line[len(prefix):], offers, schemas)
-        if read is not None:
+        if read is not None and f" ({NOT_ASKED}): " not in line:  # nobody asked for that one, and nothing is known of it
             reads.append(read)
     return reads
 

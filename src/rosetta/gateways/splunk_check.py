@@ -444,7 +444,7 @@ def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, mos
 
 
 def _say_smf_names() -> None:
-    """Where the deployed SMF names leave something out (the SMF 30 job number, the names the searches over
+    """Where the deployed SMF names leave something out (the SMF 30 job number or system, the names the searches over
     data set use need, whether a VSAM open succeeded), say what the agent's searches then cannot show."""
     path = os.environ.get(smf.NAMES_FILE_ENV, "")
     try:
@@ -457,6 +457,9 @@ def _say_smf_names() -> None:
     if isinstance(names, dict) and "job_number" not in names:
         _say("The built-in SMF 30 searches work, but their rows show no job number, so two runs of one job look alike: "
              "add job_number=<the field that holds SMF30JNM> to TOOL_RESEARCH_SPLUNK_SMF30.")
+    if isinstance(names, dict) and "system" not in names:
+        _say("The built-in SMF 30 searches do not show on which z/OS system a job ran: where there are several, add "
+             "system=<the field that holds SMF30SID> to TOOL_RESEARCH_SPLUNK_SMF30.")
     if (missing := smf.not_offered(given)) is not None:
         _say(missing)
     elif "smf62_64" in given and "opened" not in given["smf62_64"]:

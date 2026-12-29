@@ -52,6 +52,7 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "denied": ("denied", "z/OS target is not permitted"),
     "not_readable": ("not_readable", "z/OS target was not found or is not permitted"),
     "names_held": ("names_held", "z/OS bridge sends no new name for now"),
+    "not_asked": ("not_asked", "z/OS bridge keeps the names that are left for other requests"),
     "logon_failed": ("logon_failed", "z/OS FTP authentication failed"),
     "tls_error": ("tls_error", "z/OS FTPS verification failed"),
     "timeout": ("timeout", "z/OS bridge request timed out"),
@@ -195,16 +196,18 @@ class HttpZoweMCP:
 
     def call_tool(
         self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
-        *, caller: str | None = None, system: str | None = None,
+        *, caller: str | None = None, system: str | None = None, further: bool = False,
     ) -> dict:
         """One allowlisted tool call; isError and transport failures raise ZoweMCPError.
         `timeout_s` can only shorten the configured timeout. `caller` is the audit tag the
         bridge counts refused names by, sent only while it has no list of names of its own;
-        `system` the one the call is for, which the bridge refuses when it does not speak for it."""
+        `system` the one the call is for, which the bridge refuses when it does not speak for it;
+        `further` marks a look that nobody asked for there."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         params: dict[str, object] = {"name": name, "arguments": arguments}
-        meta: dict[str, object] = {key: value for key, value in (("rosetta/audit-tag", caller), ("rosetta/system", system)) if value}
+        meta: dict[str, object] = {key: value for key, value in (
+            ("rosetta/audit-tag", caller), ("rosetta/system", system), ("rosetta/further", further)) if value}
         # A request for C is worked on by the decompiler behind the connector, which is told how long somebody waits.
         longer = wait_s(arguments) if name == PROGRAM_TOOL else 0.0
         if longer:
@@ -265,7 +268,7 @@ class SystemsZoweMCP:
 
     def call_tool(
         self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
-        *, caller: str | None = None, system: str | None = None,
+        *, caller: str | None = None, system: str | None = None, further: bool = False,
     ) -> dict:
         connector = self._systems.connector_of(system or "")
         if connector is None:
@@ -278,7 +281,8 @@ class SystemsZoweMCP:
             raise ZoweMCPError("no_program_map", "z/OS connector gives no call maps")
         outcome = "upstream_error"
         try:
-            result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=bare(system or ""))
+            result = self._clients[connector.id].call_tool(
+                name, arguments, timeout_s, caller=caller, system=bare(system or ""), further=further)
             outcome = "complete"
             return result
         except ZoweMCPError as exc:
