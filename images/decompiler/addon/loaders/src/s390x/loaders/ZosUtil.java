@@ -1,3 +1,4 @@
+// Changed by the Rosetta project; the file CHANGES says how.
 // ZosUtil.java -- shared parsing helpers for the z/OS loaders.
 // EBCDIC (Cp037) name decoding and big-endian readers.
 package s390x.loaders;

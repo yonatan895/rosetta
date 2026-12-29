@@ -1,3 +1,38 @@
-This is the add-on ghidra-s390x (Copyright 2026 Paulo Pereira, see NOTICE, Apache License 2.0), changed.
+ghidra-s390x, changed
 
-placeholder until the texts are settled
+This folder holds the add-on ghidra-s390x for Ghidra (Copyright 2026 Paulo Pereira, Apache License 2.0, see LICENSE and
+NOTICE) as the Rosetta project changed it in December 2026. It was taken from
+
+    https://github.com/paulovitorjp/ghidra-s390x, pull request 1, commit b74c4752349f52c75257e5ef7d2466434693cf2c
+
+The file COMMIT names the state of our own history that stands here. The author has no part in what we changed and is not
+the one to ask about it.
+
+Files of the author that we changed; each says so in one of its first lines:
+
+    data/languages/s390x.ldefs                                the languages and their file names
+    data/languages/s390x.opinion                              which language a file gets
+    loaders/src/s390x/loaders/ZosGoffLoader.java              object modules, mostly written anew
+    loaders/src/s390x/loaders/ZosLoadModuleLoader.java        load modules
+    loaders/src/s390x/loaders/ZosProgramObjectLoader.java     program objects
+    loaders/src/s390x/loaders/ZosUtil.java                    helpers of the three
+
+Files of the author that stand here unchanged: LICENSE, NOTICE, Module.manifest, loaders/src/s390x/loaders/PdsDirectory.java.
+All others are ours, under the same licence. The author's documents, tests, scripts and the files of the instruction set
+(data/languages/s390x.slaspec, s390x.pspec, s390x*.cspec and what they include) are left out; ours replace the latter.
+
+What is different:
+
+- The instructions. One table of operation codes (tools/opcodes.tsv) and the generators beside it write them for programs
+  with 64-bit addresses and for programs with 24-bit and 31-bit addresses.
+- The calling conventions: standard linkage and XPLINK of Language Environment for both sizes of address, and Linux.
+- Reading of programs: program objects are read; relocations, sections and entry points of load modules and object modules
+  are used; names and places of functions come from the descriptions that Language Environment keeps in a program.
+- A pass before the disassembly follows branches, returns, EXECUTE and supervisor calls. Passes after it give functions of
+  the C library their parameters, give variables, structures, parameters and results their types, read tables of branches
+  and texts in EBCDIC, and leave a mark in the C where something stays open.
+- data/site holds what an installation adds: functions, instructions and their tests.
+
+tools/opcodes.tsv holds facts of the architecture (operation code, mnemonic, length, fields of the operands). It was written
+by a program of ours that read what the disassembler of GNU binutils prints for each operation code; no part of binutils
+stands here. data/languages/s390x.svc is a list of ours of numbers and names of supervisor calls.
