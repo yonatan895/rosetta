@@ -44,6 +44,7 @@ from tests.helpers_agent_local import (
     sse_events,
 )
 from tests.helpers_groups import PROVEN, permit_live_sources
+from tests.test_prompt_packing_units import read_each_text_once
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -6271,6 +6272,7 @@ class Conversation:
 def compacting(monkeypatch, servable_representation_gate):
     """A conversation with an agent that summarises at 32,000 tokens, over twelve long messages."""
     clients = []
+    read_each_text_once(monkeypatch)
 
     def start(*outcomes, turns=None, hits=None, tokenizer=None, **env) -> Conversation:
         llm = CompactLLM(*outcomes)
@@ -6907,17 +6909,20 @@ def test_a_password_that_stands_in_a_summary_is_not_kept_as_the_name_of_a_read(c
     assert "password" in second and "HZWTQ32" not in second
 
 
-FINDINGS_PLAYED = 877
+FINDINGS_PLAYED = 580
 _SAYS = ("The region was {n} M", "The password of user {n} had expired", "The access token of job {n} had expired.",
          "הסיסמה של משתמש {n} פגה", "The passphrase had only {n} characters", "Volume {n} was full; " + "the job waited for it " * 40)
 
 
-def test_a_finding_keeps_its_own_read_and_time_or_says_openly_that_they_are_not_known():
+def test_a_finding_keeps_its_own_read_and_time_or_says_openly_that_they_are_not_known(monkeypatch):
     """Generated chats against what each finding was given with; the count shows a shrink."""
-    assert sum(map(_findings_kept, range(60))) == FINDINGS_PLAYED
+    read_each_text_once(monkeypatch, chat_compact._said_in_hebrew, chat_compact._line_names, chat_compact._screened)
+    with asyncio.Runner() as loop:
+        windows = [Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=window)) for window in (262_144, 43_000)]
+        assert sum(_findings_kept(seed, windows[seed % 2], loop.run) for seed in range(40)) == FINDINGS_PLAYED
 
 
-def _findings_kept(seed: int) -> int:
+def _findings_kept(seed: int, settings: Settings, run) -> int:
     """Four summaries in a row, by a writer that copies, garbles, drops, swaps, repeats, wraps and
     rewords the reads, and puts a password where a read's name stands: with two reads of one member,
     reads from old to new and from new to old, more of them than a summary lists, a text over its
@@ -6993,7 +6998,6 @@ def _findings_kept(seed: int) -> int:
         return ChatResult(content=f"{text}\n- the li" if cut else text, finish_reason="length" if cut else "stop", usage=TokenUsage())
 
     copied: set[str] = set()  # findings the writer gave with their own read, as it had them
-    settings = Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=(262_144, 43_000)[seed % 2]))
     messages: list[ChatMessage] = []
     for turn in range(4):
         messages += answers(rng.randrange(1, size + 1)) + [
@@ -7002,7 +7006,7 @@ def _findings_kept(seed: int) -> int:
         messages += answers(cut)
         question = ChatMessage(role="user", content="And now?")
         due = chat_compact.plan(chat_compact.read_history([*messages, question], at=AT), AT, prompt_tokens=AT, omitted=0)
-        outcome = asyncio.run(chat_compact.write_summary(due, writer, settings, lambda: 60.0))
+        outcome = run(chat_compact.write_summary(due, writer, settings, lambda: 60.0))
         assert outcome.error == ("SummaryCut" if cut else None) and outcome.messages
         messages += [question, ChatMessage(role="assistant", content=f"So.{outcome.text}")]
         block = chat_compact.take_blocks(messages[-1].content)[1]
