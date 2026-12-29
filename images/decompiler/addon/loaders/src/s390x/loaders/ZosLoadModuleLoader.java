@@ -1,3 +1,4 @@
+// Changed by the Rosetta project; the file CHANGES says how.
 // ZosLoadModuleLoader.java -- Ghidra loader for classic MVS/z/OS load modules.
 //
 // Parses the documented subset of SA22-7644 Appendix B ("Load module

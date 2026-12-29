@@ -1,4 +1,4 @@
-# The decompiler service (docs/deploy.md#decompiler): Ghidra without a window, our add-on for z/Architecture, the checker,
+# The decompiler service (docs/decompiler.md): Ghidra without a window, our add-on for z/Architecture, the checker,
 # a Java runtime, and a small Python server in front of them. Nothing is fetched while it is built or while it runs.
 # Build it on the connected host only, from the root of the repository, with the two archives of images/decompiler/pins.txt
 # in one folder:

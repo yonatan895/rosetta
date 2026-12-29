@@ -35,7 +35,7 @@ DECOMPILER: dict[str, tuple[int, int] | None] = {
     "line_width": (60, 200), "max_instructions": (1000, 1_000_000), "max_jump_table": (16, 65536), "max_payload_mb": (10, 200)}
 # Limits: lowest, highest, and what holds where a profile says nothing.
 LIMITS: dict[str, tuple[int, int, int]] = {
-    "program_s": (30, 3600, 600), "analysis_s": (10, 1800, 300), "function_s": (5, 300, 60), "check_ms": (500, 60000, 4000), "text_mb": (1, 32, 16), "refine_s": (5, 60, 60)}
+    "program_s": (30, 3600, 600), "analysis_s": (10, 1800, 300), "function_s": (5, 300, 60), "check_ms": (500, 60000, 4000), "text_mb": (1, 32, 16), "refine_s": (2, 60, 10)}
 RIGHT, UNSURE, MARKED, WRONG = "right", "not checkable", "wrong with a mark", "wrong without a mark"
 
 

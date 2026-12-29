@@ -28,7 +28,8 @@ from typing import Any, Final
 LINE_MAX: Final = 64 << 20  # one line of its answer
 FILE_MAX: Final = 512 << 20  # one file of its folder
 FILES_MAX: Final = 512
-MADE = re.compile(r"languages/(?:s390x_(?:gen|rest|fields_.)\.sinc|s390x\.functions|.*\.cspec)")  # what the add-on's generators write
+PAGE: Final = os.sysconf("SC_PAGE_SIZE")
+MADE = re.compile(r"languages/(?:s390x_(?:gen|rest|fields_.)\.sinc|s390x\.(?:functions|ldefs)|.*\.[cp]spec)")  # what the add-on's generators write
 NOISE = re.compile(r"\s+at |Loading user preferences|Initializing |Random Number|Trust manager|Unrecoverable error|ghidra\.sleigh\.grammar\.Bailout")  # not what the compiler found
 MARK = re.compile(r"/\* ?CHECK: (.{1,2000}?) ?\*/", re.DOTALL)
 CODES: Final = {"not_c": 422, "damaged": 422, "too_large": 413, "timeout": 504, "busy": 503, "not_found": 404}
@@ -42,8 +43,8 @@ class Home:
     root: Path
     module: Path  # the folder s390x of the add-on: its texts and the compiled instructions
     settings: Path
-    heap_mb: int = 1200
-    decompiler_mb: int = 1200  # the decompiler proper, a program of its own beside Java
+    heap_mb: int = 1000
+    decompiler_mb: int = 1200  # of the decompiler proper, a program of its own beside Java
     threads: int = 2
     mode: str = "service"
 
@@ -184,6 +185,24 @@ class Engine:
                 with contextlib.suppress(OSError):
                     n += os.lstat(os.path.join(where, name)).st_blocks * 512
         return n
+
+    def bound(self, most: int) -> None:
+        """Ends the largest decompiler when its processes together hold more than this. Ghidra starts another one and
+        goes on without that function; at the limit of the container the system would end everything."""
+        held, largest = 0, (0, 0)
+        for p in Path("/proc").iterdir():
+            if p.name.isdigit():
+                with contextlib.suppress(OSError):
+                    name, _, rest = (p / "stat").read_text().partition("(")[2].rpartition(")")
+                    fields = rest.split()  # 2: its group, 21: pages in storage
+                    if int(fields[2]) == self.process.pid:
+                        n = int(fields[21]) * PAGE
+                        held += n
+                        if name.startswith("decompile"):
+                            largest = max(largest, (n, int(p.name)))
+        if held > most and largest[1]:
+            with contextlib.suppress(OSError):
+                os.kill(largest[1], signal.SIGKILL)
 
     def dead(self) -> bool:
         """It has ended. What it started and left behind is ended too, so that the events come to their end."""

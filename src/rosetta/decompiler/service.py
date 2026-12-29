@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""The decompiler service: POST /v1/c with a program as octets, JSON with C out (docs/deploy.md#decompiler).
+"""The decompiler service: POST /v1/c with a program as octets, JSON with C out (docs/decompiler.md).
 
 One program at a time. Each gets a Java process of its own with a folder of its own; both are gone before the next
 program begins. What is kept of a program is its result, in storage only and under the digest of its bytes, so that a
@@ -33,6 +33,7 @@ ROOT: Final = Path("/opt/decompiler")
 BODY_MAX: Final = 8 << 20  # the largest member that the connector reads
 KEPT_BYTES, KEPT_MOST, KEPT_S = 48 << 20, 32, 3600.0
 SCRATCH_MAX: Final = 768 << 20
+OWN_BYTES: Final = 450 << 20  # this process with bodies and results, and what an engine takes between two looks at it
 WAIT_MAX_S: Final = 60
 ANSWER_CHARS: Final = 400_000  # of one function
 LIST_MAX: Final = 2000
@@ -68,12 +69,12 @@ class Place:
 
 
 class Service:
-    """`budget_s`: the longest that one program may take. `alone`: no other process belongs in this container."""
+    """`budget_s`, `most`: the time and the storage that one program may take. `alone`: no other process belongs in this container."""
 
-    tick = 1.0
+    tick = 0.25
 
-    def __init__(self, home: Home, folder: Path, budget_s: float, names: dict[str, str], alone: bool) -> None:
-        self.home, self.folder, self.budget_s, self.names, self.alone = home, folder, budget_s, names, alone
+    def __init__(self, home: Home, folder: Path, budget_s: float, most: int, names: dict[str, str], alone: bool) -> None:
+        self.home, self.folder, self.budget_s, self.most, self.names, self.alone = home, folder, budget_s, most, names, alone
         self.changed = threading.Condition()
         self.kept: OrderedDict[str, tuple[float, Result]] = OrderedDict()
         self.now: Result | None = None
@@ -144,6 +145,7 @@ class Service:
 
         def watch() -> None:
             while not stop.wait(self.tick) and not engine.dead():
+                engine.bound(self.most)
                 late, full = time.monotonic() - began > self.budget_s, engine.used() > SCRATCH_MAX
                 if late or full:
                     with self.changed:
@@ -335,6 +337,18 @@ def chosen(where: Path, engine: str) -> dict[str, Any]:
     return p
 
 
+def room(cgroup: Path = Path("/sys/fs/cgroup")) -> tuple[int, int]:
+    """Bytes for the engine and CPUs, from the limits of the container; those of the chart where it has none."""
+    def of(name: str) -> list[str]:
+        try:
+            return (cgroup / name).read_text().split()
+        except OSError:
+            return ["max"]
+    storage, cpu = of("memory.max"), of("cpu.max")
+    most = int(storage[0]) if storage[0].isdigit() else 3 << 30
+    return most - OWN_BYTES, max(1, round(int(cpu[0]) / int(cpu[1]))) if cpu[0].isdigit() else 2
+
+
 def prepare(given: Path, folder: Path) -> None:
     p = chosen(given, (ROOT / "ENGINE").read_text().strip())
     module = folder / "s390x"
@@ -366,10 +380,11 @@ def main(argv: list[str]) -> int:
     folder.mkdir(mode=0o700, exist_ok=True)
     settings = folder.parent / "decompiler-settings"
     settings.write_text(profile.lines(p))
-    home = Home(ROOT, where / "s390x", settings, int(env.get("DECOMPILER_HEAP_MB", "1200")), threads=int(env.get("DECOMPILER_THREADS", "2")))
+    most, cpus = room()
+    home = Home(ROOT, where / "s390x", settings, heap_mb=min(1000, most * 2 // 5 >> 20), threads=min(cpus, 4))
     Handler.token = token
     limit = profile.limits(p)
-    Handler.service = Service(home, folder, limit["program_s"] + 2 * limit["function_s"] + 60, {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
+    Handler.service = Service(home, folder, limit["program_s"] + 2 * limit["function_s"] + 60, most, {"engine": engine[:16], "profile": f"{p['version']} {p['digest'][:16]}"}, alone=os.getpid() == 1)
     log("start", engine=engine[:16], profile=p["digest"][:16], version=p["version"])
     server = ThreadingHTTPServer(("", int(env.get("DECOMPILER_PORT", "8080"))), Handler)
     server.daemon_threads = True

@@ -69,7 +69,7 @@ def before(folder: Path) -> dict[str, Any]:
 
 def lay(p: dict[str, Any], to: Path) -> Home:
     """The profile compiled in this folder; a folder that has it already is taken as it is."""
-    home = Home(ROOT, to / "s390x", to / "settings", int(os.environ.get("DECOMPILER_HEAP_MB", "1200")), mode="workbench")
+    home = Home(ROOT, to / "s390x", to / "settings", mode="workbench")
     if not (to / "DIGEST").is_file() or (to / "DIGEST").read_text() != p["digest"]:
         shutil.rmtree(to, ignore_errors=True)
         to.mkdir(parents=True)
