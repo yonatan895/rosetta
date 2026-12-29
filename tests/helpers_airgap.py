@@ -186,7 +186,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) 
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
         copy_repo_files(tmp_path, *MODEL_CONFIG_FILES)
-        scripts = [*scripts, "map_values.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
+        scripts = [*scripts, "map_values.py", "decompiler_image.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
                    "release_facts.py", "models.schema.json", "env_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)

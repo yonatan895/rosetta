@@ -90,6 +90,12 @@ ALLOWED = {
     ('v1', 'Service', 'rag-goals'),
     ('v1', 'PersistentVolumeClaim', 'rag-goals-data'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-goals'),
+    # The decompiler (docs/deploy.md#decompiler), default off. None is a disabled-cleanup entry (none holds
+    # data; the ConfigMap exists with DECOMPILER_PROFILE only): the release prunes them.
+    ('apps/v1', 'Deployment', 'rag-decompiler'),
+    ('v1', 'Service', 'rag-decompiler'),
+    ('v1', 'ConfigMap', 'rag-decompiler'),
+    ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-decompiler'),
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.

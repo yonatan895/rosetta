@@ -4379,7 +4379,10 @@ def _assert_reads_alone_are_checked_rendered_and_waited_for(tree, r):
     ({"ZOS_READ_JAVA_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read", "TOOL_RESEARCH_ENABLED": "true",
       "TOOL_RESEARCH_TOOLS": "dataset_read", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"},
      " the Java classes and jars in z/OS UNIX that the z/OS user may read\n"),
-], ids=["datasets", "jobs", "output", "programs", "java-unlisted", "java"])
+    ({"ZOS_READ_PROGRAM_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read", "DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler"},
+     (". C OF PROGRAMS: Deployment rag-decompiler (1 replica, up to 3Gi), Secret decompiler, profile of the image; reached only from the "
+      "connectors, reaches nothing\n")),
+], ids=["datasets", "jobs", "output", "programs", "java-unlisted", "java", "decompiler"])
 def test_a_zos_deploy_says_for_data_sets_and_for_jobs_whether_a_list_is_in_force(tree, env, shown):
     """The mapper takes each selection. That deploy.sh prints this line: the deploy of tool research and z/OS reads."""
     said = lambda tree, *env: _rendered(tree, *env, then='echo "==> z/OS reads $(describe_zos_read)"')

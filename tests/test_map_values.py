@@ -51,6 +51,7 @@ ZOS_KEYS = (
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
     "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
     "ZOS_FTP_MAX_SESSIONS", "ZOS_READ_SPOOL_DDS", "ZOS_READ_PROGRAM_READER", "ZOS_READ_JAVA_READER", "ZOS_READ_PROGRAM_MAP",
+    "DECOMPILER_ENABLED", "DECOMPILER_SECRET", "DECOMPILER_PROFILE", "DECOMPILER_MEMORY_LIMIT",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3010,6 +3011,13 @@ _ZOS_REFUSALS = [
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
     ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES"),
     ({"ZOS_FTP_MEMBER_FORM": "'{dsn}{member}'"}, "ZOS_FTP_MEMBER_FORM must be a quoted name form"),
+    ({"DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler"}, "DECOMPILER_ENABLED=true needs ZOS_READ_PROGRAM_READER=true"),
+    ({"DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler", "ZOS_READ_ENABLED": "false"}, "DECOMPILER_ENABLED=true needs ZOS_READ_ENABLED=true"),
+    ({"DECOMPILER_ENABLED": "true", "ZOS_READ_PROGRAM_READER": "true"}, "DECOMPILER_ENABLED=true needs DECOMPILER_SECRET"),
+    ({"DECOMPILER_ENABLED": "true", "ZOS_READ_PROGRAM_READER": "true", "DECOMPILER_SECRET": "zos-bridge"},
+     "DECOMPILER_SECRET is the Secret of ZOS_BRIDGE_TOKEN_SECRET: it must have its own"),
+    ({"DECOMPILER_PROFILE": "Bad_Name"}, "DECOMPILER_PROFILE must be a digest: 64 digits"),
+    ({"DECOMPILER_MEMORY_LIMIT": "512Mi"}, "DECOMPILER_MEMORY_LIMIT must not be below DECOMPILER_MEMORY_REQUEST"),
 ]
 
 
@@ -3023,6 +3031,34 @@ def test_zos_reads_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env,
     for value in ("zq-site-admins", "zq-tools", "ZQ1", "ZQPAY", "zq_write", "zq-no-such-codec", "zq key",
                   "192.0.2.300", "Bad_Name", OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]):
         assert value not in r.stderr, value
+
+
+def test_the_decompiler_is_mapped_with_its_profile_and_an_image_that_its_sources_name(monkeypatch, mapper_env, tmp_path):
+    from scripts.airgap import decompiler_image
+
+    profile = tmp_path / "decompiler-profile-7.json"
+    profile.write_text('{"a": "$x: {{y}} \\n"}\n')
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_PROGRAM_READER="true")
+    without = mapped(mapper_env)
+    for key, value in {"DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler", "DECOMPILER_PROFILE": "ab" * 32,
+                       "AIRGAP_DECOMPILER_PROFILE": str(profile)}.items():
+        monkeypatch.setenv(key, value)
+    values = mapped(mapper_env)
+    assert values.pop("decompiler") == {
+        "enabled": True, "secretName": "decompiler", "profile": {"digest": "ab" * 32, "content": profile.read_text()},
+        "resources": yaml.safe_load((CHART / "values.yaml").read_text())["decompiler"]["resources"]}
+    tag = values["images"].pop("decompiler")["tag"]
+    assert values == without
+
+    copy = tmp_path / "sources"
+    for source in decompiler_image.SOURCES:
+        (copy / source).mkdir(parents=True)
+    tags = [decompiler_image.tag(copy)]
+    for name, text in (("images/decompiler/pins.txt", "1"), ("src/rosetta/decompiler/engine.py", "1")):
+        (copy / name).write_text(text)
+        decompiler_image.tag.cache_clear()
+        tags.append(decompiler_image.tag(copy))
+    assert len({tag, *tags}) == 4 and all(re.fullmatch("src-[0-9a-f]{16}", one) for one in (tag, *tags))
 
 
 def test_zos_reads_ca_refusals_never_echo_the_file(monkeypatch, mapper_env, tmp_path):
