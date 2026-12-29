@@ -75,6 +75,7 @@ def test_a_patched_section_is_told_and_a_difference_of_two_addresses_is_no_addre
     zap = b"\x80\x10\x01\x01\0\x01\x24\x10\x0f" + ebcdic("FIX00001")
     module = read(program_object(form, zap + _SMALL, less=(0x20,)))
     assert [one.patches for one in module.sections.values()] == [["no date"], []]
+    assert program_object_reader._day(bytes.fromhex("0000001F")) == "no date", "there is no year 0"
     assert (0x20 in {one.at for one in module.constants}) == (form == 1)
 
 

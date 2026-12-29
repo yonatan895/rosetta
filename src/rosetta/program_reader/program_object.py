@@ -323,7 +323,7 @@ def _second(data: bytes, at: int, start: int, size: int, module: Module) -> list
 def _day(data: bytes) -> str:
     """Packed YYYYDDD as a year and a day."""
     digits = data.hex()[:7]
-    return f"{digits[:4]} day {digits[4:]}" if len(digits) == 7 and digits.isdigit() and 1 <= int(digits[4:]) <= 366 else "no date"
+    return f"{digits[:4]} day {digits[4:]}" if len(digits) == 7 and digits.isdigit() and int(digits[:4]) and 1 <= int(digits[4:]) <= 366 else "no date"
 
 
 def _take_origin(module: Module, rows: list[_Row]) -> None:
