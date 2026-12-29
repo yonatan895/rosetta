@@ -4895,7 +4895,6 @@ Nothing is removed from the extension surface.
 ## 2026-12-29 The draft of a Splunk source names the step that called a procedure
 
 - A new draft calls the field SMF30PSN `calling_step`, no longer `proc_step`: it holds the job's step, not the procedure's. Catalogues in use stay as they are.
-- In the fixed searches the two columns stand the other way round for steps in a procedure: [what they show, and how to check your fields](team-tools.md#splunk-step-names).
 
 Nothing is removed from the extension surface.
 
@@ -4919,5 +4918,14 @@ Nothing is removed from the extension surface.
 - A read of program output says which number a `SQLCODE` like `00000018J` is (-181), and what the parts of the package name of -805 are. One of
   `JESJCL` says which number is the statement's.
 - The lines before `JESMSGLG` no longer speak of tables that an exit wrote.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Rows of job steps say which step called the procedure
+
+- The searches `smf_job_steps` and `smf_failed_steps` show the field `procstep` as `calling_step`, no longer as `proc_step`. The old name was wrong,
+  and answers exchanged the two steps. Your setting stays; [check your fields once](team-tools.md#splunk-step-names).
+- A program of yours that reads these rows from the gateway needs the new name.
+- The model also reads whether the last run ended otherwise than those before it.
 
 Nothing is removed from the extension surface.

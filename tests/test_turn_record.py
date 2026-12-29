@@ -108,7 +108,7 @@ def _marked_row() -> tq.Scenario:
         allowlist=("QBMQ.PARMLIB(QBMPAY4)",), libraries=("QBMQ.PROCLIB",),
         files={"ci/zqmark.yml": f"job: {MARK}G1\n"}, job_logs={4406: f"step 1 {MARK}G2\n"},
         smf_rows=({"ended": "2026-12-01T02:10:00+0000", "job": "QBMPAY5", "step": f"{MARK}S",
-                   "proc_step": "", "program": "QBMXSRT", "completion_code": "0012",
+                   "calling_step": "", "program": "QBMXSRT", "completion_code": "0012",
                    "abend_code": ""},),
     )
 

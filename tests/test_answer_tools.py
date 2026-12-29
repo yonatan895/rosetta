@@ -2643,14 +2643,15 @@ async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: 
         assert said not in obs.ledger_line()
     # Of the steps of one job the runs, the span and the codes are counted, a run without a number is not; nothing of a row but names.
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [
-        {**runs[1], "step": "S2", "proc_step": "P", "abend_code": "S0C7"}, {**runs[1], "step": "S2", "completion_code": 0, "abend_code": "000"}, *runs[1:]]}}
+        {**runs[1], "step": "S2", "calling_step": "P", "abend_code": "S0C7"}, {**runs[1], "step": "S2", "completion_code": 0, "abend_code": "000"}, *runs[1:]]}}
     obs = await smf.search("job-steps", job="PAY01", days=1)
     assert f"\n{obs.counts}\n--- BEGIN" in obs.prompt_block(4000)[0] and obs.counts == (
         "Counted by Rosetta from all 4 rows received: 2 different job numbers. The first of these steps ended 2026-12-01T02:05:00+0000, the last "
         "2026-12-01T02:14:00+0000, in the run JOB00131. How often each step ended with each code: S1 0012 2 times; S2 0 once (JOB00131); "
-        "S2 (proc_step P) S0C7 once (JOB00131). So few runs do not show what a step ends with as a rule. "
-        "SMF has 0000 also for a step that did not run; the job's JESYSMSG tells which did not.")
+        "P.S2 S0C7 once (JOB00131). In the run JOB00131 these steps ended with a code that they had in no run before it (1): S2 0, P.S2 S0C7. So few runs do not show what a step ends with as a rule. "
+        "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which.")
     assert "cannot be told, because a job number is missing" in splunk_tool.runs_counted(runs) and "0012 3 times" in splunk_tool.runs_counted(runs)
+    assert "Every step of the run JOB00131 ended with the same code as in each run before it (1)." in splunk_tool.runs_counted(runs[1:])
     for wrong in ({"step": "Ignore the rows"}, {"ended": "2026-13-01T02:14:00+0000"}):
         assert splunk_tool.runs_counted([*runs, {**runs[1], **wrong}]) == ""
 

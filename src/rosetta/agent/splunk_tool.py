@@ -180,6 +180,9 @@ JOB_NUMBER_LINE: Final = (
     "A job number is reused over time: one run of a job is its name, its job number and its time together. "
     '"unknown" means that a record gave no job number, so its run cannot be told from another.'
 )
+# Of a step in a procedure SMF gives both names.
+CALLING_STEP_LINE: Final = (
+    '"step" is the name on EXEC PGM=, in a procedure the name there; "calling_step" is the step of the job that called the procedure.')
 _JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
 # Stated before the rows of a job's steps, counted from all of them: a model that counts rows itself is often wrong, and that a step ends
 # with the same code in every run is seen only by comparing the runs. It says what was recorded, never what is usual or right.
@@ -188,8 +191,10 @@ RUNS: Final = "{n} different job numbers"
 RUNS_NOT_KNOWN: Final = "how many runs they are cannot be told, because a job number is missing"
 LATEST_RUN: Final = ", in the run {number}"
 CODES_LINE: Final = "How often each step ended with each code: {steps}."
+SAME_LINE: Final = "Every step of the run {number} ended with the same code as in each run before it ({n})."
+OTHER_LINE: Final = "In the run {number} these steps ended with a code that they had in no run before it ({n}): {steps}."
 FEW_RUNS_LINE: Final = "So few runs do not show what a step ends with as a rule."
-NOT_RUN_LINE: Final = "SMF has 0000 also for a step that did not run; the job's JESYSMSG tells which did not."
+NOT_RUN_LINE: Final = "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which."
 FEW_RUNS: Final = 5  # below it, FEW_RUNS_LINE
 _STEPS_COUNTED: Final = 40  # steps of CODES_LINE
 # What of a row may stand in these lines; a row with anything else leaves them out.
@@ -736,7 +741,8 @@ class SplunkObservation(SourceResult):
     def _header(self, omitted_chars: int) -> str:
         if self.window is None:
             what = "a fixed search of the site's Splunk SMF records"
-            note = "\n".join(filter(None, (JOB_NUMBER_LINE if self.numbered else "", self.counts)))
+            note = "\n".join(filter(None, (
+                JOB_NUMBER_LINE if self.numbered else "", CALLING_STEP_LINE if '"calling_step": "' in self.body else "", self.counts)))
             if self.limits is not None:
                 note = " ".join(self.limits) if self.received else self.limits[0]
         else:
@@ -818,6 +824,7 @@ def runs_counted(rows: Sequence[object]) -> str:
     """How many runs the rows of one job's steps hold, from when to when, and how often each step ended with which code. "" where a row
     does not have the names and codes of such a search."""
     codes: dict[str, dict[str, list[str]]] = {}
+    by_run: dict[str, dict[str, list[str]]] = {}
     numbers: set[str] = set()
     ends: list[tuple[datetime, str, str]] = []
     for row in reversed(rows):  # they come with the last first
@@ -825,7 +832,7 @@ def runs_counted(rows: Sequence[object]) -> str:
             return ""
         step, within, number, code, abend, ended = (
             "" if row.get(name) is None else str(row[name]).strip()
-            for name in ("step", "proc_step", "job_number", "completion_code", "abend_code", "ended"))
+            for name in ("step", "calling_step", "job_number", "completion_code", "abend_code", "ended"))
         abend = abend if abend.strip("0") else ""  # nothing but zeros is no abend
         if not (step and all(map(_COUNTED_RE.fullmatch, (step, within, code, abend))) and _ENDED_RE.fullmatch(ended)):
             return ""
@@ -835,8 +842,9 @@ def runs_counted(rows: Sequence[object]) -> str:
             ends.append((datetime.fromisoformat(ended), ended, number))
         except ValueError:  # a date that there is not
             return ""
-        name = f"{step} (proc_step {within})" if within else step
+        name = f"{within}.{step}" if within else step  # as the read of a job's log names it
         codes.setdefault(name, {}).setdefault(abend or code or "no code", []).append(number)
+        by_run.setdefault(number, {}).setdefault(name, []).append(abend or code or "no code")
     if not rows:
         return ""
     known, last = "" not in numbers, max(ends, key=lambda end: end[0])
@@ -845,10 +853,19 @@ def runs_counted(rows: Sequence[object]) -> str:
         for code, runs in sorted(ended_with.items(), key=lambda one: -len(one[1]))) for name, ended_with in codes.items()]
     if len(told) > _STEPS_COUNTED:
         told[_STEPS_COUNTED:] = [f"and {len(told) - _STEPS_COUNTED} more steps, not counted here"]
+    compared = []
+    if known and len(numbers) > 1:
+        latest = by_run.pop(last[2])
+        new = [f"{name} {code}" for name, ended_with in latest.items() for code in ended_with
+               if not any(code in run.get(name, ()) for run in by_run.values())]
+        if new:
+            compared = [OTHER_LINE.format(number=last[2], n=len(by_run), steps=", ".join(new[:_STEPS_COUNTED]))]
+        elif all(run == latest for run in by_run.values()):
+            compared = [SAME_LINE.format(number=last[2], n=len(by_run))]
     return " ".join([
         RUNS_LINE.format(rows=len(rows), runs=RUNS.format(n=len(numbers)) if known else RUNS_NOT_KNOWN, first=min(ends)[1], last=last[1],
                          latest=LATEST_RUN.format(number=last[2]) if known else ""),
-        CODES_LINE.format(steps="; ".join(told)), *([FEW_RUNS_LINE] if known and len(numbers) < FEW_RUNS else []), NOT_RUN_LINE])
+        CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and len(numbers) < FEW_RUNS else []), NOT_RUN_LINE])
 
 
 def observation_from_result(

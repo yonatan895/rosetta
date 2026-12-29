@@ -293,7 +293,7 @@ _P_SMF = Passage(
     "6-1",
 )
 _SMF_FAILED = ({"ended": "2026-12-01T02:10:00+0000", "job": "QBMPAY5", "step": "STEP03",
-                "proc_step": "", "program": "QBMXSRT", "completion_code": "0012", "abend_code": ""},)
+                "calling_step": "", "program": "QBMXSRT", "completion_code": "0012", "abend_code": ""},)
 # Five rows, over the fixture gateway's row cap of three.
 _SMF_JOBS = tuple({"job": f"QBMJOB{n}", "steps": "1", "first_seen": "2026-11-20T01:00:00+0000",
                    "last_seen": f"2026-12-0{n}T01:00:00+0000"} for n in range(1, 6))
@@ -1123,7 +1123,7 @@ _EVIDENCE_SCENARIOS: Final[tuple[Scenario, ...]] = (
         "From SMF, which program ran in the failed step of job QBMPAY22 in the last 7 days?",
         (_P_PAY22,),
         smf_rows=({"ended": "2026-12-02T03:20:00+0000", "job": "QBMPAY22", "step": "STEP02",
-                   "proc_step": "", "program": "QBMXCPY", "completion_code": "0008", "abend_code": ""},),
+                   "calling_step": "", "program": "QBMXCPY", "completion_code": "0008", "abend_code": ""},),
         expect=Expect(splunk=(("failed-steps job=QBMPAY22 days=7", "complete", None, 1),),
                       answer_holds="QBMXCPY", not_declined=True, stops=_ENDS),
     ),
@@ -1278,7 +1278,7 @@ def _chain_rows(width: int = 3) -> tuple[Scenario, ...]:
             Expect(reads=tuple((name, "complete") for name in members), any_order=True,
                    splunk=((f"job-steps job={job} days=2", "complete", None, 1),),
                    searched=("QBM411I",), cited=True, answer_holds="QP41", stops=_ENDS),
-            smf_rows=({"ended": "2026-12-01T04:10:00+0000", "job": job, "step": "RUN", "proc_step": "",
+            smf_rows=({"ended": "2026-12-01T04:10:00+0000", "job": job, "step": "RUN", "calling_step": "",
                        "program": "QBMXRUN", "completion_code": "0012", "abend_code": ""},),
             keys={"tool_research_max_steps": 12, "tool_research_max_zos_calls": 6},
         ),

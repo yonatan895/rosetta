@@ -238,8 +238,8 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 
 <a id="splunk-step-names"></a>
 **Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,
-SA38-0667-09, pages 293 and 294). So for a step in a procedure the columns stand the other way round than their names say: `step` shows the procedure's step, `proc_step` the job's. To check your fields, compare one run of a job with a procedure:
-`step` must be the first name after the job in its message IEF142I, `proc_step` the second. Outside a procedure `step` must be filled and `proc_step` blank.
+SA38-0667-09, pages 293 and 294). The rows show them as `step` and `calling_step`. To check your fields, compare one run of a job with a procedure:
+`step` must be the first name after the job in its message IEF142I, `calling_step` the second. Outside a procedure `step` must be filled and `calling_step` blank.
 
 <a id="splunk-data-set-use"></a>
 **Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also shows the system, and a second search tells which data sets a job used. A row says
