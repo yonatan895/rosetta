@@ -54,6 +54,7 @@ except ModuleNotFoundError:  # run as a file (python3 -I): the siblings, searche
 INVENTORY = "licenses/inventory.json"
 REFERENCE_DOCS = "scripts/airgap/reference-docs.json"
 REFERENCE_DOCS_BIND = ("url", "sha256", "license_files")
+DECOMPILER_PINS = "images/decompiler/pins.txt"
 SCHEMA_VERSION = 1
 
 # Ordered least to most restrictive. "election-required" is a dual license whose
@@ -70,7 +71,7 @@ SPDX_BASES = ("declared-expression", "normalized-license-field", "normalized-cla
               "rpm-license-tag", "normalized-rpm-license-tag")
 
 PERMISSIVE = {"MIT", "MIT-0", "MIT-CMU", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Apache-2.0", "ISC",
-              "PSF-2.0", "Zlib", "CC0-1.0", "Unlicense", "HPND", "BSL-1.0", "OFL-1.1"}
+              "PSF-2.0", "Zlib", "CC0-1.0", "Unlicense", "HPND", "BSL-1.0", "OFL-1.1", "Saxpath"}
 WEAK = {"MPL-2.0", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later"}
 STRONG = {"GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later"}
 NETWORK = {"AGPL-3.0-only", "AGPL-3.0-or-later"}
@@ -502,6 +503,8 @@ def check_components(root: Path, inventory: dict, problems: list[str], unresolve
         problems.append(f"reference docs set {ident}: no license record")
     for ref in sorted(set(pins) - bound_images):
         problems.append(f"image {ref.split('/')[-1]}: images.txt entry has no license record")
+    if (root / DECOMPILER_PINS).is_file() and DECOMPILER_PINS not in bound_files:
+        problems.append("decompiler image: the archives that it is built from have no license record")
     for chart in sorted(root.glob("charts/*.tgz")):
         if chart.relative_to(root).as_posix() not in bound_files:
             problems.append(f"chart {chart.name}: vendored chart archive has no license record")

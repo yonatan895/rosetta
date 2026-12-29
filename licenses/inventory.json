@@ -320,6 +320,122 @@
       "bind": {
         "files": [
           {
+            "path": "images/decompiler/addon/LICENSE",
+            "sha256": "f8af41c41f12e05a15af8fb074c1e258f5257734866b5a42fc21f28f18ff320c"
+          },
+          {
+            "notice": true,
+            "path": "images/decompiler/addon/NOTICE",
+            "sha256": "9f99488ad78f4680896b349280d874c50e4e71dc3166391b008d3b8752a3d8f6"
+          }
+        ]
+      },
+      "class": "permissive",
+      "distributed_by_repo": true,
+      "id": "code:ghidra-s390x",
+      "kind": "vendored-code",
+      "license_declared": "Apache-2.0 (images/decompiler/addon/LICENSE)",
+      "license_spdx": "Apache-2.0",
+      "name": "ghidra-s390x, Ghidra's add-on for z/Architecture, as this project changed it (images/decompiler/addon/CHANGES)",
+      "ships_in": [
+        "repo.bundle",
+        "decompiler-image.tar"
+      ],
+      "spdx_basis": "license-file-text",
+      "status": "declared"
+    },
+    {
+      "approval_ref": null,
+      "bind": {
+        "files": [
+          {
+            "path": "images/decompiler/pins.txt",
+            "sha256": "d4f69d93abd162f5308fc6757027e4ddd7b62c4cb72d47b22e77780b36a48030"
+          },
+          {
+            "notice": true,
+            "path": "images/decompiler/NOTICE",
+            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+          }
+        ]
+      },
+      "class": "permissive",
+      "distributed_by_repo": true,
+      "id": "image-part:ghidra",
+      "kind": "image-part",
+      "license_declared": "Apache-2.0 for Ghidra and most libraries; BSD-3-Clause (ANTLR, JUNG, MSV, timingframework); MIT (a reader of JSON); zlib (in the decompiler); JDOM's own, which has the words of Saxpath; XZ is in the public domain. As Ghidra's own lists say (LICENSE.txt of each module)",
+      "license_spdx": "Apache-2.0 AND BSD-3-Clause AND MIT AND Zlib AND Saxpath",
+      "name": "Ghidra 12.1.3: its own code without its pictures, and the libraries that it brings, except JavaHelp",
+      "obligation": "The texts are in /opt/decompiler/ghidra/licenses of the image. What we left out or changed stands in images/decompiler/NOTICE. No product may carry the name JDOM.",
+      "ships_in": [
+        "decompiler-image.tar"
+      ],
+      "spdx_basis": "license-file-text",
+      "status": "declared"
+    },
+    {
+      "approval_ref": null,
+      "bind": {
+        "files": [
+          {
+            "path": "images/decompiler/pins.txt",
+            "sha256": "d4f69d93abd162f5308fc6757027e4ddd7b62c4cb72d47b22e77780b36a48030"
+          },
+          {
+            "notice": true,
+            "path": "images/decompiler/NOTICE",
+            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+          }
+        ]
+      },
+      "class": "strong-copyleft",
+      "distributed_by_repo": true,
+      "id": "image-part:javahelp",
+      "kind": "image-part",
+      "license_declared": "GPL 2 with the Classpath Exception (LICENSE.txt of Ghidra's module Help)",
+      "license_spdx": "GPL-2.0-only WITH Classpath-exception-2.0",
+      "name": "JavaHelp 2.0.05, a library of Ghidra 12.1.3, unchanged",
+      "obligation": "The text and the exception are in /opt/decompiler/ghidra/licenses of the image. The exception lets our code keep its own licence. The source has to go with each copy, or an offer for it: images/decompiler/NOTICE, also in the image, names the maker's source archive with address and digest. The bundle carries neither the source nor an offer; that is the same question as for the packages of the UBI base.",
+      "ships_in": [
+        "decompiler-image.tar"
+      ],
+      "spdx_basis": "license-file-text",
+      "status": "pending-owner-decision"
+    },
+    {
+      "approval_ref": null,
+      "bind": {
+        "files": [
+          {
+            "path": "images/decompiler/pins.txt",
+            "sha256": "d4f69d93abd162f5308fc6757027e4ddd7b62c4cb72d47b22e77780b36a48030"
+          },
+          {
+            "notice": true,
+            "path": "images/decompiler/NOTICE",
+            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+          }
+        ]
+      },
+      "class": "strong-copyleft",
+      "distributed_by_repo": true,
+      "id": "image-part:temurin-java",
+      "kind": "image-part",
+      "license_declared": "GPL 2 with the Classpath Exception; the parts of others in it under licences of their own (legal/ of the archive)",
+      "license_spdx": "GPL-2.0-only WITH Classpath-exception-2.0",
+      "name": "Java 21.0.13.1+2 of Eclipse Temurin: the modules that Ghidra needs, put together by its own jlink",
+      "obligation": "The texts, the exception and the notices of the parts of others are in /opt/decompiler/jre/legal of the image. The exception lets our code keep its own licence. The source has to go with each copy, or an offer for it: images/decompiler/NOTICE, also in the image, names the maker's source archive with address and digest. The bundle carries neither the source nor an offer; that is the same question as for the packages of the UBI base.",
+      "ships_in": [
+        "decompiler-image.tar"
+      ],
+      "spdx_basis": "license-file-text",
+      "status": "pending-owner-decision"
+    },
+    {
+      "approval_ref": null,
+      "bind": {
+        "files": [
+          {
             "notice": true,
             "path": "licenses/vendored/qdrant-skills/LICENSE",
             "sha256": "210b508429e913d9de5301f90508bc2cbf5b2281de5b45e607c04d58f0f3bd8f"

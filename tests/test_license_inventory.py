@@ -465,6 +465,20 @@ def test_unrecorded_vendored_asset_and_second_chart_are_flagged(tree, capsys):
     assert "chart qdrant-9.9.9.tgz: vendored chart archive has no license record" in out
 
 
+def test_decompiler_archives_need_a_record_and_a_new_version_a_new_look(tree, capsys):
+    pins = tree / li.DECOMPILER_PINS
+    before = pins.read_text()
+    pins.write_text(before.replace("\njdk 21.", "\njdk 22."))
+    code, out = run(tree, capsys)
+    assert code == 1 and f"component:image-part:temurin-java: {li.DECOMPILER_PINS} is missing or differs" in out
+    pins.write_text(before)
+    inventory = json.loads((tree / li.INVENTORY).read_text())
+    inventory["components"] = [c for c in inventory["components"] if not c["id"].startswith("image-part:")]
+    (tree / li.INVENTORY).write_text(json.dumps(inventory))
+    code, out = run(tree, capsys)
+    assert code == 1 and "decompiler image: the archives that it is built from have no license record" in out
+
+
 @pytest.mark.parametrize("relative", ["NOTICE.qdrant-skills", "LICENSE"])
 def test_missing_or_altered_notice_file_is_flagged(tree, capsys, relative):
     (tree / relative).write_bytes((tree / relative).read_bytes() + b"\nchanged\n")
