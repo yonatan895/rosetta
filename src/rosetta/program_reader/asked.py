@@ -25,7 +25,7 @@ class Asked:
     show: str = "overview"
     section: str = ""
     offset: int = 0
-    there: str = ""  # the bytes that a dump shows at the PSW, in hexadecimal digits
+    there: str = ""  # the storage that a dump shows at this place, in hexadecimal digits
 
     def arguments(self) -> dict[str, str]:
         return {"show": self.show, **({"section": self.section} if self.section else {}),

@@ -39,6 +39,7 @@ COBOLS_ROOM = 30_000  # of all of them together
 # Language Environment Debugging Guide: DIVZERO2 fails at offset 39A, address 271FC39A, with the PSW at 271FC3A0, length 6).
 PLACE_MARKS = (">> ends at the offset: the one that failed in a program check when the PSW or a symptom dump (IEA995I) gave the offset. -> begins there: "
                "the one that failed when a CEE message or a CEEDUMP gave the offset of a program check, and in a page or segment fault (reason 10, 11, 38 to 3B).")
+DATA_AT_PSW = 6  # the line of this name in the symptom dump IEA995I begins so many bytes in front of the PSW
 NOT_UNDERSTOOD = "A COBOL compiler made it, but the reader for COBOL does not understand this program: it is told as instructions."
 FOLLOW_MAX = 320_000  # bytes of sections that one overview looks through
 SHOWN_MAX = 60  # sections and names of one list
@@ -673,7 +674,7 @@ class Text:
         return self.elsewhere(s, "\n".join([head, *out])), True
 
     def place(self, name: str, offset: int, there: bytes, before: int = 14, after: int = 5) -> str:
-        """Around an offset that a message or a dump gives. `there`: the bytes that the dump shows at the PSW."""
+        """Around an offset that a message or a dump gives. `there`: the storage that the dump shows at this place, or from DATA_AT_PSW bytes in front of it on."""
         meant = self.meant(name, offset)
         if isinstance(meant, str):
             return meant
@@ -681,10 +682,12 @@ class Text:
         told = self.told(s, lambda one: one.place(at - s.at), at - s.at)
         out = [f"Offset {at:X} of the program is {_named(s)}+{at - s.at:X}."]
         out += self.hidden([s], [s], s.at)
-        same = self.m.stands(at, there, self.instructed(s))
-        if there and same:
+        same = [self.m.stands(start, there, self.instructed(s)) for start in (at, at - DATA_AT_PSW) if start >= 0]
+        if there and same[0]:
             out.append("The bytes given stand at this place.")
-        elif there and same is None:
+        elif there and any(same):
+            out.append(f"The bytes given stand {DATA_AT_PSW} bytes in front of this place, where the line DATA AT PSW of a symptom dump begins.")
+        elif there and None in same:
             out.append("The bytes given were not compared: some of those that stand at this place are hidden.")
         elif there:
             out.append("The bytes given do NOT stand at this place: another version of the program ran, or its storage was changed; what follows may be wrong. The PSW itself holds an address, not these bytes.")

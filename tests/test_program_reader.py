@@ -88,6 +88,9 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "place", "offset": "12", "bytes_at_psw": "98EC D00C"}, (
         "Offset 12 of the program is QTSTMAIN+12.", "The bytes given stand at this place.", ">>  000C AP    D001C(4),D0020(3)",
         "D001C: at first P'0'; set by 000C.", "D0020: at first C'ABC'; set by nothing seen here.")),
+    # As the line DATA AT PSW of a symptom dump has them: from 6 bytes in front of the PSW on.
+    ({"show": "place", "offset": "12", "bytes_at_psw": "FA32C016 C01A98EC D00C07FE"}, (
+        "The bytes given stand 6 bytes in front of this place, where the line DATA AT PSW of a symptom dump begins.", ">>  000C AP ")),
     # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
     ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> begins there: the one that failed when a CEE message or a CEEDUMP gave the offset",
                                         "D001C: at first P'0'; set by 000C.")),
@@ -99,7 +102,7 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "part", "section": "QTSTTAB"}, ("\n D0000 C'TABLE OF NAMES",)),
     ({"show": "part", "section": "QTSTTAB", "offset": "30"}, ("Offset 30 is not inside section QTSTTAB, which ends before offset 30.",)),
     ({"show": "part", "section": "NOPE"}, ("has no section NOPE. Its sections: QTSTMAIN, QTSTTAB.",)),
-], ids=["overview", "place", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
+], ids=["overview", "place", "data-at-psw", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
 def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}

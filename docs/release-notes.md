@@ -4876,3 +4876,10 @@ Nothing is removed from the extension surface.
 - The planning prompt changes for every model that has `splunk_search`: run the [tool qualification](eval.md#tool-research-qualification) again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 The program tool knows the line DATA AT PSW
+
+- That line of a symptom dump begins 6 bytes in front of the PSW. Copied as it stands into `bytes_at_psw`, `zos_program_text` answered that another version
+  of the program had run. It now finds the bytes there and says so. You do nothing.
+
+Nothing is removed from the extension surface.
