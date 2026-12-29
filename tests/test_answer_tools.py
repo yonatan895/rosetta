@@ -2925,9 +2925,8 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
-    "Use the number of days that the question gives. If it gives none, use 7 for a job named, whose other runs show how "
-    "its steps usually end, and else 1 unless the question needs a longer window. If nothing is found, search again with "
-    "more days. "
+    "Use the number of days that the question gives. If it gives none, use 7 for a job named, else 1 unless the question "
+    "needs a longer window. If nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
