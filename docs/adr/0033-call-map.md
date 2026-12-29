@@ -28,7 +28,8 @@
    found behind a library that could not be searched.
 
    "Called by" counts the programs of this map, with `?` where no certain call leads there. A call that is not followed stays in the map, with the reason, and a section that was not read to
-   its end is named. A map that was cut, by a limit, the time or a refusal over FTP, reads `truncated`. A library that z/OS did not give is named at the top, and alone does not make it so.
+   its end is named. A map that was cut, by a limit, the time or a refusal over FTP, reads `truncated`. A library that z/OS did not give is named at the top, and alone does not make it so;
+   unread JCL, commands or execs that name what a step starts do.
    An alias is told with the program that it belongs to, and with the place where it is entered only where the program itself shows that (ADR-0030, decision 6).
 6. **What a program does not hold** is not guessed: DB2 tables stand in the DBRM and in DB2, so the map gives the DBRM. The run-time libraries, CICS and DB2 are named on one line and not followed. They are known by how
    their names begin. A program of the site can begin so too: the map of a step looks for it first in those libraries of the step for which the site map names sources.

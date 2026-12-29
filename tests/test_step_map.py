@@ -473,7 +473,7 @@ def test_what_was_not_searched_is_not_told_as_not_there(monkeypatch: pytest.Monk
     jcl = {f"{JCL}(JOB)": f"// JCLLIB ORDER={GONE}\n//CALC EXEC MONTHLY\n"}
     lines, there = step(jcl, site={})
     assert lines[0].startswith("No step RUN was found, and not all of QTST.JCL(JOB) is known, see below. Steps of ")
-    assert f"- not searched for it: {GONE}; the system's own" in "\n".join(part(lines, "Not resolved:")) and "not in" not in "\n".join(lines) and not there.truncated
+    assert f"- not searched for it: {GONE}; the system's own" in "\n".join(part(lines, "Not resolved:")) and "not in" not in "\n".join(lines) and there.truncated
     monkeypatch.setattr(program_map, "STEP_S", 9999)
     lines, there = step({f"{JCL}(JOB)": "//CALC EXEC MONTHLY\n", **CALLED})
     assert part(lines, "Not resolved:") == [f"- its members are not known, no time was left: {PROC}", f"- not searched for it: {PROC}: EXEC MONTHLY of QTST.JCL(JOB)"] and there.truncated
@@ -770,6 +770,22 @@ def test_a_form_that_is_not_carried_out_is_told_at_the_steps_that_it_can_change(
         lines, there = step(members, name)
         told = f"Not worked out: {line.format(job='QTST.JCL(JOB)', proc='QTST.PROC(SETS)')}; what follows may differ."
         assert (lines[1] == told) == there.truncated == bool(line) and ("Not worked out: " in lines[1]) == bool(line), lines[:2]
+
+
+def test_a_step_is_not_told_as_a_whole_when_what_names_its_program_was_not_read() -> None:
+    """Commands, an exec, a procedure or a symbol. A library for programs that z/OS did not give alone does not cut the map, nor does an exec that is not there or commands that start nothing.
+    The list of steps names an exec and does not look for it."""
+    tso = "//RUN EXEC PGM=IKJEFT01\n//SYSTSIN DD "
+    both, step_only, neither = ("RUN", ""), ("RUN",), ()
+    for text, cut in (
+        (f"{tso}DSN=&&CARDS,DISP=(OLD,DELETE)\n", both), (f"{tso}DSN={JCL}(GONE),DISP=SHR\n", both), (f"{tso}DSN=QTST.CARDS,DISP=SHR\n", both),
+        (f"{tso}*\n LISTDS 'QTST.IN'\n// DD DSN={JCL}(GONE),DISP=SHR\n", both), ("//RUN EXEC PGM=IKJEFT01,PARMDD=IN\n//IN DD *\n%QTSTX\n", both),
+        ("//RUN EXEC PGM=&NAME\n", both), ("//RUN EXEC PGM=DFSRRC00,PARM='DLI,&NAME,QTSTP'\n", both), ("//RUN EXEC GONE\n", both), ("// INCLUDE MEMBER=GONE\n", both),
+        (f"{tso}*\n EX 'QTST.GONE(QTSTX)'\n", step_only), ("//RUN EXEC PGM=IRXJCL,PARM=QTSTX\n//SYSEXEC DD DSN=QTST.GONE,DISP=SHR\n", step_only),
+        (f"{tso}*\n EX '{JCL}(NONE)'\n", neither), (f"{tso}*\n LISTDS 'QTST.IN'\n", neither), (f"{tso}DUMMY\n", neither), ("//RUN EXEC PGM=QTSTA\n//STEPLIB DD DSN=QTST.GONE,DISP=SHR\n", neither)):
+        for wanted in ("RUN", ""):
+            lines, there = step({f"{JCL}(JOB)": text + "//TWO EXEC PGM=QTSTB\n"}, wanted)
+            assert there.truncated == (wanted in cut), (text, wanted, lines)
 
 
 def test_what_changes_nothing_of_a_step_puts_no_doubt_on_it() -> None:

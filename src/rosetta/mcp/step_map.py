@@ -141,6 +141,11 @@ class Run:
     why: str = ""  # nothing of it can be looked for
     odd: str = ""  # as it stands, for its form is not carried out here: it can start a program, or change what the others find
 
+    @property
+    def unknown(self) -> bool:
+        """What it starts is not known, so the step is not told as a whole. That commands which were all read start nothing is known."""
+        return self.why not in ("", NO_PROGRAM)
+
 
 TSO: Final = frozenset(["IKJEFT01", "IKJEFT1A", "IKJEFT1B"])
 IMS: Final = "DFSRRC00"
@@ -576,6 +581,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
         if value.why:
             gaps.left(value.why, operand + value.text)
     if called:
+        gaps.cut = True
         return [*head(), *_facts_of(site), *gaps.told()]
 
     def places(them: Iterable[jcl.Told]) -> list[_Library]:
@@ -590,7 +596,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
         about = run.how + (f", {run.said}" if run.said else "")
         if run.why:
             tree.rows.append((run.program or run.exec or "(no name)", "not followed", about))
-            gaps.left(run.why, run.program or run.exec or run.how)
+            (gaps.short if run.unknown else gaps.left)(run.why, run.program or run.exec or run.how)
             continue
         unless: Mapping[str, str] = {}
         if run.program:
@@ -630,7 +636,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
         tree.rows.append((f"{kind} {run.exec}", "not found", about))
         searched = [library.name for library in execs if library.name not in sought.unless]
         whys = [NO_COMMAND if run.program else "", "" if execs else NO_EXECS.format(names=" or ".join(behind)), _missing(searched, unless, NO_EXEC)]
-        gaps.left("; ".join(filter(None, whys)), run.exec)
+        (gaps.short if unless else gaps.left)("; ".join(filter(None, whys)), run.exec)  # what an exec that was not read starts is not known
         if run.program:  # neither a command of TSO nor one of the libraries that were searched
             odd.append(jcl.not_carried(f"{run.exec} {run.said}".strip(), run.how.removeprefix("command ")))
     of_sources, used = list[Row](), dict[str, list[str]]()
@@ -670,9 +676,11 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
     chosen = next(filter(None, fits), []) if step else them
     if len(chosen) == 1:
         return _of_step(reading, target, chosen[0])
+    gaps.cut |= bool(gaps.open)  # more steps can stand in what was not read
     rows: list[Row] = []
     for one in chosen or them:
         runs = runs_of(one, reading.text)
+        gaps.cut |= any(run.unknown for run in runs)
         doubts = [*one.doubts, *(jcl.not_carried(run.odd, run.how) for run in runs if run.odd)]
         for doubt in doubts:
             gaps.short(doubt, one.path)
