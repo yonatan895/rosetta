@@ -925,7 +925,8 @@ def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str
     for out in (bridge.job_status(_jes(fake), job_id=asked), bridge.jes_spool_read(_jes(fake), asked, "2")):
         assert _said(out).startswith("invalid_params:") and fake.commands == []
     # A started task of the same number is not the job.
-    assert _status_of(task, job_id="JOB00123")[0].endswith(bridge.JOBS_NONE_LINE)
+    # A name can have the form of a number, so that no number was found says nothing of such a job.
+    assert _status_of(task, job_id="JOB00123")[0].endswith(f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NUMBER_LINE}")
     fake.jes_lines = [_JES_HEAD, *task]
     assert _said(bridge.jes_spool_read(_jes(fake), "JOB00123", "2")).startswith("not_found:")
 

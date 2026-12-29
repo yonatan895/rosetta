@@ -342,7 +342,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 - The line of a fixed Splunk search tells the model to use one day unless the question needs more, and to search again
   with more days when nothing is found (2026-12-22). The only number shown was the longest window, which invited a search of all of it. It is advice: code fills in nothing.
 - For a job that is named it says 7 days (accepted by the maintainer 2026-12-29). In a test with 30 invented failures one day often missed the run
-  asked about, the further searches used up the limit, and nothing showed how the job usually ends.
+  asked about, the further searches used up the limit, and nothing showed how the job usually ends. A number of days in the question comes first.
 
 **Refused.** *A client that offers whatever a server lists:* a change of the server would widen the list. *SPL written
 by the model* (ADR-0015 D2). *Showing the model the site's list of data sets:* it turns a read by exact name into a
@@ -358,8 +358,10 @@ z/OS call of D2.
   A list longer than `TOOL_RESEARCH_LISTING_ROWS` (50) is cut and stated as `truncated`. It replaces D3's "member
   listing stays excluded".
 - **`job_status` and `jes_spool_read`** (proposed). Whether a job ended, and with which code, stands in its status and
-  log. A job is read only when its id, or its name and the owner if one is given, stand in the question, an excerpt or a read of this turn.
-  A job id inside a read passes that check, and two short names are often ordinary words, so the bridge's own lists or
+  log. A job is read only when its id stands in the question, an excerpt or a read of this turn. Its name, and the owner if one is given,
+  must stand in the user's messages, a read of this turn or the site map. An excerpt gives a manual's example, and its lookup
+  answered that no such job was found, about a job nobody had asked for. This asks where a name comes from, not which it is.
+- **What guards the jobs.** A job id inside a read passes that check, and two short names are often ordinary words, so the bridge's own lists or
   the security product are the guard.
 - **`dataset_list`** (2026-12-24). Without it the planner could only guess whole names. While the security product
   decides, the first qualifier must stand in the question, an excerpt, an observation or a name that the site gives; the

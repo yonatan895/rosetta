@@ -809,14 +809,14 @@ def held_text(
     ]
 
 
-def job_named(read: SourceRead, held: Sequence[str]) -> bool:
-    """Whether every name a job tool sends to the bridge (the job id, or the job name and
-    owner) stands as a whole word, in any case, in `held` (`held_text`): a job tool reads only
-    a job named in the query, an excerpt or an observation (ADR-0017 D3 as proposed 2026-12-20).
-    A name the model wrote from nowhere is refused before any call."""
+def job_named(read: SourceRead, held: Sequence[str], names: NamingTexts) -> bool:
+    """Whether every name a job tool sends to the bridge stands as a whole word, in any case, in a text of the turn
+    (ADR-0017 D3 as proposed 2026-12-20): the job id in `held` (`held_text`), the job name and the owner in `names`,
+    the texts of the user, the reads and the site map without the excerpts, whose names are a manual's examples.
+    It asks where a name comes from and not which it is; any other is refused before any call."""
     return all(
         any(re.search(rf"(?<![{_NAME_EDGE}]){re.escape(name)}(?![{_NAME_EDGE}])", text,
-                      re.IGNORECASE | re.ASCII) for text in held)
+                      re.IGNORECASE | re.ASCII) for text in (held if key == "job_id" else names.all()))
         for key, name in read.sent.items() if key in ("job_id", "job_name", "owner")
     )
 
@@ -847,8 +847,8 @@ _READ_BEFORE_RE: Final = re.compile(r"(?:- GitLab \w+ )?project=(\S+)")
 @dataclass(frozen=True, slots=True)
 class NamingTexts:
     """The texts in which the path of a GitLab project counts as named, the one list for a chat, an investigation
-    and a goal: a field for each kind, and none for a word of the model. Its requests, notes, files and replies
-    name nothing, also where a line of ours repeats them."""
+    and a goal, and without the passages a job's name (`job_named`): a field for each kind, and none for a word of the
+    model. Its requests, notes, files and replies name nothing, also where a line of ours repeats them."""
 
     users: Sequence[str]  # what the user typed
     sources: Iterable[str] = ()  # passages of the manuals, and of each read the lines of its source (`own_text`)
@@ -1811,7 +1811,9 @@ async def run_tool_research(
                 else:
                     tool, source = checked.tool, SOURCE_TOOLS[checked.tool]
                     before = [name for on, name in map(split_system, earlier_names if listed_earlier else ()) if on == system]
-                    unnamed = (tool in JOB_TOOLS and not job_named(checked, holding)) or (
+                    unnamed = (tool in JOB_TOOLS and not job_named(checked, holding, NamingTexts(
+                        [*said, *searched], [obs.own_text for obs in observations],
+                        guide.map_section(observations) if guide is not None else ""))) or (
                         unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
                     checked = checked.on(system)
                     if LIST_PROJECTS in catalogue and "project" in checked.sent and not project_named(checked, NamingTexts(
