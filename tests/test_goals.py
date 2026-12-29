@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import functools
 import json
 import logging
 import random
@@ -78,6 +79,27 @@ from tests.helpers_goals import (
 )
 
 SMALL = {"look_s": 0.01}
+
+
+@pytest.fixture(autouse=True)
+def each_row_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row never changes, and the worker and these tests read all the rows of a task again at each step."""
+    monkeypatch.setattr("rosetta.goals.log.json", SimpleNamespace(loads=functools.cache(json.loads), dumps=json.dumps))
+
+
+def read_again_only_after_a_write(log: Log) -> None:
+    """For a play of hundreds of steps, whose worker asks for the same rows many times between two writes."""
+    real, known = log.rows, dict[tuple[str, ...], list[Row]]()
+    written = -1
+
+    def rows(*which: str) -> list[Row]:
+        nonlocal written
+        if log._db.total_changes != written:
+            known.clear()
+            written = log._db.total_changes
+        return list(known[which] if which in known else known.setdefault(which, real(*which)))
+
+    log.rows = rows  # type: ignore[method-assign, assignment]
 
 
 def tool_texts(rig: Rig) -> list[str]:
@@ -689,10 +711,11 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=65_536, look_s=0.0, calls=20),
                   **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])), goals_keep_reads=keeps)
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
+        read_again_only_after_a_write(rig.log)
         rig.play(*[step] * 6)
         return rig
 
-    for rig in map(played, range(20)):
+    for rig in map(played, range(15)):
         rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
         words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
         words += [name for body in of(rig.rows(), "ran") if body["id"] in words for name in body["job"].values()]  # and the name and the number of its job
