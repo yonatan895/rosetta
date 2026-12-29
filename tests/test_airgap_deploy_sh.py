@@ -5070,6 +5070,12 @@ def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
     assert "openshift-service-ca.crt" in calls
     assert "Namespace service CA readable (PEM bundle)" in validated.stdout
     _assert_validate_left_no_trace(tree)
+    # A provider with a public CA is allowed, so a missing CA is a warning, and with the file nothing is said.
+    from scripts.airgap.config_tool import check_config
+
+    said = [line for line in validated.stderr.splitlines() if "nobody can sign in" in line]
+    assert len(said) == 1 and said[0].startswith("WARNING: config check: OPENWEBUI_IDP_CA_FILE is empty"), validated.stderr
+    assert not [line for line in check_config({**dict(OWUI_ENV), "OPENWEBUI_IDP_CA_FILE": "ca.pem"})[1] if "sign in" in line]
 
 
 # --- Tool-directed research (ADR-0017 D10): default off ---

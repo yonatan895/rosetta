@@ -72,15 +72,21 @@ def _in_image(image, *args, mounts=(), env=(), timeout=240):
 
 
 TLS_PROBE = """
-import asyncio, ssl, threading, http.server
+import asyncio, os, ssl, subprocess, sys, threading, http.server
 import httpx, aiohttp
-srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
-srv.RequestHandlerClass.do_GET = lambda h: (h.send_response(200), h.end_headers())
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+srv.RequestHandlerClass.do_GET = lambda h: (h.send_response(404 if h.path == "/gone" else 200), h.end_headers(),
+                                            h.wfile.write(b'{"authorization_endpoint": "x"}' if h.path == "/idp" else b"<html>"))
 srv.RequestHandlerClass.log_message = lambda *a: None
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/probe/leaf.crt", "/probe/leaf.key")
 srv.socket = c.wrap_socket(srv.socket, server_side=True)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 url = f"https://localhost:{srv.server_address[1]}/"
+for page in ("idp", "gone", "html"):
+    with open("/probe/signin_check.py") as program:
+        done = subprocess.run([sys.executable, "-I", "-"], stdin=program, capture_output=True, text=True,
+                              env={**os.environ, "OPENID_PROVIDER_URL": url + page})
+    print("sign-in", page, done.returncode, done.stdout + done.stderr.strip(), flush=True)
 async def main():
     async with httpx.AsyncClient() as h:
         print("httpx", (await h.get(url)).status_code)
@@ -93,7 +99,7 @@ asyncio.run(main())
 
 def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_work(tmp_path):
     # Runs as the init step does (read-only root, arbitrary UID, no network); httpx serves
-    # sign-in and aiohttp token refresh, so both must trust the IdP CA.
+    # sign-in and aiohttp token refresh, so both must trust the IdP CA. The sign-in check of prove.sh says the same.
     image = _owui_image()
     ca_dir, trust, probe = tmp_path / "idp-ca", tmp_path / "trust", tmp_path / "probe"
     for d in (ca_dir, trust, probe):
@@ -123,14 +129,19 @@ def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_wor
                     "-extfile", str(probe / "ext.cnf"), "-out", str(probe / "leaf.crt")],
                    check=True, capture_output=True)
     (probe / "probe.py").write_text(TLS_PROBE)
+    (probe / "signin_check.py").write_bytes((REPO / "scripts/airgap/signin_check.py").read_bytes())
     for f in probe.iterdir():
         f.chmod(0o644)
     trusted = _in_image(image, "-I", "/probe/probe.py",
                         mounts=[(probe, "/probe", "ro"), (trust, "/etc/rosetta/ca-trust", "ro")],
                         env=["SSL_CERT_FILE=/etc/rosetta/ca-trust/ca-bundle.crt"])
-    assert trusted.stdout.split() == ["httpx", "200", "aiohttp", "200"], trusted.stderr[-400:]
+    said = trusted.stdout.splitlines()
+    assert said[0] == "sign-in idp 0 " and said[3:] == ["httpx 200", "aiohttp 200"], trusted.stdout + trusted.stderr[-400:]
+    assert said[1].startswith("sign-in gone 1 FAIL: ") and "answers with HTTP 404" in said[1]
+    assert said[2].startswith("sign-in html 1 FAIL: ") and "is not the discovery page" in said[2]
     untrusted = _in_image(image, "-I", "/probe/probe.py", mounts=[(probe, "/probe", "ro")])
     assert untrusted.returncode != 0 and "httpx 200" not in untrusted.stdout
+    assert untrusted.stdout.startswith("sign-in idp 1 FAIL: ") and "Set OPENWEBUI_IDP_CA_FILE" in untrusted.stdout
 
 
 ROLE_PROBE = """

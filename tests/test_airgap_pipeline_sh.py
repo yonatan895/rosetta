@@ -684,7 +684,8 @@ def test_every_stage_runs_to_its_end_with_a_models_file(pipe_tree):
     """Through Task, which exports every operator key: a stage then inherits the settings that the pipeline took from
     the file, and reads the file itself. The other launchers read it with the same lines of common.sh."""
     task = _task_tree(pipe_tree)
-    site = {**SITE, **PEERS, **_site_with_every_mode(pipe_tree), **_write_models_file(pipe_tree)}
+    site = {**SITE, **PEERS, **_site_with_every_mode(pipe_tree), **_write_models_file(pipe_tree),
+            "OPENWEBUI_IDP_CA_FILE": str(REPO / "scripts/ci/chart-options/ca.pem")}
     r = _run_task(pipe_tree, task, "--silent", "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=site)
     assert r.returncode == 0, r.stderr
     _in_order(r.stdout, "SUCCESS: Pre-flight validation passed (dry-run mode).", "Loaded 5 images into",
