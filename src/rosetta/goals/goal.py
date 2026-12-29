@@ -23,6 +23,7 @@ from rosetta.coding_loop.agreement import (
     checksum,
     given_in,
 )
+from rosetta.coding_loop.answer import Cut
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.coding_loop.proposal import written
 from rosetta.coding_loop.run_ids import new_run
@@ -426,8 +427,8 @@ class Goal:
         heard = [said, *([texts.USER_SHOWS.format(tests=tests_text(shown))] if shown else []), *([texts.SITE_SAYS.format(reads=site)] if site else [])]
         try:
             return await self.second(titles, "\n\n".join(heard), with_tests)
-        except NotUsable:  # why is not told, because its words could hold something of a test that is held back
-            refusal = texts.NO_SECOND.format(start=draft.start)
+        except (NotUsable, Cut) as fault:  # why is not told, because its words could hold something of a test that is held back
+            refusal = texts.SECOND_CUT if isinstance(fault, Cut) else texts.NO_SECOND.format(start=draft.start)
             if not theirs and all(test.shown for test in users) and not any(body["content"] == refusal for body in of(rows, "message")):
                 raise Refused(refusal) from None
             return with_tests(theirs, one_new=False)  # and the page says so where no test is new to the model

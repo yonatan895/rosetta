@@ -116,6 +116,8 @@ NO_SECOND: Final = ("Not planned: a second writer, who knows the user's words an
                     "be held back. Read what the site says of results and errors, or ask the user exactly what the input and the output are, and "
                     "for an example of both; expect different results in your own tests of {start}; then plan again. Where there is no other "
                     "case, as for programs without input, plan the same again, and the user is told.")
+SECOND_CUT: Final = ("Not planned: a second writer adds tests that are held back from you, and its answers were cut before it had written one. That is no fault of "
+                     "your plan. Plan the same again: then it is asked anew. If it is cut again, the plan stands without its tests, and the user is told.")
 # Begins each answer to a call that was made before, and `go` counts them.
 SAME: Final = "Not made again, because nothing has changed since you asked for the very same."
 SAME_PLAN: Final = f"{SAME} It is the plan {{code}}, which stands. Write its files, try them, and hand in."
@@ -370,6 +372,9 @@ YOUR_TEST: Final = ("A test of your own, held back from the model, shows most: w
                     "above, with `, held back` behind its name.")
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the case by itself or read it. Programs made only to pass them "
                   "would pass, so read or try them yourself before you use them.")
+SECOND_WAS_CUT: Final = ("Answers of the second call of a model, which writes tests that are held back, were cut before they held one. At the length limit, which "
+                         "counts what the model thinks too, the operators can give it more room with `LLM_THINKING_RESERVE_TOKENS_COMPLEX`, up to 15 percent "
+                         "of the window of a task (`LLM_GOAL_WINDOW_TOKENS`).")
 SHOWN_BY: Final = "**What it rests on.** Lines with the words that the model named. Nobody checked that they mean this case, release or system."
 FOUND_NOWHERE: Final = 'the model named "{text}", which stands nowhere in what was read'
 HIDDEN_SOURCE: Final = "from a source that you may not read"
