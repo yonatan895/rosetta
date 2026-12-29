@@ -27,17 +27,27 @@ from rosetta.program_reader.text import MAKERS, Text, first, maker
 
 MAKERS_OF_C: Final = frozenset(product for product, name in MAKERS.items() if "C/" in name)
 CAN_BE_HAD: Final = "A C compiler made at least a part of it: show c gives its functions as C, one for each request."
-NO_C: Final = "There is no C of {name}: {why}."
+NO_C: Final = "There is no C of {name}: the records of {of} name no C compiler, but {makers}."
+NOT_RECORDED: Final = " What made {sections} is not recorded: show c with an offset in it tries it."
 NOT_SPLIT: Final = "The sections of {name} are not known here. Ask with function, or with an offset from the start of the program and no section."
+# What stands behind "Compiler:". A record that is missing, or names a product that is not known here, is no proof against C.
 NOT_SAID: Final = "not named in it, so it may be no C program at all"
+NOT_KNOWN: Final = "{makers}, of which none is a C compiler that is known here, so it may be no C program at all"
+OTHERS: Final = "; its records also name {makers}"
 _TOLD: Final = 5  # makers of one list
 _REMARKS: Final = 8  # the origin records with the texts of IDENTIFY
-# A compiler's record in a program object: the product, its version and release packed, the day packed as YYYYDDD.
-_MADE: Final = re.compile(b"|".join(re.escape(product.encode("cp037")) for product in MAKERS))
+# A compiler's record in a program object: the product with blanks up to 10, its version and release packed, the day packed as YYYYDDDF.
+_MADE: Final = re.compile(rb"(?=([\xf0-\xf9]{3}[\xf0-\xf9\xc1-\xe9\x60\x40]{7}[\x00-\x99]{2}[\x19\x20][\x00-\x99][\x00-\x36][\x0f-\x9f]))")
+_BINDER: Final = "5695PMB"  # writes a record too
+_ASSEMBLERS: Final = frozenset(product for product, name in MAKERS.items() if "ssembler" in name)
+
+
+def _product(said: str) -> str:
+    return said.split(" ")[0].replace("-", "")[:7]
 
 
 def is_c(said: str) -> bool:
-    return said.split(" ")[0].replace("-", "")[:7] in MAKERS_OF_C
+    return _product(said) in MAKERS_OF_C
 
 
 def in_c(section: Section) -> bool:
@@ -45,9 +55,10 @@ def in_c(section: Section) -> bool:
 
 
 def makers_in(data: bytes) -> list[str]:
-    """The compilers named in a program object that is not read, each once."""
-    found = (data[one.start() : one.start() + 16] for one in _MADE.finditer(data))
-    return [*dict.fromkeys(f"{ebcdic(row[:10]).rstrip()} version {row[10:11].hex()}.{row[11:12].hex()}" for row in found if row[15:16].hex()[1:] == "f")]
+    """The compilers named in a program object that is not read, each once, also those that are not known here."""
+    found = [one[1] for one in _MADE.finditer(data) if one[1][10:15].hex().isdecimal() and one[1][15] & 0x0F == 0x0F]
+    said = dict.fromkeys(f"{ebcdic(row[:10]).rstrip()} version {row[10:11].hex()}.{row[11:12].hex()}" for row in found)
+    return [one for one in said if _product(one) != _BINDER]
 
 
 def order(data: bytes, program: Text, name: str, section: str, offset: int, function: str) -> dict[str, Any]:
@@ -55,27 +66,39 @@ def order(data: bytes, program: Text, name: str, section: str, offset: int, func
     m, meant = program.m, program.meant(section, offset) if section or offset else None
     if isinstance(meant, str):
         return {"text": meant, "whole": True}
-    sections = [meant[0]] if meant else [*m.sections.values()]
-    return _sent(name, f"section {sections[0].name or 'at this place'}" if meant else "it", [said for one in sections for said in one.compilers],
-                 masked_member(data, m), data, function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True)
+    sections = [meant[0]] if meant else [one for one in m.sections.values() if one.length]
+    compilers = [said for one in sections for said in one.compilers]
+    if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers):
+        text = NO_C.format(name=name, of=f"section {sections[0].name or 'at this place'}" if meant else "the program", makers=first(others, _TOLD))
+        silent = [f"{one.name or 'the section'} at {one.at:X}" for one in sections if not one.compilers]
+        return {"text": text + (NOT_RECORDED.format(sections=first(silent, _TOLD)) if silent else ""), "whole": True}
+    return _sent(compilers, masked_member(data, m), data, function, at=meant[0].at + meant[1] if meant else None, what=m.what, hidden=[*_runs(sorted(m.hidden))], read=True)
 
 
 def order_unread(data: bytes, name: str, section: str, offset: int, function: str) -> dict[str, Any]:
     """The same of a program object that this package refuses."""
     if section:
         return {"text": NOT_SPLIT.format(name=name), "whole": True}
+    compilers = makers_in(data)
+    # Its sections are not known, so an assembler's record can be that of a part that every C program has.
+    if (others := _others(compilers)) and all(_product(said) in MAKERS for said in compilers) and any(_product(said) not in _ASSEMBLERS for said in compilers):
+        return {"text": NO_C.format(name=name, of="the program", makers=first(others, _TOLD)), "whole": True}
     values = _secrets(data)[1] | _secrets(data, IN_ASCII)[1]
-    return _sent(name, "it", makers_in(data), _masked(data, values), data, function, at=offset or None, what=f"a program object (format {data[12]})", hidden=[], read=False)
+    return _sent(compilers, _masked(data, values), data, function, at=offset or None, what=f"a program object (format {data[12]})", hidden=[], read=False)
 
 
-def _sent(name: str, of: str, compilers: Iterable[str], member: bytes, data: bytes, function: str, **more: Any) -> dict[str, Any]:
-    """A program whose records name compilers, and none of C, is not sent: the decompiler cannot tell what made it."""
+def _others(compilers: Iterable[str]) -> list[str]:
+    """The compilers of a program that names none of C: the decompiler cannot tell what made a program."""
     made = [*dict.fromkeys(compilers)]
-    mine = [maker(said) for said in made if is_c(said)]
-    if made and not mine:
-        return {"text": NO_C.format(name=name, why=f"no C compiler made {of}, but {first([maker(said) for said in made], _TOLD)}"), "whole": True}
-    return {"text": "", "whole": True, "c": {"member": base64.b64encode(member).decode("ascii"), "function": function, "masked": member != data,
-                                           "makers": first(mine, _TOLD) or NOT_SAID, **more}}
+    return [] if any(map(is_c, made)) else [*map(maker, made)]
+
+
+def _sent(compilers: Iterable[str], member: bytes, data: bytes, function: str, **more: Any) -> dict[str, Any]:
+    made = [*dict.fromkeys(compilers)]
+    mine, others = ([maker(said) for said in made if is_c(said) is c] for c in (True, False))
+    makers = first(mine, _TOLD) + (OTHERS.format(makers=first(others, _TOLD)) if others else "") if mine else \
+        NOT_KNOWN.format(makers=first(others, _TOLD)) if others else NOT_SAID
+    return {"text": "", "whole": True, "c": {"member": base64.b64encode(member).decode("ascii"), "function": function, "masked": member != data, "makers": makers, **more}}
 
 
 def _runs(places: list[int]) -> Iterator[tuple[int, int]]:

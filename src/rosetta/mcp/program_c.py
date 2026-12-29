@@ -25,6 +25,7 @@ ANSWER_MAX: Final = 4 << 20  # bytes of the service's answer
 WAIT_MAX_S: Final = 60  # that the service takes for its own wait
 MARGIN_S: Final = 2.0  # of the call's time, for the way there and back
 FUNCTIONS_MAX: Final = 60  # of one list
+NAME_MAX: Final = 128  # a request takes no longer one
 MARKS_MAX: Final = 3  # of the marks at a function, which are much alike
 # Requests that wait for the service at one time. Each holds a thread of the connector, and the other reads need theirs.
 WAITING: Final = threading.BoundedSemaphore(3)
@@ -44,18 +45,20 @@ MARKED: Final = "Marked as doubtful by the decompiler, {count} in all: {marks}."
 HIDDEN: Final = "{count} bytes of this function are hidden as possible secrets, so its C can be wrong there."
 ASTERISKS: Final = "Asterisks can stand for bytes that are hidden as possible secrets."
 CUT: Final = "This is not everything: the C is longer than can be shown, or the program was not worked out whole."
-COUNTS: Final = "Functions of C found in the program: {total}; {counts}{so_far}."
+COUNTS: Final = "Functions found in the program: {total}; {counts}{so_far}."
+FIRST_OF: Final = "of the first {count}, "
+SAME_NAME: Final = "{count} functions of the program have this name, and this is one of them. show c with an offset gives another, show c alone lists them."
 LIST: Final = "Ask for one of them with show c and its name as function, or an offset inside it (offset, bytes, check, name):"
 MORE: Final = "and {count} more"
-RUNNING: Final = ("The C of {target} is not ready: the decompiler is still at work on it after {seconds} seconds and goes on. The same request some minutes later "
-                  "brings it.")
+RUNNING: Final = ("The C of {target} is not ready after {seconds} seconds. The decompiler goes on, or takes it up behind another program. Send the same request again "
+                  "some minutes later.")
 NONE: Final = "There is no C of {target}: {why}."
 INSTEAD: Final = " show place and part give its instructions."
 WHY: Final[Mapping[str, str]] = {
     "not_c": "the decompiler found no function in it",
     "damaged": "the decompiler could not work with it, because the program is damaged or because the decompiler failed on it",
-    "too_large": "it is too large for the decompiler",
-    "timeout": "the decompiler did not finish it in the time that it has for one program",
+    "too_large": "it is too large for the decompiler, or needs more storage there than one program may take",
+    "timeout": "the decompiler did not finish it in the time that one program and one function have",
     "busy": "the decompiler is at work for others; the same request some minutes later may bring it",
     "not_found": "the decompiler knows no function of this name or at this place; show c without either lists them",
 }
@@ -136,15 +139,18 @@ def _in_words(asked: Masked, said: Mapping[str, Any], room: int) -> tuple[str, b
     order, one, functions = asked.order, said["function"], said["functions"]
     out = [HEAD.format(target=asked.target, what=order["what"], makers=order["makers"])]
     counted = Counter(str(f["verdict"]) for f in functions)
-    total = COUNTS.format(total=int(said["functions_total"]), counts=", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
+    in_all = int(said["functions_total"])
+    total = COUNTS.format(total=in_all, counts=(FIRST_OF.format(count=len(functions)) if len(functions) < in_all else "") + ", ".join(f"{counted[verdict]} {words}" for verdict, words in WORDS.items()),
                           so_far="" if said["state"] == "done" else " so far, and not all have been looked at yet")
     notes = [MODE] if said["mode_assumed"] is True else []
     if one is None:
-        lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'])}" for f in functions[:FUNCTIONS_MAX]]
-        more = [MORE.format(count=int(said["functions_total"]) - len(lines))] if len(functions) > len(lines) else []
+        lines = [f"{int(f['offset'], 16):>6X} {int(f['length']):>6} {WORDS[f['verdict']]}, {_word(f['name'], NAME_MAX)}" for f in functions[:FUNCTIONS_MAX]]
+        more = [MORE.format(count=in_all - len(lines))] if in_all > len(lines) else []
         return "\n".join([*out, *notes, total, LIST, *lines, *more]), bool(more) or said["truncated"] is True
     begin, length, line, text = int(one["offset"], 16), int(one["length"]), int(one["line"]), str(one["text"])
-    out.append(f"Function {_word(one['name'])}, {length} bytes from offset {begin:X} on.")
+    out.append(f"Function {_word(one['name'], NAME_MAX)}, {length} bytes from offset {begin:X} on.")
+    if order["function"] and (count := sum(f["name"] == one["name"] for f in functions)) > 1:
+        out.append(SAME_NAME.format(count=count))
     out.append(VERDICTS[one["verdict"]].format(why=f": {why}" if (why := _word(one["why"], 200)) else ""))
     if 0 < line <= len(lines := text.split("\n")) and one["verdict"] == "differs":
         out.append(AT_LINE.format(line=line, text=_word(lines[line - 1], 160)))

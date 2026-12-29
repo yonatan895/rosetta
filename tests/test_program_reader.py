@@ -1242,17 +1242,40 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     assert "was not read: it is a program object of format 4" in overview and "show c gives its functions as C" in overview
 
 
-@pytest.mark.parametrize(("asked", "why"), [
-    ({}, "no C compiler made it, but High Level Assembler (569623400 version 02.04"), ({"section": "QTSTMAIN"}, "no C compiler made section QTSTMAIN, but High"),
-    ({"section": "NONE"}, "This program has no section NONE."),
-])
-def test_what_no_c_compiler_made_is_not_sent(asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
-    text, result, _ = _call(_made_by("569623400", 1) + failing_program(), over=decompiler.over, show="c", **asked)
+def _named(*products: str) -> bytes:
+    """A program object of a format that is not read, with the record of each compiler, and the binder's own."""
+    return _FORMAT_4 + b"".join(ebcdic(one.ljust(10)) + bytes.fromhex("0204 2026001F") for one in ("5695PMB01", *products))
+
+
+@pytest.mark.parametrize(("data", "asked", "why"), [
+    (_made_by("569623400", 1) + failing_program(), {}, "name no C compiler, but High Level Assembler (569623400 version 02.04, 2024 day 001). What made QTSTTAB at 3A is not recorded: show c"),
+    (_made_by("569623400", 1) + failing_program(), {"section": "QTSTMAIN"}, "the records of section QTSTMAIN name no C compiler, but High"),
+    (failing_program(), {"section": "NONE"}, "This program has no section NONE."),
+    (_named("569623400", "5655EC6"), {}, "the records of the program name no C compiler, but High Level Assembler (569623400 version 02.04), Enterprise COBOL 6"),
+], ids=["program", "section", "no-section", "cobol-not-read"])
+def test_what_no_c_compiler_made_is_not_sent(data: bytes, asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
+    text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", **asked)
     assert why in text and not result["isError"] and decompiler.seen == []
 
 
+@pytest.mark.parametrize(("data", "said"), [
+    (_made_by("569623400", 1) + failing_program(), "Compiler: not named in it, so it may be"),
+    (_made_by("569623400", 2) + _made_by("5655ZZZ", 1) + failing_program(), "Compiler: 5655ZZZ version 02.04, 2024 day 001, of which none is a C compiler that is known here"),
+    (_named("569623400"), "Compiler: High Level Assembler (569623400 version 02.04), of which none"),  # every C program has such a part
+    (_named("569623400", "5655ZZZ"), "5655ZZZ version 02.04, of which none"),
+    (_named("569623400", "5650ZOS"), "(5650ZOS version 02.04); its records also name High Level"),
+], ids=["no-record", "product-not-known", "assembler-alone-not-read", "product-not-known-not-read", "both-not-read"])
+def test_a_compiler_that_is_not_known_is_no_proof_against_c(data: bytes, said: str, decompiler: SimpleNamespace) -> None:
+    status, answer = _c_answer()
+    decompiler.reply = status, {**answer, "functions": answer["functions"] * 2, "functions_total": 3000, "function": _function(name="f0", marks=[], text="x")}
+    text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c",
+                       **({"function": "f0"} if data.startswith(_FORMAT_4) else {"offset": "3C"} if "not named" in said else {"offset": "1"}))
+    assert said in text and "program: 3000; of the first 2, 0 no difference" in text and len(decompiler.seen) == 1
+    assert ("2 functions of the program have this name" in text) is data.startswith(_FORMAT_4)
+
+
 @pytest.mark.parametrize(("reply", "said"), [
-    ((202, {"state": "running", "phase": "analysis", "seconds": 3}), "is not ready: the decompiler is still at work on it after 1 seconds"),
+    ((202, {"state": "running", "phase": "analysis", "seconds": 3}), "is not ready after 1 seconds. The decompiler goes on, or takes it up behind another"),
     *(((422, {"error": code}), why) for code, why in program_c.WHY.items()),
     ((401, {"error": "SECRET WORDS"}), program_c.NO_ANSWER), ((200, b"[]"), program_c.NO_ANSWER), ((200, {"functions": 7}), program_c.NO_ANSWER),
     ((200, json.dumps(_c_answer()[1]).encode() + b" " * program_c.ANSWER_MAX), program_c.NO_ANSWER), (None, program_c.NO_ANSWER),
@@ -1279,8 +1302,10 @@ def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNam
     assert read is not None and live_state.longer_wait(read) == 45.0 and dict(read.sent) == asked
     assert not copies.keeps(TOOL, asked) and copies.keeps(TOOL, {**asked, "show": "part"})  # its check may go on
     words = [live_state.ZosProgram.of(on[TOOL].check({**asked, **more}, (), {}), live_state.LiveResult("live", texts=("x",), acquired_at=_AT)).ledger_line()  # type: ignore[arg-type]
-             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"})]
-    assert [line.partition("): ")[2].partition(" read")[0] for line in words] == ["program as C of report", "program as C at QTSTMAIN 1A"]
+             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"}, {"function": "Options::operator new(unsigned long)"})]
+    assert [line.partition("): ")[2].partition(" read")[0] for line in words] == [
+        "program as C of report", "program as C at QTSTMAIN 1A", "program as C of Options::operator new(unsigned long)"]
+    assert on[TOOL].check({**asked, "function": "f read from z/OS"}, (), {}) is None
     assert all(parse_line(line) == EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", "complete", _AT) for line in words)
 
 

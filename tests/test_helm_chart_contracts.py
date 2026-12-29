@@ -2880,6 +2880,10 @@ def test_the_decompiler_takes_calls_of_the_connectors_alone_and_has_no_way_out(z
     assert {one["name"]: one.get("readOnly", False) for one in service["volumeMounts"]} == {"token": True, "tmp": False, "profile": True}
     assert "token" not in [one["name"] for one in prepare["volumeMounts"]]
     assert docs["ConfigMap", "rag-decompiler"]["data"] == {"profile.json": "{}\n"}
+    for zos, given, said in (({}, chosen, "a connector with programReader"), ({"programReader": True}, {**chosen, "secretName": "zos-bridge"}, "a Secret of its own"),
+                             ({"programReader": True}, {**chosen, "profile": {"digest": "ab" * 32}}, "digest and content together")):
+        r = _helm_template_with_values(merge_values(base_values(), _zos_values(zos, decompiler=given)), chart=zos_chart)
+        assert r.returncode != 0 and said in r.stderr
 
 
 def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart, monkeypatch):

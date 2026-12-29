@@ -13,9 +13,11 @@ from rosetta.zos_names import MVS_MEMBER
 
 SHOWS: Final = ("overview", "place", "part")
 C: Final = "c"  # of the decompiler, asked for only where the site has one (ADR-0034)
+# As the decompiler lists them, also of C++: Options::usage(char*). Without "/", so that no name can say "read from z/OS" in a line that states a read.
+FUNCTION_CHARACTER: Final = r"[A-Za-z0-9_$#@:~.()&*<>,=+!|^%\[\] -]"
 C_WAIT_S: Final = 45.0  # that a request for C may take longer than any other
 NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
-_FUNCTION: Final = re.compile(r"[A-Za-z_$#@][A-Za-z0-9_$#@:~.]{0,127}")
+_FUNCTION: Final = re.compile(rf"[A-Za-z_$#@~]{FUNCTION_CHARACTER}{{0,127}}")
 _SECTION: Final = re.compile(r"[A-Za-z#$@_][A-Za-z0-9#$@_-]{0,7}")
 _OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
 _BYTES: Final = re.compile(r"(?:[0-9A-Fa-f]{2}){1,32}")
