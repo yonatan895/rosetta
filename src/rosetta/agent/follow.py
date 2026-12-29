@@ -431,8 +431,11 @@ def for_step(site: SiteMap | None, on: str, said: Sequence[str], target: str) ->
         return {}
     orders = {role.name: list(site.libraries(role, system)) for role in site.roles}
     named = {word: next((orders[role.name] for role in site.roles if role.called(word)), []) for word in ("PROCLIB", "LINKLIB")}
-    return {"system": system.name, "symbols": dict(system.symbols), "procedures": named["PROCLIB"], "link": named["LINKLIB"], "sources": {
-        library: list(dict.fromkeys(one for name in role.sources for one in orders[name])) for role in site.roles if role.sources for library in orders[role.name]}}
+    sources: dict[str, list[str]] = {}
+    for role in site.roles:
+        for library in orders[role.name] if role.sources else ():  # one library can be of two kinds
+            sources[library] = list(dict.fromkeys([*sources.get(library, ()), *(one for name in role.sources for one in orders[name])]))
+    return {"system": system.name, "symbols": dict(system.symbols), "procedures": named["PROCLIB"], "link": named["LINKLIB"], "sources": sources}
 
 
 @dataclass(frozen=True)

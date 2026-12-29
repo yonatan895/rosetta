@@ -18,6 +18,7 @@ from rosetta.agent.follow import for_step
 from rosetta.agent.live_state import map_request
 from rosetta.mcp import bridge, program_map, program_text, server, step_map
 from rosetta.mcp.backend import DatasetAttributes, MemberListing, MemberRow
+from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.site_map import Refused, load
 from tests.load_modules import ebcdic, enterprise_cobol, load_module
 from tests.mock_zos_backend import MockZosBackend
@@ -416,6 +417,15 @@ def test_a_job_ends_at_a_null_statement() -> None:
     assert lines[0].startswith("Step RUN of QTST.JCL(JOB) runs PGM=QTSTA"), "one behind PEND leaves the member a procedure that is asked for itself"
 
 
+def test_a_procedure_in_the_job_that_no_step_calls_or_that_stands_there_twice_is_told() -> None:
+    two = "//MONTHLY PROC\n//RUN EXEC PGM=QTSTA\n// PEND\n//{} PROC\n//RUN EXEC PGM=QTSTB\n// PEND\n"
+    for name in ("", "RUN"):
+        lines, there = step({f"{JCL}(JOB)": two.format("YEARLY")}, name)
+        assert part(lines, "Not resolved:") == ["- it only defines procedures, and no step calls them: MONTHLY, YEARLY"] and not there.truncated
+    lines, there = step({f"{JCL}(JOB)": two.format("MONTHLY") + "//CALC EXEC MONTHLY\n"})
+    assert lines[1] == "Not worked out: a second procedure MONTHLY in QTST.JCL(JOB) line 4; what follows may differ." and there.truncated
+
+
 def test_data_without_a_dd_statement_stands_behind_sysin() -> None:
     lines, _ = step({f"{JCL}(JOB)": "NOTES\n//RUN EXEC PGM=IKJEFT01\n CALL 'QTST.LOAD(QTSTA)'\n//SYSTSIN DD *\n CALL 'QTST.LOAD(QTSTB)'\n/*\n LAST\n//OUT DD SYSOUT=*\n"})
     assert part(lines, "DD statements:")[1:] == ["SYSIN in the job, 1 record no use seen", "SYSIN in the job, 1 record, not used: the first DD statement of this name holds", "SYSTSIN in the job, 1 record", "OUT SYSOUT=* no use seen"]
@@ -426,6 +436,8 @@ def test_a_step_has_its_own_libraries_or_else_those_of_its_job_and_then_the_link
     told = {name: step({f"{JCL}(JOB)": text}, name, {"link": [LINK]})[0] for name in "ABC"}
     assert {name: lines[2].partition(": ")[2].partition(". ")[0] for name, lines in told.items()} == {"A": f"{MORE}, {LINK}", "B": f"{LOAD}, {LINK}", "C": LINK}
     assert all(part(lines, "Not resolved:")[0].startswith("- not in the step's libraries nor in what the site map names of the link list: z/OS takes it from the link pack area or the rest of that list, or") for lines in told.values())
+    lines, _ = step({f"{JCL}(JOB)": "//RUN EXEC PGM=QTSTA\n//STEPLIB DD DUMMY\n"})
+    assert part(lines, "Not resolved:")[0].startswith("- not in the step's libraries: z/OS takes it from the link pack area or the link list, or the call fails"), "a DUMMY is known to hold nothing"
 
 
 def test_a_program_of_the_link_list_can_stand_in_the_link_pack_area_too() -> None:
@@ -552,6 +564,13 @@ def test_a_symbol_with_two_values_is_not_told_as_the_systems_own() -> None:
     lines, _ = step({f"{JCL}(JOB)": "//CALC EXEC MONTHLY,ENV=A\n", f"{PROC}(MONTHLY)": "// PROC\n// SET ENV=B\n//RUN EXEC PGM=QTSTA,PARM='ENV=&ENV'\n"}, site={"procedures": [PROC], "symbols": {"ENV": "PROD"}})
     assert part(lines, "Programs:")[1] == "QTSTA not found EXEC PGM, PARM ENV=&ENV"
     assert "- the symbol &ENV is given two values here: PARM ENV=&ENV" in part(lines, "Not resolved:")
+
+
+@pytest.mark.parametrize(("given", "inside", "doubt"), [("&ENV", "", False), ("D", "", False), ("E", "", True), ("&ENV", "// SET ENV=E\n", True)])
+def test_a_symbol_behind_exec_is_in_doubt_only_where_the_procedure_gives_it_another_value(given: str, inside: str, doubt: bool) -> None:
+    lines = monthly("//RUN.OUT DD DSN=QTST.&ENV,DISP=SHR", f",ENV={given}", before="// SET ENV=D\n", procedure=f"//MONTHLY PROC ENV=X\n{inside}{MONTHLY}")
+    assert dds(lines)["OUT"] == ["QTST.D"]
+    assert ("Not worked out: &ENV of DD OUT in QTST.JCL(JOB) line 3, to which the procedure gives a value too" in lines[1]) == doubt
 
 
 def test_a_source_library_that_was_not_searched_is_not_told_as_without_the_source() -> None:
@@ -683,10 +702,12 @@ def test_the_last_step_of_a_member_that_was_read_in_part_can_go_on(last: str, ma
 
 
 def test_a_section_that_was_not_looked_through_makes_the_map_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
-    facts = {"sections": [{"name": "QTSTA", "made": "", "when": "", "patched": "", "links": [], "files": [], "more": 0}], "needs": [], "left": ["QTSTA"]}
+    facts: dict[str, Any] = {"sections": [{"name": "QTSTA", "made": "", "when": "", "patched": "", "links": [], "files": [], "more": 0}], "needs": [], "left": ["QTSTA"]}
     monkeypatch.setattr(program_map._Walk, "read", lambda *_, **__: facts)
     lines, there = step({f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": b""})
     assert "- not looked through to the end, so calls and files can be missing: QTSTA of QTSTA" in part(lines, "Not resolved:") and there.truncated
+    facts["sections"] = [{**facts["sections"][0], "name": name, "links": [Link("CALL", to, way=HERE)]} for name, to in (("QTSTA", "QTSTC"), ("QTSTB", "QTSTC"), ("QTSTC", "QTSTC+0010"))]
+    assert "section QTSTC, called by QTSTA, QTSTB part of QTSTA" in part(step({f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": b""})[0], "Programs:")
 
 
 def test_a_map_of_which_all_is_known_is_whole() -> None:
@@ -714,6 +735,9 @@ def test_the_agent_adds_what_the_site_map_says_and_no_model_can() -> None:
         "system": "SYSA", "symbols": {"ENV": "PROD"}, "procedures": ["QTST.PROC"], "link": ["QTST.LINK"],
         "sources": {"QTST.PROD.LOAD": ["QTST.COBOL", "QTST.OLD.COBOL", "QTST.ASM"]}}
     assert for_step(None, "", (), "QTST.JCL(JOB)") == {}
+    again = {**SITE_MAP["roles"], "nightly": {"libraries": ["QTST.&ENV..LOAD"], "sources": ["assembler", "night"]}, "night": {"libraries": ["QTST.NIGHT"]}}
+    assert for_step(load({**SITE_MAP, "roles": again}), "", (), "QTST.JCL(JOB)")["sources"] == {
+        "QTST.PROD.LOAD": ["QTST.COBOL", "QTST.OLD.COBOL", "QTST.ASM", "QTST.NIGHT"]}, "a library of two kinds has the sources of both"
     asked = map_request({"job": "QTST.JCL(JOB)", "step": "A.RUN"})
     assert asked is not None and asked.sent == {"job": "QTST.JCL(JOB)", "step": "A.RUN"}
     assert map_request({"job": "QTST.JCL(JOB)", "site": {}}) is None and map_request({"job": "QTST.JCL"}) is None

@@ -286,7 +286,8 @@ def steps_of(job: Job) -> Iterator[Ran]:
             return
         over = [dd for dd in by.dds if isinstance(dd, Unread) or (dd.step == step.name if dd.step else first)] if by else []
         doubts += [not_carried(f"&{name}", f"of DD {dd.name} in {dd.found_in} line {dd.line}, to which the procedure gives a value too")
-                   for dd in over if by and isinstance(dd, Dd) for name in sorted(dd.symbols & by.owned)]
+                   for dd in over if by and isinstance(dd, Dd) for name in sorted(dd.symbols.keys() & by.owned.keys())
+                   if dd.symbols[name] is None or dd.symbols[name] != by.owned[name]]
         dds = _put_together(step.dds, over, doubts)
         held = {key: value for key, of, value in reversed(mine) if not of}
         own = dds.of("STEPLIB")
