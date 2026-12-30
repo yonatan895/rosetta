@@ -62,6 +62,7 @@ from rosetta.agent.answer_tools import (
     gitlab_search_refused,
     held_text,
     job_named,
+    path_named,
     project_named,
     read_once,
     systems_said,
@@ -102,7 +103,7 @@ from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import JOB_TOOLS
+from rosetta.tool_names import FILE_TOOLS, JOB_TOOLS
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import split_system
 from rosetta.zos_systems import TurnSystems
@@ -483,7 +484,7 @@ class _Round:
             return texts.REFUSED_UNNAMED
         if (tool in JOB_TOOLS and not job_named(checked, naming, self._naming_jobs())) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
-                and not datasets_named(checked, naming)):
+                and not datasets_named(checked, naming)) or (tool in FILE_TOOLS and not path_named(checked, naming)):
             return texts.REFUSED_UNNAMED
         checked = checked.on(system)
         if members:

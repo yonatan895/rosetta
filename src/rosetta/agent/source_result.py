@@ -62,6 +62,7 @@ _UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
     "time_cap": "time_limit",
+    "dot_names": "held_back",  # a directory list of a server that may leave such names out (ADR-0035)
     "not_judged": "held_back",  # a line may hold what was looked for in a form that the search cannot see
     "program_object": "refused",  # the connector says why it does not read the program, and nothing of it (ADR-0030)
     "no_c": "refused",  # the connector says why there is no C of the program, or not yet (ADR-0034)

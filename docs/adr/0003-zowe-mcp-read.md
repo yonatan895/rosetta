@@ -51,7 +51,7 @@
      request (`job_name` + `owner` only when both are exact; since ADR-0012's
      amendment of 2026-12-29 also an exact `job_name` alone). A wildcard or
      unfiltered listing is forbidden. It is the only operation approved to
-     reach an answer prompt. `dataset_read`, `uss_read` and `jes_spool_read`
+     reach an answer prompt. `dataset_read`, `uss_read` (since ADR-0035 approved) and `jes_spool_read`
      stay in the code allowlist (closed set of four, mirrored by client,
      bridge and tests) but are **not approved for use**: they return
      arbitrary site text that may hold secrets or personal data, so each needs

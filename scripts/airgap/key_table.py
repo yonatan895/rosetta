@@ -1112,7 +1112,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
-        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list (needs ZOS_READ_LIBRARY_ALLOWLIST), dataset_list (finds data set names by a pattern whose first qualifier is written out) and dataset_lines (finds the lines of one long data set that hold a text).",
+        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list (needs ZOS_READ_LIBRARY_ALLOWLIST), dataset_list (finds data set names by a pattern whose first qualifier is written out), dataset_lines (finds the lines of one long data set that hold a text), and uss_read and uss_list (a text file and a directory of z/OS UNIX; they need ZOS_READ_DATASET_ALLOWLIST=security-product, ADR-0035).",
         _EX_MAP, helm_path="zosRead.enabledTools",
         form="bridge tools", lifecycle="interlock",
     ),

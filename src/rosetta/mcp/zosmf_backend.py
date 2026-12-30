@@ -29,12 +29,14 @@ from typing import Any, Final, Literal, NamedTuple, Self
 
 from rosetta import call_parts
 from rosetta.mcp.backend import (
+    FILE_KINDS,
     LOGON_MAY_COUNT,
     UNKNOWN_ENTRY,
     ByteRead,
     DatasetAttributes,
     DatasetListing,
     DatasetRow,
+    FileRow,
     JobDetail,
     JobListing,
     JobNotListed,
@@ -44,6 +46,7 @@ from rosetta.mcp.backend import (
     MemberListing,
     MemberRow,
     NotCataloged,
+    PathListing,
     SourceNotFound,
     SpoolFileInfo,
     SpoolReadResult,
@@ -85,6 +88,7 @@ _FIELDS: Final = frozenset({
     "member", "m4date", "mtime", "cnorc", "amode", "rmode", "alias-of",
     "jobname", "jobid", "owner", "status", "retcode", "id", "stepname", "procstep", "ddname", "byte-count", "record-count",
     "step-data", "step-name", "completion",
+    "name", "mode", "size", "target",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
 })
 
@@ -101,6 +105,7 @@ class _Expected(NamedTuple):
 _EXPECTED: Final = {
     **dict.fromkeys(("data set entry", "data set list", "member list"),
                     _Expected(_JSON, True, lambda document: document.get("items") if isinstance(document, dict) else None)),
+    "directory": _Expected(_JSON, rows=lambda document: document.get("items") if isinstance(document, dict) else None),
     **dict.fromkeys(("jobs", "job files"), _Expected(_JSON)),
     "job": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "jobname" in document else None),
     "info": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "zosmf_version" in document else None),
@@ -354,7 +359,7 @@ class ZosmfSession:
                 return SourceNotFound("no such job or file, or not permitted")
         elif what != "info" and (denied or key == (6, 8, 0x20C) or (reply.status == 404 and category == 6)):
             return SourceNotFound("no such name, or not permitted")
-        if what == "file" and (key == (1, 4, 8) or (key[:2] == (6, 8) and reason is not None and reason >> 16 & 0xFFFF in _NO_FILE)
+        if what in ("file", "directory") and (key == (1, 4, 8) or (key[:2] == (6, 8) and reason is not None and reason >> 16 & 0xFFFF in _NO_FILE)
                                or any(said in self.refusal.details for said in ("EDC5111I", "EDC5129I"))):
             return SourceNotFound("no such file, or not permitted")
         fault = self._unusable(what, status=reply.status, category=category, rc=rc, reason=self.fault.get("reason_code"),
@@ -542,8 +547,20 @@ class ZosmfSession:
             raise UpstreamError("the answer does not say where it ends")
         return ended
 
-    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead:
-        raise UpstreamError("z/OS UNIX files are not read")
+    def list_path(self, path: str, *, most: int) -> PathListing:
+        """z/OSMF follows links itself, unless it is asked not to. Of a directory the rows hold names, "." among them;
+        of anything else there is one row, which holds the path."""
+        rows, more = self._rows("directory", f"/zosmf/restfiles/fs?{urllib.parse.urlencode({'path': path}, safe='/')}", most,
+                                {"X-IBM-Max-Items": str(most)})
+        read = [entry for row in rows if isinstance(row, dict) and (entry := _file_row(row)) is not None]
+        if len(read) < len(rows):
+            self._unclear("directory", field="name or mode", rows=len(rows) - len(read))
+        if len(rows) == len(read) == 1 and read[0].name == path != "/":
+            return PathListing(read[0].kind)
+        if not read or any("/" in row.name for row in read):
+            raise self._unusable("directory", field="name", rows=len(rows))
+        entries = tuple(row for row in read if row.name not in (".", ".."))
+        return PathListing("directory", entries, len(rows), len(rows) - len(read), "line_cap" if more else None)
 
     # ---- jobs
 
@@ -691,6 +708,18 @@ def _token_of(reply: http.client.HTTPResponse) -> str | None:
             if re.fullmatch(rf"{name}=[!-+\--:<-~]{{1,8192}}", cookie):  # printable, no blank, comma or semicolon
                 return cookie
     return None
+
+
+def _file_row(row: dict[str, Any]) -> FileRow | None:
+    """One entry of a z/OS UNIX directory, None for a row without a name or a mode."""
+    name, mode, when, target = (value if isinstance(value := row.get(key), str) else "" for key in ("name", "mode", "mtime", "target"))
+    size = row.get("size")
+    if not name or not mode:
+        return None
+    kind = FILE_KINDS.get(mode[0], "other")
+    dated = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d.*", when, re.ASCII) is not None
+    return FileRow(name, kind, size if kind == "file" and type(size) is int else None,
+                   when[:16].replace("T", " ") if dated else None, target if kind == "link" else "")
 
 
 def _text(row: dict[str, Any], name: str) -> str:

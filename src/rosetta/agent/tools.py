@@ -29,6 +29,8 @@ from rosetta.agent.gitlab_tool import (
 from rosetta.agent.live_state import (
     JOB_LOG_DDS,
     ZosDatasetList,
+    ZosDirectory,
+    ZosFile,
     ZosJava,
     ZosJobLog,
     ZosJobStatus,
@@ -38,6 +40,8 @@ from rosetta.agent.live_state import (
     ZosProgram,
     ZosProgramMap,
     dataset_request,
+    directory_request,
+    file_request,
     java_request,
     job_request,
     library_request,
@@ -52,7 +56,7 @@ from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
 from rosetta.config import Settings
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST, USS_READ
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import spool_dds
 from rosetta.zos_systems import TurnSystems
@@ -210,6 +214,23 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'zos_java_text takes "path", one absolute path of a .class or .jar file without a wildcard; optionally "class", its full '
         'name, "method", and either "line" or "offset", a whole number.'
+    )),
+    # PROPOSED BYTES of 2026-12-30, PENDING THE MAINTAINER, each sent only while its tool is listed (ADR-0035).
+    USS_READ: ToolRecord(file_request, ZosFile, unsent=_BEFORE_LOGON, line=(
+        "- uss_read: reads one text file of z/OS UNIX, as lines with their numbers. Arguments: "
+        '{"path": "<exact absolute path, upper and lower case as on the system>"}, optionally "from_line": <number>, the first '
+        "line to show, to read a longer file on. Use it for a configuration file, a script or a log when the query, an excerpt "
+        "or an observation gives its path or its directory. No wildcards, and no data set names."
+    ), usage=(
+        'uss_read takes "path", one absolute path of a file without a wildcard, a blank or "..", and optionally "from_line", a '
+        "whole number from 1."
+    )),
+    USS_LIST: ToolRecord(directory_request, ZosDirectory, unsent=_BEFORE_LOGON, line=(
+        "- uss_list: lists one directory of z/OS UNIX: name, type, size and time of change of each entry, not what the "
+        'directories in it hold. Arguments: {"path": "<exact absolute path of the directory>"}. Use it when the directory is '
+        "known but not the name of the file. A name that it shows counts as named. A list shows names, not content. No wildcards."
+    ), usage=(
+        'uss_list takes exactly one argument, "path": one absolute path of a directory without a wildcard, a blank or "..".'
     )),
     "splunk_search": ToolRecord(template_request, SplunkObservation, unsent=_UNCHECKED, usage=(
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '

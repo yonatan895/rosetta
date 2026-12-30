@@ -77,7 +77,7 @@ def _again(text: str) -> str:
 def _ask(cfg: model.Config, item: tuple, known: frozenset[str] = frozenset()) -> dict:
     kind = item[0]
     if kind == "unknown":
-        return {"tool": "uss_read", "args": {"path": "/etc/profile"}}
+        return {"tool": "uss_write", "args": {"path": "/etc/profile"}}
     if kind == "unlisted":
         missing = next(tool for tool in (Z, G, S) if tool not in cfg.tools)
         return _ask(cfg, ("search", 1, "fresh") if missing == S else ("read", missing, 1, False))

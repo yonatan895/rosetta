@@ -43,8 +43,9 @@ from rosetta.ports import ZoweMCP
 from rosetta.program_reader.asked import asked, map_asked, wait_s
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST, USS_READ
 from rosetta.tracing import bind_module_tracer
+from rosetta.zos_files import directory_wanted, file_wanted
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import lines_wanted
 from rosetta.zos_names import (
@@ -204,6 +205,11 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "java_damaged": ("unavailable", "the file is damaged or did not arrive whole, so nothing of it is shown"),
     "java_too_large": ("unavailable", "the file is too large or takes too long to be read"),
     "java_not_read": ("denied", "Java classes of this system are not read"),
+    # Only of a z/OS UNIX path (ADR-0035; proposed 2026-12-30).
+    "is_directory": ("no_target", "this is a directory, so one file of it must be named"),
+    "not_a_directory": ("no_target", "this is no directory, so there is nothing to list"),
+    "not_a_file": ("denied", "the path leads to no regular file, so nothing was opened"),
+    "file_not_text": ("denied", "the file is not text, so nothing of it is shown"),
     # Only of the call map (ADR-0033; proposed 2026-12-27).
     "no_program_map": ("denied", "call maps of programs of this system are not made"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
@@ -823,6 +829,7 @@ class ZosDatasetList(ZosRows):
     tool: ClassVar[str] = "dataset_list"
     _ROW_RE: ClassVar[re.Pattern[str]] = _DATASET_ROW_RE
     _NOT_SHOWN_LINE: ClassVar[str] = DATASETS_NOT_SHOWN_LINE
+    _LIST_OF: ClassVar[str] = "data set"
 
     # Matching names the bridge's own lists do not permit; the bridge gives their number only.
     not_permitted: int = 0
@@ -839,13 +846,32 @@ class ZosDatasetList(ZosRows):
         read's fixed outcome text without the marker."""
         if not self.has_content:
             return ZosObservation.ledger_line(self, omitted_chars)
-        head = f"{ZOS_OBSERVATION_MARKER} {ledger_name(self.tool, self.target)}: data set list read from z/OS{self._when}, outcome: "
+        head = f"{ZOS_OBSERVATION_MARKER} {ledger_name(self.tool, self.target)}: {self._LIST_OF} list read from z/OS{self._when}, outcome: "
         hidden = f", not permitted and left out: {self.not_permitted}" if self.not_permitted else ""
         unread = f" {DATASETS_UNREAD}" if self.held_back else ""
         if self.final_outcome(omitted_chars) == "truncated":
             return (f"{head}truncated (names shown: {self.shown_rows(omitted_chars)}; more may exist{hidden}). "
                     f"Only part of the list was used.{unread}")
         return f"{head}complete (names: {self.members}{hidden}).{unread}"
+
+
+# An entry of a z/OS UNIX directory as the bridge writes it (mcp/uss_files.py), its name last.
+_FILE_ROW_RE = re.compile(
+    r"(?:file|directory|link|pipe|device|socket|other)(?:, [0-9]+ bytes)?(?:, changed [A-Za-z0-9: -]+?)?  .+")
+FILES_NOT_SHOWN_LINE = "Names not shown: {n}."
+ENTRIES_LINE = "Entries of directory {path}, by name."
+
+
+@dataclass(frozen=True, slots=True)
+class ZosDirectory(ZosDatasetList):
+    """One uss_list call of tool research (ADR-0035): the entries of one z/OS UNIX directory, which `target` names. The
+    bridge's head line names it too, so that a later read of an entry finds the directory named."""
+
+    tool: ClassVar[str] = USS_LIST
+    _ASKED_WORDS: ClassVar[str] = "UNIX directory "
+    _ROW_RE: ClassVar[re.Pattern[str]] = _FILE_ROW_RE
+    _NOT_SHOWN_LINE: ClassVar[str] = FILES_NOT_SHOWN_LINE
+    _LIST_OF: ClassVar[str] = "directory"
 
 
 def _docs_target(question: str) -> tuple[str | None, str | None]:
@@ -988,6 +1014,22 @@ def java_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
         return None
     given = wanted.arguments()
     return SourceRead(JAVA_TOOL, f"{wanted.path} {json.dumps(given, separators=(',', ':'))}", {"path": wanted.path, **given}, wanted.path)
+
+
+def file_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The lines of one text file of z/OS UNIX, from the first or from a given one on (`zos_files.file_wanted`)."""
+    asked_for = file_wanted(args)
+    if asked_for is None:
+        return None
+    path, wanted = asked_for
+    given = wanted.arguments() if wanted.from_line > 1 else {}
+    return SourceRead(USS_READ, f"{path} {json.dumps(given, separators=(',', ':'))}", {"path": path, **given}, path)
+
+
+def directory_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
+    """The entries of one directory of z/OS UNIX (`zos_files.directory_wanted`)."""
+    path = directory_wanted(args)
+    return None if path is None else SourceRead(USS_LIST, path, {"path": path}, path)
 
 
 def read_named[Z: ZosObservation](
@@ -1228,6 +1270,15 @@ class ZosLines(ZosObservation):
                else "Only part was looked through or shown.")
         return (f"{head}, outcome: truncated (lines looked through: {where}, lines found: {self.found}, shown: "
                 f"{self.shown_rows(omitted_chars)}). {why}")
+
+
+@dataclass(frozen=True, slots=True)
+class ZosFile(ZosLines):
+    """One uss_read call of tool research (ADR-0035): the lines of one text file of z/OS UNIX from a line on. `target` is its path."""
+
+    tool: ClassVar[str] = USS_READ
+    _ASKED_WORDS: ClassVar[str] = "UNIX file "
+    _PART_OF: ClassVar[str] = "file"
 
 
 @dataclass(frozen=True, slots=True)

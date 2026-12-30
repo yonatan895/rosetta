@@ -36,7 +36,16 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, SOURCES, ZOS_TOOLS, listed, of
+from rosetta.tool_names import (
+    FILE_TOOLS,
+    JAVA_TOOL,
+    MAP_TOOL,
+    PROGRAM_TOOL,
+    SOURCES,
+    ZOS_TOOLS,
+    listed,
+    of,
+)
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, spool_dds
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -1130,6 +1139,8 @@ class Settings(BaseSettings):
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
             raise ValueError(f"the {listed(ZOS_TOOLS)} tools require ZOWE_MCP_ENABLED")
+        if not set(FILE_TOOLS).isdisjoint(names) and not self.zos_names_unlisted("datasets"):
+            raise ValueError(f"the {listed(FILE_TOOLS)} tools require ZOWE_MCP_SECURITY_PRODUCT_DECIDES to name datasets: no list names a z/OS UNIX path")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

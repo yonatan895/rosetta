@@ -2,7 +2,7 @@
 
 All ``ftplib`` wire logic lives in this module: verified ``AUTH TLS`` + ``PROT P`` or
 owner-accepted plain FTP, explicit passive mode (``set_pasv(True)``), ``TYPE A`` text
-transfers (``TYPE I`` for the program reader alone, ADR-0030), ``SITE NOTRAILINGBLANKS`` and
+transfers (``TYPE I`` for the program reader, ADR-0030, and for z/OS UNIX files, ADR-0031 and ADR-0035), ``SITE NOTRAILINGBLANKS`` and
 ``SITE SBSENDEOL=CRLF`` pins, ``SITE FILETYPE=JES`` queries, quoted ``name_forms``
 probing, and ``FtpDirectory``. Credentials never enter error strings, logs or results.
 """
@@ -41,9 +41,11 @@ from rosetta.mcp.backend import (
     LogonFailed,
     MemberListing,
     NotCataloged,
+    PathListing,
     SourceNotFound,
     SpoolFileInfo,
     SpoolReadResult,
+    StopWord,
     StreamEnd,
     Timeout,
     TlsError,
@@ -63,9 +65,11 @@ from rosetta.mcp.bridge import (
 from rosetta.mcp.directory import (
     DESCRIBE_MAX_LINES,
     LISTING_MAX_LINES,
+    linked_path,
     parse_dataset_entry,
     parse_dataset_listing,
     parse_member_listing,
+    parse_path_listing,
 )
 from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse, transfer_opened
 from rosetta.zos_names import batch_job_number, other_job_id, same_batch_job
@@ -79,6 +83,8 @@ NO_RECALL_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT")
 DATASET_LIST_SITES: tuple[str, ...] = (*NO_RECALL_SITES, "DATASETMODE")
 # Bytes a list may hold for each line it may have: a row is about 100 characters.
 LIST_LINE_BYTES = 256
+# How many paths one look at a z/OS UNIX path may ask for, each where the link before it leads.
+LINKS_MAX = 5
 
 _RECV_CHUNK = 8192
 # How long the end of a session waits for the reply to QUIT, and a read cut at a cap for the reply to
@@ -369,37 +375,59 @@ class FtpDirectory:
 
         def send(name: str) -> DatasetListing:
             command = f"LIST {name}"
-            text = bytearray()
-            ends = 0
-
-            def accept(chunk: bytes) -> bool:
-                nonlocal ends
-                text.extend(chunk)
-                ends += chunk.count(b"\n")
-                return ends <= self._max_lines and len(text) <= self._max_lines * LIST_LINE_BYTES
-
             with NameCommand(self._ftp, command):
                 try:
-                    outcome = _receive(self._ftp, command, accept, deadline=deadline,
-                                             timeout_s=self._max_s, clock=self._clock)
+                    lines, stopped = self._lines_of(command, self._max_lines, deadline)
                 except ftplib.error_perm as exc:
                     if _NO_DATA_SETS_REPLY.fullmatch(str(exc).strip()):
                         raise NotCataloged("no data set fits the pattern") from None
                     raise
-            *lines, last = text.decode("latin-1").split("\n")
-            if outcome == "complete":
-                self._ftp.voidresp()
-                return parse_dataset_listing([*lines, last] if last.strip() else lines)
-            with contextlib.suppress(Exception):  # the session ends here
-                self._ftp.close()
-            listing = parse_dataset_listing(  # the last line may be half a row
-                lines[: self._max_lines], stopped="line_cap" if outcome == "stopped" else "time_cap")
-            if outcome == "deadline" and not listing.rows:
+            listing = parse_dataset_listing(lines, stopped=stopped)
+            if stopped == "time_cap" and not listing.rows:
                 raise Timeout("the data set list did not start in time")
             return listing
 
         return self._forms.dataset.send(
             pattern, None, send, missing=name_missing, use=self._use, proves=lambda listing: bool(listing.rows))
+
+    def _lines_of(self, command: str, most: int, deadline: float) -> tuple[list[str], StopWord | None]:
+        """The lines of one LIST, at most ``most`` of them and none after the deadline. Cut at either, the session
+        ends and the last line, which may be half a row, is dropped."""
+        text = bytearray()
+        ends = 0
+
+        def accept(chunk: bytes) -> bool:
+            nonlocal ends
+            text.extend(chunk)
+            ends += chunk.count(b"\n")
+            return ends <= most and len(text) <= most * LIST_LINE_BYTES
+
+        outcome = _receive(self._ftp, command, accept, deadline=deadline, timeout_s=self._max_s, clock=self._clock)
+        *lines, last = text.decode("latin-1").split("\n")
+        if outcome == "complete":
+            self._ftp.voidresp()
+            return ([*lines, last] if last.strip() else lines), None
+        with contextlib.suppress(Exception):  # the session ends here
+            self._ftp.close()
+        return lines[:most], "line_cap" if outcome == "stopped" else "time_cap"
+
+    def list_path(self, path: str, most: int) -> PathListing:
+        """One LIST of a validated path, and while it shows a symbolic link one more of where that leads. A link whose
+        target may not be sent (`linked_path`) is asked for with a slash behind it, which z/OS follows to a directory alone;
+        a refusal of that is one like any other, since the reply does not tell a forbidden directory from a file."""
+        deadline, at = self._clock() + self._max_s, path
+        for _ in range(LINKS_MAX):
+            behind = len(at) > 1 and at.endswith("/")
+            lines, stopped = self._lines_of(f"LIST {at}", most, deadline)
+            if stopped == "time_cap" and not lines:
+                raise Timeout("the directory did not start in time")
+            listing, target = parse_path_listing(lines, at, stopped=stopped)
+            if listing.kind != "link":
+                return listing
+            if behind:
+                break
+            at = linked_path(at, target) or f"{at}/"
+        return PathListing("link")
 
     def _list(
         self,
@@ -1131,16 +1159,13 @@ class FTPSession:
             raise translate_ftp_error(exc) from exc
         return ByteRead(data=raw, truncated=truncated)
 
-    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead:
-        """Head-only TYPE A read of a validated absolute USS path."""
+    def list_path(self, path: str, *, most: int) -> PathListing:
         try:
-            _pin_text_format(self.ftp)
-            raw, truncated = _capped_retr(self.ftp, f"RETR {path}", max_bytes)
+            return ftp_directory(self.ftp, self.config, clock=self.clock).list_path(path, most)
         except ZosBackendError:
             raise
         except Exception as exc:
             raise translate_ftp_error(exc) from exc
-        return ByteRead(data=raw, truncated=truncated)
 
     def list_jobs(
         self,

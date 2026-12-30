@@ -1775,6 +1775,7 @@ everybody else is answered from the manuals. `TOOL_RESEARCH_TOOLS` names the too
 | `dataset_read` | One data set or member, from its start | [z/OS reads](#zos-read-deploy) on |
 | `member_list` | The members of one library | The same, and `ZOS_READ_LIBRARY_ALLOWLIST` or [no lists](#zos-no-lists) |
 | `dataset_list`, `dataset_lines` | [Names that fit a pattern](#dataset-list); [lines of a long data set](#dataset-lines) | The same as `dataset_read` |
+| `uss_read`, `uss_list` | [Text files and directories of z/OS UNIX](#unix-files) | The same, and `security-product` for data sets |
 | `job_status`, `jes_spool_read` | [One job's status and its log](#tool-research-job-tools) | The same, and a list of job prefixes |
 | `splunk_search`, `splunk_explore` | [Splunk](#owui-splunk-search) | The Splunk gateway and the [long answer check](#long-answer-check) |
 | `read_file`, `read_job_log` | [One GitLab file; the end of one CI job's log](#owui-gitlab-reads) | The GitLab gateway |
@@ -2054,11 +2055,25 @@ the lines that hold a text, with their numbers and 3 lines around each, or the l
 - *Test:* ask for a word far down in a listing that you know and compare the line number with ISPF. Then ask for
   a word that is not there: the answer must name the last line as looked through.
 
+<a id="unix-files"></a>
+**Text files of z/OS UNIX** (`uss_read`, `uss_list`; [ADR-0035](adr/0035-unix-files.md)). Off by default, and never tried with a real z/OS. **Everybody in the groups
+can then read every text file, and see the names in every directory, that the z/OS user may read.** Only the [security product](#zos-no-lists) decides; no list names a path.
+
+- *Turn them on* where `ZOS_READ_DATASET_ALLOWLIST=security-product` holds; validate refuses them otherwise. Ask the security team first which files the user can read, also through
+  permissions for everybody: configuration files can hold passwords. Run `sh scripts/airgap/qualify_tools.sh --tools dataset_read,uss_read,uss_list`,
+  add both names to `ZOS_READ_ENABLED_TOOLS` and `TOOL_RESEARCH_TOOLS`, and deploy.
+- *Test* with these questions, and compare with `ls -l` and the file:
+  1. "Show the file /etc/services": the answer names the code page. Try a file in EBCDIC and one in UTF-8.
+  2. "What does the directory /etc hold?": look for links and names that begin with a dot, and report "Lines left out".
+  3. A file that the user may not read, and one that does not exist: both must read as not available.
+- *Wrong characters* mean another EBCDIC page. Over z/OSMF set `code_page`; over FTP it is IBM-1047, with a Hebrew `ZOS_FTP_ENCODING` IBM-424 first.
+- *Limits* are those of `dataset_lines`.
+
 ### Further settings of the live tools
 
 Each of these is a [site tunable](#site-tunables), off unless a default is given, and changes what the model is
 told or may ask for. Before you turn one on, run the [qualification](eval.md#tool-research-qualification) with
-the key off and with it on in the agent's environment. To go back, remove the line and deploy.
+the key off and with it on in the agent's environment. To go back, remove the line and deploy; set one that is on by default to `false`.
 
 <a id="live-evidence"></a>
 **Live reads as evidence** (on). The model may answer from a live read that no manual explains, instead of
@@ -2638,7 +2653,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_FTP_TRANSPORT_MODE` | required | `ftps` (certificate checked, all encrypted) or `plain`, which sends password and text in the clear and needs `ZOS_FTP_PLAIN_ACCEPTED=true`, the security owner's written acceptance. No fallback between them |
 | `ZOS_FTP_CA_FILE` | with `ftps` | PEM file of the authority that signed the server's certificate |
 | `ZOS_FTP_ENCODING` | `latin-1` | The code page in which the server sends text; take it from the site probe |
-| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), and [`job_status`, `jes_spool_read`](#tool-research-job-tools) after the steps of ADR-0012 D4 |
+| `ZOS_READ_ENABLED_TOOLS` | `dataset_read` | What may be read: add `member_list`, [`dataset_list`](#dataset-list), [`dataset_lines`](#dataset-lines), [`uss_read`, `uss_list`](#unix-files), and [`job_status`, `jes_spool_read`](#tool-research-job-tools) after the steps of ADR-0012 D4 |
 | `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`, `ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` | empty: nothing | [Which names may be read](#zos-no-lists) |
 | `ZOS_READ_SPOOL_DDS` | empty: nothing | [Dumps and output of programs](#job-output) to read |
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
@@ -2770,7 +2785,7 @@ Ask also how many refused accesses suspend the user, within what time, and what 
 
 *Refused names.* z/OS usually answers the same for a name that does not exist and one the user may not read, and each attempt can count against
 the user. So with `security-product` a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
-no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
+no new name is sent until the 15 minutes are over. Names read since the bridge started keep working, a library with all its members; of [z/OS UNIX](#unix-files) only the very path that was read. The user reads which of the two happened.
 
 *Looks on other systems.* Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
 fewer than half are used, 2 of 4 and 6 of 12. Each connector counts by itself: where the systems share one security product, the names of one person
@@ -3152,7 +3167,7 @@ Until both have restarted, ordinary Docs answers read nothing from z/OS and noth
 <a id="zos-read-off"></a>
 ### Switch z/OS reads off
 
-Take `dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status` and `jes_spool_read` out of `TOOL_RESEARCH_TOOLS` first, or validate refuses. Then set `ZOS_READ_ENABLED=false` and
+Take `dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `uss_read`, `uss_list`, `job_status` and `jes_spool_read` out of `TOOL_RESEARCH_TOOLS` first, or validate refuses. Then set `ZOS_READ_ENABLED=false` and
 run `airgap:deploy`, which removes the bridge; it holds no data. To stop reads and keep the bridge for the probes, set `ZOS_READ_DRY_RUN=true` instead.
 
 <a id="configuration-contract"></a>
@@ -3464,7 +3479,7 @@ menu:              # the models of the list, in this order; the first one is for
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects, uss_read, uss_list | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |

@@ -384,7 +384,9 @@
         "list_merge_requests",
         "get_merge_request",
         "get_merge_request_diffs",
-        "list_projects"
+        "list_projects",
+        "uss_read",
+        "uss_list"
        ]
       }
      },
