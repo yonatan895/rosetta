@@ -268,9 +268,10 @@ def provision(client: Client, raw: bytes, expected: str, goals: tuple[bytes, str
                    (len(held) > 1 or not _managed(held[0])))
     if taken:
         raise ProvisionError("Open WebUI has other prompts with commands of this release: "
-                             f"{', '.join(f'/{command}' for command in taken)}; no prompt was changed. As an admin rename "
-                             "or delete each of them under Workspace > Prompts, then re-run airgap:deploy: the new release "
-                             "already answers, but the steps of the deploy after this one have not run")
+                             f"{', '.join(f'/{command}' for command in taken)}; no prompt was changed. Nobody can change "
+                             "a prompt in the browser: choose another command in prompts.json, or delete the old prompt from "
+                             "inside the pod (docs/deploy.md#owui-shared-prompts says how). Then re-run airgap:deploy: the new "
+                             "release already answers, but the steps of the deploy after this one have not run")
     for want in wanted:
         held = by_command.get(want["command"], [])
         if not held:

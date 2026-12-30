@@ -10395,6 +10395,9 @@ def test_a_burst_of_429_costs_waits_and_changes_nothing_that_is_stored(tmp_path,
     now = [0.0]
 
     def instant(changed, seconds):
+        if seconds > embed_busy.LONGEST_WAIT_S:  # no pause, but a wait for the request that asks first: its answer ends it
+            changed.wait(10)
+            return
         now[0] += seconds
         changed.wait(0)
 

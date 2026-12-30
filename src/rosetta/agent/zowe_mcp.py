@@ -80,12 +80,13 @@ _NOT_FTP = {"logon_failed": "z/OS authentication failed", "tls_error": "z/OS ser
 
 
 class ZoweMCPError(Exception):
-    """Client-visible tool-call failure: stable code and fixed message only."""
+    """Client-visible tool-call failure: stable code and fixed message only. `away` as in `GatewayCallError`."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, away: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.away = away
 
 
 def _classify_tool_error(content: list) -> tuple[str, str]:
@@ -176,9 +177,10 @@ class HttpZoweMCP:
             raise
         except httpx2.ReadTimeout as exc:
             # The request was sent and no answer came in time: the bridge's own word for it.
-            raise ZoweMCPError(*_BRIDGE_ERROR_MAP["timeout"]) from exc
+            raise ZoweMCPError(*_BRIDGE_ERROR_MAP["timeout"], away=True) from exc
         except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError) as exc:
-            raise ZoweMCPError("upstream_error", "live state request failed") from exc
+            away = exc.response.status_code >= 500 if isinstance(exc, httpx2.HTTPStatusError) else isinstance(exc, httpx2.RequestError)
+            raise ZoweMCPError("upstream_error", "live state request failed", away=away) from exc
         if not isinstance(data, dict) or "result" not in data:
             raise ZoweMCPError("upstream_error", "live state request failed")
         return data["result"]
@@ -241,11 +243,12 @@ class SystemsZoweMCP:
                  count: Callable[[str, str], None] = lambda connector, outcome: None) -> None:
         self._systems, self._clients, self._count = systems, clients, count
         self._listed: list[str] | None = None
+        self._said: set[str] = set()  # the connectors of which the log says that they gave no list
 
     def list_tools(self) -> list[str]:
         """The tools that every connector which answers registers, asked once for the life of the
         process and of all at the same time. One that gives no answer is logged by its id and left out:
-        it is read again as soon as it answers a call. None that answers raises the last fault. The readers of
+        it is read again as soon as it answers a call. None that answers raises a fault, of one that may answer later if there is one. The readers of
         programs and Java classes are a connector's own: listed when the site switched them on for any of them."""
         if self._listed is not None:
             return self._listed
@@ -255,10 +258,14 @@ class SystemsZoweMCP:
             asked = {name: pool.submit(client.list_tools, START_TIMEOUT_S) for name, client in self._clients.items()}
         for name, answer in asked.items():
             try:
-                found.append(answer.result())
+                if not (tools := answer.result()):
+                    raise ZoweMCPError("no_tools", "z/OS connector lists no tool yet", away=True)
+                found.append(tools)
             except ZoweMCPError as exc:
-                fault = exc
-                log.warning(json_log("lifespan", "zos_connector_unreachable", connector=name, error=exc.code))
+                fault = exc if fault is None or exc.away else fault
+                if name not in self._said:
+                    log.warning(json_log("lifespan", "zos_connector_unreachable", connector=name, error=exc.code))
+                self._said.add(name)
         if not found:
             raise fault or ZoweMCPError("upstream_error", "live state request failed")
         self._listed = [tool for tool in found[0] if tool not in (PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL) and all(tool in tools for tools in found)]

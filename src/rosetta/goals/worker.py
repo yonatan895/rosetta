@@ -395,7 +395,6 @@ class Worker:
             self.log.add(task, ("stopped", {"reason": "fault", "text": texts.FAULT}))
 
     async def _turn(self, task: str) -> None:
-        await self.sources.complete()
         rows = self.log.rows(task)
         there, limits = self._where(rows), self.limits
         system = there[0] if len(there) == 1 else ""
@@ -414,7 +413,7 @@ class Worker:
 
         may()
         place = self._place_of(system)
-        reads = Reads(self.sources, self.log, task, system, limits)
+        reads = Reads(self.sources.of_now(), self.log, task, system, limits)
         spoken = await asked(self.log, task, place.system, place.spoken, lambda _: True, limits, self._sleep, may)
         if not spoken.languages:
             raise Stop("connector", texts.LACKS.format(system=place.system, said="Its connector names none."))

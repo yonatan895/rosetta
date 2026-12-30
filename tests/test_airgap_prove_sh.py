@@ -211,7 +211,7 @@ NOT_CHECKED = (
     "receipt: not checked: that Helm's record is this checkout's render of airgap.env; pod template fields other "
     "than image, command, args, working directory, variables, mounts and volumes; the content of the Secrets and "
     "ConfigMaps the template names; changes made to a pod at admission; the interpreter and installed packages "
-    "(image id only); the pods of every other workload beyond image id and Running")
+    "(image id only); the pods of every other workload beyond image id and Ready")
 LEFT_TO_A_PERSON = ("receipt: left to a person: unexpected workloads, the Open WebUI pod identity, sign-in, a saved chat, "
                     "a rating, the eval session")
 
@@ -252,6 +252,10 @@ case "$*" in
   *'exec -i deploy/rag-openwebui -c openwebui -- python3 -I -')
     # The program itself runs in the pinned image (tests/openwebui_image_contracts.py).
     grep -q OPENID_PROVIDER_URL && [ "${SIGNIN_FAIL:-}" != 1 ] || exit 1 ;;
+  *'exec -i pod/'*' -c agent -- python3 -')
+    # The program itself is asked in tests/test_chat_api.py, against the agent.
+    pod=${*#*exec -i pod/}
+    grep -q live_tools && [ "${NO_LIVE_TOOLS:-}" != "${pod%% *}" ] || { echo 'nobody gets a live tool' >&2; exit 1; } ;;
   *'get secret openobserve-credentials '*)
     printf 'dGVzdA==' ;;
   *trace_arrival*)
@@ -375,7 +379,7 @@ class Site:
         self.tmp.mkdir(parents=True)
         make_bin_tree(root, ["common.sh", "prove.sh", "smoke.sh", "code_tree.py", "image_identity.sh",
                              "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh",
-                             "signin_check.py"], bytecode=False)
+                             "signin_check.py", "live_tools_check.py"], bytecode=False)
         copy_gap_tools(root)
         for name in ("kubectl", "oc"):
             write_stub(root / "bin" / name, STUB_KC)
@@ -523,7 +527,7 @@ def test_a_deployed_release_is_proved_with_a_receipt_and_the_verdict_last(site: 
         f"receipt: commit {site.sha}",
         f"receipt: release identity {identity} (origin upstream)",
         *(f"receipt: image {role} {DIGESTS[role]}" for role in ("qdrant", "agent", "ingest")),
-        "receipt: running workloads on those images: 2 roles",
+        "receipt: running workloads on those images, each Ready with all its pods: 2 roles",
         "receipt: agent pods 1 of 1 Ready, all of the current revision, the same pods before and after",
         f"receipt: code tree {code} ({SERVED_FILES} files, in each of 1 agent pods; ingest: image id only)",
         "receipt: agent pod template equals Helm revision 4 (1 containers, 5 variables, 2 mounts, 4 volumes)",
@@ -583,7 +587,7 @@ def test_every_enabled_workload_is_bound_to_its_image(site: Site) -> None:
     for line in (f"==> running images match the verified registry digests ({compared} roles)",
                  f"receipt: image openobserve {DIGESTS['openobserve']}",
                  f"receipt: image decompiler {DIGESTS['decompiler']}",
-                 f"receipt: running workloads on those images: {compared} roles",
+                 f"receipt: running workloads on those images, each Ready with all its pods: {compared} roles",
                  "receipt: agent pods 3 of 3 Ready, all of the current revision, the same pods before and after",
                  f"receipt: code tree {served_tree_hash(SERVED)} ({SERVED_FILES} files, in each of 3 agent pods; ingest: image id only)",
                  "receipt: Open WebUI reaches the identity provider and trusts its certificate",
@@ -757,6 +761,23 @@ def _a_smoke_that_did_not_search_is_not_proved(site: Site) -> None:
              "is not proved")
 
 
+def _an_agent_pod_without_its_live_tools_is_not_proved(site: Site) -> None:
+    """All is Ready and the images are right: one of three pods has not the tools of every source."""
+    site.listing(rollout(replicas=3))
+    asked = "-c agent -- python3 -"
+    on = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "read_file", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
+    result = site.run(NO_LIVE_TOOLS="agent-1", **on)
+    _refused(result, "check g (live tools)", "nobody gets a live tool",
+             "FAIL: the live tools that TOOL_RESEARCH_TOOLS lists are not proved to be offered")
+    assert [call.split(" ")[4] for call in _execs(site) if call.endswith(asked)] == ["pod/agent-0", "pod/agent-1"]
+    result = site.run(**on)
+    line = "receipt: each agent pod offers the live tools that TOOL_RESEARCH_TOOLS lists"
+    assert result.returncode == 0 and line in result.stdout.splitlines(), result.stderr
+    assert [call.split(" ")[4] for call in _execs(site) if call.endswith(asked)] == ["pod/agent-0", "pod/agent-1", "pod/agent-2"]
+    result = site.run(**{**on, "TOOL_RESEARCH_PIPE_SECRET": ""})  # nobody can ask for one, so none is missed
+    assert result.returncode == 0 and line not in result.stdout and not any(call.endswith(asked) for call in _execs(site))
+
+
 def _a_failed_smoke_keeps_its_own_message_and_exit_code(site: Site) -> None:
     alone = site.run("smoke.sh", HEALTH_EXIT="1")
     result = site.run(HEALTH_EXIT="1")
@@ -882,6 +903,29 @@ def _a_workload_held_at_zero_is_not_proved(site: Site) -> None:
              f"FAIL: cannot establish current replicas of StatefulSet {qdrant['metadata']['name']}")
 
 
+def _not_ready(items: list[dict], *names: str) -> list[dict]:
+    """The pods of these workloads run on the signed image, and their own check says no."""
+    for item in items:
+        if item["metadata"]["name"] in names:
+            item["status"].update({"readyReplicas": 0, "unavailableReplicas": 1})
+    return items
+
+
+def _a_part_that_runs_and_does_not_serve_is_not_proved(site: Site) -> None:
+    """The images are right in both, at the first look and at the one after the smoke."""
+    part = {"decompiler": {"DECOMPILER_ENABLED": "true"}, "feedback": ENABLED["feedback"]}
+    settings = {key: value for keys in part.values() for key, value in keys.items()}
+    said = "FAIL: a part that the settings switch on does not serve"
+    site.listing(_not_ready(rollout(*part), "rag-decompiler", "rag-feedback"))
+    result = site.run(**settings)
+    _refused(result, "check b (running images)", "FAIL: Deployment rag-decompiler is not Ready (0 of 1 pods)",
+             "FAIL: StatefulSet rag-feedback is not Ready (0 of 1 pods)", said)
+    assert "==> running images match the verified registry digests (4 roles)" in result.stdout and _execs(site) == []
+    site.listing(rollout(*part))
+    site.listing(_not_ready(rollout(*part), "rag-decompiler"), after=True)
+    _refused(site.run(**settings), "check e (smoke)", "FAIL: Deployment rag-decompiler is not Ready (0 of 1 pods)", said)
+
+
 def _scaled_to_zero(items: list[dict]) -> list[dict]:
     """An ingest holds the agent at 0: a complete rollout of no pod. The API omits the zero counts."""
     _agent(items)["spec"]["replicas"] = 0
@@ -989,6 +1033,7 @@ def _a_status_from_helms_record_cannot_forge_a_line_of_the_output(site: Site) ->
 @in_turn(_a_site, "play", [
     _a_registry_tag_that_is_not_the_signed_image_stops_at_the_first_check,
     _pods_that_do_not_run_the_verified_images_stop_at_the_second_check, _a_workload_held_at_zero_is_not_proved,
+    _a_part_that_runs_and_does_not_serve_is_not_proved,
     _no_agent_pod_is_asked_while_the_rollout_is_not_complete, _a_live_pod_template_that_is_not_helms_record_is_not_proved,
     _a_status_from_helms_record_cannot_forge_a_line_of_the_output,
 ])
@@ -1001,6 +1046,7 @@ def test_prove_stops_where_the_namespace_does_not_run_the_release(site, play):
     _a_listing_that_could_not_be_read_whole_is_a_failure_not_a_skip,
     _served_code_that_is_not_the_signed_commit_is_refused_while_the_digests_pass, _a_failed_gateway_probe_stops_before_the_smoke,
     _a_smoke_that_did_not_search_is_not_proved, _a_failed_smoke_keeps_its_own_message_and_exit_code,
+    _an_agent_pod_without_its_live_tools_is_not_proved,
 ])
 def test_prove_stops_at_the_code_the_probe_or_the_smoke_that_fails(site, play):
     play(site)

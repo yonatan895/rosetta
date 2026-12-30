@@ -95,6 +95,8 @@ WHY: Final[Mapping[str, str]] = {
     "not_found": "the decompiler knows no function of this name or at this place; show c without either lists them",
 }
 NO_ANSWER: Final = "the decompiler gave no answer; its operator can see why"
+# What the agent is told beside an answer that holds no C. Without it the list of reads would call this C complete.
+NO_C: Final[Mapping[str, Any]] = {"truncated": True, "truncation": "no_c"}
 
 
 class Masked(dict[str, Any]):
@@ -114,7 +116,8 @@ class _NoAnswer(Exception):
 def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """The answer of the call. `until`: when its caller stops waiting. A decompiler that is down or slow costs this
     request its C and no other read anything."""
-    began, cut, text = clock(), False, ""
+    began, text = clock(), ""
+    shown: Mapping[str, Any] = NO_C
     if not WAITING.acquire(blocking=False):
         none = WHY["busy"]
     else:
@@ -126,6 +129,9 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
                 text = RUNNING.format(target=asked.target, seconds=max(1, int(clock() - began)))
             elif status == 200:
                 text, cut = _in_words(asked, said, bridge._spool_budget(config.max_bytes)[0] // 2, until - MARGIN_S, clock)
+                # The one wanted did not come, or the decompiler failed on each that the list names.
+                if said["function"] is not None or not one and not all(str(f["why"]).startswith(NO_TEXT) for f in said["functions"]):
+                    shown = {"truncated": cut}
             elif (why := WHY.get(str(said.get("error")))) is not None:
                 none = why
             else:
@@ -136,7 +142,7 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
         finally:
             WAITING.release()
     text = text or _none(asked, none)
-    return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=asked.target), "structuredContent": {"truncated": cut}}
+    return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=asked.target), "structuredContent": dict(shown)}
 
 
 def _none(asked: Masked, why: str) -> str:

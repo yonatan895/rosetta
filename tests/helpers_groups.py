@@ -20,7 +20,7 @@ def turn_facts(*, tag=None, research=False, catalogue=(), **facts) -> app_mod.Tu
     return app_mod.TurnFacts(**{
         "model": None, "groups": PROVEN.names, "key_class": None, "build": None, "question": "", "chat": "ordinary",
         "origin": None, "observed_before": None, "tools": app_mod._ToolEntry(
-            tag=tag, research=research, catalogue=catalogue, live_refused=False),
+            tag=tag, research=research, catalogue=catalogue, live_refused=False, clients=app_mod._live_clients()),
         "level": None, "research_mode": False, **facts})
 
 

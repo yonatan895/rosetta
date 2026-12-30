@@ -553,6 +553,9 @@ def ledger_target(name: str) -> str:
 
 # Ends the ledger line of a program that the connector did not read; what it says instead is why.
 NOTHING_TOLD: Final = " Nothing of the program is told."
+# Ends the line of a request for C that brought none.
+NO_C: Final = " No C was made for this answer."
+_NOTHING: Final[Mapping[str | None, str]] = {"program_object": NOTHING_TOLD, "no_c": NO_C}
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,7 +629,7 @@ class ZosObservation(SourceResult):
         its text reached the prompt, else the outcome and its fixed text without the marker."""
         outcome = self.final_outcome(omitted_chars)
         if self.has_content:
-            cut = "" if outcome != "truncated" else NOTHING_TOLD if self.code == "program_object" else " Only part of the text was used."
+            cut = "" if outcome != "truncated" else _NOTHING.get(self.code, " Only part of the text was used.")
             return (
                 f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._read_words}{self._when}, "
                 f"outcome: {outcome}.{cut}"

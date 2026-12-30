@@ -23,11 +23,12 @@ INVESTIGATION_HEADER: Final = "X-Rag-Investigation"
 
 
 class GatewayCallError(Exception):
-    """A failed gateway call: a stable code only, never upstream text."""
+    """A failed gateway call: a stable code only, never upstream text. `away` says that no server answered, or only
+    with a fault of its own (5xx), so the same call may succeed later."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, away: bool = False) -> None:
         super().__init__(code)
-        self.code = code
+        self.code, self.away = code, away
 
 
 class GatewayClient:
@@ -63,13 +64,15 @@ class GatewayClient:
                                           follow_redirects=False, trust_env=False) as client:
                 reply = await client.post(self._url, json=payload, headers=headers)
         except httpx2.ConnectTimeout:  # no connection was made, so nothing was asked of the source
-            raise GatewayCallError("upstream_error") from None
+            raise GatewayCallError("upstream_error", away=True) from None
         except httpx2.TimeoutException:
-            raise GatewayCallError("timeout") from None
+            raise GatewayCallError("timeout", away=True) from None
         except httpx2.HTTPError:
-            raise GatewayCallError("upstream_error") from None
+            raise GatewayCallError("upstream_error", away=True) from None
         if reply.status_code in (401, 403):
             raise GatewayCallError("unauthorized")
+        if reply.status_code >= 500:
+            raise GatewayCallError("upstream_error", away=True)
         try:
             doc = reply.json()
         except ValueError:

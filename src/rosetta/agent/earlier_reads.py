@@ -91,7 +91,7 @@ _ZOS_READ: Final = re.compile(
 )
 _ZOS_PROGRAM: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+|as C(?: of {FUNCTION_CHARACTER}+| at (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+)?) read from z/OS{_WHEN}, "
-    rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)})?",
+    rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)}|{re.escape(live_state.NO_C)})?",
     re.ASCII,
 )
 _ZOS_JAVA: Final = re.compile(

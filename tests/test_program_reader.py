@@ -65,6 +65,7 @@ LOAD = DatasetAttributes("online", "U", 0, 32760, "PO")
 TOOL = "zos_program_text"
 _FORMAT_5 = ebcdic("IEWPLMH ") + bytes.fromhex("00000078 05000000") + bytes(80)
 _NOT_TOLD = {"truncated": True, "truncation": "program_object"}
+_NO_C = {"truncated": True, "truncation": "no_c"}
 
 
 @pytest.fixture(autouse=True)
@@ -1292,8 +1293,8 @@ def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with
     text, _, _ = _call(read, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")
     assert read_module(decompiler.seen[-1][1]).text == read_module(read).text and ebcdic("ZQ7") not in decompiler.seen[-1][1] and "(format 4)" in text
     for data in old, new:  # offset 0 is a place, and no request for the list
-        text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="0")
-        assert decompiler.seen[-1][0]["offset"] == "0" and "    4A     60 no C, the decompiler failed on it, report" in text
+        text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="0")
+        assert decompiler.seen[-1][0]["offset"] == "0" and "    4A     60 no C, the decompiler failed on it, report" in text and result["structuredContent"] == _NO_C
     decompiler.reply = _c_answer(text="x = 1;\n" * 40_000)
     long, result, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="4A")
     assert program_c.CUT in long and len(long) < 140_000 and result["structuredContent"] == {"truncated": True}
@@ -1332,7 +1333,7 @@ def _named(*products: str) -> bytes:
 ], ids=["program", "section", "cobol", "no-section", "cobol-not-read"])
 def test_what_no_c_compiler_made_is_not_sent(data: bytes, asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
     text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", **asked)
-    assert why in text and not result["isError"] and decompiler.seen == []
+    assert why in text and not result["isError"] and decompiler.seen == [] and result["structuredContent"] == _NO_C
 
 
 @pytest.mark.parametrize(("data", "said"), [
@@ -1362,12 +1363,13 @@ def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: 
     decompiler.reply = reply
     over = decompiler.over if reply else {**decompiler.over, "decompiler_url": "http://127.0.0.1:1"}
     text, result, _ = _call(_C_PROGRAM, over=over, show="c")
-    assert said in text and not result["isError"] and "SECRET" not in text + capfd.readouterr().err
+    assert said in text and not result["isError"] and "SECRET" not in text + capfd.readouterr().err and result["structuredContent"] == _NO_C
     # Of one function the same, with the way to its instructions: the others may have their C.
     for one, what, way in (({"function": "report"}, f"report in {LIBRARY}(QTSTPGM)", program_c.INSTEAD_OF),
                            ({"offset": "4a"}, f"the function at offset 4A in {LIBRARY}(QTSTPGM)", " show place and part with offset 4A give the instructions there.")):
-        text, _, _ = _call(_C_PROGRAM, over=over, show="c", **one)
+        text, result, _ = _call(_C_PROGRAM, over=over, show="c", **one)
         assert "is not ready" in text or f"There is no C of {what}: " in text and f"{said}.{way}\n" in text, text
+        assert result["structuredContent"] == _NO_C
     overview, _, _ = _call(_C_PROGRAM, over=over)
     assert "in 2 sections" in overview and overview.index("show c gives its functions as C") < overview.index("Names it needs")
 
@@ -1388,8 +1390,11 @@ def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNam
              for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"}, {"function": "", "offset": "0"}, {"function": "Options::operator new(unsigned long)"})]
     assert [line.partition("): ")[2].partition(" read")[0] for line in words] == [
         "program as C of report", "program as C at QTSTMAIN 1A", "program as C at 0", "program as C of Options::operator new(unsigned long)"]
+    none = live_state.LiveResult("live", texts=("x",), acquired_at=_AT, truncated=True, facts=_NO_C)
+    words.append(live_state.ZosProgram.of(on[TOOL].check(asked, (), {}), none).ledger_line())  # type: ignore[arg-type]
+    assert words[-1].endswith(f": program as C of report read from z/OS, acquired_at {_AT}, outcome: truncated. No C was made for this answer.")
     assert on[TOOL].check({**asked, "function": "f read from z/OS"}, (), {}) is None
-    assert all(parse_line(line) == EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", "complete", _AT) for line in words)
+    assert [parse_line(line) for line in words] == [EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", outcome, _AT) for outcome in (*["complete"] * 4, "truncated")]
 
 
 def test_the_connector_is_told_how_long_the_agent_waits_for_c() -> None:

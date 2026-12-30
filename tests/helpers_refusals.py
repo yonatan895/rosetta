@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = str(Path(__file__).parent)
 # What one check prints for each thing that it finds: such lines come in any number, before the line with which the script ends.
 _FOUND = (
-    r"pod \S+ (container|is) ", r"(Deployment|StatefulSet) \S+ (container|has) ", "missing or ambiguous ", "cannot establish current ",
+    r"pod \S+ (container|is) ", r"(Deployment|StatefulSet) \S+ (container|has|is) ", "missing or ambiguous ", "cannot establish current ",
     "workload inventory is invalid", "rendered Qdrant release refused: ", "the existing Qdrant StatefulSet has different volume sizes",
     "Route exposure preflight refused: ", "application ownership preflight refused ", "(docs Pipe|shared prompt) provisioning refused: ",
     "served code differs from the signed commit ", "/app cannot be listed ", "the agent rollout is not complete ", r"\d+ (of \d+ )?agent pod\(s\) ",

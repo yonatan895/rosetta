@@ -41,16 +41,19 @@ It answers whether the release that you applied is the one that serves. It chang
 | Check | What must hold |
 |---|---|
 | a. registry images | each image in the registry is the one that was signed |
-| b. running images | every pod runs those images, and no old agent pod is left |
+| b. running images | every pod runs those images, no old agent pod is left, and every part that your settings switch on is Ready with all its pods |
 | c. served code | every agent pod holds exactly the files of the signed commit, and runs with the settings of the last deploy |
 | d. gateway probe | the models answer from an agent pod |
-| e. smoke | a real search finds something, and the same agent pods still serve |
+| e. smoke | a real search finds something, the same agent pods still serve, and every part is still Ready |
 | f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
+| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers all of them, and the worker of the goals too. It waits up to 90 seconds for a source that is late. If not, the line above names that source or what is wrong. It cannot see a [list that changed later](#gateway-list-changed) |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
 ingest.
 
+- **A part that is not Ready** stops it: a decompiler that cannot start, or a z/OS connector [after a refused
+  logon](#zos-logon-stop). Correct the cause, or switch the part off and deploy.
 - **Login.** The one that ran the deploy: it must start processes in pods and read Secrets.
 - **Not proved:** that the last deploy used today's `airgap.env` ([drift.sh](#drift-check) compares that), the content
   of Secrets, and the ingest image beyond the registry.
@@ -1802,8 +1805,9 @@ namespace reaches the agent.
    With z/OS reads on leave it empty: the read's key serves both.
 4. *The keys:* `TOOL_RESEARCH_ENABLED=true` and, for example, `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`.
    Run `airgap:validate`, whose line "Tool research" states the tools, and `airgap:deploy`.
-5. *Restart the agent* when the z/OS bridge or a gateway became ready after it: it reads their tools only at its
-   start.
+5. *Wait* until the z/OS bridge and the gateways are Ready. The agent offers the tools of each within a minute of that,
+   without a restart. <a id="gateway-list-changed"></a>*A later deploy that changes only a gateway,* such as its SMF keys or templates, leaves the
+   agent's pods as they are, with the list that they have. Restart `rag-agent`, with goals on also `rag-goals`, once that gateway is Ready.
 
 **Check after.**
 
@@ -1812,9 +1816,9 @@ namespace reaches the agent.
 2. `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode, the tools and a
    reference to the secret. On `deploy/rag-openwebui` it shows `RAG_TOOL_RESEARCH=true` and
    `RAG_TOOL_RESEARCH_ENTRY_SECRET`.
-3. In the agent's log line `tool_research_catalogue` the number `tools` equals `listed`. If not, `reason` says
-   why: for `bridge_tools_unreadable` run `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once
-   `rag-mcp-ftp` is Ready.
+3. In the agent's last log line `tool_research_catalogue` the number `tools` equals `listed`. If not, `late` names the
+   sources that it still asks. A `reason` names [what is wrong](agent.md#what-a-turn-is-offered): correct it, then
+   restart the agent, with goals on also `rag-goals`.
 4. A permitted user asks about a permitted data set: the answer opens with the list of reads. A user outside the
    groups is answered from the manuals; the log says why in `"action":"tool_permission"` (`source`, `reason`) or
    `"action":"user_groups"`.
@@ -1995,10 +1999,12 @@ stands in front of it.
 
    ```sh
    python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > token
-   oc create secret generic decompiler --from-file=decompiler-token=token && rm token
+   oc -n "$NAMESPACE" create secret generic decompiler --from-file=decompiler-token=token && rm token
    ```
 
-   The bundle can leave the image out when your registry has it. The pod needs 1 CPU and 1Gi, at most 2 and 3Gi ([sizes](#site-sizing-keys)). A large function can need
+   Then run `airgap:load`, `airgap:validate` and `airgap:deploy`. The load is needed again when `decompiler-image.tar` [stayed
+   behind](#lean-transfer) while the key was off: put the file into `dist/`, unless your registry has the image. A bundle that was packed without the image
+   cannot switch it on, and validate says so. The pod needs 1 CPU and 1Gi, at most 2 and 3Gi ([sizes](#site-sizing-keys)): the quota for memory limits needs 3Gi more. A large function can need
    more than a minute: give a turn time with [`TOOL_RESEARCH_STAGE_BUDGET_S`](#owui-tool-research).
 2. **Look.** `oc logs deploy/rag-decompiler` shows sizes, times and codes, never a name or a text of a program. Each answer in a chat says how many functions agree.
    After a change of the Secret, run `oc rollout restart deploy/rag-decompiler` and restart the connectors.
@@ -2379,9 +2385,11 @@ empty list removes them all. Without the admin key it prints `shared prompts NOT
 With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
 `steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
 
-Prompts that the deploy did not make are left alone. When one already holds a command of the release, the deploy
-names the command and stops with the new release already answering: rename or delete the prompt under Workspace,
-then Prompts, and deploy again. Users only read them, because a stored prompt could run a script in another user's browser.
+Nobody can write a prompt in the browser, not even an admin: a stored prompt could run a script in another user's browser, so the
+proxy admits such calls from inside the pod only. So a prompt that the deploy did not make is older than the proxy. It is left alone.
+When it holds a command that the deploy wants, the deploy names the command and stops, with the new release already answering. If you
+added the command to the file, choose another. Else delete the old prompt from inside the pod with the admin key, by the
+installer's calls: `GET /api/v1/prompts/list?page=1` shows its id, `DELETE /api/v1/prompts/id/<id>/delete` removes it. Then deploy again.
 
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
@@ -2444,11 +2452,13 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
 **Before the upgrade,** in a copy of `airgap.env`; keep the old file with the old release:
 
 1. *Remove eight keys:* `TEAM_MODEL_EGRESS_CIDRS`, `TEAM_MODEL_EGRESS_PORT`, and of each gateway `*_GATEWAY_AUTH_MODE`,
-   `*_GATEWAY_IDP_EGRESS_CIDRS` and `*_GATEWAY_IDP_EGRESS_PORT`. While one is set, `airgap:validate` and `airgap:deploy` stop
-   before any change and name it.
+   `*_GATEWAY_IDP_EGRESS_CIDRS` and `*_GATEWAY_IDP_EGRESS_PORT`. While one is set, the configuration check, `airgap:load`,
+   `airgap:validate` and `airgap:deploy` stop before any change and name it.
 2. *The CA of your identity provider.* With Team models on and `GATEWAY_CA_CONFIGMAP` set, Open WebUI trusted that bundle for
    the sign-in too, and the earlier release refused `OPENWEBUI_IDP_CA_FILE` beside it. It no longer reads the bundle. When a CA
-   of your own issued the provider's certificate, set `OPENWEBUI_IDP_CA_FILE`, or nobody can sign in.
+   of your own issued the provider's certificate, set `OPENWEBUI_IDP_CA_FILE`, or nobody can sign in. Validate and deploy only
+   warn. Try the file before the deploy, from a host that reaches the provider:
+   `curl --cacert <file> --capath /dev/null -fsS -o /dev/null <OPENWEBUI_OIDC_PROVIDER_URL> && echo OK`.
 3. *For each gateway that is on,* list a tool that reads through it and set its keys ([Splunk](#owui-splunk-search),
    [GitLab](#owui-gitlab-reads)). When only the Team model used it, this means [tool research](#owui-tool-research) for the first
    time, and for Splunk the long answer check. Until then set `*_GATEWAY_ENABLED=false`.

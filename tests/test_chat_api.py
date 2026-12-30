@@ -19,7 +19,7 @@ import httpx2
 import pytest
 
 from rosetta.agent import app as app_mod
-from rosetta.agent import chat_compact, user_groups
+from rosetta.agent import chat_compact, live_reads, user_groups
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.answer_core import (
     CUT_OFF_LINE,
@@ -28,7 +28,9 @@ from rosetta.agent.answer_core import (
     WORD_SEARCH_ONLY_LINE,
 )
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
+from rosetta.agent.gateway_client import GatewayCallError
 from rosetta.agent.investigation_texts import STEP_PROMPT, VERDICT_LINES, VERDICT_PROMPT
+from rosetta.agent.tool_groups import not_available_line
 from rosetta.config import Settings
 from rosetta.feedback.store import ReplayPart
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
@@ -2926,7 +2928,7 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
     app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
     try:
         with caplog.at_level(logging.INFO, logger=app_mod.log.name):
-            offers = asyncio.run(app_mod._start_splunk_offers(client))
+            offers = live_reads.offers_of(app_mod.settings, asyncio.run(client.listing()))
     finally:
         app_mod.log.removeHandler(caplog.handler)
     started = [json.loads(r.getMessage()) for r in caplog.records
@@ -2945,30 +2947,19 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
 def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
     """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
     line; a row limit the agent lowers without a word, or a new warning for a site with the number it had."""
-    import asyncio
-    from types import SimpleNamespace
-
     from tests.test_answer_tools import _entry
 
     listing = {"good": _entry(), "wide": _entry(props={"sev": {"type": "string", "enum": [f"PLANTED{i}" for i in range(65)]}}),
                "more": _entry()}
     listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
 
-    class Gateway:
-        def __init__(self, listed):
-            self.listed = listed
-
-        async def listing(self):
-            return self.listed
-
     twelve = {f"t{i:02d}": _entry() for i in range(11)} | {"good": listing["good"]}
     lines = []
     app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
     try:
-        with pytest.MonkeyPatch.context() as patch, caplog.at_level("INFO", logger=app_mod.log.name):
+        with caplog.at_level("INFO", logger=app_mod.log.name):
             for most, listed in ((1, listing), (12, twelve), (13, {**twelve, "t12": _entry()})):
-                patch.setattr(app_mod, "settings", SimpleNamespace(tool_research_max_splunk_templates=most), raising=False)
-                asyncio.run(app_mod._start_splunk_offers(Gateway(listed)))  # type: ignore[arg-type]
+                live_reads.offers_of(SimpleNamespace(tool_research_max_splunk_templates=most), listed)  # type: ignore[arg-type]
                 line = json.loads(caplog.records[-1].getMessage())
                 assert line.pop("action") == "tool_research_splunk_site_templates"
                 lines.append((caplog.records[-1].levelname, {k: v for k, v in line.items() if k != "request_id"}))
@@ -3349,60 +3340,244 @@ def test_a_read_files_model_written_ref_stays_inside_its_frame(gitlabbing):
         assert f"read 1: project=team/app file=ci/build.yml ref={ref}\n" in prompt
 
 
-def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_list(tools, monkeypatch):
-    """ADR-0017 D3: registered tools intersected with the operator's list; a mismatch or an
-    unreadable list fails closed and the mode is refused."""
-    from types import SimpleNamespace
-
-    assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ("dataset_read",)
-
-    def raising():
-        raise RuntimeError("bridge down secret-detail")
-
-    for bridge in (None, SimpleNamespace(list_tools=lambda: ["job_status", "uss_read"]),
-                   SimpleNamespace(list_tools=list), SimpleNamespace(list_tools=raising),
-                   SimpleNamespace()):
-        assert app_mod._start_tool_catalogue(bridge) == ()
-    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "")
-    assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
-    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
-    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read")
-    assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
-
-
-# The start-up line of each empty-catalogue condition (ADR-0017 D3) and of an offered one. The
-# offered line is the one written before the reason existed, byte for byte.
+# The line on the catalogue (ADR-0017 D3). That of an offered one is the one written before a reason existed, byte for byte.
 _LINE = '{"request_id": "lifespan", "action": "tool_research_catalogue", "tools": %d, "listed": %d%s}'
+_AWAY = object()  # a source that gives no answer
 
 
-@pytest.mark.parametrize(("listed", "bridge", "kwargs", "line"), [
-    ("dataset_read", ["dataset_read", "job_status"], {}, _LINE % (1, 1, "")),
-    ("dataset_read,manuals_search", ["dataset_read"], {}, _LINE % (2, 2, "")),
-    ("", ["dataset_read"], {}, _LINE % (0, 0, "")),
-    ("zq_write", ["dataset_read"], {}, _LINE % (0, 1, ', "reason": "unknown_tool"')),
-    ("dataset_read", None, {}, _LINE % (0, 1, ', "reason": "bridge_tools_unreadable"')),
-    ("dataset_read,member_list", ["dataset_read"], {}, _LINE % (0, 2, ', "reason": "zos_tool_not_registered"')),
-    ("splunk_search", [], {"offers": None}, _LINE % (0, 1, ', "reason": "no_splunk_template"')),
-    ("read_file", [], {"schemas": {}}, _LINE % (0, 1, ', "reason": "gitlab_tool_not_listed"')),
-], ids=["offered", "offered-two", "nothing-listed", "unknown_tool", "bridge_tools_unreadable",
-        "zos_tool_not_registered", "no_splunk_template", "gitlab_tool_not_listed"])
-def test_the_catalogue_start_up_line_names_why_it_is_empty(tools, monkeypatch, caplog, listed, bridge, kwargs, line):
-    """The line names the reason from a closed vocabulary only while the mode is on, a tool is
-    listed and the catalogue is empty; no tool, library or allowlist value appears in it."""
+def _source(answers):
+    """The client of a source whose list is asked for: one answer after the other, the last one for good. `asked` counts them."""
+    asked = []
+
+    def answer():
+        asked.append(1)
+        found = answers[min(len(asked), len(answers)) - 1]
+        if found is _AWAY:
+            raise GatewayCallError("upstream_error", away=True)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def later():
+        return answer()
+
+    return SimpleNamespace(asked=asked, list_tools=answer), SimpleNamespace(asked=asked, list_tools=later, listing=later)
+
+
+@pytest.mark.parametrize(("listed", "sources", "offered", "line"), [
+    ("dataset_read", {"zos": ["dataset_read", "job_status"]}, ("dataset_read",), _LINE % (1, 1, "")),
+    ("dataset_read,manuals_search", {"zos": ["dataset_read"]}, ("dataset_read", "manuals_search"), _LINE % (2, 2, "")),
+    ("", {"zos": ["dataset_read"]}, (), _LINE % (0, 0, "")),
+    ("zq_write", {"zos": ["dataset_read"]}, (), _LINE % (0, 1, ', "reason": "unknown_tool"')),
+    ("dataset_read", {}, (), _LINE % (0, 1, ', "reason": "bridge_tools_unreadable"')),
+    ("dataset_read", {"zos": RuntimeError("bridge down USER.JCL")}, (), _LINE % (0, 1, ', "reason": "bridge_tools_unreadable"')),
+    ("dataset_read,member_list", {"zos": ["dataset_read"]}, (), _LINE % (0, 2, ', "reason": "zos_tool_not_registered"')),
+    ("splunk_search,manuals_search", {"splunk": {"other": {}}}, (), _LINE % (0, 2, ', "reason": "no_splunk_template"')),
+    ("read_file,manuals_search", {"gitlab": {"read_job_log": {}}}, (), _LINE % (0, 2, ', "reason": "gitlab_tool_not_listed"')),
+    ("read_file,dataset_read", {"gitlab": GatewayCallError("unauthorized"), "zos": ["dataset_read"]}, (),
+     _LINE % (0, 2, ', "reason": "gitlab_tool_not_listed"')),
+    ("read_file,dataset_read", {"gitlab": {}, "zos": ["dataset_read"]}, ("dataset_read",), _LINE % (1, 2, ', "late": ["gitlab"]')),
+    ("read_file,dataset_read", {"gitlab": {"read_file": {}}, "zos": _AWAY}, ("read_file",), _LINE % (1, 2, ', "late": ["zos"]')),
+    ("read_file,dataset_read", {"gitlab": {"other": {}}, "zos": _AWAY}, (), _LINE % (0, 2, ', "reason": "gitlab_tool_not_listed"')),
+], ids=["offered", "offered-two", "nothing-listed", "unknown_tool", "no-bridge", "bridge-fault", "zos_tool_not_registered",
+        "no_splunk_template", "gitlab_tool_not_listed", "refused-token", "one-starting", "one-away", "one-away-one-wrong"])
+def test_what_a_start_offers_and_the_line_that_says_so(monkeypatch, caplog, listed, sources, offered, line):
+    """A source without a list takes away its own tools alone; a wrong configuration takes away all, as before. The line names
+    a reason from a closed vocabulary or the late sources, and no tool, library or list value."""
     import logging
-    from types import SimpleNamespace
 
-    def unreadable():
-        raise RuntimeError("bridge down USER.JCL")
 
-    monkeypatch.setattr(app_mod.settings, "tool_research_tools", listed)
-    lister = SimpleNamespace(list_tools=unreadable if bridge is None else (lambda: list(bridge)))
-    with caplog.at_level(logging.INFO, logger=app_mod.log.name):
-        app_mod._start_tool_catalogue(lister, **kwargs)
-    (got,) = [r.getMessage() for r in caplog.records if '"tool_research_catalogue"' in r.getMessage()
-              and r.levelno == logging.INFO]
-    assert got == line
-    assert "USER.JCL" not in caplog.text and "zq_write" not in got and "dataset_read" not in got
+    settings = Settings(_env_file=None, tool_research_enabled=True, request_deadline_s=270.0)
+    settings.tool_research_tools = listed  # an unknown name is refused by Settings; set it after
+    clients = {{"zos": "zowe"}.get(name, name): _source([answer])[name != "zos"] for name, answer in sources.items()}
+    seen = []
+
+    async def start():
+        async with live_reads.live_tools(settings, live_reads.LiveClients(**clients), seen.append):
+            assert [tools.catalogue for tools in seen] == [offered]
+        assert len(asyncio.all_tasks()) == 1, "nobody is asked any more once the process ends"
+
+    monkeypatch.setattr(app_mod.log, "propagate", False)  # as after the start of an agent
+    app_mod.log.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=app_mod.log.name):
+            asyncio.run(start())
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    (got,) = [r.getMessage() for r in caplog.records if '"tool_research_catalogue"' in r.getMessage() and r.levelno == logging.INFO]
+    assert got == line and "USER.JCL" not in caplog.text and "zq_write" not in got and "dataset_read" not in got
+
+
+@pytest.mark.parametrize(("at_last", "catalogue", "reason"), [
+    ({"read_file": {}}, ("manuals_search", "read_file", "splunk_search", "dataset_read"), None),
+    ({"read_job_log": {}}, (), "gitlab_tool_not_listed"), (GatewayCallError("unauthorized"), (), "gitlab_tool_not_listed"),
+], ids=["right", "wrong-list", "refused-token"])
+def test_a_source_that_is_late_is_asked_again_until_it_answers(monkeypatch, caplog, at_last, catalogue, reason):
+    """Two are late, and one of them comes and goes before it lists anything. Each change is published whole and said once; a try is
+    not. The pauses grow up to a minute. One that has answered is not asked again, nor is anybody after a wrong list, which
+    ends as it would have at the start. Kills: a retry without a pause or a cap, a line per try, tools in the order of arrival."""
+    import logging
+
+    from tests.test_answer_tools import _entry
+
+    settings = Settings(_env_file=None, tool_research_enabled=True, request_deadline_s=270.0)
+    settings.tool_research_tools = "manuals_search,read_file,splunk_search,dataset_read"
+    zos, _ = _source([["dataset_read"]])
+    _, splunk = _source([_AWAY, _AWAY, {"mine": _entry()}])
+    _, gitlab = _source([_AWAY, {}, GatewayCallError("timeout", away=True), {}, _AWAY, _AWAY, _AWAY, at_last])
+    seen, pauses, real = [], [], asyncio.sleep
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        await real(0)
+
+    async def run():
+        async with live_reads.live_tools(settings, live_reads.LiveClients(zos, splunk, gitlab=gitlab), seen.append):
+            for _ in range(200):
+                await real(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(app_mod.log, "propagate", False)  # as after the start of an agent
+    app_mod.log.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=app_mod.log.name):
+            asyncio.run(run())
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    assert [tools.catalogue for tools in seen] == [
+        ("manuals_search", "dataset_read"), ("manuals_search", "splunk_search", "dataset_read"), catalogue]
+    assert [(tools.late, tools.reason) for tools in seen] == [(("splunk", "gitlab"), None), (("gitlab",), None), ((), reason)]
+    assert [bool(tools.clients.offers) for tools in seen] == [False, True, True]
+    assert pauses == [5, 10, 20, 40, 60, 60, 60] and [len(one.asked) for one in (zos, splunk, gitlab)] == [1, 3, 8]
+    said = [json.loads(r.getMessage())["action"] for r in caplog.records]
+    assert said.count("tool_research_catalogue") == 3 and said.count("tool_research_splunk") == 1
+    assert said.count("tool_research_gitlab") == 1 + (at_last.__class__ is GatewayCallError)
+
+
+@pytest.mark.parametrize(("answer", "late"), [
+    ("ConnectError", True), ("ConnectTimeout", True), ("ReadTimeout", True), (500, True), (503, True), ([], True),
+    (401, False), (403, False), (404, False), (302, False), ("not json", False), ({"tools": "x"}, False),
+])
+@pytest.mark.parametrize("source", ["zos", "gitlab"])
+def test_what_a_source_answers_says_whether_it_is_late_or_wrong(source, answer, late):
+    """Nobody there, no answer in time, a fault of the server and an empty list pass; a refused token and an address that answers as
+    something else do not, and are not asked again."""
+
+    from rosetta.agent.gitlab_gateway import GitLabGateway
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
+
+    def reply(request):
+        if answer in ("ConnectError", "ConnectTimeout", "ReadTimeout"):
+            raise getattr(httpx2, answer)("away", request=request)
+        if isinstance(answer, int):
+            return httpx2.Response(answer, headers={"location": "http://else/"}, json={"code": "x"})
+        if answer == "not json":
+            return httpx2.Response(200, text="<html>")
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"tools": answer} if isinstance(answer, list) else answer})
+
+    settings = Settings(_env_file=None, tool_research_enabled=True, request_deadline_s=270.0, zowe_mcp_base_url="http://zos",
+                        tool_research_tools="manuals_search," + {"zos": "dataset_read", "gitlab": "read_file"}[source],
+                        tool_research_gitlab_url="http://gw", tool_research_gitlab_secret="s" * 40, zowe_mcp_enabled=True)
+    transport = httpx2.MockTransport(reply)
+    clients = live_reads.LiveClients(zowe=HttpZoweMCP(settings, httpx2.Client(transport=transport)),
+                                     gitlab=GitLabGateway("http://gw", "s" * 40, transport=transport))
+    seen = []
+
+    async def start():
+        async with live_reads.live_tools(settings, clients, seen.append):
+            pass
+
+    asyncio.run(start())
+    assert (seen[0].late, seen[0].catalogue) == (((source,), ("manuals_search",)) if late else ((), ()))
+
+
+def test_a_turn_keeps_the_tools_that_it_began_with_and_the_next_one_has_the_new_ones(splunking, monkeypatch):
+    """Splunk gives its list while the manuals are searched for a turn, and in another turn all tools go then. Both end with what they began
+    with, and a turn after a late list sends the same bytes as one of a process that had all from its start."""
+    search = json.dumps({"tool": "splunk_search", "args": {"template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}})
+    everything = live_reads.LiveTools(app_mod._live_clients(), ("dataset_read", "splunk_search"))
+    without = live_reads.LiveTools(dataclasses.replace(everything.clients, offers=()), ("dataset_read",), ("splunk",))
+    wrong = live_reads.LiveTools(without.clients, reason="no_splunk_template")
+    monkeypatch.setattr(app_mod, "live_facts", None)
+    retrieve = app_mod.retrieve_search
+
+    def turn(began, then) -> tuple[list[str], list[str]]:
+        app_mod._offer_tools(began)
+
+        def searched(*args, **kwargs):
+            app_mod._offer_tools(then)
+            return retrieve(*args, **kwargs)
+
+        monkeypatch.setattr(app_mod, "retrieve_search", searched)
+        plans = len(splunking.plans)
+        splunking.plan(search, '{"done": true}')
+        _, final = _ask(splunking, "What is IEA500I?", True, tool_research=True)
+        splunking.unplanned.clear()
+        prompts = [message.content for prompt in splunking.plans[plans:] for message in prompt]
+        return prompts, [read["outcome"] for read in final["observations"]]
+
+    from_the_start = turn(everything, everything)
+    assert from_the_start[1] == ["complete"] and "splunk_search" in from_the_start[0][0] + from_the_start[0][1]
+    late, reads = turn(without, everything)
+    assert reads == [] and not any("job-steps" in prompt for prompt in late[:2])
+    assert turn(everything, wrong)[1] == ["complete"], "its reads need no list that is there no more"
+    assert turn(everything, everything)[0][:2] == from_the_start[0][:2]
+
+
+@pytest.mark.parametrize(("facts", "said"), [
+    ({"tools": 7, "listed": 7}, ""), (None, "this pod does not say which live tools it offers"),
+    ({"tools": 5, "listed": 7, "late": ["splunk", "gitlab"]}, (
+        "this pod offers 5 of 7 live tools, because these sources have given no list of their tools yet: Splunk, GitLab. They are asked "
+        "again at least once a minute, and this check waited for them; nothing needs a restart.")),
+    ({"tools": 0, "listed": 7, "reason": "no_splunk_template"}, "this pod offers no live tool: no_splunk_template ("),
+], ids=["offered", "silent", "late", "wrong"])
+def test_the_closing_check_asks_each_serving_process_for_all_its_live_tools(tools, monkeypatch, facts, said):
+    """The settings say the same in all of these: only the process knows which lists it has. Some of the tools are not enough. The
+    worker of the goals is asked too where it is on."""
+    import http.server
+    import threading
+
+    from scripts.airgap import live_tools_check
+
+    async def ready(*_args, **_kwargs):
+        return SimpleNamespace(status_code=200, text="all shards are ready")
+
+    monkeypatch.setattr(app_mod, "http", SimpleNamespace(get=ready))
+    monkeypatch.setattr(app_mod, "live_facts", facts)
+    health = tools.get("/healthz").json()
+    assert health.get("live_tools") == facts and ("live_tools" in health) is (facts is not None)
+    assert live_tools_check.problem("this pod", "it", health).startswith(said) and bool(live_tools_check.problem("this pod", "it", health)) is bool(said)
+
+    class Goals(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(health if self.path == "/goals/healthz" else {"live_tools": {"tools": 1, "listed": 1}}).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Goals) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(live_tools_check, "AGENT", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setattr(app_mod.settings, "goals_url", f"{live_tools_check.AGENT}/goals")
+        monkeypatch.setattr(live_tools_check, "WAIT_S", 0.0)
+        found = live_tools_check.problems(app_mod.settings)
+        # A source that comes while the check waits is no fault, and nothing else is waited for.
+        pauses: list[float] = []
+
+        def comes(pause):
+            pauses.append(pause)
+            health["live_tools"] = {"tools": 2, "listed": 2}
+
+        monkeypatch.setattr(live_tools_check, "WAIT_S", 90.0)
+        monkeypatch.setattr(live_tools_check.time, "sleep", comes)
+        late = bool((facts or {}).get("late"))
+        assert live_tools_check.problems(app_mod.settings) == ([] if late else found) and len(pauses) == late
+        server.shutdown()
+    assert [one.split(" offers ")[0].split(" does ")[0] for one in found] == ["the worker of the goals"] * bool(said)
+    monkeypatch.setattr(app_mod.settings, "llm_tools", "manuals_search")
+    assert live_tools_check.problems(app_mod.settings) == ["no model may use a tool that TOOL_RESEARCH_TOOLS lists"]
 
 
 # Each place the stage can be slow, once; research mode and stream progress add frames, not
@@ -5812,6 +5987,50 @@ def test_a_level_that_reads_nothing_answers_and_is_kept_as_an_ordinary_turn(
     assert 100 < left[0] < 125
 
 
+@pytest.mark.parametrize(("groups", "question", "missing"), [
+    ([_SEARCHERS], "Which jobs failed today?", "Splunk"), ([_ZOS_READERS, _SEARCHERS], "Which jobs failed today?", "z/OS and Splunk"),
+    ([_SEARCHERS], _DOCUMENTED, ""), ([_SEARCHERS], _EITHER, ""),
+    ([_OTHERS], "Which jobs failed today?", ""), (None, "Which jobs failed today?", ""),
+], ids=["live-state", "two-sources", "documentation", "unclear", "another-group", "no-statement"])
+def test_a_question_for_live_state_is_told_which_live_tools_are_away(splunking, monkeypatch, groups, question, missing):
+    """No source has given its list yet, so no listed tool is offered. The answer and its prompt are those without live tools;
+    one line in front names what it was made without, to a user who may use that alone."""
+    _permit(monkeypatch, zos=_ZOS_READERS, splunk=_SEARCHERS)
+    monkeypatch.setattr(app_mod, "live_facts", None)
+
+    def turn() -> tuple[str, list]:
+        res, prompts = _post_as(splunking, groups, _chat_payload(question, level="medium"))
+        return _shown(res, True)[0], prompts
+
+    app_mod._offer_tools(live_reads.LiveTools(live_reads.LiveClients(), late=("zos", "splunk")))
+    text, prompts = turn()
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
+    without = turn()
+    line = (f"The live tools for {missing} are not available at the moment, so this answer was made without them. "
+            "If this lasts, tell whoever operates Rosetta.\n\n")
+    assert (text, prompts) == (line * bool(missing) + without[0], without[1])
+    assert splunking.splunk.queries == [] and splunking.plans == []
+
+
+@pytest.mark.parametrize(("groups", "asked", "told"), [
+    ([_ZOS_READERS, _SEARCHERS], {"level": "medium"}, True), ([_ZOS_READERS, _SEARCHERS], {"tool_research": True}, True),
+    ([_ZOS_READERS], {"level": "medium"}, False), ([_SEARCHERS], {"tool_research": True}, True),
+], ids=["level", "asked-for", "may-not-use-it", "may-use-only-the-missing-one"])
+def test_an_answer_that_read_one_source_says_that_another_was_away(splunking, monkeypatch, groups, asked, told):
+    """z/OS answers and Splunk is late. What was read stands first, where later turns look for it; a user who may not use Splunk hears
+    nothing of it, and one who may use nothing else is not told that live tools are forbidden."""
+    _permit(monkeypatch, zos=_ZOS_READERS, splunk=_SEARCHERS)
+    monkeypatch.setattr(app_mod, "live_facts", None)
+    app_mod._offer_tools(live_reads.LiveTools(app_mod._live_clients(), ("dataset_read",), ("splunk",)))
+    splunking.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    res, prompts = _post_as(splunking, groups, _chat_payload("Which jobs failed today?", **asked))
+    text = _shown(res, True)[0]
+    line = not_available_line(("splunk",))
+    reads = _ZOS_READERS in groups
+    assert text.startswith(f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n" if reads else f"{line}\n\nFollow") and text.count(line) == told
+    assert ("Splunk" in text) is told and "not permitted" not in text and "are not available" not in str(prompts)
+
+
 def test_a_level_that_reads_is_a_live_turn_within_its_own_planning_steps(searching, monkeypatch):
     """The source is offered without an entry of its own; the turn states and keeps what it read as
     a tool-research turn does. Low plans twice at most, though the site allows six steps."""
@@ -6147,6 +6366,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
         ("assistant", f"{SAME_CODE_LINE}\n\nA"),
         ("assistant", "Not in the indexed manuals: IEF999X, SA99-9999-07, +3 more.\n\nA"),
+        ("assistant", f"{ledger}\n\n{not_available_line(('zos', 'splunk', 'gitlab'))}\n\nA"),
         ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
     ]
@@ -6156,7 +6376,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
         _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
-        "A", "A", "A", f"{stated}\n\nA", "Q"]
+        "A", "A", "A", f"{stated}\n\nA", f"{stated}\n\nA", "Q"]
 
 
 @pytest.mark.parametrize(("message", "finish", "told"), [

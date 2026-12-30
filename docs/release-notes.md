@@ -4871,7 +4871,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-29 Images that your registry holds need not travel (decided 2026-12-29)
 
-- Leave out the file of any of [five images](deploy.md#lean-transfer) that an earlier release loaded. You set nothing: `airgap:load` goes on only when the registry
+- Leave out the file of any of [the images that may stay behind](deploy.md#lean-transfer) that an earlier release loaded. You set nothing: `airgap:load` goes on only when the registry
   holds exactly the signed image.
 - These files are now the same in every bundle that has the same image. The reference docs hold no `.zip` any more.
 
@@ -4992,5 +4992,30 @@ Nothing is removed from the extension surface.
 - To turn it on, add `system=<field>` to `TOOL_RESEARCH_SPLUNK_SMF30`, the Splunk field that holds SMF30SID, and deploy. The rows then show on
   which system a step ran, and z/OS is read there first ([contract](team-tools.md#splunk-step-system)).
 - Without it nothing changes and nothing is refused; the check command says that it is missing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-30 A late source takes away only its own tools
+
+- Until now no live tool was offered when one source did not answer at the start of the agent. Now only the tools of that source are
+  missing, and they come [without a restart](agent.md#what-a-turn-is-offered), at most a minute after it answers. The worker of the goals does the same.
+- After an upgrade the agent needs no restart for this any more. Two cases still need one: a deploy that changed only a gateway, such as its SMF keys or templates
+  ([why](deploy.md#gateway-list-changed)), and [going back to an earlier release](install_and_ops.md#restart-after-going-back).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-30 `prove.sh` asks whether every part serves
+
+- It says `PROVED` only when each part that your settings switch on is Ready, and a new check asks each agent pod for its live tools
+  ([checks](deploy.md#prove)). A z/OS connector that stopped after a refused logon now stops it too, and with it `apply.sh`.
+- That check waits up to 90 seconds for a source that is late, and then names it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-30 Missing live tools and missing C are told
+
+- An answer to a question for live state names in one line the sources whose [live tools were away](agent.md#answer-levels). Only a user who
+  may use them reads it.
+- The list of reads no longer calls the C of a program complete when [no C was made](agent.md#decompiler). You do nothing.
 
 Nothing is removed from the extension surface.

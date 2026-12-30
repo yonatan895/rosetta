@@ -213,6 +213,26 @@ def test_cli_exit_codes_and_fixed_refusals():
     assert run(ok, "bad-argument").returncode == 2
 
 
+def _status(document, **counts):
+    workload = document["items"][0]
+    workload["metadata"]["generation"] = 3
+    workload["status"].update({"observedGeneration": 3, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1, **counts})
+    return document
+
+
+@pytest.mark.parametrize(("counts", "problems"), [
+    ({}, []),
+    ({"readyReplicas": None}, ["Deployment rag-decompiler is not Ready (0 of 1 pods)"]),
+    # The one pod that is Ready is the one before the change: every count but the whole is as wanted.
+    ({"replicas": 2}, ["Deployment rag-decompiler is still rolling out"]),
+    ({"updatedReplicas": 0}, ["Deployment rag-decompiler is still rolling out"]),
+    ({"observedGeneration": 2}, ["Deployment rag-decompiler is still rolling out"]),
+], ids=["ready", "not-ready", "an-old-pod-is-ready", "nothing-updated", "change-not-seen"])
+def test_a_workload_serves_when_all_its_pods_are_ready_and_no_change_is_open(counts, problems):
+    document = _status(rollout("Deployment", name="rag-decompiler", container="decompiler"), **counts)
+    assert mod.not_ready(document, ["decompiler"], "ns", "qdrant") == problems
+
+
 def test_service_container_cannot_be_replaced_by_same_named_init_container():
     document = rollout()
     pod = document["items"][-1]

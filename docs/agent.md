@@ -126,6 +126,7 @@ With this setting the second search uses the latest of the last five user messag
 | `representation` | `compatible`, `record_only_drift` and `empty` are ready, everything else is not |
 | `rerank` | `null` when off; `false` changes nothing else, because a search then keeps its own order |
 | `models` | with [several models](#served-models): what the endpoint lists; a report only |
+| `live_tools` | with [tool research](#what-a-turn-is-offered) on: how many tools the pod offers (`tools`) of those listed (`listed`), and why not all (`late`, `reason`); a report only |
 | `serving_warning` | the served index was [disposed of](#serving-contract) and still serves; a report only |
 
 - An empty index is ready on purpose: the first ingest waits for the agent. The reasoning model is not checked, because search works
@@ -1366,7 +1367,9 @@ This section says what the three entries in the model list of Open WebUI do. The
   the request asks for it.
 
 **Live sources** need no switch in the chat. With tool research on, the agent may read them when all of this is true, and answers from the
-manuals otherwise, without a word about it:
+manuals otherwise, without a word about it. One case is told: a user whose groups allow a source asks for live state, and the agent
+[has no list of its tools yet](#what-a-turn-is-offered). A line then names the source and says that the answer was made without it; it
+follows the list of reads where there is one.
 
 1. The request comes from the Pipe (secret and audit tag) and is a stream.
 2. The [groups of the user](#tool-groups) allow at least one live source.
@@ -1502,19 +1505,23 @@ At an [answer level](#answer-levels) the agent decides, and never refuses the tu
 
 ### What a turn is offered
 
-At start-up the agent offers every listed tool, or none when one of them cannot work. With none, tool research stays off until the agent is started again, and the log line `tool_research_catalogue` (`tools`, `listed`) gives a `reason`:
+The agent asks each source of a listed tool for its tools when it starts. The log line `tool_research_catalogue` says how many it offers (`tools`) of how many (`listed`), and `/healthz` shows the same as `live_tools`. The worker of the [goals](#goals) does the same for itself.
+
+**Late.** A source that cannot be reached, gives no answer in time, answers with a fault of its own (HTTP 5xx) or lists nothing stands in `late`. Its tools are missing, and those of the others are offered. It is asked again after 5 seconds, then after pauses that double up to a minute, until it answers. Then its tools are offered without a restart, from the next question on, and the line comes again; the tries leave none. A source that goes away later keeps its tools, and a read of it says why it failed. A list that changes later is read [after a restart](deploy.md#gateway-list-changed).
+
+**Wrong.** Everything else needs a correction. No tool is offered, nobody is asked again until the agent is restarted, and the line gives a `reason`. It is the same for a source that was late first:
 
 | `reason` | What is wrong |
 |---|---|
-| `bridge_tools_unreadable` | the z/OS bridge gave no list of its tools |
+| `bridge_tools_unreadable` | the z/OS bridge refuses the agent's token, or its address belongs to something else |
 | `zos_tool_not_registered` | the bridge does not have a listed tool |
-| `no_splunk_template` | the Splunk gateway lists no template for the agent, or gave no list |
+| `no_splunk_template` | the Splunk gateway lists no template for the agent, or refuses it as above |
 | `no_splunk_catalogue` | `splunk_explore` is listed, but the Splunk gateway has no catalogue |
-| `gitlab_tool_not_listed` | the GitLab gateway does not list a tool for the agent, or gave no list |
+| `gitlab_tool_not_listed` | the GitLab gateway does not list a tool for the agent, or refuses it as above |
 
-When a gateway gave no list, a line `tool_research_splunk` or `tool_research_gitlab` has the `error` code.
+For a source without a list, a line `tool_research_splunk`, `tool_research_gitlab` or, for z/OS, a second `tool_research_catalogue` has the `error` code: `unauthorized` is a refused token, `no_tools` an empty list.
 
-A turn may get fewer tools, never others: those its model may use, of the sources that [the user's groups](#tool-groups) permit, and z/OS tools only while z/OS reads are on. The groups are asked again before each call.
+A turn keeps the tools that it began with. It may get fewer, never others: those its model may use, of the sources that [the user's groups](#tool-groups) permit, and z/OS tools only while z/OS reads are on. The groups are asked again before each call.
 
 ### How a turn runs
 
@@ -2420,7 +2427,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - <a id="job-output"></a>**Output of programs** (proposed), where the site [lists DD names](deploy.md#job-output). Without `ddname` the answer lists these files with number, step, procedure step and size, counts the others, and says when `JESJCL` is one of them. Several files of one name bring that list and none is read: each can be another step's. A file comes as its first 150 and last 50 lines, with the places of a dump's headings; `from_line` or `find` bring others, within the same limits.
 - <a id="program-reader"></a>**Programs** (proposed, [ADR-0030](adr/0030-program-reader.md)), where the site [switched it on](deploy.md#program-reader). `overview` shows the sections with compiler and date, calls, files and messages; `place` what stands around an offset and what set its fields: a CEE message and a CEEDUMP give the offset of the instruction that failed, the PSW and IEA995I after a program check the one behind it, and where a dump shows what that instruction works on; `part` the lines from an offset on. Assembler is told in statements, COBOL before version 5 as COBOL with offsets for names. An offset counts in the section named, else in the program. `?` marks a line that is not certain.
 - **Program objects and aliases.** Programs of a PDSE are read in formats 1 to 4; a refusal names the format and the reason. Static data is loaded apart and has offsets of its own: ask for it with its class, such as `C_WSA`, as `section`. COBOL 5 and 6 is told as instructions with the names of run-time routines; its files, and a `CALL` by the name in a field, are not recognised. For an alias the text gives its own entry, or says that it is not known.
-- <a id="decompiler"></a>**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)), where the site [switched it on](deploy.md#decompiler). `show: "c"` gives one function by `function` or an offset, else the list of functions. In front of the C stand the instructions of the program reader, or why there are none, the compiler, and every doubt. Only a program that known compilers of other languages made is refused. If the C is not ready 45 s after the time of other reads, the same request brings it later. A failure is a sentence in this answer.
+- <a id="decompiler"></a>**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)), where the site [switched it on](deploy.md#decompiler). `show: "c"` gives one function by `function` or an offset, else the list of functions. In front of the C stand the instructions of the program reader, or why there are none, the compiler, and every doubt. Only a program that known compilers of other languages made is refused. If the C is not ready 45 s after the time of other reads, the same request brings it later. A failure is a sentence in this answer, and the line of this read ends with "No C was made for this answer."
 - <a id="program-map"></a>**Call maps** (proposed, [ADR-0033](adr/0033-call-map.md)), where the site [switched them on](deploy.md#program-map). One read follows the calls from one program, up to 20 programs, each looked for in the libraries named, in their order, its own first. It gives each call's place, DD names, DBRMs, CICS commands, and why a call was not followed. `?` marks what is not certain, such as a name the binder left open. "Called by" counts this map only. Tables of DB2 do not stand in a program. A map that was cut reads `truncated`; a library that z/OS did not give is named at the top.
 - <a id="step-map"></a>**Steps of a job** (decided 2026-12-28 by the coordinator under the maintainer's delegation), by the same tool and key. With `job` and `step` the call map starts at `EXEC PGM=`. It reads the JCL with its procedures, INCLUDE members, symbols and overrides, finds the program in STEPLIB, JOBLIB or the link list of the [site map](deploy.md#site-map), or the one that IKJEFT01, DFSRRC00 or IRXJCL starts, and follows the calls. It names the source members of the same names with their dates, the users of each DD statement, and what it could not resolve, with the reason. Nothing runs. It shows what stands there now, not what ran.
 - **What a step's map is not sure of.** `?`, or a sentence at the step, marks what a library that was not searched, or a member that was read in part, can change. The symbols and libraries are those of the system that the user's messages are about; the map names it.

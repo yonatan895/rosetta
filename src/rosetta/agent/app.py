@@ -209,7 +209,11 @@ from rosetta.agent.sse import (
     output_final_payload,
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
-from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
+from rosetta.agent.tool_groups import (
+    LIVE_SOURCES,
+    NOT_PERMITTED_NOTICE,
+    refusal,
+)
 from rosetta.agent.tools import Observation
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
@@ -295,18 +299,19 @@ reranker: Reranker | None = None
 # Last rerank readiness (monotonic ts, up); reset per lifespan so verdicts never leak.
 rerank_health: tuple[float, bool] | None = None
 zowe_mcp: ZoweMCP | None = None
-# The tool-research catalogue (ADR-0017 D3): fixed in lifespan until restart; empty refuses
-# the mode.
+# The tool-research catalogue (ADR-0017 D3); empty refuses the mode. It, the offers and the schemas change together
+# (`_offer_tools`) when a source that was late gives its list; a turn takes them once, in its `_ToolEntry`.
 tool_catalogue: tuple[str, ...] = ()
-# The Splunk tool (ADR-0017 D3, D4): the agent's client of the Splunk gateway and the SMF
-# templates the gateway lists for it, fixed in lifespan; None and empty while the tool is not
-# listed.
+# The Splunk tool (ADR-0017 D3, D4): the agent's client of the Splunk gateway and the
+# templates the gateway lists for it; None and empty while the tool is not listed.
 splunk_gateway: SplunkGateway | None = None
 splunk_offers: tuple[SplunkOffer, ...] = ()
 # The GitLab tools (ADR-0017 D3, D4): the agent's client of the GitLab gateway and the input
-# schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
+# schemas the gateway lists for it; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
-gitlab_schemas: dict | None = None
+gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None
+# What `/healthz` says of the live tools; None while the mode is off.
+live_facts: dict[str, Any] | None = None
 # The further reads of the loop's steps in flight (every read of a step after its first), per
 # source, shared by every tool-research turn of this process
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
@@ -391,6 +396,10 @@ class _ToolEntry:
     keeps_selection: bool = False
     # The message asks for a round of an investigation, which its user could start at `high` alone.
     investigation_needs_high: bool = False
+    # The message may ask for live state, and these sources, which its user may use, have given no list of tools yet.
+    live_missing: tuple[str, ...] = ()
+    # What the tools are called with, of the same moment as the catalogue: a list that comes later is for later turns.
+    clients: live_reads.LiveClients = field(default_factory=live_reads.LiveClients, repr=False)
 
 
 _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
@@ -1213,11 +1222,15 @@ def _cut_off_text(output: AnswerCoreOutput) -> str:
         f"\n\n{SUMMARY_CUT_LINE}" if output.summary_cut else "")
 
 
-def _start_tool_catalogue(
-    bridge: ZoweMCP | None, offers: tuple[SplunkOffer, ...] | None = None,
-    schemas: dict | None = None,
-) -> tuple[str, ...]:
-    return live_reads.start_tool_catalogue(settings, bridge, offers, schemas)
+def _offer_tools(tools: live_reads.LiveTools) -> None:
+    """What the next turn is offered. There is no wait in here, nor where a turn takes it, so no turn sees half of it."""
+    global tool_catalogue, splunk_offers, gitlab_schemas, live_facts
+    tool_catalogue, splunk_offers, gitlab_schemas = tools.catalogue, tools.clients.offers, tools.clients.schemas
+    live_facts = tools.facts(settings)
+
+
+def _live_clients() -> live_reads.LiveClients:
+    return live_reads.LiveClients(zowe_mcp, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas)
 
 
 def _unpublish_feedback() -> None:
@@ -1258,10 +1271,6 @@ def build_gitlab_gateway(url: str, secret: str) -> GitLabGateway:
     return GitLabGateway(url, secret)
 
 
-async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
-    return await live_reads.start_splunk_offers(settings, gateway)
-
-
 def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: str | None) -> bool:
     """Whether the user behind the request may use a live source (agent/tool_groups.py), asked where
     a source is offered and again where it is called. A request without the docs Pipe's proven
@@ -1279,7 +1288,7 @@ def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: st
 
 def _model_catalogue(model: ServedModel | None) -> tuple[str, ...]:
     """The tools this deployment offers the request's model in the mode (ADR-0017 D3, D4): the
-    start-up catalogue, with a z/OS tool only while z/OS reads are on. The model may have fewer of
+    catalogue of now, with a z/OS tool only while z/OS reads are on. The model may have fewer of
     them (LLM_TOOLS), never another."""
     model_settings = _settings_of(model)
     return tuple(name for name in tool_catalogue if model_settings.offers_tool(name)
@@ -1296,6 +1305,16 @@ def _mode_catalogue(
 
 def _has_live_tool(names: Sequence[str]) -> bool:
     return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
+
+
+def _live_missing(model: ServedModel | None, groups: frozenset[str]) -> tuple[str, ...]:
+    """The sources that this user may use and of which the catalogue lacks a tool that the operator lists for this model."""
+    if live_facts is None or live_facts["tools"] == live_facts["listed"]:
+        return ()
+    own = _settings_of(model)
+    lacks = {SOURCE_TOOLS.get(name) for name in settings.tool_research_tool_names() if name not in tool_catalogue and own.offers_tool(name)}
+    return tuple(source for source in LIVE_SOURCES if source in lacks and (settings.zowe_mcp_enabled or source != "zos")
+                 and refusal(settings, source, groups) is None)
 
 
 def _turn_systems(
@@ -1426,7 +1445,7 @@ async def _attach_tool_research(
     whose log `emit` sends and whose report, when it comes to one, answers the turn."""
     request = owner.request
     settings = _settings_of(facts.model)
-    tag, catalogue = facts.tools.tag, facts.tools.catalogue
+    tag, catalogue, clients = facts.tools.tag, facts.tools.catalogue, facts.tools.clients
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
     systems, _ = await asyncio.to_thread(_turn_systems, owner, core_input, facts, core_input.query) \
@@ -1456,7 +1475,7 @@ async def _attach_tool_research(
         # A z/OS read belongs to the turn's span in its worker thread too.
         with use_span(owner.span, end_on_exit=False) if SOURCE_TOOLS[asked.tool] == "zos" else contextlib.nullcontext():
             return await live_reads.read_live(
-                settings, live_reads.LiveClients(zowe_mcp, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas), asked, tag,
+                settings, clients, asked, tag,
                 said=said or ("\n".join(core_input.searched_texts),), request_id=request.state.request_id, step=step, timeout_s=timeout_s,
                 max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None)
 
@@ -1488,7 +1507,7 @@ async def _attach_tool_research(
             start, emit=emit, searched=core_input.searched_texts, hits=core_input.hits or [],
             step0=core_input.zos, catalogue=catalogue, read=read, search=search, deps=deps,
             parent_span=owner.span, deadline_left=owner.remaining, on_step=on_step,
-            splunk_offers=splunk_offers, gitlab_schemas=gitlab_schemas, in_flight=tool_reads_in_flight, said=said,
+            splunk_offers=clients.offers, gitlab_schemas=clients.schemas, in_flight=tool_reads_in_flight, said=said,
             systems=systems,
         )
     else:
@@ -1498,8 +1517,8 @@ async def _attach_tool_research(
         listed_reads = earlier_reads(
             [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
             settings, catalogue,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
-            gitlab_schemas=gitlab_schemas,
+            splunk_offers=clients.offers if "splunk_search" in catalogue else (),
+            gitlab_schemas=clients.schemas,
             # What was read with one account says nothing of another, and a chat does not say which it was.
             systems=("",) if systems is None else [one for one in systems.systems if not systems.several_accounts(one)],
         )
@@ -1514,8 +1533,8 @@ async def _attach_tool_research(
             parent_span=owner.span,
             deadline_left=owner.remaining,
             on_step=on_step,
-            splunk_offers=splunk_offers,
-            gitlab_schemas=gitlab_schemas,
+            splunk_offers=clients.offers,
+            gitlab_schemas=clients.schemas,
             in_flight=tool_reads_in_flight,
             earlier=dated_lines(listed_reads, utc_now()),
             earlier_names=zos_targets(listed_reads),
@@ -1858,7 +1877,7 @@ async def _check_count_sources(models: Sequence[ServedModel]) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
-    global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
+    global splunk_gateway, gitlab_gateway
     global tool_reads_in_flight
     global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
@@ -1945,31 +1964,10 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
-        # The Splunk tools (ADR-0017 D4), only when the operator lists one: the agent's own
-        # gateway client and the templates the gateway lists for it, read once.
-        splunk_gateway, splunk_offers = None, ()
-        offers: tuple[SplunkOffer, ...] | None = None
-        if settings.tool_research_enabled and any(
-            SOURCE_TOOLS.get(name) == "splunk" for name in settings.tool_research_tool_names()
-        ):
-            splunk_gateway = SplunkGateway(
-                settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or ""
-            )
-            offers = await _start_splunk_offers(splunk_gateway)
-            splunk_offers = offers or ()
-        # The GitLab tools (ADR-0017 D4), only when the operator lists one: the agent's own
-        # gateway client and the schemas the gateway lists for it, read once.
-        gitlab_gateway, gitlab_schemas = None, None
-        if settings.tool_research_enabled and any(
-            SOURCE_TOOLS.get(name) == "gitlab" for name in settings.tool_research_tool_names()
-        ):
-            gitlab_gateway = build_gitlab_gateway(
-                settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or ""
-            )
-            gitlab_schemas = await live_reads.start_gitlab_schemas(gitlab_gateway)
-        tool_catalogue = await asyncio.to_thread(
-            _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
-        )
+        # The tools of the sources (ADR-0017 D3, D4), with a client of a gateway only when the operator lists a tool of it.
+        clients = live_reads.live_clients(settings, zowe_mcp, SplunkGateway, build_gitlab_gateway)
+        splunk_gateway, gitlab_gateway = clients.splunk, clients.gitlab
+        await owned.enter_async_context(live_reads.live_tools(settings, clients, _offer_tools))
         tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
@@ -2392,6 +2390,8 @@ class HealthzResponse(BaseModel):
     # Several models only: each one's state in the endpoint's model list (served_models.py).
     # A report; it never degrades.
     models: dict[str, str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Live tools only: how many the pod offers of those listed, and why not all (`LiveTools.facts`). A report too.
+    live_tools: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     # Fixed text while the served build carries a retirement tombstone; never degrades.
     # Absent otherwise, so the ordinary body keeps its shape.
     serving_warning: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -2903,6 +2903,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
             rerank=rerank_ok,
             serving_warning=serving_warning,
             models=None if model_discovery is None else dict(model_discovery.states),
+            live_tools=live_facts,
         ),
         200 if status == "ok" else 503,
     )
@@ -3287,10 +3288,13 @@ def require_tool_research(
             422, "tool_research_stream_only", "tool research needs a streaming request"
         )
     catalogue = _mode_catalogue(owner, offered, groups, tag)
-    refused = _has_live_tool(offered) and not _has_live_tool(catalogue)
+    missing = _live_missing(model, groups)
+    refused = _has_live_tool(offered) and not _has_live_tool(catalogue) and not missing
+    if asks(req.messages[-1].content if req.messages else "") == "manuals":
+        missing = ()
     if not catalogue:
-        return replace(_NO_TOOLS, live_refused=refused)  # a documentation answer, which says so
-    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
+        return replace(_NO_TOOLS, live_refused=refused, live_missing=missing)  # a documentation answer, which says so
+    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused, live_missing=missing, clients=_live_clients())
 
 
 def _level_of(req: ChatRequest, name: str) -> Level | None:
@@ -3321,7 +3325,8 @@ def level_tools(
     """The same decision for a turn at an answer level (docs/agent.md#answer-levels), which did not
     ask for live tools and is never refused for them. The proofs are those of the mode's entry: its
     secret with one audit tag, and a proven group for each source. Without them, without a stream
-    or with no live tool left the turn is an ordinary one, and the answer does not say so. The
+    or with no live tool left the turn is an ordinary one, and the answer does not say so; but it says
+    when a question for live state lacks the tools of a source that has given no list yet. The
     question's words decide first whether the stage is worth its planning call: always for one that
     asks about the site or starts a round of an investigation, never for one that asks for
     documentation, and for any other above `low` or in a chat that already read a live source. Of a
@@ -3342,9 +3347,10 @@ def level_tools(
     if asked == "manuals" or asked == "open" and level.name == "low" and observed_before is None:
         return ordinary
     catalogue = _mode_catalogue(owner, offered, groups, tag)
+    missing = _live_missing(model, groups) if asked == "live" else ()
     if not _has_live_tool(catalogue):
-        return ordinary
-    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
+        return replace(ordinary, live_missing=missing)
+    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False, live_missing=missing, clients=_live_clients(),
                       keeps_selection=asked == "open", investigation_needs_high=needs_high)
 
 
@@ -4335,6 +4341,7 @@ async def _chat_stream(
                 )
             if facts.tools.live_refused:
                 core_input.answer_notice = NOT_PERMITTED_NOTICE
+            core_input.live_missing = facts.tools.live_missing
             return core_input
         finally:
             frames.put_nowait(_WORK_ENDED)

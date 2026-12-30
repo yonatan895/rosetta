@@ -20,9 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from rosetta.agent import live_reads
-from rosetta.agent.gitlab_gateway import GitLabGateway
 from rosetta.agent.served_models import other_model_settings
-from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.zowe_mcp import build_zowe_mcp
 from rosetta.config import Settings, load_settings
 from rosetta.goals.limits import Limits
@@ -30,10 +28,9 @@ from rosetta.goals.log import Log
 from rosetta.goals.model import GoalModel
 from rosetta.goals.page import SMALL, state_of
 from rosetta.goals.place import Place
-from rosetta.goals.reads import Listed, Sources, manuals
+from rosetta.goals.reads import Sources, manuals
 from rosetta.goals.worker import Order, Worker
 from rosetta.logs import configure_logging, error_type, json_log
-from rosetta.tool_names import ALL_SOURCES as SOURCE_TOOLS
 from rosetta.zos_names import bare
 
 log = logging.getLogger("goals")
@@ -90,10 +87,11 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
         return error(500, "internal_error", "the order could not be handled")
 
     @app.get("/healthz", response_model=None)
-    async def healthz(request: Request) -> dict[str, str] | JSONResponse:
+    async def healthz(request: Request) -> dict[str, Any] | JSONResponse:
         if any(one.done() and one.exception() for one in request.app.state.tasks):  # a restart goes on from the log
             return error(503, "not_working", "the worker ended through a fault")
-        return {"status": "ok"}
+        tools = request.app.state.worker.sources.facts
+        return {"status": "ok", **({"live_tools": tools} if tools else {})}
 
     @app.post("/orders", response_model=None)
     async def orders(request: Request, order: Order) -> dict[str, Any] | JSONResponse:
@@ -110,19 +108,11 @@ def create_app(working: Callable[[], AbstractAsyncContextManager[Worker]], token
 @asynccontextmanager
 async def reading(settings: Settings, client: httpx2.AsyncClient) -> AsyncIterator[Sources]:
     """What can be read here: the live sources as the agent has them, and the agent's own search."""
-    wanted = {SOURCE_TOOLS.get(name) for name in settings.tool_research_tool_names()} if settings.tool_research_enabled else set()
     zowe = build_zowe_mcp(settings)
-    splunk = SplunkGateway(settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or "") if "splunk" in wanted else None
-    gitlab = GitLabGateway(settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or "") if "gitlab" in wanted else None
-
-    async def listed() -> Listed:
-        offers = await live_reads.start_splunk_offers(settings, splunk) if splunk else None
-        schemas = await live_reads.start_gitlab_schemas(gitlab) if gitlab else None
-        return (live_reads.LiveClients(zowe, splunk, offers or (), gitlab, schemas),
-                await asyncio.to_thread(live_reads.start_tool_catalogue, settings, zowe, offers, schemas))
-
+    sources = Sources(settings, live_reads.LiveClients(zowe), (), manuals(client, settings.goals_search_url) if settings.goals_search_url else None)
     try:
-        yield Sources(settings, *await listed(), manuals(client, settings.goals_search_url) if settings.goals_search_url else None, listed)
+        async with live_reads.live_tools(settings, live_reads.live_clients(settings, zowe), sources.offer):
+            yield sources
     finally:
         if zowe is not None:
             zowe.close()

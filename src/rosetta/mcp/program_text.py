@@ -217,6 +217,6 @@ def program_text(
         if "c" in answer:
             return program_c.Masked(target, answer["c"], partial(instructions, config, target, bytes(data), member) if answer["c"]["read"] else None)
         return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=target),
-                "structuredContent": {"truncated": answer["whole"] is not True}}
+                "structuredContent": dict(program_c.NO_C) if wanted.show == request.C else {"truncated": answer["whole"] is not True}}
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

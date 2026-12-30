@@ -262,7 +262,7 @@ system tasks, and the step and program of the job. SMF 14 and 15 records hold th
 
 `lag_s` (up to 604800) says how many seconds behind its slowest source can be: the agent then says that a range which ends inside it may lack events.
 
-The agent reads the templates when it starts. Its log line `tool_research_splunk_site_templates` names in `failed_checks` those that it could not use, each with the reason.
+The agent reads the templates once, when the gateway first answers it. Its log line `tool_research_splunk_site_templates` names in `failed_checks` those that it could not use, each with the reason.
 
 *How many.* At most `splunk.max_templates` templates may be marked (12, or 1 to 200 in the [limits file](deploy.md#limits-file)). The agent's planner sees twelve of them whole, those most like the question first, and the others in one line each. So begin every description with a sentence that says what the
 template is for, and put the templates used most first: only Latin letters, digits, `#`, `$` and `@` are compared, so a question in another script that names nothing in them gets the first twelve.
