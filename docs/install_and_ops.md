@@ -1304,7 +1304,7 @@ a peer that comes back reports ACTIVE before its data is complete ([observed](re
 <a id="upgrade-and-recovery-runbook-issue-272"></a>
 #### Upgrade and recovery runbook
 
-The way from the release that serves now (A) to a new one (B), and back. `$KC` is `oc` or `kubectl`, `$NS` the namespace.
+The way from the release that serves now (A) to a new one (B), and back. `$KC` is `oc` or `kubectl`, `$NAMESPACE` the namespace.
 Each release has its own workspace and its own `airgap.env`: run a command from the workspace that the step names, and never
 mix them. The scripts call one built index
 a generation. Steps 0 to 3 come before every upgrade. The release notes of B say which upgrade follows:
@@ -1318,7 +1318,7 @@ a generation. Steps 0 to 3 come before every upgrade. The release notes of B say
 
 - `sh scripts/tools/run-task.sh airgap:validate` exits 0 in A's workspace.
 - The [placement check](#placement-check) passes: every shard is ACTIVE.
-- No ingest Job runs: `$KC -n "$NS" get job ingest`.
+- No ingest Job runs: `$KC -n "$NAMESPACE" get job ingest`.
 - The snapshot volume of each peer has room for one more copy of the index ([arithmetic](deploy.md#sizing-note)).
 
 **1. Snapshot every peer and copy the files off the cluster.** A snapshot holds only the shards of its own peer and lies in the
@@ -1327,9 +1327,13 @@ writer key: do not print it.
 
 ```sh
 G=<physical>
-KEY=$($KC -n "$NS" get secret qdrant-apikey -o jsonpath='{.data.api-key}' | base64 -d)
+(
+set -eu   # the first error ends the block, before SNAPSHOTS.sha256 is written
+: "${G:?is empty}"
+KEY=$($KC -n "$NAMESPACE" get secret qdrant-apikey -o jsonpath='{.data.api-key}' | base64 -d)
 for peer in 0 1 2; do
-  $KC -n "$NS" port-forward "pod/qdrant-$peer" 6333:6333 >/dev/null & pf=$!
+  $KC -n "$NAMESPACE" port-forward "pod/qdrant-$peer" 6333:6333 >/dev/null & pf=$!
+  trap 'kill "$pf"' EXIT
   sleep 3
   curl -fsS -H "api-key: $KEY" -o "$G-peer$peer.aliases.json" http://127.0.0.1:6333/aliases
   for c in "$G" "${G}__completions"; do
@@ -1338,13 +1342,14 @@ for peer in 0 1 2; do
     curl -fsS -H "api-key: $KEY" -o "$c-peer$peer.snapshot" \
       "http://127.0.0.1:6333/collections/$c/snapshots/$name"
   done
-  kill "$pf"
+  kill "$pf"; trap - EXIT
 done
 sha256sum "$G"*-peer*.snapshot > SNAPSHOTS.sha256   # keep with the commit of the bundle and the aliases
+)
 ```
 
-Copy the six files off the cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup. Do it
-before the next ingest: with [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) on, that one deletes the data snapshots
+Without a new `SNAPSHOTS.sha256` there is no backup: correct the error and run the block again. Copy the six files off the
+cluster and run `sha256sum -c SNAPSHOTS.sha256` there: a copy that was not checked is no backup. Do it before the next ingest: with [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) on, that one deletes the data snapshots
 in the cluster. The files contain the text of the manuals, so store them like the corpus and never in git. That a whole index can
 be restored from them is not proven here ([recovery boundary](deploy.md#distributed-recovery)): the sure way back is a new index
 from the documents.
@@ -1359,6 +1364,10 @@ update A's. Then:
 
 - Copy A's `airgap.env` and leave `IMAGE_SHA` empty. `airgap:validate` names every key that B no longer takes, and what it now
   needs: a decision about Open WebUI, for example, or [the groups that may use a live tool](deploy.md#tool-groups).
+- *When A has Team models,* do [one agent](deploy.md#one-agent) first: eight keys go, and the sign-in needs its CA in
+  `OPENWEBUI_IDP_CA_FILE`. Without it nobody can sign in. `airgap:validate` and `airgap:deploy` only warn; check f of `prove.sh`
+  finds it, after the deploy.
+- *When A runs [goals](deploy.md#goals-earlier),* let the tasks finish or stop them before the upgrade: B may not go on with them.
 - Read the default changes in B's release notes and in [deploy.md](deploy.md#default-changes-1274): each has the line that keeps
   the old behaviour. Set `LLM_MAX_MODEL_LEN` to the window that your model server serves when that is less than 262144.
 - Keep the way back: A's workspace, A's `airgap.env` and A's image tags in the registry.
@@ -1384,6 +1393,9 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   goes on with `built under other extraction rules`, take the other upgrade. Validate changes nothing.
 - **After the deploy** the last line of `prove.sh` is `PROVED`, or the release is not accepted. While pods are still being
   replaced it says `NOT PROVED`: wait and run it again. Then do step 6.
+- **With Splunk, GitLab or z/OS tools on,** restart the agent when their pods are Ready, and before `prove.sh`:
+  `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`. It reads their tool lists only when it starts, which may have been before a
+  gateway answered. Then nobody gets a live tool, and check g of `prove.sh` stops.
 - `sh scripts/airgap/apply.sh` can take the place of the deploy and the proof: it shows what will change and asks first
   ([one command](deploy.md#one-command)).
 - Each of these commands can be repeated. **The way back** is step 4.
@@ -1401,7 +1413,7 @@ Before the build:
   Do not move a manual to another folder: its labels change with the folder, and the run refuses. Retire it and add it again
   afterwards.
 - Choose quiet hours: every question uses the embedding endpoint that the build keeps busy. `INGEST_WORKERS=1` keeps chat quicker
-  and the build longer. With an A from before 2026-12-23 look at `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes:
+  and the build longer. With an A from before 2026-12-23 look at `$KC -n "$NAMESPACE" get pods -l app=rag-agent` in the first minutes:
   its pods can drop out while the endpoint is slow.
 - Try it first in a test namespace: a folder of 20 to 30 manuals shows as much as the whole corpus.
 - Work in a session that survives a disconnect.
@@ -1459,7 +1471,7 @@ When nobody gets an answer already, do step 3 before step 2.
 4. At once, from A's workspace: `sh scripts/tools/run-task.sh airgap:deploy`. From step 3 until A's first Ready pod nobody gets an
    answer.
 
-Without a running agent pod, open `$KC -n "$NS" port-forward svc/qdrant 16333:6333` in a second session and add
+Without a running agent pod, open `$KC -n "$NAMESPACE" port-forward svc/qdrant 16333:6333` in a second session and add
 `--qdrant-url http://127.0.0.1:16333` to step 3. Add no documents while A serves again: its ingest refuses and changes nothing.
 
 <a id="retrying-after-going-back"></a>**Forward to B again.** B's index is kept, so nothing is embedded.
@@ -1493,6 +1505,10 @@ version of its state file, every ingest of A stops with `unrecognized publish st
 from A's workspace, with A's own `airgap.env`, `sh scripts/tools/run-task.sh airgap:deploy`. A deploy never moves data back and
 never changes a volume. When B built its own index, use all of [going back](#going-back).
 
+With goals on, the deploy and `prove.sh` of an earlier release can end with `internal: no verified digest for goals` (the task
+says exit 201). That is a fault of their last check: everything is applied, and A serves. Look that every pod is Ready, ask a
+question, and [restart the agent](#upgrade-without-reingest) when live tools are on.
+
 <a id="recover-data"></a>**5. Data is damaged or lost.** Write down when the downtime began.
 
 | What is lost | Do |
@@ -1524,7 +1540,7 @@ version wrote: the way back is the snapshot in an empty cluster
 `qdrant-snapshots-qdrant-N`:
 
 ```sh
-$KC -n "$NS" patch pvc qdrant-storage-qdrant-N -p '{"spec":{"resources":{"requests":{"storage":"<new>"}}}}'
+$KC -n "$NAMESPACE" patch pvc qdrant-storage-qdrant-N -p '{"spec":{"resources":{"requests":{"storage":"<new>"}}}}'
 ```
 
 Wait until `FileSystemResizePending` is gone; a pod may need a restart. Leave `QDRANT_DATA_SIZE` and `QDRANT_SNAPSHOT_SIZE` at the
@@ -1681,7 +1697,7 @@ After a run that was killed, run the same ingest again: it goes on where it stop
 <a id="refused-before-embedding"></a>
 **Refused before embedding.** The ingest looks first for what would make its end refuse, and then stops with
 `refused_before_embedding` before it embeds or writes anything. Above the last line of the log
-(`$KC -n "$NS" logs job/ingest`) stands one line per reason; it names the document or file, and its `do` says what to change. Correct
+(`$KC -n "$NAMESPACE" logs job/ingest`) stands one line per reason; it names the document or file, and its `do` says what to change. Correct
 all of them, then run the same ingest again.
 
 - **Look at the folder first.** `not_in_folder` for many documents mostly means that the folder is not mounted or not complete. Retire
