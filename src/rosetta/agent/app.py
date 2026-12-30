@@ -159,6 +159,7 @@ from rosetta.agent.live_state import (
     ZOS_OBSERVATION_MARKER,
     ZosCompiled,
     ZosObservation,
+    ZosProgramMap,
     audit_call,
     cut_short_read,
     docs_question_target,
@@ -268,6 +269,7 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.program_reader.chart import Chart
 from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.program_reader.complete import Complete, within
 from rosetta.qdrant_clients import new_async_qdrant_client
@@ -498,12 +500,17 @@ class _RequestSpan:
         self.stage_counts: dict[str, object] = {}
         # What stands under the answer for its reader alone (docs/agent.md#complete-text): no prompt, log, trace or record takes it.
         self.complete_texts: list[Complete] = []
+        self.call_charts: list[Chart] = []  # likewise (docs/agent.md#call-charts)
 
     def took_complete(self, read: Observation, asked: str = "") -> Observation:
-        """The read without its complete text, which is kept for the response fields, each part of a title once. `asked`: the place it was asked for from."""
+        """The read without its chart, and without its complete text, which is kept for the response fields, each part of a title once. `asked`: the place it was asked for from."""
+        system = split_system(read.target)[0] if isinstance(read, ZosObservation) else ""
+        if isinstance(read, ZosProgramMap) and read.chart is not None:
+            chart = replace(read.chart, title=f"{system}: {read.chart.title}") if system else read.chart
+            self.call_charts += [chart] if chart not in self.call_charts else []
+            return replace(read, chart=None)
         if not isinstance(read, ZosCompiled) or read.complete is None:
             return read
-        system = split_system(read.target)[0]
         complete = replace(read.complete, title=f"{system}: {read.complete.title}") if system else read.complete
         there = next((one for one in self.complete_texts if (one.title, one.part) == (complete.title, complete.part)), None)
         if there is None or not there.text:  # what came to nothing gives way to what the same request brings later
@@ -1616,6 +1623,8 @@ def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput)
         fields["tool_research"] = output.tool_research
     if owner.complete_texts:
         fields["complete_texts"] = [one.facts() for one in owner.complete_texts]
+    if owner.call_charts:
+        fields["call_charts"] = [one.facts() for one in owner.call_charts]
     if _feedback_suppressed(owner, facts) and not settings.feedback_live_and_failed_enabled:
         fields["feedback_suppressed"] = True
     return fields

@@ -1992,7 +1992,7 @@ and [several reads in one step](#reads-per-step); each may hold an FTP session o
 [systems file](#systems-file), beside the program reader and without effect while that is off: one read says which programs one calls and those call.
 It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
 z/OS user, and lists those libraries. It can start at [a step of a job](agent.md#step-map) too, and then also reads up to 20 members of JCL and lists the
-[source libraries](#site-map-sources).
+[source libraries](#site-map-sources). Each map also stands as [a chart](agent.md#call-charts) below the answer; Open WebUI stores it with the chat. Nothing to set.
 
 <a id="decompiler"></a>
 **C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function, or for all the C, of a program that a C compiler made. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with

@@ -41,6 +41,8 @@ from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.program_reader.asked import asked, map_asked, wait_s
+from rosetta.program_reader.chart import ARGUMENT as CHART
+from rosetta.program_reader.chart import Chart
 from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.program_reader.complete import Complete, ledger_words
 from rosetta.program_reader.java.asked import asked as java_asked
@@ -1364,10 +1366,19 @@ class ZosProgram(ZosCompiled):
 
 @dataclass(frozen=True, slots=True)
 class ZosProgramMap(ZosObservation):
-    """One zos_program_map call of tool research (ADR-0033): who calls whom, from the program that `target` names."""
+    """One zos_program_map call of tool research (ADR-0033): who calls whom, from the program that `target` names. `chart`: the same as a
+    picture, for the reader of the answer alone; the turn takes it out (`app.py`) before anything else sees the read, which says nothing of it."""
 
     tool: ClassVar[str] = MAP_TOOL
     _ASKED_WORDS: ClassVar[str] = "program map of "
+
+    chart: Chart | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def of(
+        cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
+    ) -> Self:
+        return replace(super(ZosProgramMap, cls).of(read, result), chart=Chart.of(result.facts.get(CHART)))
 
     @property
     def _read_words(self) -> str:

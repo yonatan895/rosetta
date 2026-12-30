@@ -744,6 +744,39 @@ def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_a
     assert recorded == []
 
 
+def test_the_chart_of_a_call_map_reaches_the_reader_of_the_answer_and_nothing_else(client, caplog, monkeypatch):
+    """Asked for twice, it is shown once. The map itself reaches the model as before, with no word of a chart."""
+    from rosetta.program_reader import chart
+
+    c, exporter = client
+    ask = json.dumps({"tool": "zos_program_map", "args": {"library": "QTST.LOAD", "member": "QTSTA"}})
+    bridge = _tool_setup(monkeypatch, app_mod.tracer, [ask, ask.replace("QTSTA", "QTSTB"), '{"done": true}'])
+    for key in ("zowe_mcp_program_reader", "zowe_mcp_program_map", "tool_research_enabled"):
+        monkeypatch.setattr(app_mod.settings, key, True)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("zos_program_map",))
+    sketch = chart.Sketch((0,), whole=True)
+    sketch.box((0,), "QTSTA", kind="start")
+    sketch.arrow((0,), sketch.box((1,), CANARY_EXC), "", True)
+    made = chart.drawn(sketch, "QTST.LOAD(QTSTA)", str)
+    assert made is not None and CANARY_EXC in made.text
+    monkeypatch.setattr(bridge, "call_tool", lambda name, arguments, timeout_s=None: {
+        "content": [{"type": "text", "text": "THE CALL MAP\n"}], "isError": False, "structuredContent": {"truncated": False, "chart": made.facts()}})
+    recorded, prompts = [], []
+    monkeypatch.setattr(app_mod, "feedback", type("Capture", (), {"submit": lambda _self, record: recorded.append(record)})())
+    model, chat = app_mod.llm, app_mod.llm.chat
+    monkeypatch.setattr(model, "chat", lambda messages, *args, **kwargs: (prompts.append(repr(messages)), chat(messages, *args, **kwargs))[1], raising=False)
+    with caplog.at_level(logging.DEBUG):
+        resp = c.post("/v1/chat", headers=_TOOL_HEADERS, json={
+            "messages": [{"role": "user", "content": "What do QTSTA and QTSTB in QTST.LOAD call?"}], "stream": True, "tool_research": True})
+    frames = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: {")]
+    final = next(f["choices"][0] for f in frames if f.get("choices") and f["choices"][0].get("finish_reason"))
+    assert final.pop("call_charts") == [made.facts()]
+    assert [obs["outcome"] for obs in final["observations"]] == ["complete"] * 2 and "THE CALL MAP" in prompts[-1]
+    elsewhere = [repr([f for f in frames if f.get("choices") and not f["choices"][0].get("finish_reason")]), repr(final), repr(recorded), *prompts,
+                 _span_text(exporter.get_finished_spans()), "\n".join(_formatted_logs(caplog))]
+    assert [place for place, text in enumerate(elsewhere) if CANARY_EXC in text or "flowchart" in text] == []
+
+
 def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_nothing_else(client, caplog, monkeypatch):
     """No prompt, span, log line, record or check of the answer holds it. Of two programs that are together above the limit of one answer the
     second is not shown, and that is said."""

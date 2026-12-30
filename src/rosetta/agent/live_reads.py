@@ -18,7 +18,7 @@ from rosetta.agent.follow import for_step
 from rosetta.agent.gateway_client import GatewayCallError
 from rosetta.agent.gitlab_gateway import GitLabGateway
 from rosetta.agent.gitlab_gateway import read as gitlab_read
-from rosetta.agent.live_state import ZosObservation, audit_call, read_named
+from rosetta.agent.live_state import ZosObservation, ZosProgramMap, audit_call, read_named
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.splunk_gateway import search as splunk_search
@@ -197,7 +197,7 @@ async def read_live(
 ) -> Observation:
     """One checked read of a tool that the caller offered to a user who may use its source, audited with the user's tag. "said" are the
     user's own messages, oldest first. `complete`: the caller shows the reader the complete text of a program where the request asks for it. For
-    every other caller the request is made without it."""
+    every other caller the request is made without it. The chart of a call map goes to that caller and to an investigation, which have a reader."""
     if not complete and COMPLETE in asked.sent:
         asked = replace(asked, sent={name: value for name, value in asked.sent.items() if name != COMPLETE})
     kind, source = TOOLS[asked.tool].kind, SOURCE_TOOLS[asked.tool]
@@ -207,9 +207,10 @@ async def read_live(
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
         # `asyncio.to_thread`).
-        return await to_its_end(
+        seen = await to_its_end(
             partial(read_named, step=step, timeout_s=timeout_s, max_rows=settings.tool_research_listing_rows, max_chars=max_chars),
             settings, clients.zowe, request_id, kind, asked, tag)
+        return replace(seen, chart=None) if isinstance(seen, ZosProgramMap) and not (complete or investigation) else seen
     # Through the source's gateway as the process's own caller (ADR-0017 D4), with the user's audit tag.
     observation: Observation | None = None
     try:
