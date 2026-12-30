@@ -44,8 +44,9 @@ Only a release of ours changes what forbids it, unless the row names somebody el
 did more than end its own call. The filter is for x86-64 only.
 
 <a id="tools-that-hang"></a>**Tools that hang.** The runner has 3 places for runs; judging has one more. A version takes at most 2. From its first run that was stopped (time, memory, output, form) or took over 3 s, it shares one place with all
-others like it. After three such runs in 10 minutes it is paused for 15: a call to it gets a fixed sentence at once, and `status` says why. A corrected version starts afresh. **Promised:** *n* tools
-that hang keep the others waiting at most 10·*n* s in all, once, until they are changed or the runner restarts. A call that waits over 5 s is told `busy`. A good run clears nothing: every call begins with one that only asks for reads.
+others like it. After three such runs in 10 minutes it is paused for 15: a call to it gets a fixed sentence at once, and `status` says why. A corrected version starts afresh. A good run clears nothing: every call begins with one that only asks for reads.
+
+**Promised:** *n* tools that hang keep the others waiting at most 10·*n* s in all, once, until they are changed or the runner restarts. A call that waits over 5 s is told `busy`.
 
 **What remains:**
 
