@@ -26,7 +26,7 @@ Only a release of ours changes what forbids it, unless the row names somebody el
 | Never | What forbids it | Test |
 |---|---|---|
 | **Keep the agent from starting or answering** | The agent asks for the list in a task of its own; no answer is an empty list. The rule that empties our catalogue for a missing tool skips them | Runner away, hanging, sending garbage |
-| **Take down the runner, harm another call or user, or leave something behind** | Each run is a new process by exec, without the pod's environment, with limits on time, memory and output. Before it loads the code it gives up all but a few system calls: no signal, file, socket or process. Where that fails, nothing is offered | Each hostile tool beside another call, then an ordinary one |
+| **Take down the runner, harm another call or user, or leave something behind** | Each run is a new process by exec, without the pod's environment, with limits on time, memory and output. Before it loads the code it gives up all but a few system calls: no signal, file, socket or process. Where that fails, nothing is offered. A tool that hangs delays others for [a stated time, once](#tools-that-hang) | Each hostile tool beside another call, then an ordinary one |
 | **Pass for one of ours, change our prompt or close a frame** | Prefix `site_`; descriptions in a closed alphabet, without a name of ours, under a heading that says who wrote them; an own frame. The agent checks the list again | A runner that offers `dataset_read`; a result with each delimiter |
 | **Crowd ours out of the prompt** | At most 20 tools, whose lines are shortened and left out first | Falling room |
 | **Use up a turn** | At most 2 calls and 12 reads a question, first come, counted against the fixed 20 z/OS and 30 live reads (S34) alone. So ours always keep at least 8 z/OS and 18 live reads. A call takes at most half of the time left, gives its planning step back; its text gets room after ours | A greedy tool; then ours make 8 and 18 |
@@ -42,6 +42,10 @@ Only a release of ours changes what forbids it, unless the row names somebody el
 
 *Tried:* with limits alone, a tool killed another user's call and left a file in shared memory. With the filter of system calls none of 41 broken or hostile tools
 did more than end its own call. The filter is for x86-64 only.
+
+<a id="tools-that-hang"></a>**Tools that hang.** The runner has 3 places for runs; judging has one more. A version takes at most 2. From its first run that was stopped (time, memory, output, form) or took over 3 s, it shares one place with all
+others like it. After three such runs in 10 minutes it is paused for 15: a call to it gets a fixed sentence at once, and `status` says why. A corrected version starts afresh. **Promised:** *n* tools
+that hang keep the others waiting at most 10·*n* s in all, once, until they are changed or the runner restarts. A call that waits over 5 s is told `busy`. A good run clears nothing: every call begins with one that only asks for reads.
 
 **What remains:**
 
@@ -79,7 +83,7 @@ By `site_tools.py`:
 - **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
 - **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder.
 - **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case. The project's readers see the recorded reads.
-- **`deploy <commit>`** (person, on the bastion): only from the default branch. The pod judges each tool; those that pass go live, the others are named with the case.
+- **`deploy <commit>`** (person, on the bastion): only from the default branch. The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.
 
 **After an upgrade** no tool has a receipt. `airgap:deploy` ends with "Site tools are not offered in this release until you run" and the command with the live commit. Run it after
@@ -124,7 +128,7 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 `tool.yaml`: `contract: 1`, `name` (`site_` and up to 27 of a-z, 0-9, _), `description` (300 of letters, digits, spaces and `.,;:()/'%+=#$@-`), `reads` (those it may ask for), `arguments` (at most 6, each with `kind` and `description`, 120 characters).
 **Kinds:** `identifier`, `mvs_name`, `mvs_dataset`, `enum`, `integer` as in Splunk templates, and `mvs_member` (`A.B.JCL(X1)`), `job_id`, `job_name`, `text` (1 to 64 printable characters), `system`.
 
-`tool.py`: `run(reads, …)` with the arguments by name; returns 1 to 20,000 characters. A run has 5 s and 256 MB.
+`tool.py`: `run(reads, …)` with the arguments by name; returns 1 to 20,000 characters. A run has 5 s of the processor, 10 s by the clock and 256 MB; one over 3 s counts as one that hangs.
 
 | `reads.` | Arguments | Fields |
 |---|---|---|

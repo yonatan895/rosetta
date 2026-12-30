@@ -2,7 +2,7 @@
 """The runner: a small server that lists a site's tools and runs their code, each time in a process of its own (ADR-0036).
 
     GET  /healthz    200 as soon as it listens, whatever the tools are like
-    GET  /v1/tools   {contract, release, walls, tools: [form and version], left_out: [{tool, why}]}
+    GET  /v1/tools   {contract, release, walls, tools: [form and version], left_out: [{tool, why}], paused: [{tool, why, last, seconds}]}
     POST /v1/run     {tool, version, arguments, made: [{read, arguments, answer}], now}: an outcome (runs.py), {stopped} or {code}
     POST /v1/judge   {folder, files: the three in base64}: runs.judge
 
@@ -19,7 +19,7 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -28,8 +28,10 @@ from rosetta.site_tools import contract, runs
 
 PORT: Final = 8090
 BODY_MAX: Final = 12 << 20  # twelve reads of 256 KB, as JSON
-PROCESSES: Final = 3  # at one time, 256 MiB each; one tool, and all judging together, has one less, so that a tool that hangs stops no other
-WAIT_S: Final = 5.0  # for one of them
+PLACES: Final = 3  # processes of calls at one time, 256 MiB each; judging has one more
+LONG_S: Final = 3.0  # a run that holds its place longer counts as one that was stopped
+STOPS_MAX, STOPS_WITHIN_S, PAUSE_S = 3, 600.0, 900.0
+WAIT_S = 5.0  # for a place
 FILE_ENDS: Final = (".tool.yaml", ".tool.py", ".receipt")
 
 
@@ -44,27 +46,75 @@ class Refused(Exception):
         self.status, self.code = status, code
 
 
+class Places:
+    """Who may start a process, so that tools that hang delay the others for a time that is known (ADR-0036).
+
+    A version has at most PLACES - 1. From its first run that was stopped or took long, it shares one place with all others like it,
+    as long as it is there: a run that ends well takes nothing back, for each call begins with one that only asks for reads. After
+    STOPS_MAX such runs it is paused. So before that each version brings two runs of 10 s at most that can take the others' places."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock, self._free = clock, threading.Condition()
+        self._busy: list[str] = []
+        self._stops: dict[str, list[tuple[float, str]]] = {}  # by version: when, and what happened
+        self._until: dict[str, float] = {}
+
+    def paused(self, version: str) -> tuple[float, str]:
+        """The seconds left of its pause (0: none) and what its last such run did."""
+        left = max(0.0, self._until.get(version, 0.0) - self._clock())
+        return left, self._stops[version][-1][1] if left else ""
+
+    def _is_free(self, version: str) -> bool:
+        if len(self._busy) >= PLACES:
+            return False
+        if version in self._stops:
+            return not any(one in self._stops for one in self._busy)
+        return self._busy.count(version) < PLACES - 1
+
+    @contextlib.contextmanager
+    def one(self, version: str) -> Iterator[None]:
+        with self._free:
+            if not self._free.wait_for(lambda: self.paused(version)[0] or self._is_free(version), WAIT_S):
+                raise Refused(503, "busy")
+            if self.paused(version)[0]:
+                raise runs.Stopped("paused")
+            self._busy.append(version)
+        began, why = self._clock(), ""
+        try:
+            yield
+        except runs.Stopped as stopped:
+            why = str(stopped)
+            raise
+        finally:
+            with self._free:
+                now = self._clock()
+                if now - began > LONG_S:
+                    why = why or f"it took over {LONG_S:g} seconds"
+                if why:
+                    stops = self._stops.setdefault(version, [])
+                    stops.append((now, why))
+                    del stops[:-STOPS_MAX]
+                    if len(stops) == STOPS_MAX and now - stops[0][0] <= STOPS_WITHIN_S:
+                        self._until[version] = now + PAUSE_S
+                self._busy.remove(version)
+                self._free.notify_all()
+
+    def keep(self, versions: set[str]) -> None:
+        """Forgets the versions that are gone."""
+        with self._free:
+            for known in (self._stops, self._until):
+                for version in [one for one in known if one not in versions and one not in self._busy]:
+                    del known[version]
+
+
 class Runner:
     def __init__(self, folder: Path, release: str) -> None:
         self.folder, self.release = folder, release
         self.walls = runs.walls_hold()
         self._forms: dict[tuple[str, str], dict[str, Any]] = {}  # by name and digest: the good ones of the tools that are there now
         self._lock = threading.Lock()
-        self._free, self._busy = threading.Condition(), list[str]()
+        self._places, self._judging = Places(), threading.Lock()
         log("start", release=release, walls=self.walls)
-
-    @contextlib.contextmanager
-    def _slot(self, whose: str) -> Any:
-        with self._free:
-            if not self._free.wait_for(lambda: len(self._busy) < PROCESSES and self._busy.count(whose) < PROCESSES - 1, WAIT_S):
-                raise Refused(503, "busy")
-            self._busy.append(whose)
-        try:
-            yield
-        finally:
-            with self._free:
-                self._busy.remove(whose)
-                self._free.notify_all()
 
     def _live(self) -> dict[str, tuple[bytes, bytes, bytes]]:
         """The files of each tool, as they are now. One that is missing reads as empty, so its tool has no receipt that fits."""
@@ -85,8 +135,11 @@ class Runner:
         with self._lock:
             found = self._forms.get((name, digest))
         if found is None:
-            with self._slot(name):
-                found = runs.read(files[:2], name)
+            try:
+                with self._places.one(digest):
+                    found = runs.read(files[:2], name, runs.SECONDS["run"])
+            except runs.Stopped as stopped:
+                return str(stopped), {}
             if found["problems"]:  # not kept: a machine too busy to read it in time is no fault of the tool
                 return str(contract.Problem(*found["problems"][0])), {}
             with self._lock:
@@ -94,7 +147,7 @@ class Runner:
         return "", {**found["tool"], "version": contract.version(digest)}
 
     def tools(self) -> dict[str, Any]:
-        offered, left_out = [], []
+        offered, left_out, paused = [], [], []
         live = self._live() if self.walls else {}
         for place, (name, files) in enumerate(live.items()):
             why, form = (f"a site has at most {contract.TOOLS_MAX} tools", {}) if place >= contract.TOOLS_MAX else self._why_not(name, files)
@@ -102,11 +155,15 @@ class Runner:
                 left_out.append({"tool": name, "why": why})
             else:
                 offered.append(form)
+                left, last = self._places.paused(contract.digest(files[0], files[1]))
+                if left:
+                    paused.append({"tool": name, "why": runs.STOPPED["paused"], "last": last, "seconds": round(left)})
+        self._places.keep({contract.digest(files[0], files[1]) for files in live.values()})
         with self._lock:
             there = {(name, contract.digest(files[0], files[1])) for name, files in live.items()}
             self._forms = {key: form for key, form in self._forms.items() if key in there}
         return {"contract": contract.CONTRACT, "release": self.release, "walls": self.walls, "why": "" if self.walls else runs.NO_WALLS_TOLD,
-                "tools": offered, "left_out": left_out}
+                "tools": offered, "left_out": left_out, "paused": paused}
 
     def run(self, asked: Mapping[str, Any]) -> dict[str, Any]:
         if not self.walls:
@@ -131,11 +188,11 @@ class Runner:
                 raise Refused(400, "invalid_request")
             made[contract.key_of(one["read"], one["arguments"])] = one["answer"]
         began = time.monotonic()
-        with self._slot(name):
-            try:
+        try:
+            with self._places.one(contract.digest(files[0], files[1])):
                 out = runs.run(files[1], form, given or {}, made, now)
-            except runs.Stopped as stopped:
-                out = {"stopped": stopped.code}
+        except runs.Stopped as stopped:
+            out = {"stopped": stopped.code}
         log("run", tool=name, version=wanted, outcome=next(iter(out)), code=out.get("stopped", ""), made=len(made), ms=round(1000 * (time.monotonic() - began)))
         return out
 
@@ -149,8 +206,12 @@ class Runner:
             data = [base64.b64decode(one, validate=True) for one in files]
         except (binascii.Error, TypeError, ValueError):
             raise Refused(400, "invalid_request") from None
-        with self._slot("judge"):
+        if not self._judging.acquire(timeout=WAIT_S):
+            raise Refused(503, "busy")
+        try:
             verdict = runs.judge(data, folder)
+        finally:
+            self._judging.release()
         log("judge", tool=folder, version=contract.version(verdict["digest"]), passed=verdict["passed"], cases=len(verdict["cases"]), problems=len(verdict["problems"]))
         return verdict
 

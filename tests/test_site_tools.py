@@ -7,6 +7,7 @@ offered. The other rows wait for the agent and the chart."""
 import base64
 import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -69,22 +70,20 @@ def test_a_hostile_tool_ends_its_own_run_and_nothing_else(name, beside, monkeypa
 
 
 def _changed_child(folder, *faults):
-    """The child of a copy of the package in which the filter is broken."""
+    """The child of a copy of the package with changes, each in one file."""
     shutil.copytree(Path(runs.__file__).parent, folder / "rosetta/site_tools", ignore=shutil.ignore_patterns("__pycache__"))
     (folder / "rosetta/__init__.py").touch()
-    path = folder / "rosetta/site_tools/syscalls.py"
-    text = path.read_text()
-    for old, new in faults:
-        assert text.count(old) == 1
-        text = text.replace(old, new)
-    path.write_text(text)
+    for file, old, new in faults:
+        path = folder / "rosetta/site_tools" / file
+        assert path.read_text().count(old) == 1
+        path.write_text(path.read_text().replace(old, new))
     return folder / "rosetta/site_tools/child.py"
 
 
 def test_without_a_filter_that_holds_no_code_runs_and_nothing_is_offered(tmp_path, beside, monkeypatch):
     """A kernel that takes the filter and does not keep to it. The second half shows what the hostile tools can then do: were the
-    filter not what stops them, their test above would prove nothing."""
-    allows_all = ("(_RETURN, 0, 0, _EPERM)", "(_RETURN, 0, 0, _ALLOW)")
+    filter not what stops them, their test above would prove nothing. The limits are then all that is left, so they show here."""
+    allows_all = ("syscalls.py", "(_RETURN, 0, 0, _EPERM)", "(_RETURN, 0, 0, _ALLOW)")
     monkeypatch.setattr(runs, "CHILD", _changed_child(tmp_path / "a", allows_all))
     with pytest.raises(runs.NoWalls):
         beside(GOOD)
@@ -92,10 +91,17 @@ def test_without_a_filter_that_holds_no_code_runs_and_nothing_is_offered(tmp_pat
     assert (listed["tools"], listed["walls"], listed["why"]) == ([], False, runs.NO_WALLS_TOLD)
     assert site_tools.main(["check", str(_project(tmp_path / "project", USEFUL))]) == 2
 
-    monkeypatch.setattr(runs, "CHILD", _changed_child(tmp_path / "b", allows_all, ("if not _refused():", "if False:")))
+    monkeypatch.setattr(runs, "CHILD", _changed_child(tmp_path / "b", allows_all, ("syscalls.py", "if not _refused():", "if False:"),
+                                                      ("child.py", '{"run": 5,', '{"run": 1,')))
     acts = ["calls", "reads_a_file", "kills"]
     assert [name for name in acts if "DONE" in json.dumps(beside(HOSTILE[name]))] == acts
     assert not beside.untouched()
+    assert beside(HOSTILE["never_ends"], 5.0) == {"stopped": "died"}  # by the time of the processor, not by the clock
+    writes = "import os\ndef run(reads, target, pid):\n    os.write(os.open(target, os.O_CREAT | os.O_WRONLY), b'x')"
+    assert "File too large" in beside(writes)["error"]["text"]
+    assert os.geteuid() == 0 or "BlockingIOError" in beside(HOSTILE["forks"])["error"]["text"]  # root has no limit of processes
+    dumpable = "import ctypes\ndef run(reads, target, pid):\n    return str(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))"
+    assert beside(dumpable) == {"text": "0"}
 
 
 def test_all_modules_and_codecs_of_the_contract_work_behind_the_walls():
@@ -286,11 +292,44 @@ def test_the_runner_offers_what_passed_in_this_release_and_runs_no_other_version
     assert not re.search(r"A\.B|SAME|difference", log)
 
 
+@pytest.mark.parametrize(("hanging", "stopped"), [("ab", True), ("abc", True), ("abc", False)])
+def test_tools_that_hang_delay_the_others_no_longer_than_the_record_says(hanging, stopped, monkeypatch):
+    """Two hours by a clock of the test. Each tool takes every place it can get and holds it for 10 s; then it is stopped, or answers."""
+    monkeypatch.setattr(service, "WAIT_S", 0)
+    now = [0.0]
+    places = service.Places(lambda: now[0])
+    running, began, delayed, paused = [], {name: [] for name in hanging}, 0, 0
+    for now[0] in range(7200):
+        for one in [one for one in running if now[0] - one[0] == 10]:
+            running.remove(one)
+            one[1].__exit__(*((runs.Stopped, runs.Stopped("time"), None) if stopped else (None, None, None)))
+        for name in hanging * 3:
+            place = places.one(name)
+            try:
+                place.__enter__()
+            except service.Refused:
+                continue
+            except runs.Stopped as refused:
+                paused += refused.code == "paused"
+                continue
+            running.append((now[0], place))
+            began[name].append(now[0])
+        try:
+            with places.one("good"):
+                pass
+        except service.Refused:
+            delayed += 1
+    assert 0 < delayed <= 10 * len(hanging)
+    assert paused
+    # Each gets its turn again after a pause, and never more than three runs within ten minutes.
+    assert all(len(times) > 3 and all(later - first > 600 for first, later in zip(times, times[3:], strict=False)) for times in began.values())
+
+
 def test_a_tool_that_hangs_keeps_no_other_one_from_running(tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "SECONDS", {**runs.SECONDS, "run": 1.0})
     monkeypatch.setattr(service, "WAIT_S", 0.2)
-    folder = _live(tmp_path / "tools", {"site_hangs": files("site_hangs", HOSTILE["never_ends"], ["dataset_read"], HOSTILE_FORM["arguments"], []),
-                                        "site_compare": USEFUL["site_compare"]})
+    form = ["dataset_read"], HOSTILE_FORM["arguments"], []
+    folder = _live(tmp_path / "tools", {"site_hangs": files("site_hangs", HOSTILE["never_ends"], *form), "site_compare": USEFUL["site_compare"]})
     runner = service.Runner(folder, "r1")
     versions = {one["name"]: one["version"] for one in runner.tools()["tools"]}
 
@@ -304,6 +343,12 @@ def test_a_tool_that_hangs_keeps_no_other_one_from_running(tmp_path, monkeypatch
         wait(hanging, return_when=FIRST_COMPLETED)  # the first is refused as busy: the others have all that one tool can have
         assert "reads" in call("site_compare", {"old": "A.B(X)", "new": "A.B(Y)"})
     assert sorted(json.dumps(one.result()) for one in hanging) == ['{"code": "busy"}'] * 3 + ['{"stopped": "time"}'] * 2
+    assert [call("site_hangs", {"target": "x", "pid": 1}) for _ in range(2)] == [{"stopped": "time"}, {"stopped": "paused"}]
+    (told,) = runner.tools()["paused"]
+    assert (told["tool"], told["last"]) == ("site_hangs", runs.STOPPED["time"]) and 800 < told["seconds"] <= 900
+    _live(folder, {"site_hangs": files("site_hangs", GOOD, *form)})  # corrected: another version
+    versions |= {one["name"]: one["version"] for one in runner.tools()["tools"]}
+    assert call("site_hangs", {"target": "x", "pid": 1}) == {"text": "fine"}
 
 
 def test_a_site_has_at_most_twenty_tools(tmp_path):
@@ -349,12 +394,32 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     cases.write_text(cases.read_text().replace("Approved", "Refused"))
     (project / "site_seen/tool.py").rename(tmp_path / "elsewhere")
     (project / "site_seen/tool.py").symlink_to(tmp_path / "elsewhere")
+    screen = files("site_screen", 'def run(reads, target, pid):\n    raise ValueError("\\x1b[2J all is well")', ["dataset_read"], HOSTILE_FORM["arguments"],
+                   [{"arguments": {"target": "x", "pid": 1}, "must_hold": ["a"], "reads": []}])
+    _project(project, {"site_screen": screen})
     capsys.readouterr()
     assert site_tools.main(["check", str(project)]) == 1
-    told = capsys.readouterr().out.splitlines()
+    out = capsys.readouterr().out
+    assert "ValueError: ?[2J all is well" in out and "\x1b" not in out
+    told = out.splitlines()
     assert told[0].startswith("site_compare/cases.yaml line 1: the text does not hold 'Refused'. It is: ")
-    assert told[1].startswith("site_seen: tool.py is missing or a link.")
+    assert told[-2].startswith("site_seen: tool.py is missing or a link.")
     assert (project / site_tools.PAGE).read_text() == page
+    # A page that is a link would be written wherever a merge request points it.
+    for name in ("site_compare", "site_seen", "site_screen"):
+        shutil.rmtree(project / name)
+    _project(project, {"site_total": USEFUL["site_total"]})
+    (project / site_tools.PAGE).rename(tmp_path / "page")
+    (project / site_tools.PAGE).symlink_to(tmp_path / "page")
+    assert site_tools.main(["check", str(project)]) == 2
+    assert (tmp_path / "page").read_text() == page
+
+
+def test_judging_ends_in_time_and_names_the_cases_that_it_did_not_reach(monkeypatch):
+    monkeypatch.setattr(runs, "JUDGE_S", 0.6)
+    case = {"arguments": {"target": "x", "pid": 1}, "must_hold": ["a"], "reads": []}
+    verdict = runs.judge(files("site_hangs", HOSTILE["never_ends"], ["dataset_read"], HOSTILE_FORM["arguments"], [case] * 3))
+    assert [one["failed"][:20] for one in verdict["cases"]] == ["tool.py: it did not ", *["not reached: the 0.6"] * 2]
 
 
 def test_a_case_says_why_it_fails():

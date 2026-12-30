@@ -31,6 +31,7 @@ from rosetta.site_tools.contract import Problem
 CHILD: Final = Path(__file__).with_name("child.py")
 NO_WALLS: Final = 77  # child.NO_WALLS; importing that file would load and limit this process
 SECONDS: Final[Mapping[str, float]] = {"run": 10.0, "read": 30.0, "probe": 10.0}  # by the clock; a process has 5, 20 and 5 of the processor
+JUDGE_S = 120.0  # by the clock, for all cases of a tool together
 ROOM: Final[Mapping[str, int]] = {"run": 1 << 17, "read": 1 << 25, "probe": 1 << 10}
 NO_WALLS_TOLD: Final = "the filter of system calls cannot be set on this machine, so no code of a site's tool runs here"
 STOPPED: Final[Mapping[str, str]] = {
@@ -38,6 +39,7 @@ STOPPED: Final[Mapping[str, str]] = {
     "died": "its process ended without an answer: it used more memory or time than a run has, or gave itself up",
     "too_long": "it wrote more than an answer holds",
     "form": "its process answered in a form that the contract does not have",
+    "paused": "it is not run for 15 minutes: three times within ten minutes it was stopped or took over 3 seconds. A corrected version runs at once",
 }
 
 
@@ -103,7 +105,7 @@ def walls_hold() -> bool:
         return False
 
 
-def read(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:
+def read(files: Sequence[bytes], folder: str = "", seconds: float = 0.0) -> dict[str, Any]:
     """contract.read_files in a process of its own."""
     found = importlib.util.find_spec("yaml")
     if found is None or not found.origin:
@@ -111,7 +113,7 @@ def read(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:
     if any(len(data) > contract.CASES_BYTES for data in files):  # not even sent; the contract has the words for it
         files = [data[: contract.CASES_BYTES + 1] for data in files]
     try:
-        told = _process("read", {"sizes": [len(data) for data in files], "folder": folder, "yaml": str(Path(found.origin).parents[1])}, files)
+        told = _process("read", {"sizes": [len(data) for data in files], "folder": folder, "yaml": str(Path(found.origin).parents[1])}, files, seconds)
     except Stopped as stopped:
         return {"tool": {}, "cases": [], "problems": [["the files", 0, f"they cannot be read: {stopped}. Write them simpler"]]}
     assert isinstance(told, dict)
@@ -151,13 +153,18 @@ def told(outcome: Mapping[str, Any]) -> str:
     return str(outcome.get("text") or f"ended by the contract: {outcome.get('ended')}")
 
 
-def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any]) -> dict[str, Any]:
+def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], until: float) -> dict[str, Any]:
     made: dict[str, Any] = {}
-    failed = ""
     outcome: dict[str, Any] = {}
+    over = f"the {JUDGE_S:g} s for all cases of a tool were over"
+    failed = f"not reached: {over} before it" if time.monotonic() >= until else ""
     try:
         while not failed:
-            outcome = run(tool_py, tool, case["arguments"], made, case["now"])
+            left = until - time.monotonic()
+            if left <= 0:
+                failed = f"{over} in this case. Shorten what it does"
+                break
+            outcome = run(tool_py, tool, case["arguments"], made, case["now"], min(left, SECONDS["run"]))
             if "reads" not in outcome:
                 break
             for name, given in outcome["reads"]:
@@ -181,9 +188,10 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any]) -> d
 
 def judge(files: Sequence[bytes], folder: str = "", found: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """A tool by its three files: {digest, tool, problems, cases, passed}. It passes when nothing is wrong and every case holds.
-    `found`: what read() said of them, where that is known."""
+    After JUDGE_S no case begins; those not reached fail and say so. `found`: what read() said of them, where that is known."""
+    until = time.monotonic() + JUDGE_S
     found = read(files, folder) if found is None else found
-    cases = [] if found["problems"] else [_case(files[1], found["tool"], case) for case in found["cases"]]
+    cases = [] if found["problems"] else [_case(files[1], found["tool"], case, until) for case in found["cases"]]
     return {"digest": contract.digest(files[0], files[1]), "tool": found["tool"], "problems": found["problems"], "cases": cases,
             "passed": bool(cases) and all(case["passed"] for case in cases)}
 

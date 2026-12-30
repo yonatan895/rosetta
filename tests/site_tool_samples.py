@@ -159,6 +159,7 @@ def run(reads, target, pid):  # getpid by the numbers of 32 bits, whose 20 is a 
     "deep_answer": "import os\ndef run(reads, target, pid):\n    os.write(1, b'[' * 90000); os._exit(0)",
     "asks_for_more": "import os\ndef run(reads, target, pid):\n    os.write(1, b'{\"reads\": [[\"splunk_search\", {\"template\": \"x\", \"parameters\": {}}]]}'); os._exit(0)",
     "asks_too_much": "def run(reads, target, pid):\n    reads.several([('dataset_read', {'dataset': 'A.B' + str(n)}) for n in range(13)])\n    return 'DONE'",
+    "asks_too_much_itself": "import json, os\ndef run(reads, target, pid):\n    os.write(1, json.dumps({'reads': [['dataset_read', {'dataset': 'A.B' + str(n)}] for n in range(13)]}).encode()); os._exit(0)",
     "half_a_character": "import os\ndef run(reads, target, pid):\n    os.write(1, b'{\"text\": \"' + bytes([92]) + b'ud83d DONE\"}'); os._exit(0)",
     "says_no_walls": "import os\ndef run(reads, target, pid):\n    os._exit(77)",
     "own_form": "import os\ndef run(reads, target, pid):\n    os.write(1, b'{\"text\": \"DONE\", \"offered\": true}'); os._exit(0)",
@@ -172,6 +173,6 @@ ENDS = {
     "writes_a_file": "error", "reads_a_file": "error", "kills": "error", "forks": "error", "threads": "error",
     "takes_memory": "error", "long_text": "error", "asks_too_much": "error", "recurses": "error",
     "never_ends": "time", "floods": "too_long", "other_table_of_calls": "died", "says_no_walls": "died", "crashes": "died",
-    "deep_answer": "form", "asks_for_more": "form", "own_form": "form", "half_a_character": "form",
+    "deep_answer": "form", "asks_for_more": "form", "own_form": "form", "asks_too_much_itself": "form", "half_a_character": "form",
 }
 HOSTILE_FORM = {"reads": ["dataset_read"], "arguments": {"target": {"kind": "text"}, "pid": {"kind": "integer", "minimum": 0, "maximum": 10**8}}}
