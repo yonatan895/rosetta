@@ -40,6 +40,8 @@ Who is behind a call (last changed 2026-12-23).
   key of their own.
 - **They do not get** production user data, any write in production or the right to deploy. Their work reaches
   production only as a reviewed merge request and a signed release.
+- **Accepted 2026-12-30, beginning with step 4 of [ADR-0036](0036-site-tools.md):** the model that writes a site's tools sees what its author reads through
+  drafts, on the coding agents' machine too. Every other user's data stays away.
 
 **Production user data** is what users or their systems made and a production source holds: Splunk, mail, z/OS, other
 people's GitLab, and (proposed) the questions, answers, comments and chats that the product stores.
