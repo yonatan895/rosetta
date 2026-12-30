@@ -17,7 +17,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Final
 
 CONTRACT: Final = 1
@@ -27,6 +27,8 @@ LIVE_BYTES: Final = 49_152  # of tool.yaml, tool.py and the receipt together: al
 CASES_BYTES: Final = 1 << 20
 READS_MAX: Final = 12  # of one call, and of one question
 TEXT_MAX: Final = 20_000
+ANSWER_MAX: Final = 1 << 19  # characters of one read's answer as JSON; the reads end at 256 KB
+CPU_S: Final[Mapping[str, int]] = {"run": 5, "read": 20, "probe": 5}  # of the processor, for a process of each kind (child.py)
 PROBLEMS_MAX: Final = 20
 NOW: Final = "%Y-%m-%dT%H:%M:%S"  # reads.now as it is passed on, in UTC
 
@@ -139,6 +141,14 @@ def visible(text: str) -> str:
     return "".join(char if char.isprintable() or char == "\n" else "?" for char in text)
 
 
+def time_of(now: object) -> datetime | None:
+    """reads.now from the form in which it is passed on; None when it has another one."""
+    try:
+        return datetime.strptime(now, NOW).replace(tzinfo=timezone.utc) if isinstance(now, str) else None  # noqa: UP017  (Python 3.9 hosts)
+    except ValueError:
+        return None
+
+
 # ---- reads
 
 
@@ -162,18 +172,19 @@ def request_problem(name: object, given: object) -> str:
         return "job_status takes job_id alone, or job_name with or without owner"
     for key, value in given.items():
         if key == "find":
-            if not (isinstance(value, list) and 1 <= len(value) <= 3 and all(isinstance(one, str) and 1 <= len(one) <= 64 for one in value)):
-                return f"find of {name} is a list of 1 to 3 texts of 1 to 64 characters"
+            if not (isinstance(value, list) and 1 <= len(value) <= 3 and all(isinstance(one, str) and 1 <= len(one) <= 64 and one.isprintable() for one in value)):
+                return f"find of {name} is a list of 1 to 3 texts of 1 to 64 printable characters"
         elif key == "from_line":
             if type(value) is not int or not 1 <= value < 10**9:
                 return f"from_line of {name} is a whole number from 1"
         elif key == "parameters":
             if not (isinstance(value, dict) and len(value) <= 20 and all(
-                    isinstance(one, str) and len(one) <= 64 and (type(its) is int and abs(its) < 10**9 or isinstance(its, str) and len(its) <= 200)
+                    isinstance(one, str) and len(one) <= 64 and one.isprintable()
+                    and (type(its) is int and abs(its) < 10**9 or isinstance(its, str) and len(its) <= 200 and its.isprintable())
                     for one, its in value.items())):
-                return f"parameters of {name} is a dict of at most 20 texts and whole numbers"
-        elif not (isinstance(value, str) and 1 <= len(value) <= 64):
-            return f"{key} of {name} is a text of 1 to 64 characters"
+                return f"parameters of {name} is a dict of at most 20 printable texts and whole numbers"
+        elif not (isinstance(value, str) and 1 <= len(value) <= 64 and value.isprintable()):
+            return f"{key} of {name} is a text of 1 to 64 printable characters"
     if name == "jes_spool_read" and given["ddname"] not in ("JESMSGLG", "JESYSMSG"):
         return "ddname of jes_spool_read is JESMSGLG or JESYSMSG"
     return ""
@@ -187,6 +198,13 @@ def key_of(name: str, given: Mapping[str, Any]) -> str:
 def target_of(name: str, given: Mapping[str, Any]) -> str:
     """The read as a sentence names it."""
     return f"{name} of {next((str(given[key]) for key in ('dataset', 'pattern', 'library', 'job_id', 'job_name', 'template') if key in given), '')}"
+
+
+def not_read(name: str, given: Mapping[str, Any], its: Mapping[str, Any]) -> str:
+    """The sentence that ends a call which takes this read for an answer ("": it is one)."""
+    if not its["ok"]:
+        return f"{target_of(name, given)} was not read: {WHY[its['why']]}"
+    return "" if its["whole"] or its[READS[name].content] else f"{target_of(name, given)} was cut before anything of it came"
 
 
 def _is(kind: str, value: object) -> bool:
@@ -367,22 +385,23 @@ class Form:
             return ""
         return node.text
 
-    def whole(self, node: Node | None, what: str) -> int:
+    def whole(self, node: Node | None, what: str, other: str = "") -> int:
         if node is not None and (node.kind != "scalar" or not node.plain or not _WHOLE.fullmatch(node.text)):
-            self.say(node.line, f"{what} is a whole number without quotes")
+            self.say(node.line, f"{what} is a whole number without quotes{other}")
             return 0
         return int(node.text) if node else 0
 
-    def flag(self, node: Node | None, what: str) -> bool:
+    def flag(self, node: Node | None, what: str, other: str = "") -> bool:
         if node is not None and (node.kind != "scalar" or not node.plain or node.text not in ("true", "false")):
-            self.say(node.line, f"{what} is true or false")
+            self.say(node.line, f"{what} is true or false{other}")
         return node is not None and node.text == "true"
 
     def value(self, node: Node, what: str, kind: str) -> Any:
-        if kind.endswith("?") and node.kind == "scalar" and node.plain and node.text in ("null", "~", ""):
+        other = ", or null" if kind.endswith("?") else ""
+        if other and node.kind == "scalar" and node.plain and node.text in ("null", "~", ""):
             return None
         kind = kind.rstrip("?")
-        return self.whole(node, what) if kind == "whole" else self.flag(node, what) if kind == "flag" else self.text(node, what)
+        return self.whole(node, what, other) if kind == "whole" else self.flag(node, what, other) if kind == "flag" else self.text(node, what)
 
 
 def tool_form(text: str, folder: str = "") -> tuple[dict[str, Any], list[Problem]]:
@@ -500,9 +519,7 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
         for one in form.many(case.get("reads"), "reads", 0, READS_MAX):
             _recorded(form, one, tool, reads)
         now = form.text(case.get("now"), "now") or "2026-01-01T00:00:00"
-        try:
-            datetime.strptime(now, NOW)  # noqa: DTZ007 - only its form is asked
-        except ValueError:
+        if time_of(now) is None:
             form.say(case["now"].line, "now is a time in UTC, such as 2026-01-28T09:30:00")
         cases.append({"line": node.line, "arguments": given, "reads": reads, "now": now, **{key: [
             form.text(one, f"an entry of {key}", 1000) for one in form.many(case.get(key), key, 1, 20)] for key in ("must_hold", "must_not_hold")}})
@@ -539,6 +556,8 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
         told = told or f"a read that is ok needs gives, with {listed(read.fields)}"
     elif not ok and "gives" in entry:
         told = told or "a read that is not ok gives nothing. Take gives out"
+    elif ok and entry["gives"].kind == "mapping" and any(key.text in ("ok", "why", "whole") for key, _ in entry["gives"].pairs):
+        told = told or "ok, why and whole stand beside gives, not in it"
     elif ok:
         gives = form.fields(entry["gives"], "gives", read.fields)
         answer.update({key: form.value(gives[key], key, kind) for key, kind in read.others.items() if key in gives})

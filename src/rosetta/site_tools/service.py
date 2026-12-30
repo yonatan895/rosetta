@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -27,11 +28,12 @@ from typing import Any, ClassVar, Final
 from rosetta.site_tools import contract, runs
 
 PORT: Final = 8090
-BODY_MAX: Final = 12 << 20  # twelve reads of 256 KB, as JSON
-PLACES: Final = 3  # processes of calls at one time, 256 MiB each; judging has one more
-LONG_S: Final = 3.0  # a run that holds its place longer counts as one that was stopped
+BODY_MAX: Final = 12 << 20  # twelve reads of 256 KB, as JSON: more when it is written with an escape for each letter that is not ASCII
+QUICK_PLACES, SLOW_PLACES = 2, 1  # processes of calls at one time, 256 MiB each; judging has one more
+QUICK_S = 1.0  # by the clock, for a run in a quick place
+HALF_S = 600.0
 STOPS_MAX, STOPS_WITHIN_S, PAUSE_S = 3, 600.0, 900.0
-WAIT_S = 5.0  # for a place
+WAIT_S = 12.0  # for a place: longer than any run
 FILE_ENDS: Final = (".tool.yaml", ".tool.py", ".receipt")
 
 
@@ -46,64 +48,123 @@ class Refused(Exception):
         self.status, self.code = status, code
 
 
-class Places:
-    """Who may start a process, so that tools that hang delay the others for a time that is known (ADR-0036).
+@dataclass(eq=False)
+class Ticket:
+    """One run that wants a place, or has one."""
 
-    A version has at most PLACES - 1. From its first run that was stopped or took long, it shares one place with all others like it,
-    as long as it is there: a run that ends well takes nothing back, for each call begins with one that only asks for reads. After
-    STOPS_MAX such runs it is paused. So before that each version brings two runs of 10 s at most that can take the others' places."""
+    version: str
+    slow: bool
+    began: float = 0.0
+
+
+class Places:
+    """Which run may start next, so that no tool can keep the others from running (ADR-0036, "Tools that hang").
+
+    A run is a pure function of what it is given, so it can be stopped and begun again: in a quick place it has QUICK_S, whatever it
+    does. One that needs more begins again in the slow place, and its version goes there at once until its runs are short. Next in a quick
+    place is the version whose runs are shortest, so that long ones wait for short ones and never the other way round. Next in the slow place
+    is the version that lately had it for the least time, so that each has its share. A version of which STOPS_MAX runs had to be
+    stopped is paused. Nothing here is counted before the tool's own code runs: that is for runs.Stopped to say."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock, self._free = clock, threading.Condition()
-        self._busy: list[str] = []
-        self._stops: dict[str, list[tuple[float, str]]] = {}  # by version: when, and what happened
+        self.clock, self.changed = clock, threading.Condition()
+        self._waiting: list[Ticket] = []
+        self._running: list[Ticket] = []
+        self._takes: dict[str, float] = {}  # by version: how long a run of it can be, from those it lately had
+        self._had: dict[str, tuple[float, float]] = {}  # the seconds that it had the slow place, halved every HALF_S, and when that was so
+        self._stops: dict[str, list[tuple[float, str]]] = {}  # when, and what happened
         self._until: dict[str, float] = {}
 
     def paused(self, version: str) -> tuple[float, str]:
-        """The seconds left of its pause (0: none) and what its last such run did."""
-        left = max(0.0, self._until.get(version, 0.0) - self._clock())
-        return left, self._stops[version][-1][1] if left else ""
+        """The seconds left of its pause (0: none) and why its last run was stopped."""
+        left = max(0.0, self._until.get(version, 0.0) - self.clock())
+        return left, runs.STOPPED[self._stops[version][-1][1]] if left else ""
 
-    def _is_free(self, version: str) -> bool:
-        if len(self._busy) >= PLACES:
+    def ask(self, version: str, slow: bool = False) -> Ticket:
+        ticket = Ticket(version, slow or self._takes.get(version, 0.0) >= QUICK_S)
+        self._waiting.append(ticket)
+        return ticket
+
+    def _had_lately(self, version: str) -> float:
+        seconds, then = self._had.get(version, (0.0, 0.0))
+        return float(seconds * 0.5 ** ((self.clock() - then) / HALF_S))
+
+    def _rank(self, ticket: Ticket) -> float:
+        if ticket.slow:
+            return self._had_lately(ticket.version)
+        unknown = QUICK_S if any(one.version == ticket.version for one in self._running) else 0.0  # one run shows how long they are
+        return self._takes.get(ticket.version, unknown)
+
+    def begin(self, ticket: Ticket) -> bool:
+        """Gives it a place if it is next and one is free."""
+        if sum(one.slow is ticket.slow for one in self._running) >= (SLOW_PLACES if ticket.slow else QUICK_PLACES):
             return False
-        if version in self._stops:
-            return not any(one in self._stops for one in self._busy)
-        return self._busy.count(version) < PLACES - 1
+        if min((one for one in self._waiting if one.slow is ticket.slow), key=self._rank) is not ticket:
+            return False
+        self._waiting.remove(ticket)
+        self._running.append(ticket)
+        ticket.began = self.clock()
+        return True
+
+    def leave(self, ticket: Ticket) -> None:
+        self._waiting.remove(ticket)
+
+    def end(self, ticket: Ticket, stopped: str = "") -> None:
+        """The place is free again; `stopped`: the code of runs.Stopped, if the tool had to be."""
+        self._running.remove(ticket)
+        now, version = self.clock(), ticket.version
+        took = now - ticket.began
+        before = self._takes.get(version, took)
+        self._takes[version] = max(took, before + (took - before) / 8)  # many begin with short ones that only ask for reads
+        if ticket.slow:
+            self._had[version] = (self._had_lately(version) + took, now)
+        if stopped and (ticket.slow or stopped != "time"):
+            stops = self._stops.setdefault(version, [])
+            stops.append((now, stopped))
+            del stops[:-STOPS_MAX]
+            if len(stops) == STOPS_MAX and now - stops[0][0] <= STOPS_WITHIN_S:
+                self._until[version] = now + PAUSE_S
 
     @contextlib.contextmanager
-    def one(self, version: str) -> Iterator[None]:
-        with self._free:
-            if not self._free.wait_for(lambda: self.paused(version)[0] or self._is_free(version), WAIT_S):
-                raise Refused(503, "busy")
-            if self.paused(version)[0]:
-                raise runs.Stopped("paused")
-            self._busy.append(version)
-        began, why = self._clock(), ""
+    def _one(self, version: str, slow: bool) -> Iterator[Ticket]:
+        with self.changed:
+            ticket = self.ask(version, slow)
+            began = self.changed.wait_for(lambda: self.paused(version)[0] or self.begin(ticket), WAIT_S)
+            if ticket in self._waiting:
+                self.leave(ticket)
+                self.changed.notify_all()
+                raise runs.Stopped("paused") if began else Refused(503, "busy")
+            self.changed.notify_all()
+        stopped = ""
         try:
-            yield
-        except runs.Stopped as stopped:
-            why = str(stopped)
+            yield ticket
+        except runs.Stopped as error:
+            stopped = "" if error.code == "outside" else error.code
             raise
         finally:
-            with self._free:
-                now = self._clock()
-                if now - began > LONG_S:
-                    why = why or f"it took over {LONG_S:g} seconds"
-                if why:
-                    stops = self._stops.setdefault(version, [])
-                    stops.append((now, why))
-                    del stops[:-STOPS_MAX]
-                    if len(stops) == STOPS_MAX and now - stops[0][0] <= STOPS_WITHIN_S:
-                        self._until[version] = now + PAUSE_S
-                self._busy.remove(version)
-                self._free.notify_all()
+            with self.changed:
+                self.end(ticket, stopped)
+                self.changed.notify_all()
+
+    def turn(self, version: str, act: Callable[[float], dict[str, Any]]) -> dict[str, Any]:
+        """act(seconds) in a quick place, and again in the slow one if it needs longer (0: as long as a run has)."""
+        slow = False
+        while True:
+            try:
+                with self._one(version, slow) as ticket:
+                    return act(0.0 if ticket.slow else QUICK_S)
+            except runs.Stopped as stopped:
+                if slow or stopped.code not in ("time", "outside") or ticket.slow:
+                    raise
+                slow = True
 
     def keep(self, versions: set[str]) -> None:
         """Forgets the versions that are gone."""
-        with self._free:
-            for known in (self._stops, self._until):
-                for version in [one for one in known if one not in versions and one not in self._busy]:
+        with self.changed:
+            there = versions | {one.version for one in (*self._waiting, *self._running)}
+            known: dict[str, Any]
+            for known in (self._takes, self._had, self._stops, self._until):
+                for version in [one for one in known if one not in there]:
                     del known[version]
 
 
@@ -136,8 +197,7 @@ class Runner:
             found = self._forms.get((name, digest))
         if found is None:
             try:
-                with self._places.one(digest):
-                    found = runs.read(files[:2], name, runs.SECONDS["run"])
+                found = self._places.turn(digest, lambda seconds: runs.look(files[:2], name, seconds or runs.SECONDS["run"]))
             except runs.Stopped as stopped:
                 return str(stopped), {}
             if found["problems"]:  # not kept: a machine too busy to read it in time is no fault of the tool
@@ -147,6 +207,7 @@ class Runner:
         return "", {**found["tool"], "version": contract.version(digest)}
 
     def tools(self) -> dict[str, Any]:
+        self.walls = self.walls or runs.walls_hold()  # a machine that was too busy at the start is asked again
         offered, left_out, paused = [], [], []
         live = self._live() if self.walls else {}
         for place, (name, files) in enumerate(live.items()):
@@ -180,17 +241,17 @@ class Runner:
             raise Refused(409, "other_version")
         made: dict[str, Any] = {}
         reads = asked.get("made")
-        if not isinstance(reads, list) or len(reads) > contract.READS_MAX or not isinstance(now, str) or contract.arguments_problem(form, given):
+        if not isinstance(reads, list) or len(reads) > contract.READS_MAX or contract.time_of(now) is None or contract.arguments_problem(form, given):
             raise Refused(400, "invalid_request")
         for one in reads:
             if (not isinstance(one, dict) or one.get("read") not in form["reads"] or contract.request_problem(one["read"], one.get("arguments"))
-                    or contract.answer_problem(one["read"], one.get("answer"))):
+                    or contract.answer_problem(one["read"], one.get("answer")) or contract.key_of(one["read"], one["arguments"]) in made
+                    or len(json.dumps(one["answer"], ensure_ascii=False)) > contract.ANSWER_MAX):
                 raise Refused(400, "invalid_request")
             made[contract.key_of(one["read"], one["arguments"])] = one["answer"]
         began = time.monotonic()
         try:
-            with self._places.one(contract.digest(files[0], files[1])):
-                out = runs.run(files[1], form, given or {}, made, now)
+            out = self._places.turn(contract.digest(files[0], files[1]), lambda seconds: runs.run(files[1], form, given or {}, made, str(now), seconds))
         except runs.Stopped as stopped:
             out = {"stopped": stopped.code}
         log("run", tool=name, version=wanted, outcome=next(iter(out)), code=out.get("stopped", ""), made=len(made), ms=round(1000 * (time.monotonic() - began)))

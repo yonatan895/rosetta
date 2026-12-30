@@ -30,16 +30,17 @@ from rosetta.site_tools.contract import Problem
 
 CHILD: Final = Path(__file__).with_name("child.py")
 NO_WALLS: Final = 77  # child.NO_WALLS; importing that file would load and limit this process
-SECONDS: Final[Mapping[str, float]] = {"run": 10.0, "read": 30.0, "probe": 10.0}  # by the clock; a process has 5, 20 and 5 of the processor
+SECONDS: Final[Mapping[str, float]] = {"run": 10.0, "read": 30.0, "probe": 10.0}  # by the clock; contract.CPU_S has those of the processor
 JUDGE_S = 120.0  # by the clock, for all cases of a tool together
-ROOM: Final[Mapping[str, int]] = {"run": 1 << 17, "read": 1 << 25, "probe": 1 << 10}
+ROOM: Final[Mapping[str, int]] = {"run": 1 << 19, "read": 1 << 25, "probe": 1 << 10}
 NO_WALLS_TOLD: Final = "the filter of system calls cannot be set on this machine, so no code of a site's tool runs here"
 STOPPED: Final[Mapping[str, str]] = {
     "time": "it did not end in time",
     "died": "its process ended without an answer: it used more memory or time than a run has, or gave itself up",
     "too_long": "it wrote more than an answer holds",
     "form": "its process answered in a form that the contract does not have",
-    "paused": "it is not run for 15 minutes: three times within ten minutes it was stopped or took over 3 seconds. A corrected version runs at once",
+    "outside": "its process could not begin, or something else ended it, such as a machine without memory. It is no fault of the tool: call it again",
+    "paused": "it is not run for 15 minutes: three of its runs had to be stopped within ten minutes. A corrected version runs at once",
 }
 
 
@@ -58,8 +59,11 @@ class Stopped(Exception):
 def _process(mode: str, header: Mapping[str, Any], files: Sequence[bytes], seconds: float = 0.0) -> Any:
     """The answer of one process, as JSON. The process gets two pipes and one setting that makes two runs alike, and is gone afterwards."""
     until = time.monotonic() + (seconds or SECONDS[mode])
-    child = subprocess.Popen([sys.executable, "-s", "-S", "-B", "-X", "utf8", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, env={"PYTHONHASHSEED": "0"}, cwd="/", close_fds=True, start_new_session=True)
+    try:
+        child = subprocess.Popen([sys.executable, "-s", "-S", "-B", "-X", "utf8", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env={"PYTHONHASHSEED": "0"}, cwd="/", close_fds=True, start_new_session=True)
+    except OSError:  # no memory or no process left
+        raise Stopped("outside") from None
     assert child.stdin and child.stdout
     out, code = bytearray(), ""
     try:
@@ -76,25 +80,37 @@ def _process(mode: str, header: Mapping[str, Any], files: Sequence[bytes], secon
             out += more
             code = "too_long" if len(out) > ROOM[mode] else ""
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            if code:
-                os.killpg(child.pid, signal.SIGKILL)
-        if not code:
-            with contextlib.suppress(subprocess.TimeoutExpired):  # it closed its way out and stays
-                child.wait(max(0.1, until - time.monotonic()))
-        child.kill()
+        ended, cpu, ours = _end(child, 0.0 if code or sys.exc_info()[0] else max(until, time.monotonic() + 0.1))
         with contextlib.suppress(BrokenPipeError):
             child.stdin.close()
         child.stdout.close()
-        ended = child.wait()
     if ended == NO_WALLS and not out:
         raise NoWalls(NO_WALLS_TOLD)
+    # The first byte says that the walls stand and the tool's code comes next: what ends before it is not the tool's doing. Nor is a
+    # SIGKILL that is not from here: the tool cannot send one, and the kernel sends it for the processor's time or for want of memory.
+    if not out or ended == -signal.SIGKILL and not code and not ours and cpu < contract.CPU_S[mode] - 0.5:
+        raise Stopped("outside")
     if code or not out.strip():
         raise Stopped(code or "died")
     try:
         return json.loads(out)
     except (ValueError, RecursionError):
         raise Stopped("form") from None
+
+
+def _end(child: subprocess.Popen[bytes], until: float) -> tuple[int, float, bool]:
+    """Waits for its end, kills it at `until` (0: now) with all that it started: {its code, its seconds of the processor, was it killed here}."""
+    ours = False
+    while True:
+        pid, status, used = os.wait4(child.pid, os.WNOHANG)
+        if pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return child.returncode, used.ru_utime + used.ru_stime, ours
+        if not ours and time.monotonic() >= until:
+            ours = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+        time.sleep(0.001)
 
 
 def walls_hold() -> bool:
@@ -105,19 +121,24 @@ def walls_hold() -> bool:
         return False
 
 
-def read(files: Sequence[bytes], folder: str = "", seconds: float = 0.0) -> dict[str, Any]:
-    """contract.read_files in a process of its own."""
+def look(files: Sequence[bytes], folder: str = "", seconds: float = 0.0) -> dict[str, Any]:
+    """contract.read_files in a process of its own. Raises Stopped or NoWalls."""
     found = importlib.util.find_spec("yaml")
     if found is None or not found.origin:
         raise ModuleNotFoundError("PyYAML")
     if any(len(data) > contract.CASES_BYTES for data in files):  # not even sent; the contract has the words for it
         files = [data[: contract.CASES_BYTES + 1] for data in files]
-    try:
-        told = _process("read", {"sizes": [len(data) for data in files], "folder": folder, "yaml": str(Path(found.origin).parents[1])}, files, seconds)
-    except Stopped as stopped:
-        return {"tool": {}, "cases": [], "problems": [["the files", 0, f"they cannot be read: {stopped}. Write them simpler"]]}
+    told = _process("read", {"sizes": [len(data) for data in files], "folder": folder, "yaml": str(Path(found.origin).parents[1])}, files, seconds)
     assert isinstance(told, dict)
     return told
+
+
+def read(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:
+    """The same, with an end without an answer as a problem of the files."""
+    try:
+        return look(files, folder)
+    except Stopped as stopped:
+        return {"tool": {}, "cases": [], "problems": [["the files", 0, f"they cannot be read: {stopped}. Write them simpler"]]}
 
 
 def _checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict[str, Any]:
@@ -128,14 +149,16 @@ def _checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict
         raise Stopped("form") from None
     if isinstance(out, dict) and len(out) == 1:
         (kind, value), = out.items()
-        if kind in ("text", "ended") and isinstance(value, str) and value.strip() and len(value) <= contract.TEXT_MAX:
+        if kind == "text" and isinstance(value, str) and value.strip() and len(value) <= contract.TEXT_MAX:
+            return out
+        if kind == "ended" and value and value in [contract.not_read(name, given, its) for key, its in made.items() for name, given in [json.loads(key)]]:
             return out
         if (kind == "error" and isinstance(value, dict) and value.keys() == {"line", "text"} and type(value["line"]) is int
                 and isinstance(value["text"], str) and len(value["text"]) <= 1000):
             return out
         if kind == "reads" and isinstance(value, list) and 1 <= len(value) <= contract.READS_MAX - len(made) and all(
                 isinstance(one, list) and len(one) == 2 and one[0] in declared and not contract.request_problem(*one)
-                and contract.key_of(*one) not in made for one in value):
+                and contract.key_of(*one) not in made for one in value) and len({contract.key_of(*one) for one in value}) == len(value):
             return out
     raise Stopped("form")
 

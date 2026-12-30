@@ -20,13 +20,12 @@ import importlib
 import json
 import resource
 import traceback
-from datetime import datetime, timezone
+import types
 
 from rosetta.site_tools import contract, syscalls
 
 NO_WALLS: Final = 77
 MEMORY_MAX: Final = 256 << 20
-SECONDS_MAX: Final = {"run": 5, "read": 20, "probe": 5}  # of the processor
 
 
 def load() -> None:
@@ -38,7 +37,7 @@ def load() -> None:
 
 
 def wall(mode: str) -> None:
-    for what, most in ((resource.RLIMIT_AS, MEMORY_MAX), (resource.RLIMIT_CPU, SECONDS_MAX[mode]), (resource.RLIMIT_FSIZE, 0),
+    for what, most in ((resource.RLIMIT_AS, MEMORY_MAX), (resource.RLIMIT_CPU, contract.CPU_S[mode]), (resource.RLIMIT_FSIZE, 0),
                        (resource.RLIMIT_CORE, 0), (resource.RLIMIT_NPROC, 0)):
         resource.setrlimit(what, (most, most))
     syscalls.give_up()
@@ -66,7 +65,7 @@ class Answer:
     """One read as the tool sees it (the contract's ok, why, whole and the read's fields)."""
 
     def __init__(self, reads: Reads, name: str, given: dict[str, Any], its: dict[str, Any]) -> None:
-        self._reads, self._name, self._target, self._its = reads, name, contract.target_of(name, given), its
+        self._reads, self._name, self._its, self._told = reads, name, its, contract.not_read(name, given, its)
         self._asked_ok = self._asked_whole = False
 
     @property
@@ -86,7 +85,7 @@ class Answer:
 
     def _must_be_ok(self) -> None:
         if not self._its["ok"] and not self._asked_ok:
-            self._reads.end(f"{self._target} was not read: {contract.WHY[self.why]}")
+            self._reads.end(self._told)
 
     def __getattr__(self, field: str) -> Any:
         read = contract.READS[self._name]
@@ -95,7 +94,7 @@ class Answer:
         self._must_be_ok()
         value = self._its.get(field, [] if field == read.content else None)
         if field == read.content and not value and self._its["ok"] and not self._its["whole"] and not self._asked_whole:
-            self._reads.end(f"{self._target} was cut before anything of it came")
+            self._reads.end(self._told)
         return value
 
 
@@ -106,7 +105,7 @@ class Reads:
         self._declared, self._made = declared, made
         self._wanted: list[list[Any]] = []
         self._end = ""
-        self.now = datetime.strptime(now, contract.NOW).replace(tzinfo=timezone.utc)  # noqa: UP017  (Python 3.9 hosts)
+        self.now = contract.time_of(now)
 
     def end(self, why: str) -> NoReturn:
         self._end = self._end or why
@@ -134,7 +133,12 @@ class Reads:
         return [Answer(self, name, given, self._made[key]) for key, (name, given) in zip(keys, clean)]  # noqa: B905  (Python 3.9 hosts)
 
     def __getattr__(self, name: str) -> Any:
-        return lambda **given: self.several([(name, given)])[0]
+        def read(*unnamed: Any, **given: Any) -> Answer:
+            if unnamed:
+                first = next(iter((*contract.READS[name].must, *contract.READS[name].one_of)), "") if name in contract.READS else "argument"
+                raise WrongUse(f"{name} takes its arguments by name: reads.{name}({first}=...)")
+            return self.several([(name, given)])[0]
+        return read
 
 
 def run(code: str, asked: dict[str, Any]) -> dict[str, Any]:
@@ -142,7 +146,8 @@ def run(code: str, asked: dict[str, Any]) -> dict[str, Any]:
     problem: dict[str, Any] | None = None
     said: Any = None
     try:
-        place: dict[str, Any] = {"__name__": "site_tool"}
+        module = sys.modules["site_tool"] = types.ModuleType("site_tool")  # dataclasses looks it up by its name
+        place = module.__dict__
         exec(compile(code, contract.FILES[1], "exec", dont_inherit=True), place)  # noqa: S102 - what this process is for
         said = place["run"](reads, **asked["arguments"])
     except Ended:
@@ -188,7 +193,7 @@ def main() -> None:
         wall(mode)
     except (syscalls.NoFilter, OSError, ValueError):
         os._exit(NO_WALLS)
-    os.write(1, b" ")  # from here on an end with NO_WALLS is the tool's own doing
+    os.write(1, b" ")  # from here on whatever happens is the tool's own doing
     if mode == "probe":
         give({"text": "the walls hold"})
     if mode == "read":
