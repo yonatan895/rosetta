@@ -80,7 +80,7 @@
       the other, the parts are the whole. Where the next begins stands in the line of the answer that names the read, with a mark of the program, of the reader and of the text before it. From this line code writes the exact request
       into the next planning prompt, so nothing is kept anywhere. With another mark nothing is shown, and the answer says that the program has changed.
     - *Whole or not* is said in one place, from what each reader returns with its text; one that says nothing counts as not whole. The limits that keep the model's part short do not hold here. Where one
-      has to stay, the head names what is missing. No part is made of a reading that its time broke off: another request would get another text. The user is told so and can ask again.
+      has to stay, the head names what is missing. It also says what a reader never tells: constants of COBOL and Java that nothing uses, annotations of Java, the data of a program shown as C. No part is made of a reading that its time broke off: another request would get another text. The user is told so and can ask again.
     - *Seen* in Open WebUI v0.13.4 with real programs: a chat with five parts, 1.3 million characters, loads in half a second and scrolls smoothly; what its button copies equals the text.
 
 *Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects of formats 1 and 2

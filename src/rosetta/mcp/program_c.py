@@ -112,6 +112,7 @@ WHY: Final[Mapping[str, str]] = {
 NO_ANSWER: Final = "the decompiler gave no answer; its operator can see why"
 # The complete C, for the reader of the answer. In front of each function stands what is known of it, as a comment.
 TITLE: Final = "{target}{one}, C made by a decompiler"
+FUNCTIONS_ONLY: Final = "Only functions stand here: data of the program is not listed, and the C can name it without its value."
 FUNCTION: Final = "/* {name}, {length} bytes from offset {begin:X} on, {where}. {known} */"
 FAILED: Final = "/* {name}, {length} bytes from offset {begin:X} on: the decompiler failed on it, so there is no C. Ask for its instructions by its offset. */"
 NO_FUNCTIONS: Final = "The decompiler lists no function of this program."
@@ -308,7 +309,7 @@ def _complete(config: bridge.FTPConfig, asked: Masked, begin: Place, said: Mappi
         part = part_of(units, C_ONE if alone is not None else C_ALL, "functions", begin, CHARS_MAX, told, made_from, lacks)
     if part is None:
         return complete_text.changed(title)
-    head = [part.said, HEAD.format(target=asked.target, what=asked.order["what"], makers=asked.order["makers"]), *([MODE] if said["mode_assumed"] is True else []),
+    head = [part.said, HEAD.format(target=asked.target, what=asked.order["what"], makers=asked.order["makers"]), FUNCTIONS_ONLY, *([MODE] if said["mode_assumed"] is True else []),
             *(_doubts(said, "C") if alone is None else _left_out(said, str(alone["text"]), ONE_ANSWER - 1)), *([] if said["state"] == "done" else [STILL]),
             _counts(said), ADDRESSES.format(base=int(said["base"], 16))]
     return complete_text.screened(title, head, part.text, "c", part.part, str(part.next) if part.next else "", part.lacks)
