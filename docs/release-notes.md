@@ -5020,6 +5020,13 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-30 A library that z/OS refuses by its name alone is read
+
+- Over FTP some libraries answered `LIST 'NAME'` with 550, and then neither their members nor their list could be read. The bridge now
+  [asks for the members as well](agent.md#what-the-zos-bridge-does) before it gives up, without recalling an archived library. You do nothing.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-30 The codes of a live read are looked up, as a setting
 
 - `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED` (off): after the live reads the message and abend codes beside a failure are looked up in the manuals, so that

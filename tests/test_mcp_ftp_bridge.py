@@ -3748,7 +3748,6 @@ _MIGRATED = "Migrated                                                 USER.JCL"
     ([DS_HEADER, "CPDLB1                                                   USER.JCL"], "not_online:"),
     (["the entry could not be read"], "not_online:"),
     ([STATS_HEADER, STATS_ROWS[1]], "not_online:"),  # a member directory, not the library's entry
-    (ftplib.error_perm("550 No data sets found"), "not_found:"),
 ])
 def test_member_list_never_lists_a_library_not_proven_on_disk(entry, code: str) -> None:
     result, fake = _listed(STATS_ROWS, entry=entry)
@@ -3785,7 +3784,41 @@ def test_member_list_with_no_member_on_the_server_is_a_complete_empty_listing() 
         "left_out": 0, "truncated": False, "truncation": None}
     for other in ("550 Permission denied", "550 No data sets found", "550 No members found for TSO", "550 Member not found"):
         assert _said(_listed(ftplib.error_perm(other), prefix="ZZ")[0]) == _NOT_FOUND, other
-    assert _said(_listed(STATS_ROWS, entry=none)[0]) == _NOT_FOUND  # the entry itself is never an empty listing
+    assert _said(_listed(none, entry=none)[0]) == _NOT_FOUND  # the entry itself is never an empty listing
+
+
+_LOAD_ROWS = [LOAD_HEADER, "IEFBR14   000008 00010F          01 FO             RN RU            31    ANY"]
+_SECOND_LOOK = ["LIST 'USER.JCL'", "SITE NOAUTORECALL", "SITE NOAUTOMOUNT", "LIST 'USER.JCL(*)'"]
+
+
+@pytest.mark.parametrize(("tool", "args", "members", "says", "after"), [
+    ("member_list", {"library": LIB, "prefix": "IEASYS03"}, STATS_ROWS, "", ["LIST 'USER.JCL(IEASYS03*)'"]),
+    ("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, STATS_ROWS, "", ["RETR 'USER.JCL(JOBCARD)'"]),
+    ("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _LOAD_ROWS, "not_text:", []),
+    ("dataset_read", {"dataset": "USER.JCL"}, STATS_ROWS, "is_library:", []),
+    # What shows no member proves no library, and a list that failed for another reason says so.
+    *(("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, members, says, []) for members, says in (
+        (["the list could not be read"], _NOT_FOUND), ([STATS_HEADER], _NOT_FOUND), (ftplib.error_perm("550 No members found"), _NOT_FOUND),
+        (ftplib.error_perm("550 No data sets found"), _NOT_FOUND), (ftplib.error_perm("501 Invalid data set name"), _NOT_FOUND),
+        (ftplib.error_temp("450 Data set busy"), "upstream_error:"), (TimeoutError(), "timeout:"))),
+], ids=["list", "read", "load-library", "no-member-named", "unreadable", "no-row", "no-members", "missing", "not-parsed", "busy", "slow"])
+def test_a_library_whose_own_entry_is_refused_is_proven_by_the_list_of_its_members(tool: str, args: dict, members, says: str, after: list) -> None:
+    """z/OS refuses some libraries by their name alone and lists their members all the same."""
+    reply, [fake] = _bridge_call(tool, args, _ml_config(dataset_attributes=True, dataset_allowlist=("USER.JCL", "USER.JCL(JOBCARD)")), lists={
+        "'USER.JCL'": ftplib.error_perm("550 LIST fails: USER.JCL"), "'USER.JCL(*)'": members, "'USER.JCL(IEASYS03*)'": STATS_ROWS},
+        files={"'USER.JCL(JOBCARD)'": b"//X\n"})
+    result = reply["result"]
+    assert [cmd for cmd in fake.commands if cmd.startswith(("LIST", "RETR")) or cmd in _SECOND_LOOK] == [*_SECOND_LOOK, *after]
+    assert _said(result).startswith(says) and result["isError"] is bool(says)
+    if tool == "member_list":
+        assert "IEASYS03  changed 2026/12/01 10:15  lines 120" in _said(result) and "IEASYS01" not in _said(result)
+
+
+@pytest.mark.parametrize("site", ["NOAUTORECALL", "NOAUTOMOUNT"])
+def test_the_members_are_not_asked_for_unless_z_os_confirms_that_nothing_is_recalled(monkeypatch, site: str) -> None:
+    monkeypatch.setattr(FakeFTP, "site_replies", {site: "200-Unrecognized parameter"})
+    result, fake = _listed(STATS_ROWS, entry=ftplib.error_perm("550 LIST fails: USER.JCL"))
+    assert _said(result) == _NOT_FOUND and _sent(fake, "LIST") == ["LIST 'USER.JCL'"]
 
 
 def _stat_row(i: int) -> str:
@@ -4468,7 +4501,8 @@ def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused
         "'USER.JCL'": _BAD_NAME, "//'USER.JCL'": _NO_DATA_SETS}))
     for _ in range(2):
         assert ask(_JOBCARD) == (_NOT_FOUND, MEMBER_WIRES)
-    assert ask({"library": LIB}, "member_list") == (_NOT_FOUND, ["LIST 'USER.JCL'", "LIST //'USER.JCL'"])
+    assert ask({"library": LIB}, "member_list") == (_NOT_FOUND, [
+        "LIST 'USER.JCL'", "LIST //'USER.JCL'", "LIST 'USER.JCL(*)'"])
     assert ask.learned == (None, None)
 
 
@@ -4579,7 +4613,9 @@ def test_auto_tries_another_form_only_when_the_name_command_itself_is_refused_be
         assert result["isError"] is False and named == [*before, f"{word} {first}", f"{word} {second}", *after]
     else:
         assert _said(result).startswith(code)
-        assert named == [*before, *([] if stage in ("type", "pasv") else [f"{word} {first}"])]
+        # A 550 for the entry of a library, also one after its data, is followed by the list of its members, which is refused here.
+        look = [f"LIST {form[5:].replace('JOBCARD', '*')}" for form in MEMBER_WIRES] if (verb, stage) == ("entry_list", "closing") else []
+        assert named == [*before, *([] if stage in ("type", "pasv") else [f"{word} {first}"]), *look]
     assert not vars(wire).keys() & {"sendcmd", "putcmd", "transfercmd"}  # the watch is undone
 
 
