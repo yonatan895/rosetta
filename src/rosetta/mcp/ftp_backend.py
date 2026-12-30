@@ -75,7 +75,8 @@ from rosetta.zos_names import batch_job_number, other_job_id, same_batch_job
 TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 # SITE settings before a data set list (ADR-0012 D2 as amended 2026-12-24): recall no migrated data
 # set, mount no volume, and list whole names, not the next qualifier only. All must be confirmed.
-DATASET_LIST_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT", "DATASETMODE")
+NO_RECALL_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT")
+DATASET_LIST_SITES: tuple[str, ...] = (*NO_RECALL_SITES, "DATASETMODE")
 # Bytes a list may hold for each line it may have: a row is about 100 characters.
 LIST_LINE_BYTES = 256
 
@@ -272,7 +273,7 @@ class NameCommand:
 class FtpDirectory:
     """The FTP directory implementation: one ``LIST`` in the default (MVS) file type per read,
     on an exact quoted name or on the library with the one pattern this class writes; no CWD and no
-    other verb. Only ``list_datasets`` sends SITE settings before it. On the member listing the exact "no members found" reply is an
+    other verb. Only ``list_datasets``, and the second look of ``describe_dataset``, send SITE settings before it. On the member listing the exact "no members found" reply is an
     empty listing; any other 550 is ``SourceNotFound``; other replies propagate. Names are
     written through ``forms`` (a fixed form: one LIST; ``auto``: see name_forms.py). The entry
     LIST learns a data set form only from a reply that names the exact data set; the member
@@ -321,14 +322,39 @@ class FtpDirectory:
                 )
             return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
 
-        return self._forms.dataset.send(
-            name,
-            None,
-            send,
-            missing=name_missing,
-            use=self._use,
-            proves=lambda entry: entry.location != "unknown",
-        )
+        try:
+            return self._forms.dataset.send(
+                name,
+                None,
+                send,
+                missing=name_missing,
+                use=self._use,
+                proves=lambda entry: entry.location != "unknown",
+            )
+        except SourceNotFound:
+            if (library := self._by_its_members(name)) is None:
+                raise
+            return library
+
+    def _by_its_members(self, name: str) -> DatasetAttributes | None:
+        """What the list of its members proves of a data set whose own entry z/OS refused with 550; None for nothing. Some
+        libraries are refused by their name alone while ``LIST 'NAME(*)'`` works. That list opens the library, so it is sent
+        only once z/OS has confirmed that it recalls and mounts nothing. A member that it shows is on disk, and only the
+        columns of a load library tell a record format, the undefined one."""
+        for operand in NO_RECALL_SITES:
+            code, confirmed = site_reply(self._ftp, operand)
+            if not confirmed:
+                print(f"mcp bridge: SITE {operand} unconfirmed reply_code={code}; no member list was sent", file=sys.stderr, flush=True)
+                return None
+        try:
+            listing = self.list_members(name, None, until=self._clock() + self._max_s)
+        except (SourceNotFound, ftplib.error_perm) as exc:
+            if not name_refused(exc):
+                raise
+            return None
+        if not listing.rows:
+            return None
+        return DatasetAttributes(location="online", recfm="U" if listing.form == "load" else None, dsorg="PO")
 
     def list_datasets(self, pattern: str) -> DatasetListing:
         """One LIST of a validated pattern, read for at most ``max_s`` and ``max_lines``; the session

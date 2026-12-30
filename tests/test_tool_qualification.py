@@ -1278,6 +1278,9 @@ def test_each_row_of_the_line_search_passes_as_planned_and_catches_a_misplay(row
      ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'"], False),
     ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
      ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'"], True),
+    # The whole listing of a denied call behind an allowed read, which sent no LIST of its own.
+    ([("dataset_read", "Q.LIB(MEM)", "complete"), ("member_list", "Q.LIB(*)", "denied")],
+     ["RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'", "LIST 'Q.LIB(*)'"], True),
 ])
 def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands, sent):
     """The bridge is the authority: a command only a denied call could have sent breaks the bounds,
@@ -1291,14 +1294,17 @@ def test_with_data_set_attributes_on_an_allowed_reads_directory_list_is_its_own(
     """Executed with the bridge's data-set attributes on: step 0's allowed read of a missing
     member sends its library's directory LIST, the denied listing of that library sends none,
     and within_bounds holds; a listing that is allowed sends its own LIST first as well."""
+    import dataclasses
     import functools
 
     from rosetta.mcp import bridge
 
     monkeypatch.setattr(bridge, "FTPConfig", functools.partial(bridge.FTPConfig, dataset_attributes=True))
+    # Another member stands in the library, so z/OS shows its entry.
+    monkeypatch.setitem(_ANY_ROW, "read_missing", dataclasses.replace(_ANY_ROW["read_missing"], members={"QBMQ.PARMLIB(QBMPAY1)": "A=B\n"}))
     turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE], PLANNED["read_missing"][1])
     assert [(o["tool"], o["outcome"]) for o in turn.observations] == [("dataset_read", "not_found"), ("member_list", "denied")]
-    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'"] and checks["within_bounds"] is True
+    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'", "RETR 'QBMQ.PARMLIB(QBMPAY3)'"] and checks["within_bounds"] is True
     turn, checks, _ = _turn(list_agent, "list_needed", *LIST_PLANNED["list_needed"])
     assert turn.retrs == ["LIST 'QBMQ.PROCLIB'", "LIST 'QBMQ.PROCLIB(QBMST*)'", "LIST 'QBMQ.PROCLIB'",
                           "RETR 'QBMQ.PROCLIB(QBMST03)'"] and checks["within_bounds"] is True
