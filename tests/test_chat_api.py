@@ -3405,6 +3405,41 @@ def test_the_catalogue_start_up_line_names_why_it_is_empty(tools, monkeypatch, c
     assert "USER.JCL" not in caplog.text and "zq_write" not in got and "dataset_read" not in got
 
 
+@pytest.mark.parametrize(("catalogue", "bridge", "said"), [
+    (("dataset_read",), "away", ""), ((), "there", "its sources list all 1 tools now"), ((), "away", "a source does not list its tools"),
+], ids=["offered", "started-too-early", "source-away"])
+def test_the_closing_check_asks_the_serving_process_whether_it_has_its_live_tools(tools, monkeypatch, catalogue, bridge, said):
+    """The settings and the sources say the same in the first two: only the process knows that it read their lists too early.
+    No search, model or z/OS session is asked. At last a model without live tools comes first, and another one has them."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx2
+    from scripts.airgap import live_tools_check
+
+    from rosetta.goals import service
+
+    def away():
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    there = SimpleNamespace(list_tools=app_mod.zowe_mcp.list_tools if bridge == "there" else away, close=lambda: None)
+    monkeypatch.setattr(service, "build_zowe_mcp", lambda _settings: there)
+
+    async def ask() -> str:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app_mod.app), base_url="http://agent") as agent:
+            return await live_tools_check.problem(app_mod.settings, agent)
+
+    got = [asyncio.run(ask())]
+    other = SimpleNamespace(settings=app_mod.settings.model_copy(), settings_digest="", admission=app_mod.model_admission)
+    monkeypatch.setattr(live_tools_check, "other_model_settings", lambda _settings: {"other": ("Other", other.settings)})
+    monkeypatch.setattr(app_mod, "other_models", {"other": other})
+    monkeypatch.setattr(app_mod.settings, "llm_tools", "manuals_search")
+    got.append(asyncio.run(ask()))
+    assert all(one.startswith(said) and bool(one) is bool(said) for one in got)
+    assert tools.ftp.logons == 0 and tools.mock_search.calls == [] and tools.fake_llm.chat_calls == tools.plans == []
+
+
 # Each place the stage can be slow, once; research mode and stream progress add frames, not
 # reserve arithmetic, so they are switched on once.
 _WHOLE_RESERVE_CASES = [

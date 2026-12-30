@@ -3,10 +3,11 @@
 #
 #   sh scripts/airgap/prove.sh
 #
-# Six checks in this order, stopping at the first failure:
+# Seven checks in this order, stopping at the first failure:
 #   a. each role's registry image has the signed config digest (image_identity.sh);
-#   b. the running pods use those images, and the agent's rollout is complete: its current
-#      revision's pods are Ready and no other agent pod exists (check_agent_rollout.py). Those
+#   b. the running pods use those images, the agent's rollout is complete: its current
+#      revision's pods are Ready and no other agent pod exists (check_agent_rollout.py), and every
+#      other workload that the settings switch on is Ready with all its pods. The agent's
 #      pods are named here, and the checks below run in them;
 #   c. in each of those pods, /app holds exactly the signed commit's code and the container starts
 #      in the image's working directory with its PYTHONPATH (code_tree.py); then the agent pod
@@ -14,9 +15,11 @@
 #      Job, so no ingest pod exists here: its image is covered by (a) only;
 #   d. the gateway probe, from the first of those pods;
 #   e. the smoke (smoke.sh, unchanged), which must have searched; the agent pods are then read
-#      again and must be the same pods, still the only ones and Ready;
+#      again and must be the same pods, still the only ones and Ready, and the others Ready;
 #   f. with Open WebUI on, the first request of a sign-in, from its pod (signin_check.py): it reads the
-#      identity provider's public discovery page and signs in nowhere.
+#      identity provider's public discovery page and signs in nowhere;
+#   g. with live tools switched on, whether each agent pod offers them (live_tools_check.py): it
+#      read the lists of its sources when it started, perhaps before one of them answered.
 # It writes nothing to the cluster, the registry or this checkout. Its last line is the verdict:
 # "PROVED <commit> <release identity> code=<tree hash>" after the receipt (hashes, counts and
 # durations, then what was not checked and what is left to a person), or "NOT PROVED: stopped at
@@ -59,6 +62,9 @@ REGISTRY_ROLES="$DEPLOY_IMAGES ingest"
 RUNNING_ROLES="$RUNNING_IMAGES$LATE_IMAGES"
 PROBE_TOKENS=${GATEWAY_PROBE_MAX_TOKENS:-16}
 WORKLOADS="deployments,statefulsets,replicasets,pods"
+# Without the mode's secret the Pipe asks for no live tool, as airgap:validate says: nobody waits for one.
+LIVE_TOOLS=false
+[ -z "${TOOL_RESEARCH_TOOLS:-}" ] || [ -z "${TOOL_RESEARCH_PIPE_SECRET:-}" ] || LIVE_TOOLS=$(bool_flag TOOL_RESEARCH_ENABLED false)
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     for _role in $REGISTRY_ROLES; do
@@ -74,6 +80,8 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE get $WORKLOADS -o json (the same agent pods, still Ready)"
     [ "$OPENWEBUI_ENABLED" != "true" ] ||
         echo "[dryrun] $KC -n $NAMESPACE exec -i deploy/rag-openwebui -c openwebui -- python3 -I - < scripts/airgap/signin_check.py"
+    [ "$LIVE_TOOLS" != "true" ] ||
+        echo "[dryrun] $KC -n $NAMESPACE exec -i pod/<each agent pod> -c agent -- python3 - < scripts/airgap/live_tools_check.py"
     echo "[dryrun] nothing was read from the registry or the cluster; nothing is proved"
     exit 0
 fi
@@ -97,6 +105,13 @@ begin_check() {
 end_check() {
     DURATIONS="$DURATIONS $_check_letter=$(( $(date +%s) - _check_start ))"
 }
+# $1 = a workload listing: every workload that the settings switch on is Ready with all its pods. Its image alone
+# does not serve: a decompiler that cannot start, or a gateway without its source, runs the signed image too.
+all_ready() {
+    # shellcheck disable=SC2086
+    python3 -I scripts/airgap/check_pod_images.py --ready "$NAMESPACE" "$QDRANT_RELEASE" $RUNNING_ROLES < "$1" ||
+        die "a part that the settings switch on does not serve (named above): look at its pods and its log, correct the cause or switch it off and deploy, then run prove again"
+}
 # $1 = a workload listing, $2 = file receiving "<pod> <uid>" per agent pod of a complete rollout.
 agent_pods() {
     python3 -I scripts/airgap/check_agent_rollout.py pods "$NAMESPACE" < "$1" > "$2"
@@ -112,6 +127,7 @@ RUNNING_INVENTORY="$PROVE_TMP/workloads"
 # shellcheck disable=SC2086
 verify_running_images $RUNNING_ROLES
 agent_pods "$PROVE_TMP/workloads" "$PROVE_TMP/pods"
+all_ready "$PROVE_TMP/workloads"
 AGENT_PODS=$(cut -d' ' -f1 "$PROVE_TMP/pods")
 end_check
 
@@ -158,12 +174,22 @@ $KC -n "$NAMESPACE" get "$WORKLOADS" -o json > "$PROVE_TMP/workloads-after" ||
 agent_pods "$PROVE_TMP/workloads-after" "$PROVE_TMP/pods-after"
 cmp -s "$PROVE_TMP/pods" "$PROVE_TMP/pods-after" ||
     die "the agent pods changed while prove ran: the pods that answered may not be the pods that were checked; run prove again"
+all_ready "$PROVE_TMP/workloads-after"
 end_check
 
 if [ "$OPENWEBUI_ENABLED" = "true" ]; then
     begin_check f "sign-in"
     $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- python3 -I - < scripts/airgap/signin_check.py ||
         die "the first step of a sign-in failed or could not be tried; the lines above say why"
+    end_check
+fi
+
+if [ "$LIVE_TOOLS" = "true" ]; then
+    begin_check g "live tools"
+    for _pod in $AGENT_PODS; do
+        $KC -n "$NAMESPACE" exec -i "pod/$_pod" -c agent -- python3 - < scripts/airgap/live_tools_check.py ||
+            die "the live tools that TOOL_RESEARCH_TOOLS lists are not proved to be offered; the lines above say why"
+    done
     end_check
 fi
 
@@ -179,15 +205,17 @@ done
 for _role in $RUNNING_ROLES; do
     _roles=$((_roles + 1))
 done
-echo "receipt: running workloads on those images: $_roles roles"
+echo "receipt: running workloads on those images, each Ready with all its pods: $_roles roles"
 echo "receipt: agent pods $POD_COUNT of $POD_COUNT Ready, all of the current revision, the same pods before and after"
 echo "receipt: code tree $CODE_HASH ($CODE_FILES files, in each of $POD_COUNT agent pods; ingest: image id only)"
 [ "$OPENWEBUI_ENABLED" != "true" ] ||
     echo "receipt: Open WebUI reaches the identity provider and trusts its certificate"
+[ "$LIVE_TOOLS" != "true" ] ||
+    echo "receipt: each agent pod offers the live tools that TOOL_RESEARCH_TOOLS lists"
 # shellcheck disable=SC2086
 set -- $TEMPLATE
 echo "receipt: agent pod template equals Helm revision $HELM_REVISION ($1 containers, $2 variables, $3 mounts, $4 volumes)"
 echo "receipt: seconds$DURATIONS total=$(( $(date +%s) - PROVE_START ))"
-echo "receipt: not checked: that Helm's record is this checkout's render of airgap.env; pod template fields other than image, command, args, working directory, variables, mounts and volumes; the content of the Secrets and ConfigMaps the template names; changes made to a pod at admission; the interpreter and installed packages (image id only); the pods of every other workload beyond image id and Running"
+echo "receipt: not checked: that Helm's record is this checkout's render of airgap.env; pod template fields other than image, command, args, working directory, variables, mounts and volumes; the content of the Secrets and ConfigMaps the template names; changes made to a pod at admission; the interpreter and installed packages (image id only); the pods of every other workload beyond image id and Ready"
 echo "receipt: left to a person: unexpected workloads, the Open WebUI pod identity, sign-in, a saved chat, a rating, the eval session"
 echo "PROVED $IMAGE_SHA $RELEASE_IDENTITY code=$CODE_HASH"

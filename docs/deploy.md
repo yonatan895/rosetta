@@ -41,16 +41,19 @@ It answers whether the release that you applied is the one that serves. It chang
 | Check | What must hold |
 |---|---|
 | a. registry images | each image in the registry is the one that was signed |
-| b. running images | every pod runs those images, and no old agent pod is left |
+| b. running images | every pod runs those images, no old agent pod is left, and every part that your settings switch on is Ready with all its pods |
 | c. served code | every agent pod holds exactly the files of the signed commit, and runs with the settings of the last deploy |
 | d. gateway probe | the models answer from an agent pod |
-| e. smoke | a real search finds something, and the same agent pods still serve |
+| e. smoke | a real search finds something, the same agent pods still serve, and every part is still Ready |
 | f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
+| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers them. If not, the line above says whether to restart the agent or which list is missing |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
 ingest.
 
+- **A part that is not Ready** stops it: a decompiler that cannot start, or a z/OS connector [after a refused
+  logon](#zos-logon-stop). Correct the cause, or switch the part off and deploy.
 - **Login.** The one that ran the deploy: it must start processes in pods and read Secrets.
 - **Not proved:** that the last deploy used today's `airgap.env` ([drift.sh](#drift-check) compares that), the content
   of Secrets, and the ingest image beyond the registry.
