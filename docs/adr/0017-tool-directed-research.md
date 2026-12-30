@@ -353,7 +353,7 @@ token, an address that is no such source.
 | `manuals_search` | one query | the ordinary search, after the query checks of ADR-0013 D3 |
 
 - What the model reads about a tool is text of this repository or of the operator, never output of a source.
-- `uss_read` is not approved for this stage.
+- `uss_read` and `uss_list` take the exact path of a file or a directory in z/OS UNIX ([ADR-0035](0035-unix-files.md)).
 - A query for the manuals can be made from text that was read. So such text also reaches the embedding endpoint, but no
   log.
 - The line of a fixed Splunk search tells the model to use one day unless the question needs more, and to search again

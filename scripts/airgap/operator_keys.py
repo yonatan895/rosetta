@@ -558,7 +558,7 @@ def tool_name_regions() -> list[tuple[str, str, str]]:
         ("charts/rosetta/templates/_helpers.tpl", r'^\{\{- define "rosetta\.toolNames" -\}\}[^\n]*',
          f'{{{{- define "rosetta.toolNames" -}}}}{chart}{{{{- end -}}}}'),
         ("charts/rosetta/values.schema.json", r'"enum": \["dataset_read"[^\]]*\]',
-         f'"enum": {json.dumps([*_model_config.ZOS_APPROVED_TOOLS, *_model_config.ZOS_LISTING_TOOLS])}'),
+         f'"enum": {json.dumps([*_model_config.ZOS_APPROVED_TOOLS, *_model_config.ZOS_LISTING_TOOLS, *table.FILE_TOOLS])}'),
         ("airgap.env.example", r"\(catalogue: [^)]*\)", f"(catalogue: {', '.join(names[:2])},\n{example}"),
         ("airgap.env.example", r"The z/OS tools \([^)]*\)", f"The z/OS tools ({', '.join(table.ZOS_TOOLS)})"),
     ]

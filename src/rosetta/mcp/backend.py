@@ -14,7 +14,7 @@ console commands. Adding a new backend transport is one new class implementing
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol, runtime_checkable
 
@@ -142,6 +142,35 @@ class DatasetListing:
     stopped: StopWord | None  # the rest was not read
 
 
+type FileKind = Literal["file", "directory", "link", "pipe", "device", "socket", "other"]
+# By the first letter of a mode such as drwxr-xr-x, which both connections give; any other one is "other".
+FILE_KINDS: Final[Mapping[str, FileKind]] = {
+    "-": "file", "d": "directory", "l": "link", "p": "pipe", "b": "device", "c": "device", "s": "socket"}
+
+
+@dataclass(frozen=True, slots=True)
+class FileRow:
+    """One entry of a z/OS UNIX directory as the source states it: ``changed`` in the source's own form, without
+    the year where it gives none; ``target`` where a link leads."""
+
+    name: str
+    kind: FileKind
+    size: int | None = None  # bytes, of a file alone
+    changed: str | None = None
+    target: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PathListing:
+    """What a path leads to: ``link`` only where a link could not be followed. The rest is of a directory."""
+
+    kind: FileKind
+    rows: tuple[FileRow, ...] = ()
+    lines_read: int = 0
+    left_out: int = 0  # lines that could not be read as an entry
+    stopped: StopWord | None = None  # the rest was not read
+
+
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
 EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, stopped=False)
 
@@ -238,8 +267,8 @@ class ZosBackend(Protocol):
     """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
 
     Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
-    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``dataset_lines``, ``describe_dataset``, plus the unapproved
-    ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
+    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``dataset_lines``, ``uss_read``, ``uss_list``,
+    ``describe_dataset``). Names and identifiers arrive validated and canonicalized.
     Implementations raise only ``ZosBackendError`` subclasses.
     """
 
@@ -253,7 +282,10 @@ class ZosBackend(Protocol):
         self, dataset: str, member: str | None, *, max_bytes: int
     ) -> ByteRead: ...
 
-    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead: ...
+    def list_path(self, path: str, *, most: int) -> PathListing:
+        """What an absolute path of z/OS UNIX leads to, links followed, and at most ``most`` entries when that is a
+        directory. It opens no file: a read of a pipe would take its data out of it."""
+        ...
 
     def list_jobs(
         self,
@@ -303,7 +335,7 @@ class ZosBackend(Protocol):
         clock: Callable[[], float] = time.monotonic,
     ) -> StreamEnd:
         """The bytes of one z/OS UNIX file as they are, sent as ``stream_dataset`` sends them, for the reader
-        of Java classes alone (ADR-0031)."""
+        of Java classes (ADR-0031) and for ``uss_read`` (ADR-0035)."""
         ...
 
     def stopped(self, what: Literal["LIST", "RETR"]) -> bool:

@@ -3210,7 +3210,7 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
                    "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
                    "list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, "
-                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects (ADR-0017 D3); tool names are not shown")
+                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects, uss_read, uss_list (ADR-0017 D3); tool names are not shown")
 GITLAB_NAMED = ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines, "
                 "list_pipeline_jobs, list_issues, get_issue, list_issue_notes, list_commits, list_merge_requests, get_merge_request, "
                 "get_merge_request_diffs or list_projects")
@@ -3423,7 +3423,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
     "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-              "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead"),), None),
+              "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, uss_read, uss_list, job_status or jes_spool_read without zosRead"),), None),
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
@@ -4116,7 +4116,7 @@ WRONG_VALUES = {
     "tunables.agent": {"SPLUNK_TOOL_GROUPS": [["docs-admins", "docs-owners"], "docs-admins,docs-owners ", "docs-admins,,docs-owners"]},
     "zosRead": {
         "datasetAllowlist": [["sys1.parmlib"], ["SYS1.*"], ["SYS1.GDG(-1)"], ["'SYS1.PARMLIB'"], ["SYS1.PARMLIB,SYS1.PROCLIB"]],
-        "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_read"]], "datasetAttributes": ["true"],
+        "libraryAllowlist": [["SYS1.PARMLIB(IEASYS00)"], "SYS1.PARMLIB", ["SYS1.*"]], "enabledTools": [["write_dataset"], ["dataset_read", "uss_write"]], "datasetAttributes": ["true"],
         "jesJobnamePrefixes": [["PAY*"]], "jesOwnerPrefixes": [[""]], "spoolDds": [["*"]], "programReader": ["true"], "javaReader": ["true"], "programMap": ["true"], "ftp.hostIp": ["192.0.2.0/24", "zos.example.invalid"], "ftp.transportMode": ["auto"],
         "enabled": ["false"], "ftp.plainAccepted": ["false"], "ftp.encoding": ["a b"], "defaultSystem": ["sysa"],
         "ftp.passivePorts.first": [-1, "x"], "ftp.passivePorts.last": [65536],
@@ -4263,7 +4263,7 @@ OWUI_MISSING = "Open WebUI is enabled by default (ADR-0008) but required site in
 WILD_ROLE = "openwebui.oidc.allowedRoles and adminRoles must not contain * or the baseline role signed-in"
 SPLUNK_MISSING, GITLAB_MISSING, ZOS_MISSING = (
     f"{part}.enabled=true but required inputs are missing: " for part in ("teamTools.splunk", "teamTools.gitlab", "zosRead"))
-NOT_REGISTERED = "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name"
+NOT_REGISTERED = "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, uss_read, uss_list, job_status or jes_spool_read that zosRead.enabledTools does not name"
 DECIDES = "zosRead.securityProductDecides names a kind (datasets, jobs) that has a list"
 TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName"
 PIPE_SHARED = "zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName and zosRead.auditKey.secretName"
@@ -4377,7 +4377,7 @@ REFUSED = {
     "z/OS reads off beside its tool": [
         (("decompiler.enabled needs zosRead.enabled", "decompiler.enabled needs decompiler.secretName, a Secret of its own", "decompiler.profile needs digest and content"),
          {"decompiler": {"enabled": True, "secretName": "zos-bridge", "profile": {"digest": "ab" * 32}}}),
-        ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
+        ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, uss_read, uss_list, job_status or jes_spool_read without zosRead.enabled=true",
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
         ("goals.secretName needs zosRead.enabled and a connector with jobs.programs", {"goals.secretName": "rosetta-goals"}),
@@ -4440,6 +4440,7 @@ REFUSED = {
     ],
     "the audit Secret in the entry's place": [
         (ENTRY_SHARED, {"toolResearch.pipeSecret.secretName": "zos-audit", "toolResearch.auditKey.secretName": ""}),
+        ("zosRead.enabledTools names uss_read or uss_list without datasets in zosRead.securityProductDecides", {"zosRead.enabledTools": ["dataset_read", "uss_list"]}),
     ],
 }
 # What only a null calls for: lint puts the chart's default back, so these are renders.

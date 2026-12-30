@@ -30,7 +30,7 @@ from rosetta.agent.source_result import SourceRead, age_text
 from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation, ToolRecord, tools_for
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
-from rosetta.tool_names import JAVA_TOOL
+from rosetta.tool_names import FILE_TOOLS, JAVA_TOOL
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_names import (
@@ -157,6 +157,18 @@ JAVA_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "names_held": "not tried: too many names were refused a short time ago. Ask for no other new path in this turn.",
     "not_asked": _KEPT,
 })
+# The tools that name a z/OS UNIX path, for which no name of a data set helps, and their texts. Those of the
+# files (ADR-0035) are PROPOSED 2026-12-30, PENDING THE MAINTAINER.
+_PATH_TOOLS: Final = (JAVA_TOOL, *FILE_TOOLS)
+PATH_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
+    **JAVA_TEXTS,
+    "is_directory": "it is a directory. uss_list lists it, where that is offered; then read one file of it.",
+    "not_a_directory": "it is no directory, so there is nothing to list. uss_read reads a file.",
+    "not_a_file": (
+        "it is a pipe, a device, a socket or a link that could not be followed, and nothing of that is opened. The answer can say so."
+    ),
+    "file_not_text": "it is not text, so nothing of it is shown. The answer can say so.",
+})
 READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
     "library": _NAME_A_MEMBER,  # by the site's names
@@ -230,6 +242,10 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "unnamed_dataset": (
         "That data set is named in neither the query, an excerpt, an observation nor a name the "
         "site gives, so it was not asked for."
+    ),
+    "unnamed_path": (  # proposed 2026-12-30
+        "Neither that path nor its directory is named in the query, an excerpt or an observation, so it was not asked for. "
+        "Take a path from there, or finish, so that the answer asks for it."
     ),
     "kind_no_system": (
         "That is a kind of library, and more than one system or none is meant. Use an exact name "
@@ -440,6 +456,7 @@ def refusal_text(
     if unnamed:
         return REFUSAL_TEXTS["unnamed_pattern" if tool == "dataset_list" else
                              "unnamed_dataset" if tool in DATASET_TOOLS else
+                             "unnamed_path" if tool in FILE_TOOLS else
                              "unnamed_job_name" if "job_name" in (args or {}) else "unnamed_job"]
     args = args or {}
     if tool == "splunk_search" and set(args) == {"template", "parameters"} and not any(
@@ -977,7 +994,7 @@ class Guidance:
 
     def corrections_section(self, observations: Sequence[Observation], offered: Collection[str] = ()) -> str:
         """The planning prompt's section of what brought nothing and what to do next: the refused
-        requests, then each read of a z/OS data set or Java class that failed, the latest last. No close name is given
+        requests, then each read of a z/OS data set or UNIX file that failed, the latest last. No close name is given
         while the bridge holds new names. `offered` are the tools this prompt offers: a read refused
         at its ceiling is possible again when the reads beside it turned out to cost none."""
         tried = {obs.target for obs in observations}
@@ -990,7 +1007,7 @@ class Guidance:
             text = self._read_text(obs)
             if not text:
                 continue
-            if obs.tool == JAVA_TOOL or obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY, *PROGRAM_TEXTS):  # no other name helps
+            if obs.tool in _PATH_TOOLS or obs.code in (NOT_IN_CODE_PAGE, IS_LIBRARY, *PROGRAM_TEXTS):  # no other name helps
                 if obs.code == IS_LIBRARY and self._listing:
                     text += REFUSAL_TEXTS["wildcard_list"]
                 lines.append(f"- {obs.target}: {text}")
@@ -1008,8 +1025,8 @@ class Guidance:
         return "\n".join([CORRECTIONS_HEADING, *lines[-CORRECTION_LINES_MAX:]]) if lines else ""
 
     def _read_text(self, obs: Observation) -> str:
-        if obs.tool == JAVA_TOOL and not obs.has_content:
-            return JAVA_TEXTS.get(obs.code or "", READ_TEXTS.get(obs.code or "", ""))
+        if obs.tool in _PATH_TOOLS and not obs.has_content:
+            return PATH_TEXTS.get(obs.code or "", READ_TEXTS.get(obs.code or "", ""))
         if obs.tool not in DATASET_TOOLS or obs.has_content or obs.code is None:
             return ""
         library = any(entry.library and entry.name == obs.target for entry in self.names)

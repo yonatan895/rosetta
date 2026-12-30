@@ -5041,3 +5041,10 @@ Nothing is removed from the extension surface.
   [leaves out or takes these settings](eval.md#tool-research-qualification). You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 Text files and directories of z/OS UNIX can be read, off by default
+
+- Two new tools, `uss_read` and `uss_list`, for sites where the security product decides which data sets are read. Without them nothing changes.
+- Read first [who can then read what](deploy.md#unix-files), and try them with a test system: no real z/OS has answered them.
+
+Nothing is removed from the extension surface.

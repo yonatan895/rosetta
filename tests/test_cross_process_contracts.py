@@ -57,7 +57,7 @@ from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import backend, bridge, dataset_lines
+from rosetta.mcp import backend, bridge, dataset_lines, uss_files
 from tests.helpers_agent_local import write_certificate
 from tests.helpers_airgap import run_main
 from tests.helpers_helm import (
@@ -74,6 +74,7 @@ from tests.helpers_helm import (
     run_new_template,
 )
 from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe, rating_action
+from tests.mock_zos_backend import MockZosBackend
 from tests.test_openwebui_docs_pipe import FakeAgent, run_pipe
 from tests.test_openwebui_rating_action import run_action
 from tests.test_served_models import model as served_model
@@ -226,7 +227,8 @@ _ZOS_READS = {tool: TOOLS[tool].check(args, (), {}) for tool, args in {
     "dataset_lines": {"dataset": "QQ1.A.PARMLIB(PROG00)", "find": ["AB"]},
     "zos_program_text": {"library": "QQ1.A.LOAD", "member": "PROG00"},
     "zos_java_text": {"path": "/u/qq1/a.jar"},
-    "zos_program_map": {"library": "QQ1.A.LOAD", "member": "PROG00"}}.items()}
+    "zos_program_map": {"library": "QQ1.A.LOAD", "member": "PROG00"},
+    "uss_read": {"path": "/u/qq1/a.conf"}, "uss_list": {"path": "/u/qq1"}}.items()}
 
 
 def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
@@ -266,7 +268,9 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
             "member_list": bridge._render_member_list(backend.MemberListing(
                 "names", (backend.MemberRow("PROG00"),)[:shown], shown, 0, False), "QQ1.A.PARMLIB", None, 4096),
             "dataset_list": bridge._render_dataset_list(
-                backend.DatasetListing(rows[:shown], shown, 0, None), config, _ZOS_READS["dataset_list"].key)}
+                backend.DatasetListing(rows[:shown], shown, 0, None), config, _ZOS_READS["dataset_list"].key),
+            "uss_list": uss_files.uss_list(MockZosBackend(paths={"/u/qq1": backend.PathListing(
+                "directory", (backend.FileRow("a.conf", "file"),)[:shown], shown)}), config, "/u/qq1")}
         assert set(lists) == {tool for tool in _ZOS_READS if issubclass(TOOLS[tool].kind, live_state.ZosRows)}
         for word in get_args(backend.CutWord.__value__):
             for tool, result in lists.items():
@@ -294,7 +298,7 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
             assert (seen.outcome, seen.code, seen.target) == ("truncated", sent, "QQ1.A.PARMLIB(PROG00)")
             _not_whole_everywhere(seen)
     # z/OS answered these: a dashboard counts them as empty, every other word as a failure or a refusal.
-    answered = {"not_found", "not_readable", "not_cataloged", "not_on_spool", "is_library"}
+    answered = {"not_found", "not_readable", "not_cataloged", "not_on_spool", "is_library", "is_directory", "not_a_directory"}
     for word in (word for words in get_args(bridge.ErrorCode.__value__) for word in get_args(words)):
         for tool in _ZOS_READS:
             seen = _held_of(tool, bridge._tool_error(word, "fixed words"))

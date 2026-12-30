@@ -32,18 +32,21 @@ from tests.fake_zosmf import (
     HEBREW,
     PASSWORD,
     SECRET_FILE,
+    UNIX_DIR,
     USER,
     DataSet,
     Job,
+    UnixFile,
     Zosmf,
     from_ebcdic,
+    unix,
+    unix_follow,
     world,
 )
-from tests.java_classes import failing_class
 from tests.test_mcp_ftp_bridge import FakeFTP, _FakeDataConn, certs  # noqa: F401  (fixture)
 
 LOGON = "/zosmf/services/authenticate"
-TOOLS = ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")
+TOOLS = ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read", "uss_read", "uss_list")
 type Answer = dict[str, Any]
 
 
@@ -142,6 +145,20 @@ class _Ftp(FakeFTP):
             raise ftplib.error_perm("550 No data sets found.")
         return ["Volume Unit    Referred Ext Used Recfm Lrecl BlkSz Dsorg Dsname", *map(self._row, found)]
 
+    def _unix_list(self, asked: str) -> list[str]:
+        """BOOK: "total" and a row for each entry of a directory, one row with the path for anything else. That a link has
+        its target behind an arrow, and that a slash behind it is followed, is a GUESS."""
+        files, path = unix(), unix_follow(asked[:-1]) if asked.endswith("/") else asked
+        if path not in files:
+            raise ftplib.error_perm("550 LIST cmd failed")
+
+        def row(name: str, entry: UnixFile) -> str:
+            return f"{entry.mode}   1 {USER}   SYS1     {len(entry.data):>8} Nov 20 18:15 {name}" + (f" -> {entry.target}" if entry.target else "")
+
+        if not files[path].mode.startswith("d"):
+            return [row(asked, files[path])]
+        return ["total 80", *(row(name.rpartition("/")[2], entry) for name, entry in files.items() if name.rpartition("/")[0] == path)]
+
     def _job_list(self, wanted: str) -> list[str]:
         jobs = [j for j in self.jobs if not wanted or same_batch_job(j.number, wanted)]
         if not jobs:
@@ -160,16 +177,18 @@ class _Ftp(FakeFTP):
         verb, _, arg = cmd.partition(" ")
         strip = False
         if verb == "LIST":
-            return _FakeDataConn("".join(line + "\r\n" for line in self._listing(arg)).encode())
+            listed = self._unix_list(arg) if arg.startswith("/") else self._listing(arg)
+            return _FakeDataConn("".join(line + "\r\n" for line in listed).encode())
         if arg.startswith("'"):
             ds, member = self._named(arg)
             if ds is None or not ds.readable or (member not in ds.members if member else ds.dsorg == "PO"):
                 raise ftplib.error_perm("550 Data set not found")
             records, strip = ds.members[member].records if member else ds.records, ds.recfm.startswith("F")
         elif arg.startswith("/"):
-            if arg != CLASS_FILE:
+            found = unix().get(unix_follow(arg))
+            if found is None or arg == SECRET_FILE:
                 raise ftplib.error_perm("550 Command RETR fails")
-            records = [failing_class()]
+            records = [found.data]
         else:
             number, _, spool = arg.partition(".")
             files = [f for j in self.jobs if j.number == number and j.readable for f in j.files if f.id == int(spool)]
@@ -231,6 +250,18 @@ CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "Java class, the line that failed": ({"path": CLASS_FILE, "line": 212}, ("Line 212 of PayRun.java", "     8 invokeinterface java.util.Map.get(")),
     "Java class not there": ({"path": "/u/pay/None.class"}, (GONE,)),
     "Java class refused": ({"path": SECRET_FILE}, (GONE,)),
+    "directory": ({"path": UNIX_DIR}, (f"Entries of directory {UNIX_DIR}, by name.", "file, 13 bytes, changed ", "pipe, changed ", "  pipe.txt\n",
+                                       "  now.txt -> utf8.txt\n", "directory, changed ", "  empty\n", "  Secret.class\n")),
+    "directory without entries": ({"path": f"{UNIX_DIR}/empty"}, (f"No entry of directory {UNIX_DIR}/empty is shown.",)),
+    "directory by a link that z/OS alone can follow": ({"path": f"{UNIX_DIR}/here"}, ("  utf8.txt\n",)),
+    "directory not there": ({"path": "/u/none"}, (GONE,)),
+    "UNIX file in UTF-8": ({"path": f"{UNIX_DIR}/utf8.txt"}, ("Read as UTF-8: ", "end of the file.\n1: first\n2: sch\N{LATIN SMALL LETTER O WITH DIAERESIS}n\n")),
+    "UNIX file in EBCDIC": ({"path": f"{UNIX_DIR}/host.txt", "from_line": 1}, ("Read as EBCDIC, code page IBM-1047: ", "1: export A=[1]\n2: echo ^\n")),
+    "UNIX file by a link": ({"path": f"{UNIX_DIR}/now.txt"}, ("1: first\n",)),
+    "UNIX file that is no text": ({"path": f"{UNIX_DIR}/binary.txt"}, ("file_not_text: ",)),
+    "UNIX pipe": ({"path": f"{UNIX_DIR}/pipe.txt"}, ("not_a_file: ",)),
+    "UNIX file not there": ({"path": f"{UNIX_DIR}/none.txt"}, (GONE,)),
+    "UNIX file refused": ({"path": SECRET_FILE, "from_line": 1}, (GONE,)),
     "read past the byte limit": ({"dataset": "PROD.BIG"}, ("RECORD 00001", "truncated")),
     "lines that hold a text": ({"dataset": "PROD.BIG", "find": ["record 02999"]}, ("2999: RECORD 02999 SOME TEXT", "end of the data set")),
     "lines from a line on": ({"dataset": "PROD.BIG", "from_line": 2990}, ("RECORD 03000", "end of the data set")),
@@ -266,6 +297,9 @@ DIFFERENT: dict[str, tuple[str, str]] = {
     # FTP refuses the number, z/OSMF answers with an empty list.
     "job not there": ("not_found: ", "No matching jobs."),
     "log of a job not there": (GONE, NOT_LISTED),
+    # FTP lists a time without its year.
+    "directory": ("changed Nov 20 18:15", "changed 2026-11-20 18:15"),
+    "directory by a link that z/OS alone can follow": ("changed Nov 20 18:15", "changed 2026-11-20 18:15"),
     # Lines end in two bytes over FTP and in one over z/OSMF: more of a text fits, and counts differ.
     "read past the byte limit": ("", "RECORD 00176"),
     "log": ("", ""),
@@ -283,7 +317,9 @@ def _tool_for(arguments: dict[str, Any]) -> str:
     if "pattern" in arguments:
         return "dataset_list"
     if "path" in arguments:
-        return "zos_java_text"
+        if "." not in arguments["path"]:
+            return "uss_list"
+        return "uss_read" if ".txt" in arguments["path"] or "from_line" in arguments else "zos_java_text"
     return "jes_spool_read" if {"ddname", "spool_id"} & set(arguments) else "job_status"
 
 
@@ -657,7 +693,7 @@ def test_the_code_page_is_named_in_each_request_and_decides_what_can_be_looked_f
     assert "could not be read" in _words(_ask(service, "dataset_lines", dataset="PROD.NEXT", find=["OTHER"]))
     _, plain = up()
     assert _words(_ask(plain, "dataset_lines", dataset="PROD.HEBREW", find=[HEBREW])).startswith("not_in_code_page: ")
-    assert [_config(backend="zosmf", code_page=page).text_page for page in ("", "IBM-037", "IBM-924")] == ["latin-1", "cp037", "ascii"]
+    assert [_config(backend="zosmf", code_page=page, enabled_tools=("dataset_lines",)).text_page for page in ("", "IBM-037", "IBM-924")] == ["latin-1", "cp037", "ascii"]
     with pytest.raises(ValueError, match="must be written as IBM-1047 is"):
         _config(backend="zosmf", code_page="IBM-1047\r\nX: y")
 
