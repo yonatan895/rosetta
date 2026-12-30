@@ -1518,6 +1518,7 @@ def test_the_complete_c_of_one_function_is_all_of_it(decompiler: SimpleNamespace
     text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", function="report", complete="yes")
     complete = result["structuredContent"]["complete"]
     assert program_c.CUT in text and complete["text"].endswith(body.rstrip("\n")) and complete["head"].startswith("This is all of it: 1 functions.")
+    assert "Only functions stand here: data of the program is not listed" in complete["head"]
     assert complete["title"] == f"{LIBRARY}(QTSTPGM) function report, C made by a decompiler" and len(decompiler.seen) == 1
 
 
@@ -1533,13 +1534,14 @@ def test_a_function_longer_than_an_answer_of_the_service_is_there_to_its_end_or_
         assert ("the parts are the whole text" in part["head"]) == (not older and part is parts[-1])
 
 
-def _switch(routines: int, name: str = "x") -> bytes:
-    """STM; BALR 12,0; SLL 1,2; L 15,table(1); BR 15; so many routines, LA 2,n and BR 14; a routine's text of 8 characters each; the table."""
+def _switch(routines: int, name: str = "x", entries: int = 0) -> bytes:
+    """STM; BALR 12,0; SLL 1,2; L 15,table(1); BR 15; so many routines, LA 2,n and BR 14; the table, which leads to each of them or has so many entries; a text."""
+    entries = entries or routines
     table = 16 + 6 * routines
     table += -table % 4
     code = bytes.fromhex(f"90ECD00C 05C0 89100002 58F1C{table - 6:03X} 07FF") + b"".join(bytes.fromhex(f"4120{n:04X} 07FE") for n in range(routines))
-    body = code.ljust(table, b"\0") + b"".join((16 + 6 * n).to_bytes(4, "big") for n in range(routines))
-    return load_module({"QTSTMAIN": body + ebcdic(name)}, addresses=tuple(range(table, table + 4 * routines, 4)))
+    body = code.ljust(table, b"\0") + b"".join((16 + 6 * (n % routines)).to_bytes(4, "big") for n in range(entries))
+    return load_module({"QTSTMAIN": body + ebcdic(name)}, addresses=tuple(range(table, table + 4 * entries, 4)))
 
 
 def test_a_reader_that_does_not_say_whether_its_text_is_whole_makes_no_whole_text() -> None:
@@ -1559,6 +1561,12 @@ def test_a_reader_that_does_not_say_whether_its_text_is_whole_makes_no_whole_tex
     assert heads(900, silent, whole)[0].startswith(f"This is not all of it. It has 2 sections, and missing is: {complete.NOT_SAID} (A).")
     for said in ((silent, whole), (whole, silent)):
         assert "whole text" not in heads(100, *said)[-1] and complete.NOT_SAID in " ".join(heads(100, *said))
+
+
+@pytest.mark.parametrize(("entries", "lacks"), [(4000, ""), (4001, "the rest of a table with more than 4,000 addresses (QTSTMAIN)")])
+def test_a_table_is_called_cut_only_where_it_is_and_by_its_own_limit(entries: int, lacks: str) -> None:
+    (one,), text = _to_the_end(_read_here(_switch(2, entries=entries), **_WHOLE))
+    assert _unfolded(text).count(" L0010, +") == 2000 and one["head"].startswith("This is not all of it. It has 1 sections, and missing is: " + lacks if lacks else "This is all of it: 1 sections.")
 
 
 @pytest.mark.parametrize("routines", [60, 300])
@@ -1597,6 +1605,28 @@ def _read_here(data: bytes, looks: dict[int, int] | None = None, answer: Callabl
 
 
 _WHOLE = {"name": "QTSTPGM", "show": "whole", "section": "", "offset": None, "there": ""}
+
+
+def test_a_complete_text_of_cobol_says_that_a_constant_without_a_statement_is_not_in_it() -> None:
+    (one,), text = _to_the_end(_read_here(enterprise_cobol(code="D2078020A000", constants=ebcdic("REPORT01NOBODY NAMES THIS").hex()), **_WHOLE))
+    assert "MOVE 'REPORT01'" in text and "NOBODY NAMES THIS" not in text
+    assert "Left out of this text is data that no statement names" in one["head"] and "a constant that a COBOL program or a Java class holds and does not use is not here" in one["head"]
+
+
+def test_a_text_that_never_comes_is_told_with_a_way_that_works() -> None:
+    """The time of every read is over, or the process that reads is ended; a part by its offset comes all the same, up to the end of the one section."""
+    data = _switch(250)
+    over = _read_here(_CONTAINED, {0: 0}, **_WHOLE)("yes", True)["head"]
+    ended = complete_text.of_reader("QTST", complete.START, data, lambda room, made_from: {}).head
+    advice = "What works for any size is a part of a section or method by its offset: ask for the part from offset 0 on, and each answer names the next offset."
+    assert advice in over and advice in ended and "a section of a program" not in ended
+    offset, lines = "0", list[str]()
+    while offset:
+        text = _call(data, show="part", offset=offset)[0]
+        lines += re.findall(r"^ +([0-9A-F]{4}) R2 = ", text, re.MULTILINE)
+        goes_on = re.search(r"ask for the part from offset ([0-9A-F]+) for the next ones", text)
+        offset = goes_on[1] if goes_on else ""
+    assert lines == [f"{16 + 6 * n:04X}" for n in range(250)]
 
 
 def test_a_program_of_cobol_is_told_from_a_finished_reading_or_not_at_all() -> None:

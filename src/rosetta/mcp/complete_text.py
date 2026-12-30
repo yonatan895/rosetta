@@ -19,9 +19,10 @@ ROOM: Final = CHARS_MAX - 10_000  # for which a part is made: hiding a secret ca
 WIDTH: Final = 240  # of a line of a listing
 MORE: Final = "      + "
 READER: Final = ("{title}, as Rosetta's program reader tells it from the bytes of the file. It is not the source: comments, and names that the compiler did not keep, are "
-                 "not in the file. Data that no statement names stands here only where it is readable. A line that begins with + goes on with the one above it, and asterisks can stand for hidden secrets.")
+                 "not in the file. Left out of this text is data that no statement names, but for readable texts in a program told as machine instructions; so a constant that a COBOL "
+                 "program or a Java class holds and does not use is not here, nor are annotations of Java. A line that begins with + goes on with the one above it, and asterisks can stand for hidden secrets.")
 NOT_MADE: Final = "The complete text of {title} is not here: {why}."
-TOO_LONG: Final = "reading all of it takes longer, or needs more storage, than one read has. Ask for the complete text of one of its parts: a section of a program, a method of a class"
+TOO_LONG: Final = f"reading all of it takes longer, or needs more storage, than one read has. {complete.BY_OFFSET.rstrip('.')}"
 CHANGED: Final = ("Nothing is shown of {title}: it is not what the part before was made from. It was changed in between, or Rosetta or the decompiler was. "
                   "Ask for its complete text from the beginning.")
 

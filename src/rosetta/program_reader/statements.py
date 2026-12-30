@@ -23,6 +23,7 @@ A file is named by the DD name that its control block holds at first. Addresses 
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
 XPLINK = """Its functions are called by XPLINK of Language Environment. At the entry R1 to R3 hold the first words of the parameters, R5 the function's place in the static data, R7 where it returns, and the frame of its caller begins 2048 bytes behind R4. The result is in R3. After such a call R0 to R3 and R5 to R7 may be new."""
 LONG_LIST = f"the rest of a list with more than {bounds.LIST} entries, or without an end"
+LONG_TABLE = f"the rest of a table with more than {bounds.FAR:,} addresses"
 LONG_TEXT = f"the rest of a text of more than {bounds.FAR} characters"
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
@@ -202,8 +203,8 @@ class Statements:
         out: list[int] = []
         while len(out) < bounds.most(flow.TABLE_MAX, bounds.FAR) and (a := self.t.word(at + 4 * len(out))) is not None:
             out.append(a)
-        if len(out) == bounds.FAR:
-            bounds.lack(LONG_LIST)
+        if len(out) == bounds.FAR and self.t.word(at + 4 * bounds.FAR) is not None:
+            bounds.lack(LONG_TABLE)
         return out
 
     def pointer(self, value: flow.Value, r: int | None = None) -> str:
