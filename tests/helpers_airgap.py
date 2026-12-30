@@ -287,7 +287,8 @@ def copy_license_inputs(tmp_path: Path) -> None:
                      ".agents/mattpocock-skills.sha256", "NOTICE.pstack-skills",
                      ".agents/pstack-skills.sha256", "bm25-weights.sha256",
                      "scripts/airgap/reference-docs.json", "scripts/airgap/reference-docs-openshift.paths",
-                     "src/rosetta/program_reader/instruction_table.py", *vendor):
+                     "src/rosetta/program_reader/instruction_table.py", "images/decompiler/pins.txt", "images/decompiler/NOTICE",
+                     "images/decompiler/addon/LICENSE", "images/decompiler/addon/NOTICE", *vendor):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, target)
