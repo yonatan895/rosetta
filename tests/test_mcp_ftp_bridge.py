@@ -698,7 +698,7 @@ def test_a_list_and_the_open_setting_for_one_kind_never_stand_together(monkeypat
 # ------------------------------------------- D1/D7: MCP_ENABLED_TOOLS
 
 
-def test_enabled_tools_default_dataset_read_only_and_refuses_uss_read() -> None:
+def test_enabled_tools_default_dataset_read_only_and_refuses_an_unknown_tool() -> None:
     default = FTPConfig(host="mf.example.com", user="READER", password="s3cret")
     assert default.transport_mode == "ftps"
     listed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -707,9 +707,9 @@ def test_enabled_tools_default_dataset_read_only_and_refuses_uss_read() -> None:
         assert reply["result"]["tools"] == [{"name": name, **server.TOOL_SCHEMAS[name]} for name in tools] and cfg.enabled_tools == tools
     more = server.handle_request(listed, _jes_config(spool_dds=("CEEDUMP",)), lambda _c: FakeFTP())["result"]["tools"][-1]
     assert "JESYSMSG, CEEDUMP" in more["description"] and more["inputSchema"]["required"] == ["job_id"]
-    for disabled in ("job_status", "jes_spool_read", "uss_read", "job_submit"):
+    for disabled in ("job_status", "jes_spool_read", "uss_write", "job_submit"):
         assert _refusal(default, disabled, {}) == "invalid_params:"
-    for forbidden in (("uss_read",), ("dataset_read", "uss_read"), ("job_submit",), ()):
+    for forbidden in (("uss_write",), ("dataset_read", "uss_write"), ("job_submit",), ()):
         with pytest.raises(ValueError):
             _config(enabled_tools=forbidden)
 
@@ -3000,9 +3000,9 @@ def test_main_fail_closed_gates_and_probe_cli(monkeypatch, capsys) -> None:
         monkeypatch.delenv(f"MCP_{name}", raising=False)
     for added, transport in (
         ({}, "stdio"),  # no credentials
-        # Plain FTP that nobody has accepted, then uss_read, then HTTP without a token for its callers.
+        # Plain FTP that nobody has accepted, then an unknown tool, then HTTP without a token for its callers.
         ({"FTP_HOST": "mf.example.com", "FTP_USER": "READER", "FTP_PASSWORD": "s3cret", "FTP_TRANSPORT_MODE": "plain"}, "stdio"),
-        ({"FTP_PLAIN_ACCEPTED": "true", "ENABLED_TOOLS": "dataset_read,uss_read"}, "stdio"),
+        ({"FTP_PLAIN_ACCEPTED": "true", "ENABLED_TOOLS": "dataset_read,uss_write"}, "stdio"),
         ({"ENABLED_TOOLS": "dataset_read"}, "http"),
     ):
         for name, value in added.items():
@@ -4037,7 +4037,7 @@ def test_member_list_is_registered_only_when_named_and_sends_only_pinned_verbs()
         assert tuple(tool["name"] for tool in reply["result"]["tools"]) == cfg.enabled_tools
     assert bridge.parse_enabled_tools("member_list") == ("member_list",)
     with pytest.raises(ValueError):
-        bridge.parse_enabled_tools("member_list,uss_read")
+        bridge.parse_enabled_tools("member_list,uss_write")
     assert _refusal(_config(library_allowlist=(LIB,)), "member_list", {"library": LIB}) == "invalid_params:"
     sent = [*_listed(STATS_ROWS, prefix="IEA")[1].commands, *_jobcard(LIB_ENTRY)[1].commands]
     assert {cmd.split(" ", 1)[0] for cmd in sent} <= {"TYPE", "SITE", "RETR", "LIST", "QUIT"}, sent
@@ -4700,7 +4700,7 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
         assert not [node for node in imports if "ftplib" in (getattr(node, "module", ""), *(alias.name for alias in node.names))], name
     # Closed read-only protocol surface: no write, submit, TSO or console methods.
     assert {name for name, value in vars(backend.ZosBackend).items() if inspect.isfunction(value) and not name.startswith("_")} == {
-        "describe_dataset", "list_members", "list_datasets", "read_dataset", "stream_dataset", "stream_file", "read_uss", "list_jobs",
+        "describe_dataset", "list_members", "list_datasets", "read_dataset", "stream_dataset", "stream_file", "list_path", "list_jobs",
         "describe_job", "stream_spool", "stopped", "close"}
     assert isinstance(MockZosBackend(), backend.ZosBackend)
     assert isinstance(ftp_backend.FTPSession(FakeFTP(), _config()), backend.ZosBackend)
@@ -4742,17 +4742,10 @@ def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framin
         ("JOBOLD", "01"), ("JOBNEW", "12"), ("OTHER", "12"), ("BAD NAME", "12")))
     mock = MockZosBackend(
         attributes={LIB: DatasetAttributes("online", "FB", 80, 3120, "PO")},
-        listings={LIB: MemberListing(form="statistics", rows=rows, lines_read=5, left_out=0, stopped=False)},
-        uss_files={"/etc/profile": b"PATH=/bin\r\npassword=USS_SECRET_1\r\n"})
+        listings={LIB: MemberListing(form="statistics", rows=rows, lines_read=5, left_out=0, stopped=False)})
     listed = server.handle_request(_call("member_list", _JOB_MEMBERS), _ml_config(), lambda _cfg: mock)["result"]
     assert re.findall(r"^\S+(?=  +changed)", _said(listed), re.MULTILINE) == ["JOBNEW", "JOBOLD"]
     assert listed["structuredContent"]["members"] == 2 and listed["structuredContent"]["left_out"] == 1
-    # uss_read is no tool of the bridge; called directly it refuses a path that climbs, and screens what it read.
-    calls = list(mock.calls)
-    for path in ("../etc/passwd", "/tmp/../etc/profile"):
-        assert _said(bridge.uss_read(mock, path, config=_config())).startswith("invalid_params:") and mock.calls == calls
-    uss = bridge.uss_read(mock, "/etc/profile", config=_config())
-    assert uss["isError"] is False and "PATH=/bin" in _said(uss) and "USS_SECRET_1" not in _said(uss)
 
 
 @pytest.mark.parametrize(("error", "code"), [

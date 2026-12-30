@@ -23,7 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 
-from rosetta import call_parts, zos_lines
+from rosetta import call_parts, zos_files, zos_lines
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge, program_c, program_text
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
@@ -33,10 +33,11 @@ from rosetta.mcp.java_text import java_text
 from rosetta.mcp.job_output import job_output
 from rosetta.mcp.program_map import PROGRAMS_MAX, program_map
 from rosetta.mcp.step_map import step_map
+from rosetta.mcp.uss_files import uss_list, uss_read
 from rosetta.program_reader.asked import LIBRARIES_MAX
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
 from rosetta.program_reader.asked import C as SHOW_C
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST, USS_READ
 
 if TYPE_CHECKING:
     from rosetta.mcp.zosmf_backend import ZosmfService
@@ -91,11 +92,6 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if dataset is None or member is None:
             raise ValueError("dataset (required) and member (optional) must be strings")
         return {"dataset": dataset, "member": member or None}
-    if name == "uss_read":
-        path = _str_arg(args, "path", required=True)
-        if path is None:
-            raise ValueError("path (required) must be a string")
-        return {"path": path}
     if name == "job_status":
         job_name = _str_arg(args, "job_name")
         owner = _str_arg(args, "owner")
@@ -145,7 +141,10 @@ def _extract_tool_args(name: str, args: dict, config: FTPConfig) -> dict[str, An
         if not _str_arg(args, "library", required=True) or not _str_arg(args, "member", required=True):
             raise ValueError("library and member (required) are strings")
         return dict(args)
-    if name == JAVA_TOOL:
+    if name == USS_LIST:
+        path = zos_files.directory_wanted(args)
+        return dict(args) if path is None else {"path": path}  # one directory is one name, with its slash or without
+    if name in (JAVA_TOOL, USS_READ):
         if not _str_arg(args, "path", required=True):
             raise ValueError("path (required) is a string")
         return dict(args)
@@ -337,8 +336,6 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         return bridge.dataset_read(
             backend, parsed_args["dataset"], parsed_args["member"], config=config
         )
-    if name == "uss_read":
-        return bridge.uss_read(backend, parsed_args["path"], config=config)
     if name == "job_status":
         return bridge.job_status(
             backend,
@@ -365,6 +362,10 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         return program_text.program_text(backend, config, parsed_args)
     if name == JAVA_TOOL:
         return java_text(backend, config, parsed_args)
+    if name == USS_READ and (asked := zos_files.file_wanted(parsed_args)) is not None:
+        return uss_read(backend, config, *asked)
+    if name == USS_LIST:
+        return uss_list(backend, config, parsed_args["path"])
     if name == MAP_TOOL:
         return (step_map if "job" in parsed_args["asked"] else program_map)(backend, config, parsed_args["asked"], parsed_args["caller"])
     raise KeyError(name)
@@ -382,14 +383,6 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "member": {"type": "string", "description": "PDS member name (omit for sequential)"},
             },
             "required": ["dataset"],
-        },
-    },
-    "uss_read": {
-        "description": "Read a z/OS UNIX file (unapproved for ADR-0012 pilot).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Absolute USS path"}},
-            "required": ["path"],
         },
     },
     "job_status": {
@@ -531,6 +524,28 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "offset": {"type": ["integer", "string"], "description": "Where a longer text goes on, as the text before said"},
                 "complete": {"type": "string", "description": "yes, without line: the complete text too, for the reader of the answer, in structuredContent; or the goes_on of its last part, for the next one"},
             },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    USS_READ: {
+        "description": "Read one text file of z/OS UNIX, in UTF-8 or EBCDIC, as numbered lines, from the first or from a given one on. "
+        "Only a regular file is opened.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute path of the file"},
+                "from_line": {"type": "integer", "minimum": 1, "maximum": zos_lines.FROM_LINE_MAX, "description": "First line to show"},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    USS_LIST: {
+        "description": "List one directory of z/OS UNIX: names, types, sizes and times of change.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Absolute path of the directory"}},
             "required": ["path"],
             "additionalProperties": False,
         },

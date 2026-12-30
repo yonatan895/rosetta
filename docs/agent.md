@@ -491,7 +491,7 @@ documents that is every name. The model is told to state index, sourcetype and t
 reading of pasted results with an `Interpretation checklist:`.
 
 <a id="live-evidence"></a>
-**Live evidence** (off; [`ANSWER_OBSERVATION_EVIDENCE_ENABLED`](deploy.md#live-evidence)) (proposed). Without it a prompt with a
+**Live evidence** (on; [`ANSWER_OBSERVATION_EVIDENCE_ENABLED`](deploy.md#live-evidence)). Without it a prompt with a
 live read still tells the model to rely on the excerpts. With it, excerpts and live reads together are the evidence, so the
 model may answer from a read that no excerpt explains.
 
@@ -1463,6 +1463,7 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `member_list` (proposed) | the members of one library | `library`, optionally `prefix` |
 | `dataset_list` | the names of the data sets that fit a pattern | `pattern`: the first qualifier written out, then `*`, `%` or `**` |
 | `dataset_lines` | the lines of one data set that hold a text, or its lines from a number on | `dataset` with `find` (1 to 3 texts of 2 to 64 characters), `from_line`, or both |
+| `uss_read`, `uss_list` (proposed) | [the lines of one text file, or the entries of one directory](#unix-files), of z/OS UNIX | `path`; for a file optionally `from_line` |
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name | `job_id`, or `job_name`, optionally with `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
 | `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`, and [`c`](#decompiler)), `section`, `offset`, `bytes_at_psw`, `function`, [`complete`](#complete-text) |
@@ -1582,9 +1583,9 @@ A new frame must be added in that module. The question a user typed is left as i
 
 ### Optional parts of tool research
 
-Each is off by default; the link leads to its key, cost and check.
+Each is off by default unless it says "on"; the link leads to its key, cost and check.
 
-- <a id="tool-research-without-excerpts"></a>**Without excerpts** (proposed; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
+- <a id="tool-research-without-excerpts"></a>**Without excerpts** (on; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
 - **Text that counts** for this is the source's own. An empty member or list, or only a line that the agent, the bridge or a gateway added, does not count. A completed Splunk or line search without a result does, because that is its finding.
 - <a id="codes-read"></a>**Codes read** ([key](deploy.md#codes-read)). After the loop, up to four message and abend codes that stand beside a failure in a job's output, in a list of jobs or in rows of SMF 30, and whose entry no excerpt holds, are looked up in the manuals by code, unseen by the reranker (`agent/codes_read.py`). Their entries stand behind the turn's excerpts; a code without one is not named. It keeps to the limits of the [identifier lookups](#long-messages) and to the answer reserve. Not in a round of an investigation.
 - **How the job ended decides.** Of a job that a log or a list of jobs shows to have ended well only the code in a dump is looked up. Where no read shows how a job ended, its messages count.
@@ -1601,7 +1602,7 @@ Each is off by default; the link leads to its key, cost and check.
 - **Lines** (`dataset_lines`; [limits](deploy.md#dataset-lines)): the texts the model looks for are in no log, list of reads, progress frame or response field. `complete` means that the data set was looked through from its first to its last line and every line found is shown; then "nothing found" is a finding. A line over 1,000 characters is shown only around its match, which makes the result `truncated`.
 - **Jobs** ([set-up](deploy.md#tool-research-job-tools)): a job id is `JOB` and 5 to 7 digits, or `J` and 7. A `job_name` alone of that form is taken as the id. A job name or an owner must stand in the user's messages, a read of this turn or the site map: one that only an excerpt gives is refused before any call, as a manual's example. A long log is its first and last lines and reads `truncated`. A job list can leave jobs out ([which](#zos-job-list)).
 - **Splunk templates** ([the release's](team-tools.md#splunk-data-set-use)): `days` goes up to what the gateway lists, at most 366. The same search with other `days` is a new call. No row means "not seen in the window", never "does not exist". Before the rows of `job-steps` the agent counts them all: the job numbers, first and last end, each step's codes, and how the last run differs from those with a row for the step. It judges none. A model that writes a template's name in the tool's place gets that search.
-- **Site templates** (proposed; [how to offer them](team-tools.md#splunk-agent-templates)): the user and the logs see a template's name and window and no other value. The start-up line `tool_research_splunk_site_templates` counts those not offered and names the check each failed.
+- **Site templates** (proposed; [how to offer them](team-tools.md#splunk-agent-templates)): the user and the logs see a template's name and window and no other value; the model is told the values too. The start-up line `tool_research_splunk_site_templates` counts those not offered and names the check each failed.
 - **General search** ([catalogue](team-tools.md#splunk-explore)): the answer shows the form, source, field names and times of the request, never its values. `request_refused` means that the gateway did not run it, `refused_after_count` that it refused after counting the matches.
 - **GitLab** ([gateway](team-tools.md#gitlab-gateway)): a file is read from its start, a job log at its end. The answer names project and path, or job number, of a read that brought text, but never its `ref`; any other read is named by its number and tool.
 - **GitLab search and lists** (proposed; [key](deploy.md#gitlab-search)): the agent keeps the whole rows that a planning prompt shows of one read, and tells the planner which `start` gives the next ones. A path or a number in a row counts as a name the turn holds. "Nothing found" speaks of that project and branch only. The text looked for stands in the read's own frame and in no log, list of reads or response field.
@@ -2409,7 +2410,7 @@ The agent has no z/OS logon. It sends one named target to the bridge (`rosetta/m
 
 ### What the z/OS bridge does
 
-It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by default. `uss_read` is not approved and is refused even when named. Over FTP, the default connection, each tool sends fixed commands, after the target passed every check; [z/OSMF](deploy.md#zosmf) serves the same reads over HTTPS:
+It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by default. Over FTP, the default connection, each tool sends fixed commands, after the target passed every check; [z/OSMF](deploy.md#zosmf) serves the same reads over HTTPS:
 
 | Tool | On z/OS |
 |---|---|
@@ -2422,6 +2423,8 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 | `zos_program_text` (proposed) | one `LIST` of the library's entry, then one binary `RETR` of the member |
 | `zos_program_map` (proposed) | one `LIST` of each library's entry and one of its members, then one binary `RETR` for each program; for a step also one `RETR` for each member of JCL |
 | `zos_java_text` (proposed) | one binary `RETR` of the path |
+| `uss_list` (proposed) | one `LIST` of the path, and one more for each link |
+| `uss_read` (proposed) | the same, then one binary `RETR` of a regular file |
 
 - **One exact name.** A read refuses a quote, a wildcard or a relative generation before any command, and never reads a library without a member.
 - **Permitted names** are the site's lists, or [what the security product lets the z/OS user read](deploy.md#zos-no-lists).
@@ -2435,6 +2438,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - <a id="program-map"></a>**Call maps** (proposed, [ADR-0033](adr/0033-call-map.md)), where the site [switched them on](deploy.md#program-map). One read follows the calls from one program, up to 20 programs, each looked for in the libraries named, in their order, its own first. It gives each call's place, DD names, DBRMs, CICS commands, and why a call was not followed. `?` marks what is not certain, such as a name the binder left open. "Called by" counts this map only. Tables of DB2 do not stand in a program. A map that was cut reads `truncated`; a library that z/OS did not give is named at the top.
 - <a id="step-map"></a>**Steps of a job** (decided 2026-12-28 by the coordinator under the maintainer's delegation), by the same tool and key. With `job` and `step` the call map starts at `EXEC PGM=`. It reads the JCL with its procedures, INCLUDE members, symbols and overrides, finds the program in STEPLIB, JOBLIB or the link list of the [site map](deploy.md#site-map), or the one that IKJEFT01, DFSRRC00 or IRXJCL starts, and follows the calls. It names the source members of the same names with their dates, the users of each DD statement, and what it could not resolve, with the reason. Nothing runs. It shows what stands there now, not what ran.
 - **What a step's map is not sure of.** `?`, or a sentence at the step, marks what a library that was not searched, or a member that was read in part, can change. The symbols and libraries are those of the system that the user's messages are about; the map names it.
+- <a id="unix-files"></a>**z/OS UNIX files** (proposed, [ADR-0035](adr/0035-unix-files.md)), where the site [switched them on](deploy.md#unix-files). The path, or for a file its directory, must stand in the user's messages, an excerpt, a read of this turn or the site map. A file comes as numbered lines, with the code page that was used; a longer one is `truncated` and goes on with `from_line`. Pipes and devices are never opened. Each refused path counts as a [refused name](deploy.md#zos-no-lists). A directory comes by name, at most `TOOL_RESEARCH_LISTING_ROWS` entries; over FTP it is `truncated` when no name begins with a dot, because the server may hide them.
 - <a id="java-reader"></a>**Java classes** (proposed, [ADR-0031](adr/0031-java-reader.md)), where the site [switched it on](deploy.md#java-reader). `path` alone shows what a class holds, or which classes are in a jar; `line` the instructions of a source line and what they call; `method` those of a method, which `offset` continues. A class without line numbers says so. Only the form of the path is checked here: z/OS decides, and each refused path counts as a [refused name](deploy.md#zos-no-lists). A file that is no class, is damaged or is too large is refused with its own code.
 - <a id="complete-text"></a>**The complete text** (proposed, [ADR-0030](adr/0030-program-reader.md), decision 11). When the user asks to see a program, the model adds `complete: "yes"` to an `overview`, a `part`, `c`, or a class or method of Java, and gets the same part as without it. The final frame of the chat has `complete_texts`, a list of `title`, `head`, `text`, `language`, `part` and `goes_on`: at most 400,000 characters together. A longer text goes on when the user writes "continue": `complete` is then its `goes_on`, which the line of the read states. No prompt, log, trace or record holds them. An investigation and the coding loop get none.
 - **Errors** have a fixed message and a code, never text of z/OS.
@@ -2483,11 +2487,11 @@ The response has one entry for each call, in `observations` (only on a turn of t
 | Outcome | Codes | Meaning |
 |---|---|---|
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
-| `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`; null when only the share of the prompt cut it | a part; there may be more |
+| `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`, `dot_names`; null when only the share of the prompt cut it | a part; there may be more |
 | `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
-| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `not_text`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system that was left out for the limit's sake |
+| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `not_text`, `file_not_text`, `not_a_file`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system that was left out for the limit's sake |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
-| `no_target` | `is_library` | a library was named without a member |
+| `no_target` | `is_library`, `is_directory`, `not_a_directory` | a library was named without a member, a directory for a file, or a file for a directory |
 | `dry_run` | `dry_run` | planned and not sent |
 
 A code the agent does not know becomes `upstream_error`, one of the z/OS bridge `tool_error`. No text of a source is passed on in an error.

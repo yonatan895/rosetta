@@ -343,7 +343,8 @@ zosRead:
   # and the site's verified spool rules and submission blocks (RACF example:
   # JESSPOOL, JESJOBS). member_list (the member listing) needs libraryAllowlist;
   # dataset_list (names by a pattern) shows only names the two lists admit;
-  # dataset_lines (the lines that hold a text) reads what dataset_read may read.
+  # dataset_lines (the lines that hold a text) reads what dataset_read may read;
+  # uss_read and uss_list (z/OS UNIX files) need securityProductDecides: [datasets].
   enabledTools: [dataset_read]
   # true: dataset_read first reads the data set's directory entry, returns its record
   # format, lengths and organisation, and refuses an undefined-format or not-on-disk

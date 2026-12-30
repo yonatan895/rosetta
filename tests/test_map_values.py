@@ -2969,8 +2969,10 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_READ_LIBRARY_ALLOWLIST": None},
      ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_DATASET_ALLOWLIST. Set them, or keep "
       "ZOS_READ_ENABLED=false")),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"},
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_write"},
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_list"},
+     "ZOS_READ_ENABLED_TOOLS names uss_list, for which the site's security product alone must decide (ZOS_READ_DATASET_ALLOWLIST=security-product)"),
     ({"ZOS_READ_ENABLED_TOOLS": "zq_write"},
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status"},
@@ -3007,7 +3009,7 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
      ("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: the bridge would deny "
       "every listing")),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list,uss_read", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"},
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list,uss_write", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"},
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
     ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES"),
     ({"ZOS_FTP_MEMBER_FORM": "'{dsn}{member}'"}, "ZOS_FTP_MEMBER_FORM must be a quoted name form"),
@@ -3255,14 +3257,14 @@ TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=fals
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
                    "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
                    "list_repository_tree, list_pipelines, list_pipeline_jobs, list_issues, get_issue, list_issue_notes, "
-                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects (ADR-0017 D3); "
+                   "list_commits, list_merge_requests, get_merge_request, get_merge_request_diffs, list_projects, uss_read, uss_list (ADR-0017 D3); "
                    "tool names are not shown")
-TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, uss_read, uss_list, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
                    "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, "
-                   "dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
+                   "dataset_list, dataset_lines, uss_read, uss_list, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
 TOOLS_NOT_REGISTERED = (
-    "TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that ZOS_READ_ENABLED_TOOLS "
+    "TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, uss_read, uss_list, job_status or jes_spool_read that ZOS_READ_ENABLED_TOOLS "
     "does not name (dataset_read when unset): the agent offers the whole list only when the bridge registers every z/OS tool on it, else no "
     "tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to "
     "ZOS_READ_ENABLED_TOOLS, or remove it from TOOL_RESEARCH_TOOLS")

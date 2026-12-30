@@ -815,6 +815,7 @@ def test_tool_research_search_hides_the_query_from_spans_logs_metrics_and_feedba
         json.dumps({"tool": "manuals_search", "args": {"query": query}}), '{"done": true}'])
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
     monkeypatch.setattr(app_mod.settings, "research_max_packed_excerpts", cap)
+    monkeypatch.setattr(app_mod.settings, "tool_research_without_excerpts_enabled", False)
     monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
     searched: list[str] = []
 

@@ -5049,3 +5049,25 @@ Nothing is removed from the extension surface.
 - The planning prompt changes where these readers are on: run the [tool qualification](deploy.md#owui-tool-research) again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 An answer may rest on live data alone, by default
+
+- `ANSWER_OBSERVATION_EVIDENCE_ENABLED` and `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` are now on. When z/OS, Splunk or GitLab answers a
+  question and the manuals do not, Rosetta answers from what it read, says so and cites nothing
+  ([settings](deploy.md#live-evidence)). Where no live source is switched on, nothing changes.
+- **Before you use it:** run the [tool qualification](eval.md#tool-research-qualification). It now counts the rows of both settings. If only
+  those fail with your model, set `ANSWER_OBSERVATION_EVIDENCE_ENABLED=false`, which turns both off, and run it again.
+- Lines that set one of them to `true` may go.
+- The model is now told which values a [Splunk template of the site](team-tools.md#splunk-agent-templates) searched for, so it can say
+  what the rows are about. Users and logs still see only the template's name and window.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-30 Text files and directories of z/OS UNIX can be read, off by default
+
+- Two new tools, `uss_read` and `uss_list`, for sites where the security product decides which data sets are read. Without them nothing changes.
+- Read first [who can then read what](deploy.md#unix-files), and try them with a test system: no real z/OS has answered them.
+- The [Java reader](deploy.md#java-reader) did not count refused files in a directory from which it had read another one, so more of them could reach z/OS than the
+  [limit of refused names](deploy.md#zos-no-lists) allows. Now each refused path counts. You do nothing.
+
+Nothing is removed from the extension surface.

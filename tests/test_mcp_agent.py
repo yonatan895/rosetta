@@ -353,22 +353,22 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     from rosetta.agent.zowe_mcp import ALLOWLIST
     from rosetta.mcp.server import TOOL_SCHEMAS
 
-    assert sorted(ALLOWLIST) == sorted(TOOL_SCHEMAS) == sorted([*_SEVEN, "zos_program_text", "zos_java_text", "zos_program_map"])
+    assert sorted(ALLOWLIST) == sorted(TOOL_SCHEMAS) == sorted([*_EIGHT, "zos_program_text", "zos_java_text", "zos_program_map"])
     # Each name reads, states or lists (the member listing, the lines of a data set and the text of a program or class).
     assert all(re.fullmatch(r"[a-z_]+_(read|status|list|lines|text|map)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
     assert not [name for name in ALLOWLIST if forbidden.search(name)]
 
 
-_SEVEN = ["dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"]
+_EIGHT = ["dataset_read", "uss_read", "uss_list", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"]
 
 
 @pytest.mark.parametrize(("registered", "warning"), [
     (["dataset_read"], None),
-    (_SEVEN[:4], None),
-    (_SEVEN, None),
+    (_EIGHT[:4], None),
+    (_EIGHT, None),
     (["dataset_read", "member_list"], None),
-    ([*_SEVEN, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
+    ([*_EIGHT, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
     ([], "bridge registered zero tools"),
 ])
 def test_the_start_up_check_accepts_the_closed_set_or_any_part_of_it_and_reports_any_other_tool(registered, warning) -> None:
@@ -577,8 +577,8 @@ def test_a_gateway_that_starts_after_the_process_is_offered_without_a_restart(mo
 
 @pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [
     (["dataset_read"], "dataset_read", ("dataset_read",), 0),
-    (_SEVEN, "dataset_read", ("dataset_read",), 0),
-    (_SEVEN, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
+    (_EIGHT, "dataset_read", ("dataset_read",), 0),
+    (_EIGHT, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
     (["dataset_read"], "dataset_read,member_list", (), 0),
     (["dataset_read", "member_list", "dataset_write"], "dataset_read", ("dataset_read",), 1),
 ])

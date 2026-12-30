@@ -44,7 +44,11 @@ from rosetta.agent import (
     tool_lines,
     turn_record,
 )
-from rosetta.agent.answer import SYSTEM_PROMPT, build_chat_messages
+from rosetta.agent.answer import (
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION,
+    build_chat_messages,
+)
 from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
@@ -183,6 +187,10 @@ def _search_settings(**overrides: object) -> Settings:
                         "embed_timeout_s": 5.0, "qdrant_timeout_s": 5, **overrides})
 
 
+# A search that adds nothing ends the loop only where an answer may not rest on reads alone.
+_EXCERPTS_NEEDED = {"tool_research_without_excerpts_enabled": False}
+
+
 def _names():
     index = 0
     while True:
@@ -273,7 +281,7 @@ def test_any_argument_but_exactly_the_tools_own_is_refused(args: dict):
 
 
 @pytest.mark.parametrize("tool", [
-    "uss_read", "job_status", "jes_spool_read", "dataset_write", "search", "DATASET_READ",
+    "uss_write", "job_status", "jes_spool_read", "dataset_write", "search", "DATASET_READ",
     "dataset_read ", "", "splunk_search", None, 3,
 ])
 def test_a_tool_outside_the_catalogue_is_refused(tool: object):
@@ -284,7 +292,7 @@ def test_a_tool_the_operator_did_not_list_is_refused_even_when_the_table_holds_i
     action = _action("dataset_read", {"dataset": "A.B"})
     assert _checked(action, ()) == "unknown_tool"
     # ...and a name in the request's catalogue but not in the source table never passes.
-    assert _checked(_action("uss_read", {"dataset": "A.B"}), ("uss_read",)) == "unknown_tool"
+    assert _checked(_action("uss_write", {"dataset": "A.B"}), ("uss_write",)) == "unknown_tool"
 
 
 def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_catalogue():
@@ -293,9 +301,9 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read", "zos_program_text",
+    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "dataset_lines", "uss_read", "uss_list", "job_status", "jes_spool_read", "zos_program_text",
                          "zos_java_text", "zos_program_map"}
-    assert zos_tools < set(zowe_mcp.ALLOWLIST)
+    assert zos_tools == set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
     source = Path(answer_tools.__file__).read_text(encoding="utf-8")
@@ -306,7 +314,7 @@ def test_start_catalogue_is_the_operator_list_only_when_the_source_registers_all
     on = _settings()
     assert answer_tools.start_catalogue(on, ["dataset_read"]) == ("dataset_read",)
     # A server that registers more does not widen the catalogue.
-    assert answer_tools.start_catalogue(on, ["dataset_read", "uss_read", "job_status"]) == (
+    assert answer_tools.start_catalogue(on, ["dataset_read", "uss_write", "job_status"]) == (
         "dataset_read",)
     # A mismatch or an unreadable list fails closed.
     assert answer_tools.start_catalogue(on, ["job_status"]) == ()
@@ -359,7 +367,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
         "search_code": "gitlab", "list_repository_tree": "gitlab", "list_pipelines": "gitlab", "list_pipeline_jobs": "gitlab",
         "list_issues": "gitlab", "get_issue": "gitlab", "list_issue_notes": "gitlab",
         "list_commits": "gitlab", "list_merge_requests": "gitlab", "get_merge_request": "gitlab", "get_merge_request_diffs": "gitlab",
-        "list_projects": "gitlab",
+        "list_projects": "gitlab", "uss_read": "zos", "uss_list": "zos",
         "zos_program_text": "zos", "zos_java_text": "zos", "zos_program_map": "zos"}
     # The readers of programs and Java classes and the call map have keys of their own and stand in no list of tools (ADR-0030, ADR-0031, ADR-0033).
     assert tuple(answer_tools.SOURCE_TOOLS) == (*config.TOOL_RESEARCH_TOOL_NAMES, "zos_program_text", "zos_java_text", "zos_program_map")
@@ -505,7 +513,7 @@ async def test_at_the_defaults_the_stage_keeps_the_limits_it_had_before_the_ceil
     ('{"done": true}', "model_done"),
     (f"I would read {CANARY}", "malformed_reply"),
     ('{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA"}, "retry": true}', "malformed_reply"),
-    (f'{{"tool": "uss_read", "args": {{"path": "/{CANARY}"}}}}', "unknown_tool"),
+    (f'{{"tool": "uss_write", "args": {{"path": "/{CANARY}"}}}}', "unknown_tool"),
     ('{"tool": "jes_spool_read", "args": {"job_id": "JOB00001"}}', "unknown_tool"),
     (f'{{"tool": "dataset_read", "args": {{"dataset": "SYS1.{CANARY}.*"}}}}', "invalid_arguments"),
     ('{"tool": "dataset_read", "args": {"dataset": "sys1.parmlib(ieasys00)"}}', "invalid_arguments"),
@@ -543,7 +551,7 @@ async def test_a_bad_action_or_failed_planning_call_ends_the_loop_with_no_call_a
 
 
 # --- with the replan key: a step that made no call is stated to the planner and planned again --
-_UNKNOWN = '{"tool": "uss_read", "args": {"path": "/etc/uss.cfg"}}'
+_UNKNOWN = '{"tool": "uss_write", "args": {"path": "/etc/uss.cfg"}}'
 _WILDCARD = '{"tool": "dataset_read", "args": {"dataset": "A.B(*)"}}'
 _NOT_OFFERED = "- step {}: the model asked for a tool that is not offered."
 _NOT_PERMITTED = "- step {}: the model asked for a read with arguments that are not permitted."
@@ -638,7 +646,7 @@ async def test_with_the_replan_key_a_step_that_made_no_call_is_stated_and_planne
         section = "\n".join(["Steps that made no call (nothing was read):", *lines])
         # After the calls made (or the tools), before the excerpt frame; nothing of a reply.
         assert f"\n\n{section}\n\n<<<EXCERPTS_DATA>>>\n" in prompt
-        assert not any(text in prompt for text in ("uss_read", "/etc/uss.cfg", "A.B(*)", CANARY))
+        assert not any(text in prompt for text in ("uss_write", "/etc/uss.cfg", "A.B(*)", CANARY))
     text = (ledger.text() or "").split("\n")
     assert ("The investigation ended early" in text[-1]) == (stop != "model_done")
     assert [line for line in text if line.startswith("Requests by the model")] == ([] if told is None else [told])
@@ -752,7 +760,7 @@ def test_the_planning_prompt_reads_searched_texts_catalogue_ledger_and_fixed_hea
     assert messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT
     user = messages[1].content
     assert "Searched query: earlier question" in user and "Searched query: What is LFAREA?" in user
-    assert "- dataset_read: " in user and "uss_read" not in user and "job_status" not in user
+    assert "- dataset_read: " in user and "uss_write" not in user and "job_status" not in user
     assert ("1. [z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at "
             f"{_NOW}, outcome: complete.") in user
     assert "2. z/OS read of GONE.DATA(MEMBER) not used" in user
@@ -1452,7 +1460,7 @@ _SOURCE_START_UP_REFUSALS: dict[str, tuple[tuple[dict[str, object], str], ...]] 
 }
 # Every source's needs met: the bridge, both gateways and the paced check with a deadline above 300 s.
 _EVERY_SOURCE_MET: dict[str, object] = {
-    "zowe_mcp_enabled": True, "tool_research_splunk_url": "http://gw:8080", "tool_research_splunk_secret": "k" * 32,
+    "zowe_mcp_enabled": True, "zowe_mcp_security_product_decides": "datasets", "tool_research_splunk_url": "http://gw:8080", "tool_research_splunk_secret": "k" * 32,
     "tool_research_gitlab_url": "http://gl:8080", "tool_research_gitlab_secret": "g" * 32,
     "tool_research_splunk_paced_check": True, "request_deadline_s": 400.0}
 
@@ -1548,7 +1556,7 @@ def test_every_declared_tool_fails_the_start_catalogue_closed_without_its_source
 def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline():
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="dataset_read", zowe_mcp_enabled=True)
-    for unknown in ("uss_read", "dataset_read,jes_submit", "search", "splunk_run_query"):
+    for unknown in ("uss_write", "dataset_read,jes_submit", "search", "splunk_run_query"):
         with pytest.raises(ValidationError, match="does not offer"):
             _settings(tool_research_tools=unknown)
     # The Splunk search needs its gateway and the agent's own secret for it.
@@ -1785,7 +1793,7 @@ async def test_a_search_that_adds_no_new_hit_ends_the_loop_as_a_research_round_d
     searches = Searches({"LFAREA again": [_hit(chunk_id) for chunk_id in found]})
     model = ScriptedModel(_search_ask("LFAREA again"), AssertionError("a second planning call"))
     reads = Reads()
-    ledger = await _run_search(model, searches, reads)
+    ledger = await _run_search(model, searches, reads, settings=_search_settings(**_EXCERPTS_NEEDED))
     assert ledger.searches == (
         answer_tools.ManualsSearch(0, "complete", hits=len(found), new_hits=0),)
     assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("no_new_hits", 1, 1)
@@ -1804,7 +1812,7 @@ async def test_a_hit_an_earlier_search_added_is_not_new_to_the_next():
     assert ledger.stop_reason == "model_done"
     searches = Searches({"a": [_hit("n1")], "b": [_hit("n1"), _hit("h1")]})
     model = ScriptedModel(_search_ask("a"), _search_ask("b"), AssertionError("a third planning call"))
-    ledger = await _run_search(model, searches)
+    ledger = await _run_search(model, searches, settings=_search_settings(**_EXCERPTS_NEEDED))
     assert [hit.chunk_id for hit in ledger.added] == ["n1"]
     assert [(s.hits, s.new_hits) for s in ledger.searches] == [(1, 1), (2, 0)]
     assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 2)
@@ -2153,7 +2161,7 @@ async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_rec
     query = f"{CANARY} reason codes"
     searches = Searches({query: [_hit("h1")]})
     model = ScriptedModel(_search_ask(query), AssertionError("a second planning call"))
-    settings = _search_settings(research_max_packed_excerpts=1 if stop == "packed_cap" else 24)
+    settings = _search_settings(research_max_packed_excerpts=1 if stop == "packed_cap" else 24, **_EXCERPTS_NEEDED)
     with caplog.at_level(logging.DEBUG), tracer.start_as_current_span("root") as root:
         ledger = await _run_search(model, searches, settings=settings, parent_span=root,
                                    span_tracer=tracer)
@@ -2356,6 +2364,7 @@ _TOOL_TEXTS_SHA256 = {
     "list_issues": "40dd2d739a550706", "get_issue": "78249873e4edb9a3", "list_issue_notes": "9456805de0e83a02",
     "list_commits": "4fdfb0d8abf1adf4", "list_merge_requests": "fab98115bc344cee", "get_merge_request": "c0efb05add6c0d4e",
     "get_merge_request_diffs": "e9f56b4b3e3bfbc7", "list_projects": "0d311b13613b8690",
+    "uss_read": "35af7c08dffc1e4e", "uss_list": "445efcc54639a382",
     "zos_program_text": "b0f3ff817820fa1a", "zos_java_text": "710bb75e04ef2f85",
     "zos_program_map": "ed8e52cad28c61d8"}
 
@@ -3372,8 +3381,8 @@ async def test_a_counting_templates_search_says_that_no_row_is_no_proof(tmp_path
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-4m", True), ("-5m", False), ("-1h", False)])
 async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_inside_it(
         tmp_path: Path, latest: str, lagged: bool):
-    """Kills: a parameter value in any line a person or a log can read. The declared lag is stated when the window can
-    end inside it."""
+    """Kills: a parameter value in any line a person or a log can read. The model alone is told them, in the frame. The
+    declared lag is stated when the window can end inside it."""
     site = await _Site(tmp_path).start()
     asked = splunk_tool.template_request({"template": "cics_abends", "parameters": {
         **_SITE_ASK, "latest": latest}}, site.offers)
@@ -3389,14 +3398,14 @@ async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_i
         "Splunk observation (untrusted rows from a site template's fixed search of the site's Splunk data; "
         f"search: {shown}; window: the window from -4h to {latest}; acquired_at: {obs.acquired_at}; "
         f"outcome: complete):\n{lag.strip() + chr(10) if lagged else ''}--- BEGIN UNTRUSTED SPLUNK OBSERVATION "
-        "(tool=splunk_search template=cics_abends) ---\n")
+        "(tool=splunk_search template=cics_abends) ---\nsearched for: tran=QX01 severity=HIGH min_count=5\n")
     assert obs.fields()["target"] == shown and obs.fields()["window_days"] is None
     assert obs.shortfall() == ("late_data" if lagged else None)
     failed = TOOLS["splunk_search"].kind.failed(asked, "timeout")
     assert (failed.target, failed.ledger_line()) == (shown, (
         f"Splunk search {shown}: the search gave no answer, outcome: unavailable (timeout): "
         "the Splunk search timed out."))
-    for text in (obs.ledger_line(), block, json.dumps(obs.fields()), failed.ledger_line()):
+    for text in (obs.ledger_line(), repr(obs), obs.own_text, json.dumps(obs.fields()), repr(failed), failed.ledger_line()):
         assert "QX01" not in text and "HIGH" not in text and "min_count" not in text
 
 # --- the GitLab reads: read_file and read_job_log (ADR-0017 D3, D4, D5, D7) ------------------
@@ -3697,7 +3706,7 @@ async def test_a_hostile_file_or_log_opens_or_closes_no_frame_of_either_prompt(t
                                            settings=Settings(_env_file=None), zos=(read,)).messages
                        ) == ["gitlab", "excerpt"], form
     system, user = answer[0].content, answer[-1].content
-    assert system.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION)
+    assert system.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION + SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION)
     what = "the end of a CI job log" if tool == "read_job_log" else "a repository file"
     assert (f"GitLab observation (untrusted text read from the site's GitLab, {what}; read 1 ({tool}, project "
             f"team/app); acquired_at: {obs.acquired_at}; outcome: complete):\n"
@@ -4414,7 +4423,8 @@ async def test_a_list_in_the_answer_prompt_brings_its_own_rule_and_a_file_does_n
 
     def system(*reads: gitlab_tool.GitLabObservation) -> str:
         return build_chat_messages([ChatMessage(role="user", content="q")], [_hit()],
-                                   settings=Settings(_env_file=None), zos=reads).messages[0].content
+                                   settings=Settings(_env_file=None, answer_observation_evidence_enabled=False),
+                                   zos=reads).messages[0].content
 
     file = system(_gitlab_obs("x\n"))
     assert file.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION)
@@ -5263,7 +5273,6 @@ def test_live_evidence_never_claims_precedence_over_the_whole_of_rule_4():
 def test_live_evidence_is_priced_in_the_observation_share_at_the_fit_boundary():
     """At the smallest window that keeps a z/OS read whole with the key off, the key-on prompt cuts it; the key-on
     window that keeps it is larger by the protocol's estimated tokens."""
-    from rosetta.agent.answer import SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
     from rosetta.agent.tokenizer import estimate_tokens
 
     read = _obs("PAY.LIB(BIG)", "".join(f"PARM{i:04d}=VALUE\n" for i in range(400)))
@@ -5310,7 +5319,7 @@ async def test_without_excerpts_a_turn_the_manuals_cannot_seed_is_planned_with_w
     assert (ledger.stop_reason, ledger.steps, reads.calls) == ("model_done", 2, [("dataset_read", "SYS1.DATA.ONE", 1)])
     first = model.calls[0]["messages"][1].content  # type: ignore[index]
     assert f"{data_open(EXCERPTS_DATA)}\n\n{data_close(EXCERPTS_DATA)}" in first
-    for settings, catalogue in ((_search_settings(), _BOTH),
+    for settings, catalogue in ((_search_settings(**_EXCERPTS_NEEDED), _BOTH),
                                 (_unseeded(tool_research_tools="manuals_search"), ("manuals_search",))):
         model = ScriptedModel(AssertionError("no planning call"))
         ledger = await _run(model, Reads(), hits=hits, settings=settings, catalogue=catalogue)
@@ -5466,6 +5475,8 @@ _ADDED_TEXT = {
     **{("rosetta.mcp.bridge", f"DATASETS_{name}_LINE"): "dataset_list: not a row"
        for name in ("ORDER", "NONE", "NOT_PERMITTED", "LEFT_OUT", "NOT_SHOWN", "LINE_CAP", "TIME_CAP")},
     ("rosetta.agent.live_state", "DATASETS_NOT_SHOWN_LINE"): "dataset_list: not a row",
+    ("rosetta.agent.live_state", "ENTRIES_LINE"): "uss_list: not a row",
+    ("rosetta.agent.live_state", "FILES_NOT_SHOWN_LINE"): "uss_list: not a row",
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
@@ -5668,7 +5679,7 @@ async def test_each_read_of_a_reply_is_checked_alone_and_only_a_reply_all_refuse
     reads, searches = Reads(), Searches()
     model = ScriptedModel(
         _batch(_ask("SYS1.PARMLIB(IEASYS00)"), _ask("A.B(NEW)"), _ask("A.B(NEW)"), _ask("A.B(*)"),
-               '{"tool": "uss_read", "args": {"path": "/etc/x"}}', _search_ask("what is lfarea?"),
+               '{"tool": "uss_write", "args": {"path": "/etc/x"}}', _search_ask("what is lfarea?"),
                _search_ask("IEA333I")),
         _ask("A.B(LAST)"),
         _batch(_ask("A.B(*)"), _ask("A.B(NEW)")),
@@ -5685,7 +5696,7 @@ async def test_each_read_of_a_reply_is_checked_alone_and_only_a_reply_all_refuse
                                 "searches": 1, "refused_reads": 7}
     # The ledger states the calls made, how many were not and why, and why it ended; no name of one not made.
     text = ledger.text() or ""
-    assert text.count("observation]") == 3 and "A.B(*)" not in text and "uss_read" not in text
+    assert text.count("observation]") == 3 and "A.B(*)" not in text and "uss_write" not in text
     assert [line[:3] for line in text.split("\n")[1:-2]] == ["1. ", "2. ", "3. ", "4. "]
     assert text.endswith(
         "\nRequests by the model that were not carried out: 6. Reasons: the model asked for a read it had already made "
@@ -5714,7 +5725,7 @@ async def test_a_search_that_finds_nothing_new_beside_a_read_ends_the_loop_with_
     reads, searches = Reads(), Searches({"IEA111I": [_hit()]})
     model = ScriptedModel(_batch(_search_ask("IEA111I"), _ask("A.B(ONE)")),
                           AssertionError("a second planning call"))
-    ledger = await _run_search(model, searches, reads, settings=_fan_settings())
+    ledger = await _run_search(model, searches, reads, settings=_fan_settings(**_EXCERPTS_NEEDED))
     assert (ledger.stop_reason, [o.target for o in ledger.observations]) == ("no_new_hits", ["A.B(ONE)"])
     assert [(made.after, made.hits, made.new_hits) for made in ledger.searches] == [(0, 1, 0)]
 
@@ -6180,7 +6191,7 @@ async def test_a_refused_guess_is_answered_with_the_sites_names_and_costs_no_rea
     ('{"tool": "dataset_read", "args": {"dataset": "A.B", "member": "C"}}', "dataset_read"),
     (_list_ask("SYS1.PARMLIB(PROG00)"), "member_list"), (_names_ask("**.PARMLIB"), "dataset_list"),
     (_list_ask("SYSA.*"), "wildcard"), ("I would read PROG00.", "malformed_reply"),
-    ('{"tool": "uss_read", "args": {}}', "unknown_tool"),
+    ('{"tool": "uss_write", "args": {}}', "unknown_tool"),
     ('{"tool": "job_status", "args": {"job_id": "PAYROLL"}}', "job_status"),
     ('{"tool": "job_status", "args": {"job_id": "JOB04711"}}', "unnamed_job"),
     ('{"tool": "job_status", "args": {"job_name": "QBMPAY"}}', "unnamed_job_name"),
@@ -6199,7 +6210,7 @@ async def test_a_request_the_agent_refuses_is_told_exactly_what_was_wrong_and_th
     assert f"\n- step 1: {expected}\n" in _prompts(model)[1]
     # The names follow the library the request meant; nothing else of the reply is repeated.
     assert ("SYSA.TEST.PARMLIB" in _prompts(model)[1]) == ("PARMLIB" in reply.upper())
-    assert not any(word in _prompts(model)[1] for word in ("**.PARMLIB", "uss_read", "PAYROLL", "I would"))
+    assert not any(word in _prompts(model)[1] for word in ("**.PARMLIB", "uss_write", "PAYROLL", "I would"))
 
 
 def test_a_refused_splunk_or_gitlab_request_is_told_what_the_tool_takes():

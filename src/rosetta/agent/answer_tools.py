@@ -70,7 +70,7 @@ from rosetta.agent.gitlab_tool import (
     SEARCH_CODE,
     GitLabObservation,
 )
-from rosetta.agent.live_state import ZosObservation, longer_wait
+from rosetta.agent.live_state import ENTRIES_LINE, ZosObservation, longer_wait
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -109,7 +109,7 @@ from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
-from rosetta.tool_names import ALL_SOURCES, JOB_TOOLS
+from rosetta.tool_names import ALL_SOURCES, FILE_TOOLS, JOB_TOOLS
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import names_apart, split_system
@@ -850,6 +850,20 @@ def dataset_named(name: str, held: Sequence[str]) -> bool:
 def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
     """`dataset_named` for every name that a read gives: a call map names several libraries."""
     return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
+
+
+def path_named(read: SourceRead, held: Sequence[str]) -> bool:
+    """Whether the z/OS UNIX path of a read comes from `held`, letter case and all: it stands there, alone or as the
+    beginning of a longer path, or its directory stands there alone, so that the last name may be the model's own choice,
+    as a member may (`dataset_named`). The root may always be listed; it names its entries only where a list of it was read."""
+    path = read.shown
+    if path == "/":
+        return True
+    parent = path.rpartition("/")[0]
+    begins, ends = r"(?<![\w./$@#~*-])", r"(?!\.?[\w$@#*-])"
+    whole = rf"{begins}{re.escape(parent)}/?{ends}(?!/)" if parent else re.escape(ENTRIES_LINE.format(path="/"))
+    named = re.compile(rf"{begins}{re.escape(path)}{ends}|{whole}", re.ASCII)
+    return any(named.search(text) for text in held)
 
 
 # The project of a read as an earlier answer or round names it: the first word of its target, or of its line in the list.
@@ -1826,7 +1840,7 @@ async def run_tool_research(
             # never repaired, and holds back no other.
             named = action.reads or (action,)
             # A job is named by what the step holds before any of its reads is made.
-            unlisted = (any(name in DATASET_TOOLS for name in catalogue)
+            unlisted = (any(name in (*DATASET_TOOLS, *FILE_TOOLS) for name in catalogue)
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
@@ -1875,7 +1889,8 @@ async def run_tool_research(
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding, NamingTexts(
                         [*said, *searched], [obs.own_text for obs in observations],
                         guide.map_section(observations) if guide is not None else ""))) or (
-                        unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before]))
+                        unlisted and tool in DATASET_TOOLS and not datasets_named(checked, [*naming, *before])) or (
+                        tool in FILE_TOOLS and not path_named(checked, [*naming, *before]))
                     checked = checked.on(system)
                     if LIST_PROJECTS in catalogue and "project" in checked.sent and not project_named(checked, NamingTexts(
                             said or searched, [*passages, *(obs.own_text for obs in observations)],

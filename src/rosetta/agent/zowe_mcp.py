@@ -32,12 +32,12 @@ if TYPE_CHECKING:
 log = logging.getLogger("agent")
 
 # Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the z/OS tools of tool
-# research, the readers of programs (ADR-0030) and Java classes (ADR-0031), the call map of a program (ADR-0033) and the read of a USS file. A bridge that registers any subset of it starts the agent
+# research, the readers of programs (ADR-0030) and Java classes (ADR-0031) and the call map of a program (ADR-0033). A bridge that registers any subset of it starts the agent
 # cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the
-# caller's rule: the ordinary read plans the reads only, and the two lists and the search inside a data
-# set are called only by tool research when the operator lists them. Adding a tool needs a new decision
+# caller's rule: the ordinary read plans the reads only, and the lists, the search inside a data
+# set and the read of a z/OS UNIX file are called only by tool research when the operator lists them. Adding a tool needs a new decision
 # record (ADR-0003).
-ALLOWLIST = (*ZOS_TOOLS, PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL, "uss_read")
+ALLOWLIST = (*ZOS_TOOLS, PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL)
 
 _MCP_PATH = "/mcp"
 # The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.
@@ -69,6 +69,10 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_java": ("not_java", "z/OS UNIX file is no Java class"),
     "java_damaged": ("java_damaged", "z/OS UNIX file did not arrive whole"),
     "java_too_large": ("java_too_large", "z/OS UNIX file is too large to be read"),
+    "is_directory": ("is_directory", "z/OS UNIX path is a directory"),
+    "not_a_directory": ("not_a_directory", "z/OS UNIX path is no directory"),
+    "not_a_file": ("not_a_file", "z/OS UNIX path is no regular file"),
+    "file_not_text": ("file_not_text", "z/OS UNIX file is not text"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),

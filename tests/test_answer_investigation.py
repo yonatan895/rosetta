@@ -67,6 +67,8 @@ from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import (
     ZosCompiled,
     ZosDatasetList,
+    ZosDirectory,
+    ZosFile,
     ZosJava,
     ZosJobFiles,
     ZosJobLines,
@@ -476,7 +478,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     zos, splunk, gitlab = markers
     assert taken == {
         *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read",
-                                              "zos_program_text", "zos_java_text", "zos_program_map")),
+                                              "zos_program_text", "zos_java_text", "zos_program_map", "uss_read", "uss_list")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")),
         *((tool, gitlab, "after") for tool in ("read_file", "read_job_log", "search_code", "list_repository_tree",
                                                "list_pipelines", "list_pipeline_jobs", "list_issues", "get_issue",
@@ -838,7 +840,7 @@ async def test_a_source_with_a_lower_limit_ends_the_round_as_used_with_the_first
 
 _KINDS = {  # every kind of result a source module builds, so that a new one is noticed
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
-    ZosDatasetList: {"target": "LAB1.**.JCL"},
+    ZosDatasetList: {"target": "LAB1.**.JCL"}, ZosDirectory: {"target": "/u/lab1"}, ZosFile: {"target": "/u/lab1/night.conf"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
     ZosJobFiles: {"target": "JOB00042"}, ZosJobLines: {"target": "JOB00042(CEEDUMP)"},
     ZosLines: {"target": _NIGHT}, ZosProgram: {"target": "LAB1.LOAD(NIGHT01)"},

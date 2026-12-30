@@ -14,17 +14,16 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Final
 
+from rosetta.ebcdic import IN_1047
 from rosetta.mcp.logon_screen import VALUE_WORDS
 from rosetta.program_reader import instructions
 
 PROGRAM_MAX: Final = 4 * 1024 * 1024  # bytes of a program in storage; the format itself ends at 16 MiB
 SYMBOLS_MAX: Final = 20_000
 CONSTANTS_MAX: Final = 200_000
-# IBM-1047 is IBM-037 with six characters in other places; Python knows only the second.
-_IN_1047: Final = {0xAD: "[", 0xBD: "]", 0x5F: "^", 0xB0: "¬", 0xBA: "Ý", 0xBB: "¨"}
 _CHARACTERS: Final = [
     c if 32 <= ord(c) < 127 or c in "¬¢£" else "."
-    for c in (_IN_1047.get(code, bytes([code]).decode("cp037")) for code in range(256))
+    for c in (IN_1047.get(code, bytes([code]).decode("cp037")) for code in range(256))
 ]
 # What a key word is looked for in: each byte as its character, a line end where it is none. The second is for programs with ASCII texts.
 IN_EBCDIC: Final = "".join(c if c != "." or code == 0x4B else "\n" for code, c in enumerate(_CHARACTERS)).encode("latin-1")

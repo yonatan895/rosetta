@@ -36,7 +36,16 @@ from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PA
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, SOURCES, ZOS_TOOLS, listed, of
+from rosetta.tool_names import (
+    FILE_TOOLS,
+    JAVA_TOOL,
+    MAP_TOOL,
+    PROGRAM_TOOL,
+    SOURCES,
+    ZOS_TOOLS,
+    listed,
+    of,
+)
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, spool_dds
 from rosetta.zos_systems import ZosSystems
 from rosetta.zos_systems import load as load_zos_systems
@@ -476,8 +485,8 @@ class Settings(BaseSettings):
     # (agent/script_places.py, docs/agent.md#script-places).
     answer_script_places_enabled: bool = False
     # An answer prompt holding a live observation states the excerpts and the observations
-    # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
-    answer_observation_evidence_enabled: bool = False
+    # together as its evidence (docs/agent.md#live-evidence). Off: it states the excerpts alone.
+    answer_observation_evidence_enabled: bool = True
     # The end of the answer prompt asks for the excerpt's number after each statement, shown as
     # [#n] (docs/agent.md#excerpt-numbers). Off: every prompt is unchanged, and a chat answer
     # only keeps a number the model wrote anyway from linking to another source.
@@ -566,8 +575,8 @@ class Settings(BaseSettings):
     # With a source tool in the catalogue, a turn the manuals cannot seed still gets an
     # investigation and an answer from what it read (ADR-0017 D1 as proposed 2026-12-16; the
     # rule is answer_tools.run_tool_research's). Needs answer_observation_evidence_enabled, the
-    # only wording that lets an answer rest on an observation alone. Off: every turn unchanged.
-    tool_research_without_excerpts_enabled: bool = False
+    # only wording that lets an answer rest on an observation alone, and is off with it unless set.
+    tool_research_without_excerpts_enabled: bool = True
     # The codes beside a failure that only a live read showed are looked up in the manuals after the reads
     # (agent/codes_read.py), with the limits of the identifier lookups. Off: every turn unchanged.
     tool_research_code_lookups_enabled: bool = False
@@ -1116,6 +1125,8 @@ class Settings(BaseSettings):
             )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
+        if not self.answer_observation_evidence_enabled and "tool_research_without_excerpts_enabled" not in self.model_fields_set:
+            self.tool_research_without_excerpts_enabled = False
         if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:
             # The registry's needs_message, word for word: an answer from live observations
             # alone needs the evidence key's wording (ADR-0017 D1 as proposed 2026-12-16).
@@ -1128,6 +1139,8 @@ class Settings(BaseSettings):
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
             raise ValueError(f"the {listed(ZOS_TOOLS)} tools require ZOWE_MCP_ENABLED")
+        if not set(FILE_TOOLS).isdisjoint(names) and not self.zos_names_unlisted("datasets"):
+            raise ValueError(f"the {listed(FILE_TOOLS)} tools require ZOWE_MCP_SECURITY_PRODUCT_DECIDES to name datasets: no list names a z/OS UNIX path")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

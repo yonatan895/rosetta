@@ -35,8 +35,13 @@ SOURCES: Mapping[str, str] = MappingProxyType({
     "get_merge_request": "gitlab",
     "get_merge_request_diffs": "gitlab",
     "list_projects": "gitlab",
+    "uss_read": "zos",
+    "uss_list": "zos",
 })
 JOB_TOOLS = ("job_status", "jes_spool_read")
+# A text file and a directory of z/OS UNIX (ADR-0035). No list of the site names a path, so both are for a site
+# whose security product alone decides about data sets.
+FILE_TOOLS = USS_READ, USS_LIST = "uss_read", "uss_list"
 # The program reader (ADR-0030) is no name of an operator's list: its own key adds it to the tools of the site.
 PROGRAM_TOOL = "zos_program_text"
 JAVA_TOOL = "zos_java_text"

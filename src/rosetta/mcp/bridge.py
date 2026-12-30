@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Final, Literal
 
-from rosetta import zos_lines, zos_names
+from rosetta import ebcdic, zos_files, zos_lines, zos_names
 from rosetta.agent.prompt_frames import (
     ZOS,
     neutralize_observation_lines,
@@ -93,7 +93,15 @@ from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.mcp.step_ends import ROOM_BYTES, StepEnds
 from rosetta.program_reader import asked as program_request
 from rosetta.program_reader.java import asked as java_request
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import (
+    FILE_TOOLS,
+    JAVA_TOOL,
+    MAP_TOOL,
+    PROGRAM_TOOL,
+    USS_LIST,
+    USS_READ,
+    listed,
+)
 from rosetta.zos_names import (
     batch_job_number,
     dataset_pattern,
@@ -102,14 +110,14 @@ from rosetta.zos_names import (
     same_batch_job,
 )
 
-# Closed tool vocabulary (ADR-0003 decision 2): the four reads, member_list, dataset_list and dataset_lines
-# as the amendments of ADR-0003 and ADR-0012 add them, the program reader (ADR-0030), the reader of Java classes (ADR-0031) and the call map (ADR-0033). Any other tool is a
-# new decision record.
+# Closed tool vocabulary (ADR-0003 decision 2): the three reads, member_list, dataset_list and dataset_lines
+# as the amendments of ADR-0003 and ADR-0012 add them, the program reader (ADR-0030), the reader of Java classes (ADR-0031), the call map (ADR-0033)
+# and the two for z/OS UNIX files (ADR-0035). Any other tool is a new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL
+    "dataset_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines", PROGRAM_TOOL, JAVA_TOOL, MAP_TOOL, *FILE_TOOLS
 )
 
-# ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
+# ADR-0012 D7: approved pilot subset.
 PILOT_APPROVED_TOOLS: tuple[str, ...] = ("dataset_read", "job_status", "jes_spool_read")
 DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
 # The member listing, the data set list and the search inside a data set (mcp/dataset_lines.py), proposed
@@ -150,11 +158,13 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 # Of a member that the program reader does not read (mcp/program_text.py).
 ProgramErrorCode = Literal["not_a_program", "program_not_whole", "program_too_large"]
 JavaErrorCode = Literal["not_java", "java_damaged", "java_too_large"]
+# Of a path of z/OS UNIX that is not what was asked for (mcp/uss_files.py).
+FileErrorCode = Literal["is_directory", "not_a_directory", "not_a_file", "file_not_text"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
     "not_in_code_page", "is_library", "not_on_spool", "not_cataloged", "not_asked",
-] | ProgramErrorCode | JavaErrorCode
+] | ProgramErrorCode | JavaErrorCode | FileErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
 LOGON_FAILED: Final = "logon_failed"
@@ -424,17 +434,15 @@ def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
-    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset, the listing tools and the
-    search inside a data set (non-empty)."""
+    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset, the listing tools, the
+    search inside a data set and the two for z/OS UNIX files (non-empty)."""
     items = _split_list(raw)
     if not items:
         raise ValueError("MCP_ENABLED_TOOLS must name at least one approved tool")
     enabled: list[str] = []
     seen: set[str] = set()
     for name in items:
-        if name == "uss_read":
-            raise ValueError("uss_read is not approved for the ADR-0012 pilot")
-        if name not in (*PILOT_APPROVED_TOOLS, *LISTING_TOOLS):
+        if name not in (*PILOT_APPROVED_TOOLS, *LISTING_TOOLS, *FILE_TOOLS):
             raise ValueError(f"tool is not in the approved pilot subset: {name}")
         if name not in seen:
             seen.add(name)
@@ -596,6 +604,12 @@ class FTPConfig:
         ):
             if kind in self.security_product_decides and any(lists):
                 raise ValueError(f"MCP_SECURITY_PRODUCT_DECIDES names {kind} while a list of them is set")
+        if files := [name for name in self.enabled_tools if name in FILE_TOOLS]:
+            if DATASETS not in self.security_product_decides:
+                raise ValueError(f"MCP_ENABLED_TOOLS names {listed(files)}, for which the security product alone must decide "
+                                 "(MCP_SECURITY_PRODUCT_DECIDES=datasets): no list of this bridge names a z/OS UNIX path")
+            if unknown := [page for page in self.unix_pages if ebcdic.table_of(page) is None]:
+                raise ValueError(f"MCP_ENABLED_TOOLS names {listed(files)}, and {unknown[0]} is no EBCDIC code page that this bridge can read")
         object.__setattr__(self, "refused_names", RefusedNames())
         check_form(DATASET_FORM_ENV, self.dataset_form, member=False)
         check_form(MEMBER_FORM_ENV, self.member_form, member=True)
@@ -615,6 +629,14 @@ class FTPConfig:
             return codecs.lookup(f"cp{int(number):03d}").name
         except LookupError:
             return "ascii"
+
+    @property
+    def unix_pages(self) -> tuple[str, ...]:
+        """The EBCDIC pages that a z/OS UNIX file may be in, in the order in which they are tried: the connection's own and
+        that of z/OS UNIX. An FTP connection names only the page of its answers, and IBM-424 goes with a Hebrew one."""
+        own = self.code_page if self.backend == ZOSMF else (
+            "IBM-424" if codecs.lookup(self.encoding).name in ("iso8859-8", "cp1255") else "")
+        return tuple(dict.fromkeys(filter(None, (own, ebcdic.UNIX_PAGE))))
 
 
 # One refused logon stops all further ones. A password that went out and whose answer was not recorded
@@ -1582,8 +1604,8 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
         elif name == JAVA_TOOL:
             if java_request.asked(args) is None:
                 raise _InvalidParamsError("no text of a Java class is asked for")
-        elif name == "uss_read":
-            raise _DeniedError("uss_read is not approved")
+        elif (name == USS_READ and zos_files.file_wanted(args) is None) or (name == USS_LIST and zos_files.directory_wanted(args) is None):
+            raise _InvalidParamsError("no z/OS UNIX path is asked for")
         if not all(zos_lines.can_occur(text, config.text_page) for text in args.get("find") or ()):
             return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
     except Exception as exc:  # noqa: BLE001
@@ -1597,8 +1619,8 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
     lists jobs and opens nothing. No list is about paths of z/OS UNIX. A call map asks for many names, and
     sends each through the limits itself (mcp/program_map.py)."""
-    if name == JAVA_TOOL:
-        return AskedName(args["path"], args["path"].rpartition("/")[0] or "/")
+    if name in (JAVA_TOOL, *FILE_TOOLS):  # each path has its own permission, and a list and a read need different ones
+        return AskedName(args["path"], f"{name} {args['path']}")
     if DATASETS in config.security_product_decides:
         if name in ("dataset_read", zos_lines.TOOL):
             dsn, member = parse_dataset_target(args["dataset"], args.get("member"))
@@ -1981,30 +2003,6 @@ def dataset_list(directory: DirectoryBackend, config: FTPConfig, pattern: str) -
         return _failure(exc)
 
 
-def uss_read(
-    backend: ZosBackend, path: str, *, config: FTPConfig | None = None
-) -> dict[str, Any]:
-    """Read a USS file through ``ZosBackend``. Kept for ADR-0003 continuity; unapproved for
-    the ADR-0012 pilot, so ``MCP_ENABLED_TOOLS`` refuses it."""
-    cfg = _resolve_config(backend, config)
-    clean = path.strip()
-    if not clean or ".." in clean.split("/"):
-        return _tool_error(INVALID_PARAMS, "path must be absolute without .. segments")
-    if not clean.startswith("/"):
-        return _tool_error(INVALID_PARAMS, "path must be absolute")
-    try:
-        read = backend.read_uss(clean, max_bytes=cfg.max_bytes)
-        raw = read.data
-        truncated = read.truncated
-        if len(raw) > cfg.max_bytes:
-            raw = raw[: cfg.max_bytes]
-            truncated = True
-        text = raw.decode(cfg.encoding, errors="replace")
-        return _tool_result(text, truncated, frame_tool="uss_read", frame_target=clean)
-    except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        return _failure(exc)
-
-
 def job_status(
     backend: ZosBackend,
     job_name: str | None = None,
@@ -2303,6 +2301,5 @@ __all__ = [
     "parse_zos_backend",
     "screen_member_rows",
     "screen_zos_text",
-    "uss_read",
     "validate_tool_policy",
 ]

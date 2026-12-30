@@ -22,7 +22,7 @@ from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.tools import TOOLS, Observation
 from rosetta.site_map import System
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST
 from rosetta.zos_names import split_system
 from rosetta.zos_systems import NAME_IT, NOT_LOOKED_FOR, TurnSystems, listed
 
@@ -35,7 +35,7 @@ NOT_ASKED: Final = "not_asked"
 NO_CONNECTION: Final = frozenset({"timeout", "logon_failed", "tls_error", "not_configured", "unauthorized"})
 # Codes of a thing that z/OS has and that cannot be read as it was asked for.
 NOT_READ_SO: Final = frozenset({"not_text", "is_library", "not_a_program", "program_not_whole", "program_too_large", "not_java", "java_damaged",
-                                "java_too_large"})
+                                "java_too_large", "is_directory", "not_a_directory", "not_a_file", "file_not_text"})
 # Names that one sentence of an answer gives; more are counted.
 NAMES_SAID_MAX: Final = 6
 AND_MORE: Final = "{count} more"
@@ -48,7 +48,7 @@ def missed(made: Observation) -> bool:
     if not isinstance(made, ZosObservation) or made.code in NOT_READ_SO:
         return False
     if made.has_content:
-        return JOBS_NONE_LINE in made.body if made.tool == "job_status" else isinstance(made, ZosRows) and not made.members
+        return JOBS_NONE_LINE in made.body if made.tool == "job_status" else isinstance(made, ZosRows) and not made.members and made.tool != USS_LIST  # a directory without entries is there
     return (made.tool, made.outcome, made.code) != ("jes_spool_read", "not_found", "not_found")
 
 

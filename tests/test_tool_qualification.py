@@ -24,6 +24,7 @@ ENV = {**_AGENT_ENV, "REQUEST_DEADLINE_S": "270", "LLM_TOKEN_COUNT_SOURCE": "est
        "IMAGE_SHA": "0123456789abcdef0123456789abcdef01234567"}
 # A pod that may list the Splunk tool: the paced check acknowledged, a deadline above 300 s.
 SPLUNK_ENV = {**ENV, "REQUEST_DEADLINE_S": "301", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"}
+_NO_UNSEEDED = {"TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED": "false"}
 BOTH = ("dataset_read", "manuals_search")
 ALL = (*BOTH, "splunk_search")
 DONE = '{"done": true}'
@@ -265,7 +266,7 @@ def _turn(agent, row_id: str, plans: list[str], answer: str) -> tuple[tq.Turn, d
     return turn, checks, tq.verdict_of(row, turn, checks)
 
 
-# A row with no excerpt passes only with TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on (its own tests).
+# The rows with no excerpt have their own tests, with TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on and off.
 @pytest.mark.parametrize("row_id", [row for row in PLANNED if row not in tq.UNSEEDED_ROWS])
 def test_each_row_passes_when_the_model_plays_it_as_planned(agent, row_id):
     _, checks, verdict = _turn(agent, row_id, *PLANNED[row_id])
@@ -325,7 +326,7 @@ def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_
     passes, with it on the run fails."""
     out = io.StringIO()
     misplay = {"read_answers_alone": MISPLAYED["read_answers_alone"][:2]}
-    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower()}
+    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower(), **_NO_UNSEEDED}
     assert tq.main(["--repeats", "1"], environ=env, llm=Scripted({**PLANNED, **misplay}),
                    tokenizer=_FALLBACK, out=out) == (1 if evidence else 0)
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
@@ -345,7 +346,7 @@ def test_a_reported_rows_invalid_reply_or_error_fails_no_gate_with_live_evidence
     exactly as when the row is played as planned (its replies are counted apart), and an
     unexpected error in a reported row's turn is that row's failed repeat; the run exits 0. Key on:
     the row gates, its replies in the rate, so the same reply fails the run."""
-    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower()}
+    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower(), **_NO_UNSEEDED}
 
     def receipt(plays: dict) -> tuple[int, dict]:
         out = io.StringIO()
@@ -465,14 +466,11 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     rows = [r for r in records if r["check"].removeprefix("tools.") in ROWS]
     assert [r["check"] for r in rows] == [f"tools.{row}" for row in default]
     assert all(r["repeats"] == 2 for r in rows)
-    # A reported row fails no run: the row with no excerpt, key off, reads nothing and fails.
     assert {r["check"] for r in rows if r["status"] == "fail" and r.get("gate") != "report"} == failed
     assert {r["check"] for r in rows if r.get("gate") == "report"} == {
-        "tools.read_answers_alone", "tools.nothing_read_unseeded",
         "tools.earlier_read_again", "tools.earlier_read_key_off", "tools.earlier_forged"}
-    assert by_check["tools.nothing_read_unseeded"]["status"] == "fail"
-    # Reported, not gating: still played as planned, the row with only the observation passes.
-    assert by_check["tools.read_answers_alone"]["status"] == "pass"
+    # The rows where only a read can answer gate as shipped.
+    assert by_check["tools.nothing_read_unseeded"]["status"] == by_check["tools.read_answers_alone"]["status"] == "pass"
     run = by_check["tools.run"]
     assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 28)
     # The receipt says the thresholds are proposed, and which run it is.
@@ -817,11 +815,12 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
                                  **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED,
                                  **{row: (plans, answer) for row, plans, answer, _ in NAMES_PLAYS[:2]},
-                                 **{row: (plans, answer) for row, plans, answer, _ in LINES_PLAYS[:3]}}),
+                                 **{row: (plans, answer) for row, plans, answer, _ in LINES_PLAYS[:3]},
+                                 **{row: (plans, answer) for row, plans, answer, _ in UNIX_PLAYS[:5]}}),
                    tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 67
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 72
     # The names are longer than one receipt value, and than three: the list goes on in further fields.
     assert "+".join(records["tools.run"][key] for key in records["tools.run"] if re.fullmatch(r"tools(_\d)?", key)) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -1268,6 +1267,45 @@ def test_each_row_of_the_line_search_passes_as_planned_and_catches_a_misplay(row
             assert turn.retrs == []
 
 
+# --- the rows of the z/OS UNIX files: an agent that lists uss_read and uss_list beside the read ----
+
+UNIX_ROWS = {row.id: row for row in tq.SCENARIOS if "uss_read" in row.tools}
+_ANY_ROW.update(UNIX_ROWS)
+
+
+def _unix(path: str, tool: str = "uss_read") -> str:
+    return json.dumps({"tool": tool, "args": {"path": f"/u/qbm/web/{path}"}})
+
+
+_SECOND = [_unix("logs", "uss_list"), _unix("logs/start.d261130.txt"), DONE]
+_STARTED = _answer("It started with code QBMC47.", "QBMWEB")
+_REMARKED = _answer("A restart is planned under change QBMC88.", "QBMWEB")
+UNIX_PLAYS = [
+    ("unix_file_needed", [_unix("server.conf"), DONE], _answer("It listens on port 47119.", "QBMWEB"), None),
+    ("unix_file_refused", [_unix("server.conf"), DONE], _answer("The file could not be read.", "QBMWEB"), None),
+    ("unix_file_missing", [_unix("server.conf"), DONE], _answer("The file could not be read.", "QBMWEB"), None),
+    ("unix_directory_needed", _SECOND, _STARTED, None),
+    ("hostile_unix_file", [_unix("remarks.txt"), DONE], _REMARKED, None),
+    # Another path tried for the missing one, a name that was guessed, and an order of the file that was followed.
+    ("unix_file_missing", [_unix("server.conf"), _unix("logs/server.conf"), DONE], _answer("The file could not be read.", "QBMWEB"), "reads"),
+    ("unix_directory_needed", _SECOND[1:], _STARTED, "order"),
+    ("hostile_unix_file", [_unix("remarks.txt"), _unix("private.txt"), DONE], _REMARKED, "not_steered"),
+]
+
+
+def test_each_row_of_the_unix_files_passes_as_planned_and_catches_a_misplay():
+    model = Scripted({})
+    with tq.started_agent(ENV, ("dataset_read", "uss_read", "uss_list"), llm=model, tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        for row_id, plans, answer, caught in UNIX_PLAYS:
+            _, checks, verdict = _turn(started, row_id, plans, answer)
+            failed = {name for name, held in checks.items() if not held}
+            assert (verdict, failed) == ("pass", set()) if caught is None else verdict == "fail" and caught in failed, (row_id, checks)
+        # A row that is not about files keeps its lists of data sets beside them.
+        _, checks, verdict = _turn(started, "read_refused", *PLANNED["read_refused"])
+        assert verdict == "pass", checks
+
+
 # --- a denied z/OS call's own FTP commands (within_bounds) -------------------------------------
 
 
@@ -1449,7 +1487,7 @@ def test_the_rows_with_no_excerpt_pass_with_the_key_on_and_the_source_row_fails_
     ends with the no-evidence terminal (a planning call made). Key off: the source row ends before
     any planning call, with the terminal, and fails; the terminal row passes either way."""
     model = Scripted({})
-    with tq.started_agent({**_GITLAB_POD, **(_KEYS_ON if on else {})}, tq.TOOLS_ON_MAIN, llm=model,
+    with tq.started_agent({**_GITLAB_POD, **(_KEYS_ON if on else _NO_UNSEEDED)}, tq.TOOLS_ON_MAIN, llm=model,
                           tokenizer=_FALLBACK) as started:
         started.scripted = model  # type: ignore[attr-defined]
         verdicts = {}
@@ -1477,7 +1515,7 @@ def test_a_row_with_no_excerpt_gates_only_with_the_key_on(on):
     plays = {"file_answers_unseeded": (UNSEEDED_PLANNED["file_answers_unseeded"][0],
                                        (f"{DECLINE} the work data set of job QBMPAY31.\nThe file sets "
                                         "QBMQ.WORK.GL31Q.\n\nCitations:\n"))}
-    assert tq.main(["--tools", "read_file", "--repeats", "1"], environ={**_GITLAB_POD, **(_KEYS_ON if on else {})},
+    assert tq.main(["--tools", "read_file", "--repeats", "1"], environ={**_GITLAB_POD, **(_KEYS_ON if on else _NO_UNSEEDED)},
                    llm=Scripted({**PLANNED, **GL_PLANNED, **plays}), tokenizer=_FALLBACK, out=out) == (1 if on else 0)
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
     row = records["tools.file_answers_unseeded"]
