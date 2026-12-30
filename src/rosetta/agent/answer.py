@@ -1491,12 +1491,12 @@ def _snap_window(
     return end if end > start else None
 
 
-def _requested_identifiers(query: str) -> re.Pattern[str] | None:
-    """Pattern for an entry heading naming a query identifier, anchored at a unit's first line
+def _requested_identifiers(query: str, more: Sequence[str] = ()) -> re.Pattern[str] | None:
+    """Pattern for an entry heading naming a query identifier or one of `more`, anchored at a unit's first line
     so incidental mentions never count. None when the query names none."""
     parsed = parse_query(query)
     ids = sorted(
-        {*parsed.message_ids, *parsed.members, *parsed.system_codes}, key=len, reverse=True
+        {*parsed.message_ids, *parsed.members, *parsed.system_codes, *more}, key=len, reverse=True
     )
     if not ids:
         return None
@@ -2146,6 +2146,7 @@ def _build_prompt(
     site_note: str = "",
     refusal: str = "",
     earlier_readings: str = "",
+    entries_asked: tuple[str, ...] = (),
     followed: Followed | None = None,
     compacted: CompactedChat | None = None,
     longer: LongerHistory | None = None,
@@ -2404,7 +2405,7 @@ def _build_prompt(
         system_message, rules = SYSTEM_PROMPT, system_content.removeprefix(SYSTEM_PROMPT).strip("\n")
 
     packed: list[PackedExcerpt] = []
-    requested = _requested_identifiers(search_text)
+    requested = _requested_identifiers(search_text, entries_asked)
 
     def counted(messages: list[ChatMessage]) -> int:
         """Whole-prompt count; an unconfirmed count adds back the long message's priced surplus."""
@@ -3578,6 +3579,7 @@ def build_chat_messages(
     site_note: str = "",
     refusal: str = "",
     earlier_readings: str = "",
+    entries_asked: tuple[str, ...] = (),
     followed: Followed | None = None,
     earlier_chat: str | None = None,
     plain: bool = False,
@@ -3645,6 +3647,7 @@ def build_chat_messages(
             site_note=site_note,
             refusal=refusal,
             earlier_readings=earlier_readings,
+            entries_asked=entries_asked,
             followed=followed,
             compacted=compacted,
             longer=longer,

@@ -568,6 +568,9 @@ class Settings(BaseSettings):
     # rule is answer_tools.run_tool_research's). Needs answer_observation_evidence_enabled, the
     # only wording that lets an answer rest on an observation alone. Off: every turn unchanged.
     tool_research_without_excerpts_enabled: bool = False
+    # The codes beside a failure that only a live read showed are looked up in the manuals after the reads
+    # (agent/codes_read.py), with the limits of the identifier lookups. Off: every turn unchanged.
+    tool_research_code_lookups_enabled: bool = False
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=900.0, allow_inf_nan=False)
     # Time kept for the one answer call after the stage: start-up counts it, and at run
     # time no wait of the stage runs into it (answer_tools.time_before_reserve).
