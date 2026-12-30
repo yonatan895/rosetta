@@ -190,6 +190,7 @@ def test_without_time_before_the_answer_reserve_the_answer_is_written_without_th
 
 @pytest.mark.parametrize(("on", "plan"), [(False, ()), (True, ('{"done": true}',))], ids=["key-off", "nothing-read"])
 def test_a_turn_with_the_key_off_or_without_a_read_is_as_before(looking, monkeypatch, on, plan):
+    monkeypatch.setattr(splunk_tool, "utc_now", lambda: "2026-12-28T02:20:00Z")  # the prompt and the answer state it
     shown = []
     for lookup_on in (on, False):
         monkeypatch.setattr(app_mod.settings, "tool_research_code_lookups_enabled", lookup_on)
