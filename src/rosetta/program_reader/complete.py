@@ -226,7 +226,7 @@ def answered(part: Part | None, one: str) -> dict[str, Any]:
     """The part as a reading process answers with it; without a text and a word on it when the place is not one of this text. `one`: the name of the
     section or method, if one alone was asked for."""
     if part is None:
-        return {"changed": True}
+        return {"text": "", "changed": True}
     return {"text": part.text, "said": part.said, "part": part.part, "one": one, "next": str(part.next) if part.next else "", "lacks": part.lacks}
 
 

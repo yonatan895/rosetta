@@ -760,7 +760,7 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     monkeypatch.setattr(bridge, "call_tool", lambda name, arguments, timeout_s=None: {
         "content": [{"type": "text", "text": f"OVERVIEW OF {arguments['member']}\n"}], "isError": False, "structuredContent": {
             "truncated": False, "complete": {"title": arguments["member"], "head": f"head {CANARY_DOC}", "text": texts[arguments["member"]], "language": "c",
-                                               "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd"}}})
+                                               "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd", "lacks": ""}}})
     recorded, prompts = [], []
     monkeypatch.setattr(app_mod, "feedback", type("Capture", (), {"submit": lambda _self, record: recorded.append(record)})())
     model = app_mod.llm
@@ -772,7 +772,7 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     frames = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: {")]
     final = next(f["choices"][0] for f in frames if f.get("choices") and f["choices"][0].get("finish_reason"))
     first, second = final.pop("complete_texts")
-    assert first == {"title": "QTSTA", "head": f"head {CANARY_DOC}", "text": texts["QTSTA"], "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd"}
+    assert first == {"title": "QTSTA", "head": f"head {CANARY_DOC}", "text": texts["QTSTA"], "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd", "lacks": ""}
     assert (second["title"], second["text"], second["goes_on"]) == ("QTSTB", "", "") and "400,000 characters together" in second["head"]
     assert within([Complete("a", "", "x" * 400_000)], Complete("b", "", "x"), "2-c4A0.0-0123abcd").goes_on == "2-c4A0.0-0123abcd"  # "continue" asks for it again
     assert [obs["outcome"] for obs in final["observations"]] == ["complete"] * 2

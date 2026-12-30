@@ -120,7 +120,16 @@ def test_function_comes_with_its_verdict_and_what_is_not_sure(client, where):
     status, a = client().ask(program(), **where)
     assert (status, a["functions_total"], a["engine"], a["profile"], a["mode_assumed"], a["base"]) == (200, 2, "e", "p", False, "2A300000")
     assert a["function"] == {"name": "main", "section": "CODE", "offset": "10", "length": 32, "verdict": "agrees", "why": "", "line": -1, "inputs": 7, "lines": [3, 4],
-                             "marks": ["half of r3"], "text": F[0][3], "same_name": 1}
+                             "marks": ["half of r3"], "marks_total": 1, "text": F[0][3], "from": 0, "chars": len(F[0][3]), "same_name": 1}
+
+
+def test_a_function_longer_than_an_answer_is_given_from_the_character_that_is_asked_for(client):
+    text = "".join(f"  step({n:07});\n" for n in range(30_000))
+    c, body = client(), program(functions=[["main", 0x10, 8, text, "agrees"]])
+    first, rest = (c.ask(body, function="main", **more)[1] for more in ({}, {"from": f"{service.ANSWER_CHARS:X}"}))
+    assert first["function"]["text"] + rest["function"]["text"] == text and (first["truncated"], rest["truncated"]) == (True, False)
+    assert [(a["function"]["from"], a["function"]["chars"]) for a in (first, rest)] == [(0, len(text)), (service.ANSWER_CHARS, len(text))]
+    assert [c.ask(body, **wrong)[0] for wrong in ({"from": "10"}, {"function": "main", "from": "-1"})] == [400, 400]
 
 
 def test_length_goes_to_the_end_of_the_last_piece_of_a_function(client):
@@ -333,7 +342,7 @@ def test_kubelet_hears_that_no_engine_can_be_had_any_more(client, monkeypatch, c
 def test_mode_and_entry_of_a_load_module_stand_in_a_directory_entry_before_it(client):
     # name 8, place 3, indicator with the halfwords of what follows; there: entry point at 15, attributes 19 with the mode in its last two bits
     seen, c = [], client()
-    c.service.answer = lambda data, place, wait, assumed: (seen.append((data, assumed)), (200, {}))[1]
+    c.service.answer = lambda data, place, wait, assumed, begin: (seen.append((data, assumed)), (200, {}))[1]
     for q in ({}, {"entry": "1A2B"}, {"entry": "1A2B", "amode": "64"}, {"amode": "any"}):
         c.ask(b"\x20rest", **q)
     c.ask(b"IEWPLMH", entry="1A2B", amode="64")  # a program object says it itself

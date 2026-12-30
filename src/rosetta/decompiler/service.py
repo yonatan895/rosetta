@@ -304,8 +304,10 @@ class Service:
         v = r.verdicts.get(i) or {"state": "not_checked", "why": why, "line": -1, "inputs": 0, "lines": [0, 0]}
         out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": max(a + n for a, n in body) - at,
                "verdict": v["state"], "why": v["why"], "line": v["line"], "inputs": v["inputs"], "lines": v["lines"], "marks": marks[:MARKS_MAX] if text else len(marks)}
+        if not text:
+            return out
         whole = r.texts[i] or ""
-        return {**out, "text": whole[begin:begin + ANSWER_CHARS], "from": begin, "chars": len(whole), "marks_total": len(marks), "same_name": sum(f[0] == name for f in r.functions)} if text else out
+        return {**out, "text": whole[begin:begin + ANSWER_CHARS], "from": begin, "chars": len(whole), "marks_total": len(marks), "same_name": sum(f[0] == name for f in r.functions)}
 
     def listed(self, r: Result, i: int | None, assumed: bool, begin: int = 0) -> tuple[int, dict[str, Any]]:
         order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])

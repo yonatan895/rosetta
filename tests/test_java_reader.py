@@ -7,6 +7,8 @@ import json
 import struct
 from typing import Any
 
+import hypothesis
+import hypothesis.strategies as st
 import pytest
 
 from rosetta import zos_systems
@@ -15,11 +17,13 @@ from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, complete_text, java_text, program_text, server
+from rosetta.program_reader.java import child as java_child
 from rosetta.program_reader.java import jar as jars
 from rosetta.program_reader.load_module import Refused
 from tests.java_classes import RUN, JavaClass, failing_class, jar, two
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
+from tests.test_program_reader import _read_here, _to_the_end, _unfolded
 
 PATH = "/usr/lpp/pay/PayRun.class"
 JAR = "/usr/lpp/pay/pay.jar"
@@ -121,14 +125,35 @@ def test_the_complete_text_of_a_class_has_all_of_each_method(data: bytes, asked:
 
 def test_the_parts_of_a_long_class_are_the_whole_of_it(monkeypatch) -> None:
     data = jar({"Long.class": _long()})
-    one_piece = _call(data, path=JAR, **{"class": "Long"}, complete="yes")[1]["structuredContent"]["complete"]["text"]
+
+    def ask(place: str, _first: bool) -> dict[str, str]:
+        return _call(data, path=JAR, **{"class": "Long"}, complete=place)[1]["structuredContent"]["complete"]
+
+    _, one_piece = _to_the_end(ask)
     monkeypatch.setattr(complete_text, "ROOM", 1500)
-    whole, place, parts = "", "yes", 0
-    while place:
-        complete = _call(data, path=JAR, **{"class": "Long"}, complete=place)[1]["structuredContent"]["complete"]
-        whole += (("\n" if ".0-" not in place else "\n\n") if parts else "") + complete["text"]
-        place, parts = complete["goes_on"], parts + 1
-    assert one_piece and whole == one_piece and parts > 3 and complete["part"] == f"part {parts} of {parts}"
+    parts, whole = _to_the_end(ask)
+    assert one_piece and whole == one_piece and len(parts) > 3 and parts[-1]["part"] == f"part {len(parts)} of {len(parts)}"
+
+
+@hypothesis.settings(max_examples=30, derandomize=True, database=None, deadline=None)
+@hypothesis.given(st.integers(1, 700), st.integers(0, 90), st.integers(1, 900), st.integers(1, 12), st.integers(9000, 20_000))
+def test_the_complete_text_of_any_class_cuts_no_switch_no_list_and_no_text(cases: int, ranges: int, long: int, methods: int, room: int) -> None:
+    """Each number of a switch, each range of an exception, each text and name to its end, in parts as in one piece."""
+    one = JavaClass("Any")
+    said, name = f"{'word ' * long}END", "n" * long + "END"
+    switch = b"\xaa\0\0\0" + b"".join(n.to_bytes(4, "big") for n in (16 + 4 * cases, 0, cases - 1, *(16 + 4 * cases,) * cases))
+    for number in range(methods):
+        code = switch + b"\x13" + one.text(said).to_bytes(2, "big") + b"\x57\xb1"
+        one.method(f"{name}{number}", "()V", code, ranges=[(n, len(code) - 1, len(code) - 1, 0) for n in range(ranges)])
+    order: dict[str, Any] = {"answer": java_child.answer, "cls": "Any", "method": "", "line": -1, "offset": -1}
+    (whole,), text = _to_the_end(_read_here(one.data(), **order))
+    flat = _unfolded(text)
+    assert whole["lacks"] == "" and flat.count(f'"{said}"') == methods and all(f"{name}{number}(" in flat for number in range(methods))
+    assert flat.count(f", {cases - 1} to " if cases > 1 else " 0 to ") >= methods and flat.count("every exception is handled at") == methods * ranges and " more" not in flat
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(complete_text, "ROOM", room)
+        parts, joined = _to_the_end(_read_here(one.data(), **order))
+    assert _unfolded(joined) == flat and not any(part["lacks"] for part in parts)
 
 
 @pytest.mark.parametrize(("asked", "goes_on"), [({"method": "run"}, "Instructions from {} to before {} of 201; ask with offset {} for"), ({}, "Rows {} to before {} of 44; ask with offset {} for")],

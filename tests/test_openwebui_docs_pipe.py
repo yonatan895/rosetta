@@ -3720,15 +3720,16 @@ def test_the_agents_cut_off_line_is_shown_as_answer_text_never_as_the_list(cited
 @pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut-in-the-text"])
 def test_the_complete_text_of_a_program_is_folded_and_never_sent_back(images_on, references_on, cut):
     """Each text tries to end its block or its fence, or to become markup; the head can hold a name of the program."""
-    texts = [{"title": "QTST.LOAD(A) function f<int>", "head": "It is not the source. ![x](http://example.invalid) " + "word " * 30 + "\nMissing: ```", "text": text, "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A.0-0123abcd"}
+    texts = [{"title": "QTST.LOAD(A) function f<int>", "head": "It is not the source. ![x](http://example.invalid) " + "word " * 30 + "\nMissing: ```", "text": text, "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A.0-0123abcd", "lacks": ""}
              for text in (*(hostile for _, hostile in enumerate(HOSTILE_READS)), "")]
     first = _image_turn(_image(PNG_URL))
+    texts[1]["lacks"] = "with something missing"
     frames = _reads_frames([{"index": 1, "text": "SCREEN"}], complete_texts=[*texts, {"title": "no text"}])
     answer, _ = run_pipe(FakeAgent(frames), messages=[first])
     blocks = answer[len("Answer." + SHOWN_LIST_A):answer.index(READS_OPEN)]
     assert answer.startswith("Answer." + SHOWN_LIST_A) and answer.endswith("SCREEN\n```\n</details>" + REFERENCE)
     assert re.findall("<[^>]*>", blocks) == ["<details>", "<summary>", "</summary>", "</details>"] * 3
-    assert blocks.count("<summary>Complete text of QTST.LOAD(A) function f int , part 1 of about 3. Write \"continue\" for the next part</summary>") == 2 and "of about 3: not shown</summary>" in blocks
+    assert blocks.count("<summary>Complete text of QTST.LOAD(A) function f int , part 1 of about 3. Write \"continue\" for the next part</summary>") == 1 == blocks.count("part 1 of about 3, with something missing. Write") and "of about 3: not shown</summary>" in blocks
     for one in texts[:2]:  # as Open WebUI decodes it, between fences that nothing in it closes
         fence = re.search(r"\n(`{3,})c\n" + re.escape(one["text"]) + r"\n\1\n", html.unescape(blocks))
         assert fence is not None and fence[1] not in one["text"]
@@ -3810,7 +3811,7 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
     from rosetta.agent import chat_compact
 
     monkeypatch.setattr(app_mod, "_zos_fields", lambda *_: {"complete_texts": [
-        {"title": "QTST.LOAD(A)", "head": "It is not the source.", "text": "int main(void) { return PROGRAMTEXT; }", "language": "c"}]})
+        {"title": "QTST.LOAD(A)", "head": "It is not the source.", "text": "int main(void) { return PROGRAMTEXT; }", "language": "c", "lacks": ""}]})
     llm = _summarising_llm(monkeypatch, COMPACT_AT)
     transport, bodies = _sent(real_agent[0])
     messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]

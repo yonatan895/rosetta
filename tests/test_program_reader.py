@@ -8,7 +8,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -16,6 +16,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx2
+import hypothesis
+import hypothesis.strategies as st
 import pytest
 
 from rosetta import zos_systems
@@ -36,9 +38,8 @@ from rosetta.mcp.backend import (
     UpstreamError,
 )
 from rosetta.mcp.refused_names import CALLER_MAX
-from rosetta.program_reader import child, links
+from rosetta.program_reader import bounds, child, complete, links
 from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
-from rosetta.program_reader.complete import CHARS_MAX
 from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.program_reader.load_module import read as read_module
@@ -1386,7 +1387,8 @@ def test_the_complete_text_of_a_program_stands_beside_an_answer_that_stays_as_it
     assert "complete" not in result["structuredContent"]
     text, result, backend = _call(data, **asked, complete="yes")
     complete = result["structuredContent"]["complete"]
-    assert text == alone and complete["language"] == "text" and "It is not the source" in complete["head"] and complete["head"].startswith("This is all of it: ") and complete["goes_on"] == ""
+    complete["text"] = _unfolded(complete["text"])
+    assert text == alone and complete["lacks"] == "" and complete["language"] == "text" and "It is not the source" in complete["head"] and complete["head"].startswith("This is all of it: ") and complete["goes_on"] == ""
     whole = Text(read_module(data))
     lines = [line for name in sections for line in whole.part(name, 0, 90_000)[0].splitlines() if "ask for the part" not in line]
     assert [line for line in lines if line not in complete["text"]] == [] and [name for name in re.findall(r"^Section (\w+), offsets", complete["text"], re.MULTILINE) if name not in sections] == []
@@ -1394,15 +1396,25 @@ def test_the_complete_text_of_a_program_stands_beside_an_answer_that_stays_as_it
     assert len([call for call in backend.calls if "stream" in str(call)]) == 1
 
 
+def _unfolded(text: str) -> str:
+    return text.replace(f"\n{complete_text.MORE}", "")
+
+
 def _all_parts(data: bytes, over: dict[str, Any] | None = None, **asked: str) -> tuple[list[dict[str, str]], str]:
     """The parts that a user gets who writes "continue" to the end, and all of them one below the other."""
-    parts, whole, place = [], "", "yes"
+    return _to_the_end(lambda place, first: _call(data, over=over or {}, **(asked if first else {}), complete=place)[1]["structuredContent"]["complete"])  # the place alone says what goes on
+
+
+def _to_the_end(ask: Callable[[str, bool], dict[str, str]]) -> tuple[list[dict[str, str]], str]:
+    parts: list[dict[str, str]] = []
+    whole, place = "", "yes"
     while place:
-        complete = _call(data, over=over or {}, **asked, complete=place)[1]["structuredContent"]["complete"]
-        assert len(complete["text"]) <= CHARS_MAX and len(parts) < 90
-        whole += (("\n" if ".0-" not in place else "\n\n") if parts else "") + complete["text"]
-        parts.append(complete)
-        place, asked = complete["goes_on"], {}  # the place alone says what goes on
+        one = ask(place, not parts)
+        assert len(one["text"]) <= complete.CHARS_MAX and len(parts) < 400
+        if one["text"]:
+            whole += (("\n" if ".0-" not in place else "\n\n") if whole else "") + one["text"]
+        parts.append(one)
+        place = one["goes_on"]
     return parts, whole
 
 
@@ -1418,29 +1430,35 @@ def test_the_parts_of_a_long_text_are_the_whole_of_it_and_none_is_kept(asked: di
         rooms.append(parts)
     if not asked:
         head = rooms[0][0]["head"]
-        assert head.startswith('This is part 1 of about ') and ': 1 of 4 sections, from QTST0 to QTST0, which goes on in the next part. Write "continue"' in head
-        assert "which began in the part before" in rooms[0][1]["head"] and rooms[0][-1]["head"].partition("\n")[0].endswith("It is the last part.")
+        assert head.startswith('This is part 1 of about ') and ': 1 of 4 sections, from QTST0 to QTST0, which goes on in the next part. Write "continue" for the next part.' in head
+        assert "which began in the part before" in rooms[0][1]["head"] and rooms[0][-1]["head"].partition("\n")[0].endswith("It is the last part. One below the other, the parts are the whole text.")
+        assert "One below" not in "".join(part["head"] for part in rooms[0][:-1])
         assert [answer for _, answer in program_text.KEPT._held.values() if "D1A40" in answer["text"]] == []
 
 
 def test_a_program_that_changed_between_two_parts_is_said_and_not_mixed(monkeypatch) -> None:
     monkeypatch.setattr(complete_text, "ROOM", 400)
     place = _call(failing_program(), complete="yes")[1]["structuredContent"]["complete"]["goes_on"]
-    for data, at, said in ((load_module({"QTSTMAIN": MAIN}), place, "it is not what the part before was made from"), (failing_program(), re.sub(r"p\w+\.", "pFF.", place), "this place does not stand in it")):
+    same = failing_program()
+    for data, at in ((load_module({"QTSTMAIN": MAIN}), place), (same, re.sub(r"p\w+\.", "pFF.", place)), (same, re.sub(r"\.\w+-", ".12-", place))):  # the last: what stands before the place is another text
         complete = _call(data, complete=at)[1]["structuredContent"]["complete"]
-        assert complete["text"] == complete["goes_on"] == "" and said in complete["head"]
+        assert complete["text"] == complete["goes_on"] == "" and "it is not what the part before was made from" in complete["head"]
 
 
-def _every_function(decompiler: SimpleNamespace, functions: list[dict[str, Any]], state: str = "done", **more: Any) -> None:
-    """A service that lists these functions and gives the one that holds an offset."""
+def _every_function(decompiler: SimpleNamespace, functions: list[dict[str, Any]], state: str = "done", older: bool = False, piece: int = 400_000, **more: Any) -> None:
+    """A service that lists these functions and gives the one that is asked for, `piece` characters at a time; an `older` one only the first of them."""
     def reply(query: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        if older and "from" in query:
+            return 400, {"error": "bad_request"}
         _, said = _c_answer()
         said.update({"functions_total": len(functions), "functions": [{key: value for key, value in f.items() if key != "text"} for f in functions], "state": state, **more})
-        if "offset" in query:
-            one = next(f for f in functions if f["offset"] == query["offset"])
+        if "offset" in query or "function" in query:
+            one = next(f for f in functions if query.get("offset", f["offset"]) == f["offset"] and query.get("function", f["name"]) == f["name"])
             if "status" in one:
                 return one["status"], {"error": "busy"}
-            said["function"] = {"same_name": 1, **one, "marks": []}
+            begin, whole = int(query.get("from", "0"), 16), one["text"] or ""
+            said["function"] = {"same_name": 1, **one, "marks": [], "text": whole[begin:begin + piece], **({} if older else {"from": begin, "chars": len(whole), "marks_total": 0})}
+            said["truncated"] = len(whole) > begin + piece
         return 200, said
 
     decompiler.reply = reply
@@ -1461,7 +1479,7 @@ def test_the_complete_c_has_every_function_in_order_with_its_check(decompiler: S
     assert first.endswith(text_of["0"].rstrip("\n")) and "\n  return \"PASSWORD=" in second and "ZQ7" not in complete["text"]
     assert "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored." in second.partition("*/")[0]
     assert third.startswith("/* third, 60 bytes from offset 60 on: the decompiler failed on it, so there is no C.") and complete["goes_on"] == ""
-    for said in ("This is all of it: 3 functions.", "It is not the source", "The decompiler is still checking this program"):
+    for said in ("This is not all of it. It has 3 functions, and missing is: the C of functions on which the decompiler failed (third (60)).", "It is not the source", "The decompiler is still checking this program"):
         assert said in complete["head"]
     # z/OS sent the program once, and the service was asked for the list and for each function that has C.
     assert [query.get("offset") for query, _ in decompiler.seen] == [None, "0", "4A"] and [query["wait"] for query, _ in decompiler.seen][1:] == ["0", "0"]
@@ -1501,6 +1519,122 @@ def test_the_complete_c_of_one_function_is_all_of_it(decompiler: SimpleNamespace
     complete = result["structuredContent"]["complete"]
     assert program_c.CUT in text and complete["text"].endswith(body.rstrip("\n")) and complete["head"].startswith("This is all of it: 1 functions.")
     assert complete["title"] == f"{LIBRARY}(QTSTPGM) function report, C made by a decompiler" and len(decompiler.seen) == 1
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["service", "older-service"])
+@pytest.mark.parametrize("asked", [{}, {"function": "f1"}], ids=["program", "function"])
+def test_a_function_longer_than_an_answer_of_the_service_is_there_to_its_end_or_that_is_said(asked: dict[str, str], older: bool, decompiler: SimpleNamespace) -> None:
+    long = "\n".join(f"  step({n:07});" for n in range(32_000))
+    _every_function(decompiler, [_function(name=f"f{n}", offset=f"{0x50 + n * 16:X}", text=text) for n, text in enumerate(("int a;", long, "int b;"))], older=older)
+    parts, whole = _all_parts(_C_PROGRAM, decompiler.over, show="c", **asked)
+    assert long[:399_000] in whole and (long in whole) != older and parts[-1]["head"].startswith(f"This is part {len(parts)} of {len(parts)}")
+    for part in parts:
+        assert bool(part["lacks"]) == older == ("Missing in it is: the C behind the first 400,000 characters, which the decompiler's older release does not give (f1 (60))" in part["head"])
+        assert ("the parts are the whole text" in part["head"]) == (not older and part is parts[-1])
+
+
+def _switch(routines: int, name: str = "x") -> bytes:
+    """STM; BALR 12,0; SLL 1,2; L 15,table(1); BR 15; so many routines, LA 2,n and BR 14; a routine's text of 8 characters each; the table."""
+    table = 16 + 6 * routines
+    table += -table % 4
+    code = bytes.fromhex(f"90ECD00C 05C0 89100002 58F1C{table - 6:03X} 07FF") + b"".join(bytes.fromhex(f"4120{n:04X} 07FE") for n in range(routines))
+    body = code.ljust(table, b"\0") + b"".join((16 + 6 * n).to_bytes(4, "big") for n in range(routines))
+    return load_module({"QTSTMAIN": body + ebcdic(name)}, addresses=tuple(range(table, table + 4 * routines, 4)))
+
+
+@pytest.mark.parametrize("routines", [60, 300])
+def test_a_branch_table_stands_in_the_complete_text_with_all_its_targets(routines: int) -> None:
+    complete = _call(_switch(routines), complete="yes")[1]["structuredContent"]["complete"]
+    table = next(line for line in _unfolded(complete["text"]).split("\n") if "goto by the table" in line)
+    assert re.findall(r"\+([0-9A-F]+) (L[0-9A-F]+)", table) == [(f"{4 * n:X}", f"L{16 + 6 * n:04X}") for n in range(routines)]
+    assert max(map(len, complete["text"].split("\n"))) <= complete_text.WIDTH and complete["head"].startswith("This is all of it: 1 sections.")
+
+
+_CONTAINED = enterprise_cobol(3, code="D2CC8020A00E", constants=ebcdic("".join(f"ROW {n:03} " for n in range(26))[:205]).hex())
+
+
+def _read_here(data: bytes, looks: dict[int, int] | None = None, answer: Callable[..., dict[str, Any]] = child.answer, **order: Any) -> Callable[[str, bool], dict[str, str]]:
+    """`_to_the_end` without another process. `looks`: for a request, how often it can look at the clock before its time is over."""
+    asked = 0
+
+    def ask(place: str, _first: bool) -> dict[str, str]:
+        nonlocal asked
+        left, asked = (looks or {}).get(asked, 1 << 30), asked + 1
+
+        def over(self: bounds.Complete, why: str) -> bool:
+            nonlocal left
+            left -= 1
+            self.stopped = self.stopped or (why if left < 0 else "")
+            return bool(self.stopped)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(bounds.Complete, "over", over)
+            begin = complete.wanted(place)
+            assert begin
+            return complete_text.of_reader("QTST", begin, data, lambda room, made_from: answer(
+                data, **order, seconds=100.0, room=room, begin=str(begin), made_from=made_from)).facts()
+
+    return ask
+
+
+_WHOLE = {"name": "QTSTPGM", "show": "whole", "section": "", "offset": None, "there": ""}
+
+
+def test_a_program_of_cobol_is_told_from_a_finished_reading_or_not_at_all() -> None:
+    (one,), whole = _to_the_end(_read_here(_CONTAINED, **_WHOLE))
+    assert _unfolded(whole).count("MOVE 'ROW 000 ROW 001 ") == 3 == _unfolded(whole).count("ROW 024 ROW 0' TO W+020(X205)") and one["lacks"] == ""
+    seen = set()
+    for looks in (0, 1, 5, 20, 60, 200, 1000, 5000):
+        parts, text = _to_the_end(_read_here(_CONTAINED, {0: looks}, **_WHOLE))
+        assert text == whole and (len(parts) == 1 or parts[0]["text"] == "" and "because the time of one read was over. Write \"continue\" to ask for it again." in parts[0]["head"])
+        seen.add(len(parts))
+    assert seen == {1, 2}
+
+
+@hypothesis.settings(max_examples=60, derandomize=True, database=None, deadline=None)
+@hypothesis.given(st.data())
+def test_the_parts_of_any_program_are_its_text_in_one_piece(data: st.DataObject) -> None:
+    """Assembler with long tables and texts, COBOL with contained programs and long lines, with little room and requests whose time is over."""
+    names = [f"{word}{n:03}" for n, word in enumerate(data.draw(st.lists(st.sampled_from(("ALPHA", "BRANCH", "LONG NAME OF A ROW", "PASSWORT")), min_size=1, max_size=60)))]
+    if data.draw(st.booleans()):
+        program = _switch(routines := data.draw(st.integers(2, 300)), " ".join(names))
+        facts = [f"+{4 * n:X} L{16 + 6 * n:04X}" for n in range(routines)] + names
+    else:
+        text = " ".join(names)[:205].ljust(3, "X")
+        program = enterprise_cobol(data.draw(st.integers(1, 3)), code=f"D2{len(text) - 1:02X}8020A00E", constants=ebcdic(text).hex())
+        facts = [text.rstrip()]
+    (one,), whole = _to_the_end(_read_here(program, **_WHOLE))
+    assert [fact for fact in facts if fact not in _unfolded(whole)] == [] and one["lacks"] == "" and " ..." not in whole.replace("L1, L2 ...", "")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(complete_text, "ROOM", data.draw(st.integers(4000, 9000)))
+        looks = data.draw(st.dictionaries(st.integers(0, 6), st.integers(0, 400), max_size=4))
+        parts, joined = _to_the_end(_read_here(program, looks, **_WHOLE))
+    assert _unfolded(joined) == _unfolded(whole) and not any(part["lacks"] for part in parts) and "part before, as it says" not in parts[-1]["head"]
+
+
+@hypothesis.settings(max_examples=30, derandomize=True, database=None, deadline=None)
+@hypothesis.given(st.lists(st.integers(0, 200), min_size=1, max_size=5), st.booleans(), st.integers(700, 4000), st.integers(300, 3000), st.sets(st.integers(1, 12)))
+def test_the_parts_of_any_c_are_every_function_or_say_which_is_not(lines: list[int], older: bool, room: int, piece: int, silent: set[int]) -> None:
+    texts = ["\n".join([f"void f{n}() {{", *(f"  f{n}_{line}();" for line in range(count)), "}"]) for n, count in enumerate(lines)]
+    service, asked = SimpleNamespace(), 0
+    _every_function(service, [_function(name=f"f{n}", offset=f"{n * 16:X}", text=text) for n, text in enumerate(texts)], older=older, piece=piece)
+
+    def ask(_config: Any, order: dict[str, Any], *_: Any, begin: int = 0, **__: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal asked
+        asked += 1
+        return (503, {}) if asked in silent else service.reply({"offset": f"{order['at']:X}", **({"from": f"{begin:X}"} if begin else {})})
+
+    order = program_c.Masked("QTST", {"member": "", "what": "", "makers": "", "sections": [], "hidden": [], "masked": False})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(program_c, "_ask", ask)
+        patch.setattr(program_c, "CHARS_MAX", room)
+        patch.setattr(program_c, "ONE_ANSWER", piece)
+        said = {**service.reply({})[1], "engine": "e", "profile": "p"}
+        parts, whole = _to_the_end(lambda place, _: program_c._complete(SimpleNamespace(), order, complete.wanted(place), said, 1e9, lambda: 0.0).facts())  # type: ignore[arg-type]
+    cut = [n for n, text in enumerate(texts) if older and len(text) > piece]
+    assert re.sub(r"^/\* f\d, .*\*/\n", "", whole, flags=re.MULTILINE) == "\n\n".join(text[:piece].rstrip("\n") if n in cut else text for n, text in enumerate(texts))
+    heads = " ".join(part["head"] for part in parts if part["text"])
+    assert [n for n in range(len(texts)) if re.search(rf"does not give \([^)]*(?:\([0-9A-F]+\), )*[^;]*f{n} ", heads)] == cut and bool(parts[-1]["lacks"]) == bool(cut)
 
 
 def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNamespace) -> None:
