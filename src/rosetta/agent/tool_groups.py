@@ -22,6 +22,13 @@ NOT_PERMITTED_NOTICE: Final = (
     "Live tools are not permitted for your account. This answer uses the documentation only."
 )
 
+# Opens the answer to a question for live state whose user may use a live tool that this process has not: a source did
+# not give its list when the agent started. Whoever may use none is told nothing, as above.
+NOT_AVAILABLE_NOTICE: Final = (
+    "The live tools are not available at the moment, so nothing was read live for this answer. "
+    "If this lasts, tell whoever operates Rosetta."
+)
+
 
 def refusal(settings: Settings, source: str, groups: Collection[str]) -> Refusal | None:
     """Why a user in `groups` may not use `source`, None when they may (always for the manuals)."""

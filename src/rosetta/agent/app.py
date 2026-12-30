@@ -209,7 +209,12 @@ from rosetta.agent.sse import (
     output_final_payload,
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
-from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
+from rosetta.agent.tool_groups import (
+    LIVE_SOURCES,
+    NOT_AVAILABLE_NOTICE,
+    NOT_PERMITTED_NOTICE,
+    refusal,
+)
 from rosetta.agent.tools import Observation
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
@@ -391,6 +396,8 @@ class _ToolEntry:
     keeps_selection: bool = False
     # The message asks for a round of an investigation, which its user could start at `high` alone.
     investigation_needs_high: bool = False
+    # The message asks for live state, and a tool that its user may use did not come when the agent started.
+    live_missing: bool = False
 
 
 _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
@@ -1296,6 +1303,16 @@ def _mode_catalogue(
 
 def _has_live_tool(names: Sequence[str]) -> bool:
     return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
+
+
+def _live_tool_missing(model: ServedModel | None, groups: frozenset[str]) -> bool:
+    """Whether the operator lists a live tool for this model and a source its user may use, and the start-up
+    catalogue is without it."""
+    own = _settings_of(model)
+    return any(
+        name not in tool_catalogue and source in LIVE_SOURCES and own.offers_tool(name)
+        and (settings.zowe_mcp_enabled or source != "zos") and refusal(settings, source, groups) is None
+        for name in settings.tool_research_tool_names() if (source := SOURCE_TOOLS.get(name, "")))
 
 
 def _turn_systems(
@@ -3321,7 +3338,8 @@ def level_tools(
     """The same decision for a turn at an answer level (docs/agent.md#answer-levels), which did not
     ask for live tools and is never refused for them. The proofs are those of the mode's entry: its
     secret with one audit tag, and a proven group for each source. Without them, without a stream
-    or with no live tool left the turn is an ordinary one, and the answer does not say so. The
+    or with no live tool left the turn is an ordinary one, and the answer does not say so; but it says
+    when a question for live state has no tool only because a source gave no list at the start. The
     question's words decide first whether the stage is worth its planning call: always for one that
     asks about the site or starts a round of an investigation, never for one that asks for
     documentation, and for any other above `low` or in a chat that already read a live source. Of a
@@ -3343,7 +3361,7 @@ def level_tools(
         return ordinary
     catalogue = _mode_catalogue(owner, offered, groups, tag)
     if not _has_live_tool(catalogue):
-        return ordinary
+        return replace(ordinary, live_missing=asked == "live" and _live_tool_missing(model, groups))
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
                       keeps_selection=asked == "open", investigation_needs_high=needs_high)
 
@@ -4335,6 +4353,8 @@ async def _chat_stream(
                 )
             if facts.tools.live_refused:
                 core_input.answer_notice = NOT_PERMITTED_NOTICE
+            if facts.tools.live_missing:
+                core_input.answer_notice = "\n\n".join(filter(None, (core_input.answer_notice, NOT_AVAILABLE_NOTICE)))
             return core_input
         finally:
             frames.put_nowait(_WORK_ENDED)

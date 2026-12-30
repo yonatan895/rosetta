@@ -5847,6 +5847,31 @@ def test_a_level_that_reads_nothing_answers_and_is_kept_as_an_ordinary_turn(
     assert 100 < left[0] < 125
 
 
+@pytest.mark.parametrize(("groups", "question", "says"), [
+    ([_SEARCHERS], "Which jobs failed today?", True),
+    ([_SEARCHERS], _DOCUMENTED, False), ([_SEARCHERS], _EITHER, False),
+    ([_OTHERS], "Which jobs failed today?", False), (None, "Which jobs failed today?", False),
+], ids=["live-state", "documentation", "unclear", "another-group", "no-statement"])
+def test_a_question_for_live_state_is_told_when_the_tools_did_not_come_at_start(splunking, monkeypatch, groups, question, says):
+    """The agent started before a source answered, so it offers no listed tool. The answer and its prompt are those
+    without live tools; one line in front says why nothing was read, to a user who may use a missing tool alone."""
+    _permit(monkeypatch, zos=_ZOS_READERS, splunk=_SEARCHERS)
+
+    def turn() -> tuple[str, list]:
+        res, prompts = _post_as(splunking, groups, _chat_payload(question, level="medium"))
+        return _shown(res, True)[0], prompts
+
+    monkeypatch.setattr(app_mod, "tool_catalogue", ())
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
+    without = turn()
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
+    text, prompts = turn()
+    line = ("The live tools are not available at the moment, so nothing was read live for this answer. "
+            "If this lasts, tell whoever operates Rosetta.\n\n")
+    assert (text, prompts) == (line * says + without[0], without[1])
+    assert splunking.splunk.queries == [] and splunking.plans == []
+
+
 def test_a_level_that_reads_is_a_live_turn_within_its_own_planning_steps(searching, monkeypatch):
     """The source is offered without an entry of its own; the turn states and keeps what it read as
     a tool-research turn does. Low plans twice at most, though the site allows six steps."""

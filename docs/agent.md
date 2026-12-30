@@ -1366,7 +1366,8 @@ This section says what the three entries in the model list of Open WebUI do. The
   the request asks for it.
 
 **Live sources** need no switch in the chat. With tool research on, the agent may read them when all of this is true, and answers from the
-manuals otherwise, without a word about it:
+manuals otherwise, without a word about it. One case is told: a user whose groups allow a source asks for live state, and the agent
+[has no tool of it](#what-a-turn-is-offered). A line in front then says that the live tools are not available at the moment.
 
 1. The request comes from the Pipe (secret and audit tag) and is a stream.
 2. The [groups of the user](#tool-groups) allow at least one live source.
