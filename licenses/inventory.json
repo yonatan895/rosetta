@@ -408,7 +408,7 @@
       "status": "approved"
     },
     {
-      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included; and maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception)",
+      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included; and maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception); and maintainer decision 2026-12-30, working session: \"I approve the license\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the list of trusted certificates made from that of Mozilla (MPL 2.0)",
       "bind": {
         "files": [
           {
@@ -425,7 +425,7 @@
       "class": "strong-copyleft",
       "decision": {
         "date": "2026-12-30",
-        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3); with the two parts of others in it that are under MPL 2.0 (Public Suffix List) and under GPL 3 with the GCC Runtime Library Exception 3.1 (libgcc, libstdc++)",
+        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3); with the two parts of others in it that are under MPL 2.0 (Public Suffix List) and under GPL 3 with the GCC Runtime Library Exception 3.1 (libgcc, libstdc++); and with the list of trusted certificates (lib/security/cacerts) under MPL 2.0",
         "owner": "yonatan895"
       },
       "distributed_by_repo": true,
@@ -4894,8 +4894,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception) (release scope digest bf3a4fbc: only the records of the decompiler image change, by the digest of its NOTICE and the declared licence of Java; no component is added or removed)",
-    "approved_digest": "bf3a4fbc0369d0fd542bed5d8a69d699e882a8c37f7b37982ef7e55237b711bb"
+    "approval_ref": "maintainer decision 2026-12-30, working session: \"I approve the license\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the list of trusted certificates made from that of Mozilla (MPL 2.0) (release scope digest 2a9fcc50: only the records of the decompiler image change, by the digest of its NOTICE and the declared licence of Java; no component is added or removed)",
+    "approved_digest": "2a9fcc50ad23b63d559e05d195d41ced8abefe6ad6a77dffe227428b505539b2"
   },
   "schema_version": 1
 }
