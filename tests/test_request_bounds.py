@@ -2587,8 +2587,9 @@ def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_retriev
             assert not checks.check_stream_steps("t", answered, checks.TOOL_FAILED_STEPS).ok
             assert checks.tool_turn_steps(answered) == checks.TOOL_TURN_STEPS
 
-            # A search that returns only what the turn already holds ends the stage itself:
-            # no second planning call, and the final frame's stop reason names the steps.
+            # Where an answer needs an excerpt, a search that returns only what the turn already holds ends
+            # the stage itself: no second planning call, and the final frame's stop reason names the steps.
+            env.setattr(app_mod.settings, "tool_research_without_excerpts_enabled", False)
             call, nothing_new = await ask(InstantSearch())
             fewer = checks.tool_turn_steps(nothing_new)
             assert fewer == checks.TOOL_STEPS_BY_STOP["no_new_hits"] != checks.TOOL_TURN_STEPS

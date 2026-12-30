@@ -610,7 +610,8 @@ def test_the_answers_prompt_explains_the_form_only_where_names_carry_a_system():
     def system(*targets):
         reads = [live_state.ZosObservation(target=target, outcome="complete", code=None, acquired_at="2026-12-23T10:00:00Z", body="X")
                  for target in targets]
-        return build_messages("q", [], settings=_settings(), zos=tuple(reads)).messages[0].content
+        settings = _settings(answer_observation_evidence_enabled=False)
+        return build_messages("q", [], settings=settings, zos=tuple(reads)).messages[0].content
 
     one = system("A.B") + live_state.SYSTEM_PROMPT_SYSTEMS_EXTENSION
     assert system("SYSA:A.B") == system("SYSA:A.B", "SYSA:A.C") == one
