@@ -123,6 +123,15 @@ explore and provide answers grounded in our data."
 explore). *Put off:* a line that tells the planner that no excerpt was found; its text needs the maintainer's approval,
 and the empty frame shows it already.
 
+#### Codes that a read showed
+
+With `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED` (accepted 2026-12-30, off) the codes that stand beside a failure in the reads, and whose entry no
+excerpt holds, are looked up by code after the loop, at most four, by a fixed rule and without a model. The first search cannot
+know them, and a planner that forgets one leaves its meaning to the model's memory.
+
+*Refused:* the site's data before the manuals for every question about the site. In two blind readings today's order gave the
+better answer more often.
+
 #### Earlier reads named to the planner (proposed)
 
 With `TOOL_RESEARCH_EARLIER_READS_ENABLED` a planning call also gets the names, outcomes and times of reads that the

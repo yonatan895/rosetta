@@ -5027,6 +5027,13 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-30 The codes of a live read are looked up, as a setting
+
+- `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED` (off): after the live reads the message and abend codes beside a failure are looked up in the manuals, so that
+  the answer can explain and cite them ([setting](deploy.md#codes-read)). Without it nothing changes.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-30 The tool qualification runs at a site with a systems file
 
 - With `ZOS_SYSTEMS_FILE` set, `qualify_tools.sh` refused every list with a z/OS tool (`catalogue_refused`) while a reader of programs was on,

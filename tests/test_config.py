@@ -444,6 +444,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
     "tool_research_without_excerpts_enabled": False,
+    "tool_research_code_lookups_enabled": False,
     "tool_research_splunk_url": None,
     "tool_research_splunk_secret": None,
     "tool_research_max_splunk_calls": 2,
