@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -72,6 +73,12 @@ _REFUSED = (" IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND\n IEF272I QTSTJOB TWO 
     ([("JESYSMSG", _step(" ICE113A 0 RECORD LENGTH", then=_REFUSED))], ["IEF212I", "ICE113A"]),
     ([("JESYSMSG", _step(" XYZ100I NOTED", code="0000", then=_REFUSED))], ["IEF212I"]),
     ([("JESYSMSG", _WELL), ("SYSOUT", _COPIED)], []),
+    # A step refused by a message that does not name it, or not the job: the bridge knows no reason. One skipped by a condition is no failure.
+    ([("JESYSMSG", _step(code="0000", then=_REFUSED.replace("QTSTJOB TWO", "QTSTJOB").replace("STEP/TWO     ", "STEP/        ")))], ["IEF212I"]),
+    ([("JESYSMSG", _step(code="0000", then=_REFUSED.replace("IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND", "IGD306I UNEXPECTED ERROR DURING IGGPRE00 PROCESSING")))],
+     ["IGD306I"]),
+    ([("JESYSMSG", _step(" IEC161I 056-084,QTSTJOB,GO,IN,,,A.B", code="0000", then=_REFUSED.replace(
+        "IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND", "IEF202I QTSTJOB TWO - STEP WAS NOT RUN BECAUSE OF CONDITION CODES")))], []),
     # Its log does not show the end, so nobody knows; and one log that tells a failure outweighs the other.
     ([("JESYSMSG", _WELL[: _WELL.index(" IEF033I")])], ["IEC161I"]),
     ([("JESYSMSG", _WELL), ("JESMSGLG", f"{_CLOCK}IEF453I QTSTJOB - JOB FAILED - JCL ERROR\n")], ["IEC161I", "IEF453I"]),
@@ -84,11 +91,18 @@ _REFUSED = (" IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND\n IEF272I QTSTJOB TWO 
     ([("SYSOUT", "STARTED\nCEE3207S The system detected a data exception (System Completion Code=0C7).\nNO IEC141I HERE\n"),
       ("JESYSMSG", _step(" ICE113A 0 RECORD LENGTH"))], ["0C7", "ICE113A", "CEE3207S"]),
     ([("SYSOUT", "SYSTEM COMPLETION CODE=000  REASON CODE=00000001\n")], []),
-], ids=["steps", "cancelled", "language-environment", "own-code", "of-the-failed-step", "refused-step", "refused-alone", "ended-well", "end-not-shown", "logs-differ",
+], ids=["steps", "cancelled", "language-environment", "own-code", "of-the-failed-step", "refused-step", "refused-alone", "ended-well", "step-without-a-name-refused", "refused-without-the-job", "skipped-by-a-condition", "end-not-shown", "logs-differ",
         "dump-in-a-job-that-ended-well", "course-of-a-job", "jcl", "jes3", "program-output", "dump-of-a-user-code"])
 def test_what_stands_beside_a_failure_is_looked_up_and_what_every_job_says_is_not(reads, codes):
     made = [_spool(ddname, text) for ddname, text in reads]
     assert all(one.has_content for one in made) and [one.value for one in codes_read(made, _none)] == codes
+
+
+def test_steps_that_are_only_counted_as_not_executed_prove_no_good_end():
+    log = _spool("JESYSMSG", _WELL)
+    counted = "Steps not listed here for lack of room: 3 not executed, 4 with return code 0000.\n"
+    cut = replace(log, stated=log.stated.replace("This rests on", f"{counted}This rests on"))
+    assert counted in cut.stated and [[one.value for one in codes_read([one], _none)] for one in (log, cut)] == [[], ["IEC161I"]]
 
 
 @pytest.mark.parametrize(("listed", "codes"), [

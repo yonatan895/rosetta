@@ -37,10 +37,11 @@ _DUMP = re.compile(r"\bSYSTEM COMPLETION CODE\s?=\s?S?([0-9A-F]{3})\b()", re.IGN
 _LISTED = re.compile(rf"\bABEND[= ]?{_CODE}")
 _ROW = re.compile(rf'"abend_code":\s?"{_CODE}')
 _LINE_NUMBER = re.compile(r"^[0-9]+[:-] ")
-# How the bridge says that a job is over and that a step, or the job, ended with 0000; and each of its words for anything else.
+# How the bridge says that a job is over and that a step, or the job, ended with 0000; and each of its words for anything else. A step that was
+# not executed, without a condition as the reason, can have been refused by a message that does not name it.
 _OVER_WITH_ZERO = re.compile(r": return code 0000$.*, up to the end of the job\.$|^The job: ENDED - RC=0000 \(.*, up to the end of the job\.$", re.MULTILINE | re.DOTALL)
-_NOT_WELL = re.compile(r": (?:return code (?!0000$)|(?:cancelled, )?abend|refused before|ended, no|began, no)|\(not certain\)|^The job: (?!ENDED - RC=0000 )|"
-                       r"[0-9] with (?:an abend|another return code)", re.MULTILINE)
+_NOT_WELL = re.compile(r": (?:return code (?!0000$)|(?:cancelled, )?abend|refused before|ended, no|began, no|not executed$)|\(not certain\)|^The job: (?!ENDED - RC=0000 )|"
+                       r"[0-9] (?:with (?:an abend|another return code)|not executed)", re.MULTILINE)
 _JOB = re.compile(BATCH_JOB_ID)
 _LISTED_WELL = re.compile(rf"^\S+ ({BATCH_JOB_ID}) \S+ RC=0+$", re.MULTILINE)
 # Before a message stands what `zos_joblog.BEFORE` says, the number of the statement for one on JCL, or the sign of a program's own.
