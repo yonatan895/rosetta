@@ -87,7 +87,7 @@ class Read:
     """A read that a tool may ask for: `must` and `may` name its arguments, `one_of` those of which at least one is given, `forms`
     those with a form of their own (_FORMS). `rows`: the columns, None where a search names them; the words that one can hold
     stand between "|". `never_empty`: without a row it is the reply for "not there". `never_whole`: it brings the best, not all.
-    `empty_is_cut`: that it found nothing proves nothing."""
+    `empty_is_cut`: that it found nothing proves nothing. `about`: what the names of its fields do not say."""
 
     must: tuple[str, ...]
     may: tuple[str, ...] = ()
@@ -101,6 +101,7 @@ class Read:
     forms: Mapping[str, str] = field(default_factory=dict)
     on_system: bool = True  # it takes `system`
     most: int = READS_MAX  # of one call
+    about: str = ""
 
     @property
     def optional(self) -> tuple[str, ...]:
@@ -115,6 +116,7 @@ class Read:
         return (self.content, *self.others)
 
 
+_PAGES: Final = "Not whole while next is a number, nor where the list ends at GitLab's last page that can be asked for (next: None)."
 READS: Final[Mapping[str, Read]] = {
     "dataset_read": Read(("dataset",), lines=True),
     "dataset_lines": Read(("dataset",), one_of=("find", "from_line"), rows={"number": "whole", "text": "text", "hit": "flag"}, others={"last": "whole"}),
@@ -130,7 +132,8 @@ READS: Final[Mapping[str, Read]] = {
                      forms={"path": "uss_path"}),
     "uss_list": Read(("path",), rows={"name": "text", "kind": "file|directory|link|pipe|device|socket|other", "size": "whole?", "target": "text"},
                      forms={"path": "uss_path"}),
-    # Who calls whom. `why` is "" where the program `to` was read too, so that its own calls are rows.
+    # Who calls whom. `why` is "" where the program `to` was read too, so that its own calls are rows. Of a call inside the same module
+    # `to` is that program itself, `name` the place in it. A program that a launcher starts is a row of the step with EXEC.
     "zos_program_map": Read((), ("step", "member", "libraries"), ("job", "library"), rows={
         "program": "text", "library": "text", "how": "EXEC|CALL|LINK|XCTL|LOAD|ATTACH|CICS LINK|CICS XCTL|CICS LOAD", "name": "text", "to": "text",
         "to_library": "text", "certain": "flag", "why": "|no_name|run_time|not_found|not_searched|other_library|exec|not_readable|refused|wrong_kind|"
@@ -138,9 +141,10 @@ READS: Final[Mapping[str, Read]] = {
                             forms={"job": "mvs_member", "step": "step", "library": "mvs_dataset", "member": "mvs_name"}, most=2),  # each opens up to 20 programs
     "read_file": Read(("project", "file_path"), ("ref",), lines=True, on_system=False,
                       forms={"project": "gitlab_project", "file_path": "gitlab_path", "ref": "ref"}),
-    "list_repository_tree": Read(("project",), ("path", "ref", "start"), rows={"path": "text", "type": "blob|tree|commit"}, others={"next": "whole?"},
+    "list_repository_tree": Read(("project",), ("path", "ref", "start"), rows={"path": "text", "type": "blob|tree|commit"}, others={"next": "whole?"}, about=_PAGES,
                                  never_empty=True, on_system=False, forms={"project": "gitlab_project", "path": "gitlab_path", "ref": "ref"}),
-    "search_code": Read(("project", "query"), ("ref", "start"), rows={"path": "text", "line": "whole", "text": "text"}, others={"next": "whole?"},
+    "search_code": Read(("project", "query"), ("ref", "start"), rows={"path": "text", "first_line": "whole", "text": "text"}, others={"next": "whole?"},
+                        about="text: some lines around the match; first_line: the number of the first of them; which of them matches is not said. " + _PAGES,
                         on_system=False, forms={"project": "gitlab_project", "query": "query", "ref": "ref"}),
     "manuals_search": Read(("query",), rows={"document": "text", "page": "text", "heading": "text", "text": "text"}, never_empty=True, never_whole=True,
                            on_system=False, forms={"query": "query"}),
@@ -287,7 +291,7 @@ def target_of(name: str, given: Mapping[str, Any]) -> str:
     """The read as a sentence names it."""
     its = [given[key] for key in ("project", "dataset", "pattern", "library", "member", "job", "step", "job_id", "job_name", "template", "form", "source",
                                   "sources", "path", "file_path", "query") if key in given]
-    return f"{name} of {' '.join(', '.join(one) if isinstance(one, list) else str(one) for one in its)}"
+    return f"{name} of {' '.join(', '.join(map(str, one)) if isinstance(one, list) else str(one) for one in its)}"
 
 
 def not_read(name: str, given: Mapping[str, Any], its: Mapping[str, Any]) -> str:
@@ -335,6 +339,8 @@ def answer_problem(name: str, answer: object) -> str:
         return f"{name} without a row is ok: false with why: not_readable, for there is one reply for not found and not permitted"
     if answer["whole"] and (read.never_whole or read.empty_is_cut and not content):
         return f"{name} {'brings the best and never all' if read.never_whole else 'without a row proves nothing'}: write whole: false"
+    if answer["whole"] and answer.get("next") is not None:
+        return f"{name} goes on at next: write whole: false"
     for row in content:
         if read.lines:
             good = isinstance(row, str)
@@ -669,6 +675,8 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
     elif ok:
         gives = form.fields(entry["gives"], "gives", read.fields)
         answer.update({key: form.value(gives[key], key, kind) for key, kind in read.others.items() if key in gives})
+        if "whole" not in entry and answer.get("next") is not None:
+            answer["whole"] = False
         if read.content in gives:
             rows = form.many(gives[read.content], read.content, 0, 10**6)
             answer[read.content] = [form.text(row, "a line") if read.lines else _row(form, row, read) for row in rows]

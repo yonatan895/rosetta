@@ -96,7 +96,7 @@ def new(name: str, project: Path) -> int:
     table = "\n".join(
         f"#   {read}({', '.join([*its.must, *(one + '?' for one in its.optional)])}): "
         + (f"{its.content}, texts" if its.lines else f"{its.content} with {', '.join(its.rows)}" if its.rows else f"{its.content} with the columns of the search")
-        + (f"; {', '.join(its.others)}" if its.others else "") for read, its in contract.READS.items())
+        + (f"; {', '.join(its.others)}" if its.others else "") + (f"\n#     {its.about}" if its.about else "") for read, its in contract.READS.items())
     folder = project / name
     try:
         folder.mkdir()

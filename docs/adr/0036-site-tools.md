@@ -167,14 +167,19 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 | `job_status` | `job_id`, or `job_name` and `owner`? | `rows`, as z/OS lists them: `job_name`, `job_id`, `status` (`INPUT`, `HELD`, `ACTIVE`, `OUTPUT`, `UNKNOWN`), `completion` (`RC=0004`, `ABEND=0C7`, else as listed; `""`: none). No date or order: the last run cannot be told |
 | `jes_spool_read` | `job_id`, `ddname` (`JESMSGLG`, `JESYSMSG`) | `lines`: of a long log the first and the last; `gap`: how many stand before the part left out (`None`: nothing is) |
 | `splunk_search` | `template`, `parameters`: its own, with `earliest`, `latest` (`-4h`, `-1d@d`, `now`), `rows`?; of an SMF search `days` instead | `rows`: the columns of the template's search, as texts. At the row limit (at most 200) or 64 KB not `whole` |
-| `splunk_explore` | `form` (`rows`, `top`, `over_time`, `seen`, `compare`, `around`) and the parts it takes in the [general search](0015-splunk-gateway-over-splunk-mcp.md) | `rows`: the columns of the search, as texts. Without a row, or with events left out, not `whole` |
+| `splunk_explore` | `form` (`rows`, `top`, `over_time`, `seen`, `compare`, `around`) and the parts it takes in the [general search](0015-splunk-gateway-over-splunk-mcp.md) | `rows`: the columns of the search, as texts. Without a row, at its row limit or with events left out, not `whole` |
 | `uss_read` | `path`, `from_line`? | `rows`: `number`, `text`; `last`: go on at `last + 1`; `code_page`. Not `whole` before the end of the file |
 | `uss_list` | `path` | `rows`: `name`, `kind` (`file`, `directory`, `link`, `pipe`, `device`, `socket`, `other`), `size` (or `None`), `target` of a link. No date: FTP gives recent ones without a year. Over FTP not `whole` when no hidden name is shown |
-| `zos_program_map` | `job` (`A.B.JCL(X1)`) and `step`, or `library`, `member` and `libraries`? (1 to 8 to search) | `rows`, one a call: `program` and its `library` (`""`: the step itself), `how` (`EXEC`, `CALL`, `LINK`, `CICS LINK` …), `name` as called, `to` and `to_library` as found, `certain`, `why` (`""`: `to` was read too, its calls are rows; else why not) |
+| `zos_program_map` | `job` (`A.B.JCL(X1)`) and `step`, or `library`, `member` and `libraries`? (1 to 8 to search) | `rows`, one a call: `program` and its `library` (`""`: the step itself), `how` (`EXEC`, `CALL`, `LINK`, `CICS LINK` …), `name` as called, `to` and `to_library` as found, `certain`, `why` (`""`: `to` was read too, its calls are rows; else why not). [More](#rows-of-a-map) |
 | `read_file` | `project`, `file_path`, `ref`? | `lines`. Of a long file the beginning, not `whole` |
-| `list_repository_tree` | `project`, `path`?, `ref`?, `start`? | `rows` of one directory: `path`, `type` (`blob`, `tree`, `commit`); `next`: the `start` that goes on, or `None` |
-| `search_code` | `project`, `query`, `ref`?, `start`? | `rows`: `path`, `line`, `text`; `next` |
+| `list_repository_tree` | `project`, `path`?, `ref`?, `start`? | `rows` of one directory: `path`, `type` (`blob`, `tree`, `commit`); `next`: the `start` that goes on, or `None`. [Not `whole`](#pages) while `next` is a number |
+| `search_code` | `project`, `query`, `ref`?, `start`? | `rows`: `path`, `text` (some lines around the match), `first_line` (the number of the first of them; which of them matches is not said); `next`. [Not `whole`](#pages) while `next` is a number |
 | `manuals_search` | `query` | `rows`: `document`, `page`, `heading`, `text`. The best passages, so never `whole` |
+
+<a id="pages"></a>**Pages.** `list_repository_tree` and `search_code` are not `whole` while `next` is a number, nor where the list ends at the last page that the gateway asks for: there `next` is `None`.
+A case that gives a number and says nothing of `whole` reads as not `whole`.
+
+<a id="rows-of-a-map"></a>**Rows of a map.** Of a call inside the same module `to` is that program itself and `name` the place in it. A program that a launcher such as IKJEFT01 starts is a row of the step with `EXEC`.
 
 Every read of z/OS and `splunk_search` also take `system`; without it, the system of the question. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
 same in every run, in UTC; z/OS times are local.

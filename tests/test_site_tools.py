@@ -219,9 +219,9 @@ LATER = {
     "read_file": ({"project": "g/p", "file_path": "jcl/PAY.jcl", "ref": "fix/a"}, {"lines": ["a"]},
                   {"project": ("p", "project of read_file is the path of a GitLab project"), "file_path": ("a/../b", "file_path of read_file is"),
                    "ref": ("a..b", "ref of read_file is a branch"), "system": ("SYS1", "read_file has no argument system")}, ""),
-    "list_repository_tree": ({"project": "g/p", "path": "jcl", "start": 20}, {"rows": [{"path": "jcl/PAY.jcl", "type": "blob"}], "next": 40},
+    "list_repository_tree": ({"project": "g/p", "path": "jcl", "start": 20}, {"rows": [{"path": "jcl/PAY.jcl", "type": "blob"}], "next": None},
                              {"path": ("/jcl", "path of list_repository_tree is a path in a GitLab project"), "start": (-1, "start of list_repository_tree is")}, NO_ROW),
-    "search_code": ({"project": "g/p", "query": "CALL 'PAY'"}, {"rows": [{"path": "a.cbl", "line": 9, "text": "CALL 'PAY'"}], "next": None},
+    "search_code": ({"project": "g/p", "query": "CALL 'PAY'"}, {"rows": [{"path": "a.cbl", "first_line": 9, "text": "MOVE 1 TO N\nCALL 'PAY'"}], "next": None},
                     {"query": (" a", "query of search_code is 2 to 200 printable characters")}, ""),
     "manuals_search": ({"query": "IEF450I"}, {"rows": [{"document": "Messages", "page": "12", "heading": "IEF450I", "text": "The step"}]},
                        {"query": ("a" * 201, "query of manuals_search is 2 to 200"), "system": ("SYS1", "manuals_search has no argument system")}, NO_ROW),
@@ -261,6 +261,24 @@ def test_a_read_has_its_arguments_its_fields_and_no_failed_or_empty_cut_answer(n
     cut = {"ok": True, "why": "", "whole": False, **nothing}
     assert outcome(f"str(a.{content})", **cut)["ended"].startswith(f"{name} of ")
     assert outcome(f"str((a.whole, a.{content}))", **cut) == {"text": "(False, [])"}
+
+
+@pytest.mark.parametrize("name", ["list_repository_tree", "search_code"])
+def test_a_page_with_more_behind_it_is_not_whole(name):
+    given, gives, *_ = LATER[name]
+    page = {"read": name, "arguments": given, "gives": {**gives, "next": 40}}
+    told = f"{name} goes on at next: write whole: false"
+    assert told in _said({**FORM, "reads": [name]}, cases=[{**CASE, "reads": [{**page, "whole": True}]}])[0]
+    code = f"def run(reads):\n    a = reads.{name}(**{given!r})\n    return 'all' if a.whole else 'a part'"
+    for its, says in ((page, "a part"), ({**page, "gives": gives}, "all"), ({**page, "gives": gives, "whole": False}, "a part")):  # the last page there is
+        verdict = runs.judge(files("site_a", code, [name], {}, [{"arguments": {}, "reads": [its], "must_hold": [says]}]))
+        assert verdict["passed"], (verdict["problems"], verdict["cases"])
+
+
+def test_a_source_that_is_no_text_does_not_break_the_sentence_that_names_the_read():
+    given = {"form": "around", "sources": [1, "steps"]}
+    assert contract.request_problem("splunk_explore", given) == ""
+    assert contract.target_of("splunk_explore", given) == "splunk_explore of around 1, steps"
 
 
 def test_a_call_may_ask_for_two_call_maps():

@@ -123,7 +123,10 @@ def run(reads, job, step, project):
     found = reads.zos_program_map(job=job, step=step)
     names = list(dict.fromkeys(row["to"] for row in found.rows if not row["why"]))
     places = reads.several([("search_code", {"project": project, "query": "PROGRAM-ID. " + name}) for name in names[:11]])
-    out = [f"{name}: {place.rows[0]['path'] if place.rows else 'no source found'}" for name, place in zip(names, places)]
+    out = []
+    for name, place in zip(names, places):
+        at = [f"{row['path']} line {n}" for row in place.rows for n, line in enumerate(row["text"].split("\n"), row["first_line"]) if name in line]
+        out.append(f"{name}: {at[0] if at else 'no source found'}")
     out += [f"{name}: not looked for" for name in names[11:]]
     out += [f"{row['name'] or 'a name in a field'}, called by {row['program']}: {row['why']}" for row in found.rows if row["why"]]
     return "\n".join(out + ([] if found.whole else ["Calls can be missing: the map is not whole."]))
@@ -135,9 +138,9 @@ def run(reads, job, step, project):
                 ("", "", "EXEC", "PAYRUN", "PAYMAIN", True, ""), ("PAYMAIN", "A.B.LOAD", "CALL", "PAYCALC", "PAYCALC", True, ""),
                 ("PAYCALC", "A.B.LOAD", "LINK", "", "", False, "no_name"))]),
         _read("search_code", {"project": "pay/batch", "query": "PROGRAM-ID. PAYMAIN"}, next=None, rows=[
-            {"path": "cobol/PAYMAIN.cbl", "line": 2, "text": "       PROGRAM-ID. PAYMAIN."}]),
+            {"path": "cobol/PAYMAIN.cbl", "first_line": 41, "text": "      *\n       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PAYMAIN.\n"}]),
         _read("search_code", {"project": "pay/batch", "query": "PROGRAM-ID. PAYCALC"}, next=None, rows=[]),
-    ], "PAYMAIN: cobol/PAYMAIN.cbl", "PAYCALC: no source found", "a name in a field, called by PAYCALC: no_name", "Calls can be missing")])
+    ], "PAYMAIN: cobol/PAYMAIN.cbl line 43", "PAYCALC: no source found", "a name in a field, called by PAYCALC: no_name", "Calls can be missing")])
 
 _DEPLOYED = files("site_deployed", r"""
 def run(reads, member, project, path):
