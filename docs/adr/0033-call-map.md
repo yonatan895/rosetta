@@ -3,7 +3,7 @@
 - **Status:** proposed 2026-12-27, with the texts for the model and the limits; the direction was accepted that day. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and uses the process and the rules of [ADR-0030](0030-program-reader.md). **No real z/OS system has answered it;** stand-ins did.
   Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it can start at a step of a job (decision 7), and a transfer that failed closes only its library (decision 3).
-  Amended 2026-12-30: a map is also drawn (decision 8). The maintainer: "I would like to auto-generate mermaid charts for code exploration tasks", and after a trial, asked
+- **Amended 2026-12-30:** a map is also drawn (decision 8). The maintainer: "I would like to auto-generate mermaid charts for code exploration tasks", and after a trial, asked
   whether to build it for job steps and program calls, shown automatically with every call map: "Yes, build it". The rules of decision 8 are proposed.
 - **Context:** A program that failed, or that must be understood, calls others. With `zos_program_text` the model reads them one by one, a step of its turn and a session for each,
   and nobody sees who calls whom.
