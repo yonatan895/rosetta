@@ -5072,3 +5072,10 @@ Nothing is removed from the extension surface.
   [limit of refused names](deploy.md#zos-no-lists) allows. Now each refused path counts. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 A call map is also shown as a chart
+
+- With [call maps](deploy.md#program-map) on (`ZOS_READ_PROGRAM_MAP=true`, or `program_map: true` in the systems file, beside the program reader), each answer that used one has
+  [a chart](agent.md#call-charts) folded below it. Rosetta draws it, not the model. A chart that does not show everything says "NOT COMPLETE" and why. Nothing else to set.
+
+Nothing is removed from the extension surface.
