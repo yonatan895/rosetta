@@ -1,7 +1,8 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
-- **Status:** proposed 2026-12-30, revised after two reviews. Nothing is built. The maintainer: "It should allow them to extend the product in useful ways, but never break the core product".
-  For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
+- **Status:** accepted 2026-12-30 by the maintainer, with drafts sent by a personal key and a writing model that sees its author's data: "It should allow them to extend the product in useful ways, but never break the core product".
+  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Step 1 is built. Nothing is switched on: no
+  agent, chart or prompt knows of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
 - **Unproven:** everything on a real cluster, z/OS system or model. *Tried* means throwaway code in a locked container, with made-up reads.
 - **Context:** A site's models know its data. A new tool needs a release.
 - **Decision:** A site's tool is a folder in its own GitLab. Its code is a pure function: it asks for reads that Rosetta has, and makes one text of them. The agent makes the reads, with the
@@ -20,7 +21,7 @@
 
 ## What a site's tool can never do to the product
 
-Only a release of ours changes what forbids it, unless the row names somebody else. Each test, still to be written, must fail without its mechanism.
+Only a release of ours changes what forbids it, unless the row names somebody else. Each test must fail without its mechanism; those of the agent and the chart come with their step.
 
 | Never | What forbids it | Test |
 |---|---|---|
@@ -75,7 +76,7 @@ two members (2), the key facts of a CICS dump listing (2; the connector looks th
 
 By `site_tools.py`:
 
-- **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline. The pod has the last word.
+- **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
 - **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder.
 - **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case. The project's readers see the recorded reads.
 - **`deploy <commit>`** (person, on the bastion): only from the default branch. The pod judges each tool; those that pass go live, the others are named with the case.
@@ -101,8 +102,8 @@ A model must write, try on real data and correct, with no person at each step an
 **A leaked key** opens for at most 8 hours what its author may read through the contract, 12 reads a draft, under the author's name in the audit. It can use up their refused names and add messages to their chats. It asks no
 model, reads no chat, makes no key, puts nothing live. Out of the group in Open WebUI, it ends at the next request.
 
-**This changes** [ADR-0007](0007-open-webui-docs-front-end.md) E1: a key opens only what the installers need. The model sees what its author reads, which by ADR-0011 the coding agents' machine
-may not. That the Pipe can tell a key and its age was read in Open WebUI's source, not tried.
+**This changes** [ADR-0007](0007-open-webui-docs-front-end.md) E1: a key opens only what the installers need. The model sees what its author reads, on the coding agents' machine too, which changes
+[ADR-0011](0011-gateway-caller-classes.md). That the Pipe can tell a key and its age was read in Open WebUI's source, not tried.
 
 ## Versions
 
@@ -120,7 +121,7 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 
 ## The contract
 
-`tool.yaml`: `contract: 1`, `name` (`site_` and up to 27 of a-z, 0-9, _), `description` (300 characters), `reads` (those it may ask for), `arguments` (at most 6, each with `kind` and `description`, 120 characters).
+`tool.yaml`: `contract: 1`, `name` (`site_` and up to 27 of a-z, 0-9, _), `description` (300 of letters, digits, spaces and `.,;:()/'%+=#$@-`), `reads` (those it may ask for), `arguments` (at most 6, each with `kind` and `description`, 120 characters).
 **Kinds:** `identifier`, `mvs_name`, `mvs_dataset`, `enum`, `integer` as in Splunk templates, and `mvs_member` (`A.B.JCL(X1)`), `job_id`, `job_name`, `text` (1 to 64 printable characters), `system`.
 
 `tool.py`: `run(reads, …)` with the arguments by name; returns 1 to 20,000 characters. A run has 5 s and 256 MB.
@@ -151,7 +152,7 @@ without a row is `ok`.
 bisect, heapq, dataclasses, enum, typing, copy, struct, binascii, base64, hashlib, zlib, csv, io.
 `check` refuses others. **Codecs:** ascii, latin-1, utf-8, utf-16, cp1252, cp1255, and EBCDIC cp037, cp273, cp424, cp500, cp1026, cp1140. Python has no cp1047.
 
-**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case a read is `ok` and `whole` unless it says otherwise.
+**Example** (*tried*). With no generation shown `.rows` ends it: "there is none, or the user may not see it". In a case a read is `ok` and `whole` unless it says otherwise; `now` (`2026-01-28T09:30:00`) sets `reads.now`.
 
 ```yaml
 contract: 1

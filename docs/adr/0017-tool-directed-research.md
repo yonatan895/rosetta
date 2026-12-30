@@ -983,7 +983,8 @@ or layer, not one fixed stage of this repository's code. The stage stays inside 
 change to one is a new decision record.
 
 - One module and one loop of fixed shape for each of the two stages, tool research and an investigation.
-- No new dependency, no registry of plugins or tools, nothing loaded at run time.
+- No new dependency, no registry of plugins or tools, nothing loaded at run time. One exception, accepted 2026-12-30 and not switched on: the tools
+  that a site writes, whose code runs in a pod apart ([ADR-0036](0036-site-tools.md)).
 - No endpoint that the model chooses, no agents below the agent, no model that calls a model.
 - One planning call at a time. Reads run side by side only as F4 allows.
 - No background work, and no memory across requests: a log in the user's chat is input like any other message.
