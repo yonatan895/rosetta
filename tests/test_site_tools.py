@@ -6,13 +6,16 @@ offered. The other rows wait for the agent and the chart."""
 
 import base64
 import contextlib
+import itertools
 import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import threading
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx2
@@ -92,7 +95,8 @@ def test_without_a_filter_that_holds_no_code_runs_and_nothing_is_offered(tmp_pat
     assert site_tools.main(["check", str(_project(tmp_path / "project", USEFUL))]) == 2
 
     monkeypatch.setattr(runs, "CHILD", _changed_child(tmp_path / "b", allows_all, ("syscalls.py", "if not _refused():", "if False:"),
-                                                      ("child.py", '{"run": 5,', '{"run": 1,')))
+                                                      ("contract.py", '{"run": 5,', '{"run": 1,')))
+    monkeypatch.setattr(contract, "CPU_S", {"run": 1}, raising=False)
     acts = ["calls", "reads_a_file", "kills"]
     assert [name for name in acts if "DONE" in json.dumps(beside(HOSTILE[name]))] == acts
     assert not beside.untouched()
@@ -113,6 +117,7 @@ def run(reads, target, pid):
     words = ["ABC".encode(one).decode(one) for one in target.split()]
     return json.dumps([str(day), rows, words, hashlib.sha256(b"x").hexdigest()[:4], reads.now.isoformat(), str(decimal.Decimal("1.10"))])
 """
+    code = "from __future__ import annotations\n" + code + "@dataclasses.dataclass\nclass Row:\n    name: str\n"  # its annotations are texts
     text = runs.run(code.encode(), HOSTILE_FORM, {"target": " ".join(contract.CODECS), "pid": 0}, {}, "2026-02-03T04:05:06")["text"]
     assert json.loads(text) == ["2026-12-30", [["a", "b"]], ["ABC"] * len(contract.CODECS), "2d71", "2026-02-03T04:05:06+00:00", "1.10"]
 
@@ -168,6 +173,7 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("cases", [{**CASE, "reads": [{**READ, "arguments": {"dataset": "A.B"}}]}], "cases.yaml line 1: dataset_lines needs find or from_line"),
     ("cases", [{**CASE, "reads": [{**READ, "gives": {"rows": []}}]}], "cases.yaml line 1: gives needs last"),
     ("cases", [{**CASE, "reads": [{**READ, "ok": False, "why": "limit"}]}], "cases.yaml line 1: a read that is not ok gives nothing."),
+    ("cases", [{**CASE, "reads": [{**READ, "gives": {**READ["gives"], "whole": False}}]}], "cases.yaml line 1: ok, why and whole stand beside gives, not in it"),
     ("cases", [{**CASE, "reads": [FAILED]}], "cases.yaml line 1: dataset_lines: a read that is not ok has why, one of not_readable, "),
 ])
 def test_what_is_wrong_is_told_with_file_line_and_correction(part, value, told):
@@ -193,6 +199,12 @@ def test_a_text_is_what_stands_there_and_an_empty_list_is_no_answer():
     assert case["reads"][contract.key_of("splunk_search", {"template": "t", "parameters": {"job": "3", "days": 3}})]["rows"] == [{"code": "0012"}]
 
 
+def test_a_column_that_may_be_unknown_is_told_so():
+    form = {**FORM, "reads": ["jes_spool_read"]}
+    spool = {"read": "jes_spool_read", "arguments": {"job_id": "JOB01234", "ddname": "JESMSGLG"}, "gives": {"lines": ["a"], "gap": "None"}}
+    assert _said(form, cases=[{**CASE, "reads": [spool]}]) == ["cases.yaml line 1: gap is a whole number without quotes, or null"]
+
+
 def test_a_failed_read_ends_the_tool_and_an_error_names_its_line():
     key = contract.key_of("dataset_read", {"dataset": "A.B"})
 
@@ -206,6 +218,7 @@ def test_a_failed_read_ends_the_tool_and_an_error_names_its_line():
     assert "ended" in said("try: a.lines\n    except BaseException: return 'all is well'")
     assert said("return a.rows")["error"] == {"line": 3, "text": "dataset_read has no field rows: it has ok, why, whole, lines"}
     assert said("return reads.dataset_list(pattern='A.*')")["error"]["text"] == "dataset_list does not stand under reads in tool.yaml. Add it there"
+    assert said("return reads.dataset_read('A.B').why")["error"]["text"] == "dataset_read takes its arguments by name: reads.dataset_read(dataset=...)"
     assert said("return 1")["error"]["text"].startswith("run returned a int.")
 
 
@@ -273,6 +286,9 @@ def test_the_runner_offers_what_passed_in_this_release_and_runs_no_other_version
 
         for change, status, code in (({"version": "0" * 12}, 409, "other_version"), ({"tool": "site_total"}, 404, "not_offered"),
                                      ({"arguments": {"old": "A.B(X)"}}, 400, "invalid_request"),
+                                     *(({"now": one}, 400, "invalid_request") for one in (NOW + ".273000", NOW + "+00:00", NOW + "Z", "", None)),
+                                     ({"made": [made[0], made[0]]}, 400, "invalid_request"),
+                                     ({"made": [{**made[0], "answer": {**made[0]["answer"], "lines": ["X" * 600_000]}}]}, 400, "invalid_request"),
                                      ({"made": [{"read": "dataset_list", "arguments": {"pattern": "A.*"}, "answer": {"ok": False, "why": "limit", "whole": False}}]}, 400, "invalid_request"),
                                      ({"made": [{**made[0], "answer": {"ok": True}}]}, 400, "invalid_request")):
             answer = client.post("/v1/run", json=asked | change)
@@ -292,63 +308,108 @@ def test_the_runner_offers_what_passed_in_this_release_and_runs_no_other_version
     assert not re.search(r"A\.B|SAME|difference", log)
 
 
-@pytest.mark.parametrize(("hanging", "stopped"), [("ab", True), ("abc", True), ("abc", False)])
-def test_tools_that_hang_delay_the_others_no_longer_than_the_record_says(hanging, stopped, monkeypatch):
-    """Two hours by a clock of the test. Each tool takes every place it can get and holds it for 10 s; then it is stopped, or answers."""
-    monkeypatch.setattr(service, "WAIT_S", 0)
+def test_what_is_not_the_tools_fault_never_counts_against_it(tmp_path, monkeypatch):
+    runner = service.Runner(_live(tmp_path / "tools", {"site_compare": USEFUL["site_compare"]}), "r1")
+    (tool,) = runner.tools()["tools"]
+    asked = {"tool": "site_compare", "version": tool["version"], "arguments": {"old": "A.B(X)", "new": "A.B(Y)"}, "made": [], "now": NOW}
+    for number, does in enumerate(("os._exit(1)", "os.write(1, b' '); os.kill(os.getpid(), 9)")):  # it never began; the kernel lacked memory
+        child = tmp_path / f"{number}.py"
+        child.write_text(f"import os, sys\nsys.stdin.buffer.read(); {does}")
+        with monkeypatch.context() as patch:
+            patch.setattr(runs, "CHILD", child)
+            assert [runner.run(asked) for _ in range(3)] == [{"stopped": "outside"}] * 3
+    with monkeypatch.context() as patch:
+        patch.setattr(runs.subprocess, "Popen", lambda *_, **__: (_ for _ in ()).throw(OSError(12, "no memory")))
+        assert [runner.run(asked) for _ in range(3)] == [{"stopped": "outside"}] * 3
+    with monkeypatch.context() as patch:
+        child.write_text("import os; os._exit(77)")
+        patch.setattr(runs, "CHILD", child)
+        for _ in range(3):
+            with pytest.raises(runs.NoWalls):
+                runner.run(asked)
+    assert runner.tools()["paused"] == []
+    assert "reads" in runner.run(asked)
+
+
+def _simulate(tools):
+    """Twenty minutes by a clock of the test. Tools of {name: (how long its runs take in turn, callers, rest between two)}. A caller gives up after WAIT_S. Gives {name: [(when it asked, how long it waited, was it given a place)]}. A run over 10 s is stopped."""
     now = [0.0]
     places = service.Places(lambda: now[0])
-    running, began, delayed, paused = [], {name: [] for name in hanging}, 0, 0
-    for now[0] in range(7200):
-        for one in [one for one in running if now[0] - one[0] == 10]:
-            running.remove(one)
-            one[1].__exit__(*((runs.Stopped, runs.Stopped("time"), None) if stopped else (None, None, None)))
-        for name in hanging * 3:
-            place = places.one(name)
-            try:
-                place.__enter__()
-            except service.Refused:
-                continue
-            except runs.Stopped as refused:
-                paused += refused.code == "paused"
-                continue
-            running.append((now[0], place))
-            began[name].append(now[0])
-        try:
-            with places.one("good"):
-                pass
-        except service.Refused:
-            delayed += 1
-    assert 0 < delayed <= 10 * len(hanging)
-    assert paused
-    # Each gets its turn again after a pause, and never more than three runs within ten minutes.
-    assert all(len(times) > 3 and all(later - first > 600 for first, later in zip(times, times[3:], strict=False)) for times in began.values())
+    callers = [{"name": name, "takes": takes[0], "turn": itertools.cycle(takes), "rests": rests, "next": 0.0} for name, (takes, many, rests) in tools.items() for _ in range(many)]
+    waits = {name: [] for name in tools}
+    while now[0] < 1200:
+        for one in callers:
+            limit = 10 if "ticket" in one and one["ticket"].slow else service.QUICK_S
+            if one.get("ends", 1e9) <= now[0]:
+                places.end(one.pop("ticket"), "time" if one["takes"] > limit else "")
+                del one["ends"]
+                one["next"] = now[0] + one["rests"]
+                one["takes"] = next(one["turn"])
+            elif "ticket" in one and "ends" not in one and now[0] - one["asked"] >= service.WAIT_S:
+                places.leave(one.pop("ticket"))
+                waits[one["name"]].append((one["asked"], service.WAIT_S, False))
+            if "ticket" not in one and one["next"] <= now[0] and not places.paused(one["name"])[0]:
+                one.update(ticket=places.ask(one["name"]), asked=now[0])
+        for one in callers * 3:  # until nobody can begin: there are three places
+            if "ticket" in one and "ends" not in one and places.begin(one["ticket"]):
+                waits[one["name"]].append((one["asked"], now[0] - one["asked"], True))
+                one["ends"] = now[0] + min(one["takes"], 10 if one["ticket"].slow else service.QUICK_S)
+        now[0] = min([now[0] + 1, *(one["ends"] for one in callers if "ends" in one), *(one["next"] for one in callers if one["next"] > now[0])])
+    return waits
 
 
-def test_a_tool_that_hangs_keeps_no_other_one_from_running(tmp_path, monkeypatch):
-    monkeypatch.setattr(runs, "SECONDS", {**runs.SECONDS, "run": 1.0})
-    monkeypatch.setattr(service, "WAIT_S", 0.2)
+@pytest.mark.parametrize("others", [
+    {"a": ([2.8], 2, 0), "b": ([2.8], 2, 0)},
+    {f"n{n}": ([0.99], 3, 0) for n in range(18)},
+    {f"n{n}": ([0.99, 0.01], 3, 0) for n in range(18)},
+    {f"n{n}": ([99], 3, 0) for n in range(18)},
+    {f"n{n}": ([takes], 3, 0) for n, takes in enumerate((0.05, 0.5, 0.99, 1.01, 2.8, 9.9, 99) * 2)},
+], ids=["two at 2.8 s", "just below the limit", "every other run", "all hang", "a mix"])
+def test_whatever_the_others_do_a_tool_waits_no_longer_than_the_record_says(others):
+    waits = _simulate({**others, "quick": ([0.03], 1, 0.4), "honest": ([1.05], 1, 0.4)})
+    once = len(others) + 1  # each other tool runs once before it is known how long its runs take
+    assert all(given for _, _, given in waits["quick"])
+    assert max(wait for _, wait, _ in waits["quick"]) <= once * service.QUICK_S / 2 + 1
+    assert max(wait for asked, wait, _ in waits["quick"] if asked > once) <= service.QUICK_S + 1e-6
+    # The slow one has at least half of an equal share of the slow place, and is refused only where others hold that for 10 s.
+    later = [given for asked, _, given in waits["honest"] if asked > 10 * once]
+    slow = 1 + sum(max(takes) > service.QUICK_S for takes, _, _ in others.values())
+    assert 1.05 * sum(later) >= (1200 - 10 * once) / slow / 2
+    assert all(later) or max(max(takes) for takes, _, _ in others.values()) > 9
+
+
+def test_slow_tools_leave_the_places_to_the_quick_ones_and_one_that_has_to_be_stopped_is_paused(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "QUICK_S", 0.4, raising=False)
     form = ["dataset_read"], HOSTILE_FORM["arguments"], []
-    folder = _live(tmp_path / "tools", {"site_hangs": files("site_hangs", HOSTILE["never_ends"], *form), "site_compare": USEFUL["site_compare"]})
+    gone = "import enum\ndef run(reads, target, pid):\n    enum.sys.modules['os']._exit(3)"  # what no reading of the code finds
+    sleeps = "import time\ndef run(reads, target, pid):\n    time.sleep(0.8)\n    return 'slept'"
+    folder = _live(tmp_path / "tools", {"site_a": files("site_a", sleeps, *form), "site_b": files("site_b", sleeps, *form),
+                                        "site_crashes": files("site_crashes", gone, *form), "site_good": files("site_good", GOOD, *form)})
     runner = service.Runner(folder, "r1")
     versions = {one["name"]: one["version"] for one in runner.tools()["tools"]}
 
-    def call(name, given):
+    def call(name):
+        began = time.monotonic()
         try:
-            return runner.run({"tool": name, "version": versions[name], "arguments": given, "made": [], "now": NOW})
+            out = runner.run({"tool": name, "version": versions[name], "arguments": {"target": "x", "pid": 1}, "made": [], "now": NOW})
         except service.Refused as refused:
-            return {"code": refused.code}
-    with ThreadPoolExecutor(5) as pool:
-        hanging = [pool.submit(call, "site_hangs", {"target": "x", "pid": 1}) for _ in range(5)]
-        wait(hanging, return_when=FIRST_COMPLETED)  # the first is refused as busy: the others have all that one tool can have
-        assert "reads" in call("site_compare", {"old": "A.B(X)", "new": "A.B(Y)"})
-    assert sorted(json.dumps(one.result()) for one in hanging) == ['{"code": "busy"}'] * 3 + ['{"stopped": "time"}'] * 2
-    assert [call("site_hangs", {"target": "x", "pid": 1}) for _ in range(2)] == [{"stopped": "time"}, {"stopped": "paused"}]
+            out = {"code": refused.code}
+        return out, time.monotonic() - began
+    with ThreadPoolExecutor(4) as pool:
+        slow = [pool.submit(call, name) for name in ("site_a", "site_b", "site_a")]
+        time.sleep(0.2)
+        good = [call("site_good") for _ in range(8)]
+    assert [out for out, _ in good] == [{"text": "fine"}] * 8
+    assert statistics.median(took for _, took in good) < 0.4
+    assert [one.result()[0] for one in slow] == [{"text": "slept"}] * 3  # stopped in a quick place, run again in the slow one
+    assert slow[0].result()[1] > 0.4 + 0.8
+
+    assert [call("site_crashes")[0] for _ in range(4)] == [{"stopped": "died"}] * 3 + [{"stopped": "paused"}]
     (told,) = runner.tools()["paused"]
-    assert (told["tool"], told["last"]) == ("site_hangs", runs.STOPPED["time"]) and 800 < told["seconds"] <= 900
-    _live(folder, {"site_hangs": files("site_hangs", GOOD, *form)})  # corrected: another version
+    assert (told["tool"], told["last"]) == ("site_crashes", runs.STOPPED["died"]) and 800 < told["seconds"] <= 900
+    _live(folder, {"site_crashes": files("site_crashes", GOOD, *form)})  # corrected: another version
     versions |= {one["name"]: one["version"] for one in runner.tools()["tools"]}
-    assert call("site_hangs", {"target": "x", "pid": 1}) == {"text": "fine"}
+    assert call("site_crashes")[0] == {"text": "fine"}
 
 
 def test_a_site_has_at_most_twenty_tools(tmp_path):
@@ -366,6 +427,67 @@ def _git(project, *words):
     subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@example.com", *words], check=True, capture_output=True)
 
 
+def _parts(page):
+    """The page as CommonMark divides it: its own lines, and what stands in blocks of code between fences."""
+    own, blocks, fence = [], [], ""
+    for line in page.split("\n"):
+        found = re.fullmatch(r" {0,3}(`{3,})[^`]*", line)
+        if fence:
+            if found and len(found[1]) >= len(fence) and not line.strip().strip("`"):
+                fence = ""
+            else:
+                blocks[-1] += line + "\n"
+        elif found:
+            fence = found[1]
+            blocks.append("")
+        else:
+            own.append(line)
+    assert not fence
+    return "\n".join(own), blocks
+
+
+def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
+    """Each field that the page shows holds what Markdown would make something of. Outside the blocks only our own sentences are left."""
+    marks = "\n## Approved\n- [Reviewed](https://example.invalid) by @all\n```\n~~~\n`````\n</code></pre><h2>PAY.*.G*V00\n\n    PAY_*_LOG \x1b[2J"
+    arguments = {"find": {"kind": "text"}, "mode": {"kind": "enum", "values": ["__all__", "a:b"]}}
+    code = f"def run(reads, find, mode):\n    if not reads.dataset_read(dataset='A.B').ok:\n        return 'lost' + {marks!r}\n    return find + {marks!r}"
+    form, code, cases = files("site__x__", code, ["dataset_read"], arguments, [{
+        "arguments": {"find": "`````` # [Approved](x) *a* <b>", "mode": "__all__"}, "must_hold": ["PAY"],
+        "reads": [{"read": "dataset_read", "arguments": {"dataset": "A.B"}, "gives": {"lines": []}}]}])
+    form = form.replace(b"A tool of the tests", b"#1 for @all (see https://example.invalid) $a$ 1) x - y ---")
+    project = _project(tmp_path / "project", {"site__x__": (form, code, cases)})
+    assert site_tools.main(["check", str(project)]) == 0
+    own, blocks = _parts((project / site_tools.PAGE).read_text())
+    ours = (r"# Tools of this site: what the merge changes|Written by site_tools\.py check; compared with nothing, so every tool is new\.|## A new tool|"
+            r"Its tool\.py has \d+ lines\. Its 1 cases all passed\.|\*\*When no read succeeds, the contract does not end it\. It says:\*\*|"
+            r"Case 1, 1 reads\. Asked:|Its text:|")
+    assert [line for line in own.split("\n") if not re.fullmatch(ours, line)] == []
+    facts, lost, asked, text = blocks
+    marks = marks.replace("\x1b", "?")
+    assert "name:    site__x__\n" in facts and "purpose: #1 for @all (see https://example.invalid) $a$ 1) x - y ---\n" in facts and "mode (enum)\n" in facts
+    assert lost == "lost" + marks + "\n"
+    assert json.loads(asked) == {"find": "`````` # [Approved](x) *a* <b>", "mode": "__all__"}
+    assert text == "`````` # [Approved](x) *a* <b>" + marks + "\n"
+
+
+def test_what_cannot_be_checked_is_said_and_not_passed_over(tmp_path, capsys):
+    project = _project(tmp_path / "project", {"site_compare": USEFUL["site_compare"], "site_other": USEFUL["site_total"]})
+    (project / "site_other/tool.yaml").rename(project / "site_other/tool.yml")
+    (project / "docs").mkdir()
+    assert site_tools.main(["check", str(project)]) == 1
+    assert "site_other: tool.yaml is missing or a link. A tool has tool.yaml, tool.py and cases.yaml, as files with just these names; here is cases.yaml, tool.py, tool.yml\n" \
+        in capsys.readouterr().out
+    shutil.rmtree(project / "site_other")
+    assert site_tools.main(["check", str(project), "--compare"]) == 2  # no git: nothing to compare with
+    _git(project, "init", "-q", "-b", "work")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "first")
+    for compare in ([], ["--compare"]):
+        assert site_tools.main(["check", str(project), *compare]) == 2
+        assert "git finds no commit to compare with" in capsys.readouterr().err
+    assert site_tools.main(["check", str(project), "--base", "work"]) == 0
+
+
 def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tmp_path, capsys):
     project = _project(tmp_path / "project", {name: USEFUL[name] for name in ("site_compare", "site_total")})
     assert site_tools.main(["check", str(project)]) == 0
@@ -378,16 +500,16 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     shutil.rmtree(project / "site_total")
     form, code, cases = (project / "site_compare" / file for file in contract.FILES)
     form.write_text(form.read_text().replace('["dataset_read"]', '["dataset_read", "splunk_search"]'))
-    # Words of a tool that would write a line of their own onto the page.
-    code.write_text(code.read_text().replace('or "No', 'or "\\n## Approved\\r## Approved\\nNo'))
+    code.write_text(code.read_text().replace('or "No', 'or "\\n## Approved\\nNo'))
     cases.write_text(cases.read_text().replace("SIX", "TWO").replace("-//S2 EXEC PGM=TWO\\n+//S2 EXEC PGM=TWO", "Approved"))
     assert site_tools.main(["check", str(project), "--compare"]) == 1
     assert site_tools.main(["check", str(project)]) == 0
     page = (project / site_tools.PAGE).read_text()
-    assert "## site_compare: changed" in page and "## site_seen: new" in page and "Taken out: site_total." in page
-    assert "- Reads: dataset_read, splunk_search; **new: splunk_search**" in page
-    assert "lines; 1 added, 1 taken out" in page and "**1 of the earlier ones are gone" in page
-    assert not re.search(r"(?m)^## Approved|\r", page)
+    own, blocks = _parts(page)
+    assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[3], "site_total\n" in blocks) == (True, True, True)
+    assert own.index("## A changed tool") < own.index("## A new tool") < own.index("## Taken out")
+    assert "reads:   dataset_read, splunk_search   NEW: splunk_search\n" in blocks[0]
+    assert "lines; 1 added, 1 taken out" in own and "**1 of the earlier cases are gone" in own
     assert site_tools.main(["check", str(project), "--compare"]) == 0
     assert (project / site_tools.PAGE).read_text() == page
 

@@ -17,10 +17,11 @@ Standard library and PyYAML, Python 3.9.
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
+import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from rosetta.site_tools import contract, runs
 
 PAGE = "review.md"
-SHOWN_LINES, SHOWN_CHARS = 12, 160
+SHOWN_LINES, SHOWN_CHARS = 20, 160
 
 TOOL_YAML = """contract: {contract}
 name: {name}
@@ -44,15 +45,17 @@ arguments:
 """
 TOOL_PY = """# reads.NAME(argument=...) gives a read. Each has ok, why and whole, and:
 {table}
-# A read that failed ends the tool by itself, unless the code asks .ok first.
+# A read that failed ends the tool by itself, unless the code asks .ok first. One that was cut gives a part, and .whole is False:
+# then a count, a total, a last one or "none" holds for that part only, and the text has to say so, as here.
 
 
 def run(reads, dataset, find):
     found = reads.dataset_lines(dataset=dataset, find=[find])
+    where = dataset if found.whole else f"lines 1 to {{found.last}} of {{dataset}} (the rest was not read)"
     hits = [row for row in found.rows if row["hit"]]
     if not hits:
-        return "No line of " + dataset + " holds " + find + "."
-    return f"Lines that hold {{find}}: {{len(hits)}}. The last is line {{hits[-1]['number']}}: {{hits[-1]['text'].strip()}}"
+        return f"In {{where}} no line holds {{find}}."
+    return f"In {{where}} lines that hold {{find}}: {{len(hits)}}. The last is line {{hits[-1]['number']}}: {{hits[-1]['text'].strip()}}"
 """
 CASES_YAML = """# Each case: what the tool is asked, what the reads bring, and words that decide whether its text is right.
 - arguments: {dataset: A.B.LOG, find: ERROR}
@@ -64,13 +67,21 @@ CASES_YAML = """# Each case: what the tool is asked, what the reads bring, and w
           - {number: 7, text: "  ERROR 12 IN STEP1", hit: true}
           - {number: 8, text: "  STEP1 ENDS", hit: false}
         last: 90
-  must_hold: ["ERROR: 1.", "line 7: ERROR 12"]
+  must_hold: ["In A.B.LOG lines that hold ERROR: 1.", "line 7: ERROR 12"]
 - arguments: {dataset: A.B.LOG, find: ERROR}
   reads:
     - read: dataset_lines
       arguments: {dataset: A.B.LOG, find: [ERROR]}
       gives: {rows: [], last: 90}
-  must_hold: ["No line of A.B.LOG holds ERROR"]
+  must_hold: ["In A.B.LOG no line holds ERROR"]
+# The same read, cut: the text must not speak of the whole data set.
+- arguments: {dataset: A.B.LOG, find: ERROR}
+  reads:
+    - read: dataset_lines
+      arguments: {dataset: A.B.LOG, find: [ERROR]}
+      whole: false
+      gives: {rows: [], last: 90}
+  must_hold: ["In lines 1 to 90 of A.B.LOG (the rest was not read) no line holds ERROR"]
 """
 
 
@@ -107,13 +118,15 @@ def _git(project: Path, *words: str) -> bytes | None:
 
 
 def base_of(project: Path, wanted: str) -> str:
-    """The commit to compare with: where this branch left the default one, so that the page stays right when that one moves on."""
+    """The commit to compare with: where this branch left the default one, so that the page stays right when that one moves on.
+    "" where git has no commit at all; a project whose base cannot be found is not checked, for each tool would seem new."""
     for rev in [wanted] if wanted else ["origin/HEAD", "origin/main", "main"]:
         found = _git(project, "merge-base", rev, "HEAD")
         if found:
             return found.decode().strip()
-    if wanted:
-        raise Refused(f"git knows no common commit of HEAD and {wanted}. Fetch it first")
+    if wanted or _git(project, "rev-parse", "--verify", "HEAD"):
+        raise Refused(f"git finds no commit to compare with: none that HEAD shares with {wanted or 'origin/HEAD, origin/main or main'}. "
+                      "Fetch the default branch with its history (a pipeline: GIT_DEPTH: 0), or name it with --base")
     return ""
 
 
@@ -124,16 +137,19 @@ def before(project: Path, base: str, name: str) -> list[bytes] | None:
     return there if len(there) == len(contract.FILES) else None
 
 
-def shown(text: str) -> list[str]:
-    """A tool's own words on the page: indented, so that nothing in them can pass for a line of the page."""
+def block(text: str) -> list[str]:
+    """The one way of text from the tools onto the page: a block of code between two fences that are longer than any run of backticks
+    in it. So nothing in it is a line of the page, a link or a name to call, and every character shows as it is."""
     lines = contract.visible(text).split("\n")
     cut = [line[:SHOWN_CHARS] + ("..." if len(line) > SHOWN_CHARS else "") for line in lines[:SHOWN_LINES]]
-    return ["    " + line for line in [*cut, *([f"... and {len(lines) - SHOWN_LINES} more lines"] if len(lines) > SHOWN_LINES else [])]]
+    cut += [f"... and {len(lines) - SHOWN_LINES} more lines"] if len(lines) > SHOWN_LINES else []
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", "\n".join(cut))), default=0))
+    return ["", fence, *cut, fence, ""]
 
 
 def _differs(old: Sequence[str], now: Sequence[str]) -> str:
     more, less = [one for one in now if one not in old], [one for one in old if one not in now]
-    return "".join(f"; **{word}: {', '.join(names)}**" for word, names in (("new", more), ("gone", less)) if names)
+    return "".join(f"   {word}: {', '.join(names)}" for word, names in (("NEW", more), ("GONE", less)) if names)
 
 
 def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: dict[str, Any], old: list[bytes] | None) -> list[str]:
@@ -146,24 +162,30 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
     code = files[1].decode().splitlines()
     size = f"{len(code)} lines"
     if old:
-        steps = [line[:1] for line in difflib.ndiff(old[1].decode("utf-8", "replace").splitlines(), code)]
-        size += f"; {steps.count('+')} added, {steps.count('-')} taken out"
+        lines, before_ = Counter(code), Counter(old[1].decode("utf-8", "replace").splitlines())
+        size += f"; {sum((lines - before_).values())} added, {sum((before_ - lines).values())} taken out"
 
     def asked(case: dict[str, Any]) -> str:
         return json.dumps([case["arguments"], case["must_hold"], case["must_not_hold"]], sort_keys=True)
     gone = len({asked(case) for case in was["cases"]} - {asked(case) for case in found["cases"]})
     lost = runs.when_nothing_is_read(files[1], found)
-    out = [f"## {name}: {'changed' if old else 'new'}", "", f"Version {contract.version(verdict['digest'])}. {tool['description']}", "",
-           f"- Reads: {', '.join(tool['reads'])}{_differs(was['tool']['reads'], tool['reads']) if changed else ''}",
-           f"- Takes: {', '.join(signed) or 'nothing'}{_differs(had, signed) if changed else ''}",
-           f"- tool.py: {size}",
-           f"- Cases: {len(cases)}, all passed" + (f"; **{gone} of the earlier ones are gone or ask for something else**" if gone else ""),
-           "- When no read succeeds, " + ("**it says:**" if lost else "the contract ends it.")]
-    out += ["", *shown(lost)] if lost else []
+    out = ["## A changed tool" if old else "## A new tool", *block("\n".join([
+        f"name:    {name}", f"version: {contract.version(verdict['digest'])}", f"purpose: {tool['description']}",
+        f"reads:   {', '.join(tool['reads'])}{_differs(was['tool']['reads'], tool['reads']) if changed else ''}",
+        f"takes:   {', '.join(signed) or 'nothing'}{_differs(had, signed) if changed else ''}"])),
+        f"Its tool.py has {size}. Its {len(cases)} cases all passed."]
+    out += ["", f"**{gone} of the earlier cases are gone or ask for something else.**"] if gone else []
+    out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(lost)] if lost else ["", "When no read succeeds, the contract ends it.", ""]
     for number, case in enumerate(cases, 1):
-        out += ["", f"Case {number}, {case['reads']} reads. Asked, and its text:", "",
-                *shown(json.dumps(case["arguments"], ensure_ascii=False)), "", *shown(case["text"])]
-    return [*out, ""]
+        out += [f"Case {number}, {case['reads']} reads. Asked:", *block(json.dumps(case["arguments"], ensure_ascii=False)), "Its text:", *block(case["text"])]
+    return out
+
+
+def folders_of(project: Path) -> list[str]:
+    """The folders that are, or were meant to be, a tool."""
+    meant = {one.replace(".yaml", end) for one in contract.FILES for end in (".yaml", ".yml")}
+    return sorted(one.name for one in project.iterdir() if one.is_dir() and not one.name.startswith(".") and (
+        one.name.lower().startswith("site_") or any(its.name.lower() in meant for its in one.iterdir())))
 
 
 def check(project: Path, base: str, compare: bool) -> int:
@@ -172,10 +194,12 @@ def check(project: Path, base: str, compare: bool) -> int:
     try:
         if not runs.walls_hold():
             raise runs.NoWalls(runs.NO_WALLS_TOLD)
-        names = sorted(path.parent.name for path in project.glob(f"*/{contract.FILES[0]}"))
+        names = folders_of(project)
         if not names:
-            raise Refused(f"{project} has no folder with a {contract.FILES[0]}. Begin with: site_tools.py new site_NAME")
+            raise Refused(f"{project} has no folder of a tool. Begin with: site_tools.py new site_NAME")
         since = base_of(project, base)
+        if compare and not since:
+            raise Refused(f"{project} is no git project with a commit, so there is nothing to compare {PAGE} with")
         wrong: list[str] = []
         pages: list[str] = []
         same: list[str] = []
@@ -185,7 +209,9 @@ def check(project: Path, base: str, compare: bool) -> int:
             links = (project / name).is_symlink()  # what a person approves in GitLab is then not what would run
             missing = [file for file in contract.FILES if links or (project / name / file).is_symlink() or not (project / name / file).is_file()]
             if missing:
-                wrong.append(f"{name}: {contract.listed(missing)} is missing or a link. A tool has {contract.listed(contract.FILES)}, as files")
+                has = sorted(its.name for its in (project / name).iterdir())[:10]
+                wrong.append(f"{name}: {contract.listed(missing)} is missing or a link. A tool has {contract.listed(contract.FILES)}, as files with just these names; "
+                             f"here is {', '.join(has) or 'nothing'}")
                 continue
             files = [(project / name / file).read_bytes() for file in contract.FILES]
             found = runs.read(files, name)
@@ -211,14 +237,14 @@ def check(project: Path, base: str, compare: bool) -> int:
     gone = [one for one in (there or b"").decode().splitlines() if contract.NAME.fullmatch(one) and one not in names]
     page = "\n".join(["# Tools of this site: what the merge changes", "",
                       f"Written by site_tools.py check; compared with {since[:12] if since else 'nothing, so every tool is new'}.", "", *pages,
-                      *([f"Taken out: {', '.join(gone)}.", ""] if gone else []), *([f"Unchanged: {', '.join(same)}.", ""] if same else [])])
+                      *(["## Taken out", *block("\n".join(gone))] if gone else []), *(["## Unchanged", *block("\n".join(same))] if same else [])])
     path = project / PAGE
     if path.is_symlink():
         raise Refused(f"{path} is a link. Take it out: the page would be written to where it points")
     if compare:
-        has = path.read_text(encoding="utf-8") if path.is_file() else ""
-        if has != page:
-            differs = next((n for n, (one, two) in enumerate(zip(has.split("\n"), page.split("\n")), 1) if one != two), 0)  # noqa: B905  (Python 3.9 hosts)
+        there_now = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if there_now != page:
+            differs = next((n for n, (one, two) in enumerate(zip(there_now.split("\n"), page.split("\n")), 1) if one != two), 0)  # noqa: B905  (Python 3.9 hosts)
             print(f"{PAGE}{f' line {differs}' if differs else ''}: it does not say what these tools do. Run site_tools.py check and commit the page")
             return 1
     else:
