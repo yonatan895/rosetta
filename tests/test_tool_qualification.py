@@ -403,12 +403,20 @@ def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():
     """The pod's bridge, Splunk gateway, feedback and trace settings never reach the in-process
-    agent, nor who may use its sources and the keys that state it (the run's agent serves the run's
+    agent, nor its list of z/OS systems with the readers of programs that the run has no rows for,
+    nor who may use its sources and the keys that state it (the run's agent serves the run's
     group only); its own tool-research bounds do; the fixtures are what is called; and the agent
     module is left as it was found."""
     canary = "CANARY-site-bridge-5521"
-    pod = {**SPLUNK_ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
-           "ZOWE_MCP_AUTH_TOKEN": canary, "FEEDBACK_ENABLED": "true",
+    readers = {"program_reader": True, "java_reader": True, "program_map": True}
+    systems = {"default": "SYSA", "connectors": [
+        {"id": "prod", "url": f"http://{canary}.invalid", "systems": ["SYSA"], "groups": [canary], "hints": [], **readers},
+        {"id": "test", "url": f"http://{canary}.invalid", "systems": ["SYST"], "groups": [canary], "hints": []}]}
+    # With a reranker and the near passages on the agent asks more of its search than without them.
+    pod = {**SPLUNK_ENV, "RERANK_ENABLED": "true", "RERANK_BASE_URL": "http://rerank.invalid", "ANSWER_NEAR_TOKENS": "2000",
+           "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
+           "ZOWE_MCP_AUTH_TOKEN": canary, "ZOWE_MCP_PROGRAM_READER": "true", "ZOWE_MCP_JAVA_READER": "true",
+           "ZOWE_MCP_PROGRAM_MAP": "true", "ZOS_SYSTEMS": json.dumps(systems), "FEEDBACK_ENABLED": "true",
            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://{canary}.invalid:4317",
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
            "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
@@ -1043,10 +1051,13 @@ def test_the_receipt_names_the_model_that_answered_beside_the_configured_one():
 
 def test_a_run_qualifies_the_model_it_is_told_to_with_that_models_own_settings(capsys):
     """The pod serves two models. The second one's run plans with its name and effort, not the
-    first one's, and with the tools under test, whatever its settings allow it."""
+    first one's, and with the tools under test, whatever its settings allow it. What the pod lets a
+    user choose between the two is left out with the model that the run does not serve."""
     import hashlib
 
-    pod = {**ENV, "LLM_MODEL_ID": "first", "LLM_ANSWER_OUTPUT_CEILING": "9000", "LLM_TOOLS": "manuals_search",
+    effort = {"effort": "medium"}
+    pod = {**ENV, "LLM_MODEL_ID": "first", "LLM_LEVELS": json.dumps({"high": {"model": "second"}}),
+           "LLM_MENU": json.dumps([{"id": name, "levels": {"medium": effort}} for name in ("first", "second")]), "LLM_ANSWER_OUTPUT_CEILING": "9000", "LLM_TOOLS": "manuals_search",
            "LLM_MODELS": json.dumps({
                "keys": ["LLM_MODEL_REASONING", "LLM_REASONING_EFFORTS", "LLM_ANSWER_OUTPUT_CEILING", "LLM_TOOLS"],
                "models": [{"id": "second", "label": "Second", "settings": {

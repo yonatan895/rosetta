@@ -355,7 +355,7 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
@@ -384,7 +384,7 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
@@ -408,7 +408,7 @@
       "status": "approved"
     },
     {
-      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included",
+      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included; and maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception); and maintainer decision 2026-12-30, working session: \"I approve the license\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the list of trusted certificates made from that of Mozilla (MPL 2.0)",
       "bind": {
         "files": [
           {
@@ -418,20 +418,20 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "4bf875f6d940eae312abf81a9ff80ccf551657001092a66c28fe4b765493e5ef"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
       "class": "strong-copyleft",
       "decision": {
         "date": "2026-12-30",
-        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3)",
+        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3); with the two parts of others in it that are under MPL 2.0 (Public Suffix List) and under GPL 3 with the GCC Runtime Library Exception 3.1 (libgcc, libstdc++); and with the list of trusted certificates (lib/security/cacerts) under MPL 2.0",
         "owner": "yonatan895"
       },
       "distributed_by_repo": true,
       "id": "image-part:temurin-java",
       "kind": "image-part",
-      "license_declared": "GPL 2 with the Classpath Exception; the parts of others in it under licences of their own (legal/ of the archive)",
+      "license_declared": "GPL 2 with the Classpath Exception; the parts of others in it under licences of their own (legal/ of the archive), among them the Public Suffix List and the list of trusted certificates (cacerts, made from Mozilla's; not in legal/) under MPL 2.0, and libgcc and libstdc++ under GPL 3 with the GCC Runtime Library Exception 3.1",
       "license_spdx": "GPL-2.0-only WITH Classpath-exception-2.0",
       "name": "Java 21.0.13.1+2 of Eclipse Temurin: the modules that Ghidra needs, put together by its own jlink",
       "obligation": "The texts, the exception and the notices of the parts of others are in /opt/decompiler/jre/legal of the image. The exception lets our code keep its own licence. The source has to go with each copy, or an offer for it: images/decompiler/NOTICE, also in the image, names the maker's source archive with address and digest. The bundle carries neither the source nor an offer; that is the same question as for the packages of the UBI base.",
@@ -4894,8 +4894,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included (release scope digest 03f0f00b: the records of the decompiler image are added, that is Java, JavaHelp, Ghidra with its other libraries and the add-on ghidra-s390x; no other component changes)",
-    "approved_digest": "03f0f00baab2394c3a0ae170c55266a13ca62dcddd2f25f80bc5c79b88b9a391"
+    "approval_ref": "maintainer decision 2026-12-30, working session: \"I approve the license\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the list of trusted certificates made from that of Mozilla (MPL 2.0) (release scope digest 2a9fcc50: only the records of the decompiler image change, by the digest of its NOTICE and the declared licence of Java; no component is added or removed)",
+    "approved_digest": "2a9fcc50ad23b63d559e05d195d41ced8abefe6ad6a77dffe227428b505539b2"
   },
   "schema_version": 1
 }
