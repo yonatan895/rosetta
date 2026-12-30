@@ -1542,6 +1542,25 @@ def _switch(routines: int, name: str = "x") -> bytes:
     return load_module({"QTSTMAIN": body + ebcdic(name)}, addresses=tuple(range(table, table + 4 * routines, 4)))
 
 
+def test_a_reader_that_does_not_say_whether_its_text_is_whole_makes_no_whole_text() -> None:
+    units = [complete.Unit(n, name, 1) for n, name in enumerate(("A", "B"))]
+
+    def heads(room: int, *said: complete.Told) -> list[str]:
+        begin, out = complete.START, []
+        while begin is not None:
+            part = complete.part_of(units, "p", "sections", begin, room, lambda unit: said[unit.number], "m")
+            assert part
+            out.append(part.said)
+            begin = part.next
+        return out
+
+    silent, whole = complete.Told("x" * 90), complete.Told("y" * 90, lacks=())
+    assert heads(900, whole, whole)[0].startswith("This is all of it") and "are the whole text" in heads(100, whole, whole)[-1]
+    assert heads(900, silent, whole)[0].startswith(f"This is not all of it. It has 2 sections, and missing is: {complete.NOT_SAID} (A).")
+    for said in ((silent, whole), (whole, silent)):
+        assert "whole text" not in heads(100, *said)[-1] and complete.NOT_SAID in " ".join(heads(100, *said))
+
+
 @pytest.mark.parametrize("routines", [60, 300])
 def test_a_branch_table_stands_in_the_complete_text_with_all_its_targets(routines: int) -> None:
     complete = _call(_switch(routines), complete="yes")[1]["structuredContent"]["complete"]
