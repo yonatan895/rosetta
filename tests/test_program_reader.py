@@ -1223,7 +1223,7 @@ def _sketch(*levels: int, whole: bool | None = True, **more: Any) -> chart.Sketc
     (_sketch(4, 20), 25, None),
     (_sketch(4, 20, whole=None), 25, chart.NOT_SAID),
     (_sketch(4, 20, whole=False), 25, chart.CUT),
-    (_sketch(4, 20, open={"a list was cut": ["QTST.X"]}), 25, "- a list was cut: QTST.X"),
+    (_sketch(4, 20, open={"a list was cut": {"QTST.X": None}}), 25, "- a list was cut: QTST.X"),
     (_sketch(4, 20, 1), 25, "- 1 of 26 boxes not drawn, for lack of room: QTST.LOAD(P3.0)\n- Ask for the call map of a program that calls more, such as QTST.LOAD(P2.0),"),
     (_sketch(4, 21), 5, "- 21 of 26 boxes not drawn, for lack of room: QTST.LOAD(P2.0), "),  # no part of a level
     (_sketch(30), 25, "- 6 of 31 boxes not drawn, for lack of room: QTST.LOAD(P1.24), "),  # but of the first one
@@ -1241,6 +1241,27 @@ def test_a_chart_with_more_levels_than_boxes_beside_each_other_goes_down_the_pag
     """Else the letters are too small to read, for a browser fits it to the width of the answer."""
     made: Any = chart.drawn(_sketch(2, 2, 2), "QTSTA", str)
     assert made.text.startswith("flowchart TD\n") and "direction LR" not in made.text and chart.Chart.of(made.facts()) == made
+
+
+def test_what_a_map_does_not_know_is_noted_without_a_search_through_all_of_it() -> None:
+    """A program can hold thousands of calls without a name, and the time of the map is nearly over when it is drawn. Counted is work, not time."""
+    compared = [0]
+
+    class Name(str):
+        __slots__ = ()
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            compared[0] += 1
+            return str.__eq__(self, other)
+
+    sketch, names = _sketch(1), [Name(f"CALL at MAIN+{number:04X}") for number in range(1000)]
+    sketch.left("no name", *names[:500])
+    for name in (*names[500:], *map(Name, names)):  # one by one, and each of them once more
+        sketch.left("no name", name)
+    made: Any = chart.drawn(sketch, "QTSTA", str)
+    assert "1000 points not known" in made.text and f"- no name: {', '.join(names[:12])} and 988 more" in made.head
+    assert compared[0] <= 5 * len(names)
 
 
 def test_no_name_from_z_os_is_read_as_a_part_of_the_chart() -> None:

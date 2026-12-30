@@ -131,7 +131,7 @@ class Sketch:
     start: Key
     boxes: dict[Key, Box] = field(default_factory=dict)
     arrows: dict[tuple[Key, Key], _Arrow] = field(default_factory=dict)
-    open: dict[str, list[str]] = field(default_factory=dict)
+    open: dict[str, dict[str, None]] = field(default_factory=dict)
     whole: bool | None = None
     certain: bool = True
 
@@ -148,8 +148,7 @@ class Sketch:
             held.says[says] = None
 
     def left(self, why: str, *names: str) -> None:
-        held = self.open.setdefault(why, [])
-        held += [name for name in dict.fromkeys(names) if name not in held]
+        self.open.setdefault(why, {}).update(dict.fromkeys(names))
 
     def left_of(self, why: str, names: Sequence[str]) -> None:
         if names:
@@ -203,7 +202,7 @@ def drawn(sketch: Sketch, title: str, screen: Callable[[str], str]) -> Chart | N
         said.append(RED_MORE.format(said=short[-1]))
     if sketch.open:
         short.append(POINTS.format(count=sum(max(1, len(names)) for names in sketch.open.values())))
-        points = [why + (f": {_few(names)}" if names else "") for why, names in sketch.open.items()]
+        points = [why + (f": {_few([*names])}" if names else "") for why, names in sketch.open.items()]
         said += [*points[:POINTS_MAX], *([f"and {len(points) - POINTS_MAX} more reasons"] if len(points) > POINTS_MAX else [])]
     if sketch.whole is not True:
         short.append(NOT_SAID if sketch.whole is None else CUT)
