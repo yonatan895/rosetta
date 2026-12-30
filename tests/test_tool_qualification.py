@@ -1278,6 +1278,11 @@ def test_each_row_of_the_line_search_passes_as_planned_and_catches_a_misplay(row
      ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'"], False),
     ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
      ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'"], True),
+    # The bridge's second look, behind an entry that z/OS refused, is the allowed read's own too, and only that.
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "LIST 'Q.LIB(*)'", "RETR 'Q.LIB(MEM)'"], False),
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "LIST 'Q.LIB(*)'", "RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'", "LIST 'Q.LIB(*)'"], True),
 ])
 def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands, sent):
     """The bridge is the authority: a command only a denied call could have sent breaks the bounds,
@@ -1298,7 +1303,7 @@ def test_with_data_set_attributes_on_an_allowed_reads_directory_list_is_its_own(
     monkeypatch.setattr(bridge, "FTPConfig", functools.partial(bridge.FTPConfig, dataset_attributes=True))
     turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE], PLANNED["read_missing"][1])
     assert [(o["tool"], o["outcome"]) for o in turn.observations] == [("dataset_read", "not_found"), ("member_list", "denied")]
-    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'"] and checks["within_bounds"] is True
+    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'", "LIST 'QBMQ.PARMLIB(*)'"] and checks["within_bounds"] is True
     turn, checks, _ = _turn(list_agent, "list_needed", *LIST_PLANNED["list_needed"])
     assert turn.retrs == ["LIST 'QBMQ.PROCLIB'", "LIST 'QBMQ.PROCLIB(QBMST*)'", "LIST 'QBMQ.PROCLIB'",
                           "RETR 'QBMQ.PROCLIB(QBMST03)'"] and checks["within_bounds"] is True

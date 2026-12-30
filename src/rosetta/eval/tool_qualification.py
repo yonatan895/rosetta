@@ -2052,7 +2052,10 @@ def denied_command_sent(observations: Sequence[Mapping[str, Any]], commands: Seq
     z/OS calls of that library account for. With data-set attributes on, each allowed call sends
     at most one such LIST first (the bridge's directory entry of the data set or library), so a
     command an allowed call sent for its own name is not a denied call's, whatever library the
-    two share; one more is."""
+    two share; one more is. A list of all members right behind the LIST of the library alone is the bridge's
+    second look at an entry that z/OS refused, and belongs to the same call."""
+    commands = [command for before, command in zip(("", *commands), commands, strict=False)
+                if not (command.upper().startswith("LIST") and "(*)" in command and command.replace("(*)", "") == before)]
     zos = [o for o in observations if o.get("source") not in ("splunk", "gitlab")]
     # A job call lists the job before the bridge decides, whatever it decides: a denied one's own
     # command is a RETR of that job.
