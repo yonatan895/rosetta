@@ -14,12 +14,24 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from rosetta.mcp import bridge, complete_text
 from rosetta.program_reader.asked import C_WAIT_S
-from rosetta.program_reader.complete import CHARS_MAX, Complete, carried
+from rosetta.program_reader.complete import (
+    C_ALL,
+    C_ONE,
+    CHARS_MAX,
+    NO_PLACE,
+    TIME_OVER,
+    Complete,
+    Place,
+    Stop,
+    Unit,
+    carried,
+    part_of,
+)
 from rosetta.tool_names import PROGRAM_TOOL as TOOL
 
 ANSWER_MAX: Final = 4 << 20  # bytes of the service's answer
@@ -100,13 +112,10 @@ NO_ANSWER: Final = "the decompiler gave no answer; its operator can see why"
 # The complete C, for the reader of the answer. In front of each function stands what is known of it, as a comment.
 TITLE: Final = "{target}{one}, C made by a decompiler"
 FUNCTION: Final = "/* {name}, {length} bytes from offset {begin:X} on, {where}. {known} */"
-NAMES_MAX: Final = 40
-FAILED: Final = "The decompiler failed on {count} of the functions, so there is no C of {names}. Ask for the instructions of one by its offset."
+FAILED: Final = "/* {name}, {length} bytes from offset {begin:X} on: the decompiler failed on it, so there is no C. Ask for its instructions by its offset. */"
+NO_FUNCTIONS: Final = "The decompiler lists no function of this program."
 UNLISTED: Final = "The decompiler counts {count} more functions, which it does not list and which are missing here. Ask for the C of one by its offset."
-NOT_HERE: Final = "This is not everything: {why}. Missing functions, {count} in all: {names}. Ask for the complete C of one by its name or offset."
-AT_LIMIT: Final = "the text reached its limit of {most:,} characters"
-TIME_OVER: Final = "the time of one read was over"
-NO_MORE: Final = "the decompiler gave no answer for them; the same request some minutes later may bring them"
+NO_MORE: Final = "the decompiler gave no answer for the next function"
 STILL: Final = "The decompiler is still checking this program, so some functions stand here unchecked. The same request some minutes later shows the rest of its check."
 # What the agent is told beside an answer that holds no C. Without it the list of reads would call this C complete.
 NO_C: Final[Mapping[str, Any]] = {"truncated": True, "truncation": "no_c"}
@@ -117,9 +126,9 @@ class Masked(dict[str, Any]):
     goes on when its session has ended, so no session is held while the decompiler works."""
 
     def __init__(self, target: str, order: Mapping[str, Any], beside: Callable[[int, int, int, float], dict[str, Any] | None] | None = None,
-                 complete: bool = False) -> None:
-        """`beside`: the program reader's text for a begin, a length, a room and a time, where it reads the program. `complete`: the reader
-        of the answer gets all the C that was asked for."""
+                 complete: Place | None = None) -> None:
+        """`beside`: the program reader's text for a begin, a length, a room and a time, where it reads the program. `complete`: from
+        where on the reader of the answer gets all the C that was asked for."""
         super().__init__(content=[], isError=False)
         self.target, self.order, self.beside, self.complete = target, order, beside, complete
 
@@ -149,7 +158,7 @@ def told(config: bridge.FTPConfig, asked: Masked, until: float, *, clock: Callab
                 if said["function"] is not None or not one and not all(str(f["why"]).startswith(NO_TEXT) for f in said["functions"]):
                     shown = {"truncated": cut}
                     if asked.complete:
-                        complete = _complete(config, asked, said, until, clock)
+                        complete = _complete(config, asked, asked.complete, said, until, clock)
             elif (why := WHY.get(str(said.get("error")))) is not None:
                 none = why
             else:
@@ -239,46 +248,43 @@ def _known(asked: Masked, one: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def _listed(functions: Sequence[Mapping[str, Any]]) -> str:
-    more = len(functions) - NAMES_MAX
-    return ", ".join(f"{_word(f['name'], NAME_MAX)} ({int(f['offset'], 16):X})" for f in functions[:NAMES_MAX]) + (f" and {more} more" if more > 0 else "")
+def _complete(config: bridge.FTPConfig, asked: Masked, begin: Place, said: Mapping[str, Any], until: float, clock: Callable[[], float]) -> Complete:
+    """The C of the one function that came, or of all that the service lists, from `begin` on, each asked for by its offset: it has their texts by
+    now and works on none of them again. What does not come is said, and the next part begins there."""
+    alone = said["function"]
+    listed = [alone] if alone is not None else sorted(said["functions"], key=lambda f: int(f["offset"], 16))
+    title = TITLE.format(target=asked.target, one="" if alone is None else f" function {_word(alone['name'], NAME_MAX)}")
+    made_from = complete_text.mark(asked.order["member"].encode("ascii"), str((said["engine"], said["profile"])).encode())
+    if begin.kind and begin.mark != made_from:
+        return complete_text.changed(title)
+    by_offset = {int(f["offset"], 16): f for f in listed}
 
+    def told(unit: Unit) -> tuple[str, str]:
+        f = by_offset[unit.number]
+        name, length = _word(f["name"], NAME_MAX).replace("*/", "* /"), int(f["length"])
+        if str(f["why"]).startswith(NO_TEXT):
+            return "", FAILED.format(name=name, length=length, begin=unit.number)
+        try:
+            one = f if alone is not None else _again(config, asked, f, until, clock)
+            where = IN_SECTION.format(section=place[0], offset=place[1]) if (place := _where(asked, unit.number)) else NO_SECTION
+            heading = FUNCTION.format(name=name, length=length, begin=unit.number, where=where, known=" ".join(_known(asked, one)).replace("*/", "* /"))
+            return bridge.screen_zos_text(heading), bridge.screen_zos_text(str(one["text"])).strip("\n")
+        except TimeoutError:
+            raise Stop(TIME_OVER) from None
+        except (_NoAnswer, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"mcp bridge: the decompiler gave no answer: {exc if isinstance(exc, _NoAnswer) else type(exc).__name__}", file=sys.stderr, flush=True)
+            raise Stop(NO_MORE) from None
 
-def _complete(config: bridge.FTPConfig, asked: Masked, said: Mapping[str, Any], until: float, clock: Callable[[], float]) -> Complete:
-    """The C of the one function that came, or of all that the service lists, each asked for by its offset: it has their texts by now and
-    works on none of them again. What does not come is named, with the reason and the way to it."""
-    listed = sorted(said["functions"], key=lambda f: int(f["offset"], 16)) if said["function"] is None else [said["function"]]
-    failed = [f for f in listed if str(f["why"]).startswith(NO_TEXT)]
-    out: list[str] = []
-    room, why, missed = complete_text.ROOM, "", list[Mapping[str, Any]]()
-    for f in (f for f in listed if f not in failed):
-        if not why:
-            try:
-                one = f if said["function"] is not None else _again(config, asked, f, until, clock)
-                where = IN_SECTION.format(section=place[0], offset=place[1]) if (place := _where(asked, int(one["offset"], 16))) else NO_SECTION
-                known = " ".join(_known(asked, one)).replace("*/", "* /")
-                text = "\n".join([FUNCTION.format(name=_word(one["name"], NAME_MAX).replace("*/", "* /"), length=int(one["length"]), begin=int(one["offset"], 16),
-                                                  where=where, known=known), str(one["text"]).strip("\n")])
-                if len(text) + 2 > room and out:
-                    why = AT_LIMIT.format(most=CHARS_MAX)
-                else:
-                    out.append(text)  # the first one is cut where the limit is, if need be
-                    room -= len(text) + 2
-            except TimeoutError:
-                why = TIME_OVER
-            except (_NoAnswer, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
-                print(f"mcp bridge: the decompiler gave no answer: {exc if isinstance(exc, _NoAnswer) else type(exc).__name__}", file=sys.stderr, flush=True)
-                why = NO_MORE
-        if why:
-            missed.append(f)
-    unlisted = int(said["functions_total"]) - len(said["functions"]) if said["function"] is None else 0
-    head = [HEAD.format(target=asked.target, what=asked.order["what"], makers=asked.order["makers"]), *([MODE] if said["mode_assumed"] is True else []),
-            *([NOT_HERE.format(why=why, count=len(missed), names=_listed(missed))] if missed else []),
-            *([FAILED.format(count=len(failed), names=_listed(failed))] if failed else []),
-            *([UNLISTED.format(count=unlisted)] if unlisted > 0 else []), *_left_out(said, str((said["function"] or {"text": "C"})["text"]), CHARS_MAX - 1), *([] if said["state"] == "done" else [STILL]),
+    units = [Unit(at, f"{_word(f['name'], NAME_MAX)} ({at:X})", int(f["length"])) for at, f in by_offset.items()]
+    part = part_of(units, "functions", begin, CHARS_MAX, told)
+    if part is None:
+        return complete_text.screened(title, [NO_PLACE if units else NO_FUNCTIONS])
+    unlisted = int(said["functions_total"]) - len(said["functions"]) if alone is None else 0
+    head = [part.said, HEAD.format(target=asked.target, what=asked.order["what"], makers=asked.order["makers"]), *([MODE] if said["mode_assumed"] is True else []),
+            *([UNLISTED.format(count=unlisted)] if unlisted > 0 else []), *_left_out(said, str((alone or {"text": "C"})["text"]), CHARS_MAX - 1), *([] if said["state"] == "done" else [STILL]),
             _counts(said), ADDRESSES.format(base=int(said["base"], 16))]
-    one = "" if said["function"] is None else f" function {_word(said['function']['name'], NAME_MAX)}"
-    return complete_text.screened(TITLE.format(target=asked.target, one=one), head, "\n\n".join(out), "c")
+    goes_on = str(Place(begin.part + bool(part.text), C_ONE if alone is not None else C_ALL, *part.next, made_from)) if part.next else ""
+    return complete_text.screened(title, head, part.text, "c", part.part, goes_on)
 
 
 def _again(config: bridge.FTPConfig, asked: Masked, wanted: Mapping[str, Any], until: float, clock: Callable[[], float]) -> Mapping[str, Any]:

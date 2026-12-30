@@ -22,7 +22,7 @@
    instead: another version of the class may have run.
 7. **Values that look like passwords** are replaced where a key word, the name of a field or variable, or the call that takes them marks them. A password that nothing marks is shown.
 8. **Who asks for a class gets all of it** (ordered by the maintainer on 2026-12-30), by the carrier of [ADR-0030](0030-program-reader.md), decision 11: what the class holds and
-   the instructions of every method, or one method whole. Of a jar the class that is named; without a name the list stays.
+   the instructions of every method, or one method whole. Of a jar the class that is named; without a name the list stays. A long one goes on with "continue".
 
 *Refused:* a decompiler, or Java in an image (a runtime to maintain, for a text that looks like the source and is not); the bytes for the model; classes in a jar inside a jar (they are counted,
 not opened); a search for the file on z/OS (the class path stands in the job).

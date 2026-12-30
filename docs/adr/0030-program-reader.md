@@ -75,7 +75,11 @@
     - *How.* The connector makes the text from the bytes that it has already, in a second process, screens it and sends it beside the answer of the read. The agent takes it out before a prompt, a check of
       the answer, a log or a record can see it, and gives it to the client as `complete_texts`. It is kept nowhere, not even as decision 9 keeps the model's part. The docs Pipe shows it folded and never
       sends it back.
-    - *How much.* 400,000 characters under one answer. The head says what it is, that it is not the source, what is missing and how to ask for that. The time is that of the one read.
+    - *How much.* 400,000 characters under one answer. The head says how much there is in all and which part this is, and that it is not the source. The time is that of the one read.
+    - *A longer one* comes in parts, for each of which the user writes "continue". A part ends behind a section, function or method, or at the end of a line in one that is long; one below
+      the other, the parts are the whole. Where the next begins stands in the line of the answer that names the read, with a mark of the program and of the reader. From this line code writes the exact request
+      into the next planning prompt, so nothing is kept anywhere. With another mark nothing is shown, and the answer says that the program has changed.
+    - *Seen* in Open WebUI v0.13.4 with real programs: a chat with five parts, 1.3 million characters, loads in half a second and scrolls smoothly; what its button copies equals the text.
 
 *Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects of formats 1 and 2
 say that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is

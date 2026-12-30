@@ -183,7 +183,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     ), usage=(
         'zos_program_text takes "library", one exact load library without a member, and "member"; optionally "show", which is '
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
-        'hexadecimal digits, for place. place needs an offset. "complete", which is "yes" or left out, goes with overview and part.'
+        'hexadecimal digits, for place. place needs an offset. "complete", which is "yes", the place of a next part, or left out, goes with overview and part.'
     )),
     # Decided 2026-12-28 by the coordinator under the maintainer's delegation, sent only while the site's keys for programs and for call maps are on (ADR-0033).
     MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
@@ -213,7 +213,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "answer. Never add it to explain a failure."
     ), usage=(
         'zos_java_text takes "path", one absolute path of a .class or .jar file without a wildcard; optionally "class", its full '
-        'name, "method", and either "line" or "offset", a whole number. "complete", which is "yes" or left out, does not go with "line".'
+        'name, "method", and either "line" or "offset", a whole number. "complete", which is "yes", the place of a next part, or left out, does not go with "line".'
     )),
     "splunk_search": ToolRecord(template_request, SplunkObservation, unsent=_UNCHECKED, usage=(
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '

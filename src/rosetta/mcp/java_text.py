@@ -61,8 +61,7 @@ def java_text(
             answer = program_text.told(config, wanted.path, bytes(data), order, within_s, **how)
             complete = None
             if wanted.complete and "text" in answer and (wanted.cls or not data.startswith(b"PK")):  # of a jar without a class there is the list alone
-                complete = program_text.complete_of(" ".join(filter(None, (wanted.path, wanted.cls, wanted.method))), bytes(data), {**order, "complete": True},
-                                                    left() - program_text.MARGIN_S, **how)
+                complete = program_text.complete_of(" ".join(filter(None, (wanted.path, wanted.cls))), wanted.complete, bytes(data), order, left() - program_text.MARGIN_S, **how)
         finally:
             program_text.READERS.release()
         if "code" in answer:

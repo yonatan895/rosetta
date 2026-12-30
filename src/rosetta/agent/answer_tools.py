@@ -934,6 +934,7 @@ def build_plan_messages(
     searches: Sequence[ManualsSearch] = (),
     tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
+    goes_on: str = "",
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
     site_names: str = "",
@@ -971,6 +972,8 @@ def build_plan_messages(
     if earlier:
         # Client-supplied names of earlier reads (agent/earlier_reads.py), each line neutralised.
         sections.append(EARLIER_READS_HEADING + "\n" + "\n".join(_neutralize(line) for line in earlier))
+    if goes_on:
+        sections.append(goes_on)
     if observations or searches:
         # A GitLab read is named here by fixed words; what the model wrote for it is the first
         # line inside its frame below.
@@ -1262,6 +1265,8 @@ async def run_tool_research(
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
     earlier: Sequence[str] = (),
     earlier_names: Sequence[str] = (),
+    goes_on: str = "",
+    goes_on_names: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
     observation_chars: int | None = None,
@@ -1299,6 +1304,7 @@ async def run_tool_research(
     planning prompt lists them all while it fits and none when it does not; they are validated, counted and refused like nothing else, so they authorise nothing.
     `earlier_names` are the z/OS targets of those lines (`earlier_reads.zos_targets`): once a prompt of
     the turn held the list, each counts as named in the query, as its heading says, on its own system.
+    `goes_on` (`earlier_reads.goes_on`) says how a complete text below an earlier answer goes on, and `goes_on_names` which programs that names.
     With `tool_research_replan_enabled` (ADR-0017, amendment of 2026-12-19), a step that
     made no call for a reason in `REPLANNED` (a reply that is no action, or every read it named
     refused, none for a screen's trap) does not end the loop while another step and stage time
@@ -1701,7 +1707,7 @@ async def run_tool_research(
             corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
         return build_plan_messages(
             searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,
-            tool_lines={**{tool: tools[tool].line for tool in listed}, **lines}, earlier=shown,
+            tool_lines={**{tool: tools[tool].line for tool in listed}, **lines}, earlier=shown, goes_on=goes_on,
             reads_per_step=per_step, no_call=no_call,
             site_names=site_section, corrections=corrections, site_map=map_section,
             view=view, observation_chars=observation_chars, max_excerpts=max_excerpts, excerpt_chars=excerpt_chars,
@@ -1865,7 +1871,7 @@ async def run_tool_research(
                     refusal = checked
                 else:
                     tool, source = checked.tool, SOURCE_TOOLS[checked.tool]
-                    before = [name for on, name in map(split_system, earlier_names if listed_earlier else ()) if on == system]
+                    before = [name for on, name in map(split_system, (*goes_on_names, *(earlier_names if listed_earlier else ()))) if on == system]
                     unnamed = (tool in JOB_TOOLS and not job_named(checked, holding, NamingTexts(
                         [*said, *searched], [obs.own_text for obs in observations],
                         guide.map_section(observations) if guide is not None else ""))) or (

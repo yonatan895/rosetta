@@ -12,6 +12,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Hashable, Mapping
+from dataclasses import astuple
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, get_args
@@ -20,7 +21,7 @@ from rosetta.mcp import bridge, complete_text, program_c
 from rosetta.mcp.backend import ZosBackend
 from rosetta.program_reader import asked as request
 from rosetta.program_reader.compiled_c import CAN_BE_HAD
-from rosetta.program_reader.complete import Complete, carried
+from rosetta.program_reader.complete import Complete, Place, carried
 from rosetta.tool_names import PROGRAM_TOOL as TOOL
 
 # A member holds more than the program: its records, its symbols and where its addresses stand.
@@ -167,10 +168,16 @@ def instructions(config: bridge.FTPConfig, target: str, data: bytes, member: str
     return answer if isinstance(answer.get("text"), str) else None
 
 
-def complete_of(title: str, data: bytes, order: Mapping[str, Any], within_s: float, **how: Any) -> Complete:
-    """The complete text of what z/OS sent for this request, by a second reading process; the caller holds one of `READERS`. It is never kept:
+def complete_of(title: str, begin: Place, data: bytes, order: Mapping[str, Any], within_s: float, **how: Any) -> Complete:
+    """The complete text of what z/OS sent for this request, from `begin` on, by a second reading process; the caller holds one of `READERS`. It is never kept:
     what stands in `KEPT` answers the same question again, and this is asked once."""
-    return complete_text.of_reader(title, partial(read_apart, data, {**order, "room": complete_text.ROOM}, within_s, **how) if within_s >= MARGIN_S else None)
+    until = time.monotonic() + within_s
+
+    def read(room: int) -> dict[str, Any]:
+        left = until - time.monotonic()
+        return read_apart(data, {**order, "room": room, "begin": astuple(begin)}, left, **how) if left >= MARGIN_S else {}
+
+    return complete_text.of_reader(title, begin, data, read if within_s >= MARGIN_S else None)
 
 
 def program_text(
@@ -217,8 +224,8 @@ def program_text(
             answer = (read_apart if wanted.show == request.C else partial(told, config, target))(bytes(data), order, within_s)
             complete = None
             if wanted.complete and wanted.show != request.C and "text" in answer:
-                complete = complete_of(f"{target}{f' section {wanted.section}' if wanted.section else f', the section at {wanted.offset:X}' if wanted.offset else ''}", bytes(data),
-                                       {"name": member, "show": "whole", "section": wanted.section, "offset": wanted.offset, "there": ""}, left() - MARGIN_S)
+                complete = complete_of(target, wanted.complete, bytes(data), {"name": member, "show": "whole", "section": wanted.section, "offset": wanted.offset, "there": ""},
+                                       left() - MARGIN_S)
         finally:
             READERS.release()
         if "code" in answer:

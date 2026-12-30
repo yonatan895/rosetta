@@ -14,7 +14,7 @@ from rosetta.agent import live_state
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
-from rosetta.mcp import bridge, java_text, program_text, server
+from rosetta.mcp import bridge, complete_text, java_text, program_text, server
 from rosetta.program_reader.java import jar as jars
 from rosetta.program_reader.load_module import Refused
 from tests.java_classes import RUN, JavaClass, failing_class, jar, two
@@ -115,8 +115,20 @@ def test_the_complete_text_of_a_class_has_all_of_each_method(data: bytes, asked:
     complete = result["structuredContent"].get("complete")
     assert text == alone and (complete is not None) == bool(holds)
     if complete:
-        assert complete["text"].count(" nop\n") == 200 and "  200 return" in complete["text"] and "It is not the source" in complete["head"] and "not everything" not in complete["head"]
+        assert complete["text"].count(" nop\n") == 200 and "  200 return" in complete["text"] and "It is not the source" in complete["head"] and "This is all of it: " in complete["head"]
         assert [one for one in holds if one not in complete["text"]] == []
+
+
+def test_the_parts_of_a_long_class_are_the_whole_of_it(monkeypatch) -> None:
+    data = jar({"Long.class": _long()})
+    one_piece = _call(data, path=JAR, **{"class": "Long"}, complete="yes")[1]["structuredContent"]["complete"]["text"]
+    monkeypatch.setattr(complete_text, "ROOM", 1500)
+    whole, place, parts = "", "yes", 0
+    while place:
+        complete = _call(data, path=JAR, **{"class": "Long"}, complete=place)[1]["structuredContent"]["complete"]
+        whole += (("\n" if ".0-" not in place else "\n\n") if parts else "") + complete["text"]
+        place, parts = complete["goes_on"], parts + 1
+    assert one_piece and whole == one_piece and parts > 3 and complete["part"] == f"part {parts} of {parts}"
 
 
 @pytest.mark.parametrize(("asked", "goes_on"), [({"method": "run"}, "Instructions from {} to before {} of 201; ask with offset {} for"), ({}, "Rows {} to before {} of 44; ask with offset {} for")],
@@ -229,7 +241,7 @@ def text_of(data: bytes) -> str:
 @pytest.mark.parametrize("asked", [
     {"path": "pay/PayRun.class"}, {"path": "/a/../PayRun.class"}, {"path": "//'PROD.LOAD'"}, {"path": "/a/*.class"}, {"path": "/a b.jar"}, {"path": "/ä.jar"},
     {"path": "/a.jar\r\nDELE x"}, {"path": "/a/"}, {"path": "/" + "a" * 1023}, {"class": "a..B"}, {"class": "A;B"}, {"method": "a b("}, {"line": -1},
-    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"}, {"line": 1, "complete": "yes"},
+    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"}, {"line": 1, "complete": "yes"}, {"complete": "2-p0.0-0123abcd"},
 ], ids=lambda asked: "-".join(f"{name}={str(value)[:12]!r}" for name, value in asked.items()))
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, Any]) -> None:
     text, result, backend = _call(failing_class(), **asked)

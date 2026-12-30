@@ -748,6 +748,7 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     """No prompt, span, log line, record or check of the answer holds it. Of two programs that are together above the limit of one answer the
     second is not shown, and that is said."""
     from rosetta.agent import live_state
+    from rosetta.program_reader.complete import Complete, within
 
     c, exporter = client
     asks = [json.dumps({"tool": "zos_program_text", "args": {"library": "QTST.LOAD", "member": member, "complete": "yes"}}) for member in ("QTSTA", "QTSTB")]
@@ -758,7 +759,8 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     texts = {"QTSTA": f"{CANARY_EXC} [SA22-0000-00 p. 9]", "QTSTB": CANARY_EXC + "x" * 399_970}
     monkeypatch.setattr(bridge, "call_tool", lambda name, arguments, timeout_s=None: {
         "content": [{"type": "text", "text": f"OVERVIEW OF {arguments['member']}\n"}], "isError": False, "structuredContent": {
-            "truncated": False, "complete": {"title": arguments["member"], "head": f"head {CANARY_DOC}", "text": texts[arguments["member"]], "language": "c"}}})
+            "truncated": False, "complete": {"title": arguments["member"], "head": f"head {CANARY_DOC}", "text": texts[arguments["member"]], "language": "c",
+                                               "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd"}}})
     recorded, prompts = [], []
     monkeypatch.setattr(app_mod, "feedback", type("Capture", (), {"submit": lambda _self, record: recorded.append(record)})())
     model = app_mod.llm
@@ -770,8 +772,9 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     frames = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: {")]
     final = next(f["choices"][0] for f in frames if f.get("choices") and f["choices"][0].get("finish_reason"))
     first, second = final.pop("complete_texts")
-    assert first == {"title": "QTSTA", "head": f"head {CANARY_DOC}", "text": texts["QTSTA"], "language": "c"}
-    assert (second["title"], second["text"]) == ("QTSTB", "") and "400,000 characters together" in second["head"]
+    assert first == {"title": "QTSTA", "head": f"head {CANARY_DOC}", "text": texts["QTSTA"], "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A0.0-0123abcd"}
+    assert (second["title"], second["text"], second["goes_on"]) == ("QTSTB", "", "") and "400,000 characters together" in second["head"]
+    assert within([Complete("a", "", "x" * 400_000)], Complete("b", "", "x"), "2-c4A0.0-0123abcd").goes_on == "2-c4A0.0-0123abcd"  # "continue" asks for it again
     assert [obs["outcome"] for obs in final["observations"]] == ["complete"] * 2
     # The model is told of the one that is shown, and only of that.
     answered = prompts[-1]
@@ -779,6 +782,22 @@ def test_the_complete_text_of_a_program_reaches_the_reader_of_the_answer_and_not
     elsewhere = [repr([f for f in frames if f.get("choices") and not f["choices"][0].get("finish_reason")]), repr(final), repr(recorded), *prompts,
                  _span_text(exporter.get_finished_spans()), "\n".join(_formatted_logs(caplog))]
     assert [place for place, text in enumerate(elsewhere) if CANARY_EXC in text or f"head {CANARY_DOC}" in text] == []
+    # The next question finds in the answer how the text goes on. The library was named in it, and the place reaches the connector as it is.
+    said = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames if f.get("choices") and f["choices"][0].get("delta"))
+    assert 'The complete text below is part 1 of about 3. Write "continue" for the next one (2-c4A0.0-0123abcd).' in said
+    asked = json.dumps({"tool": "zos_program_text", "args": {"library": "QTST.LOAD", "member": "QTSTA", "show": "c", "complete": "2-c4A0.0-0123abcd"}})
+    bridge = _tool_setup(monkeypatch, app_mod.tracer, [asked, '{"done": true}'])
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_program_c", True)
+    calls = []
+    monkeypatch.setattr(bridge, "call_tool", lambda name, arguments, timeout_s=None: (calls.append(arguments), {
+        "content": [{"type": "text", "text": "LIST"}], "isError": False, "structuredContent": {"truncated": False}})[1])
+    prompts.clear()
+    model, chat = app_mod.llm, app_mod.llm.chat
+    monkeypatch.setattr(model, "chat", lambda messages, *args, **kwargs: (prompts.append(messages[-1].content), chat(messages, *args, **kwargs))[1], raising=False)
+    c.post("/v1/chat", headers=_TOOL_HEADERS, json={"messages": [
+        {"role": "user", "content": "Show me the source of my program"}, {"role": "assistant", "content": said}, {"role": "user", "content": "continue"}],
+        "stream": True, "tool_research": True})
+    assert f"make exactly this request, once:\n{asked}\n" in prompts[0] and calls == [json.loads(asked)["args"]]
 
 
 @pytest.mark.parametrize(("stop", "new", "cap"), [

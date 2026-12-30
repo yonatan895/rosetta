@@ -12,8 +12,9 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
 
-from rosetta.program_reader import cobol, enterprise_cobol, flow, instructions, statements
+from rosetta.program_reader import cobol, complete, enterprise_cobol, flow, instructions, statements
 from rosetta.program_reader.load_module import AddressConstant, Module, Section, ebcdic
 from rosetta.program_reader.statements import OPENED, SERVICES
 
@@ -30,7 +31,8 @@ FULL = {"L", "A", "C", "S", "M", "D", "AL", "SL", "CL", "LT", "LY", "AY", "SY", 
 HALF = {"LH", "AH", "SH", "CH", "MH", "LHY", "STH"}
 LINE_MAX = 160
 LINES_MAX = 200  # of one part
-WHOLE_LINES, WHOLE_ROOM = 1 << 20, 4000  # of the complete text: lines, and characters without which no part of it is begun
+NO_BOUND = 1 << 40  # lines and characters of a complete text, which is divided when it is made
+_NOT_IN_TIME = "? THE TIME of "  # stands in the text of a COBOL program that was not read to its end
 _GOES_ON = re.compile(r"\nLines from [0-9A-F]+ to before [0-9A-F]+ of [0-9A-F]+; ask for the part from offset ([0-9A-F]+) for the next ones\.")
 NOT_SET = "set by nothing seen here"
 ELSEWHERE = "Asterisks from another section can stand for hidden bytes too."
@@ -743,38 +745,46 @@ class Text:
         s, start = meant
         return self._part(s, start, min(s.length, start + length) if length else s.length, LINES_MAX, LINES_MAX * (4 if length else 1), room)
 
-    def whole(self, name: str, offset: int, room: int, until: float) -> tuple[str, str]:
-        """Every line of the section that is named or holds this offset, without either of all sections in the order of their places, and what
-        is missing, "" for nothing."""
-        meant = self.meant(name, offset) if name or offset else None
+    def whole(self, name: str, offset: int, begin: complete.Place, room: int, until: float) -> dict[str, Any]:
+        """Every line of the section that is named or holds this offset, without either of all sections in the order of their places, as far as
+        they have room from `begin` on. A later request goes on in the same text, so each section's is made whole and the same every time."""
+        sections = sorted((s for s in self.m.sections.values() if s.length), key=lambda s: s.at)
+        kind = begin.kind or (complete.SECTION if name or offset else complete.PROGRAM)
+        meant = self.meant(name, offset) if kind == complete.SECTION and not begin.kind else None
         if isinstance(meant, str):
-            return "", meant
-        sections = [meant[0]] if meant else sorted((s for s in self.m.sections.values() if s.length), key=lambda s: s.at)
+            return {"text": "", "said": meant}
+        units = [complete.Unit(number, _named(s), s.length) for number, s in enumerate(sections)]
+        if kind == complete.SECTION:
+            units = [unit for unit in units if (sections[unit.number] is meant[0] if meant else unit.number == begin.unit)]
+        begun = False
+
+        def told(unit: complete.Unit) -> tuple[str, str]:
+            nonlocal begun
+            text = "" if begun and time.monotonic() > until else self._all(sections[unit.number])
+            if not text or begun and _NOT_IN_TIME in text:
+                raise complete.Stop(complete.TIME_OVER)
+            begun = True
+            return "", text
+
+        part = complete.part_of(units, "sections", begin, room, told)
+        return complete.answered(part, kind, units[0].name if kind == complete.SECTION and units else "")
+
+    def _all(self, s: Section) -> str:
+        """All lines of a section, with those of each program of COBOL in it."""
         out: list[str] = []
-        for number, s in enumerate(sections):
-            at = 0
-            while True:
-                late = time.monotonic() > until
-                if late or room < WHOLE_ROOM:
-                    rest = [_named(one) for one in sections[number + (at > 0):]]
-                    return "\n\n".join(out), " ".join([
-                        "This is not everything: " + ("the time of one read was over." if late else "the text reached its limit."),
-                        *([f"Section {_named(s)} goes on at offset {at:X}: ask for the part from there."] if at else []),
-                        *([f"Missing sections, {len(rest)} in all: {first(rest, SHOWN_MAX)}. Ask for the complete text of one by its name, or by an offset in it."] if rest else [])])
-                text, ended = self._part(s, at, s.length, WHOLE_LINES, WHOLE_LINES, room)
-                goes_on = None if ended else _GOES_ON.search(text)
-                text = _GOES_ON.sub("", text, count=1) if goes_on else text
-                for legend in (statements.LEGEND, enterprise_cobol.views.LEGEND):
-                    if any(legend in before for before in out):
-                        text = text.replace(f"{legend}\n", "", 1)
-                out.append(text)
-                room -= len(text) + 2
-                if goes_on is None:
-                    break
-                if (then := int(goes_on[1], 16)) <= at:
-                    room = 0
-                at = then
-        return "\n\n".join(out), ""
+        at, ended = 0, False
+        while not ended:
+            text, ended = self._part(s, at, s.length, NO_BOUND, NO_BOUND, NO_BOUND)
+            goes_on = None if ended else _GOES_ON.search(text)
+            text = _GOES_ON.sub("", text, count=1) if goes_on else text
+            for legend in (statements.LEGEND, enterprise_cobol.views.LEGEND):
+                if any(legend in before for before in out):
+                    text = text.replace(f"{legend}\n", "", 1)
+            out.append(text)
+            if goes_on is None or (then := int(goes_on[1], 16)) <= at:
+                break
+            at = then
+        return "\n\n".join(out)
 
     def _part(self, s: Section, start: int, stop: int, most: int, statements_most: int, room: int) -> tuple[str, bool]:
         """The lines of a section between two offsets, at most so many."""

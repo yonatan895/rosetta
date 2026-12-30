@@ -24,6 +24,7 @@ round-trip tests in tests/test_earlier_reads.py drive every writer and fail on s
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Collection, Mapping, Sequence
@@ -50,6 +51,8 @@ from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
 from rosetta.program_reader.asked import FUNCTION_CHARACTER
+from rosetta.program_reader.complete import ARGUMENT as COMPLETE
+from rosetta.program_reader.complete import LEDGER
 from rosetta.program_reader.java.asked import exact_path
 from rosetta.zos_names import ZOS_SYSTEM, exact_dataset_name, split_system
 
@@ -91,12 +94,12 @@ _ZOS_READ: Final = re.compile(
 )
 _ZOS_PROGRAM: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+|as C(?: of {FUNCTION_CHARACTER}+| at (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+)?) read from z/OS{_WHEN}, "
-    rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)}|{re.escape(live_state.NO_C)})?",
+    rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)}|{re.escape(live_state.NO_C)})?(?P<stated>{LEDGER})?",
     re.ASCII,
 )
 _ZOS_JAVA: Final = re.compile(
-    rf"{_ZOS_MARK} (?P<target>[^ ]+): Java (?:overview|line|part)(?: [^ ]+){{0,2}}(?: (?:line|from) [0-9]+)? read from z/OS{_WHEN}, "
-    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): Java (?:overview|line|part)(?P<of>(?: [^ ]+){{0,2}})(?: (?:line|from) [0-9]+)? read from z/OS{_WHEN}, "
+    rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?(?P<stated>{LEDGER})?",
     re.ASCII,
 )
 _ZOS_LISTING: Final = re.compile(
@@ -452,3 +455,34 @@ def earlier_reads(
     except Exception as exc:  # noqa: BLE001 - client-supplied history must never cost the turn its answer
         log.warning("earlier reads not listed (%s)", error_type(exc))
         return ()
+
+
+# The planning prompt's section on a complete text that goes on (PROPOSED 2026-12-30): each line is the request itself.
+GOES_ON: Final = (
+    "The complete text of a program below an earlier answer goes on. When the user asks to continue, for the next part or for the rest, make exactly this "
+    "request, once:")
+
+
+def goes_on(history: Sequence[ChatMessage], settings: Settings, catalogue: Collection[str]) -> tuple[str, tuple[str, ...]]:
+    """How the complete texts below the newest answer that had any go on, as a section of the planning prompt, and the programs that it names; "" where
+    they do not. It stands without the key of the earlier reads, since the user asks for it by a word that names nothing. The history is the
+    client's: a line counts only in its writer's own form, and the request made from it is checked like any other."""
+    for message in reversed(history[-settings.chat_history_messages():]):
+        lines = message.content[:SCAN_CHARS].strip(_ASCII_SPACE).split("\n\n", 2) if message.role == "assistant" and isinstance(message.content, str) else []
+        opening = next((part for part in lines[:2] if part.startswith(LEDGER_HEADER)), "")
+        stated = [match.groupdict() for line in opening.split("\n")[1:MAX_LEDGER_LINES + 1] if len(line) <= MAX_LINE_CHARS
+                  for match in [_ZOS_PROGRAM.fullmatch(line.partition(". ")[2]) or _ZOS_JAVA.fullmatch(line.partition(". ")[2])] if match is not None and match["stated"]]
+        if not stated:
+            continue
+        found: dict[str, str] = {}
+        for match in stated:
+            system, name = split_system(match["target"])
+            place = {COMPLETE: match["next"] or match["again"]}
+            library, _, member = name.partition("(")
+            read = None if place[COMPLETE] is None else (
+                live_state.program_request({"library": library, "member": member.removesuffix(")"), **place}, c=True) if "of" not in match else
+                live_state.java_request({"path": name, **({"class": match["of"].split()[0]} if match["of"] and not name.endswith(".class") else {}), **place}))
+            if read is not None and read.tool in catalogue:
+                found[json.dumps({"tool": read.tool, "args": {**read.sent, **({"system": system} if system else {})}})] = match["target"]
+        return "\n".join([GOES_ON, *map(_neutralize, found)]) if found else "", tuple(found.values())
+    return "", ()

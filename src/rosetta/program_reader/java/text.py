@@ -7,9 +7,10 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Final
+from typing import Any, Final
 
 from rosetta.mcp.logon_screen import REDACTED
+from rosetta.program_reader import complete
 from rosetta.program_reader.java import words
 from rosetta.program_reader.java.class_file import (
     CLASS,
@@ -46,7 +47,7 @@ from rosetta.program_reader.java.words import (
 ROW_MAX: Final = 2000  # characters of one row
 CASES_MAX: Final = 200  # of one switch
 RANGES_MAX: Final = 40
-ROOM_MIN: Final = 4000  # characters without which no method of the complete text is begun
+NO_BOUND: Final = 1 << 40  # characters and rows of a complete text, which is divided when it is made
 OTHERS_MAX: Final = 30  # names given for one that is not there
 
 KNOWN: Final = "Read from the bytes of its class file; nothing was run, and this is not its source."
@@ -247,12 +248,12 @@ class Text:
         above = f" It can come from a class above it: this one extends {dotted(self.cls.above)}." if self.cls.above not in ("", "java/lang/Object") and not same else ""
         return f"The class has no method {wanted}.{above} It has: {some(others) or 'none'}."
 
-    def _ranges(self, code: Code, first: int, last: int) -> list[str]:
+    def _ranges(self, code: Code, first: int, last: int, most: int = RANGES_MAX) -> list[str]:
         held = [one for one in code.ranges if one.first < last and one.last > first]
         rows = [f"  from {one.first} to before {one.last}: {dotted(one.kind) if one.kind else 'every exception'} is handled at {one.handler}"
-                for one in held[:RANGES_MAX]]
-        if len(held) > RANGES_MAX:
-            rows.append(f"  and {len(held) - RANGES_MAX} more")
+                for one in held[:most]]
+        if len(held) > most:
+            rows.append(f"  and {len(held) - most} more")
         return ["Exceptions that are handled for these instructions:", *rows] if rows else ["No exception is handled for these instructions."]
 
     # ---- what is asked for ----
@@ -320,26 +321,35 @@ class Text:
             f"{'It has' if wanted else 'The class has'}:", *(f"  {self._sized(one)}" for one in methods if one.code and one.code.lines)]
         return _within([self.head, *rows], room)
 
-    def whole(self, wanted: str, room: int, until: float) -> tuple[str, str]:
-        """The class with the instructions of all its methods, or the methods of this name, and what is missing, "" for nothing."""
-        methods, out = self._chosen(wanted) if wanted else self.cls.methods, [self.head if wanted else self.overview(0, room)[0]]
-        if not methods:
-            return "", self._no_method(wanted)
-        room -= len(out[0])
-        for number, one in enumerate(methods):
-            late, end = time.monotonic() > until, None
-            if not late and room > ROOM_MIN:
-                rows, end = self._told(one, 0, room) if one.code else ([self._sized(one)], 0)
-                out.append("\n".join(rows))
-                room -= len(out[-1]) + 2
-                if one.code is None or end == one.code.size:
-                    continue
-            rest = [called(left.name, left.kind) for left in methods[number + (end is not None) :]]
-            return "\n\n".join(out), " ".join([
-                f"This is not everything: {'the time of one read was over' if late else 'the text reached its limit'}.",
-                *([f"{called(one.name, one.kind)} goes on at offset {end}: ask for this method from there."] if end is not None else []),
-                *([f"Missing methods, {len(rest)} in all: {some(rest)}. Ask for the complete text of one by its name."] if rest else [])])
-        return "\n\n".join(out), ""
+    def whole(self, wanted: str, begin: complete.Place, room: int, until: float) -> dict[str, Any]:
+        """The class with the instructions of all its methods, or the methods of this name, as far as they have room from `begin` on. The text of each
+        is the same every time, for a later request goes on in it."""
+        methods = self.cls.methods
+        chosen = self._chosen(wanted) if wanted else []
+        kind = begin.kind or (complete.CLASS if not wanted else complete.METHOD if len(chosen) == 1 else complete.NAMED)
+        if wanted and not chosen:
+            return {"text": "", "said": self._no_method(wanted)}
+        if begin.kind in (complete.NAMED, complete.METHOD):
+            held = next((one for n, one in enumerate(methods, 1) if n == begin.unit), None)
+            chosen = [one for one in methods if held is not None and (one is held or kind == complete.NAMED and one.name == held.name)]
+        units = [complete.Unit(n, called(one.name, one.kind), one.code.size + 40 if one.code else 40) for n, one in enumerate(methods, 1)
+                 if kind == complete.CLASS or any(one is each for each in chosen)]
+        if kind == complete.CLASS:
+            units.insert(0, complete.Unit(0, "what the class holds", 40 * len(units) + 40))
+        begun = False
+
+        def told(unit: complete.Unit) -> tuple[str, str]:
+            nonlocal begun
+            if begun and time.monotonic() > until:
+                raise complete.Stop(complete.TIME_OVER)
+            begun = True
+            if unit.number == 0:
+                return "", self.overview(0, NO_BOUND)[0]
+            one = methods[unit.number - 1]
+            return "", "\n".join(self._told(one, 0, NO_BOUND)[0] if one.code else [self._sized(one)])
+
+        part = complete.part_of(units, "pieces (what the class holds, then each method)" if kind == complete.CLASS else "methods", begin, room, told)
+        return complete.answered(part, kind, "" if kind == complete.CLASS else units[0].name if kind == complete.METHOD and units else chosen[0].name if chosen else "")
 
     def part(self, wanted: str, offset: int, room: int) -> tuple[str, bool]:
         """The instructions of one method from this place on."""
@@ -379,7 +389,7 @@ class Text:
                 end = one.at
                 break
             rows.append(row)
-        return [*rows, *self._ranges(code, offset, end)], end
+        return [*rows, *self._ranges(code, offset, end, NO_BOUND if room == NO_BOUND else RANGES_MAX)], end
 
     def _on_entry(self, one: Member, code: Code) -> str:
         """Which slot holds what when the method begins: the object, then what it takes; a long or a double fills two."""

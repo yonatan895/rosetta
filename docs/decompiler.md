@@ -49,7 +49,7 @@ as texts, `same_name` and `text`), `checked` (how many have one of the first thr
 - **The list** has what the analysis found: by names, by marks of the compiler, by calls. Code to which none of these leads is not in it, nor is a routine of the runtime system (`CEE…`, `CELQ…`, `EDC…`, `IGZ…`).
 - **Names** are those of the compiler's marks, and of a load module or a program object of format 3 or 4 also the binder's. Of format 1 the engine has none of the binder's and of format 2 the entry's alone: a function there has a
   made-up name, and a call in the C leads to an address. The program reader knows the names; ask by `offset`.
-- **All the C:** one request for each function of the list, by `offset`. Once `state` is not `running` each comes at once. The connector does so for the [complete text](agent.md#complete-text).
+- **All the C:** one request for each function of the list, by `offset`. Once `state` is not `running` each comes at once. The connector does so for the [complete text](agent.md#complete-text), part by part.
 - **No C:** `why` begins with `no text: ` for a function of which the decompiler gave none. Whoever asks for it gets `damaged`, `too_large` or `timeout`.
 - **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or `gaps` says that functions can be missing.
 - **`gaps`:** what could not be had of the program, empty when nothing is missing. A function at such a place, or one that refers to it, has a mark.

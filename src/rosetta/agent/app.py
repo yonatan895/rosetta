@@ -126,7 +126,7 @@ from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.codes_read import codes_read
 from rosetta.agent.core_ports import IdentifierLookup, ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads, goes_on, zos_targets
 from rosetta.agent.elsewhere import logon_refused, missed
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
@@ -268,6 +268,7 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.program_reader.complete import Complete, within
 from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
@@ -498,17 +499,17 @@ class _RequestSpan:
         # What stands under the answer for its reader alone (docs/agent.md#complete-text): no prompt, log, trace or record takes it.
         self.complete_texts: list[Complete] = []
 
-    def took_complete(self, read: Observation) -> Observation:
-        """The read without its complete text, which is kept for the response fields, one of a title."""
+    def took_complete(self, read: Observation, asked: str = "") -> Observation:
+        """The read without its complete text, which is kept for the response fields, each part of a title once. `asked`: the place it was asked for from."""
         if not isinstance(read, ZosCompiled) or read.complete is None:
             return read
         system = split_system(read.target)[0]
         complete = replace(read.complete, title=f"{system}: {read.complete.title}") if system else read.complete
-        there = next((one for one in self.complete_texts if one.title == complete.title), None)
+        there = next((one for one in self.complete_texts if (one.title, one.part) == (complete.title, complete.part)), None)
         if there is None or not there.text:  # what came to nothing gives way to what the same request brings later
             self.complete_texts = [one for one in self.complete_texts if one is not there]
-            self.complete_texts.append(there := within(self.complete_texts, complete))
-        return replace(read, complete=None, below=bool(there.text))
+            self.complete_texts.append(there := within(self.complete_texts, complete, asked))
+        return read.shown_below(there)
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -1496,7 +1497,7 @@ async def _attach_tool_research(
             return owner.took_complete(await live_reads.read_live(
                 settings, clients, asked, tag,
                 said=said or ("\n".join(core_input.searched_texts),), request_id=request.state.request_id, step=step, timeout_s=timeout_s,
-                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None, complete=start is None))
+                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None, complete=start is None), str(asked.sent.get(COMPLETE, "")))
 
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
@@ -1533,9 +1534,10 @@ async def _attach_tool_research(
         # The history's own reads, names only, once per turn; nothing with the key off. Only
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        history = [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]]
+        rest, rest_names = goes_on(history, settings, catalogue)
         listed_reads = earlier_reads(
-            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-            settings, catalogue,
+            history, settings, catalogue,
             splunk_offers=clients.offers if "splunk_search" in catalogue else (),
             gitlab_schemas=clients.schemas,
             # What was read with one account says nothing of another, and a chat does not say which it was.
@@ -1557,6 +1559,8 @@ async def _attach_tool_research(
             in_flight=tool_reads_in_flight,
             earlier=dated_lines(listed_reads, utc_now()),
             earlier_names=zos_targets(listed_reads),
+            goes_on=rest,
+            goes_on_names=rest_names,
             said=said,
             systems=systems,
         )

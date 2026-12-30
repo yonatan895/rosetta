@@ -34,13 +34,13 @@ class Asked:
     there: str = ""  # the storage that a dump shows at this place, in hexadecimal digits
     function: str = ""  # for C, in place of an offset
     placed: bool = False  # for C: a place was named. Without one the functions are listed, and offset 0 is a place too
-    complete: bool = False  # the reader gets the complete text too: of the program, or of the section or function that is named
+    complete: complete.Place | None = None  # from where on the reader gets the complete text too: of the program, or of the section or function that is named
 
     def arguments(self) -> dict[str, str]:
         return {"show": self.show, **({"section": self.section} if self.section else {}),
                 **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" or self.placed and not self.section else {}),
                 **({"bytes_at_psw": self.there} if self.there else {}), **({"function": self.function} if self.function else {}),
-                **({complete.ARGUMENT: complete.YES} if self.complete else {})}
+                **({complete.ARGUMENT: str(self.complete)} if self.complete else {})}
 
     @property
     def words(self) -> str:
@@ -120,6 +120,11 @@ def wait_s(args: Mapping[str, Any]) -> float:
 def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
     """The request that these arguments make beside the member they name; None when they make none. `c`: C may be asked for."""
     whole = complete.wanted(args.get(complete.ARGUMENT, ""))
+    if whole and whole.kind and set(args) <= NAMES | {"function"}:  # the place says all of it, whatever else a model repeats
+        if whole.kind in (complete.PROGRAM, complete.SECTION):
+            return Asked(complete=whole)
+        one = whole.kind == complete.C_ONE
+        return Asked(C, offset=whole.unit if one else 0, placed=one, complete=whole) if c and (one or whole.kind == complete.C_ALL) else None
     if (not set(args) <= (NAMES | {"function"} if c else NAMES) or whole is None or whole and args.get("show") == "place"
             or not all(isinstance(value, str) for name, value in args.items() if name != complete.ARGUMENT)):
         return None
@@ -132,4 +137,4 @@ def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
             or (offset and (show == "overview" or not _OFFSET.fullmatch(offset))) or (show == "place" and not offset)
             or (there and (show != "place" or not _BYTES.fullmatch(there)))):
         return None
-    return Asked(show, section, int(offset or "0", 16), there.upper(), function, show == C and bool(section or offset), whole)
+    return Asked(show, section, int(offset or "0", 16), there.upper(), function, show == C and bool(section or offset), whole or None)

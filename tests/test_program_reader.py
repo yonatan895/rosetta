@@ -38,6 +38,7 @@ from rosetta.mcp.backend import (
 from rosetta.mcp.refused_names import CALLER_MAX
 from rosetta.program_reader import child, links
 from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
+from rosetta.program_reader.complete import CHARS_MAX
 from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.program_reader.load_module import read as read_module
@@ -618,7 +619,7 @@ def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, me
 
 @pytest.mark.parametrize("asked", [
     {"show": "listing"}, {"offset": "12"}, {"show": "place"}, {"show": "place", "offset": "0x12"}, {"show": "part", "bytes_at_psw": "00"},
-    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"}, {"show": "place", "offset": "12", "complete": "yes"}, {"complete": "all"},
+    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"}, {"show": "place", "offset": "12", "complete": "yes"}, {"complete": "all"}, {"complete": "2-p0.0-12"}, {"complete": "2-c0.0-0123abcd"},
 ], ids=lambda asked: "-".join(asked.values())[:20])
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> None:
     text, result, backend = _call(failing_program(), **asked)
@@ -1385,7 +1386,7 @@ def test_the_complete_text_of_a_program_stands_beside_an_answer_that_stays_as_it
     assert "complete" not in result["structuredContent"]
     text, result, backend = _call(data, **asked, complete="yes")
     complete = result["structuredContent"]["complete"]
-    assert text == alone and complete["language"] == "text" and "It is not the source" in complete["head"] and "not everything" not in complete["head"]
+    assert text == alone and complete["language"] == "text" and "It is not the source" in complete["head"] and complete["head"].startswith("This is all of it: ") and complete["goes_on"] == ""
     whole = Text(read_module(data))
     lines = [line for name in sections for line in whole.part(name, 0, 90_000)[0].splitlines() if "ask for the part" not in line]
     assert [line for line in lines if line not in complete["text"]] == [] and [name for name in re.findall(r"^Section (\w+), offsets", complete["text"], re.MULTILINE) if name not in sections] == []
@@ -1393,17 +1394,41 @@ def test_the_complete_text_of_a_program_stands_beside_an_answer_that_stays_as_it
     assert len([call for call in backend.calls if "stream" in str(call)]) == 1
 
 
-def test_a_complete_text_says_what_the_limit_left_out_and_is_not_kept(monkeypatch) -> None:
-    many = load_module({f"QTST{n}": ebcdic("".join(f"ROW {k:05} OF TABLE {n} " for k in range(600))) for n in range(3)})
-    monkeypatch.setattr(complete_text, "ROOM", 9000)
-    _, result, _ = _call(many, complete="yes")
-    complete = result["structuredContent"]["complete"]
-    assert ("This is not everything: the text reached its limit. Section QTST0 goes on at offset 1A80: ask for the part from there. "
-            "Missing sections, 2 in all: QTST1, QTST2. Ask for the complete text of one by its name, or by an offset in it.") in complete["head"]
-    assert len(complete["text"]) <= 9000 and complete["text"].splitlines()[-1].startswith(" D1A40 ")
-    assert Text(read_module(many)).whole("", 0, 9000, 0.0) == ("", (
-        "This is not everything: the time of one read was over. Missing sections, 3 in all: QTST0, QTST1, QTST2. Ask for the complete text of one by its name, or by an offset in it."))
-    assert [answer for _, answer in program_text.KEPT._held.values() if "D1A40" in answer["text"]] == []
+def _all_parts(data: bytes, over: dict[str, Any] | None = None, **asked: str) -> tuple[list[dict[str, str]], str]:
+    """The parts that a user gets who writes "continue" to the end, and all of them one below the other."""
+    parts, whole, place = [], "", "yes"
+    while place:
+        complete = _call(data, over=over or {}, **asked, complete=place)[1]["structuredContent"]["complete"]
+        assert len(complete["text"]) <= CHARS_MAX and len(parts) < 90
+        whole += (("\n" if ".0-" not in place else "\n\n") if parts else "") + complete["text"]
+        parts.append(complete)
+        place, asked = complete["goes_on"], {}  # the place alone says what goes on
+    return parts, whole
+
+
+@pytest.mark.parametrize("asked", [{}, {"show": "part", "section": "QTST1"}], ids=["program", "section"])
+def test_the_parts_of_a_long_text_are_the_whole_of_it_and_none_is_kept(asked: dict[str, str], monkeypatch) -> None:
+    many = load_module({**{f"QTST{n}": ebcdic("".join(f"ROW {k:05} OF TABLE {n} " for k in range(600))) for n in range(3)}, "QTSTMAIN": MAIN})
+    (_, one_piece), rooms = _all_parts(many, **asked), []
+    for room in (3001, 9000):
+        monkeypatch.setattr(complete_text, "ROOM", room)
+        parts, whole = _all_parts(many, **asked)
+        assert whole == one_piece and max(len(part["text"]) for part in parts) <= room
+        assert [int(part["part"].split()[1]) for part in parts] == [*range(1, len(parts) + 1)] and parts[-1]["part"].endswith(f" of {len(parts)}")
+        rooms.append(parts)
+    if not asked:
+        head = rooms[0][0]["head"]
+        assert head.startswith('This is part 1 of about ') and ': 1 of 4 sections, from QTST0 to QTST0, which goes on in the next part. Write "continue"' in head
+        assert "which began in the part before" in rooms[0][1]["head"] and rooms[0][-1]["head"].partition("\n")[0].endswith("It is the last part.")
+        assert [answer for _, answer in program_text.KEPT._held.values() if "D1A40" in answer["text"]] == []
+
+
+def test_a_program_that_changed_between_two_parts_is_said_and_not_mixed(monkeypatch) -> None:
+    monkeypatch.setattr(complete_text, "ROOM", 400)
+    place = _call(failing_program(), complete="yes")[1]["structuredContent"]["complete"]["goes_on"]
+    for data, at, said in ((load_module({"QTSTMAIN": MAIN}), place, "it is not what the part before was made from"), (failing_program(), re.sub(r"p\w+\.", "pFF.", place), "this place does not stand in it")):
+        complete = _call(data, complete=at)[1]["structuredContent"]["complete"]
+        assert complete["text"] == complete["goes_on"] == "" and said in complete["head"]
 
 
 def _every_function(decompiler: SimpleNamespace, functions: list[dict[str, Any]], state: str = "done", **more: Any) -> None:
@@ -1431,28 +1456,42 @@ def test_the_complete_c_has_every_function_in_order_with_its_check(decompiler: S
     text, result, _backend = _call(_C_PROGRAM, over=decompiler.over, show="c", complete="yes")
     complete = result["structuredContent"]["complete"]
     assert text == alone and complete["language"] == "c" and complete["title"] == f"{LIBRARY}(QTSTPGM), C made by a decompiler"
-    first, second = complete["text"].split("\n\n")
+    first, second, third = complete["text"].split("\n\n")
     assert first.startswith("/* first* /, 60 bytes from offset 0 on, section QTSTTAB, offset 0 in the section. Checked against the machine code: no difference")
     assert first.endswith(text_of["0"].rstrip("\n")) and "\n  return \"PASSWORD=" in second and "ZQ7" not in complete["text"]
     assert "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored." in second.partition("*/")[0]
-    for said in ("It is not the source", "The decompiler failed on 1 of the functions, so there is no C of third (60).", "The decompiler is still checking this program"):
+    assert third.startswith("/* third, 60 bytes from offset 60 on: the decompiler failed on it, so there is no C.") and complete["goes_on"] == ""
+    for said in ("This is all of it: 3 functions.", "It is not the source", "The decompiler is still checking this program"):
         assert said in complete["head"]
-    assert "not everything" not in complete["head"]
     # z/OS sent the program once, and the service was asked for the list and for each function that has C.
     assert [query.get("offset") for query, _ in decompiler.seen] == [None, "0", "4A"] and [query["wait"] for query, _ in decompiler.seen][1:] == ["0", "0"]
 
 
-@pytest.mark.parametrize(("change", "within", "why", "missing", "asked"), [
-    ({"status": 503}, 40, "the decompiler gave no answer for them", "2 in all: second (4A), third (60)", 3),
-    ({"text": "x" * 395_000}, 40, "the text reached its limit of 400,000 characters", "2 in all: second (4A), third (60)", 3),
-    ({}, 2, "the time of one read was over", "3 in all: first (0), second (4A), third (60)", 1)], ids=["no-answer", "too-long", "no-time"])
-def test_a_complete_c_names_the_functions_that_it_lacks(change: dict[str, Any], within: int, why: str, missing: str, asked: int, decompiler: SimpleNamespace) -> None:
+@pytest.mark.parametrize(("fault", "within", "why", "asked"), [
+    ({"status": 503}, 40, "the decompiler gave no answer for the next function", 3), ({}, 2, "the time of one read was over", 1)], ids=["no-answer", "no-time"])
+def test_a_complete_c_that_ends_early_says_why_and_goes_on_there(fault: dict[str, Any], within: int, why: str, asked: int, decompiler: SimpleNamespace) -> None:
     """After the first function that does not come no other is asked for."""
-    _every_function(decompiler, [_function(name="first", offset="0", text="int first;"), _function(name="second", offset="4A", **{"text": "", **change}),
-                                 _function(name="third", offset="60", text="int third;")])
+    second = _function(name="second", offset="4A", text="int second;")
+    functions = [_function(name="first", offset="0", text="int first;"), {**second, **fault}, _function(name="third", offset="60", text="int third;")]
+    _every_function(decompiler, functions)
     complete = _call(_C_PROGRAM, over=decompiler.over, meta={"rosetta/within-s": within}, show="c", complete="yes")[1]["structuredContent"]["complete"]  # type: ignore[dict-item]
-    assert f"This is not everything: {why}" in complete["head"] and f"Missing functions, {missing}. Ask for the complete C of one" in complete["head"]
-    assert complete["text"].endswith("int first;" if asked > 1 else "") and len(decompiler.seen) == asked
+    assert f"because {why}. Write \"continue\"" in complete["head"] and len(decompiler.seen) == asked
+    assert complete["text"].endswith("int first;" if asked > 1 else "") and complete["goes_on"].startswith("2-c4A.0-" if asked > 1 else "1-c0.0-")
+    functions[1] = second
+    other = _call(load_module({"QTSTMAIN": MAIN}), over=decompiler.over, complete=complete["goes_on"])[1]["structuredContent"]["complete"]
+    assert other["text"] == other["goes_on"] == "" and "it is not what the part before was made from" in other["head"]
+    rest = _call(_C_PROGRAM, over=decompiler.over, complete=complete["goes_on"])[1]["structuredContent"]["complete"]
+    assert re.findall(r"^int \w+;", complete["text"] + "\n" + rest["text"], re.MULTILINE) == ["int first;", "int second;", "int third;"] and rest["goes_on"] == ""
+
+
+def test_the_parts_of_a_long_c_have_every_function_once(decompiler: SimpleNamespace) -> None:
+    """A function that is longer than a part ends at the end of a line and goes on in the next; its heading stands once."""
+    long = "".join(f"  step({n});\n" for n in range(35_000)).rstrip("\n")
+    functions = [_function(name=f"f{n}", offset=f"{n * 16:X}", text=text) for n, text in enumerate(("int a;", long, "int b;", "x" * 90_000, long))]
+    _every_function(decompiler, functions)
+    parts, whole = _all_parts(_C_PROGRAM, decompiler.over, show="c")
+    assert [part["part"] for part in parts][-1] == f"part {len(parts)} of {len(parts)}" and len(parts) == 3
+    assert re.sub(r"^/\* f\d, .*\*/\n", "", whole, flags=re.MULTILINE) == "\n\n".join(str(f["text"]) for f in functions) and whole.count("/* f") == 5
 
 
 def test_the_complete_c_of_one_function_is_all_of_it(decompiler: SimpleNamespace) -> None:
@@ -1460,7 +1499,7 @@ def test_the_complete_c_of_one_function_is_all_of_it(decompiler: SimpleNamespace
     decompiler.reply = _c_answer(text=body)
     text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", function="report", complete="yes")
     complete = result["structuredContent"]["complete"]
-    assert program_c.CUT in text and complete["text"].endswith(body.rstrip("\n")) and "not everything" not in complete["head"]
+    assert program_c.CUT in text and complete["text"].endswith(body.rstrip("\n")) and complete["head"].startswith("This is all of it: 1 functions.")
     assert complete["title"] == f"{LIBRARY}(QTSTPGM) function report, C made by a decompiler" and len(decompiler.seen) == 1
 
 

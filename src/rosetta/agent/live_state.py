@@ -42,7 +42,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.program_reader.asked import asked, map_asked, wait_s
 from rosetta.program_reader.complete import ARGUMENT as COMPLETE
-from rosetta.program_reader.complete import Complete
+from rosetta.program_reader.complete import Complete, ledger_words
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -1257,16 +1257,19 @@ class ZosJobLines(ZosLines):
 COMPLETE_BELOW: Final = (
     "The complete text of it stands below your answer, unchanged, where the reader can open it. Do not write it out again: say what it is and "
     "does, and quote only the lines that you explain.")
+COMPLETE_GOES_ON: Final = ' It is {part}. Say so, and that the user gets the next one by writing "continue".'
 
 
 @dataclass(frozen=True, slots=True)
 class ZosCompiled(ZosObservation):
     """One read of a compiled program as text. `words`: which text of it was asked for. `complete`: all of it, for the reader of the answer
-    alone; the turn takes it out (`app.py`) before anything else sees the read, and `below` says that it did."""
+    alone; the turn takes it out (`app.py`) before anything else sees the read. `below` is then what the model hears of it, and `stated` what the line of the
+    read says, where the next question finds how it goes on."""
 
     words: str = ""
     complete: Complete | None = field(default=None, repr=False, compare=False)
-    below: bool = False
+    below: str = ""
+    stated: str = ""
 
     @classmethod
     def _of(cls, read: SourceRead, result: LiveResult, words: str) -> Self:
@@ -1277,7 +1280,15 @@ class ZosCompiled(ZosObservation):
         return f"{self.words} read from z/OS"
 
     def _header(self, omitted_chars: int) -> str:
-        return "\n".join([super(ZosCompiled, self)._header(omitted_chars), *([COMPLETE_BELOW] if self.below else [])])
+        return "\n".join([super(ZosCompiled, self)._header(omitted_chars), *([self.below] if self.below else [])])
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        return super(ZosCompiled, self).ledger_line(omitted_chars) + (self.stated if self.has_content else "")
+
+    def shown_below(self, complete: Complete) -> Self:
+        """The read once this text of it stands below the answer, or the reason why there is none."""
+        below = COMPLETE_BELOW + (COMPLETE_GOES_ON.format(part=complete.part) if complete.goes_on else "") if complete.text else ""
+        return replace(self, complete=None, below=below, stated=ledger_words(complete))
 
 
 @dataclass(frozen=True, slots=True)

@@ -32,7 +32,7 @@
 10. **The image is ours and named by its sources.** The tag is a digest of what the image is built from, so it stays the same over releases that do not change it, and a transfer may leave it out.
     Only the signed run publishes it, after the maintainer's approval; bundles of other runs are without it, for artifacts of a public repository are public.
 11. **Who asks for the C of a program gets all of it** (ordered by the maintainer on 2026-12-30), by the carrier of [ADR-0030](0030-program-reader.md), decision 11: every function in the
-    order of the offsets, each behind a comment with its place and its check, the doubts of decision 5 in front. Functions without C, unchecked ones and those beyond time or limit are named.
+    order of the offsets, each behind a comment with its place and its check, the doubts of decision 5 in front. Functions without C and unchecked ones say so there; what is beyond time or limit comes with "continue".
 12. **The connector collects it, function by function,** with `wait=0`, inside the cluster and with the member it holds, once the service has the texts. Measured with the real service: 197 functions of
     a program of 455 kB took 0.7 s. One answer with all texts would save that and need a new image; the image stays as it is.
 

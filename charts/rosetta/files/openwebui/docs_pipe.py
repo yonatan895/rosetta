@@ -752,10 +752,12 @@ def _complete_blocks(final: dict[str, Any]) -> str:
         if not isinstance(one, dict) or not all(isinstance(one.get(name), str) for name in ("title", "head", "text", "language")):
             continue
         title = re.sub(r"[<>&\s]+", " ", one["title"])
+        part = re.sub(r"[^A-Za-z0-9 ]", "", one["part"]) if isinstance(one.get("part"), str) else ""
+        stated = (f", {part}" if part else "") + ("" if one["text"] else ": not shown") + ('. Write "continue" for the next part' if one["text"] and one.get("goes_on") else "")
         # Its head too stands in a fence: a name in a program must not become a link, a picture or a heading.
-        head = "\n".join(part for line in one["head"].split("\n") for part in textwrap.wrap(line, 100))
+        head = "\n".join(part for line in one["head"].split("\n") for part in textwrap.wrap(line, 90))
         language = one["language"] if one["language"].isalnum() else ""
-        parts += [f"{_COMPLETE_OPEN}{title}{'' if one['text'] else ': not shown'}</summary>\n", _fenced(head, "text"),
+        parts += [f"{_COMPLETE_OPEN}{title}{stated}</summary>\n", _fenced(head, "text"),
                   *([_fenced(one["text"], language)] if one["text"] else []), _COMPLETE_CLOSE]
     return "".join(parts)
 
