@@ -23,6 +23,9 @@ code and the C out beside each other, with the same inputs.
 
 A verdict comes from inputs that were tried and is no proof: `inputs` is their number, `lines` how many lines of the C they reached, and of how many. `marks` are the places where the add-on itself is not sure.
 
+**A known fault,** rare and without a mark: where a loop or a `switch` is the last thing in a `case` of another `switch`, a `break` in the C can stand for leaving both. The verdict is `differs` only if an input reaches it. Check
+a `break` in front of a `case` against the assembler listing.
+
 The add-on is made for C of the z/OS compilers. Of C++ it has the names of the methods, and of a class no more than that. PL/I, COBOL and assembler are told better by [the program reader](adr/0030-program-reader.md). The service
 cannot tell in which language a program was written, so whoever asks has to know.
 
@@ -134,7 +137,7 @@ The other commands are called the same way. Each prints one screen and ends with
 | limits, options of the analysis and of the decompiler | `settings.json`: `limits`, `analysis` (Ghidra's names of its options), `decompiler`; names, ranges and defaults stand in `LIMITS` and `DECOMPILER` of `src/rosetta/decompiler/profile.py` |
 
 1. Lay a program that shows the fault into `FOLDER/programs`, so that the regression keeps it. A load module needs its directory entry before it, behind the 12 octets `ZOSPDS21`, 0001 and its length; without
-   that its start and its mode are assumed.
+   that its start and its mode are assumed. A copy of a program object can leave out its empty pages: such a file is `damaged` here, while Rosetta puts the pages back before it asks the service.
 2. `check` it, and read the C and the reason. Change one thing. `build`, `check`, `compare`.
 3. Go on only when something is better and nothing is lost. Else `undo`.
 

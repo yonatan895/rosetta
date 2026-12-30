@@ -3602,6 +3602,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.agent.app",
     "rosetta.agent.serve",
     "rosetta.agent.turn_record",
+    "rosetta.decompiler.service",
     "rosetta.feedback.service",
     "rosetta.feedback.exchange",
     "rosetta.feedback.report",
@@ -3636,7 +3637,7 @@ PDF_SCOPE_ENTRY_MODULES = (
 )
 # Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
 # entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.
-NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
+NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.decompiler.workbench", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
                                 "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
                                 "rosetta.eval.site_map_first_read")

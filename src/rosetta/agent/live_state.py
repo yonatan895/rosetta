@@ -40,7 +40,7 @@ from rosetta.agent.source_result import (
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
-from rosetta.program_reader.asked import asked, map_asked
+from rosetta.program_reader.asked import asked, map_asked, wait_s
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -947,14 +947,19 @@ def lines_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
 
 
-def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
-    """The text of one program, named by its library and its member (`program_reader.asked`)."""
-    library, member, wanted = args.get("library"), args.get("member"), asked(args)
+def program_request(args: Mapping[str, Any], *_: object, c: bool = False) -> SourceRead | None:
+    """The text of one program, named by its library and its member (`program_reader.asked`). `c`: also as C."""
+    library, member, wanted = args.get("library"), args.get("member"), asked(args, c)
     name = f"{library}({member})"
     if wanted is None or not exact_dataset_name(library) or not exact_dataset_name(name):
         return None
     given = wanted.arguments()
     return SourceRead(PROGRAM_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": library, "member": member, **given}, name)
+
+
+def longer_wait(read: SourceRead) -> float:
+    """What one read may take beyond the time of its source: C is made while it is waited for (ADR-0034)."""
+    return wait_s(read.sent) if read.tool == PROGRAM_TOOL else 0.0
 
 
 def map_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
@@ -1257,7 +1262,7 @@ class ZosProgram(ZosObservation):
     def of(
         cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
     ) -> Self:
-        wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)})
+        wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)}, c=True)
         assert wanted is not None
         return replace(super(ZosProgram, cls).of(read, result), words=wanted.words)
 

@@ -935,7 +935,7 @@ def test_member_set_and_manifest_fields_match_pack_sh(world: SimpleNamespace):
     assert {line.split(": ", 1)[0] for line in rendered.splitlines()} <= fields
 
     base_keys = set(release.parse_manifest((world.base_dir / "MANIFEST.txt").read_text())[0])
-    optional = {f for f in fields if f.startswith("openwebui")}
+    optional = {f for f in fields if f.startswith(("openwebui", "decompiler"))}
     assert base_keys == fields - optional - set(release.GAP_MANIFEST_FIELDS)
 
 

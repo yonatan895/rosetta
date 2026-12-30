@@ -99,6 +99,18 @@ if [ -n "$OPENWEBUI_TAR" ]; then
     OPENWEBUI_PROXY_REF=$(pin_from_images_txt nginx-unprivileged)
     OPENWEBUI_PROXY_TAR="openwebui-proxy-image.tar"
 fi
+# The decompiler's image (docs/deploy.md#decompiler) is bundled when the caller names it, as the release workflow does
+# once it is in the registry. Its tag names its sources, so another image than this commit's is refused here.
+DECOMPILER_REF=${AIRGAP_DECOMPILER_IMAGE:-}
+DECOMPILER_TAR=""
+if [ -n "$DECOMPILER_REF" ]; then
+    _dc_tag=$(python3 -I scripts/airgap/decompiler_image.py) || die "the tag of the decompiler's image cannot be read from its sources"
+    case "$DECOMPILER_REF" in
+        */rosetta-decompiler:"$_dc_tag") ;;
+        *) die "AIRGAP_DECOMPILER_IMAGE must end in /rosetta-decompiler:$_dc_tag, the tag of this commit's sources (scripts/airgap/decompiler_image.py)" ;;
+    esac
+    DECOMPILER_TAR="decompiler-image.tar"
+fi
 
 DIST="$REPO_ROOT/dist"
 OUT_TARBALL="$DIST/qdrant-pdf-rag-${IMAGE_SHA}.tar"
@@ -125,7 +137,7 @@ rm -f "$DIST"/repo.bundle "$DIST"/reference-docs.tar.gz "$DIST"/qdrant-image.tar
       "$DIST"/openobserve-image.tar "$DIST"/otelcol-image.tar "$DIST"/app-*.tar \
       "$DIST"/MANIFEST.txt "$DIST"/THIRD-PARTY-NOTICES.txt "$DIST"/SHA256SUMS "$OUT_TARBALL" "$OUT_TARBALL.sha256"
 # An earlier pack's console sidecar archive (retired, ADR-0018) must not ride along.
-rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar"
+rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar" "$DIST/decompiler-image.tar"
 
 echo "==> Git bundle of the checked-out commit"
 # HEAD must be an explicit ref: without it, `git clone repo.bundle` on the
@@ -179,6 +191,10 @@ if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     # shellcheck disable=SC2086
     skopeo copy $extra_args --preserve-digests "docker://$OPENWEBUI_PROXY_REF" "oci-archive:$DIST/$OPENWEBUI_PROXY_TAR"
 fi
+if [ -n "$DECOMPILER_TAR" ]; then
+    # shellcheck disable=SC2086
+    skopeo copy $extra_args --preserve-digests "docker://$DECOMPILER_REF" "oci-archive:$DIST/$DECOMPILER_TAR"
+fi
 
 echo "==> Image digests (bound into MANIFEST, verified on load)"
 # Archive digests are the platform manifest digest from one verified read of each OCI
@@ -199,6 +215,11 @@ fi
 OPENWEBUI_PROXY_DIGEST=""
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     OPENWEBUI_PROXY_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_PROXY_TAR" "$IMAGE_MANIFESTS/openwebui_proxy" repack)
+fi
+DECOMPILER_DIGEST=""
+if [ -n "$DECOMPILER_TAR" ]; then
+    DECOMPILER_DIGEST=$(archive_manifest "$DIST/$DECOMPILER_TAR" "$IMAGE_MANIFESTS/decompiler" repack)
+    DECOMPILER_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/decompiler")
 fi
 INGEST_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/ingest")
 AGENT_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/agent")
@@ -251,6 +272,11 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
         echo "openwebui_proxy_digest: $OPENWEBUI_PROXY_DIGEST"
         echo "openwebui_proxy_config_digest: $OPENWEBUI_PROXY_CONFIG_DIGEST"
     fi
+    if [ -n "$DECOMPILER_TAR" ]; then
+        echo "decompiler: $DECOMPILER_REF"
+        echo "decompiler_digest: $DECOMPILER_DIGEST"
+        echo "decompiler_config_digest: $DECOMPILER_CONFIG_DIGEST"
+    fi
     echo "chart: $CHART_VERSION"
     echo "chart_sha256: $CHART_SHA256"
     echo "reference_docs: reference-docs.tar.gz"
@@ -283,7 +309,7 @@ export SBOM_DATE IMAGE_SHA QDRANT_REF QDRANT_DIGEST
 export OPENOBSERVE_REF OPENOBSERVE_DIGEST OTELCOL_REF OTELCOL_DIGEST
 export INGEST_IMAGE INGEST_DIGEST AGENT_IMAGE AGENT_DIGEST UBI_REF UBI_DIGEST
 export CHART_VERSION CHART_SHA256 DIST REPO_ROOT
-export OPENWEBUI_REF OPENWEBUI_DIGEST OPENWEBUI_PROXY_REF OPENWEBUI_PROXY_DIGEST
+export OPENWEBUI_REF OPENWEBUI_DIGEST OPENWEBUI_PROXY_REF OPENWEBUI_PROXY_DIGEST DECOMPILER_REF DECOMPILER_DIGEST
 export TASK_VERSION TASK_ASSET TASK_SHA256 TASK_BINARY_SHA256 TASK_LICENSE_SHA256 TASK_ORIGIN REFDOCS_SHA256
 python3 -I - <<'PYEOF'
 import json
@@ -349,6 +375,12 @@ if os.environ.get("OPENWEBUI_PROXY_REF"):
             "digest": os.environ["OPENWEBUI_PROXY_DIGEST"],
         }
     )
+if os.environ["DECOMPILER_REF"]:
+    pins = (root / "images/decompiler/pins.txt").read_text(encoding="utf-8").splitlines()
+    sbom["images"].append({
+        "name": "decompiler", "ref": os.environ["DECOMPILER_REF"], "digest": os.environ["DECOMPILER_DIGEST"],
+        "built_from": [dict(zip(("name", "version", "sha256", "url"), pin.split())) for pin in pins if pin and pin[0] != "#"],
+    })
 with open(os.path.join(os.environ["DIST"], "sbom.json"), "w", encoding="utf-8") as fh:
     json.dump(sbom, fh, indent=2, sort_keys=True)
     fh.write("\n")
@@ -385,6 +417,7 @@ chmod +x "$DIST/bootstrap.sh"
         echo "  - Open WebUI Image:    $OPENWEBUI_REF"
         echo "  - Open WebUI proxy:    $OPENWEBUI_PROXY_REF"
     fi
+    [ -z "$DECOMPILER_TAR" ] || echo "  - Decompiler Image:    $DECOMPILER_REF"
     echo "  - Ingest Image:        $INGEST_IMAGE"
     echo "  - Agent Image:         $AGENT_IMAGE"
     echo "  - Helm Chart:          $CHART_VERSION"
@@ -414,7 +447,7 @@ openssl pkey -in "$SNEAKERNET_SIGNING_KEY" -pubout -out "$DIST/sneakernet-signin
     cd "$DIST"
     # shellcheck disable=SC2086
     sha256sum bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR \
+              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR $DECOMPILER_TAR \
               MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub > SHA256SUMS
 )
 
@@ -427,7 +460,7 @@ openssl dgst -sha256 -sign "$SNEAKERNET_SIGNING_KEY" \
 echo "==> Tarball + tarball digest"
 # shellcheck disable=SC2086
 tar -C "$DIST" -cf "$OUT_TARBALL" bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
+    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR $DECOMPILER_TAR MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
 # shellcheck disable=SC2016
 ( cd "$DIST" && sha256sum "$(basename "$OUT_TARBALL")" ) > "$OUT_TARBALL.sha256"
 

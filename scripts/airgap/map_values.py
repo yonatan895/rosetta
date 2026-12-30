@@ -17,11 +17,12 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 try:
-    from scripts.airgap import key_forms, limits_file, model_config, systems_file, tunables
+    from scripts.airgap import decompiler_image, key_forms, limits_file, model_config, systems_file, tunables
     from scripts.airgap.key_values import Check, Keys, block, names_at, own, refusals, require, rule
 except ModuleNotFoundError:
     # Direct bastion-script execution.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import decompiler_image  # type: ignore[no-redef]
     import key_forms  # type: ignore[no-redef]
     import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
@@ -264,7 +265,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     ingest = keys.given("CORPUS_PVC") and not deploy_only and not generations_args
     # What an area writes beside its rows. Each of these refuses first what its own rules refuse.
     areas: dict[str, typing.Callable[[Mapping[str, str]], dict | None]] = {
-        "zosRead": model_config.zos_read_config, "goals": model_config.goals_config, "toolResearch": model_config.tool_research_config,
+        "zosRead": model_config.zos_read_config, "goals": model_config.goals_config, "decompiler": model_config.decompiler_config, "toolResearch": model_config.tool_research_config,
         "groupStatement": model_config.group_statement, "siteEval": model_config.site_eval_config, "tunables": tunables.overrides}
     checks: list[Check] = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
@@ -292,7 +293,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         die(*said)
 
     values = block(os.environ, "", without=(
-        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "toolResearch.", "siteEval.", "ingest."))
+        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "decompiler.", "toolResearch.", "siteEval.", "ingest."))
     held = {name: config(os.environ) or {} for name, config in areas.items()}
     tracing, endpoint, monitored = observability()
     policy_enabled, policy_namespaces = keys["AGENT_NETWORK_POLICY"], keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]
@@ -320,6 +321,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         images["openwebuiProxy"] = image("nginxinc/nginx-unprivileged", "1.30.6-alpine", "OPENWEBUI_PROXY")
         if idp_ca := _idp_ca(os.environ):
             openwebui["oidc"]["caBundle"] = idp_ca
+
+    if held["decompiler"]:
+        images["decompiler"] = image("rosetta-decompiler", decompiler_image.tag(), "DECOMPILER")
 
     model = keys["LLM_MODEL_REASONING"]
     values["models"].setdefault("reasoning", {}).update(baseUrl=keys["LLM_BASE_URL"] if model else "", model=model)

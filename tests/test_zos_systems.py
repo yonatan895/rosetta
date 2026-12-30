@@ -384,6 +384,23 @@ def test_what_a_system_that_nobody_named_does_not_have_is_looked_for_on_the_othe
     assert len(prompts) == len(asks) + 1 and all(one in prompts[-1] for one in sent)
 
 
+def test_c_is_asked_for_on_another_system_only_where_z_os_said_that_the_program_is_not_there():
+    """A call that ran out of its time can have found it, and C takes long to make."""
+    everywhere = {"connectors": [{**one, "program_reader": True} for one in _SYSTEMS["connectors"]], "default": _SYSTEMS["default"]}
+    turn = _turn("What does NIGHT1 do?", config=zos_systems.load(json.dumps(everywhere)))
+    seen = {}
+    for show in ("overview", "c"):
+        read = live_state.program_request({"library": "PAY.LOAD", "member": "NIGHT1", "show": show}, c=True).on("SYSA")
+        for code in ("not_readable", "not_found", "not_online", "timeout", "tool_error"):
+            made = live_state.ZosProgram.failed(read, code)
+            seen[show, code] = [one.key.partition(":")[0] for one in elsewhere.looks(turn, None, [read], [read], [made])]
+        # What the decompiler has no C for was found: that is an answer, and the end of the look.
+        assert not elsewhere.missed(live_state.ZosProgram(target=read.shown, outcome="complete", body="There is no C of this program here"))
+    there = ["SYST"]
+    assert {code for (show, code), systems in seen.items() if show == "c" and systems == there} == {"not_readable", "not_found", "not_online"}
+    assert all(systems == there for (show, _), systems in seen.items() if show == "overview")
+
+
 def _of_splunk(*rows, window=None):
     return SplunkObservation("failed-steps days=1", 1, "complete", body="\n".join(map(json.dumps, rows)), rows=len(rows), window=window)
 

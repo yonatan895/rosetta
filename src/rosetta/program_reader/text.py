@@ -733,23 +733,26 @@ class Text:
         static = next((one.within for one in self.m.sections.values() if one.apart), "")
         return " ".join([head, *([OFFSETS.format(static)] if static and any(s.holds(at) for at in self.m.offsets) else []), *([statements.XPLINK] if self.flow(s.number).xplink else [])])
 
-    def part(self, name: str, offset: int, room: int) -> tuple[str, bool]:
-        """The lines of a section from an offset on, and whether they reach its end."""
+    def part(self, name: str, offset: int, room: int, length: int = 0) -> tuple[str, bool]:
+        """The lines of a section from an offset on, and whether they reach its end, or that of `length` bytes."""
         meant = self.meant(name, offset)
         if isinstance(meant, str):
             return meant, True
         s, start = meant
+        stop = min(s.length, start + length) if length else s.length
         told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
         if told:
             return self.elsewhere(s, told[0]), told[1]
         head = " ".join(["\n".join([self.head(s), *self.hidden([s], [s], s.at)]), *self.unread(s)])
         f = self.flow(s.number)
         if f.code and not f.frames:
-            text, whole = statements.part(self, s, start, head, LINES_MAX, room - len(ELSEWHERE) - 1)
+            text, whole = statements.part(self, s, start, stop, head, LINES_MAX * (4 if length else 1), room - len(ELSEWHERE) - 1)
             return self.elsewhere(s, text), whole
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)
         for at, line in self.lines(s, start, brief=True):
+            if at >= stop:
+                break
             room -= len(line) + 1
             if len(out) == LINES_MAX or room < 0:
                 head += f"\nLines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones."

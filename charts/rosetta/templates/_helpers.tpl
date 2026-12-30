@@ -533,6 +533,31 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- end -}}
 {{- end -}}
 
+{{/* "true" where load modules are also given as C (docs/deploy.md#decompiler). */}}
+{{- define "rosetta.decompiler" -}}
+{{- $d := .Values.decompiler | default dict -}}
+{{- if $d.enabled -}}
+{{- $reads := false -}}
+{{- $taken := list -}}
+{{- range $z := include "rosetta.zosConnectors" . | fromJsonArray -}}
+{{- if $z.programReader }}{{ $reads = true }}{{ end -}}
+{{- $taken = append $taken (toString $z.secretName) -}}
+{{- $taken = append $taken (toString ($z.bridgeToken | default dict).secretName) -}}
+{{- end -}}
+{{- if not (and $reads (include "rosetta.zosReadEnabled" .)) -}}
+{{- fail "decompiler.enabled needs zosRead.enabled and a connector with programReader: C is made only of a program that a connector has read" -}}
+{{- end -}}
+{{- if or (not $d.secretName) (has (toString $d.secretName) $taken) -}}
+{{- fail "decompiler.enabled needs decompiler.secretName, a Secret of its own (key decompiler-token): the pod that reads foreign programs holds no other key" -}}
+{{- end -}}
+{{- $p := $d.profile | default dict -}}
+{{- if ne (empty $p.digest) (empty $p.content) -}}
+{{- fail "decompiler.profile needs digest and content together" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* The pods that hold the bearers of the live sources, as peers of a network policy. */}}
 {{- define "rosetta.readerPeers" -}}
 - podSelector:

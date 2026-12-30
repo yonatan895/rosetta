@@ -35,10 +35,10 @@ MEMBERS = (
     "bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", "task_linux_amd64.tar.gz", "task-pin.txt",
     "task-LICENSE", "qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar",
     "app-ingest-{sha}.tar", "app-agent-{sha}.tar",
-    "openwebui-image.tar", "openwebui-proxy-image.tar",
+    "openwebui-image.tar", "openwebui-proxy-image.tar", "decompiler-image.tar",
     "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt", "sneakernet-signing.pub",
 )
-OPTIONAL = ("openwebui-image.tar", "openwebui-proxy-image.tar")
+OPTIONAL = ("openwebui-image.tar", "openwebui-proxy-image.tar", "decompiler-image.tar")
 # Packed before ADR-0018 retired the console sidecar; no reader accepts it in a member list now.
 RETIRED = "oauth-proxy-image.tar"
 
@@ -292,7 +292,7 @@ def test_the_member_list_exists_once_and_matches_what_pack_and_bootstrap_name():
     assert release_facts.member_names(SHA) == required
     assert release_facts.member_names(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     assert release_facts.member_names(SHA, ("openwebui-image.tar",)) == [
-        name.format(sha=SHA) for name in MEMBERS if name != "openwebui-proxy-image.tar"]
+        name.format(sha=SHA) for name in MEMBERS if name not in OPTIONAL[1:]]
     assert release_facts.OPTIONAL_IMAGE_MEMBERS == release.OPTIONAL_IMAGE_MEMBERS == OPTIONAL
     assert release._expected_members(SHA, OPTIONAL) == [name.format(sha=SHA) for name in MEMBERS]
     # pack.sh signs this list, in this order; bootstrap.sh requires the same names.
@@ -300,7 +300,8 @@ def test_the_member_list_exists_once_and_matches_what_pack_and_bootstrap_name():
     signed = re.search(r"\n    sha256sum (bootstrap\.sh [^>]*)> SHA256SUMS\n", pack)[1].replace("\\\n", " ").split()
     in_pack = {'"$TASK_ASSET"': "task_linux_amd64.tar.gz", 'app-ingest-"$IMAGE_SHA".tar': "app-ingest-{sha}.tar",
                'app-agent-"$IMAGE_SHA".tar': "app-agent-{sha}.tar",
-               "$OPENWEBUI_TAR": "openwebui-image.tar", "$OPENWEBUI_PROXY_TAR": "openwebui-proxy-image.tar"}
+               "$OPENWEBUI_TAR": "openwebui-image.tar", "$OPENWEBUI_PROXY_TAR": "openwebui-proxy-image.tar",
+               "$DECOMPILER_TAR": "decompiler-image.tar"}
     assert tuple(in_pack.get(word, word) for word in signed) == MEMBERS
     bootstrap = (REPO / "scripts" / "airgap" / "bootstrap.sh").read_text()
     wanted = re.search(r'\nMEMBERS="([^"]*)"\n', bootstrap)[1].replace("$PACKED_SHA", "{sha}").split()

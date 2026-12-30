@@ -610,7 +610,7 @@ def test_the_generations_job_differs_from_the_ingest_job_only_where_intended(gen
         "GATEWAY_CA_CONFIGMAP": "site-ca", "PULL_SECRET": "site-pull", "LIMITS_FILE": "limits.yaml",
         "QDRANT_INGEST_TIMEOUT_S": "45", "EMBED_TIMEOUT_S": "45.5", "EMBED_REQUEST_MAX_CHARS": "32000",
         "EMBED_REQUEST_MAX_INPUTS": "8", "SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true",
-        "SITE_MAP_FILE": "site-map.yaml", "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
+        "SITE_MAP_FILE": "site-map.yaml", "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "DECOMPILER_ENABLED": "true",
         "ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search",
         "TOOL_RESEARCH_PIPE_SECRET": "tool-research-pipe", "TOOL_RESEARCH_GUIDANCE_ENABLED": "true"}

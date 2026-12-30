@@ -346,11 +346,11 @@ def test_the_boundary_step_denies_pod_egress_inside_the_cluster():
     # The host rules were seen to miss a leaked pod SYN; kindnet enforces this policy in the node.
     policy = boundary_policy()
     assert policy['kind'] == 'NetworkPolicy'
-    # Everything but Open WebUI, the Splunk gateway and the z/OS bridge, whose egress is the
+    # Everything but Open WebUI, the Splunk gateway, the z/OS bridge and the decompiler, whose egress is the
     # chart's policies alone (no public address); the openwebui lane proves those with sockets.
     assert policy['spec']['podSelector'] == {
         'matchExpressions': [{'key': 'app', 'operator': 'NotIn',
-                              'values': ['rag-openwebui', 'rag-splunk-gateway', 'rag-mcp-ftp']}]}
+                              'values': ['rag-openwebui', 'rag-splunk-gateway', 'rag-mcp-ftp', 'rag-decompiler']}]}
     assert policy['spec']['policyTypes'] == ['Egress']
 
 

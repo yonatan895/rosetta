@@ -70,7 +70,7 @@ from rosetta.agent.gitlab_tool import (
     SEARCH_CODE,
     GitLabObservation,
 )
-from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.live_state import ZosObservation, longer_wait
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -641,11 +641,11 @@ def time_before_reserve(
 
 
 def read_bound(
-    settings: Settings, deadline_left: Callable[[], float | None], source: str = "zos"
+    settings: Settings, deadline_left: Callable[[], float | None], source: str = "zos", longer: float = 0.0
 ) -> float:
     """How long one source read may be awaited: its source's own timeout, or less when the
-    answer reserve comes first (never negative)."""
-    own = SOURCES.get(source, SOURCES["zos"]).timeout_s(settings)
+    answer reserve comes first (never negative). `longer`: what this one read may take beyond it."""
+    own = SOURCES.get(source, SOURCES["zos"]).timeout_s(settings) + longer
     before_reserve = time_before_reserve(settings, deadline_left)
     return own if before_reserve is None else max(0.0, min(own, before_reserve))
 
@@ -1213,11 +1213,12 @@ async def read_once(
     (`read_bound`), recorded, and stated as cut short when that time ends it. Both stages of this
     package read through it: tool research below and an investigation (`investigate`)."""
     lane = SOURCES[one.source]
-    bound = read_bound(settings, deadline_left, one.source)
+    longer = longer_wait(one.read)
+    bound = read_bound(settings, deadline_left, one.source, longer)
     # A read that keeps its slot until it has ended is given its source's whole timeout:
     # the step still waits `bound` and no longer, and the slot comes back when the source
     # answered, not when a shortened request gave up on a source still at work.
-    own = bound if _LEASE.get() is None else lane.timeout_s(settings)
+    own = bound if _LEASE.get() is None else lane.timeout_s(settings) + longer
     observation: Observation
     with tool_call(one.read.tool, step=step) as recorded:
         recorded.set(slot_ms=slot_ms)

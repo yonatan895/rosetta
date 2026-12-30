@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -163,10 +164,24 @@ def option_sets() -> list[str]:
     return names
 
 
+def decompiler_profile(folder: Path) -> str:
+    """A profile that changes nothing, sealed for the engine of this tree: a kept file would be refused with the next engine. Gives its digest."""
+    source = ROOT / "src/rosetta/decompiler/profile.py"
+    one = runpy.run_path(str(source))
+    none = "0" * 64
+    data: bytes = one["written"]({
+        "format": one["FORMAT"], "version": "options", "engine": source.with_name("ENGINE").read_text(encoding="ascii").strip(), "files": {}, "base": {}, "settings": {},
+        "record": {"against": None, "built": {}, "functions": 0, "programs": 0, "lost": 0, "gained_wrong": 0, "set": none, "table": none,
+                   "now": {one[name]: 0 for name in ("RIGHT", "UNSURE", "MARKED", "WRONG")}}})
+    (folder / "decompiler-profile-options.json").write_bytes(data)
+    return str(one["read"](data)["digest"])
+
+
 def render(tree: Path, option_set: str, namespace: str) -> list[Object]:
     """One set through the operator's scripts, as at a site; none of them can reach a cluster."""
     values = "\n".join((tree / SETS / f"{name}.airgap").read_text(encoding="utf-8") for name in ("common", option_set))
     operator_file = tree / SETS / "airgap.env"
+    values = re.sub(r"(?m)^DECOMPILER_PROFILE=made$", lambda _: f"DECOMPILER_PROFILE={decompiler_profile(tree / SETS)}", values)
     operator_file.write_text(values, encoding="utf-8")
     environment = {"PATH": os.environ["PATH"], "HOME": str(tree), "KUBECONFIG": "/dev/null", "AIRGAP_DRYRUN": "1",
                    "AIRGAP_ENV": str(operator_file), "NAMESPACE": namespace,

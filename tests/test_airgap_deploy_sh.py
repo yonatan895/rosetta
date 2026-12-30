@@ -218,7 +218,7 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
   *'get secret '*"jsonpath={{.data['goals-token']}}"*)
     printf '%s' "${{FAKE_GOALS_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['ftp-user']}}"*) printf 'dQ== cGFzcw== ' ;;
-  *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
+  *'get secret '*"jsonpath={{.data['bridge-token']}}"* | *'get secret '*"jsonpath={{.data['decompiler-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
   *'get secret tools-pipe '*"jsonpath={{.data['pipe-secret']}}"*)
     printf '%s' "${{FAKE_ENTRY_SECRET_B64:-}}" ;;
@@ -969,6 +969,7 @@ ROLE_REFS = {
     "otelcol": "reg.internal/otel/opentelemetry-collector-contrib:0.160.0",
     "openwebui": "reg.internal/rosetta-openwebui:v0.13.4-slim",
     "openwebui_proxy": "reg.internal/nginxinc/nginx-unprivileged:1.30.6-alpine",
+    "decompiler": "reg.internal/rosetta-decompiler:src-e3b0c44298fc1c14",  # of no sources: the tree here has none
 }
 ROLE_REPOS = {
     "qdrant": "reg.internal/qdrant/qdrant",
@@ -4379,7 +4380,10 @@ def _assert_reads_alone_are_checked_rendered_and_waited_for(tree, r):
     ({"ZOS_READ_JAVA_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read", "TOOL_RESEARCH_ENABLED": "true",
       "TOOL_RESEARCH_TOOLS": "dataset_read", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"},
      " the Java classes and jars in z/OS UNIX that the z/OS user may read\n"),
-], ids=["datasets", "jobs", "output", "programs", "java-unlisted", "java"])
+    ({"ZOS_READ_PROGRAM_READER": "true", "ZOS_READ_ENABLED_TOOLS": "dataset_read", "DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler"},
+     (". C OF PROGRAMS: Deployment rag-decompiler (1 replica, up to 3Gi), Secret decompiler, profile of the image; reached only from the "
+      "connectors, reaches nothing\n")),
+], ids=["datasets", "jobs", "output", "programs", "java-unlisted", "java", "decompiler"])
 def test_a_zos_deploy_says_for_data_sets_and_for_jobs_whether_a_list_is_in_force(tree, env, shown):
     """The mapper takes each selection. That deploy.sh prints this line: the deploy of tool research and z/OS reads."""
     said = lambda tree, *env: _rendered(tree, *env, then='echo "==> z/OS reads $(describe_zos_read)"')
@@ -4420,10 +4424,13 @@ def test_a_release_with_everything_on_compares_each_workload_that_it_renders(tre
     selects = (REPO / "scripts/airgap/image_identity.sh").read_text().partition("select_release_images() {")[2].partition("\n}")[0]
     roles = {role for some in re.findall(r'_IMAGES="(?:\$\w+_IMAGES )?([a-z_ ]+)"', selects) for role in some.split()}
     _own_clock(tree)
-    _gap_release(tree, namespace="ns", facts=_front_end_facts(tree))
+    _gap_release(tree, namespace="ns", facts=[*_front_end_facts(tree), f"decompiler: {ROLE_REFS['decompiler']}"])
     digests = _load_all(tree)
-    env = {**dict(_gitlab_env(tree, splunk=True, TOOL_RESEARCH_AUDIT_SECRET=None)), **_goals_env(tree), "METRICS_ENABLED": "true"}
+    env = {"DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler", **dict(_gitlab_env(tree, splunk=True, TOOL_RESEARCH_AUDIT_SECRET=None)), **_goals_env(tree), "METRICS_ENABLED": "true"}
     env["TOOL_RESEARCH_TOOLS"] += ",dataset_read"
+    systems = json.loads((tree[0] / "systems.yaml").read_text())
+    systems["connectors"]["test"]["program_reader"] = True  # what the decompiler needs
+    (tree[0] / "systems.yaml").write_text(json.dumps(systems))
     settings = (*FEEDBACK_ENV, *env.items(), *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
     listed = _runs_as_rendered(tree, digests)
     # What a deploy asks and does beside its images other tests hold. Here it costs the time of a second deploy.
@@ -4462,11 +4469,17 @@ def test_a_deploy_with_goals_waits_for_their_worker_and_fails_where_it_is_not_re
     assert _mount_reads(tree) == 3 and re.search(rf"provision_prompts\.py\n[0-9a-f]{{64}}\n[0-9a-f]{{64}}\n{sha}\n", log)
 
 
-def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):
-    r = _zos_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-mcp-ftp"))
+@pytest.mark.parametrize(("target", "says", "off"), [
+    ("rag-mcp-ftp", "z/OS bridge rag-mcp-ftp is not Ready within 180s", "ZOS_READ_ENABLED=false"),
+    # After the bridge, which reads programs without it.
+    ("rag-decompiler", "the decompiler rag-decompiler is not Ready within 600s; the rest of the release is deployed", "DECOMPILER_ENABLED=false"),
+], ids=["bridge", "decompiler"])
+def test_a_reader_that_is_not_ready_fails_with_the_off_switch_named(tree, target, says, off):
+    r = _zos_deploy(tree, ("ROLLOUT_FAIL_TARGET", f"deploy/{target}"), ZOS_READ_PROGRAM_READER="true", DECOMPILER_ENABLED="true",
+                    DECOMPILER_SECRET="decompiler")
     assert r.returncode != 0
-    assert "z/OS bridge rag-mcp-ftp is not Ready within 180s" in r.stderr
-    assert "ZOS_READ_ENABLED=false" in r.stderr
+    assert says in r.stderr and off in r.stderr
+    assert re.findall("(?m)^rollout\nstatus\ndeploy/(rag-mcp-ftp|rag-decompiler)$", _helm_log(tree))[-1] == target
     _assert_token_never_shown(tree, r)
 
 

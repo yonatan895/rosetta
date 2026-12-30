@@ -536,6 +536,7 @@ READERS: Mapping[str, Callable[[str, str], Any]] = {
     "member form": _shaped(r"auto|(?://)?'\{dsn\}(?:\(\{member\}\)'|'\(\{member\}\))", _NAME_FORM.format(
         "{dsn} after the opening quote and ({member}) right after {dsn} or after the closing quote"), 32),
     "code page": _shaped(r"IBM-[0-9]{3,5}", "be written as IBM-1047 is: IBM- and 3 to 5 digits"),  # of z/OSMF
+    "digest": _shaped(r"[0-9a-f]{64}", "be a digest: 64 digits of 0 to 9 and a to f"),
     "time": _shaped(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", "be a time HH:MM from 00:00 to 23:59"),
     "volume": _shaped(r"[1-9][0-9]*(?:Mi|Gi|Ti)", "be a quantity such as 10Gi (Mi, Gi or Ti)"),
     "host name": _shaped(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+",

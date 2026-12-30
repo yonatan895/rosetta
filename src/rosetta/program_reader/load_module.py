@@ -160,6 +160,10 @@ class Module:
             return None
         return self._as_it_is[at : at + len(there)] == there
 
+    def differs(self, at: int, record: bytes) -> bool:
+        """Whether other bytes stand at a place than this record of the member has for it."""
+        return self._as_it_is[at : at + len(record)] != record
+
     def section_at(self, at: int) -> Section | None:
         return next((section for section in self.sections.values() if section.holds(at)), None)
 

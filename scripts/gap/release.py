@@ -948,6 +948,8 @@ def render_gap_packing_record(
         lines.append(f"  - Open WebUI Image:    {base_manifest.get('openwebui', '')} (copied from base)")
     if "openwebui-proxy-image.tar" in optional_images:
         lines.append(f"  - Open WebUI proxy:    {base_manifest.get('openwebui_proxy', '')} (copied from base)")
+    if "decompiler-image.tar" in optional_images:
+        lines.append(f"  - Decompiler Image:    {base_manifest.get('decompiler', '')} (copied from base)")
     lines.extend([
         image_line("ingest", "Ingest Image:        "),
         image_line("agent", "Agent Image:         "),

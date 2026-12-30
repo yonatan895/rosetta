@@ -39,7 +39,7 @@ from tests.test_airgap_bootstrap_sh import _small_task
 
 IMAGE_SHA = "b" * 40
 REGISTRY = "reg.internal:5000"
-# The bundle member of each image. Every bundle has the first five; the two of Open WebUI are optional.
+# The bundle member of each image. Every bundle has the first five; the two of Open WebUI and the decompiler's are optional.
 TAR = {
     "qdrant": "qdrant-image.tar",
     "openobserve": "openobserve-image.tar",
@@ -48,6 +48,7 @@ TAR = {
     "agent": f"app-agent-{IMAGE_SHA}.tar",
     "openwebui": "openwebui-image.tar",
     "openwebui_proxy": "openwebui-proxy-image.tar",
+    "decompiler": "decompiler-image.tar",
     "oauth_proxy": "oauth-proxy-image.tar",
 }
 ALWAYS = ("qdrant", "openobserve", "otelcol", "ingest", "agent")
@@ -60,6 +61,7 @@ TAG = {
     "agent": f"rosetta-agent:{IMAGE_SHA}",
     "openwebui": "rosetta-openwebui:v0.13.4-slim",
     "openwebui_proxy": "nginxinc/nginx-unprivileged:1.30.6-alpine",
+    "decompiler": "rosetta-decompiler:src-e3b0c44298fc1c14",  # of no sources: the clone here has none
 }
 REF = {image: f"{REGISTRY}/{tag}" for image, tag in TAG.items()}
 
@@ -131,6 +133,8 @@ def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, optional: tuple[str, ...
         raw = _write_member(artdir / names[-1], image)
         (pushed / f"{names[-1]}.raw").write_bytes(raw)
         manifest += f"{image}_digest: {_digest(raw)}\n{image}_config_digest: {_config_of(image)}\n"
+    if "decompiler" in optional:
+        manifest += f"decompiler: ghcr.io/packed/{TAG['decompiler']}\n"
     (artdir / "MANIFEST.txt").write_text(manifest)
     (artdir / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
     _edit_manifest_and_resign(artdir, key=release_key())
@@ -326,9 +330,11 @@ def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(loa
 
 
 def test_load_goes_on_without_an_image_file_only_when_the_registry_holds_the_signed_image(load_tree):
-    """Asked before the first push. The registry's own manifest of the image counts too: the configuration is signed."""
+    """Asked before the first push. The registry's own manifest of the image counts too: the configuration is signed.
+    The decompiler's image is asked for only where the site has it on."""
     dist = load_tree / "dist"
-    _make_artifacts(dist, optional=("openwebui", "openwebui_proxy"))
+    _make_artifacts(dist, optional=("openwebui", "openwebui_proxy", "decompiler"))
+    (dist / TAR["decompiler"]).unlink()
     app = (dist / TAR["agent"]).rename(load_tree / TAR["agent"])
     _refused_before_any_push(load_tree, f"{TAR['agent']}: No such file")
     app.rename(dist / TAR["agent"])
@@ -340,11 +346,11 @@ def test_load_goes_on_without_an_image_file_only_when_the_registry_holds_the_sig
     _stored(load_tree, REF["qdrant"]).write_bytes(_manifest(_config_of("qdrant"), b"layer, compressed again"))
     _stored(load_tree, REF["openwebui_proxy"]).write_bytes(_manifest(_config_of("an older one"), b"layer"))
     # One refusal names every file that has to travel, each with its cause.
-    refused = _run_load(load_tree)
+    refused = _run_load(load_tree, DECOMPILER_ENABLED="true")
     assert refused.returncode == 1 and _calls(load_tree, "copy") == []
     assert f"    {TAR['otelcol']}: the registry has no image {REF['otelcol']}\n" in refused.stderr
     assert f"    {TAR['openwebui_proxy']}: {REF['openwebui_proxy']} is another image\n" in refused.stderr
-    assert f"Put {TAR['otelcol']} {TAR['openwebui_proxy']} of this release into {dist}" in refused.stderr
+    assert f"Put {TAR['otelcol']} {TAR['openwebui_proxy']} {TAR['decompiler']} of this release into {dist}" in refused.stderr
     assert TAR["qdrant"] not in refused.stderr and "load the bundle" not in refused.stderr
 
     for image in left_out[1:]:
@@ -354,9 +360,10 @@ def test_load_goes_on_without_an_image_file_only_when_the_registry_holds_the_sig
     assert run.returncode == 0, run.stderr
     assert f"Loaded 4 images into {REGISTRY} " in run.stdout and "3 more were there already" in run.stdout
     assert [call.split("docker://")[1] for call in _calls(load_tree, "copy")] == [
-        REF[image] for image in TAG if image not in left_out]
+        REF[image] for image in TAG if image not in (*left_out, "decompiler")]
     calls = (load_tree / "skopeo.log").read_text().splitlines()
     assert calls[:3] == [f"inspect --raw docker://{REF[image]}" for image in left_out]
+    assert f"{TAR['decompiler']} is not in the bundle and not needed" in run.stdout and REF["decompiler"] not in str(calls)
 
 
 @pytest.mark.parametrize(("words", "asked", "says"), [
@@ -602,18 +609,18 @@ def test_load_refuse_then_fix_next_run_passes(load_tree):
 
 
 def test_load_verifies_optional_signed_member_like_the_others(load_tree):
-    """Open WebUI and its proxy (ADR-0007), from a bundle directory given by name, into a path of the registry, with a
+    """Open WebUI and its proxy (ADR-0007) and the decompiler, on or off, from a bundle directory given by name, into a path of the registry, with a
     site's skopeo options: both calls reach the registry in the same way, and what only a copy understands goes to the
     copy alone."""
     bundle, registry = load_tree / "bundle", f"{REGISTRY}/team"
-    _make_artifacts(bundle, optional=("openwebui", "openwebui_proxy"))
+    _make_artifacts(bundle, optional=("openwebui", "openwebui_proxy", "decompiler"))
     (load_tree / "dist").mkdir()  # what lies here from an older bundle is not looked at
     (load_tree / "dist/SHA256SUMS").touch()
     options = f"--dest-cert-dir /certs --authfile /a.json --format v2s2 --src-tls-verify=false --tmpdir {load_tree}"
     run = _run_load(load_tree, AIRGAP_BUNDLE_DIR=str(bundle), INTERNAL_REGISTRY=registry, INSECURE_REGISTRY="true",
                     SKOPEO_ARGS=options)
     assert run.returncode == 0, run.stderr
-    assert f"Loaded 7 images into {registry} " in run.stdout
+    assert f"Loaded 8 images into {registry} " in run.stdout
     assert sorted(_calls(load_tree, "copy")) == sorted(
         f"copy {options} --dest-tls-verify=false oci-archive:{bundle}/{TAR[image]} docker://{registry}/{tag}"
         for image, tag in TAG.items())
@@ -642,16 +649,18 @@ def test_load_runs_no_stdlib_shadow_next_to_the_verifier(load_tree):
 
 
 def test_load_dryrun_is_hermetic_and_not_release_verified(load_tree):
-    """Before a bundle is there it names the five images, and Open WebUI's where an archive of it is."""
+    """Before a bundle is there it names the five images, and an optional one's where an archive of it is."""
     plain = _run_load(load_tree, AIRGAP_DRYRUN="1")
     assert plain.returncode == 0, plain.stderr
     assert f"Loaded 5 images into {REGISTRY} (dry-run)" in plain.stdout
     assert "registry image identity not release-verified" in plain.stdout
     (load_tree / "dist").mkdir()
-    (load_tree / "dist" / TAR["openwebui"]).touch()
+    for image in ("openwebui", "decompiler"):
+        (load_tree / "dist" / TAR[image]).touch()
     named = _run_load(load_tree, AIRGAP_DRYRUN="1")
-    assert "Loaded 6 images" in named.stdout
-    assert f"oci-archive:{load_tree}/dist/{TAR['openwebui']} docker://{REF['openwebui']}\n" in named.stdout
+    assert "Loaded 7 images" in named.stdout
+    for image in ("openwebui", "decompiler"):
+        assert f"oci-archive:{load_tree}/dist/{TAR[image]} docker://{REF[image]}\n" in named.stdout
     assert not (load_tree / "skopeo.log").exists()
 
 

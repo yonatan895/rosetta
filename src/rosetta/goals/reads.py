@@ -32,7 +32,7 @@ from rosetta.agent.answer_tools import (
 )
 from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabIssue, GitLabObservation, GitLabRows
 from rosetta.agent.live_reads import LiveClients, read_live
-from rosetta.agent.live_state import audit_call
+from rosetta.agent.live_state import audit_call, longer_wait
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
 from rosetta.agent.source_result import (
     SourceRead,
@@ -43,7 +43,7 @@ from rosetta.agent.source_result import (
 )
 from rosetta.agent.tool_groups import LIVE_SOURCES, refusal
 from rosetta.agent.tool_guidance import Guidance
-from rosetta.agent.tools import TOOLS
+from rosetta.agent.tools import TOOLS, records
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.coding_loop.run_ids import RUN_ID_RE
 from rosetta.config import Settings
@@ -149,7 +149,7 @@ class Sources:
     def about(self, tool: str) -> str:
         """What the chat's planner is told of a tool, without its name before it and without what holds in the chat only."""
         offer = splunk_explore.offered(self.clients.offers) if tool == splunk_explore.TOOL else None
-        line = offer.line() if offer else splunk_tool.tool_line(self.clients.offers) if tool == splunk_tool.TOOL else TOOLS[tool].line
+        line = offer.line() if offer else splunk_tool.tool_line(self.clients.offers) if tool == splunk_tool.TOOL else records(self.settings)[tool].line
         return line.removeprefix(f"- {tool}: ").replace(TOOLS[tool].chat_only, "")
 
 
@@ -297,9 +297,9 @@ class Reads:
             where, kept = f"zos {place}", f"zos {turn.config.kept(place)}"
         if where not in sources.permitted(groups):
             raise Refused(texts.NO_RIGHT)
-        asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas)
+        asked = validated_read(Action("tool", name, args), sources.catalogue, sources.clients.offers, sources.clients.schemas, records(sources.settings))
         if not isinstance(asked, SourceRead):
-            raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else TOOLS[name].usage + (texts.THE_REST if system else ""))
+            raise Refused(texts.PATH_WITH_SPACE if asked == "path_with_space" else records(sources.settings)[name].usage + (texts.THE_REST if system else ""))
         if gitlab_search_refused(asked, sources.settings):
             raise Refused(texts.NOT_SEARCHED)
         if LIST_PROJECTS in sources.catalogue and "project" in asked.sent and not project_named(asked, self._naming_projects(said)):
@@ -325,7 +325,7 @@ class Reads:
         async with sources.place(source):
             return await read_live(
                 sources.settings, sources.clients, asked, self._owner(), said=(), request_id=self.task, step=int(call[1:]),  # it names its system itself
-                timeout_s=SOURCES[source].timeout_s(sources.settings), max_chars=most if source == "gitlab" else self.limits.one_result)
+                timeout_s=SOURCES[source].timeout_s(sources.settings) + longer_wait(asked), max_chars=most if source == "gitlab" else self.limits.one_result)
 
     async def _once(self, asked: SourceRead, args: Mapping[str, Any], look: LinesWanted | None, fresh: bool, call: str, source: str, system: str, most: int,
                     runs: Mapping[str, bool]) -> str:

@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.agent.live_state import JOBS_NONE_LINE, ZosObservation, ZosRows
+from rosetta.agent.live_state import JOBS_NONE_LINE, ZosObservation, ZosRows, longer_wait
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.tools import TOOLS, Observation
@@ -96,12 +96,13 @@ def asked_on(turn: TurnSystems, tool: str | None, args: Mapping[str, Any] | None
 def looks(turn: TurnSystems, guide: Guidance | None, reads: Sequence[SourceRead], asked: Collection[SourceRead],
           made: Sequence[Observation]) -> list[SourceRead]:
     """The reads that look for what these missed, none on a connector that was asked for it already, or that did not answer in this turn. A
-    call map, which is many reads, is made only where it is asked for."""
+    call map, which is many reads, is made only where it is asked for, and C, which takes long to make, once z/OS said that the program is
+    not there: a call that ran out of its time can have found it."""
     found: list[SourceRead] = []
     if logon_refused(made):
         return found
     silent = {turn.lane(split_system(one.target)[0]) for one in made if isinstance(one, ZosObservation) and one.code in NO_CONNECTION}
-    for read in (one for one in reads if one.tool != MAP_TOOL):
+    for read in (one for one in reads if one.tool != MAP_TOOL and not (longer_wait(one) and _no_word_on(one, made))):
         for system in turn.others(split_system(read.key)[0]):
             library = guide.library_on(read, system, asked) if guide is not None else ""
             if library is None or system not in _able(turn, read.tool) or turn.lane(system) in silent:
@@ -111,6 +112,12 @@ def looks(turn: TurnSystems, guide: Guidance | None, reads: Sequence[SourceRead]
                        and turn.lane(split_system(one.key)[0]) == turn.lane(system) for one in (*asked, *found)):
                 found.append(there)
     return found
+
+
+def _no_word_on(read: SourceRead, made: Sequence[Observation]) -> bool:
+    """Whether the last call for this name brought no word of z/OS on it."""
+    last = next((one for one in reversed(made) if (one.tool, one.target) == (read.tool, read.shown)), None)
+    return last is not None and last.outcome == "unavailable" and last.code != "not_online"
 
 
 def not_looked_for(turn: TurnSystems, guide: Guidance | None, made: Sequence[Observation], looked_for: Collection[SourceRead]) -> str:

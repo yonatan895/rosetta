@@ -2003,6 +2003,21 @@ def test_validate_openwebui_refuses_chart_or_bundle_mismatch(tree, edit, needle)
     assert needle in r.stderr
 
 
+def test_validate_refuses_the_decompiler_where_the_release_does_not_name_its_image(tree):
+    """Before the load, so that nobody carries files for a release that cannot run it."""
+    on = {"DECOMPILER_ENABLED": "true", "OPENWEBUI_ENABLED": "false"}
+    _manifest(tree)
+    assert _pins(tree, OPENWEBUI_ENABLED="false").returncode == 0
+    lacking = _pins(tree, **on)
+    assert lacking.returncode == 1 and "this release was packed without it" in lacking.stderr
+    assert "set DECOMPILER_ENABLED=false" in lacking.stderr
+    _manifest(tree, "decompiler: ghcr.io/packed/rosetta-decompiler:src-0123456789abcdef")
+    other = _pins(tree, **on)
+    assert other.returncode == 1 and "names rosetta-decompiler:src-0123456789abcdef: wrong bundle" in other.stderr
+    _manifest(tree, "decompiler: ghcr.io/packed/rosetta-decompiler:src-e3b0c44298fc1c14")  # of no sources: the tree has none
+    assert _pins(tree, **on).returncode == 0
+
+
 # --- The stored-layout preflight, with cluster access ------------------------
 
 

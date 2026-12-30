@@ -1,0 +1,190 @@
+{{- /*
+C made of a load module by a decompiler, Ghidra (docs/deploy.md#decompiler). It gets a program from the z/OS
+connectors alone, already masked, and reads what others wrote: hence no way out, not even to the name
+server, no service account token, a read-only file system and a bearer that opens nothing else. One
+process and one program at a time; all connectors share it. It keeps nothing beyond its pod.
+*/ -}}
+{{- if include "rosetta.decompiler" . }}
+{{- $d := .Values.decompiler }}
+{{- $profile := $d.profile | default dict }}
+{{- $image := include "rosetta.image" (dict "name" "decompiler" "image" .Values.images.decompiler) }}
+{{- if $profile.digest }}
+# What was tuned and sealed on the workbench, as the operator handed it over.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-decompiler
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-decompiler
+data:
+  profile.json: {{ $profile.content | quote }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-decompiler
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-decompiler
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  {{- with include "rosetta.progressDeadline" (dict "ctx" . "own" 0) }}
+  progressDeadlineSeconds: {{ . }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: rag-decompiler
+  template:
+    metadata:
+      labels:
+        app: rag-decompiler
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: {{ ternary (list (dict "name" .Values.pullSecret.name)) list (not (empty .Values.pullSecret.name)) | toJson }}
+      {{- if $profile.digest }}
+      initContainers:
+        # Checks the profile again and compiles its instruction files; the service then only reads them.
+        - name: profile
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.images.decompiler.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          command: [python3, -m, rosetta.decompiler.service, prepare, /given/profile.json, /profile]
+          env:
+            - name: DECOMPILER_PROFILE_DIGEST
+              value: {{ $profile.digest | quote }}
+          resources:
+            {{- toYaml $d.resources | nindent 12 }}
+          volumeMounts:
+            - name: given
+              mountPath: /given
+              readOnly: true
+            - name: profile
+              mountPath: /profile
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
+      containers:
+        - name: decompiler
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.images.decompiler.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - containerPort: 8080
+              name: http
+          {{- if $profile.digest }}
+          env:
+            - name: DECOMPILER_PROFILE_DIGEST
+              value: {{ $profile.digest | quote }}
+            - name: DECOMPILER_PROFILE_DIR
+              value: /profile
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          # Between two programs the engine starts anew, for some seconds: too short to count as not ready.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml $d.resources | nindent 12 }}
+          volumeMounts:
+            - name: token
+              mountPath: /run/secrets/decompiler
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if $profile.digest }}
+            - name: profile
+              mountPath: /profile
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ $d.secretName }}
+            items:
+              - key: decompiler-token
+                path: token
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- if $profile.digest }}
+        - name: given
+          configMap:
+            name: rag-decompiler
+        - name: profile
+          emptyDir:
+            sizeLimit: 128Mi
+        {{- end }}
+---
+# ClusterIP only; never a Route.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-decompiler
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-decompiler
+spec:
+  type: ClusterIP
+  selector:
+    app: rag-decompiler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rag-decompiler
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-decompiler
+spec:
+  podSelector:
+    matchLabels:
+      app: rag-decompiler
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rag-mcp-ftp
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress: []
+{{- end }}

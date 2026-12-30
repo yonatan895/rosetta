@@ -502,6 +502,9 @@ class FTPConfig:
     java_reader: bool = False
     # The call map of a program may be asked for (MCP_PROGRAM_MAP): with program_reader it enables zos_program_map.
     program_map: bool = False
+    # Where C of a program is made, and the token for it (MCP_DECOMPILER_URL, MCP_DECOMPILER_TOKEN); empty: nobody asks for C.
+    decompiler_url: str = ""
+    decompiler_token: str = field(default="", repr=False)
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -548,6 +551,9 @@ class FTPConfig:
             raise ValueError("timeout_s must be positive")
         if self.max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
+        if self.decompiler_url and not (self.program_reader and re.fullmatch(r"http://[a-z0-9.-]+(?::[0-9]{1,5})?", self.decompiler_url)
+                                        and re.fullmatch(r"[A-Za-z0-9_-]{16,}", self.decompiler_token)):
+            raise ValueError("MCP_DECOMPILER_URL needs MCP_PROGRAM_READER=true, the form http://NAME:PORT and a token of 16 or more of A-Za-z0-9_- in MCP_DECOMPILER_TOKEN")
         if self.spool_stream_max_bytes < self.max_bytes:
             raise ValueError("spool_stream_max_bytes must be at least max_bytes")
         agent_wait_s = max(self.call_timeout_s or 0.0, AGENT_CALL_TIMEOUT_DEFAULT_S)
@@ -1564,7 +1570,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
         elif name == PROGRAM_TOOL:
-            if program_request.asked(args) is None:
+            if program_request.asked(args, bool(config.decompiler_url)) is None:
                 raise _InvalidParamsError("no text of a program is asked for")
             _check_dataset_policy(config, args["library"], args["member"])
         elif name == MAP_TOOL:

@@ -61,6 +61,13 @@ CONTEXTUAL_EMBED_ENABLED
 CONTEXT_LLM_BASE_URL
 CONTEXT_LLM_MODEL
 CORPUS_PVC
+DECOMPILER_CPU_LIMIT
+DECOMPILER_CPU_REQUEST
+DECOMPILER_ENABLED
+DECOMPILER_MEMORY_LIMIT
+DECOMPILER_MEMORY_REQUEST
+DECOMPILER_PROFILE
+DECOMPILER_SECRET
 DENSE_DIM
 DENSE_HNSW_EF
 DENSE_QUANTIZATION
@@ -1565,8 +1572,16 @@ map_app_values() {
         AIRGAP_SITE_MAP=$(python3 -I -B src/rosetta/site_map.py "$_site_map") || exit 1
         unset _site_map
     fi
+    # The decompiler's profile (docs/deploy.md#decompiler), by its digest among the files beside the operator file.
+    AIRGAP_DECOMPILER_PROFILE=""
+    if [ -n "${DECOMPILER_PROFILE:-}" ] && [ -n "$_agent_render" ] && [ "$(bool_flag DECOMPILER_ENABLED false)" = "true" ]; then
+        case $_AIRGAP_ENV_FILE in */*) _beside=${_AIRGAP_ENV_FILE%/*} ;; *) _beside=. ;; esac
+        AIRGAP_DECOMPILER_PROFILE=$(python3 -I -B src/rosetta/decompiler/profile.py "$DECOMPILER_PROFILE" "$_beside") ||
+            die "DECOMPILER_PROFILE: no file decompiler-profile*.json beside the operator file can be used (docs/deploy.md#decompiler)"
+        unset _beside
+    fi
     unset _agent_render
-    export AIRGAP_SITE_MAP
+    export AIRGAP_SITE_MAP AIRGAP_DECOMPILER_PROFILE
     python3 -I -B scripts/airgap/map_values.py "$@"
 }
 
@@ -1705,12 +1720,20 @@ require_gitlab_gateway_secrets() {
 # ZOS_READ_ENABLED=false is the rollback: the release prunes the bridge's objects.
 resolve_zos_read() {
     ZOS_READ_ENABLED=$(bool_flag ZOS_READ_ENABLED false)
-    export ZOS_READ_ENABLED
+    DECOMPILER_ENABLED=$(bool_flag DECOMPILER_ENABLED false)
+    export ZOS_READ_ENABLED DECOMPILER_ENABLED
     [ "$ZOS_READ_ENABLED" = "true" ] || return 0
     check_secret_name "${ZOS_READ_SECRET:-}" ZOS_READ_SECRET
     check_secret_name "${ZOS_READ_AUDIT_SECRET:-}" ZOS_READ_AUDIT_SECRET
     check_secret_name "${ZOS_BRIDGE_TOKEN_SECRET:-}" ZOS_BRIDGE_TOKEN_SECRET
     check_secret_name "${ZOS_READ_PIPE_SECRET:-}" ZOS_READ_PIPE_SECRET
+    check_secret_name "${DECOMPILER_SECRET:-}" DECOMPILER_SECRET
+}
+
+# What is said of the decompiler (docs/deploy.md#decompiler) behind the z/OS reads that it belongs to; nothing while off.
+describe_decompiler() {
+    [ "$DECOMPILER_ENABLED" = "true" ] || return 0
+    printf '%s' ". C OF PROGRAMS: Deployment rag-decompiler (1 replica, up to ${DECOMPILER_MEMORY_LIMIT:-3Gi}), Secret ${DECOMPILER_SECRET:-?}, profile ${DECOMPILER_PROFILE:-of the image}; reached only from the connectors, reaches nothing"
 }
 
 # A misspelt z/OS key (ZOS_READ_DRYRUN) would keep its default and could turn a
@@ -1738,6 +1761,7 @@ describe_zos_read() {
         [ "$(bool_flag ZOS_READ_DRY_RUN false)" != "true" ] || _zr_dry=", DRY RUN (the agent plans reads, never calls)"
         if [ -n "${AIRGAP_SYSTEMS:-}" ]; then
             printf '%s' "on: one Deployment for each connector of $ZOS_SYSTEMS_FILE (1 replica each, agent image), tools ${ZOS_READ_ENABLED_TOOLS:-dataset_read}$_zr_dry; each permitted to its own groups, reached only from agent pods, with egress only to DNS and its own system; the z/OS security product alone decides what each z/OS user reads"
+            describe_decompiler
             unset _zr_dry
             return 0
         fi
@@ -1769,6 +1793,7 @@ describe_zos_read() {
             printf '%s' ". PROGRAMS: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read as text, with the constants in them, the load modules that this connection may read$_zr_once"
         [ "$(bool_flag ZOS_READ_JAVA_READER false)" != "true" ] ||
             printf '%s' ". JAVA CLASSES: everybody in the groups ${ZOS_TOOL_GROUPS:-?} can read as text, with the constants in them, the Java classes and jars in z/OS UNIX that the z/OS user may read$_zr_once"
+        describe_decompiler
         # While z/OS reads are on, the platform scrape of the agent is off (ADR-0012 D3(c)).
         [ "${METRICS_ENABLED:-false}" != "true" ] ||
             printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"
@@ -1893,6 +1918,11 @@ for line in sys.stdin:
 # multi-line value never becomes the only caller check.
 require_zos_read_secrets() {
     [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
+    if [ "${DECOMPILER_ENABLED:-false}" = "true" ] && [ -n "${DECOMPILER_SECRET:-}" ]; then
+        require_secret_keys "$DECOMPILER_SECRET" decompiler-token
+        [ "${AIRGAP_DRYRUN:-0}" = "1" ] || zos_secret_shape_ok "$DECOMPILER_SECRET" decompiler-token ||
+            die "E_DECOMPILER_TOKEN: Secret $DECOMPILER_SECRET key decompiler-token must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+    fi
     [ -z "${AIRGAP_SYSTEMS:-}" ] || require_zos_connector_secrets
     require_secret_keys "${ZOS_READ_SECRET:-}" ftp-user ftp-password
     require_zos_user_form "${ZOS_READ_SECRET:-}"
@@ -2017,6 +2047,16 @@ require_tool_research_secrets() {
     fi
 }
 
+# The decompiler's image (docs/deploy.md#decompiler) has the tag of its sources. With a packed MANIFEST the release must
+# name that very image, or nothing signed says what the registry has to hold; its file may have stayed behind.
+require_decompiler_image() {
+    _dc_tag=$(python3 -I scripts/airgap/decompiler_image.py) || die "the tag of the decompiler's image cannot be read from its sources"
+    [ -n "${MANIFEST:-}" ] || return 0
+    _packed_ref=$(release_fact fact "$MANIFEST" decompiler) || _packed_ref=""
+    [ -n "$_packed_ref" ] || die "DECOMPILER_ENABLED=true needs the decompiler's image, and this release was packed without it (MANIFEST.txt has no line decompiler:): set DECOMPILER_ENABLED=false, or install a release that has it"
+    [ "${_packed_ref##*:}" = "$_dc_tag" ] || die "the decompiler's image of this checkout's sources is rosetta-decompiler:$_dc_tag, but MANIFEST.txt names ${_packed_ref##*/}: wrong bundle for this checkout, or a file was added to images/decompiler or src/rosetta/decompiler"
+}
+
 # Open WebUI pin (ADR-0007): recorded (not sha256:PENDING), equal to the chart's
 # images.openwebui repository/tag and, with a packed MANIFEST, to the bundle's.
 require_openwebui_pin() {
@@ -2084,7 +2124,7 @@ check_route_exposure() {
     else
         _route_owui="--openwebui=disabled"
     fi
-    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods rag-goals) || exit 1
+    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods rag-goals rag-decompiler) || exit 1
     case "$_route_out" in
         *owned-route-present*) OWNED_ROUTE_PRESENT=1 ;;
     esac

@@ -1351,6 +1351,8 @@ class Settings(BaseSettings):
     zowe_mcp_java_reader: bool = False
     # The call map of a program may be asked for (ADR-0033), without effect while programs are not read.
     zowe_mcp_program_map: bool = False
+    # C of a program may be asked for (ADR-0034), without effect while programs are not read.
+    zowe_mcp_program_c: bool = False
     # Several z/OS systems (rosetta/zos_systems.py), as the chart renders the site's systems file: one
     # connector for each z/OS service user, which takes the place of the one base URL and token above.
     # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.

@@ -405,6 +405,24 @@ def test_programs_are_opened_for_one_connector_and_the_deploy_names_who_reads_th
         assert expected in systems_file.describe(given)
 
 
+def test_the_connectors_share_one_decompiler_and_only_one_that_reads_programs_reaches_it(tmp_path):
+    text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ")
+    on = {"DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler"}
+    without, found = _objects(_values(tmp_path, text)), _objects(_values(tmp_path, text, **on))
+    assert set(found) - set(without) == {(kind, "rag-decompiler") for kind in ("Deployment", "Service", "NetworkPolicy")}
+    assert {key for key in without if found[key] != without[key]} == {
+        ("Deployment", "rag-mcp-ftp-test"), ("NetworkPolicy", "rag-mcp-ftp-test"), ("Deployment", "rag-agent")}
+    given = _env(found["Deployment", "rag-mcp-ftp-test"])
+    assert (given["MCP_DECOMPILER_URL"], given["MCP_DECOMPILER_TOKEN"]) == (
+        "http://rag-decompiler:8080", {"secretKeyRef": {"name": "decompiler", "key": "decompiler-token"}})
+    assert _env(found["Deployment", "rag-agent"])["ZOWE_MCP_PROGRAM_C"] == "true"
+    rule = {"to": [{"podSelector": {"matchLabels": {"app": "rag-decompiler"}}}], "ports": [{"protocol": "TCP", "port": 8080}]}
+    ways = [found["NetworkPolicy", "rag-mcp-ftp-test"]["spec"]["egress"], without["NetworkPolicy", "rag-mcp-ftp-test"]["spec"]["egress"]]
+    assert ways[0] == [*ways[1], rule]
+    with pytest.raises(AssertionError, match="needs program_reader: true in an enabled entry"):
+        _values(tmp_path, **on)
+
+
 def test_the_call_map_is_opened_for_one_connector(tmp_path):
     text = EXAMPLE.replace("    # program_reader: ", "    program_reader: ").replace("    # program_map: ", "    program_map: ")
     found = _objects(_values(tmp_path, text))

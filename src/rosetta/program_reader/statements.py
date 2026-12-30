@@ -1204,11 +1204,11 @@ class Statements:
         return out
 
 
-def part(t: Text, s: Section, start: int, head: str, most: int, room: int) -> tuple[str, bool]:
-    """At most so many lines of a section from an offset on and so many characters, with what the places named in them
-    hold; and whether the lines reach the section's end."""
+def part(t: Text, s: Section, start: int, stop: int, head: str, most: int, room: int) -> tuple[str, bool]:
+    """At most so many lines of a section from an offset to before another and so many characters, with what the places
+    named in them hold; and whether the lines reach that end."""
     p = Statements(t, s)
-    lines = [(at, line) for at, line in p.lines() if at >= start]
+    lines = [(at, line) for at, line in p.lines() if start <= at < stop]
     room -= len(head) + len(LEGEND)
     left, n = room * 2 // 3, 0  # the rest is for the fields and the other texts
     while n < min(len(lines), most) and (left := left - len(lines[n][1]) - 1) >= 0:
@@ -1217,10 +1217,12 @@ def part(t: Text, s: Section, start: int, head: str, most: int, room: int) -> tu
     whole = n == len(lines)
     if not whole:
         head += f"\nLines from {start:X} to before {lines[n][0]:X} of {s.length:X}; ask for the part from offset {lines[n][0]:X} for the next ones."
+    elif stop < s.length:
+        head += f"\nLines from {start:X} to before {stop:X} of {s.length:X}, all that were asked for."
     room -= sum(len(line) + 1 for line in out) + (0 if whole else GOES_ON_ROOM)
     said = "\n".join(out)
     for title, more in (("Fields: name, length, what stands there at first:", p.fields(said)),
-                        ("Other texts in the section, by offset:", p.texts(said) if whole else [])):
+                        ("Other texts in the section, by offset:", p.texts(said) if whole and stop == s.length else [])):
         room -= len(title) + REST_ROOM
         fits = next((k for k, used in enumerate(itertools.accumulate(len(one) + 1 for one in more)) if used > room), len(more))
         if fits:
