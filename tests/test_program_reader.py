@@ -38,7 +38,7 @@ from rosetta.mcp.backend import (
     UpstreamError,
 )
 from rosetta.mcp.refused_names import CALLER_MAX
-from rosetta.program_reader import bounds, child, complete, links
+from rosetta.program_reader import bounds, chart, child, complete, links
 from rosetta.program_reader import enterprise_cobol as enterprise_cobol_reader
 from rosetta.program_reader.enterprise_cobol import limit, views
 from rosetta.program_reader.enterprise_cobol.views import HERE, Link
@@ -887,6 +887,8 @@ _DYNAMIC = enterprise_cobol(code="D203D1C0A00E D203D1C8A00E 4120A012 5020D1C4 41
 class _Directories(MockZosBackend):
     """A list of the names that begin with a prefix is whole, also where that of the library is cut, unless `LIBRARY(PREFIX` has one of its own."""
 
+    chart: Any = None  # of the map that was read over it
+
     def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         listing: Any = super().list_members(library, prefix)
         if own := self._listings.get(f"{library}({prefix}"):
@@ -906,7 +908,7 @@ class _Directories(MockZosBackend):
 
 
 def _map(programs: dict[str, bytes | Exception], caller: str = "", listings: dict[str, MemberListing] | None = None, attributes: dict[str, DatasetAttributes] | None = None,
-         config: bridge.FTPConfig | None = None, over: dict[str, Any] | None = None, member: str = "QTSTA", **asked: Any) -> tuple[str, dict[str, Any], MockZosBackend]:
+         config: bridge.FTPConfig | None = None, over: dict[str, Any] | None = None, member: str = "QTSTA", **asked: Any) -> tuple[str, dict[str, Any], _Directories]:
     """The connector's answer over these members, `LIBRARY(MEMBER)` or a name in LIBRARY, each library with its directory."""
     whole = {name if "(" in name else f"{LIBRARY}({name})": data for name, data in programs.items()}
     held: dict[str, list[MemberRow]] = {LIBRARY: [], OTHER: []}
@@ -918,7 +920,28 @@ def _map(programs: dict[str, bytes | Exception], caller: str = "", listings: dic
     reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": MAP, "arguments": {"library": LIBRARY, "member": member, **asked}, **({"_meta": {"rosetta/audit-tag": caller}} if caller else {})}}, cfg, lambda _: backend)
     assert reply is not None
-    return reply["result"]["content"][0]["text"], reply["result"], backend
+    text = reply["result"]["content"][0]["text"]
+    backend.chart = _set_aside(reply["result"], whole="not followed" not in text and "Not searched" not in text)
+    return text, reply["result"], backend
+
+
+def _set_aside(result: dict[str, Any], whole: bool) -> chart.Chart | None:
+    """The chart of a map, taken out of its answer, as the agent takes it. It is complete only where the text of the map leaves nothing open."""
+    if (given := result.get("structuredContent", {}).pop("chart", None)) is None:
+        return None
+    made = chart.Chart.of(given)
+    assert made is not None, given
+    assert made.lacks or whole and not result["structuredContent"]["truncated"], made.text
+    return made
+
+
+def _drawing(made: chart.Chart | None) -> tuple[dict[str, str], list[str]]:
+    """What a reader sees: each box by its kind of border, and the arrows between the words of the boxes."""
+    assert made is not None
+    kinds = {'[["': "start", '["': "program", '(["': "red"}
+    boxes = {number: (words.replace("<br/>", ", "), kinds[form]) for number, form, words in re.findall(r'^n(\d+)(\(\["|\[\["|\[")(.*?)"', made.text, re.MULTILINE)}
+    arrows = re.findall(r'^n(\d+) (-->|-\.->)(?:\|"(.*)"\|)? n(\d+)$', made.text, re.MULTILINE)
+    return dict(boxes.values()), [f"{boxes[start][0]} {line}{f' {says}' if says else ''} {boxes[end][0]}" for start, line, says, end in arrows]
 
 
 def _read_of(backend: MockZosBackend) -> list[str]:
@@ -958,6 +981,12 @@ It shows what stands in the load modules, not what ran. A number behind -> is th
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
     assert _read_of(backend) == [f"{LIBRARY}(QTSTA)", f"{OTHER}(QTSTSUB)", f"{OTHER}(QTSTEND)", f"{LIBRARY}(QTSTCICS)", f"{LIBRARY}(QTSTSQL)"]
     assert [call for call in backend.calls if call[0] == "list_members"] == [("list_members", LIBRARY, None), ("list_members", OTHER, None)]
+    made: Any = backend.chart
+    boxes, arrows = _drawing(made)
+    assert boxes == {"QTSTA": "start", "QTSTSUB": "program", "QTSTEND": "program", "QTSTCICS": "program", "QTSTSQL": "program", "NOWHERE, not found": "red", "REPORT01, not found": "red"}
+    assert arrows == ["QTSTA -.-> ? QTSTSUB", "QTSTSUB -.-> ? QTSTEND", "QTSTSUB -.-> ? NOWHERE, not found", "QTSTEND -.-> ? QTSTA", "QTSTEND -.-> ? QTSTCICS", "QTSTEND -.-> ? QTSTSQL",
+                      "QTSTCICS -.-> CICS LINK ? REPORT01, not found"]
+    assert made.title == f"{LIBRARY}(QTSTA)" and "- 2 called programs not found, not read or not known, so" in made.head and "needed from outside a program, with no call seen: QTSTINIT (QTSTA)" in made.head
 
 
 @pytest.fixture
@@ -1154,6 +1183,104 @@ def test_a_program_behind_a_list_that_is_no_longer_asked_is_doubtful(monkeypatch
     monkeypatch.setattr(_Directories, "stopped", lambda self, what: what == "LIST" and ("list_members", OTHER, None) in self.calls)
     text, result, _ = _map({"QTSTA": _caller("QTSTB", "QTSTC"), f"{OTHER}(QTSTB)": _caller(), f"{OTHER}(QTSTC)": _caller()}, listings={LIBRARY: _CUT}, libraries=[LIBRARY, OTHER])
     assert "MAIN+000A ? -> 2\n" in text and "MAIN+0010 ? -> 3, if it is not in QTST.LOAD, not searched for it\n" in text and result["structuredContent"] == {"truncated": True}, text
+
+
+def test_a_map_of_which_all_is_known_has_a_chart_without_the_frame_and_without_a_call_there_is_none(monkeypatch, _in_this_process) -> None:
+    """The text of the map is the same with and without a chart, also when no chart can be made."""
+    programs = {"QTSTA": _caller("QTSTB", inside=True), "QTSTB": _caller()}
+    text, _, backend = _map(programs)
+    made: Any = backend.chart
+    assert made.lacks == "" and "COMPLETE" not in made.text + made.head and _drawing(made)[1] == ["QTSTA -.-> ? QTSTB"]
+    assert _map({"QTSTA": _caller()})[2].chart is None
+    monkeypatch.setattr(chart, "written", lambda *_: 1 / 0)
+    again, result, backend = _map(programs)
+    assert again == text and result["structuredContent"] == {"truncated": False} and backend.chart is None
+
+
+@pytest.mark.parametrize(("programs", "how", "arrow", "said"), [
+    ({"QTSTA": _DYNAMIC, "QTSTB": _caller()}, {}, "QTSTA --> QTSTB", "QTSTINIT"),  # what the program needs from outside, with no call seen
+    # Found behind a library that could not be searched: another one can be meant.
+    ({"QTSTA": _DYNAMIC, f"{OTHER}(QTSTB)": _caller()}, {"libraries": [LIBRARY, OTHER], "listings": {LIBRARY: _CUT, f"{LIBRARY}(QTSTB": _CUT}}, "QTSTA -.-> ? QTSTB", "- not searched for every name: "),
+    ({"QTSTA": _caller("QTSTB", "CEEDAYS"), "QTSTB": _caller()}, {}, "QTSTA -.-> ? QTSTB", "CICS or DB2: CEEDAYS (CALL in QTSTA)"),
+    ({"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}, {"over": {"max_bytes": 2048}}, "QTSTA -.-> ? QTSTB", f"- {chart.CUT}"),
+], ids=["certain", "in-doubt", "run-time", "cut-text"])
+def test_a_chart_says_what_the_map_leaves_open(programs: dict[str, bytes | Exception], how: dict[str, Any], arrow: str, said: str, _in_this_process) -> None:
+    made = _map(programs, **how)[2].chart
+    assert _drawing(made)[1] == [arrow] and made.lacks and said in made.head, made
+
+
+def _sketch(*levels: int, whole: bool | None = True, **more: Any) -> chart.Sketch:
+    """So many boxes on each level, each called by the first one of the level before it."""
+    sketch = chart.Sketch((0, 0), whole=whole, **more)
+    sketch.box((0, 0), "P0.0", kind="start", library=LIBRARY)
+    for level, count in enumerate(levels, 1):
+        for number in range(count):
+            sketch.arrow((level - 1, 0), sketch.box((level, number), f"P{level}.{number}", library=LIBRARY), "", True)
+    return sketch
+
+
+@pytest.mark.parametrize(("sketch", "boxes", "said"), [
+    (_sketch(4, 20), 25, None),
+    (_sketch(4, 20, whole=None), 25, chart.NOT_SAID),
+    (_sketch(4, 20, whole=False), 25, chart.CUT),
+    (_sketch(4, 20, open={"a list was cut": ["QTST.X"]}), 25, "- a list was cut: QTST.X"),
+    (_sketch(4, 20, 1), 25, "- 1 of 26 boxes not drawn, for lack of room: QTST.LOAD(P3.0)\n- Ask for the call map of a program that calls more, such as QTST.LOAD(P2.0),"),
+    (_sketch(4, 21), 5, "- 21 of 26 boxes not drawn, for lack of room: QTST.LOAD(P2.0), "),  # no part of a level
+    (_sketch(30), 25, "- 6 of 31 boxes not drawn, for lack of room: QTST.LOAD(P1.24), "),  # but of the first one
+], ids=["all", "map-says-nothing", "map-is-cut", "open", "below", "no-part-of-a-level", "wide"])
+def test_a_chart_that_does_not_show_all_says_so_with_the_reason(sketch: chart.Sketch, boxes: int, said: str | None) -> None:
+    made: Any = chart.drawn(sketch, "QTSTA", str)
+    assert len(_drawing(made)[0]) == boxes and chart.Chart.of(made.facts()) == made
+    assert (made.lacks == "") is ("NOT COMPLETE" not in made.text) is ("NOT COMPLETE" not in made.head) is (said is None) and (said or "") in made.head
+    assert made.text.startswith("flowchart LR\n")
+    # The word and the frame go together; one without the other is not taken.
+    assert chart.Chart.of({**made.facts(), "lacks": "" if made.lacks else chart.LACKS}) is None
+
+
+def test_a_chart_with_more_levels_than_boxes_beside_each_other_goes_down_the_page() -> None:
+    """Else the letters are too small to read, for a browser fits it to the width of the answer."""
+    made: Any = chart.drawn(_sketch(2, 2, 2), "QTSTA", str)
+    assert made.text.startswith("flowchart TD\n") and "direction LR" not in made.text and chart.Chart.of(made.facts()) == made
+
+
+def test_no_name_from_z_os_is_read_as_a_part_of_the_chart() -> None:
+    """Whatever stands in a program, in JCL or in the name of a library: the chart keeps its lines, and its labels their letters."""
+    names = ['"]; click n0 "http://evil.invalid"', "A\nclick n0 href", "%%{init: {}}%%", "<img src=x onerror=alert(1)>", 'A" --> B', "&LT;B&GT;", "`x`", "a|b", "[x](y)", "n0:::gone;", "end", chr(0x202E) + "X", "SECRET"]
+    sketch = chart.Sketch((0,), whole=True)
+    sketch.box((0,), names[0], kind="start", library=names[1])
+    for number, name in enumerate(names, 1):
+        sketch.arrow((0,), sketch.box((number,), name, library=name, kind="gone"), name, number % 2 == 0)
+        sketch.left(name, name)
+    made: Any = chart.drawn(sketch, "\n".join(names), lambda name: name.replace("SECRET", "[REDACTED]"))
+    assert chart.Chart.of(made.facts()) == made and "SECRET" not in repr(made)
+    labels, bare = re.findall('"([^"]*)"', made.text), re.sub('"[^"]*"', "", made.text)
+    assert not re.search("[<>|;{}`\\[\\]\\\\]|&(?! )", "".join(labels).replace("<br/>", "")) and not re.search("click|href|%%|http|init", bare)
+    assert not re.search("[<>\n]", made.title)
+    kept = ["PAY#LOG", "@PAY$PRT", "A.B(C-1)", "".join(map(chr, (0x5E9, 0x5DB, 0x5E8)))]
+    assert [chart.written(name) for name in kept] == kept and chart.written("A&B") == "A& B" and chart.written("X" * 99) == "X" * 43 + chr(0x2026)
+
+
+@pytest.mark.parametrize("line", ['click n0 "http://evil.invalid"', "%%{init: {}}%%", 'n1["a" onclick="b"]', 'n1["<b>x</b>"]', "n0 --> n1 --> n2", "classDef x fill:url(http://evil.invalid)", ""])
+def test_the_agent_takes_no_chart_with_a_line_of_another_form(line: str) -> None:
+    made: Any = chart.drawn(_sketch(2), "QTSTA", str)
+    assert chart.Chart.of(made.facts()) == made and chart.Chart.of({**made.facts(), "text": f"{made.text}\n{line}"}) is None
+    assert [chart.Chart.of(given) for given in (None, {}, {**made.facts(), "more": ""}, {**made.facts(), "head": 1}, {**made.facts(), "head": "x" * 50_000})] == [None] * 5
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reader", [{"complete": True}, {"investigation": True}, {}], ids=["chat", "investigation", "goal"])
+async def test_the_chart_goes_to_who_has_a_reader_and_the_read_says_nothing_of_it(reader: dict[str, bool]) -> None:
+    made: Any = chart.drawn(_sketch(2), "QTSTA", str)
+
+    class Client(_Connector):
+        def call_tool(self, *_: Any, **__: Any) -> dict[str, Any]:
+            return {"content": [{"type": "text", "text": "THE MAP"}], "isError": False, "structuredContent": {"truncated": False, "chart": made.facts()}}
+
+    client, asked = Client(failing_program()), TOOLS[MAP].check({"library": LIBRARY, "member": "QTSTPGM"}, (), {})
+    assert asked is not None
+    read: Any = await live_reads.read_live(_settings(zowe_mcp_program_reader=True, zowe_mcp_program_map=True), live_reads.LiveClients(zowe=client), asked, "tag", said=(), request_id="r", step=1,  # type: ignore[arg-type]
+                                           timeout_s=20.0, max_chars=9000, **reader)
+    assert read.chart == (made if reader else None) and "THE MAP" in repr(read) and "flowchart" not in repr(read)
 
 
 @pytest.mark.parametrize("entry", [LIBRARY, OTHER])
