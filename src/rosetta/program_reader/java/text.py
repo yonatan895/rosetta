@@ -5,6 +5,7 @@ rests on what the file holds. What is not there is said, and no other place is s
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Final
 
@@ -45,6 +46,7 @@ from rosetta.program_reader.java.words import (
 ROW_MAX: Final = 2000  # characters of one row
 CASES_MAX: Final = 200  # of one switch
 RANGES_MAX: Final = 40
+ROOM_MIN: Final = 4000  # characters without which no method of the complete text is begun
 OTHERS_MAX: Final = 30  # names given for one that is not there
 
 KNOWN: Final = "Read from the bytes of its class file; nothing was run, and this is not its source."
@@ -318,6 +320,27 @@ class Text:
             f"{'It has' if wanted else 'The class has'}:", *(f"  {self._sized(one)}" for one in methods if one.code and one.code.lines)]
         return _within([self.head, *rows], room)
 
+    def whole(self, wanted: str, room: int, until: float) -> tuple[str, str]:
+        """The class with the instructions of all its methods, or the methods of this name, and what is missing, "" for nothing."""
+        methods, out = self._chosen(wanted) if wanted else self.cls.methods, [self.head if wanted else self.overview(0, room)[0]]
+        if not methods:
+            return "", self._no_method(wanted)
+        room -= len(out[0])
+        for number, one in enumerate(methods):
+            late, end = time.monotonic() > until, None
+            if not late and room > ROOM_MIN:
+                rows, end = self._told(one, 0, room) if one.code else ([self._sized(one)], 0)
+                out.append("\n".join(rows))
+                room -= len(out[-1]) + 2
+                if one.code is None or end == one.code.size:
+                    continue
+            rest = [called(left.name, left.kind) for left in methods[number + (end is not None) :]]
+            return "\n\n".join(out), " ".join([
+                f"This is not everything: {'the time of one read was over' if late else 'the text reached its limit'}.",
+                *([f"{called(one.name, one.kind)} goes on at offset {end}: ask for this method from there."] if end is not None else []),
+                *([f"Missing methods, {len(rest)} in all: {some(rest)}. Ask for the complete text of one by its name."] if rest else [])])
+        return "\n\n".join(out), ""
+
     def part(self, wanted: str, offset: int, room: int) -> tuple[str, bool]:
         """The instructions of one method from this place on."""
         methods = self._chosen(wanted)
@@ -331,7 +354,18 @@ class Text:
             return _within(rows, room)
         if offset >= code.size:
             return _within([*rows, f"Offset {offset} is not inside this method, which ends before {code.size}."], room)
-        rows.append(cut(f"What it begins with: {self._on_entry(methods[0], code)}."))
+        told, end = self._told(methods[0], offset, room * 3 // 4 - len(self.head))
+        rows = [self.head, *told]
+        if end < code.size:
+            rows.append(f"Instructions from {offset} to before {end} of {code.size}; ask with offset {end} for the next ones.")
+        text, whole = _within(rows, room)
+        return text, whole and end == code.size
+
+    def _told(self, method: Member, offset: int, room: int) -> tuple[list[str], int]:
+        """The method with its instructions from this place on that have room, and the place before which they end."""
+        code = method.code
+        assert code is not None
+        rows = [self._sized(method), cut(f"What it begins with: {self._on_entry(method, code)}.")]
         lines = dict(code.lines)
         size, end, before = sum(map(len, rows)), code.size, len(rows)
         for place, one in enumerate(code.instructions):
@@ -341,15 +375,11 @@ class Text:
             if one.at in lines:
                 row = f"line {lines[one.at]}:\n{row}"
             size += len(row) + 1
-            if size > room * 3 // 4 and len(rows) > before:
+            if size > room and len(rows) > before:
                 end = one.at
                 break
             rows.append(row)
-        rows += self._ranges(code, offset, end)
-        if end < code.size:
-            rows.append(f"Instructions from {offset} to before {end} of {code.size}; ask with offset {end} for the next ones.")
-        text, whole = _within(rows, room)
-        return text, whole and end == code.size
+        return [*rows, *self._ranges(code, offset, end)], end
 
     def _on_entry(self, one: Member, code: Code) -> str:
         """Which slot holds what when the method begins: the object, then what it takes; a long or a double fills two."""

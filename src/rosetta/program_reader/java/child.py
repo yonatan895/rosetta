@@ -6,16 +6,19 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 
-def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: float, room: int) -> dict[str, Any]:
-    """The text, and whether it is all of it; or the code of a file that is not read."""
+def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: float, room: int, complete: bool = False) -> dict[str, Any]:
+    """The text, and whether it is all of it; or the code of a file that is not read. `complete`: every method of the class, or of the name
+    that is given, begun within twice so many seconds."""
     from rosetta.program_reader.java import class_file, jar
     from rosetta.program_reader.java.text import Text
     from rosetta.program_reader.load_module import Refused
 
+    until = time.monotonic() + 2 * seconds
     try:
         note = ""
         if data.startswith(b"PK"):
@@ -28,6 +31,9 @@ def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: 
         within = room - len(note)
         if cls and program.name != cls:
             text, whole = f"The file holds the class {program.head.removeprefix('Java class ')}\nNothing is shown for {cls}, which was asked for.", True
+        elif complete:
+            text, missing = program.whole(method, within, until)
+            return {"text": note + text, "whole": not missing, "missing": missing}
         elif line >= 0:
             text, whole = program.place(line, method, within)
         elif method:

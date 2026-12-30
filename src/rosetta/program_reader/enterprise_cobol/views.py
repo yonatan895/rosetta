@@ -325,16 +325,16 @@ class View:
         goes_on = then if whole else max(self.keys[cut], start + 1)
         if goes_on is not None:
             title += f"\nLines from {start:X} to before {goes_on:X} of {length:X}; ask for the part from offset {goes_on:X} for the next ones."
-        return "\n".join([title, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out))]), goes_on is None
+        return "\n".join([title, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out), FIELDS * max(1, most // 200))]), goes_on is None
 
-    def named(self, fields: dict[Any, None], room: int) -> list[str]:
+    def named(self, fields: dict[Any, None], room: int, most: int) -> list[str]:
         """the lines of the data for the fields of a part"""
         said = [self.data[k] for k in sorted((k for k in fields if k in self.data), key=lambda k: ("WSLF".find(k[0][0]), k[0], k[1], -k[2]))]
         out = ["", "Fields in these lines, with the value they have at first; it can be another one by then:"]
         room -= len(out[1]) + 40
         for n, line in enumerate(said):
             room -= len(line) + 2
-            if n == FIELDS or room < 0:
+            if n == most or room < 0:
                 out.append(f" and {len(said) - n} more")
                 break
             out.append(" " + short(line))

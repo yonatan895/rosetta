@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import ssl
+import textwrap
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
@@ -408,6 +409,10 @@ _READS_OPEN = f"\n\n<details>\n<summary>{IMAGE_READS_SUMMARY}</summary>\n"
 _READS_CLOSE = "</details>"
 _READ_HEAD = re.compile(r"\n\*\*Image ([1-9][0-9]?)\*\*\n\n(`{3,})\n")
 _ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
+# The complete text of a compiled program below the answer (docs/agent.md#complete-text): folded, for the reader alone, and never
+# sent back with the chat. What it says is escaped, so nothing in a program ends the block before this line.
+_COMPLETE_OPEN = "\n\n<details>\n<summary>Complete text of "
+_COMPLETE_CLOSE = "\n</details>"
 # Open WebUI's add_file_context block (utils/middleware.py); only that exact shape is removed.
 _ATTACHED_FILES = re.compile(r"<attached_files>\n.*?\n</attached_files>\n\n", re.DOTALL)
 
@@ -735,6 +740,36 @@ def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
     return stripped[:start], reads
 
 
+def _fenced(text: str, language: str) -> str:
+    fence = "`" * max(3, max(map(len, re.findall("`+", text)), default=0) + 1)
+    return f"\n{fence}{language}\n{_escape(text)}\n{fence}\n"
+
+
+def _complete_blocks(final: dict[str, Any]) -> str:
+    """The complete texts of the programs that the user asked to see, each in a folded block: what it is and what is missing, then its text."""
+    parts = []
+    for one in given if isinstance(given := final.get("complete_texts"), list) else []:
+        if not isinstance(one, dict) or not all(isinstance(one.get(name), str) for name in ("title", "head", "text", "language")):
+            continue
+        title = re.sub(r"[<>&\s]+", " ", one["title"])
+        # Its head too stands in a fence: a name in a program must not become a link, a picture or a heading.
+        head = "\n".join(part for line in one["head"].split("\n") for part in textwrap.wrap(line, 100))
+        language = one["language"] if one["language"].isalnum() else ""
+        parts += [f"{_COMPLETE_OPEN}{title}{'' if one['text'] else ': not shown'}</summary>\n", _fenced(head, "text"),
+                  *([_fenced(one["text"], language)] if one["text"] else []), _COMPLETE_CLOSE]
+    return "".join(parts)
+
+
+def _without_complete(text: str) -> str:
+    """An answer without those blocks. One that has no end, since the answer was cut there, goes with all that is behind it."""
+    kept = []
+    while (start := text.find(_COMPLETE_OPEN)) >= 0:
+        kept.append(text[:start])
+        end = text.find(_COMPLETE_CLOSE, start)
+        text = "" if end < 0 else text[end + len(_COMPLETE_CLOSE):]
+    return "".join([*kept, text])
+
+
 # An answer's end (docs/agent.md#docs-pipe): the reference line, after which only what chat auto-compact
 # adds stands. Read from the end with plain searches, so the time grows with the text's length and
 # no more. docs_pipe.py and rating_action.py hold the same lines; a test compares them.
@@ -804,10 +839,11 @@ def _take_compact(text: str) -> tuple[str, str]:
 
 
 def _stored_answer(text: str) -> tuple[str, str, str]:
-    """A stored answer without its reference line and its summary blocks; the last block; and the
-    line that a summary failed, which stands last and stays in the chat the agent reads."""
+    """A stored answer without its reference line, its summary blocks and the complete texts of programs; the last
+    summary block; and the line that a summary failed, which stands last and stays in the chat the agent reads."""
     body, _, added = split_reference(text)
     text, block = _take_compact(body + added)
+    text = _without_complete(text)
     body = text.rstrip()
     if body.endswith(_COMPACT_FAILED):
         return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
@@ -1847,8 +1883,8 @@ class Pipe:
     @staticmethod
     def _ending(final: dict[str, Any], agent_list: list[str], images_on: bool,
                 shown: _CitationsFilter, rateable: bool) -> str:
-        """What follows the model's text: the validated list, the image reads, and the reference
-        line last (the rating Action reads it there). They replace pending line ends."""
+        """What follows the model's text: the validated list, the complete texts of programs, the image reads, and
+        the reference line last (the rating Action reads it there). They replace pending line ends."""
         request_id = final.get(_REQUEST_ID_KEY)
         # No reference on a turn kept out of the feedback store (ADR-0012 D6, a temporary chat): it
         # cannot be rated.
@@ -1857,8 +1893,9 @@ class Pipe:
                      and final.get("feedback_suppressed") is not True
                      else "")
         reads = _image_reads_block(final) if images_on else ""
-        pending = "" if reference or reads else shown.newlines()
-        return (agent_list[0] if agent_list else pending) + reads + reference
+        complete = _complete_blocks(final)
+        pending = "" if reference or reads or complete else shown.newlines()
+        return (agent_list[0] if agent_list else pending) + complete + reads + reference
 
     @staticmethod
     def _verdict(final: dict[str, Any], images_on: bool, earlier_dropped: bool, trimmed: bool, effort: str) -> str:

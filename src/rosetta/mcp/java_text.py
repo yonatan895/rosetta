@@ -11,6 +11,7 @@ from typing import Any, Final
 
 from rosetta.mcp import bridge, program_text
 from rosetta.mcp.backend import ZosBackend
+from rosetta.program_reader.complete import carried
 from rosetta.program_reader.java import asked as request
 from rosetta.tool_names import JAVA_TOOL as TOOL
 
@@ -56,13 +57,18 @@ def java_text(
                 raise TimeoutError("no time is left to read the file")
             order = {"cls": wanted.cls, "method": wanted.method, "line": wanted.line, "offset": wanted.offset,
                      "room": bridge._spool_budget(config.max_bytes)[0] // 2}
-            answer = program_text.told(config, wanted.path, bytes(data), order, within_s, child=_CHILD, codes=MESSAGES, too_large="java_too_large")
+            how: dict[str, Any] = {"child": _CHILD, "codes": MESSAGES, "too_large": "java_too_large"}
+            answer = program_text.told(config, wanted.path, bytes(data), order, within_s, **how)
+            complete = None
+            if wanted.complete and "text" in answer and (wanted.cls or not data.startswith(b"PK")):  # of a jar without a class there is the list alone
+                complete = program_text.complete_of(" ".join(filter(None, (wanted.path, wanted.cls, wanted.method))), bytes(data), {**order, "complete": True},
+                                                    left() - program_text.MARGIN_S, **how)
         finally:
             program_text.READERS.release()
         if "code" in answer:
             code: bridge.JavaErrorCode = answer["code"]
             return bridge._tool_error(code, MESSAGES[code])
-        return {**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=wanted.path),
-                "structuredContent": {"truncated": answer["whole"] is not True}}
+        return carried({**bridge._tool_result(answer["text"], frame_tool=TOOL, frame_target=wanted.path),
+                       "structuredContent": {"truncated": answer["whole"] is not True}}, complete)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

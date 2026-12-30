@@ -30,6 +30,8 @@ FULL = {"L", "A", "C", "S", "M", "D", "AL", "SL", "CL", "LT", "LY", "AY", "SY", 
 HALF = {"LH", "AH", "SH", "CH", "MH", "LHY", "STH"}
 LINE_MAX = 160
 LINES_MAX = 200  # of one part
+WHOLE_LINES, WHOLE_ROOM = 1 << 20, 4000  # of the complete text: lines, and characters without which no part of it is begun
+_GOES_ON = re.compile(r"\nLines from [0-9A-F]+ to before [0-9A-F]+ of [0-9A-F]+; ask for the part from offset ([0-9A-F]+) for the next ones\.")
 NOT_SET = "set by nothing seen here"
 ELSEWHERE = "Asterisks from another section can stand for hidden bytes too."
 LEFT_OUT = "{} bytes that hold nothing, as the program notes; this copy leaves them out"
@@ -739,14 +741,50 @@ class Text:
         if isinstance(meant, str):
             return meant, True
         s, start = meant
-        stop = min(s.length, start + length) if length else s.length
-        told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
+        return self._part(s, start, min(s.length, start + length) if length else s.length, LINES_MAX, LINES_MAX * (4 if length else 1), room)
+
+    def whole(self, name: str, offset: int, room: int, until: float) -> tuple[str, str]:
+        """Every line of the section that is named or holds this offset, without either of all sections in the order of their places, and what
+        is missing, "" for nothing."""
+        meant = self.meant(name, offset) if name or offset else None
+        if isinstance(meant, str):
+            return "", meant
+        sections = [meant[0]] if meant else sorted((s for s in self.m.sections.values() if s.length), key=lambda s: s.at)
+        out: list[str] = []
+        for number, s in enumerate(sections):
+            at = 0
+            while True:
+                late = time.monotonic() > until
+                if late or room < WHOLE_ROOM:
+                    rest = [_named(one) for one in sections[number + (at > 0):]]
+                    return "\n\n".join(out), " ".join([
+                        "This is not everything: " + ("the time of one read was over." if late else "the text reached its limit."),
+                        *([f"Section {_named(s)} goes on at offset {at:X}: ask for the part from there."] if at else []),
+                        *([f"Missing sections, {len(rest)} in all: {first(rest, SHOWN_MAX)}. Ask for the complete text of one by its name, or by an offset in it."] if rest else [])])
+                text, ended = self._part(s, at, s.length, WHOLE_LINES, WHOLE_LINES, room)
+                goes_on = None if ended else _GOES_ON.search(text)
+                text = _GOES_ON.sub("", text, count=1) if goes_on else text
+                for legend in (statements.LEGEND, enterprise_cobol.views.LEGEND):
+                    if any(legend in before for before in out):
+                        text = text.replace(f"{legend}\n", "", 1)
+                out.append(text)
+                room -= len(text) + 2
+                if goes_on is None:
+                    break
+                if (then := int(goes_on[1], 16)) <= at:
+                    room = 0
+                at = then
+        return "\n\n".join(out), ""
+
+    def _part(self, s: Section, start: int, stop: int, most: int, statements_most: int, room: int) -> tuple[str, bool]:
+        """The lines of a section between two offsets, at most so many."""
+        told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), most, room - len(ELSEWHERE) - 1))
         if told:
             return self.elsewhere(s, told[0]), told[1]
         head = " ".join(["\n".join([self.head(s), *self.hidden([s], [s], s.at)]), *self.unread(s)])
         f = self.flow(s.number)
         if f.code and not f.frames:
-            text, whole = statements.part(self, s, start, stop, head, LINES_MAX * (4 if length else 1), room - len(ELSEWHERE) - 1)
+            text, whole = statements.part(self, s, start, stop, head, statements_most, room - len(ELSEWHERE) - 1)
             return self.elsewhere(s, text), whole
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)
@@ -754,7 +792,7 @@ class Text:
             if at >= stop:
                 break
             room -= len(line) + 1
-            if len(out) == LINES_MAX or room < 0:
+            if len(out) == most or room < 0:
                 head += f"\nLines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones."
                 return self.elsewhere(s, "\n".join([head, *out])), False
             out.append(line)

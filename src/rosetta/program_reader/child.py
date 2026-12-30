@@ -40,6 +40,9 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int | None, 
             return compiled_c.order(data, program, name, section, offset, function)
         elif show == "links":  # for the call map, never a request's own word
             text, whole = links.told(program, now + seconds, section)
+        elif show == "whole":  # beside the answer of a request, which names it otherwise
+            text, missing = program.whole(section, offset or 0, room, now + seconds)
+            return {"text": text, "whole": not missing, "missing": missing}
         elif show == "place":
             text, whole = program.place(section, offset or 0, bytes.fromhex(there)), True
         else:

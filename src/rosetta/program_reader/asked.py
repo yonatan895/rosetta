@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from rosetta.program_reader import complete
 from rosetta.zos_names import MVS_MEMBER
 
 SHOWS: Final = ("overview", "place", "part")
@@ -16,7 +17,7 @@ C: Final = "c"  # of the decompiler, asked for only where the site has one (ADR-
 # As the decompiler lists them, also of C++: Options::usage(char*). Without "/", so that no name can say "read from z/OS" in a line that states a read.
 FUNCTION_CHARACTER: Final = r"[A-Za-z0-9_$#@:~.()&*<>,=+!|^%\[\] -]"
 C_WAIT_S: Final = 45.0  # that a request for C may take longer than any other
-NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw"})
+NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw", complete.ARGUMENT})
 _FUNCTION: Final = re.compile(rf"[A-Za-z_$#@~]{FUNCTION_CHARACTER}{{0,127}}")
 _SECTION: Final = re.compile(r"[A-Za-z#$@_*][A-Za-z0-9#$@_.*-]{0,127}")  # longer names are shown shortened to 128 characters
 _OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
@@ -33,11 +34,13 @@ class Asked:
     there: str = ""  # the storage that a dump shows at this place, in hexadecimal digits
     function: str = ""  # for C, in place of an offset
     placed: bool = False  # for C: a place was named. Without one the functions are listed, and offset 0 is a place too
+    complete: bool = False  # the reader gets the complete text too: of the program, or of the section or function that is named
 
     def arguments(self) -> dict[str, str]:
         return {"show": self.show, **({"section": self.section} if self.section else {}),
                 **({"offset": f"{self.offset:X}"} if self.offset or self.show == "place" or self.placed and not self.section else {}),
-                **({"bytes_at_psw": self.there} if self.there else {}), **({"function": self.function} if self.function else {})}
+                **({"bytes_at_psw": self.there} if self.there else {}), **({"function": self.function} if self.function else {}),
+                **({complete.ARGUMENT: complete.YES} if self.complete else {})}
 
     @property
     def words(self) -> str:
@@ -116,7 +119,9 @@ def wait_s(args: Mapping[str, Any]) -> float:
 
 def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
     """The request that these arguments make beside the member they name; None when they make none. `c`: C may be asked for."""
-    if not set(args) <= (NAMES | {"function"} if c else NAMES) or not all(isinstance(value, str) for value in args.values()):
+    whole = complete.wanted(args.get(complete.ARGUMENT, ""))
+    if (not set(args) <= (NAMES | {"function"} if c else NAMES) or whole is None or whole and args.get("show") == "place"
+            or not all(isinstance(value, str) for name, value in args.items() if name != complete.ARGUMENT)):
         return None
     function = args.get("function", "")
     if function and (args.get("show") != C or args.get("section") or args.get("offset") or not _FUNCTION.fullmatch(function)):
@@ -127,4 +132,4 @@ def asked(args: Mapping[str, Any], c: bool = False) -> Asked | None:
             or (offset and (show == "overview" or not _OFFSET.fullmatch(offset))) or (show == "place" and not offset)
             or (there and (show != "place" or not _BYTES.fullmatch(there)))):
         return None
-    return Asked(show, section, int(offset or "0", 16), there.upper(), function, show == C and bool(section or offset))
+    return Asked(show, section, int(offset or "0", 16), there.upper(), function, show == C and bool(section or offset), whole)

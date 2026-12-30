@@ -9,7 +9,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-NAMES: Final = frozenset({"path", "class", "method", "line", "offset"})
+from rosetta.program_reader import complete
+
+NAMES: Final = frozenset({"path", "class", "method", "line", "offset", complete.ARGUMENT})
 PATH_MAX: Final = 1023  # bytes of a path name in z/OS UNIX
 # What no path to a class needs, and what an FTP server, a shell or the C library reads as more than a name.
 _NOT_IN_A_PATH: Final = re.compile(r"[^!-~]|['\"\\*?\[\]:;|&<>~\x60]|//|/\.\.?(?:/|\Z)")
@@ -27,11 +29,13 @@ class Asked:
     method: str = ""
     line: int = -1
     offset: int = -1
+    complete: bool = False  # the reader gets the complete text of the class or method too
 
     def arguments(self) -> dict[str, str]:
         """What is asked for beside the path."""
         return {**({"class": self.cls} if self.cls else {}), **({"method": self.method} if self.method else {}),
-                **({"line": str(self.line)} if self.line >= 0 else {}), **({"offset": str(self.offset)} if self.offset >= 0 else {})}
+                **({"line": str(self.line)} if self.line >= 0 else {}), **({"offset": str(self.offset)} if self.offset >= 0 else {}),
+                **({complete.ARGUMENT: complete.YES} if self.complete else {})}
 
     @property
     def words(self) -> str:
@@ -58,12 +62,12 @@ def asked(args: Mapping[str, Any]) -> Asked | None:
         if not isinstance(given, str) or (given and not _NUMBER.fullmatch(given)):
             return None
         numbers[name] = int(given) if given else -1
-    cls, method = args.get("class", ""), args.get("method", "")
-    if not isinstance(cls, str) or not isinstance(method, str):
+    cls, method, whole = args.get("class", ""), args.get("method", ""), complete.wanted(args.get(complete.ARGUMENT, ""))
+    if not isinstance(cls, str) or not isinstance(method, str) or whole is None or whole and numbers["line"] >= 0:
         return None
     cls = cls.strip().removesuffix(".class").replace("/", ".")
     method = re.sub(r"\s", "", method)
     if ((cls and (len(cls) > 500 or not _CLASS.fullmatch(cls))) or (method and not _METHOD.fullmatch(method))
             or min(numbers.values()) >= 0):
         return None
-    return Asked(str(args["path"]), cls, method, numbers["line"], numbers["offset"])
+    return Asked(str(args["path"]), cls, method, numbers["line"], numbers["offset"], whole)

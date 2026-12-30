@@ -105,6 +105,20 @@ def _long() -> bytes:
     return one.data()
 
 
+@pytest.mark.parametrize(("data", "asked", "holds"), [
+    (_long(), {}, ["Methods: 41", "run", *(f"part{n:02}" for n in range(40))]), (_long(), {"method": "run"}, ["run"]), (jar({"pay/PayRun.class": failing_class()}), {}, [])],
+    ids=["class", "method", "jar-without-a-class"])
+def test_the_complete_text_of_a_class_has_all_of_each_method(data: bytes, asked: dict[str, str], holds: list[str]) -> None:
+    config = _config(max_bytes=2600)
+    alone, _, _ = _call(data, config, **asked)
+    text, result, _ = _call(data, config, complete="yes", **asked)
+    complete = result["structuredContent"].get("complete")
+    assert text == alone and (complete is not None) == bool(holds)
+    if complete:
+        assert complete["text"].count(" nop\n") == 200 and "  200 return" in complete["text"] and "It is not the source" in complete["head"] and "not everything" not in complete["head"]
+        assert [one for one in holds if one not in complete["text"]] == []
+
+
 @pytest.mark.parametrize(("asked", "goes_on"), [({"method": "run"}, "Instructions from {} to before {} of 201; ask with offset {} for"), ({}, "Rows {} to before {} of 44; ask with offset {} for")],
                          ids=["part", "overview"])
 def test_a_long_text_goes_on_where_it_says(asked: dict[str, str], goes_on: str) -> None:
@@ -215,7 +229,7 @@ def text_of(data: bytes) -> str:
 @pytest.mark.parametrize("asked", [
     {"path": "pay/PayRun.class"}, {"path": "/a/../PayRun.class"}, {"path": "//'PROD.LOAD'"}, {"path": "/a/*.class"}, {"path": "/a b.jar"}, {"path": "/ä.jar"},
     {"path": "/a.jar\r\nDELE x"}, {"path": "/a/"}, {"path": "/" + "a" * 1023}, {"class": "a..B"}, {"class": "A;B"}, {"method": "a b("}, {"line": -1},
-    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"},
+    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"}, {"line": 1, "complete": "yes"},
 ], ids=lambda asked: "-".join(f"{name}={str(value)[:12]!r}" for name, value in asked.items()))
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, Any]) -> None:
     text, result, backend = _call(failing_class(), **asked)

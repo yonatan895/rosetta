@@ -19,13 +19,13 @@ import httpx2
 import pytest
 
 from rosetta import zos_systems
-from rosetta.agent import live_state
+from rosetta.agent import live_reads, live_state
 from rosetta.agent.answer_tools import datasets_named
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import HttpZoweMCP, SystemsZoweMCP, ZoweMCPError, _classify_tool_error
 from rosetta.goals import copies
-from rosetta.mcp import bridge, program_c, program_map, program_text, server
+from rosetta.mcp import bridge, complete_text, program_c, program_map, program_text, server
 from rosetta.mcp.backend import (
     DatasetAttributes,
     LogonFailed,
@@ -618,7 +618,7 @@ def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, me
 
 @pytest.mark.parametrize("asked", [
     {"show": "listing"}, {"offset": "12"}, {"show": "place"}, {"show": "place", "offset": "0x12"}, {"show": "part", "bytes_at_psw": "00"},
-    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"},
+    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"}, {"show": "place", "offset": "12", "complete": "yes"}, {"complete": "all"},
 ], ids=lambda asked: "-".join(asked.values())[:20])
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> None:
     text, result, backend = _call(failing_program(), **asked)
@@ -1206,7 +1206,7 @@ def decompiler() -> Iterator[SimpleNamespace]:
             body = self.rfile.read(int(self.headers["Content-Length"]))
             right = where.path == "/v1/c" and self.headers["Authorization"] == "Bearer decompiler-token-1"
             stand_in.seen.append((dict(parse_qsl(where.query)), body))
-            status, said = stand_in.reply if right else (401, {"error": "unauthorized"})
+            status, said = (401, {"error": "unauthorized"}) if not right else stand_in.reply(stand_in.seen[-1][0]) if callable(stand_in.reply) else stand_in.reply
             out = said if isinstance(said, bytes) else json.dumps({**said, "engine": "e1", "profile": "p1"}).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(out)))
@@ -1374,6 +1374,96 @@ def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: 
     assert "in 2 sections" in overview and overview.index("show c gives its functions as C") < overview.index("Names it needs")
 
 
+@pytest.mark.parametrize(("data", "asked", "sections"), [
+    (failing_program(), {}, ["QTSTMAIN", "QTSTTAB"]),
+    (failing_program(), {"show": "part", "section": "QTSTTAB", "offset": "10"}, ["QTSTTAB"]),
+    (failing_program(), {"show": "part", "offset": "4A"}, ["QTSTTAB"]),
+    (enterprise_cobol(2), {}, ["QTSTCOBL"]),
+], ids=["program", "section", "section-by-offset", "cobol"])
+def test_the_complete_text_of_a_program_stands_beside_an_answer_that_stays_as_it_is(data: bytes, asked: dict[str, str], sections: list[str]) -> None:
+    alone, result, _ = _call(data, **asked)
+    assert "complete" not in result["structuredContent"]
+    text, result, backend = _call(data, **asked, complete="yes")
+    complete = result["structuredContent"]["complete"]
+    assert text == alone and complete["language"] == "text" and "It is not the source" in complete["head"] and "not everything" not in complete["head"]
+    whole = Text(read_module(data))
+    lines = [line for name in sections for line in whole.part(name, 0, 90_000)[0].splitlines() if "ask for the part" not in line]
+    assert [line for line in lines if line not in complete["text"]] == [] and [name for name in re.findall(r"^Section (\w+), offsets", complete["text"], re.MULTILINE) if name not in sections] == []
+    assert complete["text"].count("' TO W+020(X8)\n") == (2 if "QTSTCOBL" in sections else 0) and "ask for the part" not in complete["text"]  # both programs of the section
+    assert len([call for call in backend.calls if "stream" in str(call)]) == 1
+
+
+def test_a_complete_text_says_what_the_limit_left_out_and_is_not_kept(monkeypatch) -> None:
+    many = load_module({f"QTST{n}": ebcdic("".join(f"ROW {k:05} OF TABLE {n} " for k in range(600))) for n in range(3)})
+    monkeypatch.setattr(complete_text, "ROOM", 9000)
+    _, result, _ = _call(many, complete="yes")
+    complete = result["structuredContent"]["complete"]
+    assert ("This is not everything: the text reached its limit. Section QTST0 goes on at offset 1A80: ask for the part from there. "
+            "Missing sections, 2 in all: QTST1, QTST2. Ask for the complete text of one by its name, or by an offset in it.") in complete["head"]
+    assert len(complete["text"]) <= 9000 and complete["text"].splitlines()[-1].startswith(" D1A40 ")
+    assert Text(read_module(many)).whole("", 0, 9000, 0.0) == ("", (
+        "This is not everything: the time of one read was over. Missing sections, 3 in all: QTST0, QTST1, QTST2. Ask for the complete text of one by its name, or by an offset in it."))
+    assert [answer for _, answer in program_text.KEPT._held.values() if "D1A40" in answer["text"]] == []
+
+
+def _every_function(decompiler: SimpleNamespace, functions: list[dict[str, Any]], state: str = "done", **more: Any) -> None:
+    """A service that lists these functions and gives the one that holds an offset."""
+    def reply(query: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        _, said = _c_answer()
+        said.update({"functions_total": len(functions), "functions": [{key: value for key, value in f.items() if key != "text"} for f in functions], "state": state, **more})
+        if "offset" in query:
+            one = next(f for f in functions if f["offset"] == query["offset"])
+            if "status" in one:
+                return one["status"], {"error": "busy"}
+            said["function"] = {"same_name": 1, **one, "marks": []}
+        return 200, said
+
+    decompiler.reply = reply
+
+
+def test_the_complete_c_has_every_function_in_order_with_its_check(decompiler: SimpleNamespace) -> None:
+    text_of = {"4A": "int second(void)\n{\n  return \"PASSWORD=ZQ7KEY9J\";\n}\n", "0": "int first(void)\n{\n  /* a */ return 1;\n}\n"}
+    _every_function(decompiler, [
+        _function(name="second", offset="4A", text=text_of["4A"], verdict="differs", why="another value is stored", line=3), _function(name="first*/", offset="0", text=text_of["0"]),
+        _function(name="third", offset="60", verdict="not_checked", why="no text: it failed", text=None)], state="running")
+    alone, _, _ = _call(_C_PROGRAM, over=decompiler.over, show="c")
+    decompiler.seen.clear()
+    text, result, _backend = _call(_C_PROGRAM, over=decompiler.over, show="c", complete="yes")
+    complete = result["structuredContent"]["complete"]
+    assert text == alone and complete["language"] == "c" and complete["title"] == f"{LIBRARY}(QTSTPGM), C made by a decompiler"
+    first, second = complete["text"].split("\n\n")
+    assert first.startswith("/* first* /, 60 bytes from offset 0 on, section QTSTTAB, offset 0 in the section. Checked against the machine code: no difference")
+    assert first.endswith(text_of["0"].rstrip("\n")) and "\n  return \"PASSWORD=" in second and "ZQ7" not in complete["text"]
+    assert "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored." in second.partition("*/")[0]
+    for said in ("It is not the source", "The decompiler failed on 1 of the functions, so there is no C of third (60).", "The decompiler is still checking this program"):
+        assert said in complete["head"]
+    assert "not everything" not in complete["head"]
+    # z/OS sent the program once, and the service was asked for the list and for each function that has C.
+    assert [query.get("offset") for query, _ in decompiler.seen] == [None, "0", "4A"] and [query["wait"] for query, _ in decompiler.seen][1:] == ["0", "0"]
+
+
+@pytest.mark.parametrize(("change", "within", "why", "missing", "asked"), [
+    ({"status": 503}, 40, "the decompiler gave no answer for them", "2 in all: second (4A), third (60)", 3),
+    ({"text": "x" * 395_000}, 40, "the text reached its limit of 400,000 characters", "2 in all: second (4A), third (60)", 3),
+    ({}, 2, "the time of one read was over", "3 in all: first (0), second (4A), third (60)", 1)], ids=["no-answer", "too-long", "no-time"])
+def test_a_complete_c_names_the_functions_that_it_lacks(change: dict[str, Any], within: int, why: str, missing: str, asked: int, decompiler: SimpleNamespace) -> None:
+    """After the first function that does not come no other is asked for."""
+    _every_function(decompiler, [_function(name="first", offset="0", text="int first;"), _function(name="second", offset="4A", **{"text": "", **change}),
+                                 _function(name="third", offset="60", text="int third;")])
+    complete = _call(_C_PROGRAM, over=decompiler.over, meta={"rosetta/within-s": within}, show="c", complete="yes")[1]["structuredContent"]["complete"]  # type: ignore[dict-item]
+    assert f"This is not everything: {why}" in complete["head"] and f"Missing functions, {missing}. Ask for the complete C of one" in complete["head"]
+    assert complete["text"].endswith("int first;" if asked > 1 else "") and len(decompiler.seen) == asked
+
+
+def test_the_complete_c_of_one_function_is_all_of_it(decompiler: SimpleNamespace) -> None:
+    body = "".join(f"  step({n});\n" for n in range(12_000))
+    decompiler.reply = _c_answer(text=body)
+    text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", function="report", complete="yes")
+    complete = result["structuredContent"]["complete"]
+    assert program_c.CUT in text and complete["text"].endswith(body.rstrip("\n")) and "not everything" not in complete["head"]
+    assert complete["title"] == f"{LIBRARY}(QTSTPGM) function report, C made by a decompiler" and len(decompiler.seen) == 1
+
+
 def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNamespace) -> None:
     text, result, backend = _call(failing_program(), show="c")
     assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
@@ -1453,6 +1543,26 @@ async def test_a_planner_goes_from_the_overview_to_the_place_that_failed_and_eac
     assert [parse_line(line) for line in said] == [
         EarlierRead("zos", TOOL, f"{LIBRARY}({member})", outcome, _AT)
         for member, outcome in (("QTSTPGM", "complete"), ("QTSTPGM", "complete"), ("OTHER", "denied"))]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shown", [False, True])
+async def test_only_who_shows_an_answer_to_a_reader_asks_for_the_complete_text(shown: bool) -> None:
+    """An investigation and the coding loop read programs too, and their records are kept."""
+    seen: list[dict[str, Any]] = []
+
+    class Client(_Connector):
+        def call_tool(self, name: str, arguments: dict[str, Any], *rest: Any, **more: Any) -> dict[str, Any]:
+            seen.append(arguments)
+            return super().call_tool(name, arguments, *rest, **more)
+
+    client: Any = Client(failing_program())
+    asked = TOOLS[TOOL].check({"library": LIBRARY, "member": "QTSTPGM", "complete": True}, (), {})
+    assert asked is not None
+    read: Any = await live_reads.read_live(_settings(zowe_mcp_program_reader=True), live_reads.LiveClients(zowe=client), asked, "tag", said=(), request_id="r", step=1,
+                                           timeout_s=20.0, max_chars=9000, **({"complete": True} if shown else {}))
+    assert [one.get("complete") for one in seen] == ["yes" if shown else None] and (read.complete is not None) is shown
+    assert read.ledger_line().endswith("outcome: complete.") and "QTSTTAB, offsets" not in repr(read)
 
 
 def test_the_tool_is_there_only_with_its_key_and_only_beside_the_other_tools() -> None:
