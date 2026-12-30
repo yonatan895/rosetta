@@ -65,6 +65,7 @@ broken by a later change:
 | PyMuPDF | AGPL-3.0, for the ingest and tools that an operator runs offline ([record](#pymupdf)) | it is modified, leaves the organisation, can be reached over a network, or the legal owner refuses |
 | OpenObserve | AGPL-3.0 accepted for the unmodified upstream program, run as a service of its own ([ADR-0006](adr/0006-openobserve-traces-metrics-backend.md)) | it is modified, or an Enterprise feature is changed |
 | Open WebUI, and the slim image it is built from | Its own licence: BSD-3-Clause plus a clause on branding, not an OSI-approved one ([ADR-0007](adr/0007-open-webui-docs-front-end.md)) | its name, logo, theme or styles change, or more than 100 people use it: that needs written permission or an enterprise licence |
+| Java and JavaHelp in [the decompiler's image](#decompiler-image) | GPL-2.0 with the Classpath Exception, both unmodified, with the address and digest of their sources and no offer | the version changes, one is modified, or the legal owner answers question 3 |
 | UBI 9 base image | Red Hat's UBI terms, with [the list of its packages](../licenses/ubi9-python-314-minimal.rpms.txt) | a source offer is wanted |
 | BM25 files | Apache-2.0, as the model card says at the pinned revision; no licence file ships with them | the revision changes |
 | Qdrant and the collector | Apache-2.0, the upstream project's licence | |
