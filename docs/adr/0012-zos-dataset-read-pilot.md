@@ -154,7 +154,7 @@ not listed, so an archived one is not read.
   reads only what is on disk and is text. Otherwise a load library comes back as unreadable characters.
 - Over FTP, z/OS refuses the entry of some libraries with 550 though `LIST 'NAME(*)'` works (2026-12-30). So after a 550 the
   members prove the library, once z/OS has confirmed that it recalls and mounts nothing. A name that is not there costs two
-  settings and one more list. *Refused:* to list the members without a look at the entry, which can recall an archived library.
+  settings and one more list, or one for each name form that `auto` still tries. *Refused:* to list the members without a look at the entry, which can recall an archived library.
 
 It would replace the exclusion of 2026-11-21, which holds until the maintainer agrees and was to be looked at again
 after the first dry run.
