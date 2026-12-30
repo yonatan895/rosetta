@@ -46,7 +46,7 @@ It answers whether the release that you applied is the one that serves. It chang
 | d. gateway probe | the models answer from an agent pod |
 | e. smoke | a real search finds something, the same agent pods still serve, and every part is still Ready |
 | f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
-| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers all of them, and the worker of the goals too. If not, the line above names the source that is late, so wait and repeat, or what is wrong |
+| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers all of them, and the worker of the goals too. It waits up to 90 seconds for a source that is late. If not, the line above names that source or what is wrong. It cannot see a [list that changed later](#gateway-list-changed) |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
@@ -1806,7 +1806,8 @@ namespace reaches the agent.
 4. *The keys:* `TOOL_RESEARCH_ENABLED=true` and, for example, `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`.
    Run `airgap:validate`, whose line "Tool research" states the tools, and `airgap:deploy`.
 5. *Wait* until the z/OS bridge and the gateways are Ready. The agent offers the tools of each within a minute of that,
-   without a restart.
+   without a restart. <a id="gateway-list-changed"></a>*A later deploy that changes only a gateway,* such as its SMF keys or templates, leaves the
+   agent's pods as they are, with the list that they have. Restart `rag-agent`, with goals on also `rag-goals`, once that gateway is Ready.
 
 **Check after.**
 

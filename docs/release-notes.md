@@ -4999,7 +4999,8 @@ Nothing is removed from the extension surface.
 
 - Until now no live tool was offered when one source did not answer at the start of the agent. Now only the tools of that source are
   missing, and they come [without a restart](agent.md#what-a-turn-is-offered), at most a minute after it answers. The worker of the goals does the same.
-- Do not restart the agent after a deploy any more. After going back to an earlier release [you still do](install_and_ops.md#restart-after-going-back).
+- After an upgrade the agent needs no restart for this any more. Two cases still need one: a deploy that changed only a gateway, such as its SMF keys or templates
+  ([why](deploy.md#gateway-list-changed)), and [going back to an earlier release](install_and_ops.md#restart-after-going-back).
 
 Nothing is removed from the extension surface.
 
@@ -5007,7 +5008,7 @@ Nothing is removed from the extension surface.
 
 - It says `PROVED` only when each part that your settings switch on is Ready, and a new check asks each agent pod for its live tools
   ([checks](deploy.md#prove)). A z/OS connector that stopped after a refused logon now stops it too, and with it `apply.sh`.
-- When that check names a source that is late, wait two minutes and run it again.
+- That check waits up to 90 seconds for a source that is late, and then names it.
 
 Nothing is removed from the extension surface.
 

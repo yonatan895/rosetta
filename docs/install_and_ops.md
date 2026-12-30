@@ -1394,7 +1394,7 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
 - **After the deploy** the last line of `prove.sh` is `PROVED`, or the release is not accepted. While pods are still being
   replaced it says `NOT PROVED`: wait and run it again. Then do step 6.
 - **With Splunk, GitLab or z/OS tools on,** nothing needs a restart. The agent offers the tools of each source within a minute after its
-  pod is Ready. If check g of `prove.sh` names a source that is late, wait two minutes and run it again.
+  pod is Ready. Check g of `prove.sh` waits for that up to 90 seconds; a source that it names then does not answer.
 - `sh scripts/airgap/apply.sh` can take the place of the deploy and the proof: it shows what will change and asks first
   ([one command](deploy.md#one-command)).
 - Each of these commands can be repeated. **The way back** is step 4.

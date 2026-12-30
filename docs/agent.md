@@ -1507,7 +1507,7 @@ At an [answer level](#answer-levels) the agent decides, and never refuses the tu
 
 The agent asks each source of a listed tool for its tools when it starts. The log line `tool_research_catalogue` says how many it offers (`tools`) of how many (`listed`), and `/healthz` shows the same as `live_tools`. The worker of the [goals](#goals) does the same for itself.
 
-**Late.** A source that cannot be reached, gives no answer in time, answers with a fault of its own (HTTP 5xx) or lists nothing stands in `late`. Its tools are missing, and those of the others are offered. It is asked again after 5 seconds, then after pauses that double up to a minute, until it answers. Then its tools are offered without a restart, from the next question on, and the line comes again; the tries leave none. A source that goes away later keeps its tools, and a read of it says why it failed.
+**Late.** A source that cannot be reached, gives no answer in time, answers with a fault of its own (HTTP 5xx) or lists nothing stands in `late`. Its tools are missing, and those of the others are offered. It is asked again after 5 seconds, then after pauses that double up to a minute, until it answers. Then its tools are offered without a restart, from the next question on, and the line comes again; the tries leave none. A source that goes away later keeps its tools, and a read of it says why it failed. A list that changes later is read [after a restart](deploy.md#gateway-list-changed).
 
 **Wrong.** Everything else needs a correction. No tool is offered, nobody is asked again until the agent is restarted, and the line gives a `reason`. It is the same for a source that was late first:
 

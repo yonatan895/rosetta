@@ -3528,7 +3528,7 @@ def test_a_turn_keeps_the_tools_that_it_began_with_and_the_next_one_has_the_new_
     ({"tools": 7, "listed": 7}, ""), (None, "this pod does not say which live tools it offers"),
     ({"tools": 5, "listed": 7, "late": ["splunk", "gitlab"]}, (
         "this pod offers 5 of 7 live tools, because these sources have given no list of their tools yet: Splunk, GitLab. They are asked "
-        "again at least once a minute, so wait two minutes and run prove again; nothing needs a restart.")),
+        "again at least once a minute, and this check waited for them; nothing needs a restart.")),
     ({"tools": 0, "listed": 7, "reason": "no_splunk_template"}, "this pod offers no live tool: no_splunk_template ("),
 ], ids=["offered", "silent", "late", "wrong"])
 def test_the_closing_check_asks_each_serving_process_for_all_its_live_tools(tools, monkeypatch, facts, said):
@@ -3561,7 +3561,19 @@ def test_the_closing_check_asks_each_serving_process_for_all_its_live_tools(tool
         threading.Thread(target=server.serve_forever, daemon=True).start()
         monkeypatch.setattr(live_tools_check, "AGENT", f"http://127.0.0.1:{server.server_port}")
         monkeypatch.setattr(app_mod.settings, "goals_url", f"{live_tools_check.AGENT}/goals")
+        monkeypatch.setattr(live_tools_check, "WAIT_S", 0.0)
         found = live_tools_check.problems(app_mod.settings)
+        # A source that comes while the check waits is no fault, and nothing else is waited for.
+        pauses: list[float] = []
+
+        def comes(pause):
+            pauses.append(pause)
+            health["live_tools"] = {"tools": 2, "listed": 2}
+
+        monkeypatch.setattr(live_tools_check, "WAIT_S", 90.0)
+        monkeypatch.setattr(live_tools_check.time, "sleep", comes)
+        late = bool((facts or {}).get("late"))
+        assert live_tools_check.problems(app_mod.settings) == ([] if late else found) and len(pauses) == late
         server.shutdown()
     assert [one.split(" offers ")[0].split(" does ")[0] for one in found] == ["the worker of the goals"] * bool(said)
     monkeypatch.setattr(app_mod.settings, "llm_tools", "manuals_search")

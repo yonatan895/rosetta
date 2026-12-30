@@ -548,7 +548,7 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
         monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name}", name * 9)
     apps = service.create_app(lambda: service.working(settings), settings.goals_token)
     with TestClient(apps) as client:
-        assert client.get("/healthz").json() == {"status": "ok"}
+        assert client.get("/healthz").json() == {"status": "ok", "live_tools": {"tools": 0, "listed": 2, "late": ["zos"]}}  # no connector runs here
         assert apps.state.worker.sources.settings.tool_research_tool_names() == ("dataset_read", "member_list")
         # Of two teams on one system each has its programs run by its own connector, which knows the system by the name alone.
         systems = zos_systems.load(asked["ZOS_SYSTEMS"].replace("$$", "$"))
