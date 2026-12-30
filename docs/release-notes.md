@@ -5033,3 +5033,11 @@ Nothing is removed from the extension surface.
   the answer can explain and cite them ([setting](deploy.md#codes-read)). Without it nothing changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 The tool qualification runs with every setting of the site
+
+- `qualify_tools.sh` could not pass at a site with a systems file (`catalogue_refused`, or every z/OS row failed), with a `menu` or `levels` in the
+  models file (exit 3), or with a reranker or near passages on (every row failed). The run now
+  [leaves out or takes these settings](eval.md#tool-research-qualification). You do nothing.
+
+Nothing is removed from the extension surface.
