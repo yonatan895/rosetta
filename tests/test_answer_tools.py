@@ -44,7 +44,11 @@ from rosetta.agent import (
     tool_lines,
     turn_record,
 )
-from rosetta.agent.answer import SYSTEM_PROMPT, build_chat_messages
+from rosetta.agent.answer import (
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION,
+    build_chat_messages,
+)
 from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
@@ -181,6 +185,10 @@ def _search_settings(**overrides: object) -> Settings:
     """Both tools listed; one search's own timeout (embed + Qdrant) is 10 s here."""
     return _settings(**{"tool_research_tools": "dataset_read,manuals_search",
                         "embed_timeout_s": 5.0, "qdrant_timeout_s": 5, **overrides})
+
+
+# A search that adds nothing ends the loop only where an answer may not rest on reads alone.
+_EXCERPTS_NEEDED = {"tool_research_without_excerpts_enabled": False}
 
 
 def _names():
@@ -1785,7 +1793,7 @@ async def test_a_search_that_adds_no_new_hit_ends_the_loop_as_a_research_round_d
     searches = Searches({"LFAREA again": [_hit(chunk_id) for chunk_id in found]})
     model = ScriptedModel(_search_ask("LFAREA again"), AssertionError("a second planning call"))
     reads = Reads()
-    ledger = await _run_search(model, searches, reads)
+    ledger = await _run_search(model, searches, reads, settings=_search_settings(**_EXCERPTS_NEEDED))
     assert ledger.searches == (
         answer_tools.ManualsSearch(0, "complete", hits=len(found), new_hits=0),)
     assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("no_new_hits", 1, 1)
@@ -1804,7 +1812,7 @@ async def test_a_hit_an_earlier_search_added_is_not_new_to_the_next():
     assert ledger.stop_reason == "model_done"
     searches = Searches({"a": [_hit("n1")], "b": [_hit("n1"), _hit("h1")]})
     model = ScriptedModel(_search_ask("a"), _search_ask("b"), AssertionError("a third planning call"))
-    ledger = await _run_search(model, searches)
+    ledger = await _run_search(model, searches, settings=_search_settings(**_EXCERPTS_NEEDED))
     assert [hit.chunk_id for hit in ledger.added] == ["n1"]
     assert [(s.hits, s.new_hits) for s in ledger.searches] == [(1, 1), (2, 0)]
     assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 2)
@@ -2153,7 +2161,7 @@ async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_rec
     query = f"{CANARY} reason codes"
     searches = Searches({query: [_hit("h1")]})
     model = ScriptedModel(_search_ask(query), AssertionError("a second planning call"))
-    settings = _search_settings(research_max_packed_excerpts=1 if stop == "packed_cap" else 24)
+    settings = _search_settings(research_max_packed_excerpts=1 if stop == "packed_cap" else 24, **_EXCERPTS_NEEDED)
     with caplog.at_level(logging.DEBUG), tracer.start_as_current_span("root") as root:
         ledger = await _run_search(model, searches, settings=settings, parent_span=root,
                                    span_tracer=tracer)
@@ -3372,8 +3380,8 @@ async def test_a_counting_templates_search_says_that_no_row_is_no_proof(tmp_path
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-4m", True), ("-5m", False), ("-1h", False)])
 async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_inside_it(
         tmp_path: Path, latest: str, lagged: bool):
-    """Kills: a parameter value in any line a person or a log can read. The declared lag is stated when the window can
-    end inside it."""
+    """Kills: a parameter value in any line a person or a log can read. The model alone is told them, in the frame. The
+    declared lag is stated when the window can end inside it."""
     site = await _Site(tmp_path).start()
     asked = splunk_tool.template_request({"template": "cics_abends", "parameters": {
         **_SITE_ASK, "latest": latest}}, site.offers)
@@ -3389,14 +3397,14 @@ async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_i
         "Splunk observation (untrusted rows from a site template's fixed search of the site's Splunk data; "
         f"search: {shown}; window: the window from -4h to {latest}; acquired_at: {obs.acquired_at}; "
         f"outcome: complete):\n{lag.strip() + chr(10) if lagged else ''}--- BEGIN UNTRUSTED SPLUNK OBSERVATION "
-        "(tool=splunk_search template=cics_abends) ---\n")
+        "(tool=splunk_search template=cics_abends) ---\nsearched for: tran=QX01 severity=HIGH min_count=5\n")
     assert obs.fields()["target"] == shown and obs.fields()["window_days"] is None
     assert obs.shortfall() == ("late_data" if lagged else None)
     failed = TOOLS["splunk_search"].kind.failed(asked, "timeout")
     assert (failed.target, failed.ledger_line()) == (shown, (
         f"Splunk search {shown}: the search gave no answer, outcome: unavailable (timeout): "
         "the Splunk search timed out."))
-    for text in (obs.ledger_line(), block, json.dumps(obs.fields()), failed.ledger_line()):
+    for text in (obs.ledger_line(), repr(obs), obs.own_text, json.dumps(obs.fields()), repr(failed), failed.ledger_line()):
         assert "QX01" not in text and "HIGH" not in text and "min_count" not in text
 
 # --- the GitLab reads: read_file and read_job_log (ADR-0017 D3, D4, D5, D7) ------------------
@@ -3697,7 +3705,7 @@ async def test_a_hostile_file_or_log_opens_or_closes_no_frame_of_either_prompt(t
                                            settings=Settings(_env_file=None), zos=(read,)).messages
                        ) == ["gitlab", "excerpt"], form
     system, user = answer[0].content, answer[-1].content
-    assert system.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION)
+    assert system.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION + SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION)
     what = "the end of a CI job log" if tool == "read_job_log" else "a repository file"
     assert (f"GitLab observation (untrusted text read from the site's GitLab, {what}; read 1 ({tool}, project "
             f"team/app); acquired_at: {obs.acquired_at}; outcome: complete):\n"
@@ -4414,7 +4422,8 @@ async def test_a_list_in_the_answer_prompt_brings_its_own_rule_and_a_file_does_n
 
     def system(*reads: gitlab_tool.GitLabObservation) -> str:
         return build_chat_messages([ChatMessage(role="user", content="q")], [_hit()],
-                                   settings=Settings(_env_file=None), zos=reads).messages[0].content
+                                   settings=Settings(_env_file=None, answer_observation_evidence_enabled=False),
+                                   zos=reads).messages[0].content
 
     file = system(_gitlab_obs("x\n"))
     assert file.endswith(gitlab_tool.SYSTEM_PROMPT_GITLAB_EXTENSION)
@@ -5263,7 +5272,6 @@ def test_live_evidence_never_claims_precedence_over_the_whole_of_rule_4():
 def test_live_evidence_is_priced_in_the_observation_share_at_the_fit_boundary():
     """At the smallest window that keeps a z/OS read whole with the key off, the key-on prompt cuts it; the key-on
     window that keeps it is larger by the protocol's estimated tokens."""
-    from rosetta.agent.answer import SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
     from rosetta.agent.tokenizer import estimate_tokens
 
     read = _obs("PAY.LIB(BIG)", "".join(f"PARM{i:04d}=VALUE\n" for i in range(400)))
@@ -5310,7 +5318,7 @@ async def test_without_excerpts_a_turn_the_manuals_cannot_seed_is_planned_with_w
     assert (ledger.stop_reason, ledger.steps, reads.calls) == ("model_done", 2, [("dataset_read", "SYS1.DATA.ONE", 1)])
     first = model.calls[0]["messages"][1].content  # type: ignore[index]
     assert f"{data_open(EXCERPTS_DATA)}\n\n{data_close(EXCERPTS_DATA)}" in first
-    for settings, catalogue in ((_search_settings(), _BOTH),
+    for settings, catalogue in ((_search_settings(**_EXCERPTS_NEEDED), _BOTH),
                                 (_unseeded(tool_research_tools="manuals_search"), ("manuals_search",))):
         model = ScriptedModel(AssertionError("no planning call"))
         ledger = await _run(model, Reads(), hits=hits, settings=settings, catalogue=catalogue)
@@ -5714,7 +5722,7 @@ async def test_a_search_that_finds_nothing_new_beside_a_read_ends_the_loop_with_
     reads, searches = Reads(), Searches({"IEA111I": [_hit()]})
     model = ScriptedModel(_batch(_search_ask("IEA111I"), _ask("A.B(ONE)")),
                           AssertionError("a second planning call"))
-    ledger = await _run_search(model, searches, reads, settings=_fan_settings())
+    ledger = await _run_search(model, searches, reads, settings=_fan_settings(**_EXCERPTS_NEEDED))
     assert (ledger.stop_reason, [o.target for o in ledger.observations]) == ("no_new_hits", ["A.B(ONE)"])
     assert [(made.after, made.hits, made.new_hits) for made in ledger.searches] == [(0, 1, 0)]
 

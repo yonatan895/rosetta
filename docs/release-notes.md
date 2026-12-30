@@ -5041,3 +5041,16 @@ Nothing is removed from the extension surface.
   [leaves out or takes these settings](eval.md#tool-research-qualification). You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 An answer may rest on live data alone, by default
+
+- `ANSWER_OBSERVATION_EVIDENCE_ENABLED` and `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` are now on. When z/OS, Splunk or GitLab answers a
+  question and the manuals do not, Rosetta answers from what it read, says so and cites nothing
+  ([settings](deploy.md#live-evidence)). Without live reads nothing changes.
+- **Before you use it:** run the [tool qualification](eval.md#tool-research-qualification). It now counts the rows of both settings. If only
+  those fail with your model, set `ANSWER_OBSERVATION_EVIDENCE_ENABLED=false`, which turns both off, and run it again.
+- Lines that set one of them to `true` may go.
+- The model is now told which values a [Splunk template of the site](team-tools.md#splunk-agent-templates) searched for, so it can say
+  what the rows are about. Users and logs still see only the template's name and window.
+
+Nothing is removed from the extension surface.
