@@ -408,7 +408,7 @@
       "status": "approved"
     },
     {
-      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included",
+      "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included; and maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception)",
       "bind": {
         "files": [
           {
@@ -425,7 +425,7 @@
       "class": "strong-copyleft",
       "decision": {
         "date": "2026-12-30",
-        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3)",
+        "disposition": "approved for the decompiler image, unmodified, under GPL-2.0 with the Classpath Exception; the image names the address and digest of the source archive and the bundle carries neither the source nor an offer for it; whether an offer is needed stays with the legal owner (docs/licensing.md, question 3); with the two parts of others in it that are under MPL 2.0 (Public Suffix List) and under GPL 3 with the GCC Runtime Library Exception 3.1 (libgcc, libstdc++)",
         "owner": "yonatan895"
       },
       "distributed_by_repo": true,
@@ -4894,8 +4894,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to ship Java (Temurin) and JavaHelp in the decompiler image, both GPL 2 with the Classpath Exception and with only the address and checksum of their source included (release scope digest 03f0f00b: the records of the decompiler image are added, that is Java, JavaHelp, Ghidra with its other libraries and the add-on ghidra-s390x; no other component changes)",
-    "approved_digest": "03f0f00baab2394c3a0ae170c55266a13ca62dcddd2f25f80bc5c79b88b9a391"
+    "approval_ref": "maintainer decision 2026-12-30, working session: \"yes, approved, record it and open the draft PR\", answering the question whether to approve the updated licence records for the next release, with Java in the decompiler image also containing the Public Suffix List (MPL 2.0) and the runtime libraries of GCC (GPL 3 with the runtime exception) (release scope digest bf3a4fbc: only the records of the decompiler image change, by the digest of its NOTICE and the declared licence of Java; no component is added or removed)",
+    "approved_digest": "bf3a4fbc0369d0fd542bed5d8a69d699e882a8c37f7b37982ef7e55237b711bb"
   },
   "schema_version": 1
 }
