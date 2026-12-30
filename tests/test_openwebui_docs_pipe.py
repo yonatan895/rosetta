@@ -11,6 +11,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import itertools
 import json
 import logging
@@ -1848,7 +1849,7 @@ def test_open_webui_pin_and_install_header():
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement; `asyncio` keeps the time of a second call.
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
-                       "secrets", "ssl", "time", "typing", "unicodedata", "httpx", "pydantic"}
+                       "secrets", "ssl", "textwrap", "time", "typing", "unicodedata", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "MENU_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
@@ -3716,6 +3717,30 @@ def test_the_agents_cut_off_line_is_shown_as_answer_text_never_as_the_list(cited
     assert content == "Reissue the command." + CUT_OFF_SUFFIX + (SHOWN_LIST_A if cited else "")
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut-in-the-text"])
+def test_the_complete_text_of_a_program_is_folded_and_never_sent_back(images_on, references_on, cut):
+    """Each text tries to end its block or its fence, or to become markup; the head can hold a name of the program."""
+    texts = [{"title": "QTST.LOAD(A) function f<int>", "head": "It is not the source. ![x](http://example.invalid) " + "word " * 30 + "\nMissing: ```", "text": text, "language": "c", "part": "part 1 of about 3", "goes_on": "2-c4A.0-0123abcd", "lacks": ""}
+             for text in (*(hostile for _, hostile in enumerate(HOSTILE_READS)), "")]
+    first = _image_turn(_image(PNG_URL))
+    texts[1]["lacks"] = "with something missing"
+    frames = _reads_frames([{"index": 1, "text": "SCREEN"}], complete_texts=[*texts, {"title": "no text"}])
+    answer, _ = run_pipe(FakeAgent(frames), messages=[first])
+    blocks = answer[len("Answer." + SHOWN_LIST_A):answer.index(READS_OPEN)]
+    assert answer.startswith("Answer." + SHOWN_LIST_A) and answer.endswith("SCREEN\n```\n</details>" + REFERENCE)
+    assert re.findall("<[^>]*>", blocks) == ["<details>", "<summary>", "</summary>", "</details>"] * 3
+    assert blocks.count("<summary>Complete text of QTST.LOAD(A) function f int , part 1 of about 3. Write \"continue\" for the next part</summary>") == 1 == blocks.count("part 1 of about 3, with something missing. Write") and "of about 3: not shown</summary>" in blocks
+    for one in texts[:2]:  # as Open WebUI decodes it, between fences that nothing in it closes
+        fence = re.search(r"\n(`{3,})c\n" + re.escape(one["text"]) + r"\n\1\n", html.unescape(blocks))
+        assert fence is not None and fence[1] not in one["text"]
+    assert _owui_history(answer) == answer
+    stored = answer[:answer.index(HOSTILE_READS[1][-30:-20])] if cut else answer
+    fake = FakeAgent()
+    run_pipe(fake, messages=[first, {"role": "assistant", "content": stored}, {"role": "user", "content": "And then?"}])
+    (body,) = fake.bodies()
+    assert body["messages"][1] == {"role": "assistant", "content": "Answer." + SHOWN_LIST_A}
+
+
 # --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
 
 
@@ -3781,9 +3806,12 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
     with its sources before the summary starts; the block is stored in it, before the reference.
     From then on the Pipe sends the block and the newest messages; a second summary extends it. An
     earlier message edited in place sends the whole chat again; so does a chat with the key off,
-    without any block."""
+    without any block. Each answer has the complete text of a program below it, which no request brings back."""
+    from rosetta.agent import app as app_mod
     from rosetta.agent import chat_compact
 
+    monkeypatch.setattr(app_mod, "_zos_fields", lambda *_: {"complete_texts": [
+        {"title": "QTST.LOAD(A)", "head": "It is not the source.", "text": "int main(void) { return PROGRAMTEXT; }", "language": "c", "lacks": ""}]})
     llm = _summarising_llm(monkeypatch, COMPACT_AT)
     transport, bodies = _sent(real_agent[0])
     messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]
@@ -3794,10 +3822,10 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
                           f"{SOURCE_MATCHED} · Summarised the earlier part of this chat"]
     # Open WebUI keeps the statuses of an answer: the agent's numbers for /context stand in each that closes it.
     assert [s["context"]["prompt_tokens"] for s in _statuses(events) if s["done"]] == [COMPACT_AT] * 2
-    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\nAnswer reference: `")
+    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\n<details>\n<summary>Complete text of QTST.LOAD(A)</summary>\n")
     # The answer, its list, reference, sources and verdict are all out before the summary starts.
     assert re.search(r"\n\nAnswer reference: `[0-9a-f]{12}`\n\n<details>\n[^<]*<summary>", content)
-    assert "&lt;b&gt;&amp;amp;" in content and content.count("<details>") == 1
+    assert "&lt;b&gt;&amp;amp;" in content and content.count("<details>") == 2
 
     llm.size = 10
     messages = _next(messages, content)
@@ -3830,6 +3858,7 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
     monkeypatch.delenv(docs_pipe.COMPACT_ENV)
     run_pipe(None, transport=transport, messages=messages[-3:])
     assert not any("<details>" in m["content"] for m in bodies[-1]["messages"])
+    assert content.count("PROGRAMTEXT") == 1 and "PROGRAMTEXT" not in repr(bodies) + repr(llm.prompts) + repr(llm.asked)
 
 
 def test_round_trip_a_summary_of_a_larger_window_serves_a_smaller_one(monkeypatch, request):

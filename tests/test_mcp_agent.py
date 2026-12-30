@@ -1062,7 +1062,7 @@ def test_the_gate_logs_nothing(caplog, gate: _Gate) -> None:
 def _turn(**more) -> SimpleNamespace:
     """The request of a turn, as far as its reads look at it."""
     return SimpleNamespace(reads=ReadList(), request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
-                           span=trace.INVALID_SPAN, **more)
+                           span=trace.INVALID_SPAN, took_complete=lambda read, _asked="": read, **more)
 
 
 @pytest.mark.anyio

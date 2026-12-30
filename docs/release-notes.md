@@ -5042,6 +5042,15 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-30 Who asks to see a program gets all of it
+
+- Where programs, C or Java classes are read, a user who asks for a program's text, source or listing gets [the complete text](agent.md#complete-text)
+  folded below the answer, up to 400,000 characters, and the next part with "continue". If something is missing, its first lines say what. It is Rosetta's or the decompiler's text, not the source. Nothing to set.
+- The decompiler's image is a new one: transfer it with this release. With the older one a function's C ends at 400,000 characters, and that is said.
+- The planning prompt changes where these readers are on: run the [tool qualification](deploy.md#owui-tool-research) again.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-30 An answer may rest on live data alone, by default
 
 - `ANSWER_OBSERVATION_EVIDENCE_ENABLED` and `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` are now on. When z/OS, Splunk or GitLab answers a

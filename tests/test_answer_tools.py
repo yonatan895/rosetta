@@ -2365,7 +2365,7 @@ _TOOL_TEXTS_SHA256 = {
     "list_commits": "4fdfb0d8abf1adf4", "list_merge_requests": "fab98115bc344cee", "get_merge_request": "c0efb05add6c0d4e",
     "get_merge_request_diffs": "e9f56b4b3e3bfbc7", "list_projects": "0d311b13613b8690",
     "uss_read": "35af7c08dffc1e4e", "uss_list": "445efcc54639a382",
-    "zos_program_text": "928d40eac1fd0edd", "zos_java_text": "e1bfc4d390635e9b",
+    "zos_program_text": "b0f3ff817820fa1a", "zos_java_text": "710bb75e04ef2f85",
     "zos_program_map": "ed8e52cad28c61d8"}
 
 

@@ -126,7 +126,7 @@ from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.codes_read import codes_read
 from rosetta.agent.core_ports import IdentifierLookup, ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads, goes_on, zos_targets
 from rosetta.agent.elsewhere import logon_refused, missed
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
@@ -157,6 +157,7 @@ from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    ZosCompiled,
     ZosObservation,
     audit_call,
     cut_short_read,
@@ -267,6 +268,8 @@ from rosetta.ports import (
     ZoweMCP,
     maybe_await,
 )
+from rosetta.program_reader.complete import ARGUMENT as COMPLETE
+from rosetta.program_reader.complete import Complete, within
 from rosetta.qdrant_clients import new_async_qdrant_client
 from rosetta.retrieve.name_sweep import scope_filter as sweep_scope
 from rosetta.retrieve.name_sweep import sweep as name_sweep
@@ -283,7 +286,7 @@ from rosetta.tracing import (
     start_span,
     use_span,
 )
-from rosetta.zos_names import bare, logged_system, on_system
+from rosetta.zos_names import bare, logged_system, on_system, split_system
 from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
 from rosetta.zos_systems import choose as choose_systems
 
@@ -493,6 +496,20 @@ class _RequestSpan:
         self.said_before: tuple[str | None, ...] = ()
         self.said: tuple[str, ...] = ()
         self.stage_counts: dict[str, object] = {}
+        # What stands under the answer for its reader alone (docs/agent.md#complete-text): no prompt, log, trace or record takes it.
+        self.complete_texts: list[Complete] = []
+
+    def took_complete(self, read: Observation, asked: str = "") -> Observation:
+        """The read without its complete text, which is kept for the response fields, each part of a title once. `asked`: the place it was asked for from."""
+        if not isinstance(read, ZosCompiled) or read.complete is None:
+            return read
+        system = split_system(read.target)[0]
+        complete = replace(read.complete, title=f"{system}: {read.complete.title}") if system else read.complete
+        there = next((one for one in self.complete_texts if (one.title, one.part) == (complete.title, complete.part)), None)
+        if there is None or not there.text:  # what came to nothing gives way to what the same request brings later
+            self.complete_texts = [one for one in self.complete_texts if one is not there]
+            self.complete_texts.append(there := within(self.complete_texts, complete, asked))
+        return read.shown_below(there)
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -1477,10 +1494,10 @@ async def _attach_tool_research(
             asked = replace(asked, system=systems.place(asked.system))
         # A z/OS read belongs to the turn's span in its worker thread too.
         with use_span(owner.span, end_on_exit=False) if SOURCE_TOOLS[asked.tool] == "zos" else contextlib.nullcontext():
-            return await live_reads.read_live(
+            return owner.took_complete(await live_reads.read_live(
                 settings, clients, asked, tag,
                 said=said or ("\n".join(core_input.searched_texts),), request_id=request.state.request_id, step=step, timeout_s=timeout_s,
-                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None)
+                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None, complete=start is None), str(asked.sent.get(COMPLETE, "")))
 
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
@@ -1517,9 +1534,10 @@ async def _attach_tool_research(
         # The history's own reads, names only, once per turn; nothing with the key off. Only
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        history = [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]]
+        rest, rest_names = goes_on(history, settings, catalogue)
         listed_reads = earlier_reads(
-            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-            settings, catalogue,
+            history, settings, catalogue,
             splunk_offers=clients.offers if "splunk_search" in catalogue else (),
             gitlab_schemas=clients.schemas,
             # What was read with one account says nothing of another, and a chat does not say which it was.
@@ -1541,6 +1559,8 @@ async def _attach_tool_research(
             in_flight=tool_reads_in_flight,
             earlier=dated_lines(listed_reads, utc_now()),
             earlier_names=zos_targets(listed_reads),
+            goes_on=rest,
+            goes_on_names=rest_names,
             said=said,
             systems=systems,
         )
@@ -1594,6 +1614,8 @@ def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput)
         fields["observations"] = output.observations
     if output.tool_research is not None:
         fields["tool_research"] = output.tool_research
+    if owner.complete_texts:
+        fields["complete_texts"] = [one.facts() for one in owner.complete_texts]
     if _feedback_suppressed(owner, facts) and not settings.feedback_live_and_failed_enabled:
         fields["feedback_suppressed"] = True
     return fields

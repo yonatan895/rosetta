@@ -7,6 +7,8 @@ import json
 import struct
 from typing import Any
 
+import hypothesis
+import hypothesis.strategies as st
 import pytest
 
 from rosetta import zos_systems
@@ -14,12 +16,14 @@ from rosetta.agent import live_state
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
-from rosetta.mcp import bridge, java_text, program_text, server
+from rosetta.mcp import bridge, complete_text, java_text, program_text, server
+from rosetta.program_reader.java import child as java_child
 from rosetta.program_reader.java import jar as jars
 from rosetta.program_reader.load_module import Refused
 from tests.java_classes import RUN, JavaClass, failing_class, jar, two
 from tests.mock_zos_backend import MockZosBackend
 from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
+from tests.test_program_reader import _read_here, _to_the_end, _unfolded
 
 PATH = "/usr/lpp/pay/PayRun.class"
 JAR = "/usr/lpp/pay/pay.jar"
@@ -103,6 +107,53 @@ def _long() -> bytes:
     for number in range(40):
         one.method(f"part{number:02}", "()V", None, flags=0x401)
     return one.data()
+
+
+@pytest.mark.parametrize(("data", "asked", "holds"), [
+    (_long(), {}, ["Methods: 41", "run", *(f"part{n:02}" for n in range(40))]), (_long(), {"method": "run"}, ["run"]), (jar({"pay/PayRun.class": failing_class()}), {}, [])],
+    ids=["class", "method", "jar-without-a-class"])
+def test_the_complete_text_of_a_class_has_all_of_each_method(data: bytes, asked: dict[str, str], holds: list[str]) -> None:
+    config = _config(max_bytes=2600)
+    alone, _, _ = _call(data, config, **asked)
+    text, result, _ = _call(data, config, complete="yes", **asked)
+    complete = result["structuredContent"].get("complete")
+    assert text == alone and (complete is not None) == bool(holds)
+    if complete:
+        assert complete["text"].count(" nop\n") == 200 and "  200 return" in complete["text"] and "It is not the source" in complete["head"] and "This is all of it: " in complete["head"]
+        assert [one for one in holds if one not in complete["text"]] == []
+
+
+def test_the_parts_of_a_long_class_are_the_whole_of_it(monkeypatch) -> None:
+    data = jar({"Long.class": _long()})
+
+    def ask(place: str, _first: bool) -> dict[str, str]:
+        return _call(data, path=JAR, **{"class": "Long"}, complete=place)[1]["structuredContent"]["complete"]
+
+    _, one_piece = _to_the_end(ask)
+    monkeypatch.setattr(complete_text, "ROOM", 1500)
+    parts, whole = _to_the_end(ask)
+    assert one_piece and whole == one_piece and len(parts) > 3 and parts[-1]["part"] == f"part {len(parts)} of {len(parts)}"
+
+
+@hypothesis.settings(max_examples=30, derandomize=True, database=None, deadline=None)
+@hypothesis.given(st.integers(1, 700), st.integers(0, 90), st.integers(1, 900), st.integers(1, 12), st.integers(9000, 20_000))
+def test_the_complete_text_of_any_class_cuts_no_switch_no_list_and_no_text(cases: int, ranges: int, long: int, methods: int, room: int) -> None:
+    """Each number of a switch, each range of an exception, each text and name to its end, in parts as in one piece."""
+    one = JavaClass("Any")
+    said, name = f"{'word ' * long}END", "n" * long + "END"
+    switch = b"\xaa\0\0\0" + b"".join(n.to_bytes(4, "big") for n in (16 + 4 * cases, 0, cases - 1, *(16 + 4 * cases,) * cases))
+    for number in range(methods):
+        code = switch + b"\x13" + one.text(said).to_bytes(2, "big") + b"\x57\xb1"
+        one.method(f"{name}{number}", "()V", code, ranges=[(n, len(code) - 1, len(code) - 1, 0) for n in range(ranges)])
+    order: dict[str, Any] = {"answer": java_child.answer, "cls": "Any", "method": "", "line": -1, "offset": -1}
+    (whole,), text = _to_the_end(_read_here(one.data(), **order))
+    flat = _unfolded(text)
+    assert whole["lacks"] == "" and flat.count(f'"{said}"') == methods and all(f"{name}{number}(" in flat for number in range(methods))
+    assert flat.count(f", {cases - 1} to " if cases > 1 else " 0 to ") >= methods and flat.count("every exception is handled at") == methods * ranges and " more" not in flat
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(complete_text, "ROOM", room)
+        parts, joined = _to_the_end(_read_here(one.data(), **order))
+    assert _unfolded(joined) == flat and not any(part["lacks"] for part in parts)
 
 
 @pytest.mark.parametrize(("asked", "goes_on"), [({"method": "run"}, "Instructions from {} to before {} of 201; ask with offset {} for"), ({}, "Rows {} to before {} of 44; ask with offset {} for")],
@@ -215,7 +266,7 @@ def text_of(data: bytes) -> str:
 @pytest.mark.parametrize("asked", [
     {"path": "pay/PayRun.class"}, {"path": "/a/../PayRun.class"}, {"path": "//'PROD.LOAD'"}, {"path": "/a/*.class"}, {"path": "/a b.jar"}, {"path": "/ä.jar"},
     {"path": "/a.jar\r\nDELE x"}, {"path": "/a/"}, {"path": "/" + "a" * 1023}, {"class": "a..B"}, {"class": "A;B"}, {"method": "a b("}, {"line": -1},
-    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"},
+    {"line": "12a"}, {"line": True}, {"line": 1, "offset": 1}, {"show": "part"}, {"line": 1, "complete": "yes"}, {"complete": "2-p0.0-0123abcd"},
 ], ids=lambda asked: "-".join(f"{name}={str(value)[:12]!r}" for name, value in asked.items()))
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, Any]) -> None:
     text, result, backend = _call(failing_class(), **asked)

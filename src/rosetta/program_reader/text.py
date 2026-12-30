@@ -8,12 +8,22 @@ from __future__ import annotations
 import bisect
 import functools
 import itertools
+import math
 import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
 
-from rosetta.program_reader import cobol, enterprise_cobol, flow, instructions, statements
+from rosetta.program_reader import (
+    bounds,
+    cobol,
+    complete,
+    enterprise_cobol,
+    flow,
+    instructions,
+    statements,
+)
 from rosetta.program_reader.load_module import AddressConstant, Module, Section, ebcdic
 from rosetta.program_reader.statements import OPENED, SERVICES
 
@@ -30,6 +40,7 @@ FULL = {"L", "A", "C", "S", "M", "D", "AL", "SL", "CL", "LT", "LY", "AY", "SY", 
 HALF = {"LH", "AH", "SH", "CH", "MH", "LHY", "STH"}
 LINE_MAX = 160
 LINES_MAX = 200  # of one part
+NOT_LOADED = "what is not loaded with the program: {}"
 NOT_SET = "set by nothing seen here"
 ELSEWHERE = "Asterisks from another section can stand for hidden bytes too."
 LEFT_OUT = "{} bytes that hold nothing, as the program notes; this copy leaves them out"
@@ -72,6 +83,7 @@ def shares(counts: Sequence[int], most: int) -> list[int]:
 
 def first(found: Sequence[str], most: int, between: str = ", ") -> str:
     """A list of at most so many, which says how many it leaves out."""
+    most = bounds.most(most)
     return between.join(found[:most]) + (f" and {len(found) - most} more" if len(found) > most else "")
 
 
@@ -170,10 +182,10 @@ class Text:
             return f"H'{int.from_bytes(b, 'big', signed=True)}'"
         t = ebcdic(b)
         if "." not in t.replace(". ", " ") and t.strip() or len(b) > 3 and sum(c != "." for c in t) >= len(b) * 0.9 and t.strip():
-            return f"C'{t[:60].rstrip()}' ({len(b)} bytes)" if len(b) > 60 else f"C'{t}'"
+            return f"C'{t[:most].rstrip()}' ({len(b)} bytes)" if len(b) > (most := bounds.most(60)) else f"C'{t}'"
         if len(set(b)) == 1 and len(b) > 4:
             return f"{len(b)}X'{b[0]:02X}'"
-        return f"X'{b[:32].hex().upper()}'{f' ({len(b)} bytes)' if len(b) > 32 else ''}"
+        return f"X'{b[:(most := bounds.most(32))].hex().upper()}'{f' ({len(b)} bytes)' if len(b) > most else ''}"
 
     def address(self, at: int, length: int) -> AddressConstant | None:
         """The address constant that a word at a place holds, with or without a byte in front of it, or both words of a long one, or its second word;
@@ -244,13 +256,15 @@ class Text:
         if n in (19, 20, 22, 23):
             step, first = (4, at) if at is not None else (8, r0[1]) if r1 == ("is", 0) and r0 and r0[0] == "at" else (4, None)
             files: list[str] = []
-            while first is not None and len(files) < 16 and 0 <= first <= len(self.m.text) - step:
+            while first is not None and len(files) < bounds.most(16, bounds.LIST) and 0 <= first <= len(self.m.text) - step:
                 d, option = self.word(first + step - 4), self.m.text[first]
                 read.append((first, step))
                 files.append((self.dcb(d).split(" (")[0] if d in self.dcbs else "a file") + (" " + OPENED.get(option & 15, "?") if n in (19, 22) else ""))
                 if option & 0x80:
                     break
                 first += step
+            if len(files) == bounds.LIST:
+                bounds.lack(statements.LONG_LIST)
             return " ".join([name, ", ".join(files)]).strip()
         if n == 13 and r1 and r1[0] in flow.NUMBERS:
             system, user = r1[1] >> 12 & 0xFFF, r1[1] & 0xFFF
@@ -298,10 +312,12 @@ class Text:
         """The list of addresses that register 1 points to, where the binder or the assembler filled it."""
         r1 = regs[1]
         out: list[str] = []
-        while r1 and r1[0] == "at" and len(out) < 12 and (a := self.word(r1[1] + 4 * len(out))) is not None:
+        while r1 and r1[0] == "at" and len(out) < bounds.most(12, bounds.LIST) and (a := self.word(r1[1] + 4 * len(out))) is not None:
             out.append(self.label(a, home, f))
             if self.m.text[r1[1] + 4 * len(out) - 4] & 0x80:
                 break
+        if len(out) == bounds.LIST:
+            bounds.lack(statements.LONG_LIST)
         return " with ({})".format(", ".join(out)) if out else ""
 
     # --- one instruction
@@ -347,7 +363,7 @@ class Text:
             out.append(label + ("({})".format(",".join(inner)) if inner else ""))
             written = stores and n == places[0]
             if set("ls") & set(i.facts) and not written and not loose and name not in ("EX", "EXRL") and not label.startswith("L"):
-                length = 0 if i.name in flow.MANY else min(32, flow.span(i, len([p for p in places if p < n])))
+                length = 0 if i.name in flow.MANY else min(bounds.most(32), flow.span(i, len([p for p in places if p < n])))
                 value = self.constant(where[1], length, i.name, s)
                 notes.append(("" if f.lasts(where[1], length or 4) else "at first ") + value)
             elif i.name in ("LA", "LARL", "LAY", "LAE") and label.startswith("D") and not loose:
@@ -386,7 +402,7 @@ class Text:
         elif i.name in ("EX", "EXRL"):
             notes.append("runs that instruction" + (f" with its second byte changed by R{operands[0][1]}" if operands[0][1] else ""))
         text = f"{name:<5} {','.join(out)}"
-        return (text.rstrip() + ("  ; " + "; ".join(notes) if notes else ""))[:LINE_MAX]
+        return (text.rstrip() + ("  ; " + "; ".join(notes) if notes else ""))[:bounds.most(LINE_MAX)]
 
     @staticmethod
     def lengths(address: instructions.Address | None, loose: int | None) -> list[str]:
@@ -739,14 +755,52 @@ class Text:
         if isinstance(meant, str):
             return meant, True
         s, start = meant
-        stop = min(s.length, start + length) if length else s.length
-        told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), LINES_MAX, room - len(ELSEWHERE) - 1))
-        if told:
-            return self.elsewhere(s, told[0]), told[1]
+        return self._part(s, start, min(s.length, start + length) if length else s.length, LINES_MAX, LINES_MAX * (4 if length else 1), room)
+
+    def whole(self, name: str, offset: int, begin: complete.Place, room: int, until: float, made_from: str) -> dict[str, Any]:
+        """Every line of the section that is named or holds this offset, without either of all sections in the order of their places, as far as
+        they have room from `begin` on. After `until` no further section is begun. A later request goes on in the same text, so each section's is
+        made whole and the same every time: from a program of COBOL that was not read to its end in time there is none."""
+        sections = sorted((s for s in self.m.sections.values() if s.length), key=lambda s: s.at)
+        kind = begin.kind or (complete.SECTION if name or offset else complete.PROGRAM)
+        meant = self.meant(name, offset) if kind == complete.SECTION and not begin.kind else None
+        if isinstance(meant, str):
+            return {"text": "", "said": meant}
+        units = [complete.Unit(number, _named(s), s.length) for number, s in enumerate(sections)]
+        if kind == complete.SECTION:
+            units = [unit for unit in units if (sections[unit.number] is meant[0] if meant else unit.number == begin.unit)]
+        begun = False
+        with bounds.all_of_it(self.until or math.inf) as making:
+            def told(unit: complete.Unit) -> complete.Told:
+                nonlocal begun
+                if begun and time.monotonic() > until:
+                    raise complete.Stop(complete.TIME_OVER)
+                text = self._all(sections[unit.number])
+                if making.stopped or begun and making.short:  # a process that begins with this section has more storage for it
+                    raise complete.Stop(making.stopped or complete.STORAGE_OVER)
+                begun, making.short = True, False
+                return complete.Told(text, lacks=making.lacks())
+
+            part = complete.part_of(units, kind, "sections", begin, room, told, made_from,
+                                    [NOT_LOADED.format(", ".join(self.m.aside))] if self.m.aside and kind == complete.PROGRAM else [])
+        return complete.answered(part, units[0].name if kind == complete.SECTION and units else "")
+
+    def _all(self, s: Section) -> str:
+        """All lines of a section, with those of each program of COBOL in it."""
+        told = self.told(s, lambda one: one.every("\n".join([self.head(s), *self.hidden([s], [s], s.at)])))
+        return self.elsewhere(s, told) if told else self._general(s, 0, s.length, bounds.NO_BOUND, bounds.NO_BOUND, bounds.NO_BOUND)[0]
+
+    def _part(self, s: Section, start: int, stop: int, most: int, statements_most: int, room: int) -> tuple[str, bool]:
+        """The lines of a section between two offsets, at most so many."""
+        told = self.told(s, lambda one: one.part(start, "\n".join([self.head(s), *self.hidden([s], [s], s.at)]), most, room - len(ELSEWHERE) - 1))
+        return (self.elsewhere(s, told[0]), told[1]) if told else self._general(s, start, stop, most, statements_most, room)
+
+    def _general(self, s: Section, start: int, stop: int, most: int, statements_most: int, room: int) -> tuple[str, bool]:
+        """These lines as instructions or their statements, whatever made the section."""
         head = " ".join(["\n".join([self.head(s), *self.hidden([s], [s], s.at)]), *self.unread(s)])
         f = self.flow(s.number)
         if f.code and not f.frames:
-            text, whole = statements.part(self, s, start, stop, head, LINES_MAX * (4 if length else 1), room - len(ELSEWHERE) - 1)
+            text, whole = statements.part(self, s, start, stop, head, statements_most, room - len(ELSEWHERE) - 1)
             return self.elsewhere(s, text), whole
         out: list[str] = []
         room -= len(head) + GOES_ON_ROOM + len(ELSEWHERE)
@@ -754,7 +808,7 @@ class Text:
             if at >= stop:
                 break
             room -= len(line) + 1
-            if len(out) == LINES_MAX or room < 0:
+            if len(out) == most or room < 0:
                 head += f"\nLines from {start:X} to before {at:X} of {s.length:X}; ask for the part from offset {at:X} for the next ones."
                 return self.elsewhere(s, "\n".join([head, *out])), False
             out.append(line)

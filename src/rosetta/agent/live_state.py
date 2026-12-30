@@ -41,6 +41,8 @@ from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.program_reader.asked import asked, map_asked, wait_s
+from rosetta.program_reader.complete import ARGUMENT as COMPLETE
+from rosetta.program_reader.complete import Complete, ledger_words
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST, USS_READ
@@ -1302,15 +1304,54 @@ class ZosJobLines(ZosLines):
         return " and ".join(f"{first} to {last}" for first, last in parts) or "none"
 
 
+# Behind the first line of a read whose complete text the reader gets (PROPOSED 2026-12-30): it costs the model neither input nor output.
+COMPLETE_BELOW: Final = (
+    "The complete text of it stands below your answer, unchanged, where the reader can open it. Do not write it out again: say what it is and "
+    "does, and quote only the lines that you explain.")
+PARTLY_BELOW: Final = (
+    "The text of it stands below your answer, unchanged, where the reader can open it, but something is missing in it: its first lines say what. Say that too. Do not write "
+    "the text out again: say what it is and does, and quote only the lines that you explain.")
+COMPLETE_GOES_ON: Final = ' It is {part}. Say so, and that the user gets the next one by writing "continue".'
+
+
 @dataclass(frozen=True, slots=True)
-class ZosProgram(ZosObservation):
+class ZosCompiled(ZosObservation):
+    """One read of a compiled program as text. `words`: which text of it was asked for. `complete`: all of it, for the reader of the answer
+    alone; the turn takes it out (`app.py`) before anything else sees the read. `below` is then what the model hears of it, and `stated` what the line of the
+    read says, where the next question finds how it goes on."""
+
+    words: str = ""
+    complete: Complete | None = field(default=None, repr=False, compare=False)
+    below: str = ""
+    stated: str = ""
+
+    @classmethod
+    def _of(cls, read: SourceRead, result: LiveResult, words: str) -> Self:
+        return replace(super(ZosCompiled, cls).of(read, result), words=words, complete=Complete.of(result.facts.get(COMPLETE)))
+
+    @property
+    def _read_words(self) -> str:
+        return f"{self.words} read from z/OS"
+
+    def _header(self, omitted_chars: int) -> str:
+        return "\n".join([super(ZosCompiled, self)._header(omitted_chars), *([self.below] if self.below else [])])
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        return super(ZosCompiled, self).ledger_line(omitted_chars) + (self.stated if self.has_content else "")
+
+    def shown_below(self, complete: Complete) -> Self:
+        """The read once this text of it stands below the answer, or the reason why there is none."""
+        below = (PARTLY_BELOW if complete.lacks else COMPLETE_BELOW) + (COMPLETE_GOES_ON.format(part=complete.part) if complete.goes_on else "") if complete.text else ""
+        return replace(self, complete=None, below=below, stated=ledger_words(complete))
+
+
+@dataclass(frozen=True, slots=True)
+class ZosProgram(ZosCompiled):
     """One zos_program_text call of tool research (ADR-0030): what the program reader says of one load module.
     `target` is the member's name alone; which text of it was asked for stands in `words`."""
 
     tool: ClassVar[str] = PROGRAM_TOOL
     _ASKED_WORDS: ClassVar[str] = "program "
-
-    words: str = ""
 
     @classmethod
     def of(
@@ -1318,11 +1359,7 @@ class ZosProgram(ZosObservation):
     ) -> Self:
         wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)}, c=True)
         assert wanted is not None
-        return replace(super(ZosProgram, cls).of(read, result), words=wanted.words)
-
-    @property
-    def _read_words(self) -> str:
-        return f"{self.words} read from z/OS"
+        return cls._of(read, result, wanted.words)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1338,14 +1375,12 @@ class ZosProgramMap(ZosObservation):
 
 
 @dataclass(frozen=True, slots=True)
-class ZosJava(ZosObservation):
+class ZosJava(ZosCompiled):
     """One zos_java_text call of tool research (ADR-0031): what the reader says of one Java class or jar.
     `target` is the path of the file alone; which text of it was asked for stands in `words`."""
 
     tool: ClassVar[str] = JAVA_TOOL
     _ASKED_WORDS: ClassVar[str] = "Java file "
-
-    words: str = ""
 
     @classmethod
     def of(
@@ -1353,8 +1388,4 @@ class ZosJava(ZosObservation):
     ) -> Self:
         wanted = java_asked(read.sent)
         assert wanted is not None
-        return replace(super(ZosJava, cls).of(read, result), words=wanted.words)
-
-    @property
-    def _read_words(self) -> str:
-        return f"{self.words} read from z/OS"
+        return cls._of(read, result, wanted.words)

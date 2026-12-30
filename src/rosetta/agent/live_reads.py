@@ -36,6 +36,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.config import Settings
 from rosetta.logs import error_type, json_log
 from rosetta.ports import ZoweMCP
+from rosetta.program_reader.complete import ARGUMENT as COMPLETE
 from rosetta.tool_names import MAP_TOOL
 from rosetta.zos_names import bare
 from rosetta.zos_systems import several
@@ -192,10 +193,13 @@ def offers_of(settings: Settings, listing: Mapping[str, Mapping[str, Any]]) -> t
 
 async def read_live(
     settings: Settings, clients: LiveClients, asked: SourceRead, tag: str, *, said: Sequence[str], request_id: str, step: int,
-    timeout_s: float, max_chars: int, investigation: bool = False,
+    timeout_s: float, max_chars: int, investigation: bool = False, complete: bool = False,
 ) -> Observation:
     """One checked read of a tool that the caller offered to a user who may use its source, audited with the user's tag. "said" are the
-    user's own messages, oldest first."""
+    user's own messages, oldest first. `complete`: the caller shows the reader the complete text of a program where the request asks for it. For
+    every other caller the request is made without it."""
+    if not complete and COMPLETE in asked.sent:
+        asked = replace(asked, sent={name: value for name, value in asked.sent.items() if name != COMPLETE})
     kind, source = TOOLS[asked.tool].kind, SOURCE_TOOLS[asked.tool]
     if asked.tool == MAP_TOOL and "job" in asked.sent:  # the connector has no site map, and the model does not write what it says
         asked = replace(asked, sent={**asked.sent, "site": for_step(settings.site_map(), bare(asked.system), said, asked.sent["job"])})

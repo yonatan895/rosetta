@@ -4,8 +4,8 @@
   working on it (Strict when deployed, for rosetta, tunable before deployment in order to test optimize)". The texts for the model and the limits are proposed. It adds a form to
   `zos_program_text` and amends [ADR-0030](0030-program-reader.md), after which a program left the connector for nowhere. **No real z/OS system has sent it a program;** public and own programs were used.
 - **Context:** The program reader tells assembler and COBOL in their own words, but of a C program only instructions. The source is often not at hand.
-- **Decision:** Ghidra, with our repaired add-on for this processor and our checker, runs as [a service](../decompiler.md). The z/OS connector sends it the masked member and passes on one function as C, with
-  what the check says of it.
+- **Decision:** Ghidra, with our repaired add-on for this processor and our checker, runs as [a service](../decompiler.md). The z/OS connector sends it the masked member and passes on one function as C, or on
+  request [all of them](#decisions), with what the check says of each.
 
 ## Decisions
 
@@ -31,6 +31,10 @@
 9. **One Java process for one program,** never used again. What a hostile or damaged program did to it ends with it, together with its folder.
 10. **The image is ours and named by its sources.** The tag is a digest of what the image is built from, so it stays the same over releases that do not change it, and a transfer may leave it out.
     Only the signed run publishes it, after the maintainer's approval; bundles of other runs are without it, for artifacts of a public repository are public.
+11. **Who asks for the C of a program gets all of it** (ordered by the maintainer on 2026-12-30), by the carrier of [ADR-0030](0030-program-reader.md), decision 11: every function in the
+    order of the offsets, each behind a comment with its place and its check, the doubts of decision 5 in front. Functions without C and unchecked ones say so there; what is beyond time or limit comes with "continue".
+12. **The connector collects it, function by function,** with `wait=0`, inside the cluster and with the member it holds, once the service has the texts. Measured with the real service: 197 functions of
+    a program of 455 kB took 0.7 s. The C of a function that is longer than one answer comes in pieces, from a character on; of a service of an older release the head says what is missing.
 
 *Refused:* Ghidra in the connector (Java and foreign programs beside the z/OS password); a tool of its own (a longer prompt, two tools for one program); a store of results (it would outlive
 the right to read); C++ class names, PL/I, assembler and COBOL through it, for now.

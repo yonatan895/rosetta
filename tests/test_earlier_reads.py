@@ -27,11 +27,19 @@ from rosetta.agent import (
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
 from rosetta.agent.gitlab_tool import GitLabComments, GitLabObservation, GitLabRows
-from rosetta.agent.live_state import ZosDatasetList, ZosListing, ZosObservation
+from rosetta.agent.live_state import (
+    ZosCompiled,
+    ZosDatasetList,
+    ZosJava,
+    ZosListing,
+    ZosObservation,
+    ZosProgram,
+)
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.ports import ChatMessage
+from rosetta.program_reader.complete import LACKS, Complete
 from tests.test_answer_tools import Reads, ScriptedModel, Searches, _hit, _settings
 
 pytestmark = pytest.mark.anyio
@@ -335,12 +343,41 @@ def test_only_reads_of_the_requests_own_tools_are_listed():
 _HOSTILE = st.sampled_from("\u00b2\u0663\u0967\uff11\u2028\u200b\u0301 <>()=*.:/\\\n\r\x00-_aZ9\u00e9\U0001f600")
 
 
+def _program(place: str, text: str = "x", kind: type[ZosCompiled] = ZosProgram, target: str = "QTST.LOAD(A)", words: str = "program as C", lacks: str = "") -> ZosCompiled:
+    return kind(target=target, outcome="complete", acquired_at=_AT, body="x", byte_count=1, words=words).shown_below(
+        Complete("t", "h", text, "c", "part 1 of about 3" if place else "", place, lacks))
+
+
+_NEXT = "2-c4A0.0-0123abcd"
+
+
+@pytest.mark.parametrize(("answers", "asked"), [
+    ([_ledger(_program(_NEXT))], [{"library": "QTST.LOAD", "member": "A", "show": "c", "complete": _NEXT}]),
+    ([_ledger(_program(_NEXT, target="SYSB:QTST.LOAD(A)"))], [{"library": "QTST.LOAD", "member": "A", "show": "c", "complete": _NEXT, "system": "SYSB"}]),
+    ([_ledger(_zos("A.B"), _program("2-j3.1F-0123abcd", kind=ZosJava, target="/u/pay.jar", words="Java part pay.Run post(int)"), _program(_NEXT, text=""))],
+     [{"path": "/u/pay.jar", "class": "pay.Run", "complete": "2-j3.1F-0123abcd"}, {"library": "QTST.LOAD", "member": "A", "show": "c", "complete": _NEXT}]),
+    ([_ledger(_program(_NEXT)), "An answer without a read.", _ledger(_zos("A.B"))], [{"library": "QTST.LOAD", "member": "A", "show": "c", "complete": _NEXT}]),
+    ([_ledger(_program(_NEXT)), _ledger(_program(""))], []),
+    ([_ledger(_program(_NEXT)), _ledger(_program("", lacks=LACKS))], []),
+    ([_ledger(_program(_NEXT, lacks=LACKS)), _ledger(_program("", target="QTST.LOAD(B)")), _ledger(_program("", words="program overview"))],
+     [{"library": "QTST.LOAD", "member": "A", "show": "c", "complete": _NEXT}]),
+    ([_ledger(_program("2x-q0.0-0123abcd", words="program part A.B*C 1F0"))], [{"library": "QTST.LOAD", "member": "A", "show": "overview", "complete": "2x-q0.0-0123abcd"}]),
+    ([_ledger(_program(_NEXT)).replace(_NEXT, "2-c4A0.0-0123abcd\", \"x")], []),
+], ids=["program", "on-a-system", "jar-and-not-shown", "an-answer-between", "ended-since", "ended-with-something-missing", "others-ended-since", "section-with-a-dot", "not-the-writers"])
+def test_a_text_goes_on_as_the_newest_answer_that_had_one_says(answers: list[str], asked: list[dict[str, str]]):
+    """Also with the list of earlier reads off, which is another key."""
+    history = [ChatMessage(role=role, content=text) for answer in answers for role, text in (("user", _ledger(_program("9-c0.0-ffffffff"))), ("assistant", f"{answer}\n\nAnswer."))]
+    section, names = earlier_reads.goes_on(history, _settings(), ("zos_program_text", "zos_java_text"))
+    assert [json.loads(line)["args"] for line in section.splitlines()[1:]] == asked and len(names) == len(asked)
+    assert earlier_reads.goes_on(history, _settings(), ("dataset_read",)) == ("", ())
+
+
 @hypothesis.settings(max_examples=300, derandomize=True, database=None, deadline=None)
 @hypothesis.given(data=st.data())
 def test_mutated_writer_lines_never_raise_and_list_only_what_they_show(data):
     """Any edit of a line a writer emits: parse_line, answer_reads and the entry point never
     raise, and whatever parses renders unchanged."""
-    line = data.draw(st.sampled_from(_WRITER_LINES))
+    line = data.draw(st.sampled_from([*_WRITER_LINES, _program(_NEXT).ledger_line()]))
     for _ in range(data.draw(st.integers(1, 3))):
         at = data.draw(st.integers(0, len(line)))
         kind = data.draw(st.sampled_from(("insert", "replace", "delete")))
@@ -352,6 +389,8 @@ def test_mutated_writer_lines_never_raise_and_list_only_what_they_show(data):
     text = f"{answer_tools.LEDGER_HEADER}\n1. {line}\n\nAnswer."
     assert isinstance(_answer(text), list)
     _listed([ChatMessage(role="assistant", content=text)], _listing_on())
+    section, _ = earlier_reads.goes_on([ChatMessage(role="assistant", content=text)], _listing_on(), ("zos_program_text",))
+    assert not section or set(json.loads(section.splitlines()[1])["args"]) == {"library", "member", "show", "complete"}
 
 
 def test_the_entry_point_never_raises_and_says_only_the_errors_type(monkeypatch, caplog):

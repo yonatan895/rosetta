@@ -21,11 +21,13 @@ SECONDS_MAX: Final = 60  # of the processor; the connector ends the process earl
 
 
 def answer(data: bytes, name: str, show: str, section: str, offset: int | None, there: str, seconds: float, room: int, c: bool = False,
-           function: str = "", length: int = 0) -> dict[str, Any]:
+           function: str = "", length: int = 0, begin: str = "", made_from: str = "") -> dict[str, Any]:
     """`seconds`: after which an overview looks through no further section; after twice as many a COBOL program is told
     as far as it was read. `room`: characters of the answer. `c`: the site has a decompiler.
-    `offset`: None for C of no place. `length`: bytes that a part tells, all up to the section's end when it is 0."""
+    `offset`: None for C of no place. `length`: bytes that a part tells, all up to the section's end when it is 0. `begin`: the
+    place from which on a complete text is told, and `made_from` the mark of what it is made from."""
     from rosetta.program_reader import compiled_c, links
+    from rosetta.program_reader.complete import START, wanted
     from rosetta.program_reader.load_module import Refused, read
     from rosetta.program_reader.text import Text
 
@@ -40,6 +42,8 @@ def answer(data: bytes, name: str, show: str, section: str, offset: int | None, 
             return compiled_c.order(data, program, name, section, offset, function)
         elif show == "links":  # for the call map, never a request's own word
             text, whole = links.told(program, now + seconds, section)
+        elif show == "whole":  # beside the answer of a request, which names it otherwise
+            return program.whole(section, offset or 0, wanted(begin) or START, room, now + seconds, made_from)
         elif show == "place":
             text, whole = program.place(section, offset or 0, bytes.fromhex(there)), True
         else:

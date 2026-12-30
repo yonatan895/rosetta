@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from rosetta.program_reader import bounds
 from rosetta.program_reader.enterprise_cobol import cics
 from rosetta.program_reader.enterprise_cobol.known import Known
 from rosetta.program_reader.enterprise_cobol.render import number_in, reads_next
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from rosetta.program_reader.enterprise_cobol.values import Expr
 
 
+VALUE_MAX = 1 << 16  # bytes of a field whose first value is told
+TOO_LONG = f"the first values of fields of more than {VALUE_MAX} bytes"
 # options and features of the open programs from which the patterns were learned; code made with any other one is read by the same rules, untried
 TRIED = {
     "ADV",
@@ -220,6 +223,8 @@ def sql(l: Lift, items: list[Item], t: Text) -> list[Any]:
 
 
 def broken(l: Lift) -> list[Any]:
+    if l.f.cut_short:
+        bounds.lack("a sure reading, for the program is too large to be followed to its end")
     out = ["? THE FLOW was not followed to its end, the program is too large: addresses can be wrong, no statement is sure"] if l.f.cut_short else []
     over = f"? THE TIME of {round(l.p.limit.seconds, 2):g} seconds was over: "
     if l.late is not None:
@@ -244,7 +249,7 @@ def unseen(l: Lift) -> list[Any]:
     out = []
     for w, at in l.unseen.items():
         where = [f"{o - l.p.base:04X}" for o in sorted(set(at))]
-        out.append("{}: {}, at {}".format(BOOK, w, " ".join(where[:12]) + (f" and {len(where) - 12} more" if len(where) > 12 else "")))
+        out.append("{}: {}, at {}".format(BOOK, w, " ".join(where[:(most := bounds.most(12))]) + (f" and {len(where) - most} more" if len(where) > most else "")))
     return out
 
 
@@ -253,7 +258,7 @@ def value(t: Text, b: bytes, kind: str) -> str:
         w = number_in(b, kind)
         if w is not None:
             return str(w)
-    if len(b) > 160 and len(set(b)) > 1:
+    if len(b) > bounds.most(160) and len(set(b)) > 1:
         return t.literal(bytes(b[:120])) + " ..."
     return t.literal(bytes(b))
 
@@ -387,7 +392,10 @@ def data(l: Lift, t: Text, items: list[Item]) -> dict[Expr, str]:
             s += f" part of {area}+{holder[1]:03X}({rows[holder]}{holder[2]})"
         elif rows[r] in "PZB" and n:
             holder = r
-        b = known.bytes(area, off, n) if 0 < n <= 1 << 16 and area[0] in "WS" else None
+        b = known.bytes(area, off, n) if 0 < n <= VALUE_MAX and area[0] in "WS" else None
+        if n > VALUE_MAX and area[0] in "WS" and known.any(area, off, n):
+            s += " (its first value is too long to be shown)"
+            bounds.lack(TOO_LONG)
         if b is not None:
             group = n > 24 and rows[r] == "X" and len(set(b)) > 1 and not printable(b) and parts(place)
             s += " VALUE " + ("in its parts below" if group else value(t, b, rows[r]))

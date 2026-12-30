@@ -9,7 +9,7 @@ import itertools
 import re
 from typing import TYPE_CHECKING, Any
 
-from rosetta.program_reader import flow, instructions
+from rosetta.program_reader import bounds, flow, instructions
 from rosetta.program_reader.load_module import PROLOG, Section, ebcdic
 from rosetta.program_reader.statement_table import TABLE
 
@@ -22,6 +22,8 @@ Where an instruction here writes on the place, its name stands alone. (at first)
 A file is named by the DD name that its control block holds at first. Addresses in the program's own constants, addresses made with a number of them, and lists of parameters are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
 XPLINK = """Its functions are called by XPLINK of Language Environment. At the entry R1 to R3 hold the first words of the parameters, R5 the function's place in the static data, R7 where it returns, and the frame of its caller begins 2048 bytes behind R4. The result is in R3. After such a call R0 to R3 and R5 to R7 may be new."""
+LONG_LIST = f"the rest of a list with more than {bounds.LIST} entries, or without an end"
+LONG_TEXT = f"the rest of a text of more than {bounds.FAR} characters"
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
 TERM = re.compile(f"\\b({"|".join(SIZES)}|bytes|packed|digits|zones)\\((S[12])(?:, (N[12]?|\\d+))?\\)|\\b(?:[RGHPQFEAIU][1-5]|O1|GO|K|N[12]?|S[12])\\b")  # storage, or one name of the table
@@ -71,15 +73,15 @@ def literal(b: bytes) -> str:
     n, end = len(b), ""
     if n > 8 and b[-3:] == b"\x40\x40\x40":
         b, end = b.rstrip(b"\x40"), f" and blanks up to {n} bytes"
-    if len(b) > 100:
-        b, end = b[:100], f"... ({n} bytes)"
+    if len(b) > (most := bounds.most(100)):
+        b, end = b[:most], f"... ({n} bytes)"
     t = ebcdic(b)
     mark = "".join("c" if c != "." or v == 0x4B else "x" for c, v in zip(t, b, strict=True))
     runs = [(x[0][0], x.start(), x.end()) for x in re.finditer(r"c+|x+", mark)]
     if mark.count("c") >= len(b) * 0.6 and len(runs) <= 9 and re.search("c" * min(3, len(b)), mark) and t.strip():
         return " ".join(f"C'{t[x:y]}'" if k == "c" else f"X'{b[x:y].hex().upper()}'" for k, x, y in runs) + end
-    if len(b) > 48:
-        b, end = b[:48], f"... ({n} bytes)"
+    if len(b) > (most := bounds.most(48)):
+        b, end = b[:most], f"... ({n} bytes)"
     return f"X'{b.hex().upper()}'" + end
 
 
@@ -198,8 +200,10 @@ class Statements:
     def points(self, at: int) -> list[int]:
         """The addresses in a table of them."""
         out: list[int] = []
-        while len(out) < 256 and (a := self.t.word(at + 4 * len(out))) is not None:
+        while len(out) < bounds.most(flow.TABLE_MAX, bounds.FAR) and (a := self.t.word(at + 4 * len(out))) is not None:
             out.append(a)
+        if len(out) == bounds.FAR:
+            bounds.lack(LONG_LIST)
         return out
 
     def pointer(self, value: flow.Value, r: int | None = None) -> str:
@@ -317,8 +321,8 @@ class Statements:
             return ""
         for k, v in i.operands[1:]:
             if k == "@" and (where := flow.address(regs, v))[0] and where[0][0] == "at" and not where[1] and self.fixed(where[0][1], 8) and where[0][1] not in self.f.code:
-                a = where[0][1]
-                return f"   (there at first: {literal(self.m.text[a:min([a + 24] + [x for x in self.marks if a < x < a + 24])])}...)"
+                a, most = where[0][1], bounds.most(24, 256)
+                return f"   (there at first: {literal(self.m.text[a:min([a + most] + [x for x in self.marks if a < x < a + most])])}...)"
         return ""
 
     def special(self, i: instructions.Instruction, regs: flow.Registers, terms: dict[str, Any], by: int | None) -> str | None:
@@ -423,11 +427,14 @@ class Statements:
         """An address that is loaded, with the text or the file that stands there."""
         text = self.pointer(where) + (f" + R{loose}" if loose else "")
         if where[0] == "at" and where[1] not in self.t.dcbs and where[1] not in self.f.code and 0 <= where[1] < len(self.m.text):
-            t = ebcdic(self.m.text[where[1]:where[1] + 72])
+            most = bounds.most(72, bounds.FAR)
+            t = ebcdic(self.m.text[where[1]:where[1] + most])
             n = len(t) if (dot := re.search(r"\.(?! |$)", t)) is None else dot.start()
             n = min([self.t.text_end(self.f, where[1], n)] + [k for k in range(1, n) if where[1] + k in self.marks])
             if n >= 3 and t[:n].strip() and self.fixed(where[1], n):
-                text += f" (there at first: C'{t[:n].rstrip()}'{("..." if n == 72 else "")})"
+                text += f" (there at first: C'{t[:n].rstrip()}'{("..." if n == most else "")})"
+                if n == most:
+                    bounds.lack(LONG_TEXT)
                 self.told.add(where[1])
         return text
 
@@ -454,7 +461,7 @@ class Statements:
         def one(n: int) -> str:
             return f"C'{ebcdic(bytes([n]))}'" if ebcdic(bytes([n])) != "." or n == 0x4B else f"X'{n:02X}'"
 
-        return ", ".join(one(a) if a == b else f"{one(a)} to {one(b)}" for a, b in runs[:14]) + (" and more" if len(runs) > 14 else "")
+        return ", ".join(one(a) if a == b else f"{one(a)} to {one(b)}" for a, b in runs[:bounds.most(14)]) + (" and more" if len(runs) > bounds.most(14) else "")
 
     # --- conditions
     def conditions(self) -> dict[int, frozenset[int]]:
@@ -531,7 +538,7 @@ class Statements:
             one = said.pop() if len(said) == 1 else None
             if one and all(re.search(r"\b[RG]\d", one) is None or self.still(b, at, one) for b in known):
                 return one
-            return f"condition code is {plain}{(f" (set at {" or ".join(f"{b - self.s.at:04X}" for b in known[:4])})" if known else "")}"
+            return f"condition code is {plain}{(f" (set at {" or ".join(f"{b - self.s.at:04X}" for b in known[:bounds.most(4)])})" if known else "")}"
         start, = by
         what = self.said(start, mask)
         i = self.f.code[start]
@@ -646,14 +653,16 @@ class Statements:
             return None
         units: list[str] = []
         table = plainly(self.cell(rb[1] + 8, at))
-        while isinstance(table, tuple) and table[0] == "at" and 0 <= (entry := table[1] + 4 * len(units)) <= len(self.m.text) - 4 and len(units) < 32:
+        while isinstance(table, tuple) and table[0] == "at" and 0 <= (entry := table[1] + 4 * len(units)) <= len(self.m.text) - 4 and len(units) < bounds.most(32, bounds.LIST):
             unit, last = self.t.word(entry), self.m.text[entry] & 0x80
             unit = unit and unit & 0x7FFFFFFF
             if unit is None or not 0 <= unit <= len(self.m.text) - 6 or not self.fixed(unit, 4):
                 units.append("one that is made at run time")
             else:
                 key, count, k, values = int.from_bytes(self.m.text[unit:unit + 2], "big"), int.from_bytes(self.m.text[unit + 2:unit + 4], "big"), unit + 4, []
-                for _ in range(min(count, 8)):
+                if count > bounds.LIST:
+                    bounds.lack(LONG_LIST)
+                for _ in range(min(count, bounds.most(8, bounds.LIST))):
                     n = int.from_bytes(self.m.text[k:k + 2], "big")
                     b = self.m.text[k + 2:k + 2 + n]
                     values.append((f"set at run time at {self.t.label(k + 2, self.s, self.f)}") if not self.fixed(k, n + 2) else literal(b) if ebcdic(b).strip() and "." not in ebcdic(b).rstrip() else f"X'{b.hex().upper()}'")
@@ -663,6 +672,8 @@ class Statements:
                 units[-1] += " (left out if the program clears its address)"
             if last:
                 break
+        if len(units) == bounds.LIST:
+            bounds.lack(LONG_LIST)
         return VERBS[verb] + (" with " + ", ".join(units) if units else "")
 
     def says(self, value: Said, r: int | None = None) -> str:
@@ -761,12 +772,14 @@ class Statements:
             if first is None:
                 return f"{name} with the list at R1"
             files: list[str] = []
-            while len(files) < 16 and 0 <= first <= len(self.m.text) - step:
+            while len(files) < bounds.most(16, bounds.LIST) and 0 <= first <= len(self.m.text) - step:
                 option = self.m.text[first]
                 files.append(self.file(self.cell(first + step - 4, at, 3)) + (" for " + OPENED.get(option & 15, f"option {option & 15}") if n in (19, 22) else "") + ("" if self.fixed(first, 1) else " (as the list is at first)"))
                 if option & 0x80:
                     break
                 first += step
+            if len(files) == bounds.LIST:
+                bounds.lack(LONG_LIST)
             return f"{("RDJFCB" if n == 64 else name)} {", ".join(files)}"
         if n == 21:
             return f"STOW the entry at {(self.pointer(r0, 0) if r0 else "R0 (or its complement: delete)")} in {(self.file(r1, None) if r1 else "the DCB at R1 (or its complement: replace)")}; R15 = return code"
@@ -795,7 +808,7 @@ class Statements:
             return f"STIMER: exit and kind in R0, interval at {self.pointer(r1, 1)}"
         if n in (48, 56) and a is not None:
             out: list[str] = []
-            while len(out) < 8 and a + 12 <= len(self.m.text):
+            while len(out) < bounds.most(8, bounds.LIST) and a + 12 <= len(self.m.text):
                 end, long, flags = self.m.text[a], self.m.text[a + 1], self.m.text[a + 2]
                 major, minor = self.cell(a + 4, at), self.cell(a + 8, at)
                 how = (" shared" if flags & 0x80 and n == 56 else "") + (" SYSTEMS" if flags & 0x48 == 0x48 else " SYSTEM" if flags & 0x40 else " STEP") if self.fixed(a, 3) else ", scope set at run time"
@@ -803,6 +816,8 @@ class Statements:
                 if end:
                     break
                 a += 12
+            if len(out) == bounds.LIST:
+                bounds.lack(LONG_LIST)
             return f"{name} {", ".join(out)}"
         if n == 60:
             if number == 0:
@@ -860,7 +875,7 @@ class Statements:
         r1, out = regs[1], []
         if not r1 or r1[0] != "at":
             return ""
-        for k in range(12):
+        for k in range(bounds.most(12, bounds.LIST)):
             a = r1[1] + 4 * k
             v = self.cell(a, at, 3) if 0 <= a <= len(self.m.text) - 4 else None
             if v is None or v[0] == "is" and not isinstance(v, str) or a in self.f.code:
@@ -868,6 +883,8 @@ class Statements:
             out.append(self.says(v))
             if self.m.text[a] & 0x80:
                 break
+        if len(out) == bounds.LIST:
+            bounds.lack(LONG_LIST)
         return f"({", ".join(out)})" if out else ""
 
     def call(self, i: instructions.Instruction, regs: flow.Registers) -> str:
@@ -909,7 +926,7 @@ class Statements:
             self.one(x, i, regs)
             changed = sorted({w for a in range(at, i.end) for w in self.writers.get(a, ())})
             if changed and not (x.cond is not None and "switch" in x.cond + x.against):
-                x.text = [(f"! changed at {", ".join(f"{w - self.s.at:04X}" for w in changed[:4])}: ") + (x.text[0] if x.text else self.t.line(f, at, ""))] + x.text[1:]
+                x.text = [(f"! changed at {", ".join(f"{w - self.s.at:04X}" for w in changed[:bounds.most(4)])}: ") + (x.text[0] if x.text else self.t.line(f, at, ""))] + x.text[1:]
             out.append(x)
         return out
 
@@ -924,7 +941,7 @@ class Statements:
             mask = mask_of(i) if name in flow.MOVES else 0
             if name in flow.MOVES:
                 if self.writers.get(i.at + 1) and mask in (0, 15) and name in ("BC", "BRC"):
-                    x.cond, x.against = (f"the switch at {i.at + 1 - self.s.at:04X} is {w} (it is {("on" if mask else "off")} at first, set at {", ".join(f"{a - self.s.at:04X}" for a in self.writers[i.at + 1][:4])})" for w in ("on", "off"))
+                    x.cond, x.against = (f"the switch at {i.at + 1 - self.s.at:04X} is {w} (it is {("on" if mask else "off")} at first, set at {", ".join(f"{a - self.s.at:04X}" for a in self.writers[i.at + 1][:bounds.most(4)])})" for w in ("on", "off"))
                 elif mask == 0 or k == "r" and v == 0:
                     return
                 elif mask == 15:
@@ -1021,7 +1038,7 @@ class Statements:
             if (v, 14) in f.callers.get(i.at, ()):
                 x.act = "return" + ("" if v == 14 else f" by R{v}") + (f", R15 = {regs[15][1]}" if regs[15] and regs[15][0] == "is" else "")
             elif where and where[0] == "of":
-                x.act = f"goto by the table at {self.name(where[1])}: {", ".join(f"+{4 * n:X} {self.t.label(a, self.s, f)}" for n, a in enumerate(self.points(where[1])[:40]))}"
+                x.act = f"goto by the table at {self.name(where[1])}: {", ".join(f"+{4 * n:X} {self.t.label(a, self.s, f)}" for n, a in enumerate(self.points(where[1])[:bounds.most(40)]))}"
             elif where and where[0] == "ext":
                 x.act = f"goto {self.pointer(where)[1:]}"
             elif where and where[0] == "from":
@@ -1144,7 +1161,7 @@ class Statements:
                 x, depth, text = line
                 mark = "L" if (x.at in labels or x.at in places) and x.at not in done else " "
                 done.add(x.at)
-                line = (f"{(" " if x.sure else "?")}{mark}{x.at - self.s.at:04X} {"  " * depth}{text}")[:240]
+                line = (f"{(" " if x.sure else "?")}{mark}{x.at - self.s.at:04X} {"  " * depth}{text}")[:bounds.most(240)]
             result.append((at, line))
         for at in sorted((labels | places) - done):  # a label whose instruction has no line of its own
             n = next((n for n, (a, _) in enumerate(result) if a >= at - self.s.at), len(result))
@@ -1155,8 +1172,9 @@ class Statements:
         ways = self.f.routines[at]
         links = "R" + ", R".join(str(r) for r in sorted(ways))
         callers = sorted(a - self.s.at for a, v in self.f.calls.items() if v == ("at", at))
+        most = bounds.most(6)
         ends = [w for w in ways.values() if w]
-        text = f"routine L{at - self.s.at:04X}, return address in {links}, called at {", ".join(f"{a:04X}" for a in callers[:6])}{(f" and {len(callers) - 6} more" if len(callers) > 6 else "")}"
+        text = f"routine L{at - self.s.at:04X}, return address in {links}, called at {", ".join(f"{a:04X}" for a in callers[:most])}{(f" and {len(callers) - most} more" if len(callers) > most else "")}"
         if len(ends) == len(ways):
             back = sorted({o for w in ends for o in w[0]})
             changed = sorted({r for w in ends for r in w[1] if r != 14 or r not in ways})
@@ -1177,7 +1195,7 @@ class Statements:
                 continue  # it stands there with its value
             follows = next((b for b in range(a + 1, a + n) if b in self.f.code), a + n)
             value = self.value(a, 4, "word") if n == 4 else literal(self.m.text[a:min(a + n, follows)])
-            by = [f"{w - self.s.at:04X}" for w in sorted(set(self.writers.get(a, ())))[:5]]
+            by = [f"{w - self.s.at:04X}" for w in sorted(set(self.writers.get(a, ())))[:bounds.most(5)]]
             out.append(f" {label} {n}: {value or literal(self.m.text[a:a + n])}{("; set at " + ", ".join(by) if by else "")}")
         return out
 
@@ -1199,8 +1217,9 @@ class Statements:
             for a, b in itertools.pairwise(run):
                 for piece in re.finditer(r"[^ .](?:[^ .]|[ .](?![ .]{3}))*", t[a:b]):
                     said = piece[0].rstrip(" .")
-                    if len(re.findall("[A-Za-z0-9]", said)) >= max(3, len(said) // 2) and len(set(said)) > 2 and said[:12].replace("'", "''") not in shown and said[:12] not in shown:
-                        out.append(f" {a + piece.start():04X} C'{said[:100].replace("'", "''") + ("..." if len(said) > 100 else "")}'")
+                    same, most = bounds.most(12), bounds.most(100)  # characters by which one that stands above is known, and that are shown
+                    if len(re.findall("[A-Za-z0-9]", said)) >= max(3, len(said) // 2) and len(set(said)) > 2 and said[:same].replace("'", "''") not in shown and said[:same] not in shown:
+                        out.append(f" {a + piece.start():04X} C'{said[:most].replace("'", "''") + ("..." if len(said) > most else "")}'")
         return out
 
 
