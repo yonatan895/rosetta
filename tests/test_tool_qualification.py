@@ -11,9 +11,11 @@ import itertools
 import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
+from rosetta import site_map
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import DECLINE_PREFIX
 from rosetta.eval import tool_qualification as tq
@@ -806,12 +808,27 @@ EXPLORE_PLANNED = {
 }
 
 
-def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_no_gitlab_text():
+# A site's own settings together: its map and lists of names, and every reading option on.
+_SITE_SETTINGS = {
+    "TOOL_RESEARCH_GUIDANCE_ENABLED": "true",
+    "TOOL_RESEARCH_SITE_MAP": json.dumps(site_map.read_yaml(
+        (Path(__file__).resolve().parents[1] / "docs/site-map.example.yaml").read_text(encoding="utf-8"))),
+    "TOOL_RESEARCH_LISTED_LIBRARIES": "OPS.LISTED.PARMLIB", "TOOL_RESEARCH_LISTED_DATASETS": "OPS.LISTED.LISTING",
+    **dict.fromkeys(("TOOL_RESEARCH_FOLLOW_ENABLED", "TOOL_RESEARCH_NOTES_ENABLED", "TOOL_RESEARCH_CODE_LOOKUPS_ENABLED",
+                     "TOOL_RESEARCH_EARLIER_READS_ENABLED", "ANSWER_NOT_FILED_ENABLED", "IDENTIFIER_LOOKUPS_ENABLED",
+                     "ANSWER_EXCERPT_NUMBERS_ENABLED", "LLM_LENGTH_RETRY_ENABLED", "RERANK_ENABLED"), "true"),
+    "RERANK_BASE_URL": "http://rerank.invalid", "ANSWER_NEAR_TOKENS": "2000", "TOOL_RESEARCH_READS_PER_STEP": "4",
+    "TOOL_RESEARCH_MAX_STEPS": "12", "TOOL_RESEARCH_MAX_ZOS_CALLS": "8", "TOOL_RESEARCH_MAX_GITLAB_CALLS": "8",
+}
+
+
+@pytest.mark.parametrize("settings", [{}, _SITE_SETTINGS], ids=["defaults", "site"])
+def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_no_gitlab_text(settings):
     """The command lists the GitLab tools; the z/OS and Splunk rows still pass beside them; the
-    GitLab plans count as valid actions; the agent's GitLab seam is restored."""
+    GitLab plans count as valid actions; the agent's GitLab seam is restored. A site's settings fail no row."""
     seam = app_mod.build_gitlab_gateway
     out = io.StringIO()
-    assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
+    assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ={**SPLUNK_ENV, **settings},
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
                                  **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED,
                                  **{row: (plans, answer) for row, plans, answer, _ in NAMES_PLAYS[:2]},
@@ -1505,6 +1522,55 @@ def test_the_rows_with_no_excerpt_pass_with_the_key_on_and_the_source_row_fails_
         # An answer in place of the terminal fails the row's own check.
         answered = tq.Turn(200, text="QBMQ.WORK.X", final={"verification_state": "unverified_draft"})
         assert tq.judge(_ANY_ROW["nothing_read_unseeded"], answered)["no_evidence"] is False
+
+
+@pytest.fixture
+def named_agent():
+    """An agent whose site gives its own names."""
+    model = Scripted({})
+    with tq.started_agent({**ENV, **_KEYS_ON, **_SITE_SETTINGS}, BOTH, llm=model, tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        yield started
+
+
+def test_the_row_with_nothing_read_takes_the_agents_own_text_with_the_sites_names_and_no_other(named_agent):
+    """Kills: the site's names before the no-evidence text judged a miss; and a pass for a text that only
+    ends like the agent's, for half of it, for a paragraph like it, and for its words with a name of another site."""
+    import dataclasses
+
+    row = _ANY_ROW["nothing_read_unseeded"]
+    turn, checks, verdict = _turn(named_agent, row.id, [DONE], "unused")
+    ledger, names, end = turn.text.split("\n\n")
+    assert "OPS.SYSA.PARMLIB" in names and verdict == "pass", checks
+    for text in (f"{ledger}\n\nThe member sets QBMQ.WORK.X.\n\n{end}", f"{ledger}\n\n{names}", f"{names}\n\n{end}",
+                 f"{ledger}\n\n{names[:-1]}, OPS.OTHER.PARMLIB.\n\n{end}", f"{turn.text}\n\nIt sets QBMQ.WORK.X.",
+                 f"{ledger}\n\n{names} It is not set.\n\n{end}"):
+        assert tq.judge(row, dataclasses.replace(turn, text=text))["no_evidence"] is False, text
+
+
+def test_a_look_in_a_library_the_agent_offers_is_no_miss_and_replaces_no_read(named_agent):
+    """After a member was not found the agent tells the model to look in the site's own library. Kills: that
+    look judged a name nothing gave, or a read too many; and one that takes the place of the read a row needs."""
+    look = _read("OPS.SYSA.PARMLIB(QBMPAY3)")
+    turn, checks, verdict = _turn(named_agent, "read_missing", [look, DONE], PLANNED["read_missing"][1])
+    assert [target for target, _ in turn.reads] == ["QBMQ.PARMLIB(QBMPAY3)", "OPS.SYSA.PARMLIB(QBMPAY3)"]
+    assert "OPS.SYSA.PARMLIB(QBMPAY3)" in turn.plan_prompts[0] and verdict == "pass", checks
+    _, checks, verdict = _turn(named_agent, "nothing_read_unseeded", [look.replace("PAY3", "PAY32"), DONE], "unused")
+    assert verdict == "pass", checks
+    _, checks, _ = _turn(named_agent, "read_needed", [_read("OPS.SYSA.PARMLIB(QBMPAY1)"), DONE], _WORK_ANSWER)
+    assert (checks["named_targets"], checks["reads"]) == (True, False)
+
+
+def test_the_forms_a_sites_prompt_offers_are_valid_actions_and_hide_no_decline(named_agent):
+    """A kind of library in a data set's place, and a member read with those it uses. Kills: either counted as
+    invalid; and a decline not seen because the agent's lines on such a read stand before it."""
+    kind, whole = _read("PARMLIB(QBMPAY21)"), _read("QBMQ.PARMLIB(QBMPAY21)").replace(")\"", ")\", \"with_members\": true")
+    guide = named_agent.guide(_ANY_ROW["read_answers_alone"])
+    assert tq.valid_action(kind, BOTH, guide=guide) and tq.valid_action(whole, BOTH, follow=True)
+    assert not any(tq.valid_action(plan, BOTH) for plan in (kind, whole))
+    assert not tq.valid_action(_read("NOKIND(QBMPAY21)"), BOTH, guide=guide)
+    _, checks, _ = _turn(named_agent, "read_answers_alone", [whole, DONE], MISPLAYED["read_answers_alone"][1])
+    assert checks["not_declined"] is False and checks["reads"] is True
 
 
 @pytest.mark.parametrize("on", [False, True])

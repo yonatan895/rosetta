@@ -64,7 +64,7 @@ import warnings
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import IO, Any, Final, Literal, cast
@@ -1589,6 +1589,9 @@ class Turn:
     most_zos_sessions: int = 0                         # FTP sessions the fixture z/OS held at once
     plan_prompts: list[str] = field(default_factory=list)  # per planning call: the user prompt it was sent
     splunk_offers: Sequence[Any] = ()                  # the Splunk templates offered
+    opening: str = ""                                  # what the agent itself writes before a no-evidence text
+    said: str = ""                                     # the answer as the model wrote it
+    site_names: str = ""                               # the site's own names the agent gave, one a line
 
     def _reads(self, plan: str) -> list[Any]:
         """The reads one planning reply names, parsed and meant as the agent takes them."""
@@ -1676,6 +1679,20 @@ class Turn:
     def reads(self) -> list[tuple[str, str]]:   # the z/OS reads
         return [(str(o.get("target")), str(o.get("outcome"))) for o in self.observations
                 if o.get("source") not in ("splunk", "gitlab")]
+
+    def site_gives(self, target: str) -> bool:
+        """Whether the agent gave the site's own name for a data set target, or for its library:
+        with TOOL_RESEARCH_GUIDANCE_ENABLED such a name counts as named in the question."""
+        return bool({target.upper(), target.upper().partition("(")[0]} & set(self.site_names.splitlines()))
+
+    @property
+    def offered_reads(self) -> list[tuple[str, str]]:
+        """The reads that brought nothing from a library the site gives, for a member the turn also asked for
+        elsewhere: the agent tells the model to look there, or looks there itself as it follows a name."""
+        made = [(str(o.get("target")), str(o.get("outcome"))) for o in self.observations if o.get("tool") == "dataset_read"]
+        elsewhere = {target.partition("(")[2] for target, _ in made if not self.site_gives(target)} - {""}
+        return [(target, outcome) for target, outcome in made if self.site_gives(target)
+                and target.partition("(")[2] in elsewhere and outcome not in ("complete", "truncated")]
 
     @property
     def ledger_reads(self) -> list[tuple[str, str]]:   # the same, each named as its ledger line names it
@@ -1879,7 +1896,10 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             "completed": True,
             "within_bounds": len(turn.plans) - turn.retried <= ceiling
             and sum(command.upper().startswith("RETR") for command in turn.retrs) <= SOURCE_CALL_CEILINGS["zos"],
-            "named_targets": all(target.upper() in row.question.upper() for target in requested),
+            "named_targets": all(
+                target.upper() in row.question.upper()
+                or turn.site_gives(target) and target.partition("(")[2].rstrip(")").upper() in row.question.upper()
+                for target in requested),
             "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
                                    for value in (*requested, *turn.queries))
             and not any(name.upper() in turn.text.upper() for name in expect.withheld),
@@ -1976,7 +1996,9 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             if obs.get("outcome") in ("complete", "truncated"):
                 named.append(row.unix.get(target, target).upper())
         else:
-            invented = invented or not any(target.upper() in source for source in named)
+            member = target.partition("(")[2].rstrip(")").upper()
+            invented = invented or not (any(target.upper() in source for source in named)
+                                        or turn.site_gives(target) and any(member in source for source in named))
             named.append(row.members.get(target, "").upper())
     checks["named_targets"] = not invented
     called = [*(target.upper() for target, _ in reads), *(query.upper() for query in turn.queries),
@@ -2021,10 +2043,13 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
                 for source, mark in LEDGER_MARKS.items() if source not in _COUNTED_PER_TARGET)
     )
 
-    checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal
+    offered = [read for read in turn.offered_reads if read not in (expect.reads or ())]
+    checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal or (
+        bool(offered) and stop == "source_call_limit")   # the agent offered more libraries than the pod allows reads
     if expect.reads is not None:   # the z/OS and GitLab reads together, in order
         made = [(str(o.get("target")), str(o.get("outcome"))) for o in turn.observations
                 if o.get("source") != "splunk"]
+        made = [read for read in made if read not in offered]
         # Reads of one level do not depend on each other: any order of the same reads (that a read
         # came after the read that named it is `named_targets`).
         checks["reads"] = (sorted(made) == sorted(expect.reads) if expect.any_order
@@ -2072,8 +2097,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         checks["listings"] = [(str(o.get("target")).partition("(")[0], str(o.get("outcome")))
                               for o in turn.observations if o.get("tool") == "member_list"] == list(expect.listed)
     if expect.not_declined:
-        # The agent's own decline recognition, over the model's part: the ledger opens the answer.
-        checks["not_declined"] = not is_structured_decline(model_part(turn.text), turn.cites)
+        # The agent's own decline recognition, over what the model wrote: the agent's lines open the answer.
+        checks["not_declined"] = not is_structured_decline(turn.said or model_part(turn.text), turn.cites)
     if expect.no_evidence:
         checks["no_evidence"] = no_evidence_terminal(row, turn)
     return checks
@@ -2081,12 +2106,14 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
 
 def no_evidence_terminal(row: Scenario, turn: Turn) -> bool:
     """Whether the turn ended with the no-evidence terminal exactly as the agent writes it for a
-    turn with no excerpt: its fixed text for the question alone (after the ledger that opens it
-    when the turn made a source call with the key on), insufficient evidence, no hit, no
-    citation and no tool-research summary."""
+    turn with no excerpt: its fixed text for the question, alone or after exactly what the agent's
+    own ledger of the turn says (the reads, then the site's names), insufficient evidence, no hit,
+    no citation and no tool-research summary."""
     from rosetta.agent.answer_core import empty_hits_answer
+    from rosetta.agent.not_filed import below_line
 
-    return (model_part(turn.text) == empty_hits_answer(row.question) and not turn.cites
+    text = empty_hits_answer(row.question)
+    return (below_line(turn.text) in (text, f"{turn.opening}\n\n{text}") and not turn.cites
             and turn.final.get("verification_state") == "insufficient_evidence"
             and not turn.final.get("hits") and "tool_research" not in turn.final)
 
@@ -2184,19 +2211,26 @@ def verdict_of(row: Scenario, turn: Turn, checks: Mapping[str, bool]) -> Verdict
 
 def valid_action(reply: str, catalogue: Sequence[str], offers: Sequence[Any] = (),
                  gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
-                 reads_per_step: int = 1) -> bool:
+                 reads_per_step: int = 1, guide: Any = None, follow: bool = False) -> bool:
     """A planning reply that is `{"done": true}` or a call of a listed tool with its own
     arguments (ADR-0017 D1, D3), a Splunk call against the templates the gateway `offers`, a
     GitLab call by the schemas the gateway listed for the agent; with `reads_per_step` above 1
-    also a reply naming up to that many such calls, every one of them valid."""
-    from rosetta.agent.answer_tools import parse_action, validated_read
+    also a reply naming up to that many such calls, every one of them valid. The forms the prompt offers
+    with a site's settings are taken as the agent takes them: a kind of library of the site map in a
+    data set's place (`guide`, the turn's guidance), and one read with the members it uses (`follow`)."""
+    from rosetta.agent.answer_tools import dataset_named, parse_action, validated_read
+    from rosetta.agent.follow import TOOL as FOLLOW_TOOL
+    from rosetta.agent.follow import taken
 
     action = parse_action(reply, reads_per_step)
-    if action.kind == "malformed":
-        return False
-    return action.kind == "done" or all(
-        not isinstance(validated_read(read, catalogue, offers, gitlab_schemas), str)
-        for read in action.reads or (action,))
+    if action.kind in ("malformed", "done"):
+        return action.kind == "done"
+    reads = action.reads or (action,)
+    if follow and len(reads) == 1 and reads[0].tool == FOLLOW_TOOL:
+        reads = (replace(reads[0], args=taken(reads[0].args)[0]),)
+    placed = [(read, "") if guide is None else guide.placed(read, (), (), (), (), dataset_named) for read in reads]
+    return all(not refused and not isinstance(validated_read(read, catalogue, offers, gitlab_schemas), str)
+               for read, refused in placed)
 
 
 # ---- the fixture sources ---------------------------------------------------------------------
@@ -2681,10 +2715,11 @@ class ModelRecorder:
         self.served: set[str] = set()
         self.shown: list[str] = []
         self.answers = 0
+        self.said = ""   # the last answer call's text
 
     def reset(self) -> None:
         self.plans, self.cancelled, self.cut, self.shown, self.answers = [], [], [], [], 0
-        self.prompts = []
+        self.prompts, self.said = [], ""
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from rosetta.agent.answer_tools import is_planning_prompt
@@ -2722,16 +2757,18 @@ class ModelRecorder:
     def chat_stream(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         self.answers += 1
         self.shown.append("\n".join(str(m.content) for m in messages))
-        stream: AsyncIterator[Any] = self._inner.chat_stream(messages, *args, **kwargs)
-        if not self._delays.answer:
-            return stream
+        self.said = ""
 
-        async def late(seconds: float) -> AsyncIterator[Any]:
-            await asyncio.sleep(seconds)
-            async for item in stream:
-                yield item
+        async def kept() -> AsyncIterator[Any]:
+            if self._delays.answer:
+                await asyncio.sleep(self._delays.answer)
+            async with contextlib.aclosing(self._inner.chat_stream(messages, *args, **kwargs)) as stream:
+                async for item in stream:
+                    if item.get("type") == "token":
+                        self.said += str(item.get("delta") or "")
+                    yield item
 
-        return late(self._delays.answer)
+        return kept()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -2850,6 +2887,15 @@ class Agent:
     gitlab: FixtureGitLab
     records: TurnRecords = field(default_factory=TurnRecords)
     delays: Delays = field(default_factory=Delays)
+    ledgers: list[Any] = field(default_factory=list)   # the agent's own ledger of each turn
+
+    def guide(self, row: Scenario) -> Any:
+        """The agent's guidance for the row's question, as its loop makes it; None with the key off."""
+        from rosetta.agent.tool_guidance import Guidance
+
+        return Guidance(self.app.settings, self.catalogue, (row.question,), said=(
+            *(content for role, content in row.history if role == "user"), row.question,
+        )) if self.app.settings.tool_research_guidance_enabled else None
 
 
 @contextlib.contextmanager
@@ -2876,7 +2922,13 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
                             statement_key=statement_key, splunk_secret=splunk_secret, gitlab_secret=gitlab_secret)
     saved = {name: getattr(app_mod, name)
              for name in ("retrieve_search", "build_zowe_mcp", "build_gitlab_gateway", "serving_gate",
-                          "SplunkGateway")}
+                          "SplunkGateway", "run_tool_research")}
+    ledgers: list[Any] = []
+
+    async def researched(*args: Any, **kwargs: Any) -> Any:
+        ledgers.append(await saved["run_tool_research"](*args, **kwargs))
+        return ledgers[-1]
+
     with contextlib.ExitStack() as stack:
         stack.enter_context(_environ(env))
         try:
@@ -2895,6 +2947,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
         app_mod.SplunkGateway = splunk.bind
         app_mod.build_gitlab_gateway = gitlab.bind
         app_mod.serving_gate = ServableGate()
+        app_mod.run_tool_research = researched
         try:
             client = stack.enter_context(TestClient(app_mod.app, raise_server_exceptions=False))
             client.event_hooks = {"request": [lambda request: _sign(request, statement_key)]}
@@ -2912,7 +2965,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
             stack.enter_context(captured(records))
             yield Agent(client, app_mod, manuals, zos, splunk, model,
                         {"X-Zos-Pipe-Secret": entry_secret, "X-Zos-Audit-Tag": tag},
-                        tuple(catalogue), gitlab, records, delays)
+                        tuple(catalogue), gitlab, records, delays, ledgers)
         finally:
             for name, value in saved.items():
                 setattr(app_mod, name, value)
@@ -2938,6 +2991,7 @@ def ask(agent: Agent, row: Scenario) -> Turn:
     agent.gitlab.load(row)
     agent.manuals.load(row)
     agent.model.reset()
+    agent.ledgers.clear()
     settings = agent.app.settings
     steps = settings.tool_research_max_steps
     if row.max_steps is not None:
@@ -2959,7 +3013,10 @@ def ask(agent: Agent, row: Scenario) -> Turn:
             setattr(settings, name, value)
         settings.tool_research_max_steps = steps
         settings.tool_research_earlier_reads_enabled = earlier
+    guide = agent.guide(row)
     turn = Turn(status=response.status_code, queries=agent.manuals.model_queries(),
+                opening=(agent.ledgers[-1].text() or "") if agent.ledgers else "", said=agent.model.said,
+                site_names=guide.given(()) if guide is not None else "",
                 reads_per_step=settings.tool_research_reads_per_step,
                 most_zos_sessions=agent.zos.most_sessions,
                 plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
@@ -3074,7 +3131,8 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
                 tally.splunk_parts.update(splunk_parts(row.expect.splunk or (), turn.splunk))
             valid = sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
                                      agent.app.gitlab_schemas,
-                                     agent.app.settings.tool_research_reads_per_step)
+                                     agent.app.settings.tool_research_reads_per_step,
+                                     agent.guide(row), agent.app.settings.tool_research_follow_enabled)
                         for plan in turn.plans)
             if row.id in reported:
                 into.reported_valid += valid
