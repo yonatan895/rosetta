@@ -23,7 +23,7 @@ from rosetta.site_map import Refused, load
 from tests.load_modules import ebcdic, enterprise_cobol, load_module
 from tests.mock_zos_backend import MockZosBackend
 from tests.program_objects import program_object
-from tests.test_program_reader import READS
+from tests.test_program_reader import READS, _drawing, _set_aside
 
 JCL, PROC, LOAD, MORE, SOURCE, OLD = "QTST.JCL", "QTST.PROC", "QTST.LOAD", "QTST.MORE.LOAD", "QTST.COBOL", "QTST.OLD.COBOL"
 LINK, GONE = "QTST.LINK.LOAD", "QTST.GONE"  # the second one z/OS does not give
@@ -60,6 +60,7 @@ class Site(MockZosBackend):
             content[full] = text
         super().__init__(datasets=content, attributes={name: PROGRAMS if name.endswith("LOAD") else TEXT for name in (JCL, PROC, LOAD, MORE, LINK, SOURCE, OLD)}, **more)
         self.held, self.cut, self.truncated = held, cut, False
+        self.chart: Any = None
 
     def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         super().list_members(library, prefix) if library in self._listings else self.calls.append(("list_members", library, prefix))
@@ -77,7 +78,10 @@ def step(members: dict[str, Any], name: str = "RUN", site: dict[str, Any] | None
     assert reply is not None
     assert not reply["result"]["isError"], reply
     there.truncated = reply["result"]["structuredContent"]["truncated"]
-    return reply["result"]["content"][0]["text"].split("\n")[1:-1], there
+    lines = reply["result"]["content"][0]["text"].split("\n")[1:-1]
+    there.chart = _set_aside(reply["result"], whole=not any(" ".join(line.split()[-2:]) in ("not followed", "not found") or line.startswith("Not worked out") for line in lines)
+                             and " It is not certain that " not in lines[0])
+    return lines, there
 
 
 def part(lines: list[str], title: str) -> list[str]:
@@ -716,6 +720,25 @@ def test_a_map_of_which_all_is_known_is_whole() -> None:
     assert part(lines, "Not resolved:") == ["- nothing that was looked for"] and not there.truncated
     lines, there = step(members, max_bytes=2048)
     assert lines[-1] == step_map.CUT and there.truncated
+
+
+def test_the_chart_of_a_step_has_its_programs_and_what_could_not_be_followed() -> None:
+    """One step is drawn; a list of steps has no chart. A source that was not found is no call, and a doubt about the step is one about each arrow."""
+    members = {f"{JCL}(JOB)": f"{ONE}//SQL EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n %QTSTX\n CALL 'QTST.LOAD(QTSTD)'\n", f"{LOAD}(QTSTA)": program("QTSTA", "QTSTB"),
+               f"{LOAD}(QTSTB)": program("QTSTB"), f"{LOAD}(QTSTD)": program("QTSTD", "GONE")}
+    made = step(members)[1].chart
+    assert _drawing(made) == ({"step RUN, QTST.JCL(JOB)": "start", "QTSTA": "program", "QTSTB": "program", "name not known": "red"},
+                              ["step RUN, QTST.JCL(JOB) --> EXEC PGM QTSTA", "QTSTA --> QTSTB", "QTSTB -.-> ? name not known"])
+    assert made.title == "step RUN of QTST.JCL(JOB)" and "no source member" not in made.head
+    made = step(members, "SQL")[1].chart
+    boxes, arrows = _drawing(made)
+    assert boxes["GONE, not found"] == "red" and "QTSTD --> GONE, not found" in arrows and "GONE (CALL in QTSTD)" in made.head and any(kind == "red" and "QTSTX" in name for name, kind in boxes.items())
+    assert step(members, "")[1].chart is None
+    whole = {f"{JCL}(JOB)": ONE, f"{LOAD}(QTSTA)": program("QTSTA", "QTSTC"), f"{LOAD}(QTSTC)": load_module({"QTSTC": bytes.fromhex("07FE0000")})}
+    assert step(whole)[1].chart.lacks == ""
+    doubted = step({**whole, f"{JCL}(JOB)": "//CALC EXEC MONTHLY,PARMDD=CARD\n", f"{PROC}(MONTHLY)": f"//MONTHLY PROC\n{ONE}"})[1].chart
+    assert _drawing(doubted)[1] == ["step CALC.RUN, QTST.JCL(JOB) -.-> EXEC PGM ? QTSTA", "QTSTA -.-> ? QTSTC"]
+    assert f"- {step_map.IN_DOUBT}: for which steps PARMDD holds" in doubted.head
 
 
 def test_the_connector_does_not_load_the_agent_with_its_search() -> None:

@@ -3,6 +3,8 @@
 - **Status:** proposed 2026-12-27, with the texts for the model and the limits; the direction was accepted that day. Built and off. It amends
   [ADR-0012](0012-zos-dataset-read-pilot.md) D1 and uses the process and the rules of [ADR-0030](0030-program-reader.md). **No real z/OS system has answered it;** stand-ins did.
   Amended 2026-12-28 (decided by the coordinator under the maintainer's delegation): it can start at a step of a job (decision 7), and a transfer that failed closes only its library (decision 3).
+- **Amended 2026-12-30:** a map is also drawn (decision 8). The maintainer: "I would like to auto-generate mermaid charts for code exploration tasks", and after a trial, asked
+  whether to build it for job steps and program calls, shown automatically with every call map: "Yes, build it". The rules of decision 8 are proposed.
 - **Context:** A program that failed, or that must be understood, calls others. With `zos_program_text` the model reads them one by one, a step of its turn and a session for each,
   and nobody sees who calls whom.
 - **Decision:** One more read-only operation, `zos_program_map`, starts at one load module, reads those that it calls and those that these call, and returns who calls whom, with
@@ -50,8 +52,16 @@
      use up the 20 programs. This refuses nobody a program: the reader opens each one that is asked for.
    - **A source is found by its name,** of the section or of the program. Its dates say at most "fits, not proven", for a copy keeps an old date.
    - **What was not resolved** stands with its reason in front of the long tables, because a model can be shown the beginning of a long text only.
+8. **A map is also drawn,** from what the connector holds of it, not from its text, and by no model. The text stays as it is, and the prompts too. The chart travels as the complete text of a
+   program does (ADR-0030, decision 11): the turn takes it out of the read before a prompt, log, trace or record can see it, and the docs Pipe shows it folded and never sends it back.
+   - **Each arrow is a call that was found:** solid where the map is certain, dashed with `?` where it is not. A program that was not found or not read, or whose name is not known, is red.
+   - **One place decides whether it shows everything.** If not, a frame "NOT COMPLETE" stands around it with the reasons. A map that says nothing about itself counts as not complete.
+   - **At most 25 boxes,** for more cannot be read: the deepest level of calls that fits as a whole. What is left out is counted, with the program to ask for next.
+   - **A name from z/OS becomes a label only through a closed list of characters;** a sign stands for each other one. The agent takes a chart only if each of its lines has a form that the
+     connector writes, so nothing in a program or in JCL becomes a link, a command or a line of its own.
+   - **Who gets one:** the answer in a chat and that of an investigation. A goal and the coding loop have no reader beside them, and get the text alone.
 
-*Refused:* a stored map of the whole site (it would be old, and shared between people with different rights); reading in several sessions at once (the site's limit of sessions is for
+*Refused:* a chart written by a model (nobody could tell which arrow it made up); a setting (the text is there without it); a stored map of the whole site (it would be old, and shared between people with different rights); reading in several sessions at once (the site's limit of sessions is for
 everybody); a list of libraries of ours; a tool of its own for a step (two tools for one question, and a longer prompt).
 
 ## Consequences
