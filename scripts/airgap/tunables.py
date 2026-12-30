@@ -832,6 +832,14 @@ TUNABLES: tuple[Tunable, ...] = (
             acts_with=_LIVE_TOOLS, lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on, after ANSWER_OBSERVATION_EVIDENCE_ENABLED graduates",
             review_by="2027-02-01"),
+    # What only a live read showed, looked up in the manuals (docs/agent.md#codes-read).
+    Tunable("TOOL_RESEARCH_CODE_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
+            "After the live reads of a tool-research turn, up to four message and abend codes that stand beside a "
+            "failure in them, and whose entry no excerpt holds yet, are looked up in the manuals by code; their entries "
+            "stand behind the excerpts of the turn (docs/deploy.md#codes-read).",
+            acts_with=_LIVE_TOOLS, lifecycle="rollout",
+            exit_evidence="the failed-job questions asked with it on and off, read blind, and the seconds that it adds",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
             "Rows of one member_list result (newest changed first) or dataset_list result (by name) a tool-research "
             "planning call sees.",

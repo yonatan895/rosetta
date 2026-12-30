@@ -167,6 +167,8 @@ class AnswerCoreInput:
     tool_ledger: ToolLedger | None = None
     # The turn's identifier lookups (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
+    # Codes that only a live read showed and that were looked up: a long excerpt is cut around their entries.
+    entries_asked: tuple[str, ...] = ()
     # Which identifiers of the question no indexed text holds (ANSWER_NOT_FILED_ENABLED), and the
     # text the model reads first about them; None and empty when nothing is proved absent.
     not_filed: not_filed.NotFiled | None = None
@@ -883,6 +885,8 @@ async def _prepare_prompt(
                 extra["earlier_readings"] = input_data.earlier_readings
             if input_data.plain_chat:
                 extra["plain"] = True
+            if input_data.entries_asked:
+                extra["entries_asked"] = input_data.entries_asked
             return await asyncio.to_thread(
                 build_chat_fn,
                 input_data.messages,

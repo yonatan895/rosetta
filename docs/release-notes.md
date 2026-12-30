@@ -5019,3 +5019,10 @@ Nothing is removed from the extension surface.
 - The list of reads no longer calls the C of a program complete when [no C was made](agent.md#decompiler). You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 The codes of a live read are looked up, as a setting
+
+- `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED` (off): after the live reads the message and abend codes beside a failure are looked up in the manuals, so that
+  the answer can explain and cite them ([setting](deploy.md#codes-read)). Without it nothing changes.
+
+Nothing is removed from the extension surface.
