@@ -2569,7 +2569,7 @@ The gateway accepts connections from the agent only, and connects only to DNS an
    Repeat until it is right and fast.
 5. Add it to `backend.templates`, check the whole file the same way and deploy. Then ask a question that needs it.
 
-`offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all members of `SPLUNK_TOOL_GROUPS` may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent reads templates at its start, so restart it after the
+`offer_to_agent` gives it to [the agent](team-tools.md#splunk-agent-templates) too: mark only templates whose every result all members of `SPLUNK_TOOL_GROUPS` may read. `default_earliest`, for example `-4h`, is the start that most questions need, and the agent's planner is told it: the shorter the range, the faster the search. The agent, and `rag-goals` with goals on, read templates at their start, so restart them after the
 gateway is ready; [its log](team-tools.md#splunk-agent-templates) names those that it could not use. For counts over a long time, a [counting template](team-tools.md#splunk-counting-templates) is faster.
 
 <a id="gitlab-gateway-deploy"></a>

@@ -147,7 +147,8 @@ def test_a_round_of_an_investigation_looks_up_none(looking, monkeypatch):
 
 def test_without_time_before_the_answer_reserve_the_answer_is_written_without_the_entries(looking, monkeypatch):
     async def slow(*_, **__):
-        await asyncio.sleep(5)
+        await asyncio.sleep(1)
+        return [agent_hit(chunk_id="late")]
 
     monkeypatch.setattr(resources, "identifier_lookup", slow)
     monkeypatch.setattr(app_mod, "time_before_reserve", lambda *_: 0.05)
