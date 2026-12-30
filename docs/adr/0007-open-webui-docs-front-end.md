@@ -95,6 +95,8 @@ Route of the cluster cannot block that, because it compares the path before it i
   on purpose, never by default.
 - Users get the repository's `/` commands and cannot make their own (2026-11-16). Commands are written only from inside
   the pod, and an admin's API key opens nothing but Functions and commands.
+- Accepted 2026-12-30, beginning with step 4 of [ADR-0036](0036-site-tools.md): an author's API key may send drafts of a site's tool as chat
+  messages, and nothing else.
 
 ### R3. Identity
 
