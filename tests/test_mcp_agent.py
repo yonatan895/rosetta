@@ -481,21 +481,21 @@ def test_dead_bridge_is_warn_only_and_never_blocks_agent_startup(monkeypatch, ca
     assert "127.0.0.1" not in warning
 
 
-@pytest.mark.parametrize(("mode", "bridge_up", "catalogue", "lists", "reasons"), [
+@pytest.mark.parametrize(("mode", "bridge_up", "catalogue", "lists", "late"), [
     (True, True, ("dataset_read",), 2, [None]),
-    (True, False, (), 2, ["bridge_tools_unreadable"]),  # and a line on the failure itself
+    (True, False, (), 2, [["zos"]]),  # and a line on the failure itself
     (False, True, (), 1, []),
 ], ids=["on", "on-bridge-dead", "off"])
 def test_tool_research_catalogue_is_set_by_the_real_lifespan(
-        monkeypatch, capsys, mode, bridge_up, catalogue, lists, reasons) -> None:
-    """ADR-0017 D3: fixed at start from the bridge's own tools/list; a dead bridge refuses the
-    mode and never the start; with the mode off nothing is listed or logged."""
+        monkeypatch, capsys, mode, bridge_up, catalogue, lists, late) -> None:
+    """ADR-0017 D3: from the bridge's own tools/list; a dead bridge takes its tools away and
+    never the start; with the mode off nothing is listed or logged."""
     listed: list[int] = []
 
     def list_tools(self) -> list[str]:
         listed.append(1)
         if not bridge_up:
-            raise ZoweMCPError("upstream_error", "live state request failed")
+            raise ZoweMCPError("upstream_error", "live state request failed", away=True)
         return ["dataset_read"]
 
     found, counted, log = _started(monkeypatch, capsys, list_tools, **(_RESEARCH if mode else {}))
@@ -503,10 +503,76 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     assert (found, counted) == (catalogue, mode)
     # The start-up check lists once; the mode adds one list and its own count-only lines.
     lines = [line for line in log if "tool_research_catalogue" in line]
-    assert len(listed) == lists and len(lines) == len(reasons) + (not bridge_up)
+    assert len(listed) == lists and len(lines) == len(late) + (not bridge_up)
     assert not any("127.0.0.1" in line or "dataset_read" in line for line in lines)
-    # A dead bridge empties the catalogue, and the line names that reason.
-    assert [json.loads(line[line.index("{"):]).get("reason") for line in lines if '"tools"' in line] == reasons
+    # The line names the source of a dead bridge.
+    assert [json.loads(line[line.index("{"):]).get("late") for line in lines if '"tools"' in line] == late
+
+
+@contextlib.contextmanager
+def _served(app, port: int):
+    """`app` behind a real port, for as long as this is open."""
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    try:
+        yield
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+@pytest.mark.parametrize("process", ["agent", "goals"])
+def test_a_gateway_that_starts_after_the_process_is_offered_without_a_restart(monkeypatch, tmp_path, process) -> None:
+    """The real start of either process against a port where nobody listens yet, then the real GitLab gateway on it. Once its list is
+    there, the gateway may go: its tools stay, and a read of them fails with its reason."""
+    from fastapi.testclient import TestClient
+
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import live_reads
+    from rosetta.config import load_settings
+    from rosetta.gateways import gitlab
+    from rosetta.goals import service
+    from tests.test_gateway_gitlab import AGENT_SECRET, FakeGitLab
+    from tests.test_gateway_gitlab import _env as gateway_env
+
+    monkeypatch.setattr(live_reads, "FIRST_PAUSE_S", 0.05, raising=False)
+    monkeypatch.setattr(live_reads, "LONGEST_PAUSE_S", 0.05, raising=False)
+    monkeypatch.setattr(HttpZoweMCP, "list_tools", lambda self: ["dataset_read"])
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    set_agent_env(monkeypatch, **DEAD_BRIDGE, **{
+        **_RESEARCH, "TOOL_RESEARCH_TOOLS": "read_file,dataset_read", "TOOL_RESEARCH_GITLAB_SECRET": AGENT_SECRET,
+        "TOOL_RESEARCH_GITLAB_URL": f"http://127.0.0.1:{port}"})
+    gateway = gitlab.build_gateway(gateway_env(tmp_path), transport=FakeGitLab().transport()).app
+
+    async def check(offered) -> None:
+        async def until(wanted: tuple[str, ...]) -> None:
+            async with asyncio.timeout(4):
+                while offered()[0] != wanted:
+                    await asyncio.sleep(0.01)
+
+        assert offered() == (("dataset_read",), None)
+        with _served(gateway, port):
+            await until(("read_file", "dataset_read"))
+        await asyncio.sleep(0.2)
+        assert offered()[0] == ("read_file", "dataset_read") and "file_path" in offered()[1]["read_file"]["properties"]
+
+    if process == "agent":
+        monkeypatch.setattr(app_mod, "tool_catalogue", ())
+        with TestClient(app_mod.app):
+            asyncio.run(check(lambda: (app_mod.tool_catalogue, app_mod.gitlab_schemas)))
+        return
+
+    async def goals() -> None:
+        async with httpx2.AsyncClient() as client, service.reading(load_settings(), client) as sources:
+            await check(lambda: (sources.catalogue, sources.clients.schemas))
+
+    asyncio.run(goals())
 
 
 @pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [

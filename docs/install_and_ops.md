@@ -1393,9 +1393,8 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   goes on with `built under other extraction rules`, take the other upgrade. Validate changes nothing.
 - **After the deploy** the last line of `prove.sh` is `PROVED`, or the release is not accepted. While pods are still being
   replaced it says `NOT PROVED`: wait and run it again. Then do step 6.
-- **With Splunk, GitLab or z/OS tools on,** restart the agent when their pods are Ready, and before `prove.sh`:
-  `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`. It reads their tool lists only when it starts, which may have been before a
-  gateway answered. Then nobody gets a live tool, and check g of `prove.sh` stops.
+- **With Splunk, GitLab or z/OS tools on,** nothing needs a restart. The agent offers the tools of each source within a minute after its
+  pod is Ready. If check g of `prove.sh` names a source that is late, wait two minutes and run it again.
 - `sh scripts/airgap/apply.sh` can take the place of the deploy and the proof: it shows what will change and asks first
   ([one command](deploy.md#one-command)).
 - Each of these commands can be repeated. **The way back** is step 4.
@@ -1451,12 +1450,9 @@ Afterwards, with B serving:
 1. Remove `INGEST_REINGEST` from `airgap.env`. To embed everything again on purpose later, run one ordinary ingest first and then
    one with the key.
 2. Run `sh scripts/airgap/prove.sh` and do step 6.
-3. With Splunk, GitLab or z/OS tools on: when their gateways are Ready, run
-   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`, because the agent reads their tool lists only when it starts. Its log
-   line `tool_research_catalogue` must have `tools` equal to `listed`.
-4. Never run A's ingest again. It copies B's index before it refuses, and blocks B's next ingest until you
+3. Never run A's ingest again. It copies B's index before it refuses, and blocks B's next ingest until you
    [remove the copy](#remove-an-unpublished-build).
-5. A's index stays: it alone is the way back. A snapshot of it for each run that reached the switch stays too, unless
+4. A's index stays: it alone is the way back. A snapshot of it for each run that reached the switch stays too, unless
    [`INGEST_DROP_OLD_SNAPSHOTS`](deploy.md#drop-old-snapshots) is on, but nothing needs it. Both can go when a later index has
    replaced B's ([retire and delete](#retire-and-delete)).
 
@@ -1505,9 +1501,14 @@ version of its state file, every ingest of A stops with `unrecognized publish st
 from A's workspace, with A's own `airgap.env`, `sh scripts/tools/run-task.sh airgap:deploy`. A deploy never moves data back and
 never changes a volume. When B built its own index, use all of [going back](#going-back).
 
+<a id="restart-after-going-back"></a>**With live tools on, restart the agent after going back,** by either way, once the pods of the sources are Ready:
+`oc -n "$NAMESPACE" rollout restart deploy/rag-agent`. This holds for a release that does not ask
+[late sources](agent.md#what-a-turn-is-offered) again: it reads the tool lists only when it starts, and offers no live tool when one source
+did not answer then.
+
 With goals on, the deploy and `prove.sh` of an earlier release can end with `internal: no verified digest for goals` (the task
 says exit 201). That is a fault of their last check: everything is applied, and A serves. Look that every pod is Ready, ask a
-question, and [restart the agent](#upgrade-without-reingest) when live tools are on.
+question, and [restart the agent](#restart-after-going-back) when live tools are on.
 
 <a id="recover-data"></a>**5. Data is damaged or lost.** Write down when the downtime began.
 

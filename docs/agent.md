@@ -126,6 +126,7 @@ With this setting the second search uses the latest of the last five user messag
 | `representation` | `compatible`, `record_only_drift` and `empty` are ready, everything else is not |
 | `rerank` | `null` when off; `false` changes nothing else, because a search then keeps its own order |
 | `models` | with [several models](#served-models): what the endpoint lists; a report only |
+| `live_tools` | with [tool research](#what-a-turn-is-offered) on: how many tools the pod offers (`tools`) of those listed (`listed`), and why not all (`late`, `reason`); a report only |
 | `serving_warning` | the served index was [disposed of](#serving-contract) and still serves; a report only |
 
 - An empty index is ready on purpose: the first ingest waits for the agent. The reasoning model is not checked, because search works
@@ -1367,7 +1368,8 @@ This section says what the three entries in the model list of Open WebUI do. The
 
 **Live sources** need no switch in the chat. With tool research on, the agent may read them when all of this is true, and answers from the
 manuals otherwise, without a word about it. One case is told: a user whose groups allow a source asks for live state, and the agent
-[has no tool of it](#what-a-turn-is-offered). A line in front then says that the live tools are not available at the moment.
+[has no list of its tools yet](#what-a-turn-is-offered). A line then names the source and says that the answer was made without it; it
+follows the list of reads where there is one.
 
 1. The request comes from the Pipe (secret and audit tag) and is a stream.
 2. The [groups of the user](#tool-groups) allow at least one live source.
@@ -1503,19 +1505,23 @@ At an [answer level](#answer-levels) the agent decides, and never refuses the tu
 
 ### What a turn is offered
 
-At start-up the agent offers every listed tool, or none when one of them cannot work. With none, tool research stays off until the agent is started again, and the log line `tool_research_catalogue` (`tools`, `listed`) gives a `reason`:
+The agent asks each source of a listed tool for its tools when it starts. The log line `tool_research_catalogue` says how many it offers (`tools`) of how many (`listed`), and `/healthz` shows the same as `live_tools`. The worker of the [goals](#goals) does the same for itself.
+
+**Late.** A source that cannot be reached, gives no answer in time, answers with a fault of its own (HTTP 5xx) or lists nothing stands in `late`. Its tools are missing, and those of the others are offered. It is asked again after 5 seconds, then after pauses that double up to a minute, until it answers. Then its tools are offered without a restart, from the next question on, and the line comes again; the tries leave none. A source that goes away later keeps its tools, and a read of it says why it failed.
+
+**Wrong.** Everything else needs a correction. No tool is offered, nobody is asked again until the agent is restarted, and the line gives a `reason`. It is the same for a source that was late first:
 
 | `reason` | What is wrong |
 |---|---|
-| `bridge_tools_unreadable` | the z/OS bridge gave no list of its tools |
+| `bridge_tools_unreadable` | the z/OS bridge refuses the agent's token, or its address belongs to something else |
 | `zos_tool_not_registered` | the bridge does not have a listed tool |
-| `no_splunk_template` | the Splunk gateway lists no template for the agent, or gave no list |
+| `no_splunk_template` | the Splunk gateway lists no template for the agent, or refuses it as above |
 | `no_splunk_catalogue` | `splunk_explore` is listed, but the Splunk gateway has no catalogue |
-| `gitlab_tool_not_listed` | the GitLab gateway does not list a tool for the agent, or gave no list |
+| `gitlab_tool_not_listed` | the GitLab gateway does not list a tool for the agent, or refuses it as above |
 
-When a gateway gave no list, a line `tool_research_splunk` or `tool_research_gitlab` has the `error` code.
+For a source without a list, a line `tool_research_splunk`, `tool_research_gitlab` or, for z/OS, a second `tool_research_catalogue` has the `error` code: `unauthorized` is a refused token, `no_tools` an empty list.
 
-A turn may get fewer tools, never others: those its model may use, of the sources that [the user's groups](#tool-groups) permit, and z/OS tools only while z/OS reads are on. The groups are asked again before each call.
+A turn keeps the tools that it began with. It may get fewer, never others: those its model may use, of the sources that [the user's groups](#tool-groups) permit, and z/OS tools only while z/OS reads are on. The groups are asked again before each call.
 
 ### How a turn runs
 

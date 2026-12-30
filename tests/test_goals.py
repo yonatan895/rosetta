@@ -26,7 +26,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent.live_reads import LiveClients
+from rosetta.agent.live_reads import LiveClients, LiveTools
 from rosetta.agent.tool_guidance import Guidance
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.agent.zowe_mcp import ZoweMCPError
@@ -47,6 +47,7 @@ from rosetta.goals.place import Language, Place, Seen, Spoken, evidence_of
 from rosetta.goals.reads import Reads, first_look
 from rosetta.goals.refused import Statement, refused
 from rosetta.goals.rests import read_texts, with_source
+from rosetta.goals.service import create_app
 from rosetta.goals.worker import AGAIN_S, DAY_S
 from rosetta.zos_names import bare
 from tests.helpers_goals import (
@@ -1254,15 +1255,30 @@ def test_without_its_key_nothing_is_kept_and_no_word_of_it_is_said(tmp_path: Pat
 
 
 def test_a_gateway_that_starts_later_than_the_worker_is_asked_again(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, Script(line(text="No.")), **zos(lambda: ""), tool_research_enabled=True, tool_research_tools="dataset_read",
-              request_deadline_s=1200)
-    offers = [(rig.sources.clients, ("dataset_read",)), (LiveClients(), ())]
+    """Its list comes while the second turn is under way: that turn goes on with what it began with, and the third one has the tool. That one
+    reads with it, though all tools go meanwhile."""
+    def no() -> dict[str, Any]:
+        if len(rig.model.offered) == 4:
+            rig.sources.offer(LiveTools(there, ("dataset_read",)))
+        if len(rig.model.offered) == 7:
+            rig.sources.offer(LiveTools(LiveClients(), reason="zos_tool_not_registered"))
+            return line(call("dataset_read", {"dataset": "SITE.NAMES"}))
+        return line(text="No.")
 
-    async def listed() -> tuple[LiveClients, tuple[str, ...]]:
-        return offers.pop()
-    rig.sources.catalogue, rig.sources.listed = (), listed
+    rig = Rig(tmp_path, Script(no), **zos(lambda: "WHAT IT HOLDS"), tool_research_enabled=True, tool_research_tools="dataset_read", request_deadline_s=1200)
+    there = rig.sources.clients
+    rig.sources.offer(LiveTools(there, late=("zos",)))
+    app = create_app(rig.working, "t")  # type: ignore[arg-type]
+    app.state.worker, app.state.tasks = rig.worker, []
+
+    async def health() -> object:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://goals") as client:
+            return (await client.get("/healthz")).json()
+
+    assert asyncio.run(health()) == {"status": "ok", "live_tools": {"tools": 0, "listed": 1, "late": ["zos"]}}
     rig.play(new, steer("And now?"), steer("And then?"))
-    assert ["dataset_read" in sent for sent in rig.model.offered] == [False] * 3 + [True] * 6 and offers == []
+    offered = ["dataset_read" in sent for sent in rig.model.offered]
+    assert offered[:6] == [False] * 6 and all(offered[6:]) and "WHAT IT HOLDS" in rig.model.sent[-1]
 
 
 def test_what_is_sent_twice_is_taken_once(tmp_path: Path) -> None:

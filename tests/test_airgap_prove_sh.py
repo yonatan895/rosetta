@@ -255,7 +255,7 @@ case "$*" in
   *'exec -i pod/'*' -c agent -- python3 -')
     # The program itself is asked in tests/test_chat_api.py, against the agent.
     pod=${*#*exec -i pod/}
-    grep -q tool_research_stream_only && [ "${NO_LIVE_TOOLS:-}" != "${pod%% *}" ] || { echo 'nobody gets a live tool' >&2; exit 1; } ;;
+    grep -q live_tools && [ "${NO_LIVE_TOOLS:-}" != "${pod%% *}" ] || { echo 'nobody gets a live tool' >&2; exit 1; } ;;
   *'get secret openobserve-credentials '*)
     printf 'dGVzdA==' ;;
   *trace_arrival*)
@@ -762,7 +762,7 @@ def _a_smoke_that_did_not_search_is_not_proved(site: Site) -> None:
 
 
 def _an_agent_pod_without_its_live_tools_is_not_proved(site: Site) -> None:
-    """All is Ready and the images are right: one of three pods started before a source answered."""
+    """All is Ready and the images are right: one of three pods has not the tools of every source."""
     site.listing(rollout(replicas=3))
     asked = "-c agent -- python3 -"
     on = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "read_file", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}

@@ -18,8 +18,8 @@
 #      again and must be the same pods, still the only ones and Ready, and the others Ready;
 #   f. with Open WebUI on, the first request of a sign-in, from its pod (signin_check.py): it reads the
 #      identity provider's public discovery page and signs in nowhere;
-#   g. with live tools switched on, whether each agent pod offers them (live_tools_check.py): it
-#      read the lists of its sources when it started, perhaps before one of them answered.
+#   g. with live tools switched on, whether each agent pod, and the worker of the goals, offers all of
+#      them (live_tools_check.py): a source that gives no list yet takes its tools away until it does.
 # It writes nothing to the cluster, the registry or this checkout. Its last line is the verdict:
 # "PROVED <commit> <release identity> code=<tree hash>" after the receipt (hashes, counts and
 # durations, then what was not checked and what is left to a person), or "NOT PROVED: stopped at

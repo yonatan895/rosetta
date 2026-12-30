@@ -5,19 +5,22 @@ The agent and the worker of the goals (ADR-0029) read through this module, so th
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Final
 
 from rosetta.agent.answer_tools import SOURCE_TOOLS, start_catalogue_with_reason, to_its_end
 from rosetta.agent.follow import for_step
-from rosetta.agent.gitlab_gateway import GitLabGateway, GitLabToolError
+from rosetta.agent.gateway_client import GatewayCallError
+from rosetta.agent.gitlab_gateway import GitLabGateway
 from rosetta.agent.gitlab_gateway import read as gitlab_read
 from rosetta.agent.live_state import ZosObservation, audit_call, read_named
 from rosetta.agent.source_result import SourceRead
-from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
+from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
     MAX_ROWS,
@@ -29,6 +32,7 @@ from rosetta.agent.splunk_tool import (
     read_listing,
 )
 from rosetta.agent.tools import TOOLS, Observation
+from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.config import Settings
 from rosetta.logs import error_type, json_log
 from rosetta.ports import ZoweMCP
@@ -41,64 +45,139 @@ log = logging.getLogger("agent")
 NOT_OFFERED_NAMED: Final = 20
 
 
+# The pauses before a source that is late is asked again: the first, then twice as long each time, up to the longest.
+FIRST_PAUSE_S, LONGEST_PAUSE_S = 5.0, 60.0
+
+
 @dataclass(frozen=True, slots=True)
 class LiveClients:
-    """The clients of this process, and what their gateways listed for it when it started."""
+    """The clients of this process, and what their sources listed for it."""
 
     zowe: ZoweMCP | None = None
     splunk: SplunkGateway | None = None
     offers: tuple[SplunkOffer, ...] = ()
     gitlab: GitLabGateway | None = None
     schemas: Mapping[str, Mapping[str, Any]] | None = None
+    registered: tuple[str, ...] | None = None  # the z/OS tools
 
 
-def start_tool_catalogue(
-    settings: Settings, bridge: ZoweMCP | None, offers: Sequence[SplunkOffer] | None = None,
-    schemas: Mapping[str, Mapping[str, Any]] | None = None,
-) -> tuple[str, ...]:
-    """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
-    against the bridge's own tools/list and, for the Splunk tool, the templates the gateway
-    lists (`offers`, None when they could not be read) and, for a GitLab tool, the schemas the
-    GitLab gateway lists for the agent (`schemas`, None likewise). A list that cannot be read or does
-    not register a listed tool leaves the mode refused until restart; the agent still starts."""
+@dataclass(frozen=True, slots=True)
+class LiveTools:
+    """What this process offers. It is replaced and never changed, so that tools and what they are called with belong together."""
+
+    clients: LiveClients
+    catalogue: tuple[str, ...] = ()
+    late: tuple[str, ...] = ()  # the sources that are asked again
+    reason: str | None = None  # why there is no catalogue (`CATALOGUE_EMPTY_REASONS`)
+
+    def facts(self, settings: Settings) -> dict[str, Any] | None:
+        """For the log and `/healthz`: counts, sources and a fixed word, never a tool or a value. None with the mode off."""
+        return None if not settings.tool_research_enabled else {"tools": len(self.catalogue), "listed": len(settings.tool_research_tool_names()),
+                **({"late": list(self.late)} if self.late else {}), **({"reason": self.reason} if self.reason else {})}
+
+
+def live_clients(
+    settings: Settings, zowe: ZoweMCP | None, splunk: Callable[[str, str], SplunkGateway] = SplunkGateway,
+    gitlab: Callable[[str, str], GitLabGateway] = GitLabGateway,
+) -> LiveClients:
+    """The clients of the sources of which the operator lists a tool, each with the secret of this process."""
+    listed = _listed_sources(settings)
+    return LiveClients(
+        zowe, splunk(settings.tool_research_splunk_url or "", settings.tool_research_splunk_secret or "") if "splunk" in listed else None,
+        gitlab=gitlab(settings.tool_research_gitlab_url or "", settings.tool_research_gitlab_secret or "") if "gitlab" in listed else None)
+
+
+def _listed_sources(settings: Settings) -> set[str | None]:
+    return {SOURCE_TOOLS.get(name) for name in settings.tool_research_tool_names()} if settings.tool_research_enabled else set()
+
+
+@asynccontextmanager
+async def live_tools(settings: Settings, clients: LiveClients, publish: Callable[[LiveTools], None]) -> AsyncIterator[None]:
+    """Ask each source of a listed tool for its list, and go on asking those that are late for as long as the process runs (ADR-0017 D3).
+    `publish` takes what is offered: before this is entered, and again whenever it changes."""
     if not settings.tool_research_enabled:
-        return ()
-    registered: list[str] | None = None
-    list_tools = getattr(bridge, "list_tools", None)
-    if callable(list_tools):
-        try:
-            registered = list(list_tools())
-        except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
-            log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
-    catalogue, reason = start_catalogue_with_reason(settings, registered, offers, schemas)
-    # The reason only for an empty catalogue with a tool listed, so an offered line is unchanged.
-    log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
-                      listed=len(settings.tool_research_tool_names()), **({"reason": reason} if reason else {})))
-    return catalogue
-
-
-async def start_gitlab_schemas(gateway: GitLabGateway) -> dict[str, Any] | None:
-    """The GitLab tools the gateway lists for the agent, name to input schema; None when they
-    could not be read (the catalogue then fails closed until restart; the agent still starts)."""
+        publish(LiveTools(clients))
+        yield
+        return
+    listed = _listed_sources(settings)
+    sources = [source for source, client in (("zos", clients.zowe), ("splunk", clients.splunk), ("gitlab", clients.gitlab))
+               if source in listed and client is not None]
+    tools = await _asked(settings, LiveTools(clients), sources)
+    _tell(settings, tools)
+    publish(tools)
+    again = asyncio.create_task(_ask_again(settings, tools, publish)) if tools.late else None
     try:
-        return dict(await gateway.list_tools())
-    except GitLabToolError as exc:
-        log.warning(json_log("lifespan", "tool_research_gitlab", error=exc.code))
-        return None
+        yield
+    finally:
+        while again is not None and not again.done():  # a cancel that meets an opening connection can be lost
+            again.cancel()
+            await asyncio.wait({again}, timeout=1)
 
 
-async def start_splunk_offers(settings: Settings, gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
-    """The templates the gateway lists for the agent, the SMF ones and the site templates its
-    operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
-    closed until restart; the agent still starts). When the gateway lists a site template, one
+async def _ask_again(settings: Settings, tools: LiveTools, publish: Callable[[LiveTools], None]) -> None:
+    pause = FIRST_PAUSE_S
+    while tools.late:
+        await asyncio.sleep(pause)
+        pause = min(2 * pause, LONGEST_PAUSE_S)
+        found = await _asked(settings, tools, tools.late)
+        if found.late != tools.late:
+            tools = found
+            _tell(settings, tools)
+            publish(tools)
+
+
+def _tell(settings: Settings, tools: LiveTools) -> None:
+    log.info(json_log("lifespan", "tool_research_catalogue", **(tools.facts(settings) or {})))
+
+
+async def _asked(settings: Settings, tools: LiveTools, sources: Sequence[str]) -> LiveTools:
+    """`tools` with what these sources list now. One that gives no list is late, and only its own tools are missing. One that refuses this
+    process, or whose list lacks a tool of the operator's, is a wrong configuration: no tool is offered and nobody is asked again."""
+    answers = await asyncio.gather(*(_list_of(settings, tools.clients, source) for source in sources))
+    clients, late = tools.clients, []
+    for source, (lists, fault, away) in zip(sources, answers, strict=True):
+        clients = replace(clients, **lists)
+        if away:
+            late.append(source)
+        if fault and not (away and source in tools.late):  # of a source that is still late it has been said
+            log.warning(json_log("lifespan", _FAULT_LINES[source], error=fault))
+    catalogue, reason = start_catalogue_with_reason(settings, clients.registered, clients.offers, clients.schemas, late)
+    return LiveTools(clients, catalogue, () if reason else tuple(late), reason)
+
+
+# The log line of a source that gave no list.
+_FAULT_LINES: Final = {"zos": "tool_research_catalogue", "splunk": "tool_research_splunk", "gitlab": "tool_research_gitlab"}
+
+
+async def _list_of(settings: Settings, clients: LiveClients, source: str) -> tuple[dict[str, Any], str, bool]:
+    """What a source lists for this process, as fields of `LiveClients`; else why it lists nothing, and whether it may only be late."""
+    try:
+        if source == "zos":
+            bridge: Any = clients.zowe  # the port names the calls of a turn only
+            names = tuple(await asyncio.to_thread(bridge.list_tools))
+            return ({"registered": names}, "", False) if names else _EMPTY
+        if source == "splunk":
+            assert clients.splunk is not None
+            listing = await clients.splunk.listing()
+            return ({"offers": offers_of(settings, listing)}, "", False) if listing else _EMPTY
+        assert clients.gitlab is not None
+        schemas = dict(await clients.gitlab.list_tools())
+        return ({"schemas": schemas}, "", False) if schemas else _EMPTY
+    except (ZoweMCPError, GatewayCallError) as exc:
+        return {}, exc.code, exc.away
+    except Exception as exc:  # noqa: BLE001 — no tool of it is offered, and the process starts
+        return {}, error_type(exc), False
+
+
+_EMPTY: Final[tuple[dict[str, Any], str, bool]] = ({}, "no_tools", True)  # a server that is still starting
+
+
+def offers_of(settings: Settings, listing: Mapping[str, Mapping[str, Any]]) -> tuple[SplunkOffer, ...]:
+    """The templates the gateway lists for this process, the SMF ones and the site templates its
+    operator marked (ADR-0017 S13). When it lists a site template, one
     line counts those offered and those not, and names each of the latter with the failed check (the
     first NOT_OFFERED_NAMED). Above SITE_FULL_LINES site templates it also says when the agent asks
     for fewer rows than the gateway allows; below, validate alone does."""
-    try:
-        listing = await gateway.listing()
-    except SplunkToolError as exc:
-        log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
-        return None
     listed = read_listing(listing, settings.tool_research_max_splunk_templates)
     offers, refused, lowered = listed.offers, listed.not_offered, listed.rows_lowered
     sites = sum(isinstance(offer, SiteOffer) for offer in offers)

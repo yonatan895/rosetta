@@ -82,6 +82,7 @@ from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.script_request import ScriptRequest, script_request
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
+from rosetta.agent.tool_groups import NOT_AVAILABLE_PATTERN, NOT_AVAILABLE_START, not_available_line
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
@@ -154,6 +155,8 @@ class AnswerCoreInput:
     zos: ZosObservation | None = None
     # Fixed line opening a follow-up's answer in an observation-bearing chat.
     answer_notice: str | None = None
+    # The live sources without which the answer was made (tool_groups.not_available_line).
+    live_missing: tuple[str, ...] = ()
     # What follows the notice of this turn's one z/OS read at a site with several systems: which system
     # and why, and the site's hints on the name (rosetta/zos_systems.py).
     system_note: str = ""
@@ -1055,8 +1058,10 @@ def _lookup_line(
     ])
 
 
-def _not_filed_line(input_data: AnswerCoreInput) -> str | None:
-    return None if input_data.not_filed is None else input_data.not_filed.line()
+def _missing_lines(input_data: AnswerCoreInput) -> str | None:
+    """What the answer had to do without: the tools of a source, then identifiers that no page documents."""
+    return _join_notice(not_available_line(input_data.live_missing),
+                        None if input_data.not_filed is None else input_data.not_filed.line())
 
 
 def _refused(
@@ -1077,12 +1082,12 @@ def _refused(
 def _search_lines(
     input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
 ) -> str | None:
-    """The agent-written lines on the turn's searches of the manuals: the line on identifiers that no
-    page documents, the line on a search by words alone, the identifier-lookup line, then the
+    """The agent-written lines on what the turn lacked and on its searches of the manuals: the line on live tools that
+    are away, the line on identifiers that no page documents, the line on a search by words alone, the identifier-lookup line, then the
     read-whole line."""
     limited = WORD_SEARCH_ONLY_LINE if (input_data.timings or {}).get(WORD_SEARCH_ONLY) else None
     whole = input_data.read_whole
-    limited = _join_notice(_not_filed_line(input_data), limited)
+    limited = _join_notice(_missing_lines(input_data), limited)
     return _join_notice(_join_notice(limited, _lookup_line(input_data, hits, entries)),
                         None if whole is None else whole.line(entries))
 
@@ -1311,10 +1316,10 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
-# The lines on a search by words alone, on code that did not change and on identifiers that are not
-# in the manuals, with the line ends after them: they stand before the answer.
+# The lines on a search by words alone, on code that did not change, on identifiers that are not
+# in the manuals and on live tools that were away, with the line ends after them: they stand before the answer.
 _BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
-    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)}|{not_filed.LINE_PATTERN})"
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)}|{not_filed.LINE_PATTERN}|{NOT_AVAILABLE_PATTERN})"
     r"[ \t]*(?:(?:\r?\n){1,2}|\Z)",
     re.MULTILINE)
 
@@ -1338,7 +1343,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
     words alone (WORD_SEARCH_ONLY_LINE), on code that did not change (SAME_CODE_LINE), on
-    identifiers that are not in the manuals (`not_filed.LINE_PATTERN`) or on requests of the model that were
+    identifiers that are not in the manuals (`not_filed.LINE_PATTERN`), on live tools that were away
+    (`NOT_AVAILABLE_PATTERN`) or on requests of the model that were
     not carried out (NOT_MADE_START), which say nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
@@ -1362,7 +1368,7 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                 if not content.strip():
                     continue
             if any(line in content for line in (
-                    WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, not_filed.LINE_START)):
+                    WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, not_filed.LINE_START, NOT_AVAILABLE_START)):
                 content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
@@ -1542,7 +1548,7 @@ async def execute_answer_core_stream(
             _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
                          input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
-                _not_filed_line(input_data), _lookup_line(input_data, hits, ()))), None,
+                _missing_lines(input_data), _lookup_line(input_data, hits, ()))), None,
         )}
         return
 
@@ -1567,7 +1573,7 @@ async def execute_answer_core_stream(
             _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
                          input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
-                _not_filed_line(input_data), _lookup_line(input_data, [], ()))), None,
+                _missing_lines(input_data), _lookup_line(input_data, [], ()))), None,
         )}
         return
 

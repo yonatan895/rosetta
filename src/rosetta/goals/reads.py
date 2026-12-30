@@ -31,7 +31,7 @@ from rosetta.agent.answer_tools import (
     validated_read,
 )
 from rosetta.agent.gitlab_tool import LIST_PROJECTS, GitLabIssue, GitLabObservation, GitLabRows
-from rosetta.agent.live_reads import LiveClients, read_live
+from rosetta.agent.live_reads import LiveClients, LiveTools, read_live
 from rosetta.agent.live_state import audit_call, longer_wait
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open, neutralize_frames
 from rosetta.agent.source_result import (
@@ -86,9 +86,6 @@ def manuals(client: httpx2.AsyncClient, url: str) -> Search:
     return search
 
 
-type Listed = tuple[LiveClients, tuple[str, ...]]  # what the gateways offer, and the tools that this gives
-
-
 @dataclass
 class Sources:
     """What this worker can read for anybody. The places bound the reads of one source at a time, over all tasks."""
@@ -97,14 +94,16 @@ class Sources:
     clients: LiveClients
     catalogue: tuple[str, ...]
     search: Search | None
-    listed: Callable[[], Awaitable[Listed]] | None = None
+    facts: Mapping[str, Any] | None = None  # what `/healthz` says of the live tools; None while the mode is off
     _places: dict[str, asyncio.Semaphore] = field(default_factory=dict)
 
-    async def complete(self) -> None:
-        """Ask the gateways again while a tool that the operator listed is missing: one that starts beside this process answers later."""
-        wanted = self.settings.tool_research_tool_names() if self.settings.tool_research_enabled else ()
-        if self.listed and not set(wanted) <= set(self.catalogue):
-            self.clients, self.catalogue = await self.listed()
+    def offer(self, tools: LiveTools) -> None:
+        """For the turns that begin from now on."""
+        self.clients, self.catalogue, self.facts = tools.clients, tools.catalogue, tools.facts(self.settings)
+
+    def of_now(self) -> Sources:
+        """The same for one turn, which keeps the tools that it began with."""
+        return replace(self)
 
     def place(self, source: str) -> asyncio.Semaphore:
         return self._places.setdefault(source, asyncio.Semaphore(max(1, SOURCES[source].in_flight(self.settings))))

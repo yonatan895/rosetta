@@ -738,12 +738,12 @@ def gitlab_search_refused(read: SourceRead, settings: Settings) -> ToolStopReaso
     return _SEARCH_REFUSED[read.tool]
 
 
-# Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
+# Why the catalogue is empty while the mode is on and a tool is listed: one value per
 # fail-closed condition of `start_catalogue_with_reason`, in the order it checks them. Only the
-# start-up line carries it (live_reads.start_tool_catalogue); a fixed word, never a tool or value.
+# log and `/healthz` carry it (live_reads.LiveTools.facts); a fixed word, never a tool or value.
 CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
     "unknown_tool",  # a listed name outside the source table
-    "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read
+    "bridge_tools_unreadable",  # a z/OS tool listed and the bridge refused its tools/list
     "zos_tool_not_registered",  # a listed z/OS tool the bridge does not register
     "no_splunk_template",  # splunk_search listed and no template listed for the agent (or unread)
     "no_splunk_catalogue",  # splunk_explore listed and the gateway holds no catalogue (or one unread)
@@ -756,15 +756,18 @@ def start_catalogue_with_reason(
     registered: Sequence[str] | None,
     splunk_offers: Sequence[SplunkOffer] | None = None,
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    late: Collection[str] = (),
 ) -> tuple[tuple[str, ...], str | None]:
     """`start_catalogue`'s rule, with the reason an empty catalogue is empty (one of
     `CATALOGUE_EMPTY_REASONS`): None with the mode off, with nothing listed and with a
-    catalogue offered."""
+    catalogue offered. The tools of a `late` source are left out, and nothing is asked of them: its list was
+    not read and may still come."""
     if not settings.tool_research_enabled:
         return (), None
     listed = settings.tool_research_tool_names()
     if any(name not in SOURCE_TOOLS for name in listed):
         return (), "unknown_tool"
+    listed = tuple(name for name in listed if SOURCE_TOOLS[name] not in late)
     bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
     if bridged and registered is None:
         return (), "bridge_tools_unreadable"
@@ -788,7 +791,7 @@ def start_catalogue(
     splunk_offers: Sequence[SplunkOffer] | None = None,
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[str, ...]:
-    """The mode's catalogue, fixed until restart (ADR-0017 D3): the operator's list when every
+    """The mode's catalogue when no source is late (ADR-0017 D3): the operator's list when every
     name on it is in the source table, every z/OS tool on it is registered by the bridge and,
     for a Splunk tool, the gateway lists at least one template for the agent; else empty
     (fail closed; a GitLab tool also needs the gateway to list it for the agent, `gitlab_schemas`).

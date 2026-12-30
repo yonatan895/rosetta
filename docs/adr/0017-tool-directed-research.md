@@ -1,6 +1,6 @@
 # ADR-0017: Tool-directed research, a bounded model-directed loop that reads site sources on the answer path
 
-- **Status:** accepted 2026-12-03, last amended 2026-12-25. The stage and each of its tools are off until a site
+- **Status:** accepted 2026-12-03, last amended 2026-12-30. The stage and each of its tools are off until a site
   switches them on. A part marked (proposed) is built and waits for the maintainer; where it names a key, it is off
   until a site sets that key. A date without another word is the day on which the maintainer accepted that part.
   - R1 to R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not.
@@ -309,12 +309,20 @@ stay in code.
 
 ### D3. The sources' own reads, through their bridge or gateway
 
-Which reads exist, and who decides what they return (last changed 2026-12-26).
+Which reads exist, and who decides what they return (last changed 2026-12-30).
 
 The agent holds a closed table of four sources: z/OS, Splunk, GitLab and the manuals. A fifth is a new decision record.
 A turn is offered only tools that the bridge or gateway registers and the operator lists in `TOOL_RESEARCH_TOOLS`
-(empty). The list is fixed until a restart, and a listed tool that is not registered turns the mode off. The bridge and
-the gateways stay the authority: the agent adds checks and never removes one.
+(empty). The bridge and the gateways stay the authority: the agent adds checks and never removes one.
+
+**A source that is late** (amended 2026-12-30, decided by the maintainer; before, the list was all or nothing and fixed
+until a restart). A source that gives no list takes away its own tools alone. The agent and the worker of the goals ask it
+again beside the questions, with pauses that grow to a minute, and offer its tools once it answers. So for a short time
+after a start there may be fewer tools than listed. A turn keeps the tools that it began with, and a source that goes away
+later keeps its tools: reads of it fail with their reason.
+
+A wrong configuration still turns the mode off until a restart: an unknown name, a list without a listed tool, a refused
+token, an address that is no such source.
 
 | Tool | What the model gives | Who decides what comes back |
 |---|---|---|
@@ -985,7 +993,7 @@ the operator did not list cause no call.
 
 | Guarantee | Rests on | Who can change that | Limit |
 |---|---|---|---|
-| G1. A call is a listed read with checked arguments | the source table, the list at start-up, D3's checks, then the bridge or gateway | a release; the operator with a restart | |
+| G1. A call is a listed read with checked arguments | the source table, the lists of the sources, D3's checks, then the bridge or gateway | a release; the operator with a restart | |
 | G2. No call without a signed-in user's tag | the mode's secret and the tag, checked for every request | who holds the Secret; the operator | a holder of the Secret can forge a tag: it attributes and does not authenticate |
 | G3. Nobody reaches data that they may not read directly | the premise and the guard of D4 (point 1) | the site: roles or groups, lists | the repository cannot check the premise |
 | G4. The loop ends | D2 | a release | |

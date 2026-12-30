@@ -8,9 +8,11 @@ and a model's own tools can only narrow what this permits."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Sequence
 from typing import Final, Literal
 
+from rosetta.agent.investigation_texts import SOURCE_NAMES
 from rosetta.config import Settings
 
 LIVE_SOURCES: Final[tuple[str, ...]] = ("zos", "splunk", "gitlab")
@@ -22,12 +24,22 @@ NOT_PERMITTED_NOTICE: Final = (
     "Live tools are not permitted for your account. This answer uses the documentation only."
 )
 
-# Opens the answer to a question for live state whose user may use a live tool that this process has not: a source did
-# not give its list when the agent started. Whoever may use none is told nothing, as above.
-NOT_AVAILABLE_NOTICE: Final = (
-    "The live tools are not available at the moment, so nothing was read live for this answer. "
+# In the answer to a question that may need live state, for the sources that its user may use and that have given this
+# process no list of tools yet. Whoever may not use them is told nothing, as above.
+NOT_AVAILABLE_START: Final = "The live tools for "
+NOT_AVAILABLE_LINE: Final = (
+    NOT_AVAILABLE_START + "{sources} are not available at the moment, so this answer was made without them. "
     "If this lasts, tell whoever operates Rosetta."
 )
+# The line in an assistant message that a client sends back.
+NOT_AVAILABLE_PATTERN: Final = re.escape(NOT_AVAILABLE_LINE).replace(re.escape("{sources}"), r"[A-Za-z/, ]+")
+
+
+def not_available_line(sources: Sequence[str]) -> str | None:
+    if not sources:
+        return None
+    *others, last = [SOURCE_NAMES[source] for source in sources]
+    return NOT_AVAILABLE_LINE.format(sources=f"{', '.join(others)} and {last}" if others else last)
 
 
 def refusal(settings: Settings, source: str, groups: Collection[str]) -> Refusal | None:

@@ -46,7 +46,7 @@ It answers whether the release that you applied is the one that serves. It chang
 | d. gateway probe | the models answer from an agent pod |
 | e. smoke | a real search finds something, the same agent pods still serve, and every part is still Ready |
 | f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
-| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers them. If not, the line above says whether to restart the agent or which list is missing |
+| g. live tools | with `TOOL_RESEARCH_TOOLS` and its secret set: each agent pod offers all of them, and the worker of the goals too. If not, the line above names the source that is late, so wait and repeat, or what is wrong |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
@@ -1805,8 +1805,8 @@ namespace reaches the agent.
    With z/OS reads on leave it empty: the read's key serves both.
 4. *The keys:* `TOOL_RESEARCH_ENABLED=true` and, for example, `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search`.
    Run `airgap:validate`, whose line "Tool research" states the tools, and `airgap:deploy`.
-5. *Restart the agent* when the z/OS bridge or a gateway became ready after it: it reads their tools only at its
-   start.
+5. *Wait* until the z/OS bridge and the gateways are Ready. The agent offers the tools of each within a minute of that,
+   without a restart.
 
 **Check after.**
 
@@ -1815,9 +1815,9 @@ namespace reaches the agent.
 2. `oc -n "$NAMESPACE" set env deploy/rag-agent --list | grep TOOL_RESEARCH` shows the mode, the tools and a
    reference to the secret. On `deploy/rag-openwebui` it shows `RAG_TOOL_RESEARCH=true` and
    `RAG_TOOL_RESEARCH_ENTRY_SECRET`.
-3. In the agent's log line `tool_research_catalogue` the number `tools` equals `listed`. If not, `reason` says
-   why: for `bridge_tools_unreadable` run `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once
-   `rag-mcp-ftp` is Ready.
+3. In the agent's last log line `tool_research_catalogue` the number `tools` equals `listed`. If not, `late` names the
+   sources that it still asks. A `reason` names [what is wrong](agent.md#what-a-turn-is-offered): correct it, then
+   restart the agent, with goals on also `rag-goals`.
 4. A permitted user asks about a permitted data set: the answer opens with the list of reads. A user outside the
    groups is answered from the manuals; the log says why in `"action":"tool_permission"` (`source`, `reason`) or
    `"action":"user_groups"`.

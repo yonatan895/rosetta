@@ -4995,18 +4995,26 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-30 A late source takes away only its own tools
+
+- Until now no live tool was offered when one source did not answer at the start of the agent. Now only the tools of that source are
+  missing, and they come [without a restart](agent.md#what-a-turn-is-offered), at most a minute after it answers. The worker of the goals does the same.
+- Do not restart the agent after a deploy any more. After going back to an earlier release [you still do](install_and_ops.md#restart-after-going-back).
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-30 `prove.sh` asks whether every part serves
 
 - It says `PROVED` only when each part that your settings switch on is Ready, and a new check asks each agent pod for its live tools
   ([checks](deploy.md#prove)). A z/OS connector that stopped after a refused logon now stops it too, and with it `apply.sh`.
-- When that check stops it, restart the agent as it says, and run it again.
+- When that check names a source that is late, wait two minutes and run it again.
 
 Nothing is removed from the extension surface.
 
 ## 2026-12-30 Missing live tools and missing C are told
 
-- A question for live state says in one line when the agent has [no live tools at the moment](agent.md#answer-levels). Only a user who may
-  use one reads it.
+- An answer to a question for live state names in one line the sources whose [live tools were away](agent.md#answer-levels). Only a user who
+  may use them reads it.
 - The list of reads no longer calls the C of a program complete when [no C was made](agent.md#decompiler). You do nothing.
 
 Nothing is removed from the extension surface.
