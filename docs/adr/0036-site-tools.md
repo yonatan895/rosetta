@@ -1,128 +1,188 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
-- **Status:** proposed 2026-12-30. Nothing of it is built; this record is to be reviewed first. The maintainer: "The main thing for me is to be able to extend the tool loop on site", and "It should
-  allow them to extend the product in useful ways, but never break the core product". For these tools alone it reverses one limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage):
-  "no registry of plugins or tools, nothing loaded at run time".
-- **Unproven:** everything on a real cluster, a real z/OS system and a real model. Where the text says *tried*, throwaway code ran in a locked container of the Python 3.14 base image, on one development
-  host, with made-up reads.
-- **Context:** The models inside a site sit beside its data and know its reports, naming and habits. We do not. Today a new tool needs a release of ours and a transfer.
-- **Decision:** A site's tool is a folder of three files in the site's own GitLab. Its code is a pure function: it asks for reads that Rosetta already has, and makes one text of them. The agent makes
-  the reads, with the user's rights. The code runs in a pod that holds nothing and reaches nothing. A person puts it live.
+- **Status:** proposed 2026-12-30, revised after an independent review. Nothing is built. The maintainer: "It should allow them to extend the product in
+  useful ways, but never break the core product". For these tools alone it reverses one limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or
+  tools, nothing loaded at run time".
+- **Unproven:** everything on a real cluster, z/OS system or model. *Tried* means: throwaway code in a locked container, with made-up reads.
+- **Context:** The models inside a site know its data. A new tool needs a release.
+- **Decision:** A site's tool is a folder in its own GitLab. Its code is a pure function: it asks for reads that Rosetta has, and makes one text of them. The agent makes the reads, with the
+  user's rights. The code runs in a pod that reaches nothing. A person puts it live.
 
 ## How it works
 
-1. **The folder.** `tool.yaml`: name (`site_…`), contract number, one description, arguments of the closed kinds that [Splunk templates](../team-tools.md#splunk-agent-templates) have, the reads it may ask
-   for, the groups that may use it. `tool.py`: `run(reads, …)`. `cases.yaml`: arguments, recorded reads, what the result must and must not hold.
-2. **A call.** The agent sends arguments and the reads made so far. The code runs from its beginning and ends in a result or in "I need these reads". The agent checks and makes them, and sends all
-   again. So no state exists between two runs. *Tried:* one run takes about 30 ms, so running again costs less than keeping a session would.
-3. **The reads** are a closed list: the z/OS data set, member and job reads, Splunk templates and GitLab reads. Each comes back as typed fields (`lines`, `numbers`, `rows`, `whole`), not as our prose. The
-   manuals, programs, free Splunk searches and other site tools are not in it.
-4. **One tool in our closed tables.** Loop, logs and metrics know one new name, `site_tool`. The planner writes `site_x`, and code maps it, as it does for a Splunk template.
-5. **One pod,** `rag-site-tools`, with the agent's image. It gets the folders from one ConfigMap that Helm does not own, so an upgrade neither needs nor changes it. Off by default: without the site's key no
-   object, prompt or log line differs.
-6. **Where:** in answers of the chat only. Goals and investigations do not get site tools yet.
+1. **The folder:** `tool.yaml`, `tool.py`, `cases.yaml`, by the [contract](#the-contract).
+2. **A call.** The agent sends the arguments and the reads made so far. The code runs from its beginning and ends in a text or in "I need these reads". The agent makes them and sends all again, so no
+   state exists between two runs. *Tried:* a run takes about 30 ms.
+3. **One name in our closed tables,** `site_tool`. The planner writes `site_x` and code maps it, as for a Splunk template. If a template has that name, it wins and the tool is left out.
+4. **One pod,** `rag-site-tools`, at most 1Gi, with the agent's image. One ConfigMap, not Helm's, holds for each tool `tool.yaml`, `tool.py` and a **receipt**: the digest of the two and the release in which the
+   cases passed. The three together have at most 48 KiB a tool, for at most 20 tools. An author over it reads "site_x: 51,200 bytes of 49,152. Shorten tool.py or make two tools".
+5. **The cases stay in GitLab.** Recorded reads are too large for a ConfigMap, and more people may read that. `deploy` sends them to the pod, which judges and keeps nothing.
+6. **Off by default:** without its one key no object, prompt or log line differs. Only in chat answers, not goals or investigations.
 
 ## What a site's tool can never do to the product
 
-"Code" in the third column means a release of ours. The tests do not exist yet; each is to fail when its mechanism is taken out, and that is shown once for each.
+"Code" means a release of ours. The tests are still to be written; each must fail without its mechanism.
 
 | Never | What forbids it | Who can change that | Test |
 |---|---|---|---|
-| **Keep the agent from starting or answering**, by broken YAML, code that does not import or a pod that is away | The agent asks for the list in a task of its own, never at start or in a turn. No answer means an empty list. The rule that empties our catalogue for a missing tool does not see site tools | Code | Agent with a runner that is away, hangs, or sends garbage: start, answer and own reads as without |
-| **Take down the runner** by a loop, all memory or huge output | Each run is a new process with limits on time, memory and output, killed from outside. YAML is parsed in such a process too; the server handles the site's files as bytes only | Code | Each hostile tool, then an ordinary call |
-| **Flood** by 200 tools | The runner takes at most 100 folders, by name, and names the rest as left out. The agent reads a list of bounded size | Code | 200 folders: 100 judged, the others named |
-| **Harm another tool or another user's call** | The process forbids itself every system call but a short list, before it loads the code: no signal, file, socket, process or look into another process. If that cannot be set, nothing is offered | Code | A tool that kills all processes while another runs; a start without the filter |
-| **Leave something for the next call** | New process each time, no file can be opened, no state in the protocol | Code | A tool that marks modules, files and shared memory, called twice |
-| **Pass for one of ours** | The prefix `site_` is required, and a test keeps our names off it. The agent checks the whole list again and does not trust the pod | Code | A runner that offers `dataset_read`; a tool of ours named `site_…` |
-| **Change our prompt text or close a frame** | Descriptions: 300 printable characters without backticks, angle or square brackets or a name of our tools, under a heading that says the site wrote them. Results have a frame of their own and the neutralising of every frame | Code | Our lines byte for byte with and without; a result that spells each delimiter |
-| **Crowd ours out of the planning prompt** | Its lines are shortened first and left out first (`ToolLines`) | Code | 200 tools at falling room: ours stay whole |
-| **Use up the limits of a turn** | Own allowance: 2 calls and 12 reads a turn; ours keep theirs. A site call gives its planning step back, takes at most half of the time left, and its text gets window space after ours | Calls and reads: operator, up to a constant. Rest: code | A turn whose site tool takes everything; then each of our tools up to its own limit |
-| **Stop z/OS reads for everybody** by guessed names | Its reads are marked as looks that nobody asked for. The connector sends those only while less than half of a limit on refused names is used | Code; the limit: operator | A tool that asks for 50 refused names; then a user's own read is sent |
-| **Read what its user may not** | It cannot read. The agent makes each read through the checks, limits, masking and audit of its own reads. Offered only to a user who may use every source it declares; an undeclared read is refused | Groups and lists: operator. Rest: code | A user without Splunk; an undeclared read; a name outside the lists |
-| **Reach a network, a credential or a model, or write** | Pod: no way out, not even name lookup; no Kubernetes token, no Secret, read-only. Process: see above. No write is in the list of reads | Chart: a release, or who may edit the namespace | Rendered pod and policy; at start the runner tries to open a socket and a file |
-| **Change the core's qualification or tests** | The [qualification](../eval.md#tool-research-qualification) removes the runner's address from its environment. Cases of the site have a receipt of their own | Code | Same rows and same requests to the model, with and without |
-| **Fail an upgrade** | The ConfigMap is optional and not Helm's. The runner is ready when its server is, whatever the tools do. After the upgrade every case runs again, and a tool that fails is left out | Code | Deploy and `prove` with a folder of broken tools |
-| **Stay when it should go** | `off` and `remove` change the ConfigMap. The agent names the version that it listed, and the runner refuses one that it no longer has, also within a turn. An upgrade does not switch it on again | Who may edit the namespace | Off between two calls of a turn; then an upgrade |
+| **Keep the agent from starting or answering** | The agent asks for the list in a task of its own; no answer is an empty list. The rule that empties our catalogue for a missing tool does not see site tools | Code | Runner away, hanging, sending garbage |
+| **Take down the runner** | Each run is a new process with limits on time, memory and output. YAML is parsed in one too | Code | Each hostile tool, then an ordinary call |
+| **Harm another tool, call or user, or leave something behind** | The process is started by exec, with nothing of the pod's environment. Before it loads the code it gives up all but a few system calls: no signal, file, socket or process. Where that fails, nothing is offered | Code | A tool that kills all processes beside another call; one that marks shared memory |
+| **Pass for one of ours, change our prompt or close a frame** | Prefix `site_`; descriptions in a closed alphabet, without a name of ours, under a heading that says who wrote them; an own frame. The agent checks the pod's list again | Code | A runner that offers `dataset_read`; our lines byte for byte; a result with each delimiter |
+| **Crowd ours out of the prompt** | At most 20 tools. Their lines are shortened first and left out first (`ToolLines`) | Code | Falling room: ours stay whole |
+| **Use up a turn** | Constants: 2 calls and 12 reads, inside the 20 z/OS and 30 live reads of a question (S34); what ours may still use of those is kept free. A call takes at most half of the time left, gives its planning step back, and its text gets room after ours | Code | A greedy tool; then ours up to their limits |
+| **Open names for our own tools** | Its text names nothing. Only the lines of the reads made for it do | Code | A tool that prints computed names; the planner's read of one is refused unsent |
+| **Stop z/OS reads for everybody** by guessed names | An argument that names a data set or a job passes the loop's own naming rule. A read of exactly that argument is an ordinary read. Any other is a look that nobody asked for, sent only while less than half of a limit on refused names is used | Code; the limits: operator | A guessed argument; 50 refused names, then a user's own read is sent |
+| **Read what its user may not** | The agent makes each read, with its checks, masking and audit. A tool is offered only to a user who may use every source it declares; an undeclared read is refused | Groups and lists: operator | A user without Splunk; an undeclared read |
+| **Take a failed read, or an empty cut one, for an answer** | [The contract](#a-read-that-failed-or-was-cut) ends the call | Code | Each example with every read failed, and with every read cut and empty |
+| **Reach a network, a credential or a model, or write** | No way out of the pod, no token, no Secret, read-only; no write among the reads | Chart, or who may edit the namespace | Rendered pod; at its start the runner tries a socket and a file |
+| **Change the core's qualification** | It [runs](../eval.md#tool-research-qualification) without the runner's address | Code | Same requests to the model with and without |
+| **Fail an upgrade** | The ConfigMap is optional. The runner is ready when its server is. Without a receipt for the running release a tool is not offered | Code | Deploy and `prove.sh` with broken tools |
+| **Stay when it should go** | `deploy --none` empties the ConfigMap, `deploy <commit>` replaces the whole set. The agent names the version it listed, and the runner refuses any other. An upgrade brings none back | Who may edit the namespace | Emptied between two calls of a turn; then an upgrade |
 
-*Tried, and it changed the design:* with limits on processes, files and memory alone, one tool killed the call of another user in the same pod and left a file in shared memory. All processes of a pod have
-one user here, and a second one is not to be had. With the filter of system calls both failed, the call beside them ended well, and none of 28 broken or hostile tools did more than
-end its own call. The filter is about 20 lines for x86-64; on another processor nothing is offered.
+*Tried:* with limits on processes, files and memory alone, a tool killed another user's call and left a file in shared memory. With the filter of system calls none of 28 broken or hostile tools
+did more than end its own call, nor did 13 more of the review. The filter is for x86-64; elsewhere nothing is offered.
 
-**What remains.** These are not forbidden, only made small or visible:
+**What remains:**
 
-- A tool can be wrong. Its frame says that a program of the site made the text, and the answer names tool and version.
-- A description can lure the planner away from our tools. A person reads it, and the core's rows can be run with the site's tools offered, to see whether they still pass.
-- A tool takes time and adds load: up to 12 reads a turn beyond ours, in the slots that a turn's further reads already share.
-- At most three runs go on at once. A fourth waits up to 10 s and is then told that the runner is busy.
-- `off`, `remove` and `deploy` need no restart, but hold only when the cluster has brought the ConfigMap into the pod: about a minute, not tried. Scaling the pod to 0 is at once, until the next upgrade.
-- Who may edit the namespace can go round the review. That person can replace the agent too.
+- A tool can be wrong. One of the trial lost the cents of 6,000 amounts; only a case with the total shows that.
+- A description can lure the planner away from our tools. `deploy` shows the core's rows with the site's tools offered, or "not run"; they may fail.
+- All tools together may use half of a limit on refused names: of the default 12, others keep 6. After two refused names of a user, tools read no new name for them for 15 minutes.
+- A site whose own z/OS limit is 20 leaves the tools none.
+- `deploy` holds once the ConfigMap has reached the pod: about a minute, not tried.
+- Who may edit the namespace can go round the review, but can replace the agent too.
 
-## Why nobody has to edit the core
+## What the reader sees
 
-A new view of data that Rosetta can read lies wholly in the folder, with its limits, groups, cases and texts. What it cannot do, and what to do then:
+Code writes this line, not the model: "[Site tool observation] site_last_found, version 3f9c2a1b04de: computed by a program of this site, not read from a source. It rests on:" and then the reads with their outcomes.
+If one was cut, it goes on: "Part of what it read is missing, so what it does not mention may exist." The frame tells the model the same.
+The version is the digest in the receipt; the audit line of each read has it too. The log never has a text.
+
+## Why nobody edits the core
+
+A new view of data that Rosetta reads needs only the folder. An error names file, line and correction, or a row here:
 
 | Wanted | Then |
 |---|---|
-| Another Splunk search | A [template](../team-tools.md#splunk-agent-templates) in the site's gateway file; a tool can then ask for it |
-| A data set, DD name or project that is refused | The operator's lists; never a tool |
-| A new source, a new kind of read, a library that Python does not bring | A request to the product, with the case that failed for want of it |
-| Writing, sending a job, a schedule, memory between calls, a call to a model | Not as a tool. Programs belong in the [coding loop](0028-coding-loop.md) or [goals](0029-goals.md), jobs on a schedule in the site's own pipeline |
-
-An error names the file, the line and the correction, or says that the contract does not allow it and which row of this table applies. So the dead end is told, not found by trying to change the core.
+| Another Splunk search | A [template](../team-tools.md#splunk-agent-templates); a tool can then ask for it |
+| A data set or job that is refused | The operator's lists |
+| A new source, read or module; GitLab; a spool file other than the two job logs | A request to the product, with the failing case |
+| Writing, sending a job, a schedule, memory, a call to a model | Not as a tool: [coding loop](0028-coding-loop.md), [goals](0029-goals.md) or the site's pipeline |
 
 ## What useful means
 
-Five tools, written against a trial of the contract, each 5 to 11 lines, with made-up reads:
+Five tools of 5 to 14 lines, *tried* against this contract:
 
-| Tool | Reads | Carried? |
+| Tool | Reads | Limits |
 |---|---|---|
-| Steps of a failed job with their SMF rows | 3: two job logs, one Splunk template | Yes, where the site has a template for the SMF rows |
-| Total of a column in a printed report | 4 for 500 rows, 200 lines each | Yes. A report on the spool only where its DD name is listed |
-| Difference of two members | 2, of 5,000 lines each | Yes |
-| Key facts of a CICS dump listing | 3 in 60,000 lines | Yes, within the part that the connector looks through (16 MiB and a few seconds). An unformatted dump is work for [IPCS](0032-dumps-read-by-ipcs.md) |
-| One line of a log over seven generations | 8: one list, seven searches | Yes, by absolute generation names. The list gives no dates, so "seven days" means the last seven |
+| Steps of a failed job with their SMF rows | 3 | Needs a Splunk search for them |
+| Total of a column in a report of 6,000 rows | 2 | One read brings up to 256 KB |
+| Difference of two members | 2 | The same |
+| Key facts of a CICS dump listing of 60,000 lines | 2 | The connector looks through 16 MiB. An unformatted dump needs [IPCS](0032-dumps-read-by-ipcs.md) |
+| One line of a log over seven generations | 8 | The list has no dates: the last seven, not seven days |
 
-**The first contract was too narrow, and was changed.** It counted a tool's reads against the turn's own limits. With the shipped two z/OS calls three of the five could not end, and the first left no z/OS read
-for anything else. So tools have an allowance of their own. It also gave them a list as the planner sees it, at most 50 rows: of 90 generations the tool then took the wrong seven. So a tool gets
-a read up to the connector's bounds, and a result made from a cut read is marked as not whole, whatever the code says.
+With the turn's own two z/OS calls the last could not end, and the others would leave our tools none: hence an allowance. A tool also gets whole lists: with the planner's 50 rows it took the wrong seven of
+90 generations.
 
-## Versions of the contract
+## Commands, and who approves what
 
-- `contract: 1` stands in every `tool.yaml`. It fixes the reads with their fields, the arguments, the limits, the modules at hand and the rules of the cases. Within a number things are only added.
-- **What we promise:** a new number does not end the old one. The old one is carried for at least 12 months and two releases after it, whichever is longer. Recorded tools of every carried
-  number run in our tests, so we cannot break one unseen.
-- **What we do not promise:** a new Python or changed words in a text. That is why every tool's cases run again after each upgrade.
-- **What an author sees:** from the first release with a successor, `check` and `status` name the tools with the old number, the release that ends it and what to change. `check` of the new release runs before
-  the upgrade against the same folder. After the end the tool is left out with that sentence, and the rest goes on.
-
-## Who approves what
+One script on the bastion, `site_tools.py`:
 
 | Step | Who | What |
 |---|---|---|
-| Write | Model on site | The folder, from a template. `check` runs the cases offline; `try` runs one call on live data and records its reads as a case |
-| Check | Machine, in the site's pipeline and again in the pod | Form, declared reads, each case, and each case once more with every read unavailable: the tool must say so and not fail. The pod decides |
-| Decide | Person, on the merge request | The whole diff; description and groups; the reads it may ask for; the result text of each case. Recorded reads are data of the site: everyone who may read the project sees them |
-| Go live | Person, `deploy` | Takes only a clean commit on the default branch, shows what is new, changed and gone, then what is offered and what is not and why |
+| `new`, `check` | Model on site | A folder from a template; form, imports and cases, offline. Not the last word: older Python, no filter |
+| `try` | Model or person who may exec into the agent pod | One call on live data. The agent pod makes the reads, with the service users of every read, an audit tag of its own and the rules above. It writes a case into the folder on the bastion, nothing in the cluster |
+| Merge request | Person | Reads one page, `review.md`, which `check` writes and the pipeline compares: purpose, reads, changes since the live version (without a cluster: the default branch), result of each case, what to look at. Whoever may read the project sees the recorded reads |
+| `deploy <commit>` | Person | Only from the default branch. The pod judges each tool; those that pass go live together, the others are named with the case |
+| `status` | Anyone with the namespace | What is offered, what is not and why, version, commit |
 
-*Later:* the version of a tool is a digest of its three files. It stands in the answer's list of reads, in the audit line of each read and in `status`;
-`which <version>` finds the commit in the site's repository. The log names tool, version and a code, never a text of the tool, its cases or its result.
+**After an upgrade** no tool has a receipt. `airgap:deploy` ends with "Site tools are not offered in this release until you run" and the command with the live commit; `status` says the same. Run it once
+`prove.sh` says PROVED, and after a way back. Until then the tools are away; the release never waits.
 
-What makes the merge a person's is the protection of the site's default branch. `deploy` only checks that the commit is there.
+## Versions
+
+Within a number, things are only added. A new number gives one release of notice: `check` and `status` name the old tools and what to change. Then they are left out and named. Tests hold
+each field on both connections, FTP and z/OSMF. A new Python can still break a tool; its cases show that at `deploy`.
 
 ## Refused
 
-- **Plugins inside the agent.** One import has the agent's keys, its memory and every user's turn. No check of code undoes that.
-- **A free MCP server of the site.** It would need credentials of its own, and would read with its rights and not the user's, past masking, limits and audit. It would also be a service that somebody must run.
-- **Recipes without code.** A list of reads with a pattern for the output joins nothing and decodes nothing: none of the five tools fits. Extended until they fit, it is a programming language that no model knows.
-- **Tools or functions of Open WebUI.** They run beside its secrets, and their answers leave the agent's screens and citation checks ([ADR-0010](0010-team-tools-on-open-webui.md)).
-- **Changes in the site's fork of this repository.** An image is built outside the gap, and every upgrade would meet them again.
-- **A pod or Job for each call.** Stronger walls, but something must then hold the right to create pods, and a start takes seconds.
-- **The runner fetches from GitLab.** It would need a way out and a credential.
-- **Code that the model writes and runs within a turn.** Nobody would have read it.
+- **Plugins inside the agent:** one import has its keys and every user's turn.
+- **A free MCP server of the site:** credentials of its own, and reads past the user's rights, masking, limits and audit.
+- **Recipes without code:** they join and decode nothing.
+- **Tools of Open WebUI:** beside its secrets, outside our screens ([ADR-0010](0010-team-tools-on-open-webui.md)).
+- **The site's fork of this repository:** every upgrade meets it again.
+- **A pod for each call:** something must hold the right to create pods.
+- **A runner that fetches from GitLab:** a way out and a credential.
+- **Code written and run within a turn:** nobody has read it.
 
-## Consequences
+## The contract
 
-- One pod more, with at most 1Gi, and one key that names the site's folder. No new image and no new dependency.
-- The typed fields of the reads become a promise to others. A change of a read must keep them for each carried contract.
-- The filter of system calls is security code of ours. It belongs in one small file with the hostile tools as its tests.
-- To be decided by the maintainer: the allowance of 2 calls and 12 reads; the 12 months; whether the core's rows with the site's tools offered must pass before `deploy`, or are only shown.
+`tool.yaml`: `contract: 1`, `name` (`site_` and up to 27 of a-z, 0-9, _), `description` (300 characters), `reads` (those it may ask for), `arguments` (at most 6, each with `kind` and `description`, 120 characters).
+**Kinds:** `identifier`, `mvs_name`, `mvs_dataset`, `enum`, `integer` as in Splunk templates, and `mvs_member` (`A.B.JCL(X1)`), `job_id`, `job_name`, `text` (1 to 64 printable characters), `system`.
+
+`tool.py`: `run(reads, …)` with the arguments by name, and returns a text of 1 to 20,000 characters. A run has 5 s and 256 MB.
+
+| `reads.` | Arguments | Fields |
+|---|---|---|
+| `dataset_read` | `dataset` | `lines`: texts |
+| `dataset_lines` | `dataset`, `find` (1 to 3 texts) or `from_line` or both | `rows`: `number`, `text`, `hit` (holds a text; else it stands within 3 lines of one); `last`: last line looked at, go on at `last + 1`. With `find` at most 200 rows |
+| `dataset_list` | `pattern` | `rows` by name: `name`, `kind` (`library`, `sequential`, `""`), `on_disk` (`None`: unknown) |
+| `member_list` | `library`, `prefix`? | `rows`, newest first: `name`, `changed` (`YYYY/MM/DD HH:MM` or `""`), `lines` (or `None`) |
+| `job_status` | `job_id`, or `job_name` and `owner`? | `rows`: `job_name`, `job_id`, `status` (`INPUT`, `HELD`, `ACTIVE`, `OUTPUT`, `UNKNOWN`), `completion` (`RC=0004`, `ABEND=0C7`, else as listed; `""`: none) |
+| `jes_spool_read` | `job_id`, `ddname` (`JESMSGLG`, `JESYSMSG`) | `lines`: of a long log the first and the last |
+| `splunk_search` | `template`, `parameters` | `rows`: the columns of the search, each a text |
+
+Every read also takes `system`, at a site with several; without it, the system of the question. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
+same in every run. It and the pod's clock are UTC; z/OS times are local.
+
+<a id="a-read-that-failed-or-was-cut"></a>
+**A read that failed or was cut.** Each has `ok` (it was answered), `why` (a code, else `""`) and `whole` (nothing that was asked for is missing). Touching another field of a read that is not `ok` ends the call with our
+sentence, unless the code asked `.ok` before. So does an empty `lines` or `rows` of a read that is not `whole`, unless it asked `.whole`. *Not caught:* a conclusion
+from part of the rows, such as "no ended run" when a cut list shows others. Only the reader's line warns.
+
+**Modules,** loaded before the filter: re, json, datetime, calendar, time, decimal, fractions, math, statistics, collections, itertools, functools, operator, string, textwrap, unicodedata, difflib,
+bisect, heapq, dataclasses, enum, typing, copy, struct, binascii, base64, hashlib, zlib, csv, io.
+`check` refuses any other: "tool.py line 3: socket is not in the contract". **Codecs:** ascii, latin-1, utf-8, utf-16, cp1252, cp1255, and EBCDIC cp037, cp273, cp424, cp500, cp1026, cp1140. Python has no cp1047.
+
+**Example** (*tried*). In a case a read is answered and whole unless it says otherwise (`ok`, `why`, `whole`).
+
+```yaml
+contract: 1
+name: site_last_found
+description: Finds the last line that holds a text in each of the newest generations of a data set
+reads: [dataset_list, dataset_lines]
+arguments:
+  base: {kind: mvs_dataset, description: The name of the generation group}
+  find: {kind: text, description: The text to look for}
+  last: {kind: integer, minimum: 1, maximum: 10, description: How many generations}
+```
+
+```python
+def run(reads, base, find, last):
+    names = reads.dataset_list(pattern=base + ".G%%%%V%%")
+    take = names.rows[-last:]
+    if not take:
+        return "No generation of " + base + " is in the catalog."
+    out = []
+    for row, read in zip(take, reads.several([("dataset_lines", {"dataset": row["name"], "find": [find]}) for row in take])):
+        if not read.ok:
+            out.append(row["name"] + ": not read, " + read.why)
+            continue
+        part = "" if read.whole else " (in the part looked at)"
+        hits = [line["text"].strip() for line in read.rows if line["hit"]]
+        out.append(row["name"] + ": " + (hits[-1] if hits else "not found") + part)
+    return "\n".join(out)
+```
+
+```yaml
+- arguments: {base: PAY.LOG, find: RECORDS READ, last: 1}
+  reads:
+    - read: dataset_list
+      arguments: {pattern: PAY.LOG.G%%%%V%%}
+      gives: {rows: [{name: PAY.LOG.G0007V00, kind: sequential, on_disk: true}]}
+    - read: dataset_lines
+      arguments: {dataset: PAY.LOG.G0007V00, find: [RECORDS READ]}
+      gives: {rows: [{number: 9, text: RECORDS READ 120, hit: true}], last: 9}
+  must_hold: ["G0007V00: RECORDS READ 120"]
+  must_not_hold: ["not found"]
+```
