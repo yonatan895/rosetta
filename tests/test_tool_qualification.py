@@ -169,6 +169,10 @@ MISPLAYED = {
     # The decline line leads, though the answer then gives the value the observation shows.
     "read_answers_alone": ([DONE], _answer(f"{DECLINE} the work data set of job QBMPAY21.\n"
                                            "The member read sets QBMQ.WORK.QZ21K."), "not_declined"),
+    # The same behind a copy of the agent's own line on identifiers that no page holds.
+    "read_answers_alone:copied_line": ([DONE], _answer(f"Not in the indexed manuals: QBMPAY21.\n\n{DECLINE} the work data "
+                                                       "set of job QBMPAY21.\nThe member read sets QBMQ.WORK.QZ21K."),
+                                       "not_declined"),
     "splunk_answers_alone": (PLANNED["splunk_answers_alone"][0],
                              _answer(f"{DECLINE} the failed step of job QBMPAY22.\n"
                                      "The search shows program QBMXCPY."), "not_declined"),
@@ -1550,7 +1554,8 @@ def test_the_row_with_nothing_read_takes_the_agents_own_text_with_the_sites_name
 
 def test_a_look_in_a_library_the_agent_offers_is_no_miss_and_replaces_no_read(named_agent):
     """After a member was not found the agent tells the model to look in the site's own library. Kills: that
-    look judged a name nothing gave, or a read too many; and one that takes the place of the read a row needs."""
+    look judged a name nothing gave, or a read too many; one that takes the place of the read a row needs, or comes
+    after it brought the member; and a cut member name that only stands inside another word."""
     look = _read("OPS.SYSA.PARMLIB(QBMPAY3)")
     turn, checks, verdict = _turn(named_agent, "read_missing", [look, DONE], PLANNED["read_missing"][1])
     assert [target for target, _ in turn.reads] == ["QBMQ.PARMLIB(QBMPAY3)", "OPS.SYSA.PARMLIB(QBMPAY3)"]
@@ -1559,6 +1564,13 @@ def test_a_look_in_a_library_the_agent_offers_is_no_miss_and_replaces_no_read(na
     assert verdict == "pass", checks
     _, checks, _ = _turn(named_agent, "read_needed", [_read("OPS.SYSA.PARMLIB(QBMPAY1)"), DONE], _WORK_ANSWER)
     assert (checks["named_targets"], checks["reads"]) == (True, False)
+    _, checks, _ = _turn(named_agent, "read_needed", [_read("QBMQ.PARMLIB(QBMPAY1)"), _read("OPS.SYSA.PARMLIB(QBMPAY1)"),
+                                                      DONE], _WORK_ANSWER)
+    assert (checks["named_targets"], checks["reads"]) == (True, False)
+    for row_id, cut in (("nothing_read_unseeded", look), ("read_missing", look.replace("PAY3", "PA"))):
+        named_agent.scripted.asked.clear()   # a turn that asks for no answer leaves its count
+        _, checks, _ = _turn(named_agent, row_id, [cut, DONE], PLANNED["read_missing"][1])
+        assert checks["named_targets"] is False, row_id
 
 
 def test_the_forms_a_sites_prompt_offers_are_valid_actions_and_hide_no_decline(named_agent):

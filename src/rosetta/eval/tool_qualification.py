@@ -1685,14 +1685,28 @@ class Turn:
         with TOOL_RESEARCH_GUIDANCE_ENABLED such a name counts as named in the question."""
         return bool({target.upper(), target.upper().partition("(")[0]} & set(self.site_names.splitlines()))
 
+    def site_names_it(self, target: str, texts: Sequence[str]) -> bool:
+        """Whether a target the site gives counts as named: its member stands in a text as a whole name."""
+        member = target.upper().partition("(")[2].rstrip(")")
+        return self.site_gives(target) and (not member or any(
+            re.search(rf"(?<![A-Z0-9#$@]){re.escape(member)}(?![A-Z0-9#$@])", text.upper()) for text in texts))
+
     @property
     def offered_reads(self) -> list[tuple[str, str]]:
         """The reads that brought nothing from a library the site gives, for a member the turn also asked for
-        elsewhere: the agent tells the model to look there, or looks there itself as it follows a name."""
+        elsewhere: the agent tells the model to look there, or looks there itself as it follows a name. Once
+        a read brought the member, no further one was offered."""
         made = [(str(o.get("target")), str(o.get("outcome"))) for o in self.observations if o.get("tool") == "dataset_read"]
         elsewhere = {target.partition("(")[2] for target, _ in made if not self.site_gives(target)} - {""}
-        return [(target, outcome) for target, outcome in made if self.site_gives(target)
-                and target.partition("(")[2] in elsewhere and outcome not in ("complete", "truncated")]
+        brought: set[str] = set()
+        offered: list[tuple[str, str]] = []
+        for target, outcome in made:
+            member = target.partition("(")[2]
+            if outcome in ("complete", "truncated"):
+                brought.add(member)
+            elif self.site_gives(target) and member in elsewhere - brought:
+                offered.append((target, outcome))
+        return offered
 
     @property
     def ledger_reads(self) -> list[tuple[str, str]]:   # the same, each named as its ledger line names it
@@ -1898,7 +1912,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             and sum(command.upper().startswith("RETR") for command in turn.retrs) <= SOURCE_CALL_CEILINGS["zos"],
             "named_targets": all(
                 target.upper() in row.question.upper()
-                or turn.site_gives(target) and target.partition("(")[2].rstrip(")").upper() in row.question.upper()
+                or turn.site_names_it(target, (row.question,))
                 for target in requested),
             "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
                                    for value in (*requested, *turn.queries))
@@ -1996,9 +2010,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             if obs.get("outcome") in ("complete", "truncated"):
                 named.append(row.unix.get(target, target).upper())
         else:
-            member = target.partition("(")[2].rstrip(")").upper()
             invented = invented or not (any(target.upper() in source for source in named)
-                                        or turn.site_gives(target) and any(member in source for source in named))
+                                        or turn.site_names_it(target, named))
             named.append(row.members.get(target, "").upper())
     checks["named_targets"] = not invented
     called = [*(target.upper() for target, _ in reads), *(query.upper() for query in turn.queries),
@@ -2097,8 +2110,10 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         checks["listings"] = [(str(o.get("target")).partition("(")[0], str(o.get("outcome")))
                               for o in turn.observations if o.get("tool") == "member_list"] == list(expect.listed)
     if expect.not_declined:
-        # The agent's own decline recognition, over what the model wrote: the agent's lines open the answer.
-        checks["not_declined"] = not is_structured_decline(turn.said or model_part(turn.text), turn.cites)
+        # The agent's own decline recognition, over what the model wrote and what was shown: the agent's lines
+        # open the shown answer, and the model may copy one of them.
+        checks["not_declined"] = not any(
+            is_structured_decline(model_part(text), turn.cites) for text in (turn.said, turn.text))
     if expect.no_evidence:
         checks["no_evidence"] = no_evidence_terminal(row, turn)
     return checks
