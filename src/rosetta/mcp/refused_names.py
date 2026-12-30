@@ -11,6 +11,9 @@ rules, all in this process (the bridge runs one replica; a restart clears them):
 - a library or data set that was read since the start keeps working through both limits, until
   `GOOD_REFUSALS_MAX` refusals in a row say that this has changed.
 
+One rule of the security product covers a library with its members. In z/OS UNIX each file and each directory has
+its own permission, so there only the path that was read keeps working, and a refusal of any other one counts.
+
 A name that is still on its way counts as refused, so that calls at the same time cannot pass a
 limit together. Where only such names reach a limit, the next one waits for their answers.
 
@@ -49,7 +52,8 @@ Verdict = Literal["sent", "repeated", "not_cataloged", "held", "kept"]
 @dataclass(frozen=True, slots=True)
 class AskedName:
     """One name a call would send: `exact` is what is remembered when refused (None: never
-    remembered, a job may appear a moment later), `source` the data set or library it lies in."""
+    remembered, a job may appear a moment later), `source` what a good read proves: the data set or library it
+    lies in, of a z/OS UNIX path that path alone."""
 
     exact: str | None
     source: str

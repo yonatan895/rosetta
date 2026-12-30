@@ -262,7 +262,8 @@ def parse_path_listing(lines: Sequence[str], path: str, *, stopped: StopWord | N
         fault.name_refused = True
         raise fault
     entries = tuple(row for row in named if row.name not in (".", ".."))
-    return PathListing("directory", entries, len(lines), len(rows) - len(named), stopped), ""
+    # The book does not say whether LIST shows names that begin with a dot; one of them, "." among them, proves it.
+    return PathListing("directory", entries, len(lines), len(rows) - len(named), stopped, any(row.name.startswith(".") for row in named)), ""
 
 
 def linked_path(link: str, target: str) -> str | None:

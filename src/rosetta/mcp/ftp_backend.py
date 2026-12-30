@@ -413,16 +413,12 @@ class FtpDirectory:
 
     def list_path(self, path: str, most: int) -> PathListing:
         """One LIST of a validated path, and while it shows a symbolic link one more of where that leads. A link whose
-        target may not be sent (`linked_path`) is asked for with a slash behind it, which z/OS follows to a directory alone."""
+        target may not be sent (`linked_path`) is asked for with a slash behind it, which z/OS follows to a directory alone;
+        a refusal of that is one like any other, since the reply does not tell a forbidden directory from a file."""
         deadline, at = self._clock() + self._max_s, path
         for _ in range(LINKS_MAX):
             behind = len(at) > 1 and at.endswith("/")
-            try:
-                lines, stopped = self._lines_of(f"LIST {at}", most, deadline)
-            except ftplib.error_perm as exc:
-                if behind and _of_a_name(exc):  # the link is there and leads to no directory that can be listed
-                    break
-                raise
+            lines, stopped = self._lines_of(f"LIST {at}", most, deadline)
             if stopped == "time_cap" and not lines:
                 raise Timeout("the directory did not start in time")
             listing, target = parse_path_listing(lines, at, stopped=stopped)

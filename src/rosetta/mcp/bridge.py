@@ -1619,10 +1619,8 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
     lists jobs and opens nothing. No list is about paths of z/OS UNIX. A call map asks for many names, and
     sends each through the limits itself (mcp/program_map.py)."""
-    if name in (JAVA_TOOL, USS_READ):
-        return AskedName(args["path"], args["path"].rpartition("/")[0] or "/")
-    if name == USS_LIST:
-        return AskedName(args["path"], args["path"])
+    if name in (JAVA_TOOL, *FILE_TOOLS):  # each path has its own permission, and a list and a read need different ones
+        return AskedName(args["path"], f"{name} {args['path']}")
     if DATASETS in config.security_product_decides:
         if name in ("dataset_read", zos_lines.TOOL):
             dsn, member = parse_dataset_target(args["dataset"], args.get("member"))

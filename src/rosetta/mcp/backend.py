@@ -26,7 +26,7 @@ SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp", ZOSMF)
 # Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
 # `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
 type StopWord = Literal["line_cap", "time_cap"]
-type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap", "not_judged"]
+type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap", "not_judged", "dot_names"]
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
@@ -169,6 +169,7 @@ class PathListing:
     lines_read: int = 0
     left_out: int = 0  # lines that could not be read as an entry
     stopped: StopWord | None = None  # the rest was not read
+    dot_names_shown: bool = True  # False: the server may leave out names that begin with a dot
 
 
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")

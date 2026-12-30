@@ -30,6 +30,7 @@ from rosetta.zos_names import matches_dataset_pattern, same_batch_job
 from tests.fake_zosmf import (
     CLASS_FILE,
     HEBREW,
+    KEYS_DIR,
     PASSWORD,
     SECRET_FILE,
     UNIX_DIR,
@@ -149,7 +150,7 @@ class _Ftp(FakeFTP):
         """BOOK: "total" and a row for each entry of a directory, one row with the path for anything else. That a link has
         its target behind an arrow, and that a slash behind it is followed, is a GUESS."""
         files, path = unix(), unix_follow(asked[:-1]) if asked.endswith("/") else asked
-        if path not in files:
+        if path not in files or (files[path].mode.startswith("d") and not files[path].readable):
             raise ftplib.error_perm("550 LIST cmd failed")
 
         def row(name: str, entry: UnixFile) -> str:
@@ -186,7 +187,7 @@ class _Ftp(FakeFTP):
             records, strip = ds.members[member].records if member else ds.records, ds.recfm.startswith("F")
         elif arg.startswith("/"):
             found = unix().get(unix_follow(arg))
-            if found is None or arg == SECRET_FILE:
+            if found is None or not found.readable:
                 raise ftplib.error_perm("550 Command RETR fails")
             records = [found.data]
         else:
@@ -299,6 +300,7 @@ DIFFERENT: dict[str, tuple[str, str]] = {
     "log of a job not there": (GONE, NOT_LISTED),
     # FTP lists a time without its year.
     "directory": ("changed Nov 20 18:15", "changed 2026-11-20 18:15"),
+    "directory without entries": ("no name that begins with a dot", ""),  # its own answer names "." and ".."
     "directory by a link that z/OS alone can follow": ("changed Nov 20 18:15", "changed 2026-11-20 18:15"),
     # Lines end in two bytes over FTP and in one over z/OSMF: more of a text fits, and counts differ.
     "read past the byte limit": ("", "RECORD 00176"),
@@ -343,6 +345,32 @@ def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case
         only_ftp, only_zosmf = DIFFERENT[case]
         assert only_ftp in _words(ftp) and only_zosmf in _words(zosmf)
         assert not only_zosmf or only_zosmf not in _words(ftp)
+
+
+@pytest.mark.parametrize("over", ["ftp", "zosmf"])
+@pytest.mark.parametrize(("tool", "names"), [("uss_read", "k"), ("zos_java_text", "k"), ("uss_list", "up"), ("uss_list", "sys")],
+                         ids=["files", "java", "links", "links-with-a-symbol"])
+def test_each_refused_path_counts_in_a_directory_that_is_read_and_behind_a_link(up, over: str, tool: str, names: str) -> None:
+    """The directory is listed before each: that forgives nothing, since each file and each target has its own permission."""
+    ftps: list[_Ftp] = []
+    z, service = up()
+    config = service.config if over == "zosmf" else _config(transport_mode="plain", plain_ftp_accepted=True)
+
+    def over_ftp(_config: FTPConfig) -> _Ftp:
+        ftps.append(_Ftp())
+        return ftps[-1]
+
+    def said(name: str, path: str) -> str:
+        return _words(_call(config, service.open if over == "zosmf" else over_ftp, name, path=path)).partition(":")[0]
+
+    answers = []
+    for n in range(6):
+        assert "names_held" not in said("uss_list", KEYS_DIR)
+        answers.append(said(tool, f"{KEYS_DIR}/{names}{n}"))
+    assert answers == ["not_readable"] * 4 + ["names_held"] * 2
+    before = len(z.requests), len(ftps)
+    assert said(tool, f"{KEYS_DIR}/{names}0") == "not_readable"  # remembered: nothing is sent
+    assert len(z.requests) == before[0] and not [cmd for ftp in ftps[before[1]:] for cmd in ftp.commands if cmd.startswith(("LIST", "RETR"))]
 
 
 # --- the logon ----------------------------------------------------------------------------------

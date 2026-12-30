@@ -40,6 +40,7 @@ ENTRIES_LINE = "Entries of directory {path}, by name."
 NO_ENTRIES_LINE = "No entry of directory {path} is shown."
 FILES_NOT_SHOWN_LINE = "Names not shown: {n}."
 FILES_LEFT_OUT_LINE = "Lines left out because they could not be read as an entry of the directory: {n}."
+FILES_DOTS_LINE = "The server listed no name that begins with a dot, so such names may be missing."
 FILES_STOPPED: Final[dict[StopWord, str]] = {
     "line_cap": "The bridge stopped reading this directory after {n} lines, so names may be missing.",
     "time_cap": "The bridge stopped reading this directory when its time was over, after {n} lines, so names may be missing.",
@@ -150,11 +151,12 @@ def uss_list(backend: ZosBackend, config: bridge.FTPConfig, path: str) -> dict[s
                 *([FILES_STOPPED[listing.stopped].format(n=listing.lines_read)] if listing.stopped else []),
                 *([FILES_NOT_SHOWN_LINE.format(n=len(rows) - shown)] if shown < len(rows) else []),
                 *([FILES_LEFT_OUT_LINE.format(n=left_out)] if left_out else []),
+                *([] if listing.dot_names_shown else [FILES_DOTS_LINE]),
             ]
 
         head = [(ENTRIES_LINE if rows else NO_ENTRIES_LINE).format(path=path)]
         body, shown = bridge._rows_within(head, rows, tail, config.max_bytes)
-        truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None)
+        truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None if listing.dot_names_shown else "dot_names")
         return {
             "content": [{"type": "text", "text": bridge.frame_untrusted_observation(body, tool=USS_LIST, target=path)}],
             "structuredContent": {"names": len(rows), "shown": shown, "left_out": left_out,

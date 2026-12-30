@@ -32,7 +32,7 @@ CSRF = "X-CSRF-ZOSMF-HEADER"
 LOGON = "/zosmf/services/authenticate"
 NEVER = 10**9
 CLASS_FILE, SECRET_FILE = "/u/pay/Pay$Run.class", "/u/pay/Secret.class"  # of z/OS UNIX, the second one is not for the reader
-UNIX_DIR = "/u/pay"
+UNIX_DIR, KEYS_DIR = "/u/pay", "/u/pay/keys"
 HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{HEBREW LETTER FINAL MEM} 123"
 
 # IBM-1047 from Python's cp037: the six characters that differ, and the two line controls as z/OS UNIX has them.
@@ -59,6 +59,7 @@ class UnixFile:
     mode: str = "-rw-r-----"
     data: bytes = b""
     target: str = ""
+    readable: bool = True  # by the bridge's user
 
 
 def unix() -> dict[str, UnixFile]:
@@ -72,13 +73,21 @@ def unix() -> dict[str, UnixFile]:
         f"{UNIX_DIR}/now.txt": UnixFile("lrwxrwxrwx", target="utf8.txt"),
         f"{UNIX_DIR}/here": UnixFile("lrwxrwxrwx", target="$SYSNAME/pay"),
         CLASS_FILE: UnixFile(data=failing_class()),
-        SECRET_FILE: UnixFile("-rw-------", b"NOT FOR YOU"),
+        SECRET_FILE: UnixFile("-rw-------", b"NOT FOR YOU", readable=False),
+        # A directory that may be listed, with files that may not be read, and links to a directory that may not be listed.
+        KEYS_DIR: UnixFile("drwxr-x---"),
+        **{f"{KEYS_DIR}/k{n}": UnixFile("-rw-------", b"NOT FOR YOU", readable=False) for n in range(6)},
+        **{f"{KEYS_DIR}/up{n}": UnixFile("lrwxrwxrwx", target="../../other") for n in range(6)},
+        **{f"{KEYS_DIR}/sys{n}": UnixFile("lrwxrwxrwx", target="$SYSNAME/other") for n in range(6)},
+        "/u/other": UnixFile("drwx------", readable=False),
     }
 
 
 def unix_follow(path: str) -> str:
     """Where a path leads in the end; what $SYSNAME stands for, z/OS alone knows."""
     entry = unix().get(path)
+    if entry is not None and entry.target.endswith("/other"):
+        return "/u/other"
     return path if entry is None or not entry.target else UNIX_DIR if "$" in entry.target else f"{UNIX_DIR}/{entry.target}"
 
 
@@ -414,7 +423,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _unix_list(self, path: str) -> None:
         """BOOK: links are followed unless a header says no; a directory has rows of names, "." and ".." among them, a file one row with its path."""
         at, files = unix_follow(path), unix()
-        if at not in files:
+        if at not in files or (files[at].mode.startswith("d") and not files[at].readable):
             return self._unix_file(path)
 
         def row(name: str, entry: UnixFile) -> dict[str, object]:
@@ -428,9 +437,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _unix_file(self, path: str) -> None:
         found = unix().get(unix_follow(path))
-        if found is not None and path != SECRET_FILE and self.headers.get("X-IBM-Data-Type") == "binary":
+        if found is not None and found.readable and self.headers.get("X-IBM-Data-Type") == "binary":
             return self._send(200, found.data, "application/octet-stream")  # BOOK; the kind of the content is a GUESS
-        if path == SECRET_FILE:
+        if found is not None and not found.readable:
             return self._fault(500, 6, 8, 111 << 16 | 0x5B4, "fopen() error", "EDC5111I Permission denied.")  # BOOK: errno and errno2; the status is a GUESS
         if self.z.style == "book":
             return self._fault(404, 1, 4, 8, "File not found.")
