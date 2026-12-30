@@ -8,12 +8,14 @@ USER root
 COPY images/decompiler/ /build/source/
 COPY src/rosetta/decompiler/ /build/package/rosetta/decompiler/
 RUN --mount=type=bind,from=archives,target=/archives \
-    python3 -B /build/source/build.py /archives /build/source /opt/decompiler
+    python3 -B /build/source/build.py /archives /build/source /opt/decompiler \
+    && chmod -R a+rX,go-w /opt/decompiler /build/package
+# The modes above are set and not taken from the checkout: under umask 077 the service could not read its own files.
 
 FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11
 USER root
 COPY --from=build /opt/decompiler /opt/decompiler
-COPY src/rosetta/decompiler/ /app/src/rosetta/decompiler/
+COPY --from=build /build/package/ /app/src/
 ENV PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

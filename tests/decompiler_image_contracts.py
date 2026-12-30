@@ -122,6 +122,17 @@ def test_parts_of_others_are_under_the_licences_that_the_notice_names():
     assert set(there) == {"Apache License 2.0", "BSD-3-JUNG", "BSD-3-ORACLE", "BSD-3-PARR-HARWELL", "MIT", "Public Domain"}
     notice = docker("run", "--rm", "--network", "none", IMAGE, "cat", "/opt/decompiler/NOTICE").stdout
     assert "JavaHelp 2.0.05" in notice and "JDOM 2.0.6.1" in notice
+    # Parts of Java under licences of their own: what the notice names is there, with its text.
+    named = {"lib/security/public_suffix_list.dat": "", "legal/java.base/public_suffix.md": "Mozilla Public License Version 2.0", "legal/java.base/gcc.md": "GCC RUNTIME LIBRARY EXCEPTION v3.1"}
+    for name, text in named.items():
+        assert f"jre/{name}" in notice
+        docker("run", "--rm", "--network", "none", IMAGE, "grep", "-q", "-a", text, f"/opt/decompiler/jre/{name}")
+
+
+def test_any_user_can_read_the_files_and_only_their_owner_can_change_them():
+    """The modes do not come from the checkout that the image was built from."""
+    look = ["find", "/opt/decompiler", "/app", "!", "-type", "l", "(", "!", "-perm", "-444", "-o", "-perm", "/022", "-o", "-type", "d", "!", "-perm", "-555", ")"]
+    assert docker("run", "--rm", "--network", "none", "--user", "0:0", IMAGE, *look).stdout == ""
 
 
 def test_name_of_a_member_cannot_leave_its_place(pod):
