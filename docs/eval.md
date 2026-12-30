@@ -691,7 +691,8 @@ sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--mod
   second agent process. Every turn calls the site's model with the pod's settings. All sources are
   fixtures with invented data: nothing reaches z/OS, Splunk, GitLab, feedback or traces.
 - **What it leaves out.** z/OS is one invented connector, whatever the site's [systems file](deploy.md#systems-file) says. The readers
-  of load modules, Java classes and call maps are not offered in the run and have no rows here, so a passed run says nothing about them.
+  of load modules, Java classes and call maps are not offered in the run and have no rows here, so a passed run says nothing about them,
+  nor about how the model chooses between systems. The models file's `menu` and `levels` are left out too: the run serves one model.
 - **One run holds for one model at its effort** (`--model-id`; the default is the first of the models file).
   Another model, planning effort, tool list or set of site templates needs a new run.
 - `splunk_search` is refused (exit 2) unless the pod has `TOOL_RESEARCH_SPLUNK_PACED_CHECK` and a deadline

@@ -114,9 +114,10 @@ MAX_REPEATS: Final = 20
 # planning reply cap, the mode deadline) are kept: the qualification runs the site's own bounds.
 # The run asks for no user, so its agent process keeps the site's model key.
 # The list of z/OS systems is a site source too: its connectors, its groups and the readers of
-# programs that it switches on, which no row uses, as those of a single bridge.
+# programs that it switches on, which no row uses, as those of a single bridge. And what a user
+# may choose between the pod's models: the run serves one, and its requests choose nothing.
 DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "ZOS_SYSTEMS",
-                           "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
+                           "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "LLM_LEVELS", "LLM_MENU")
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
                      "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2182,8 +2183,10 @@ class FixtureManuals:
     async def search(
         self, client: object, embedder: object, collection: str, query: str,
         product: str | None = None, version: str | None = None, limit: int = 8,
-        settings: object = None, reranker: object = None,
+        settings: object = None, reranker: object = None, **_asked: object,
     ) -> tuple[list[Any], str, dict[str, int]]:
+        """What else the agent asks of its search with some settings on (`AgentResources.retrieve`)
+        changes nothing about which passages a row has."""
         from rosetta.retrieve.query import SearchHit
 
         self.queries.append(query)
