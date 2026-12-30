@@ -470,6 +470,40 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     assert text == "`````` # [Approved](x) *a* <b>" + marks + "\n"
 
 
+def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
+    """What a person approves is read here: a purpose, a read or an argument that is cut away would be approved unseen."""
+    kept = {"job_to_look_for": "job_id", "first_data_set_to_compare": "mvs_dataset", "second_data_set_to_compare": "mvs_dataset",
+            "words_to_look_for": "text", "programmer_of_the_job": "identifier"}
+    given = {"job_id": "JOB01234", "mvs_dataset": "A.B", "text": "y" * 64, "identifier": "ABC", "system": "SYS1"}
+
+    def tool(last, reads, purpose, text):
+        takes = {**kept, **last}
+        code = f"def run(reads, {', '.join(takes)}):\n    reads.dataset_read(dataset='A.B')\n    return {text!r}"
+        form, *others = files("site_long", code, reads, {one: {"kind": kind} for one, kind in takes.items()}, [{
+            "arguments": {one: given[kind] for one, kind in takes.items()}, "must_hold": ["x"],
+            "reads": [{"read": "dataset_read", "arguments": {"dataset": "A.B"}, "gives": {"lines": ["a"]}}]}])
+        return (form.replace(b"A tool of the tests", purpose.encode()), *others)
+    project = _project(tmp_path / "project", {"site_long": tool({"owner_of_the_job": "identifier"}, ["dataset_read"], "Short", "x")})
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "first")
+    purpose = " ".join(f"word{n:03}" for n in range(35)) + " end"
+    reads = ["dataset_read", *(one for one in contract.READS if one != "dataset_read")]
+    text = "x" * 283 + "".join(f"\nline {n}" for n in range(2, 31))
+    shutil.rmtree(project / "site_long")
+    _project(project, {"site_long": tool({"system_to_read_from": "system"}, reads, purpose, text)})
+    assert (len(purpose), site_tools.main(["check", str(project), "--base", "main"])) == (283, 0)
+    facts, lost, asked, told = _parts((project / site_tools.PAGE).read_text())[1]
+    signed = ", ".join(f"{one} ({kind})" for one, kind in kept.items())
+    assert re.sub(r"\n {9}", " ", facts).splitlines()[2:] == [
+        f"purpose: {purpose}", f"reads:   {', '.join(reads)}", f"  NEW:   {', '.join(reads[1:])}",
+        f"takes:   {signed}, system_to_read_from (system)", "  NEW:   system_to_read_from (system)", "  GONE:  owner_of_the_job (identifier)"]
+    whole = json.dumps({**{one: given[kind] for one, kind in kept.items()}, "system_to_read_from": "SYS1"})
+    assert asked == f"{whole[:160]} [... {len(whole) - 160} more characters]\n"
+    assert lost == told and told.splitlines() == ["x" * 160 + " [... 123 more characters]", *(f"line {n}" for n in range(2, 21)), "[... 10 more lines]"]
+    assert max(map(len, facts.splitlines())) <= 120
+
+
 def test_what_cannot_be_checked_is_said_and_not_passed_over(tmp_path, capsys):
     project = _project(tmp_path / "project", {"site_compare": USEFUL["site_compare"], "site_other": USEFUL["site_total"]})
     (project / "site_other/tool.yaml").rename(project / "site_other/tool.yml")
@@ -508,7 +542,7 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     own, blocks = _parts(page)
     assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[3], "site_total\n" in blocks) == (True, True, True)
     assert own.index("## A changed tool") < own.index("## A new tool") < own.index("## Taken out")
-    assert "reads:   dataset_read, splunk_search   NEW: splunk_search\n" in blocks[0]
+    assert "reads:   dataset_read, splunk_search\n  NEW:   splunk_search\n" in blocks[0]
     assert "lines; 1 added, 1 taken out" in own and "**1 of the earlier cases are gone" in own
     assert site_tools.main(["check", str(project), "--compare"]) == 0
     assert (project / site_tools.PAGE).read_text() == page
