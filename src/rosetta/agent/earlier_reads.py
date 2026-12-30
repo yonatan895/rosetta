@@ -51,6 +51,7 @@ from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
 from rosetta.program_reader.asked import FUNCTION_CHARACTER
 from rosetta.program_reader.java.asked import exact_path
+from rosetta.zos_files import directory_wanted
 from rosetta.zos_names import ZOS_SYSTEM, exact_dataset_name, split_system
 
 log = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ _ZOS_LISTING: Final = re.compile(
     re.ASCII,
 )
 _ZOS_DATASETS: Final = re.compile(
-    rf"{_ZOS_MARK} (?P<target>[^ ]+): data set list read from z/OS{_WHEN}, outcome: "
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): (?P<of>data set|directory) list read from z/OS{_WHEN}, outcome: "
     r"(?:(?P<outcome>truncated) \(names shown: [0-9]+; more may exist(?:, not permitted and left out: [0-9]+)?\)\. "
     r"Only part of the list was used\."
     r"|(?P<whole>complete) \(names: [0-9]+(?:, not permitted and left out: [0-9]+)?\)\.)"
@@ -120,11 +121,11 @@ _ZOS_LINES: Final = re.compile(
     r"|(?P<outcome>truncated) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+, shown: [0-9]+\)\. "
     r"(?:Only part was looked through or shown|Other lines may hold it and not be found)\.)"
     rf"|read from z/OS{_WHEN.replace('?P<at>', '?P<read_at>')}, outcome: (?:(?P<read_whole>complete) \(lines: (?:[0-9]+ to [0-9]+|none)\)\."
-    r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the data set was read\.))",
+    r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the (?P<of>data set|file) was read\.))",
     re.ASCII,
 )
 _THERE_ONLY: Final = re.escape(live_state.THERE_ONLY).replace(re.escape("{system}"), ZOS_SYSTEM)
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program map of |program |Java file )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<of>lines of |program map of |program |Java file |UNIX file |UNIX directory )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}(?P<there>{_THERE_ONLY})?", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -186,7 +187,7 @@ def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
 
 
 def zos_targets(reads: Sequence[EarlierRead]) -> tuple[str, ...]:
-    """The data sets and libraries the listed reads name, each with its system where the site has several.
+    """The data sets, libraries and paths the listed reads name, each with its system where the site has several.
     Of a pattern its first qualifier alone: the rest was the model's own choice when it was asked for
     (`answer_tools.dataset_named`). A Splunk or GitLab target is a request's arguments and names none."""
     return tuple(read.target.partition(".")[0] if read.tool == live_state.ZosDatasetList.tool else read.target
@@ -217,6 +218,17 @@ def _zos_named(name: str) -> tuple[str | None, str]:
     target = live_state.ledger_target(name)
     tool = _zos_tool(target)
     return (tool if tool is not None and live_state.ledger_name(tool, target) == name else None), target
+
+
+def _path_ok(tool: str, target: str) -> bool:
+    """A z/OS UNIX path as the request of this tool writes it."""
+    path = split_system(target)[1]
+    return directory_wanted({"path": path}) == path if tool == live_state.ZosDirectory.tool else exact_path(path)
+
+
+def _file_read(tool: str, match: re.Match[str], outcome: str, at: str | None) -> EarlierRead | None:
+    target = match.group("target")
+    return _shown(EarlierRead("zos", tool, target, outcome, at)) if _path_ok(tool, target) else None
 
 
 def _cut_matches(match: re.Match[str]) -> bool:
@@ -307,8 +319,10 @@ def parse_line(
                           (_ZOS_DATASETS, live_state.ZosDatasetList)):
         match = pattern.fullmatch(line)
         if match is not None:
-            tool, target = _zos_named(match.group("target"))
             outcome = match.group("outcome") or match.group("whole")
+            if match.groupdict().get("of") == "directory":
+                return _file_read(live_state.ZosDirectory.tool, match, outcome, match.group("at"))
+            tool, target = _zos_named(match.group("target"))
             if tool is None or tool != kind.tool:
                 return None
             if pattern is _ZOS_READ and not _cut_matches(match):
@@ -316,9 +330,14 @@ def parse_line(
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
     match = _ZOS_LINES.fullmatch(line)
     if match is not None:
+        outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
+        of_a_file = split_system(match.group("target"))[1].startswith("/")
+        if match.group("of") not in (None, "file" if of_a_file else "data set"):
+            return None
+        if of_a_file:
+            return _file_read(live_state.ZosFile.tool, match, outcome, match.group("read_at")) if match.group("read_whole", "read_part") != (None, None) else None
         if not exact_dataset_name(split_system(match.group("target"))[1]):
             return None
-        outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
         return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
                                   match.group("at") or match.group("read_at")))
     for pattern, tool, named in ((_ZOS_PROGRAM, live_state.ZosProgram.tool, exact_dataset_name),
@@ -336,6 +355,8 @@ def parse_line(
         tool, target = _zos_named(match.group("target"))
         if match.group("of") == "Java file ":
             tool = live_state.ZosJava.tool if exact_path(split_system(target)[1]) else None
+        elif file_tool := {"UNIX file ": live_state.ZosFile.tool, "UNIX directory ": live_state.ZosDirectory.tool}.get(match.group("of") or ""):
+            tool = file_tool if _path_ok(file_tool, target) else None
         elif match.group("of"):
             other = {"program ": live_state.ZosProgram.tool, "program map of ": live_state.ZosProgramMap.tool}.get(
                 match.group("of"), live_state.ZosLines.tool)

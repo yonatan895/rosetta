@@ -764,7 +764,7 @@ _CEILING = ("LLM_ANSWER_OUTPUT_CEILING (10752) is not above LLM_RESERVED_OUTPUT_
         "LLM_ANSWER_OUTPUT_CEILING": f"{_CEILING.format('SIMPLE')} and {_CEILING.format('COMPLEX')}",
         "LLM_REASONING_EFFORT_COMPLEX": "LLM_EFFORT_TRANSPORT is none",
         "ZOS_FTP_CA_FILE": "ZOS_FTP_TRANSPORT_MODE is not set",
-        "TOOL_RESEARCH_LISTING_ROWS": "TOOL_RESEARCH_TOOLS does not name member_list or dataset_list",
+        "TOOL_RESEARCH_LISTING_ROWS": "TOOL_RESEARCH_TOOLS does not name member_list, dataset_list or uss_list",
         "TOOL_RESEARCH_REPLAN_ENABLED": "TOOL_RESEARCH_GUIDANCE_ENABLED is on",
         "OTEL_SERVICE_NAME": "OTEL_EXPORTER_OTLP_ENDPOINT is off",
     }),

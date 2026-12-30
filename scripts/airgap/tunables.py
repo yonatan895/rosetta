@@ -841,10 +841,10 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="the failed-job questions asked with it on and off, read blind, and the seconds that it adds",
             review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
-            "Rows of one member_list result (newest changed first) or dataset_list result (by name) a tool-research "
+            "Rows of one member_list result (newest changed first), dataset_list or uss_list result (by name) a tool-research "
             "planning call sees.",
             minimum=1, maximum=100,
-            acts_with=f"{_TOOLS}=member_list/dataset_list", lifecycle="capacity"),
+            acts_with=f"{_TOOLS}=member_list/dataset_list/uss_list", lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768,

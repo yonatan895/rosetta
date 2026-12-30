@@ -22,18 +22,23 @@ from collections.abc import Sequence
 
 from rosetta.mcp.backend import (
     EMPTY_LISTING,
+    FILE_KINDS,
     UNKNOWN_ENTRY,
     DatasetAttributes,
     DatasetListing,
     DatasetRow,
     DirectoryBackend,
+    FileRow,
     ListingForm,
     Location,
     MemberListing,
     MemberRow,
+    PathListing,
     SourceNotFound,
     StopWord,
+    UpstreamError,
 )
+from rosetta.program_reader.java.asked import exact_path
 from rosetta.zos_names import MVS_DSN_MAX, MVS_QUALIFIER
 
 __all__ = [
@@ -50,9 +55,11 @@ __all__ = [
     "MemberListing",
     "MemberRow",
     "SourceNotFound",
+    "linked_path",
     "parse_dataset_entry",
     "parse_dataset_listing",
     "parse_member_listing",
+    "parse_path_listing",
 ]
 
 # The bridge stops reading a member directory after this many lines (header included).
@@ -217,3 +224,50 @@ def parse_dataset_listing(
                 rows.append(DatasetRow(name, parse_dataset_entry([content[0], line], name)))
         content = content[1:]
     return DatasetListing(tuple(rows), len(lines), len(content) - len(rows), stopped)
+
+
+# A row of z/OS UNIX: mode, links, owner, group, size (of a device two numbers), date, name. The book shows the mode, as
+# all of ls -l, with a mark behind it at times, and gives a time in place of the year of a file changed lately.
+_FILE_ROW_RE = re.compile(
+    r"([-dlpbcse])[-rwxsStT]{9}\S{0,2}\s+\d+\s+\S+\s+\S+\s+(?:(\d+)|\d+\s*,\s*\d+)\s+"
+    r"([A-Za-z]{3}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4}))\s+(\S.*)", re.ASCII)
+_TOTAL_RE = re.compile(r"\s*total\s+\d+\s*", re.ASCII | re.IGNORECASE)
+
+
+def _file_row(line: str) -> FileRow | None:
+    found = _FILE_ROW_RE.fullmatch(line.rstrip())
+    if found is None:
+        return None
+    letter, size, changed, name = found.groups()
+    kind = FILE_KINDS.get(letter, "other")
+    target = ""
+    if kind == "link":
+        name, _, target = name.partition(" -> ")
+    return FileRow(name, kind, int(size) if size and kind == "file" else None, " ".join(changed.split()), target)
+
+
+def parse_path_listing(lines: Sequence[str], path: str, *, stopped: StopWord | None = None) -> tuple[PathListing, str]:
+    """(what a LIST of a z/OS UNIX path says that it is, where it leads when it is a link). A directory answers with a
+    line "total" and a row for each entry; any other path with the one row that names it. An answer that is neither is
+    none: a refusal in an unknown form may look so, and the limits on refused names count it."""
+    content = [line for line in lines if line.strip()]
+    total = bool(content) and _TOTAL_RE.fullmatch(content[0]) is not None
+    rows = [_file_row(line) for line in content[total:]]
+    named = [row for row in rows if row is not None]
+    bare = path.rstrip("/")
+    if not total and len(rows) == len(named) == 1 and named[0].name.rstrip("/") in (bare, bare.rpartition("/")[2]):
+        return PathListing(named[0].kind), named[0].target
+    if not total and not named:
+        fault = UpstreamError("the answer lists no z/OS UNIX path")
+        fault.name_refused = True
+        raise fault
+    entries = tuple(row for row in named if row.name not in (".", ".."))
+    # The book does not say whether LIST shows names that begin with a dot; one of them, "." among them, proves it.
+    return PathListing("directory", entries, len(lines), len(rows) - len(named), stopped, any(row.name.startswith(".") for row in named)), ""
+
+
+def linked_path(link: str, target: str) -> str | None:
+    """Where a symbolic link leads, None for a target that is no path written out: one with "..", which counts from
+    where the link really stands, or one with $SYSNAME, which z/OS alone fills in."""
+    path = target if target.startswith("/") else f"{link.rpartition('/')[0]}/{target}"
+    return path if "$" not in target and exact_path(path) else None

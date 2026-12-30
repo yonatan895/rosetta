@@ -2458,7 +2458,7 @@ def test_tool_research_a_history_line_no_writer_emits_never_costs_the_turn(tools
 
 
 @pytest.mark.parametrize(("reply", "stop", "sentence"), [
-    (json.dumps({"tool": "uss_read", "args": {"path": f"/u/{_TOOL_CANARY}"}}), "unknown_tool",
+    (json.dumps({"tool": "uss_write", "args": {"path": f"/u/{_TOOL_CANARY}"}}), "unknown_tool",
      "the model asked for a tool that is not offered"),
     (json.dumps({"tool": "job_status", "args": {"job_id": "JOB00001"}}), "unknown_tool",
      "the model asked for a tool that is not offered"),

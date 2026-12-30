@@ -16,6 +16,7 @@ from rosetta.mcp.backend import (
     JobNotListed,
     JobRecord,
     MemberListing,
+    PathListing,
     SourceNotFound,
     SpoolReadResult,
     StreamEnd,
@@ -37,6 +38,7 @@ class MockZosBackend:
         listings: dict[str, MemberListing] | None = None,
         dataset_lists: dict[str, DatasetListing] | None = None,
         uss_files: dict[str, bytes | str] | None = None,
+        paths: dict[str, PathListing] | None = None,
         jobs: Sequence[JobRecord] = (),
         job_details: dict[str, JobDetail] | None = None,
         spools: dict[tuple[str, str], bytes | str] | None = None,
@@ -49,6 +51,7 @@ class MockZosBackend:
         self._listings = dict(listings or {})
         self._dataset_lists = dict(dataset_lists or {})
         self._uss_files = dict(uss_files or {})
+        self._paths = dict(paths or {})
         self._jobs = tuple(jobs)
         self._job_details = dict(job_details or {})
         self._spools = dict(spools or {})
@@ -101,13 +104,15 @@ class MockZosBackend:
         raw = self._to_bytes(self._datasets[key])
         return ByteRead(data=raw[:max_bytes], truncated=len(raw) > max_bytes)
 
-    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead:
-        self.calls.append(("read_uss", path, max_bytes))
-        self._maybe_raise("read_uss")
+    def list_path(self, path: str, *, most: int) -> PathListing:
+        """What `paths` says of it, else a file of `uss_files`."""
+        self.calls.append(("list_path", path, most))
+        self._maybe_raise("list_path")
+        if path in self._paths:
+            return self._paths[path]
         if path not in self._uss_files:
             raise SourceNotFound("no such path")
-        raw = self._to_bytes(self._uss_files[path])
-        return ByteRead(data=raw[:max_bytes], truncated=len(raw) > max_bytes)
+        return PathListing("file")
 
     def list_jobs(
         self,

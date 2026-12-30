@@ -100,6 +100,8 @@ class MockFTPSession:
         # No retrbinary: it would switch a real server to TYPE I.
         self.commands.append(cmd)
         verb, _, arg = cmd.partition(" ")
+        if verb == "LIST" and arg.startswith("/"):
+            return _MockDataConn("".join(f"{line}\r\n" for line in self._files(arg)).encode())
         if verb == "LIST":
             return _MockDataConn("".join(f"{line}\r\n" for line in self._dataset_names(arg.strip("'"))).encode())
         return _MockDataConn(self._read_bytes(arg.strip()))
@@ -142,6 +144,19 @@ class MockFTPSession:
 
     def _datasets(self) -> Path:
         return self._root / "datasets"
+
+    def _files(self, path: str) -> list[str]:
+        """The rows of a z/OS UNIX directory below a line "total", or the one row of a file, which names the path asked for."""
+        def row(at: Path, name: str) -> str:
+            mode, size = ("drwxr-xr-x", 0) if at.is_dir() else ("-rw-r-----", at.stat().st_size)
+            return f"{mode}   1 MOCKUSR  MOCKGRP  {size:>8} Nov 20 18:15 {name}"
+
+        target = self._root / "uss" / path.lstrip("/")
+        if target.is_dir():
+            return ["total 8", *(row(entry, entry.name) for entry in sorted(target.iterdir()))]
+        if target.is_file():
+            return [row(target, path)]
+        raise _ftp_perm("550 File not found")
 
     def _meta(self, name: str) -> dict[str, Any]:
         path = self._datasets() / name / "_meta.json"

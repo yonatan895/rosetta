@@ -772,6 +772,9 @@ def _zos_tools_have_names(keys: Keys) -> Iterator[str]:
     if "member_list" in tools and "datasets" not in decided and not keys["ZOS_READ_LIBRARY_ALLOWLIST"]:
         yield ("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
                "the bridge would deny every listing")
+    if not set(tools).isdisjoint(tool_names.FILE_TOOLS) and "datasets" not in decided:
+        yield (f"ZOS_READ_ENABLED_TOOLS names {tool_names.listed([name for name in tools if name in tool_names.FILE_TOOLS])}, for which the site's "
+               f"security product alone must decide (ZOS_READ_DATASET_ALLOWLIST={key_forms.SECURITY_PRODUCT}): no list names a z/OS UNIX path")
 
 
 ZOS_CHECKS = (

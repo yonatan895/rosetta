@@ -209,9 +209,9 @@ ZOS_DEFAULT_TOOLS = ("dataset_read",)
 # member listing needs the library list; a data set list shows only names either list permits, and the bridge
 # starts with neither empty; the search reads what dataset_read may read.
 ZOS_APPROVED_TOOLS = (*ZOS_DEFAULT_TOOLS, *tool_names.JOB_TOOLS)
-ZOS_LISTING_TOOLS = tuple(tool for tool in tool_names.ZOS_TOOLS if tool not in ZOS_APPROVED_TOOLS)
+ZOS_LISTING_TOOLS = tuple(tool for tool in tool_names.ZOS_TOOLS if tool not in (*ZOS_APPROVED_TOOLS, *tool_names.FILE_TOOLS))
 ZOS_ADMITTED = (f"{', '.join(ZOS_APPROVED_TOOLS)} (ADR-0012 D7), {tool_names.listed(ZOS_LISTING_TOOLS)} "
-                "(ADR-0012 D2 as amended)")
+                f"(ADR-0012 D2 as amended), {tool_names.listed(tool_names.FILE_TOOLS)} (ADR-0035)")
 _QUALIFIER, _MEMBER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}", r"[A-Z#$@][A-Z0-9#$@]{0,7}"
 _NAME_FORM = "be a quoted name form of at most 32 characters: {}, optionally after //, and otherwise only the characters ' ( ) /"
 
@@ -256,7 +256,7 @@ def _or_security_product(read: Callable[[str, str], list[str]]) -> Callable[[str
 def _bridge_tools(key: str, raw: str) -> list[str]:
     tools = list(dict.fromkeys(items(raw)))
     if not tools or not set(tools) <= set(tool_names.ZOS_TOOLS):
-        raise ValueError(f"{key} must be a subset of {ZOS_ADMITTED}; uss_read and any other tool stay unapproved")
+        raise ValueError(f"{key} must be a subset of {ZOS_ADMITTED}; any other tool stays unapproved")
     return tools
 
 

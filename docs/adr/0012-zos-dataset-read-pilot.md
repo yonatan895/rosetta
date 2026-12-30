@@ -39,7 +39,7 @@ What can be read, and where the name comes from (last changed 2026-12-26).
 | `zos_java_text` | what one Java class of a z/OS UNIX file holds, as text ([ADR-0031](0031-java-reader.md)) | opt-in, by a key of its own (proposed) |
 | `zos_program_map` | which programs a load module or a step of a job calls, level by level ([ADR-0033](0033-call-map.md)) | opt-in, by a key of its own beside the program reader (proposed) |
 
-- `uss_read` is not approved and is refused even when it is named. Any other operation is a new decision record.
+- `uss_read` and `uss_list` read z/OS UNIX since 2026-12-30, opt-in ([ADR-0035](0035-unix-files.md)). Any other operation is a new decision record.
 - In an ordinary turn code takes the target from the user's own question and plans `dataset_read` only. The model never
   chooses, and no text of a manual names a target. In tool research the model may name one, which must pass the same
   checks (ADR-0017 D1 and D3).
