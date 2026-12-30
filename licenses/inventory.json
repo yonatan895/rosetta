@@ -355,7 +355,7 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "21ab1082565efc4f81a886a130210453613f71c356827a2478a80ac77721023b"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
@@ -384,7 +384,7 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "21ab1082565efc4f81a886a130210453613f71c356827a2478a80ac77721023b"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
@@ -418,7 +418,7 @@
           {
             "notice": true,
             "path": "images/decompiler/NOTICE",
-            "sha256": "21ab1082565efc4f81a886a130210453613f71c356827a2478a80ac77721023b"
+            "sha256": "7cd8730a44ea04ce8ac4d8657bcdf73bfe3e0787367d04e13e98ed044c834f2e"
           }
         ]
       },
@@ -431,7 +431,7 @@
       "distributed_by_repo": true,
       "id": "image-part:temurin-java",
       "kind": "image-part",
-      "license_declared": "GPL 2 with the Classpath Exception; the parts of others in it under licences of their own (legal/ of the archive), among them the Public Suffix List under MPL 2.0, and libgcc and libstdc++ under GPL 3 with the GCC Runtime Library Exception 3.1",
+      "license_declared": "GPL 2 with the Classpath Exception; the parts of others in it under licences of their own (legal/ of the archive), among them the Public Suffix List and the list of trusted certificates (cacerts, made from Mozilla's; not in legal/) under MPL 2.0, and libgcc and libstdc++ under GPL 3 with the GCC Runtime Library Exception 3.1",
       "license_spdx": "GPL-2.0-only WITH Classpath-exception-2.0",
       "name": "Java 21.0.13.1+2 of Eclipse Temurin: the modules that Ghidra needs, put together by its own jlink",
       "obligation": "The texts, the exception and the notices of the parts of others are in /opt/decompiler/jre/legal of the image. The exception lets our code keep its own licence. The source has to go with each copy, or an offer for it: images/decompiler/NOTICE, also in the image, names the maker's source archive with address and digest. The bundle carries neither the source nor an offer; that is the same question as for the packages of the UBI base.",

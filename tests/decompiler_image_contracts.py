@@ -123,7 +123,7 @@ def test_parts_of_others_are_under_the_licences_that_the_notice_names():
     notice = docker("run", "--rm", "--network", "none", IMAGE, "cat", "/opt/decompiler/NOTICE").stdout
     assert "JavaHelp 2.0.05" in notice and "JDOM 2.0.6.1" in notice
     # Parts of Java under licences of their own: what the notice names is there, with its text.
-    named = {"lib/security/public_suffix_list.dat": "", "legal/java.base/public_suffix.md": "Mozilla Public License Version 2.0", "legal/java.base/gcc.md": "GCC RUNTIME LIBRARY EXCEPTION v3.1"}
+    named = {"lib/security/public_suffix_list.dat": "", "lib/security/cacerts": "", "legal/java.base/public_suffix.md": "Mozilla Public License Version 2.0", "legal/java.base/gcc.md": "GCC RUNTIME LIBRARY EXCEPTION v3.1"}
     for name, text in named.items():
         assert f"jre/{name}" in notice
         docker("run", "--rm", "--network", "none", IMAGE, "grep", "-q", "-a", text, f"/opt/decompiler/jre/{name}")

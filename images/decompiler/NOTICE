@@ -4,9 +4,13 @@ Paths are below /opt/decompiler. The operating system and Python below them are 
 Java 21.0.13.1+2, Eclipse Temurin: jre/
   Licence: GNU General Public License, version 2, with the Classpath Exception: jre/legal/java.base/LICENSE and
     ASSEMBLY_EXCEPTION. Parts of others in it: the other files in jre/legal. Its maker's notice: jre/NOTICE.
-  Two of these parts are under neither that licence nor a permissive one:
+  Three of these parts are under neither that licence nor a permissive one:
     The Public Suffix List, jre/lib/security/public_suffix_list.dat: Mozilla Public License 2.0, with the address of its
       source: jre/legal/java.base/public_suffix.md.
+    The list of trusted certificates, jre/lib/security/cacerts, which Temurin makes from Mozilla's: Mozilla Public License
+      2.0, whose text is in the file named above. jre/legal does not mention it. Source, at the commit of this Java:
+      https://raw.githubusercontent.com/adoptium/temurin-build/8d9fd6fa96e5066571a13823b07c2934e5958d8b/security/certdata.txt
+      sha256 3ec2b4d240dc12c747eaf450061db84af757c483bbda302f9e29ceb5d70be510
     libgcc and libstdc++ of GCC, in its programs: GNU General Public License, version 3, with the GCC Runtime Library
       Exception 3.1: jre/legal/java.base/gcc.md.
   Changed: no code. Its own jlink chose the modules, left out debug attributes, header files and manual pages, and

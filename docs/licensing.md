@@ -83,7 +83,7 @@ is [a decision of the owners](#what-the-owners-must-decide).
 |---|---|---|
 | Permissive (MIT, BSD, PSF and others) | The copyright notice and the licence text with each copy | Both, inside the images or in the notices |
 | Apache-2.0 | A copy of the licence, the notices, the text of a `NOTICE` file, and a mark on changed files (section 4) | The licence and `NOTICE` files of the packages; those of image layers are not listed |
-| MPL-2.0 (`certifi`, part of `tqdm`, a list of domains in Java) | Tell the receiver how to get the source, promptly and at no more than cost (section 3.2) | Unmodified, with their licence; **a pointer to the source** only for the list in Java |
+| MPL-2.0 (`certifi`, part of `tqdm`, the lists of domains and of trusted certificates in Java) | Tell the receiver how to get the source, promptly and at no more than cost (section 3.2) | Unmodified, with their licence; **a pointer to the source** only for the two lists in Java |
 | LGPL (packages of the UBI base) | Licence text, the source or an offer, and the ability to exchange the library (sections 4 to 6) | Names, versions and licence tags; **neither texts nor source** |
 | GPL (packages of the UBI base, such as `bash`) | The source with the copy, or a written offer (GPL-2.0 section 3, GPL-3.0 section 6) | The same list; **no source, no offer** |
 | AGPL-3.0 (PyMuPDF, OpenObserve) | As the GPL; and a modified program that people use over a network must offer them its source (section 13) | PyMuPDF's one-line declaration; **no AGPL text and no source** |
@@ -144,7 +144,7 @@ both archives, and `images/decompiler/NOTICE` what we took, left out and changed
 | Ghidra and most of its libraries | Apache-2.0, BSD-3-Clause, MIT, zlib | The licences and notices | `ghidra/LICENSE`, `ghidra/licenses/` |
 | JDOM, a library of Ghidra | A licence of its own, with the words of Saxpath | Its notice; no product with the name JDOM | `ghidra/licenses/` |
 | JavaHelp, a library of Ghidra | GPL-2.0 with the Classpath Exception | The source of JavaHelp with the copy, or an offer | `ghidra/licenses/` |
-| Java (Eclipse Temurin) | GPL-2.0 with the Classpath Exception; in it a list of domains under MPL-2.0, and libraries of GCC under GPL-3.0 with their Runtime Library Exception | The source of Java with the copy, or an offer; for the list, where its source is | `jre/legal/` |
+| Java (Eclipse Temurin) | GPL-2.0 with the Classpath Exception; in it the lists of domains and of trusted certificates under MPL-2.0, and libraries of GCC under GPL-3.0 with their Runtime Library Exception | The source of Java with the copy, or an offer; for the lists, where their source is | `jre/legal/` |
 | The add-on | Apache-2.0 | The licence, `NOTICE`, a mark on each changed file | `addon/source/` |
 
 The exception lets a program that uses such a library keep its own licence. Ghidra's GPL programs, its pictures under LGPL and
