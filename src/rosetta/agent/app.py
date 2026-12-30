@@ -110,6 +110,7 @@ from rosetta.agent.answer_tools import (
     read_bound,
     run_tool_research,
     systems_said,
+    time_before_reserve,
     without_excerpts,
 )
 from rosetta.agent.chat_turn import (
@@ -122,7 +123,8 @@ from rosetta.agent.chat_turn import (
     too_large_message,
 )
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
-from rosetta.agent.core_ports import ModelDone, RetrievalResult
+from rosetta.agent.codes_read import codes_read
+from rosetta.agent.core_ports import IdentifierLookup, ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
 from rosetta.agent.earlier_reads import dated_lines, earlier_reads, zos_targets
 from rosetta.agent.elsewhere import logon_refused, missed
@@ -138,6 +140,7 @@ from rosetta.agent.evidence import (
 )
 from rosetta.agent.excerpt_numbers import numbers_text
 from rosetta.agent.gitlab_gateway import GitLabGateway
+from rosetta.agent.identifier_lookups import begun_by, look_up_codes
 from rosetta.agent.images import (
     IMAGE_ONLY_QUESTION,
     IMAGE_READ_FAILED_MESSAGE,
@@ -1554,8 +1557,26 @@ async def _attach_tool_research(
         for key, value in ledger.search_timings.items():
             timings[key] = timings.get(key, 0) + value
         core_input.timings = timings
+    if deps.settings.tool_research_code_lookups_enabled and deps.lookup is not None and start is None:
+        await _look_up_codes_read(owner, core_input, ledger.observations, deps, deps.lookup)
     if ledger.observations or ledger.site is not None:
         owner.live_read = True
+
+
+async def _look_up_codes_read(
+    owner: _RequestSpan, core_input: AnswerCoreInput, observations: Sequence[Observation], deps: AnswerCoreDeps, lookup: IdentifierLookup,
+) -> None:
+    """The entries of the codes that stand beside a failure in this turn's live reads, behind the excerpts it holds
+    (docs/agent.md#codes-read). It keeps to the time before the answer reserve, and no failure of it fails the turn."""
+    hits = core_input.hits or []
+    codes = await asyncio.to_thread(codes_read, observations, begun_by([(hit.text, hit.doc_id) for hit in hits]))
+    if not codes:
+        return
+    with use_span(owner.span, end_on_exit=False), turn_record.tool_call("identifier_lookups"):
+        core_input.hits = await look_up_codes(
+            codes, hits, lookup=lookup, product=core_input.product, version=core_input.version,
+            settings=deps.settings, seconds=time_before_reserve(deps.settings, owner.remaining), parent_span=owner.span)
+    core_input.entries_asked = tuple(code.value for code in codes)
 
 
 def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput) -> dict:

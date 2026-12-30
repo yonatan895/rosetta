@@ -155,6 +155,7 @@
       "STATE_OF_PLAY_MAX_TOKENS": {"type": "integer", "minimum": 200, "maximum": 4000},
       "STATE_OF_PLAY_ZOS_STRIP_ENABLED": {"type": "boolean"},
       "TOOL_RESEARCH_ANSWER_RESERVE_S": {"type": "number", "minimum": 1, "maximum": 299},
+      "TOOL_RESEARCH_CODE_LOOKUPS_ENABLED": {"type": "boolean"},
       "TOOL_RESEARCH_DEADLINE_S": {"type": "number", "minimum": 1, "maximum": 3599},
       "TOOL_RESEARCH_EARLIER_READS_ENABLED": {"type": "boolean"},
       "TOOL_RESEARCH_EARLIER_READS_MAX": {"type": "integer", "minimum": 1, "maximum": 24},

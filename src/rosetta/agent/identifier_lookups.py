@@ -4,7 +4,7 @@
 With IDENTIFIER_LOOKUPS_ENABLED on, a message over `query_max_chars` whose distinct
 identifiers are not all carried by its derived retrieval query gets, after the ordinary
 retrieval, one exact lookup per distinct identifier in paste order: bounded in number, in
-concurrency and in time, no model call. Their hits are appended after the turn's hits under
+concurrency and in time, no model call. The codes that a turn's live reads showed are looked up the same way (`look_up_codes`). Their hits are appended after the turn's hits under
 a packed cap (`answer_research.packed_room`). A line written here, never by the model, says
 only what the code knows about this answer's evidence: which looked-up identifiers no
 supplied excerpt has an entry for, and how many were not checked. It claims nothing about the
@@ -182,6 +182,83 @@ async def _cancel(tasks: Sequence[asyncio.Task[list[SearchHit]]]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _look_up(
+    todo: Sequence[PastedIdentifier], lookup: IdentifierLookup, *,
+    product: str | None, version: str | None, settings: Settings, seconds: float,
+) -> list[asyncio.Task[list[SearchHit]]]:
+    """One ended task per identifier, `identifier_lookups_concurrency` at a time; those still running
+    after `seconds` are cancelled. Cancelling this cancels them all."""
+    gate = asyncio.Semaphore(settings.identifier_lookups_concurrency)
+
+    async def _one(identifier: PastedIdentifier) -> list[SearchHit]:
+        async with gate:
+            return await lookup(
+                lookup_filter(identifier), identifier.value,
+                product=product, version=version, settings=settings,
+            )
+
+    tasks = [asyncio.create_task(_one(identifier)) for identifier in todo]
+    try:
+        async with asyncio.timeout(seconds) as budget:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    except TimeoutError:
+        if not budget.expired():
+            await _cancel(tasks)
+            raise
+    except BaseException:
+        await _cancel(tasks)
+        raise
+    await _cancel(tasks)
+    return tasks
+
+
+def _take_up(
+    identifiers: int, todo: Sequence[PastedIdentifier], tasks: Sequence[asyncio.Task[list[SearchHit]]],
+    hits: list[SearchHit], cap: int,
+) -> LookupOutcome:
+    """Append the top hit of each lookup to `hits`, in order, unless they hold it, while `packed_room`
+    under `cap` leaves room; what became of the lookups of a message with `identifiers`."""
+    held = {hit.chunk_id for hit in hits}
+    first = len(hits)
+    looked_up: list[PastedIdentifier] = []
+    absent = failed = 0
+    for identifier, task in zip(todo, tasks, strict=True):
+        if task.cancelled():
+            continue
+        if task.exception() is not None:
+            failed += 1
+            continue
+        ranked = task.result()
+        looked_up.append(identifier)
+        if not ranked:
+            absent += 1
+            continue
+        top = ranked[0]
+        if top.chunk_id not in held and packed_room(cap, first, len(hits) - first) > 0:
+            hits.append(top)
+            held.add(top.chunk_id)
+    return LookupOutcome(identifiers=identifiers, looked_up=tuple(looked_up), absent=absent, failed=failed,
+                         added=len(hits) - first)
+
+
+async def look_up_codes(
+    codes: Sequence[PastedIdentifier], held: Sequence[SearchHit], *, lookup: IdentifierLookup, product: str | None,
+    version: str | None, settings: Settings, seconds: float | None, parent_span: trace.Span | None = None,
+) -> list[SearchHit]:
+    """`held` and behind it the top hit of each code that a turn's reads showed (`codes_read`). Bounded as a message's lookups are,
+    and by `seconds` when given; no failure of a lookup fails the turn. The user named none of these codes, so the line above says
+    nothing of them, and only the span counts them."""
+    budget = settings.identifier_lookups_budget_s
+    tasks = await _look_up(codes, lookup, product=product, version=version, settings=settings,
+                           seconds=budget if seconds is None else max(0.0, min(budget, seconds)))
+    hits = list(held)
+    made = _take_up(len(codes), codes, tasks, hits, len(hits) + len(codes))
+    if parent_span is not None:
+        parent_span.set_attributes({"rag.codes_read": len(codes), "rag.codes_read_absent": made.absent,
+                                    "rag.codes_read_not_looked_up": made.not_looked_up, "rag.codes_read_added": made.added})
+    return hits
+
+
 async def run_identifier_lookups(
     message: str,
     found: RetrievalResult,
@@ -207,56 +284,10 @@ async def run_identifier_lookups(
     if all(carried(identifier) for identifier in identifiers):
         return found
     todo = identifiers[: settings.identifier_lookups_max]
-    gate = asyncio.Semaphore(settings.identifier_lookups_concurrency)
-
-    async def _one(identifier: PastedIdentifier) -> list[SearchHit]:
-        async with gate:
-            return await lookup(
-                lookup_filter(identifier), identifier.value,
-                product=product, version=version, settings=settings,
-            )
-
-    tasks = [asyncio.create_task(_one(identifier)) for identifier in todo]
-    try:
-        async with asyncio.timeout(settings.identifier_lookups_budget_s) as budget:
-            await asyncio.gather(*tasks, return_exceptions=True)
-    except TimeoutError:
-        if not budget.expired():
-            await _cancel(tasks)
-            raise
-    except BaseException:
-        await _cancel(tasks)
-        raise
-    await _cancel(tasks)
-
+    tasks = await _look_up(todo, lookup, product=product, version=version, settings=settings,
+                           seconds=settings.identifier_lookups_budget_s)
     hits = list(found.hits)
-    held = {hit.chunk_id for hit in hits}
-    first = len(hits)
-    looked_up: list[PastedIdentifier] = []
-    absent = failed = 0
-    for identifier, task in zip(todo, tasks, strict=True):
-        if task.cancelled():
-            continue
-        if task.exception() is not None:
-            failed += 1
-            continue
-        ranked = task.result()
-        looked_up.append(identifier)
-        if not ranked:
-            absent += 1
-            continue
-        top = ranked[0]
-        room = packed_room(settings.identifier_lookups_packed_excerpts, first, len(hits) - first)
-        if top.chunk_id not in held and room > 0:
-            hits.append(top)
-            held.add(top.chunk_id)
-    outcome = LookupOutcome(
-        identifiers=len(identifiers),
-        looked_up=tuple(looked_up),
-        absent=absent,
-        failed=failed,
-        added=len(hits) - first,
-    )
+    outcome = _take_up(len(identifiers), todo, tasks, hits, settings.identifier_lookups_packed_excerpts)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return replace(found, hits=hits, identifier_lookups=outcome)
