@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from rosetta.program_reader import flow, instructions
-from rosetta.program_reader.load_module import Section, ebcdic
+from rosetta.program_reader.load_module import PROLOG, Section, ebcdic
 from rosetta.program_reader.statement_table import TABLE
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ Offsets are hexadecimal, other numbers decimal. word, half and byte are storage 
 Where an instruction here writes on the place, its name stands alone. (at first) behind a service means its parameters.
 A file is named by the DD name that its control block holds at first. Addresses in the program's own constants, addresses made with a number of them, and lists of parameters are followed as they are at first. A length R5+1 takes the low byte of R5, a shift by a register its last 6 bits.
 Tests with < and > behind an addition or subtraction leave out the case that it overflowed. After a call or service, registers 0, 1, 14 and 15 may be new. ! marks an instruction that the program changes."""
+XPLINK = """Its functions are called by XPLINK of Language Environment. At the entry R1 to R3 hold the first words of the parameters, R5 the function's place in the static data, R7 where it returns, and the frame of its caller begins 2048 bytes behind R4. The result is in R3. After such a call R0 to R3 and R5 to R7 may be new."""
 GOES_ON_ROOM, REST_ROOM = 120, 40  # characters of the line that says where a part goes on, and characters of the line that says how many are left out
 SIZES = {"word": 4, "half": 2, "uhalf": 2, "byte": 1, "sbyte": 1, "dword": 8, "double": 8, "float": 4}
 TERM = re.compile(f"\\b({"|".join(SIZES)}|bytes|packed|digits|zones)\\((S[12])(?:, (N[12]?|\\d+))?\\)|\\b(?:[RGHPQFEAIU][1-5]|O1|GO|K|N[12]?|S[12])\\b")  # storage, or one name of the table
@@ -166,6 +167,8 @@ class Statements:
         if kind in ("word", "bytes") and (r := self.t.cells.get(a) or self.t.cells.get(a + 1)) and r.at + r.length == a + 4 and n in (3, 4):
             front = self.m.text[a] if r.length == 3 and n == 4 else 0
             return "&" + re.sub(r"^[AV]\((.*)\)$", r"\1", self.t.constant(a, 4, "", self.s)) + (f" with X'{front:02X}' in front" if front else "")
+        if (offset := self.m.offsets.get(a)) and offset[0] == n:
+            return offset[1]
         if any(c in self.t.cells for c in range(a - 3, a + n)) and any(r.at < a + n and r.at + r.length > a for c in range(a - 3, a + n) if (r := self.t.cells.get(c))):
             return None
         b = self.m.text[a:a + n]
@@ -1002,7 +1005,9 @@ class Statements:
         """Where a branch goes."""
         f, to = self.f, self.target(i, regs)
         leads = f.leads.get(i.at, ())
-        if i.at in f.back and k != "j" and (k == "r" or v.base or v.indexed):
+        if f.returns(i):
+            x.act = "return"
+        elif i.at in f.back and k != "j" and (k == "r" or v.base or v.indexed):
             x.act = f"return by R{v}" if k == "r" else "return by " + self.place([None] * 16, v, 0)[0]
         elif to is not None:
             if to in f.code:
@@ -1182,9 +1187,9 @@ class Statements:
         code = bytearray(self.s.length + 1)
         for a, i in self.f.code.items():
             code[a - self.s.at:i.end - self.s.at] = b"\1" * (i.end - a)
-        for r in self.t.cells.values():
-            if self.s.at <= r.at < self.s.at + self.s.length:
-                code[r.at - self.s.at:r.at - self.s.at + r.length] = b"\1" * r.length
+        for at, length in [(r.at, r.length) for r in self.t.cells.values()] + [(at, PROLOG) for at in self.m.prologs] + [(at - PROLOG, PROLOG) for at in self.m.functions]:
+            if self.s.holds(at):
+                code[at - self.s.at:at - self.s.at + length] = b"\1" * length
         t = "".join("\0" if c else x for x, c in zip(ebcdic(self.m.text[self.s.at:self.s.at + self.s.length]), code, strict=False))
         words = (self.t.word(r.at + r.length - 4) for r in self.m.constants if r.length >= 3)
         cuts = sorted({a for a in self.marks - set(self.f.uses) - set(self.t.cells) | {a for a in words if a is not None} if a not in self.f.code and a not in self.t.dcbs})
@@ -1199,11 +1204,11 @@ class Statements:
         return out
 
 
-def part(t: Text, s: Section, start: int, head: str, most: int, room: int) -> tuple[str, bool]:
-    """At most so many lines of a section from an offset on and so many characters, with what the places named in them
-    hold; and whether the lines reach the section's end."""
+def part(t: Text, s: Section, start: int, stop: int, head: str, most: int, room: int) -> tuple[str, bool]:
+    """At most so many lines of a section from an offset to before another and so many characters, with what the places
+    named in them hold; and whether the lines reach that end."""
     p = Statements(t, s)
-    lines = [(at, line) for at, line in p.lines() if at >= start]
+    lines = [(at, line) for at, line in p.lines() if start <= at < stop]
     room -= len(head) + len(LEGEND)
     left, n = room * 2 // 3, 0  # the rest is for the fields and the other texts
     while n < min(len(lines), most) and (left := left - len(lines[n][1]) - 1) >= 0:
@@ -1212,10 +1217,12 @@ def part(t: Text, s: Section, start: int, head: str, most: int, room: int) -> tu
     whole = n == len(lines)
     if not whole:
         head += f"\nLines from {start:X} to before {lines[n][0]:X} of {s.length:X}; ask for the part from offset {lines[n][0]:X} for the next ones."
+    elif stop < s.length:
+        head += f"\nLines from {start:X} to before {stop:X} of {s.length:X}, all that were asked for."
     room -= sum(len(line) + 1 for line in out) + (0 if whole else GOES_ON_ROOM)
     said = "\n".join(out)
     for title, more in (("Fields: name, length, what stands there at first:", p.fields(said)),
-                        ("Other texts in the section, by offset:", p.texts(said) if whole else [])):
+                        ("Other texts in the section, by offset:", p.texts(said) if whole and stop == s.length else [])):
         room -= len(title) + REST_ROOM
         fits = next((k for k, used in enumerate(itertools.accumulate(len(one) + 1 for one in more)) if used > room), len(more))
         if fits:

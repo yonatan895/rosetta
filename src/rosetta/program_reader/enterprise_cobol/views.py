@@ -10,6 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from rosetta.program_reader import instructions
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
 from rosetta.program_reader.enterprise_cobol.limit import Limit
 from rosetta.program_reader.enterprise_cobol.program import HEAD, begins, opened
@@ -397,9 +398,9 @@ class View:
             sign = ">>" if behind else "->"
             said = f"{sign} {k.at - self.p.base:04X} {k.text()} "
             said += (
-                "ends at this offset: it failed if the error is a program check (S0C7, S0CB, S0C4 with reason 4) and the PSW or a symptom dump (IEA995I) gave the offset"
+                "is the instruction before this offset: it failed if the error is a program check (S0C7, S0CB, S0C4 with reason 4) and the PSW or a symptom dump (IEA995I) gave the offset"
                 if behind
-                else "begins at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check, or if the error is a page or segment fault (S0C4 with reason 10, 11 or 38 to 3B)"
+                else "is the instruction at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check, or if the error is a page or segment fault (S0C4 with reason 10, 11 or 38 to 3B)"
             )
             works = self.works(k)
             if works:
@@ -407,6 +408,7 @@ class View:
             if behind and k.op in ("BALR", "BASR", "BASSM"):
                 said += ". It is a call: what failed is in the routine that it called, or the offset is where that routine comes back"
             out.append(said + (f"; statement marked {sign}." if n is not None else "; it belongs to no statement: the compiler put it there itself."))
+            out += instructions.at_failure(k.raw, k.at - self.p.base)
             if n is not None:
                 marks[n] = marks.get(n, "") + sign
         if not self.asked:

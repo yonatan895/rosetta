@@ -145,13 +145,15 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     "job_status": ToolRecord(job_request, ZosJobStatus, unsent=frozenset({"invalid_request"}), line=(
         "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
-        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
-        "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
-        "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
+        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>"} for the jobs of that name, optionally with '
+        '"owner": "<exact owner user id>". Use it for a job named in the query or an observation, not for a name that '
+        "only an excerpt gives; by its name also for a job that runs, waits or never started, since Splunk knows only steps that "
+        "ended. Job numbers are used again: when the job of a number has another name than the one asked about, look for "
+        "the job by its name. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
         "never shows that no other job exists."
     ), usage=(
         'job_status takes either "job_id" (JOB and 5 to 7 digits, or J and 7 digits), or '
-        '"job_name" and "owner", each exact and in upper case.'
+        '"job_name", optionally with "owner", each exact and in upper case.'
     )),
     "jes_spool_read": ToolRecord(spool_request, ZosJobLog, unsent=frozenset({"invalid_request", "names_held"}), line=(
         "- jes_spool_read: reads one log file of one z/OS batch job by its exact job id: "
@@ -384,6 +386,21 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "the best matches, never every match."
     ), usage='manuals_search takes exactly one argument, "query": the text to search for.'),
 })
+# zos_program_text where the site has a decompiler (ADR-0034), which is off by default.
+_WITH_C: Final = replace(TOOLS[PROGRAM_TOOL], check=partial(program_request, c=True), line=TOOLS[PROGRAM_TOOL].line.replace(
+    "<overview, place or part>", "<overview, place, part or c>").replace("With bytes_at_psw, the storage", (
+        'c, for a program that a C compiler made, also one that the other shows do not read: one function as C, beside its instructions where those can be read, by "function": "<its name, as a traceback gives '
+        'it>" or by an offset, and with neither the list of its functions. A decompiler makes it from the machine code, so it is not the source; its head says how '
+        "far it was checked. It can take a minute. With bytes_at_psw, the storage")), usage=TOOLS[PROGRAM_TOOL].usage.replace(
+            "overview, place or part, ", "overview, place, part or c, ").replace("for place and part", "for place, part and c")
+    + ' c also takes "function", the name of one function, in place of "section" and "offset".')
+
+
+def records(settings: Settings) -> Mapping[str, ToolRecord]:
+    """`TOOLS` as this site has them."""
+    return MappingProxyType({**TOOLS, PROGRAM_TOOL: _WITH_C}) if settings.zowe_mcp_enabled and settings.zowe_mcp_program_c else TOOLS
+
+
 # The tools that take the name of a data set, a library or a pattern of names.
 DATASET_TOOLS: Final = tuple(name for name, tool in TOOLS.items() if tool.names)
 
@@ -392,14 +409,14 @@ def tools_for(settings: Settings, systems: TurnSystems | None) -> Mapping[str, T
     """The tools of one turn: `TOOLS`, and where the site lists DD names of job output, of any of the turn's
     systems at a site with several, a jes_spool_read that takes and names them. Where programs or Java classes
     may be read on some of these systems only, their tool names those (all PROPOSED BYTES, PENDING THE MAINTAINER)."""
-    tools = TOOLS
+    tools = records(settings)
     if systems is not None:
         dds = systems.spool_dds
         for name, what, there in ((PROGRAM_TOOL, "Programs", systems.programs), (JAVA_TOOL, "Java classes", systems.java),
                                   (MAP_TOOL, "Call maps", systems.maps)):
             if there and set(there) != set(systems.systems):
                 tools = MappingProxyType({**tools, name: replace(
-                    TOOLS[name], line=f"{TOOLS[name].line} {what} can be read on {' and '.join(there)} only.")})
+                    tools[name], line=f"{tools[name].line} {what} can be read on {' and '.join(there)} only.")})
     else:
         dds = spool_dds(settings.zowe_mcp_spool_dds) if settings.zowe_mcp_enabled else ()
     if not dds:

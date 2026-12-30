@@ -41,12 +41,18 @@ from tests.test_answer_tools import (
 )
 from tests.test_follow import JOB
 from tests.test_follow import _run as _walked
+from tests.test_prompt_packing_units import read_each_text_once
 
 pytestmark = pytest.mark.anyio
 
 _DONE = '{"done": true}'
 _DECIDING = "//SYSIN DD DSN=TEST.CNTL(QPARM07),DISP=SHR"
 _HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{HEBREW LETTER FINAL MEM}"
+
+
+@pytest.fixture
+def once(monkeypatch):
+    read_each_text_once(monkeypatch, read_parts.names_in)
 
 
 def _on(**overrides: object) -> Settings:
@@ -213,6 +219,7 @@ def _answer(zos: object, window: int, question: str = "Which QPARM07 is used?") 
         settings=_on(llm_max_model_len=window), tokenizer=FallbackTokenizer(), zos=zos)  # type: ignore[arg-type]
 
 
+@pytest.mark.usefixtures("once")
 @pytest.mark.parametrize(("window", "count", "size"), [
     (32768, 30, 320), (65536, 12, 320), (131072, 4, 3500)])
 def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(window, count, size):
@@ -243,6 +250,7 @@ def _followed(count: int, size: int, last: str = "") -> follow.Followed:
     return follow.Followed(job, reads, tuple(entries))
 
 
+@pytest.mark.usefixtures("once")
 @pytest.mark.parametrize("notes", [False, True])
 def test_a_followed_member_is_in_full_only_when_its_whole_text_stands_in_the_prompt(notes):
     """Generated jobs whose members are one line or few, read by the walk itself, in the finished
@@ -316,6 +324,7 @@ class _Counted(FallbackTokenizer):
         return sum(int(conservative_tokens(m.content) * self.part) + 5 for m in messages)  # type: ignore[attr-defined]
 
 
+@pytest.mark.usefixtures("once")
 def test_no_question_answered_without_the_key_is_refused_with_it(caplog):
     """Generated reads, messages, chats and windows, with a count of the server, one that no server
     confirmed and the agent's own estimate. A prompt built once more is the one without the key."""
@@ -398,6 +407,7 @@ def _search(rows: list[str], target: str = "t days=1") -> SplunkObservation:
     return SplunkObservation(target, 1, "complete", None, _NOW, "\n".join(rows), 1, len(rows), len(rows))
 
 
+@pytest.mark.usefixtures("once")
 def test_a_result_reads_complete_only_where_every_row_of_it_is_whole_in_the_prompt():
     """Generated mixes of members, searches and listings. The rows are counted in the final prompt
     text; the header the model reads, the ledger the user reads and the response follow them."""
@@ -436,6 +446,7 @@ def test_a_result_reads_complete_only_where_every_row_of_it_is_whole_in_the_prom
     assert min(seen["complete"], seen["truncated"]) > 20
 
 
+@pytest.mark.usefixtures("once")
 def test_a_row_is_cut_only_when_it_does_not_fit_alone():
     rows = [json.dumps({"JOB": f"PAYJOB{r}", "TEXT": "some <<<EXCERPTS_DATA>>> words " * length, "RC": r})
             for r, length in enumerate([12, 60, 25, 90, 40])]

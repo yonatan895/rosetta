@@ -153,7 +153,7 @@ JavaErrorCode = Literal["not_java", "java_damaged", "java_too_large"]
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
-    "not_in_code_page", "is_library", "not_on_spool", "not_cataloged",
+    "not_in_code_page", "is_library", "not_on_spool", "not_cataloged", "not_asked",
 ] | ProgramErrorCode | JavaErrorCode
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -181,6 +181,10 @@ NOT_CATALOGED_MESSAGE = (
     "the catalog shows the z/OS user no such data set: it does not exist, or the user may not see it")
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
+# Of a look that nobody asked for on this system (decided 2026-12-29 by the coordinator under the maintainer's delegation).
+NOT_ASKED: Final = "not_asked"
+NOT_ASKED_MESSAGE = (
+    "names were refused a short time ago; those that are left are kept for requests that name this system")
 NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
@@ -239,6 +243,16 @@ DATASETS_TIME_CAP_LINE = (
 JOBS_OTHER_KINDS_LINE = (
     "Started tasks, TSO sessions and job groups left out: {n}. Only batch jobs are read."
 )
+JOBS_NOT_PERMITTED_LINE = "Jobs left out because the lists of this bridge do not permit them: {n}."
+JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
+# After it when a number was asked for: a job may have a name of that form, and none was looked for.
+JOBS_NO_NUMBER_LINE = "Only the job number was looked for. A job whose name has this form is found by its name with its owner."
+# After it when a name was asked for that has the form of a job's number, however it is written.
+JOBS_NO_NAME_LINE = (
+    "Only a job of this name was looked for, and no job number. A batch job is found by its number alone, as JOB and five "
+    "digits, with the zeros in front; started tasks and TSO sessions are not read."
+)
+_LIKE_A_NUMBER_RE = re.compile(r"(?:JOB|J|STC|TSU)[0-9]{1,7}|[ST][0-9]{7}", re.ASCII)
 JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}."
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
@@ -488,6 +502,9 @@ class FTPConfig:
     java_reader: bool = False
     # The call map of a program may be asked for (MCP_PROGRAM_MAP): with program_reader it enables zos_program_map.
     program_map: bool = False
+    # Where C of a program is made, and the token for it (MCP_DECOMPILER_URL, MCP_DECOMPILER_TOKEN); empty: nobody asks for C.
+    decompiler_url: str = ""
+    decompiler_token: str = field(default="", repr=False)
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
@@ -534,6 +551,9 @@ class FTPConfig:
             raise ValueError("timeout_s must be positive")
         if self.max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
+        if self.decompiler_url and not (self.program_reader and re.fullmatch(r"http://[a-z0-9.-]+(?::[0-9]{1,5})?", self.decompiler_url)
+                                        and re.fullmatch(r"[A-Za-z0-9_-]{16,}", self.decompiler_token)):
+            raise ValueError("MCP_DECOMPILER_URL needs MCP_PROGRAM_READER=true, the form http://NAME:PORT and a token of 16 or more of A-Za-z0-9_- in MCP_DECOMPILER_TOKEN")
         if self.spool_stream_max_bytes < self.max_bytes:
             raise ValueError("spool_stream_max_bytes must be at least max_bytes")
         agent_wait_s = max(self.call_timeout_s or 0.0, AGENT_CALL_TIMEOUT_DEFAULT_S)
@@ -1465,8 +1485,8 @@ def _check_job_status_policy(
         if owner is not None and owner != ""
         else None
     )
-    if clean_id is None and not (clean_name and clean_owner):
-        raise _InvalidParamsError("job_status requires an exact job_id or exact job_name + owner")
+    if clean_id is None and not clean_name:
+        raise _InvalidParamsError("job_status requires an exact job_id or an exact job_name")
     if JOBS in config.security_product_decides:
         return clean_name, clean_owner, clean_id
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
@@ -1550,7 +1570,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
         elif name == PROGRAM_TOOL:
-            if program_request.asked(args) is None:
+            if program_request.asked(args, bool(config.decompiler_url)) is None:
                 raise _InvalidParamsError("no text of a program is asked for")
             _check_dataset_policy(config, args["library"], args["member"])
         elif name == MAP_TOOL:
@@ -1600,14 +1620,15 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
 
 
 def send_unlisted(
-    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
+    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]], *, further: bool = False
 ) -> dict[str, Any]:
     """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
-    remembered; a new name past a limit is `names_held` and nothing is sent. A job that JES does not
+    remembered; a new name past a limit is `names_held`, of a `further` look past its half `not_asked`, and
+    nothing is sent. A job that JES does not
     list is counted like a refusal and reads as `not_on_spool`; a log that a listed job does not have
     stays `not_found` and is not counted. A name that the catalog does not show is counted like a refusal
     and reads as `not_cataloged`, where lists of names may be asked for."""
-    verdict, charge = config.refused_names.ask(name, caller)
+    verdict, charge = config.refused_names.ask(name, caller, further=further)
     if verdict == "repeated":
         return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
     if verdict == "not_cataloged":
@@ -1615,6 +1636,8 @@ def send_unlisted(
     if verdict == "held":
         print("mcp bridge: a new name was not sent: too many refused names", file=sys.stderr, flush=True)
         return _tool_error(NAMES_HELD, NAMES_HELD_MESSAGE)
+    if verdict == "kept":
+        return _tool_error(NOT_ASKED, NOT_ASKED_MESSAGE)
     refused = read = not_cataloged = False
     try:
         result = call()
@@ -2008,10 +2031,10 @@ def job_status(
         matched_any_target = False
         allowed_any = False
         truncated = False
-        other_kinds = as_listed = 0
+        other_kinds = as_listed = not_permitted = 0
 
         def _accept(job: JobRecord) -> bool:
-            nonlocal used, matched_any_target, allowed_any, truncated, other_kinds, as_listed
+            nonlocal used, matched_any_target, allowed_any, truncated, other_kinds, as_listed, not_permitted
             name = job.name.upper()
             jid = job.job_id.upper()
             own = job.owner.upper()
@@ -2027,6 +2050,7 @@ def job_status(
                 return True
             matched_any_target = True
             if not _matches_jes_prefixes(cfg, name, own):
+                not_permitted += 1
                 return True
             allowed_any = True
             piece = f"{name} {jid} {status}"
@@ -2057,12 +2081,13 @@ def job_status(
         if listing.filters_not_set and not matched_any_target:
             raise JobFiltersNotSet("the job filters were not confirmed")
         filters_not_set = () if clean_id else listing.filters_not_set
-        target_label = clean_id or f"{clean_name}/{clean_owner}"
+        target_label = clean_id or (f"{clean_name}/{clean_owner}" if clean_owner else clean_name)
         # Counts only. `truncated` tells the agent that this list proves no absence.
         left_out = {
             name: value
             for name, value in (
                 ("other_kinds", other_kinds),
+                ("not_permitted", not_permitted),
                 ("unread_lines", listing.unread_lines),
                 ("server_limit", listing.server_limit),
                 ("filters_not_set", len(filters_not_set)),
@@ -2074,15 +2099,17 @@ def job_status(
             *([JOBS_SERVER_LIMIT_LINE] if listing.server_limit else []),
             *([JOBS_LEFT_OUT_LINE.format(n=listing.unread_lines)] if listing.unread_lines else []),
             *([JOBS_OTHER_KINDS_LINE.format(n=other_kinds)] if other_kinds else []),
+            *([JOBS_NOT_PERMITTED_LINE.format(n=not_permitted)] if not_permitted else []),
         ]
         result = _tool_result(
-            "\n".join([*notes, "".join(rendered) or "No matching jobs."]),
+            "\n".join([*notes, "".join(rendered) or " ".join([
+                JOBS_NONE_LINE, *([JOBS_NO_NUMBER_LINE] if clean_id else [JOBS_NO_NAME_LINE] if _LIKE_A_NUMBER_RE.fullmatch(clean_name or "") else [])])]),
             truncated,
             frame_tool="job_status",
             frame_target=target_label,
         )
         facts = {
-            **({"truncated": True, **left_out} if left_out else {}),
+            **({"truncated": True, **left_out} if left_out or not rendered else {}),
             **({"completions_as_listed": as_listed} if as_listed else {}),
         }
         return {**result, "structuredContent": facts} if facts else result

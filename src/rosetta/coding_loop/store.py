@@ -91,7 +91,7 @@ class Why(StrEnum):
     SAME_FINDING = "same_finding"
     SAME_PROGRAM = "same_program"
     NO_PROGRESS = "no_progress"
-    NO_PROGRAM = "no_program"
+    NO_PROGRAM = "no_program"  # also where answers were cut, which their faults tell: an earlier release reads no value that it does not know
     NO_ANSWER = "no_answer"
     NO_CONNECTION = "no_connection"
     LOGON = "logon"
@@ -261,8 +261,7 @@ class Task:
     end: End | None
     why: Why | None
     calls: int
-    fault: str | None  # why the last model call gave no version
-    faults: int  # how many calls in a row gave none
+    faults: tuple[str, ...]  # why the model calls since the newest version gave none
     versions: tuple[Version, ...]
     runs: tuple[Run, ...]
     left: tuple[Leftover, ...]
@@ -508,12 +507,12 @@ class TaskStore:
             raise Damaged(row["id"])
         # A call without a fault gave a version, or was cut off with its process.
         since = max((version["call"] for version in versions), default=0)
-        faults = [call["fault"] for call in calls if call["n"] > since and call["fault"]]
+        faults = tuple(call["fault"] for call in calls if call["n"] > since and call["fault"])
         return Task(
             id=row["id"], owner=row["owner"], agreement=Agreement.from_text(row["agreement"]),
             checksum=row["checksum"], state=row["state"], created=row["created"], started=row["started"], ended=row["ended"],
             stop=bool(row["stop"]), end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
-            calls=len(calls), fault=faults[-1] if faults else None, faults=len(faults),
+            calls=len(calls), faults=faults,
             versions=tuple(Version(v["n"], v["program"], v["start"], v["finding"], v["score"]) for v in versions),
             runs=tuple(map(_run, runs)), left=left)
 

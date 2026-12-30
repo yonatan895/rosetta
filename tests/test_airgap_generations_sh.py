@@ -7,6 +7,7 @@ one_shot_job.sh machinery is pinned by its own suite."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -15,11 +16,13 @@ import select
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 import yaml
+from scripts.airgap import operator_keys
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -30,6 +33,7 @@ from tests.helpers_airgap import (
     rendered_container,
     rendered_env,
     session_processes,
+    sha256_bytes,
     system_path,
     write_git_identity_stub,
     write_signed_manifest,
@@ -301,6 +305,77 @@ esac
 SLEEP = '#!/bin/sh\n[ "$*" != 1 ] && [ "$*" != "${SKIP:-}" ] || exit 0\nexec /bin/sleep "$@"\n'
 SKOPEO = '#!/bin/sh\nexec cat "registry/${*##*/}"\n'
 
+# python3 for the stages of a tree. A program that only judges or maps what it is given answers once for each content,
+# as install_rendering_helm does for Helm: the tree's programs, the arguments, the files and the input that it reads,
+# and for the mappers the environment. Any other program is started, and so is each one after a test changed a program.
+KEEPING_PYTHON = r"""#!/bin/sh
+python=@PYTHON@ answers=@ANSWERS@ options='' given='' input='' files='' words=@PROGRAMS@ last='' out='' shells=''
+while :; do case ${1-} in -I | -B) options="$options $1"; shift ;; *) break ;; esac; done
+case "${1##*/} ${2-}" in
+    'release_facts.py '* | 'image_manifest.py registry' | 'config_tool.py settings-among') ;;
+    'change_view.py objects' | 'change_view.py changes' | *'.live '*) ;;
+    'env_file.py --unknown') shells='scripts/airgap/*.sh' ;;  # it looks for a name in them
+    'change_view.py '* | 'check_agent_rollout.py '* | 'check_pod_images.py '* | 'check_qdrant_render.py '*) given=input ;;
+    'map_values.py '* | 'model_config.py '* | 'tunables.py --describe' | 'operator_keys.py --no-effect' | \
+        'config_tool.py named-files' | 'config_tool.py check')
+        # Without what names this tree and what only the stand-ins read. Where a key names a file, no answer is kept.
+        given=$(unset @NOT_READ@; export -p)
+        case $given in *_FILE=[\'\"][!\'\"]* | *_VALUES=[\'\"][!\'\"]*) exec "$python" $options "$@" ;; esac ;;
+    *) exec "$python" $options "$@" ;;
+esac
+for file in airgap.env.example scripts/airgap/*.py scripts/airgap/*.json $shells src/rosetta/* src/rosetta/*/*; do
+    [ -d "$file" ] || [ ! "$file" -nt "$0" ] || exec "$python" $options "$@"
+done
+for word; do
+    if [ "$last" != --out ] && [ -f "$word" ]; then files="$files $word"; else words="$words ${#word}:$word"; fi
+    [ "$last" != --out ] || out=$word
+    last=$word
+done
+[ "$given" != input ] || input=$(cat; echo .)
+kept=$answers/
+for word in $(printf '%s\n' "$words" "$given" "$input" | sha256sum - $files); do
+    [ "${#word}" != 64 ] || kept=$kept${word%????????????????????????????????}
+done
+if [ ! -d "$kept" ]; then
+    new=$(mktemp -d "$answers/new.XXXXXX") code=0
+    if [ -n "$input" ]; then printf %s "${input%.}" | "$python" $options "$@"; else "$python" $options "$@"; fi \
+        > "$new/said" 2> "$new/warned" || code=$?
+    cat "$new/warned" >&2
+    cat "$new/said"
+    # What may name this tree is not kept.
+    if [ ! -s "$new/warned" ] && ! grep -qF "$PWD" "$new/said"; then
+        echo "$code" > "$new/code"
+        { [ -z "$out" ] || cp "$out" "$new/out"; } && mv -T "$new" "$kept" 2> /dev/null
+    fi
+    exit "$code"
+fi
+[ -z "$out" ] || cat "$kept/out" > "$out"
+[ ! -s "$kept/said" ] || cat "$kept/said"
+read -r code < "$kept/code"
+exit "$code"
+"""
+
+
+@functools.cache
+def _answers() -> tempfile.TemporaryDirectory[str]:
+    return tempfile.TemporaryDirectory()
+
+
+def keep_python_answers(tree: Path, stand_ins: str = "", *, directory: str = "bin") -> None:
+    """Puts KEEPING_PYTHON as python3 into this directory of TREE, once its programs are in place. STAND_INS: the text of
+    its stand-ins, whose own variables no program reads."""
+    held = sorted(path for place in ("airgap.env.example", "scripts/airgap/*", "src/rosetta/**/*") for path in tree.glob(place) if path.is_file())
+    programs = "".join(f"{path.relative_to(tree)} {sha256_bytes(path.read_bytes())}\n" for path in held)
+    own = set(re.findall(r"\$\{?([A-Z_]+)\b", stand_ins)) - {key.name for key in operator_keys.OPERATOR_KEYS}
+    text = KEEPING_PYTHON
+    for name, value in (("PYTHON", shutil.which("python3", path=system_path())), ("ANSWERS", _answers().name),
+                        ("PROGRAMS", sha256_bytes(programs.encode())),
+                        ("NOT_READ", " ".join(sorted({"PATH", "PWD", "OLDPWD", "HOME", "TMPDIR", "AIRGAP_ENV", "HELM_LOG", *own})))):
+        text = text.replace(f"@{name}@", str(value))
+    (tree / directory).mkdir(exist_ok=True)
+    newest = max(path.stat().st_mtime_ns for path in held)
+    os.utime(write_stub(tree / directory / "python3", text), ns=(newest, newest))
+
 
 def _put(tree, **values):
     """Sets values of the fake cluster; None removes one."""
@@ -328,13 +403,14 @@ def _held(agent, count=2):
     return 0, {PRIOR: str(count), RECORDED: agent}
 
 
-@pytest.fixture
-def gen_tree(tmp_path):
+@contextlib.contextmanager
+def _checkout(tmp_path):
     """A plain checkout and a namespace whose ingest has finished."""
     make_bin_tree(tmp_path, ["common.sh", "generations.sh", "ingest.sh", "map_values.py"])
     install_rendering_helm(tmp_path)
     write_stub(tmp_path / "bin" / "kubectl", CLUSTER)
     write_stub(tmp_path / "bin" / "sleep", SLEEP)
+    keep_python_answers(tmp_path, CLUSTER)
     (tmp_path / "cluster").mkdir()
     _put(tmp_path, pvc="", rv=7, replicas=2, pods=2, image=OTHER_AGENT, job_ingest="Complete=True,",
          pods_ingest="Succeeded|", uid_ingest=EARLIER_UID)
@@ -343,8 +419,7 @@ def gen_tree(tmp_path):
     assert not unknown.exists(), "the fake cluster has no answer for " + unknown.read_text()
 
 
-@pytest.fixture
-def site(gen_tree):
+def _packed(gen_tree):
     """That checkout as a packed release whose agent, by the digest its registry serves, runs in the namespace."""
     (gen_tree / "registry").mkdir()
     configs = {role: "sha256:" + digit * 64 for role, digit in (("ingest", "c"), ("agent", "a"))}
@@ -359,6 +434,51 @@ def site(gen_tree):
     agent = f"reg.internal:5000/rosetta-agent@{digest}"
     _put(gen_tree, image=agent, running=digest)
     return gen_tree, agent
+
+
+@contextlib.contextmanager
+def _release(tmp_path):
+    with _checkout(tmp_path) as tree:
+        yield _packed(tree)
+
+
+@pytest.fixture
+def gen_tree(tmp_path):
+    with _checkout(tmp_path) as tree:
+        yield tree
+
+
+@pytest.fixture
+def site(gen_tree):
+    return _packed(gen_tree)
+
+
+def in_turn(place, names, rows, ids=()):
+    """In the place of parametrize: one test plays the rows, and a failure names its row. PLACE makes a new tree for each, or
+    names the fixtures that all of them share, where no row leaves anything to the next. In one process, what Helm and
+    KEEPING_PYTHON answer is worked out once for all rows."""
+    names = names.split(",") if isinstance(names, str) else names
+
+    def joined(play):
+        def test(request, tmp_path):
+            for number, row in enumerate(rows):
+                case = row if isinstance(row, type(pytest.param())) else pytest.param(*(row if isinstance(row, tuple) else (row,)))
+                values = dict(zip(names, case.values, strict=True))
+                try:
+                    if isinstance(place, str):
+                        play(*map(request.getfixturevalue, place.split()), **values)
+                        continue
+                    (base := tmp_path / str(number)).mkdir()
+                    with place(base) as made:
+                        play(made, **values)
+                except BaseException as error:
+                    error.add_note(f"row {number}: {ids[number] if ids else case.id or getattr(row, "__name__", row)}")
+                    raise
+
+        test.__name__, test.__doc__ = play.__name__, play.__doc__
+        return test
+
+    return joined
 
 
 def _env(tree, env):
@@ -490,7 +610,7 @@ def test_the_generations_job_differs_from_the_ingest_job_only_where_intended(gen
         "GATEWAY_CA_CONFIGMAP": "site-ca", "PULL_SECRET": "site-pull", "LIMITS_FILE": "limits.yaml",
         "QDRANT_INGEST_TIMEOUT_S": "45", "EMBED_TIMEOUT_S": "45.5", "EMBED_REQUEST_MAX_CHARS": "32000",
         "EMBED_REQUEST_MAX_INPUTS": "8", "SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT=32;RERANK_ENABLED=true",
-        "SITE_MAP_FILE": "site-map.yaml", "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
+        "SITE_MAP_FILE": "site-map.yaml", "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "DECOMPILER_ENABLED": "true",
         "ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search",
         "TOOL_RESEARCH_PIPE_SECRET": "tool-research-pipe", "TOOL_RESEARCH_GUIDANCE_ENABLED": "true"}
@@ -689,7 +809,7 @@ def test_a_build_that_was_never_published_is_removed_under_the_change_lock_and_n
     assert "patch deployment" not in ops and "scale" not in ops
 
 
-@pytest.mark.parametrize(("state", "needle"), [
+@in_turn(_checkout, ("state", "needle"), [
     pytest.param({"pods_ingest": "Running|"}, "job/ingest exists", id="ingest-pod-still-running"),
     pytest.param({"job_ingest": None, "pods_ingest": "Succeeded|2026-11-26T00:00:00Z"}, "job/ingest exists",
                  id="ingest-pod-terminating"),
@@ -764,7 +884,7 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
         assert b"job/generations in namespace test-ns may still be running" in text
 
 
-@pytest.mark.parametrize(("head", "packed", "env", "needle"), [
+@in_turn(_release, ("head", "packed", "env", "needle"), [
     ("e" * 40, (IMAGE_SHA, "e" * 40), {}, "does not match the packed MANIFEST sha (eee"),
     ("e" * 40, ("", ""), {}, "checkout HEAD does not match the packed MANIFEST sha"),
     (IMAGE_SHA, ("upstream\n", "gap\n" + GAP_MANIFEST_LINES), {}, "this checkout is a gap release (origin: gap)"),
@@ -835,7 +955,7 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     assert "--timeout=1290s" in ops[drain] and not (tree / "waited-for-evicted").exists()
 
 
-@pytest.mark.parametrize("env", [
+@in_turn(_release, "env", [
     pytest.param({"JOB_OUTCOME": "fail", "JOB_LOG": "FAIL: E_PLAN_CHANGED: nothing changed\n"}, id="module-refusal"),
     # The bounded wait for the deleted Job gives up, and the Job is gone all the same.
     pytest.param({"JOB_OUTCOME": "timeout", "DELETE_JOB": "gone-late"}, id="job-timeout"),
@@ -857,7 +977,7 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
     assert _get(tree, "job-generations") is None
 
 
-@pytest.mark.parametrize(("cancel_signal", "code", "read_only_dist", "shell"), [
+@in_turn(_release, ("cancel_signal", "code", "read_only_dist", "shell"), [
     ("SIGINT", 130, False, "sh"), ("SIGTERM", 143, False, "sh"), ("SIGHUP", 129, False, "sh"),
     ("SIGTERM", 143, False, "bash-posix"),
     # dist/ turns read-only under the run (a remount, a permission change): the stop still
@@ -913,7 +1033,7 @@ def test_a_stop_while_the_watcher_starts_still_ends_the_launcher(site, held):
     assert not (tree / "change-lock").exists()
 
 
-def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
+def _a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     """SIGKILL runs no trap. A rerun refuses while the Job is unfinished, then restores the
     recorded count, never re-recording the 0 it finds."""
     tree, agent = site
@@ -951,7 +1071,7 @@ def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     assert (_agent(tree), _get(tree, "pods")) == (UP, "2")
 
 
-def test_a_dropped_session_still_restores_the_agent(site):
+def _a_dropped_session_still_restores_the_agent(site):
     """HUP with the terminal gone: output errors must not cut the restore short."""
     tree, _ = site
     with _started(tree, JOB_OUTCOME="hang") as proc:
@@ -965,7 +1085,7 @@ def test_a_dropped_session_still_restores_the_agent(site):
     assert (_get(tree, "job-generations"), _agent(tree)) == (None, UP)
 
 
-@pytest.mark.parametrize("shell", ["dash", "bash-posix"])
+@in_turn(_release, "shell", ["dash", "bash-posix"])
 def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, shell):
     """No signal: the stdout reader goes away right after the stop patch, and the SIGPIPE
     on the next message must take the exit trap's restore."""
@@ -979,7 +1099,7 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
     assert "create -f" not in _operations(tree)
 
 
-@pytest.mark.parametrize("shell", ["sh", "bash-posix"])
+@in_turn(_release, "shell", ["sh", "bash-posix"])
 def test_an_interrupt_while_the_create_is_in_flight_still_deletes_the_created_job(site, shell):
     """Ctrl-C reaches the whole process group while the create call is in
     flight and the Job already exists: the client still returns its uid,
@@ -999,7 +1119,7 @@ def test_an_interrupt_while_the_create_is_in_flight_still_deletes_the_created_jo
 
 # ------------------------------------------------- the proof, the record and the stop
 
-@pytest.mark.parametrize(("state", "needle"), [
+@in_turn(_release, ("state", "needle"), [
     pytest.param({"image": OTHER_AGENT}, "not this release's agent", id="another-agent-in-the-template"),
     pytest.param({"image": f"reg.internal:5000/rosetta-agent:{IMAGE_SHA}"}, "not this release's agent",
                  id="tag-not-digest"),
@@ -1047,7 +1167,7 @@ def test_a_write_between_the_proof_read_and_the_stop_patch_repeats_the_proof(sit
     assert (_agent(tree), _get(tree, "pods")) == ((1, {}), "1")
 
 
-def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_nothing(site):
+def _a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_nothing(site):
     tree, _ = site
     result = _dispose(tree, PATCH_FAILS="stop")
     assert result.returncode == 1
@@ -1057,34 +1177,26 @@ def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_no
     assert _agent(tree) == UP
 
 
-@pytest.mark.parametrize(("after_stop", "needle"), [
-    ("stuck", "agent pods are still present"), ("unlisted", "cannot list the agent pods")])
-def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site, after_stop, needle):
-    tree, _ = site
-    result = _dispose(tree, AFTER_STOP=after_stop)
-    assert result.returncode == 1
-    assert needle in result.stderr and "readers stopped" not in result.stdout
-    assert "create -f" not in _operations(tree)
-    assert _agent(tree) == UP
-
-
-@pytest.mark.parametrize(("after_stop", "needle"), [
+@in_turn(_release, ("after_stop", "needle"), [
+    pytest.param("stuck", "agent pods are still present", id="stuck"),
+    pytest.param("unlisted", "cannot list the agent pods", id="unlisted"),
     pytest.param("scaled", "is no longer held at 0", id="scaled-back"),
     pytest.param("pod", "an agent pod appeared after the stop", id="pod-appeared"),
 ])
-def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
-    """Each half of the held-at-0 recheck is pinned. An agent scaled back by something
-    else keeps its live count, and this run's record stays beside it, stale and never
-    applied; with a pod appeared the exit trap restores the count and removes the record."""
+def test_agent_pods_that_do_not_stop_or_an_agent_back_before_the_apply_refuse_the_job(site, after_stop, needle):
+    """The readers must be gone, and each half of the held-at-0 recheck is pinned. An agent scaled back by something
+    else keeps its live count, and this run's record stays beside it, stale and never applied; otherwise the exit trap
+    restores the count and removes the record."""
     tree, agent = site
     result = _dispose(tree, AFTER_STOP=after_stop)
     assert result.returncode == 1, result.stdout + result.stderr
     assert needle in result.stderr
+    assert after_stop in ("scaled", "pod") or "readers stopped" not in result.stdout
     assert "create -f" not in _operations(tree)
     assert _agent(tree) == ((1, _held(agent)[1]) if after_stop == "scaled" else UP)
 
 
-def test_a_template_edit_during_the_drain_refuses_before_the_create(site):
+def _a_template_edit_during_the_drain_refuses_before_the_create(site):
     """The held-at-0 recheck compares the image too: a template edited to another release during the
     drain refuses before any Job exists, and the hold and record stay (that image is not restored)."""
     tree, agent = site
@@ -1098,7 +1210,7 @@ def test_a_template_edit_during_the_drain_refuses_before_the_create(site):
 # ------------------------------------------------- the Job: created, started, deleted by its uid
 # A launcher deletes only the Job it created; a refused creation deletes nothing.
 
-@pytest.mark.parametrize(("race", "needle", "left"), [
+@in_turn(_release, ("race", "needle", "left"), [
     pytest.param("judged", "another job/generations", ("", FOREIGN_UID), id="dispose-execute"),
     pytest.param("stays", "could not remove the earlier job/generations", ("Complete=True,", EARLIER_UID), id="still-there"),
 ])
@@ -1116,7 +1228,7 @@ def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(sit
     assert _agent(tree) == UP
 
 
-@pytest.mark.parametrize(("race", "needle", "job"), [
+@in_turn(_release, ("race", "needle", "job"), [
     ("foreign-job", "could not create job/generations", ("", FOREIGN_UID)),
     ("no-uid", "the create returned no usable uid", ("Suspended=True,", OWN_UID))])
 def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(site, race, needle, job):
@@ -1133,7 +1245,7 @@ def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(
     assert _agent(tree) == _held(agent)
 
 
-@pytest.mark.parametrize(("race", "needle"), [
+@in_turn(_release, ("race", "needle"), [
     pytest.param("scale", "changed after the held-at-0 recheck", id="scaled-back"),
     pytest.param("template", "changed after the held-at-0 recheck", id="another-image"),
     pytest.param("pod", "an agent pod appeared after the held-at-0 recheck", id="pod-appeared"),
@@ -1155,7 +1267,7 @@ def test_an_agent_back_between_the_recheck_and_the_job_creation_deletes_that_job
     assert _agent(tree) == {"scale": (1, _held(agent)[1]), "template": _held(agent)}.get(race, UP)
 
 
-def test_an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is_held(site):
+def _an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is_held(site):
     """A hand scale between the recheck and the create, then the bastion
     loses the API: the final check cannot read the Deployment, and the
     suspended Job cannot be deleted. It never started, so nothing runs; the
@@ -1171,7 +1283,7 @@ def test_an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is
     assert _get(tree, "replicas") == "1"
 
 
-def test_a_start_patch_for_another_uid_is_refused_and_deletes_nothing(site):
+def _a_start_patch_for_another_uid_is_refused_and_deletes_nothing(site):
     """Between the create and the start, this run's Job is replaced by another run's Job of the same
     name: the start patch names this run's uid and is refused. Nothing is deleted and the agent stays
     held with its record."""
@@ -1185,7 +1297,7 @@ def test_a_start_patch_for_another_uid_is_refused_and_deletes_nothing(site):
     assert _agent(tree) == _held(agent)
 
 
-def test_a_failed_start_patch_keeps_the_hold_and_the_next_run_names_the_suspended_job(site):
+def _a_failed_start_patch_keeps_the_hold_and_the_next_run_names_the_suspended_job(site):
     """The start patch fails (the outcome is unknown, so the Job may run):
     nothing is deleted and the agent stays held. The next run refuses and
     names the suspended Job; after the operator deletes it, the next
@@ -1227,7 +1339,7 @@ def test_a_stopped_launcher_deletes_only_the_job_it_created(site, shell):
     assert _agent(tree) == _held(agent)
 
 
-@pytest.mark.parametrize("outcome", ["deleted", "stopped"])
+@in_turn(_release, "outcome", ["deleted", "stopped"])
 def test_the_agent_comes_back_after_the_pod_of_a_job_that_somebody_deleted(site, outcome):
     """The Job is gone at once and its pod stops later. The agent waits for that pod and not for a person, whether the watch
     or a Ctrl-C ended the wait. The next disposal then goes through."""
@@ -1251,7 +1363,7 @@ def test_the_agent_comes_back_after_the_pod_of_a_job_that_somebody_deleted(site,
         assert (_dispose(tree).returncode, _agent(tree)) == (0, UP)
 
 
-@pytest.mark.parametrize("delete", ["accepted", "answer-lost"])
+@in_turn(_release, "delete", ["accepted", "answer-lost"])
 def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete):
     """Marked for deletion with its pod outliving the bounded wait: the agent comes back with a warning."""
     tree, _ = site
@@ -1262,7 +1374,7 @@ def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete)
     assert _agent(tree) == UP
 
 
-@pytest.mark.parametrize("delete", ["fails", "unreadable"])
+@in_turn(_release, "delete", ["fails", "unreadable"])
 def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, delete):
     """The delete request failed (or the Job is unreadable after it), so the Job may still
     delete: the agent stays at 0 with its record, and the message says when to run again."""
@@ -1289,7 +1401,7 @@ def test_a_rerun_that_refuses_after_a_kill_still_restores_the_agent(site):
     assert "create -f" not in _operations(tree)
 
 
-def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
+def _a_record_whose_image_no_longer_matches_is_not_restored(site):
     tree, agent = site
     _put(tree, replicas=0, pods=0, prior=3, recorded=agent, image=OTHER_AGENT, job_ingest="")
     result = _dispose(tree)
@@ -1298,7 +1410,7 @@ def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
     assert _get(tree, "replicas") == "0"
 
 
-def test_a_hand_scale_before_the_restore_patch_is_never_overwritten(site):
+def _a_hand_scale_before_the_restore_patch_is_never_overwritten(site):
     """The agent is scaled to 1 by hand between the restore's read and its
     patch: the conditional patch is refused, and the re-read finds a live
     count beside the record, which is stale and never applied."""
@@ -1310,7 +1422,7 @@ def test_a_hand_scale_before_the_restore_patch_is_never_overwritten(site):
     assert "agent restored" not in result.stdout
 
 
-def test_a_template_edit_before_the_restore_patch_beside_an_accepted_delete_keeps_the_hold(site):
+def _a_template_edit_before_the_restore_patch_beside_an_accepted_delete_keeps_the_hold(site):
     """The worst case: the run's unfinished Job was deleted (accepted, its pod still there) and the agent
     template is edited to another release between the restore's read and its patch. The re-read repeats the
     recorded-image check: the agent stays at 0 with its record."""
@@ -1322,7 +1434,7 @@ def test_a_template_edit_before_the_restore_patch_beside_an_accepted_delete_keep
     assert _agent(tree) == _held(agent)
 
 
-def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_record(site):
+def _a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_record(site):
     tree, agent = site
     result = _dispose(tree, PATCH_FAILS="restore")
     assert result.returncode == 1
@@ -1332,7 +1444,7 @@ def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_re
     assert _agent(tree) == _held(agent)
 
 
-@pytest.mark.parametrize(("after", "said"), [
+@in_turn(_release, ("after", "said"), [
     ("unreadable", "so a replica count held by a disposal could not be restored"),
     ("record", "is not a replica count; the agent was not restored"),
     ("template", "agent image changed after the agent was stopped"),
@@ -1349,7 +1461,7 @@ def test_a_disposal_that_succeeds_without_its_agent_back_does_not_end_with_0(sit
     assert "agent ready" not in result.stdout
 
 
-def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
+def _a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
     tree, agent = site
     _put(tree, replicas=0, pods=0, prior=2, recorded=agent)
     result = _live(tree, *_DISPOSE)
@@ -1360,7 +1472,7 @@ def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
     assert image.startswith("reg.internal:5000/rosetta-ingest@sha256:")
 
 
-def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
+def _a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
     tree, agent = site
     _put(tree, prior=1, recorded=agent)
     result = _live(tree, *_DISPOSE, "--keep", "2", "--allow-below-keep")
@@ -1368,6 +1480,18 @@ def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
     assert _module_args(tree) == ["dispose", *PROGRESS, *_DISPOSE[1:], "--keep", "2", "--allow-below-keep"]
     assert "held at 0" not in result.stderr
     assert "patch" not in _operations(tree)
+
+
+@in_turn(_release, "play", [
+    _a_killed_launcher_leaves_the_record_and_a_rerun_restores_it, _a_dropped_session_still_restores_the_agent,
+    _a_record_whose_image_no_longer_matches_is_not_restored, _a_hand_scale_before_the_restore_patch_is_never_overwritten,
+    _a_template_edit_before_the_restore_patch_beside_an_accepted_delete_keeps_the_hold,
+    _a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_record,
+    _a_dry_run_reports_an_agent_held_by_an_interrupted_disposal, _a_dry_run_does_not_report_a_stale_record_as_a_held_agent,
+])
+def test_the_record_on_the_agent_decides_what_is_restored_and_what_is_said(site, play):
+    """A disposal that was cut off, or that finds its record or its agent changed."""
+    play(site)
 
 
 # --- the scheduled site evaluation: a reader the agent stop does not reach ----
@@ -1382,7 +1506,7 @@ def _untouched(tree):
     assert (_agent(tree), _get(tree, "pods")) == (UP, "2")
 
 
-@pytest.mark.parametrize("evaluation", [
+@in_turn(_release, "evaluation", [
     pytest.param({"site_eval_cronjob": ""}, id="cronjob"),
     pytest.param({"site_eval_pods": "Pending"}, id="pod-pending"),
     pytest.param({"site_eval_pods": "Succeeded\nUnknown"}, id="pod-unknown"),
@@ -1401,7 +1525,7 @@ def test_disposal_refuses_while_the_site_evaluation_may_read_and_the_next_one_co
     _untouched(tree)
 
 
-@pytest.mark.parametrize("unreadable", ["cronjob", "jobs", "pods"])
+@in_turn(_release, "unreadable", ["cronjob", "jobs", "pods"])
 def test_an_unreadable_site_evaluation_refuses_the_disposal(site, unreadable):
     tree, _ = site
     _put(tree, **{f"unreadable_{unreadable}": ""})
@@ -1411,7 +1535,7 @@ def test_an_unreadable_site_evaluation_refuses_the_disposal(site, unreadable):
     _untouched(tree)
 
 
-def test_a_site_evaluation_turned_on_during_the_drain_refuses_before_the_create_and_restores_the_agent(site):
+def _a_site_evaluation_turned_on_during_the_drain_refuses_before_the_create_and_restores_the_agent(site):
     """A pod of it runs at the held-at-0 recheck."""
     tree, _ = site
     result = _dispose(tree, AFTER_STOP="site-eval")
@@ -1419,3 +1543,16 @@ def test_a_site_evaluation_turned_on_during_the_drain_refuses_before_the_create_
     assert SITE_EVAL_REFUSAL in result.stderr
     assert "create -f" not in _operations(tree)
     assert _agent(tree) == UP
+
+
+@in_turn(_release, "play", [
+    _a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_nothing,
+    _a_template_edit_during_the_drain_refuses_before_the_create,
+    _an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is_held,
+    _a_start_patch_for_another_uid_is_refused_and_deletes_nothing,
+    _a_failed_start_patch_keeps_the_hold_and_the_next_run_names_the_suspended_job,
+    _a_site_evaluation_turned_on_during_the_drain_refuses_before_the_create_and_restores_the_agent,
+])
+def test_a_step_between_the_stop_and_the_start_that_fails_ends_the_disposal(site, play):
+    """What meanwhile changed or was refused, from the stop of the agent to the start of the Job."""
+    play(site)

@@ -40,9 +40,20 @@ LAST_LINES: Final = 50
 # Fixed lines of a result (PROPOSED 2026-12-26, sent only where a site lists DD names).
 FILES_LINE = "Files of this job that can be read here: {n}. A size is in bytes or in records, as z/OS lists it."
 FILE_ROW = "spool_id {id}: {dd}{step}{procstep}{size}"
-FILE_LINE = "This file is {row}{among}."
+FILE_LINE = "This file of {job} is {row}{among}."
 AMONG = ", one of {n} files {dd} of this job"
 OTHER_FILES_LINE = "Other files of this job: {n}. Their DD names are not on the site's list, so they cannot be read here."
+# What COBOL's DISPLAY makes of a signed number: the sign stands in the last digit, } and J to R for 0 to 9 and minus.
+SQLCODE_LINE = "SQLCODE {shown} is the number {value}: COBOL shows the sign of a number in its last digit."
+_SQLCODE: Final = re.compile(r"\bSQLCODE\b[^0-9+-]{0,12}(?P<shown>0*(?P<digits>[0-9]{1,4})(?P<last>[}J-R]))(?![0-9A-Z])")
+# Of SQLCODE -805, in the order of Db2's own text for it.
+PACKAGE_LINE = "The package name {shown}: location {location}, collection {collection}, program {program}, consistency token {token}."
+_PACKAGE: Final = re.compile(r"\bPACKAGE NAME\W{1,5}(?P<shown>(?P<location>\w{1,128})\.(?P<collection>\w{1,128})\.(?P<program>[\w$#@]{1,8})\.(?P<token>[0-9A-F]{16}))\b", re.ASCII)
+JCL: Final = "JESJCL"
+STATEMENTS_LINE = "The first number of a row counts the lines of this file; the one behind it, if there is one, is the number of the JCL statement."
+JCL_LINE = ("One of them is JESJCL, not read: it lists the JCL statements of this job and of the procedures it calls. The site can let it be read: "
+            "ZOS_READ_SPOOL_DDS, or spool_dds of this system. JESYSMSG also has the DD names "
+            "that were allocated, unless the job's MSGLEVEL left them out.")
 FILES_NOT_SHOWN_LINE = "Files not shown: {n}."
 FILES_MISSING_LINE = "The job may have more files: z/OS did not list them all, or a line of its list could not be read."
 SEVERAL_LINE = ('The job has {n} files {dd}, so none was read. Name the one of the step in question by its "spool_id" beside '
@@ -142,7 +153,8 @@ def _listed(detail: JobDetail, readable: list[SpoolFileInfo], notes: list[str], 
     """The files of the job that may be read; of the others only how many there are."""
     others = len(detail.spool_files) - len(readable)
     rows = [_row(one) for one in readable]
-    head = [*notes, FILES_LINE.format(n=len(rows)), *([OTHER_FILES_LINE.format(n=others)] if others else [])]
+    head = [*notes, FILES_LINE.format(n=len(rows)), *([OTHER_FILES_LINE.format(n=others)] if others else []),
+            *([JCL_LINE] if any(one.ddname.upper() == JCL and one not in readable for one in detail.spool_files) else [])]
     body, shown = bridge._rows_within(
         head, rows, lambda count: [FILES_NOT_SHOWN_LINE.format(n=len(rows) - count)] if count < len(rows) else [], max_bytes)
     return {**bridge._tool_result(body, frame_tool=TOOL, frame_target=target), "structuredContent": {
@@ -176,7 +188,7 @@ def job_output(
         [file] = named
         if wanted is None and dd in bridge.ALLOWED_JES_DDS:
             return bridge.jes_spool_read(backend, jid, str(file.spool_id), config=config, clock=clock, detail=detail)
-        notes.append(FILE_LINE.format(row=_row(file), among=AMONG.format(n=len(of_dd), dd=dd) if len(of_dd) > 1 else ""))
+        notes.append(FILE_LINE.format(job=jid, row=_row(file), among=AMONG.format(n=len(of_dd), dd=dd) if len(of_dd) > 1 else ""))
         room = room_for_lines(config)
         scan = (OutputScan(config.encoding, ceiling=config.spool_stream_max_bytes, room=room) if wanted is None
                 else LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes, room=room))
@@ -196,6 +208,12 @@ def job_output(
         if ends:
             # In the room kept for fixed lines. `notes` says when the job still runs, and which of several files it is.
             notes += bridge.steps_told(ends, config, running=False)
+        lines = [line for _, (line, _) in sorted(scan.rows.items())]
+        notes += [STATEMENTS_LINE] if dd == JCL else []
+        notes += list(dict.fromkeys(PACKAGE_LINE.format(**found.groupdict()) for line in lines for found in _PACKAGE.finditer(line)))[:5]
+        notes += list(dict.fromkeys(
+            SQLCODE_LINE.format(shown=found["shown"], value=-int(f"{found['digits']}{'}JKLMNOPQR'.index(found['last'])}"))
+            for line in lines for found in _SQLCODE.finditer(line)))[:5]
         return render(scan, wanted or LinesWanted(), f"{jid}.{file.spool_id}({dd})", config.spool_stream_max_bytes,
                       tool=TOOL, notes=notes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes

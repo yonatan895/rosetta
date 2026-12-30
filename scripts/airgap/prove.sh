@@ -3,7 +3,7 @@
 #
 #   sh scripts/airgap/prove.sh
 #
-# Five checks in this order, stopping at the first failure:
+# Six checks in this order, stopping at the first failure:
 #   a. each role's registry image has the signed config digest (image_identity.sh);
 #   b. the running pods use those images, and the agent's rollout is complete: its current
 #      revision's pods are Ready and no other agent pod exists (check_agent_rollout.py). Those
@@ -14,7 +14,9 @@
 #      Job, so no ingest pod exists here: its image is covered by (a) only;
 #   d. the gateway probe, from the first of those pods;
 #   e. the smoke (smoke.sh, unchanged), which must have searched; the agent pods are then read
-#      again and must be the same pods, still the only ones and Ready.
+#      again and must be the same pods, still the only ones and Ready;
+#   f. with Open WebUI on, the first request of a sign-in, from its pod (signin_check.py): it reads the
+#      identity provider's public discovery page and signs in nowhere.
 # It writes nothing to the cluster, the registry or this checkout. Its last line is the verdict:
 # "PROVED <commit> <release identity> code=<tree hash>" after the receipt (hashes, counts and
 # durations, then what was not checked and what is left to a person), or "NOT PROVED: stopped at
@@ -70,6 +72,8 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE exec pod/<first agent pod> -c agent -- python3 /app/scripts/probe_gateway.py --max-tokens $PROBE_TOKENS"
     sh scripts/airgap/smoke.sh
     echo "[dryrun] $KC -n $NAMESPACE get $WORKLOADS -o json (the same agent pods, still Ready)"
+    [ "$OPENWEBUI_ENABLED" != "true" ] ||
+        echo "[dryrun] $KC -n $NAMESPACE exec -i deploy/rag-openwebui -c openwebui -- python3 -I - < scripts/airgap/signin_check.py"
     echo "[dryrun] nothing was read from the registry or the cluster; nothing is proved"
     exit 0
 fi
@@ -156,6 +160,13 @@ cmp -s "$PROVE_TMP/pods" "$PROVE_TMP/pods-after" ||
     die "the agent pods changed while prove ran: the pods that answered may not be the pods that were checked; run prove again"
 end_check
 
+if [ "$OPENWEBUI_ENABLED" = "true" ]; then
+    begin_check f "sign-in"
+    $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- python3 -I - < scripts/airgap/signin_check.py ||
+        die "the first step of a sign-in failed or could not be tried; the lines above say why"
+    end_check
+fi
+
 echo ""
 echo "receipt: commit $IMAGE_SHA"
 echo "receipt: release identity $RELEASE_IDENTITY (origin $VERIFIED_RELEASE_ORIGIN)"
@@ -171,6 +182,8 @@ done
 echo "receipt: running workloads on those images: $_roles roles"
 echo "receipt: agent pods $POD_COUNT of $POD_COUNT Ready, all of the current revision, the same pods before and after"
 echo "receipt: code tree $CODE_HASH ($CODE_FILES files, in each of $POD_COUNT agent pods; ingest: image id only)"
+[ "$OPENWEBUI_ENABLED" != "true" ] ||
+    echo "receipt: Open WebUI reaches the identity provider and trusts its certificate"
 # shellcheck disable=SC2086
 set -- $TEMPLATE
 echo "receipt: agent pod template equals Helm revision $HELM_REVISION ($1 containers, $2 variables, $3 mounts, $4 volumes)"

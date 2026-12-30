@@ -4868,3 +4868,129 @@ Nothing is removed from the extension surface.
   check. It now tells [which offset means which](agent.md#program-reader), and shows the fields of both. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-29 Images that your registry holds need not travel (decided 2026-12-29)
+
+- Leave out the file of any of [five images](deploy.md#lean-transfer) that an earlier release loaded. You set nothing: `airgap:load` goes on only when the registry
+  holds exactly the signed image.
+- These files are now the same in every bundle that has the same image. The reference docs hold no `.zip` any more.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 An answer that was cut is no failed program (decided 2026-12-29)
+
+- For [programs](agent.md#programs) and the tests of [goals](agent.md#goals): where the model reached the length limit, mostly while it still thought, it is asked again and goes on from
+  what it had thought. If that is cut too, the text names `LLM_THINKING_RESERVE_TOKENS_COMPLEX`. No limit has changed, and you do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The check of the site map goes on past large and migrated libraries (decided 2026-12-29)
+
+- `site_map_check --read` took each library with more than one member for a fault and stopped with exit code 3. Such a library is now `OK`.
+  One that is not on disk is `NOT GIVEN`, and the run goes on. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The planner searches seven days for a job that is named
+
+- The line of `splunk_search` now says 7 days for a job when the question gives no number of days, and one day for everything else, as before
+  ([why](adr/0017-tool-directed-research.md)). These searches read more records: look at their run time in Splunk once.
+- The planning prompt changes for every model that has `splunk_search`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The program tool knows the line DATA AT PSW
+
+- That line of a symptom dump begins 6 bytes in front of the PSW. Copied as it stands into `bytes_at_psw`, `zos_program_text` answered that another version
+  of the program had run. It now finds the bytes there and says so. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 A job number that was used again
+
+- When the number asked about now belongs to a job of another name, the model is told to look for the job by its name. In a test with one invented case it
+  found the right run 4 of 4 times, before 1 of 4; twice it named both failures and did not decide for one.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The draft of a Splunk source names the step that called a procedure
+
+- A new draft calls the field SMF30PSN `calling_step`, no longer `proc_step`: it holds the job's step, not the procedure's. Catalogues in use stay as they are.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Job steps from Splunk come with their runs counted
+
+- Before the rows of `smf_job_steps` the model now reads how many job numbers they hold, from when to when, and how often each step ended with each
+  code. In a test it had counted wrong, and had called a code a failure that the step ends with every night. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The place of a failure says where the dump shows its values
+
+- `zos_program_text` names for the instruction at a failing place the register and distance of each value, and the heading of a CEEDUMP that shows it. It
+  says when S0C7 cannot come from an instruction. You do nothing.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Reads of a job say more of what they do not show
+
+- A list of a job's files says when its JCL, `JESJCL`, is there and not read. To let it be read, add it to [`ZOS_READ_SPOOL_DDS`](deploy.md#job-output).
+- A read of program output says which number a `SQLCODE` like `00000018J` is (-181), and what the parts of the package name of -805 are. One of
+  `JESJCL` says which number is the statement's.
+- The lines before `JESMSGLG` no longer speak of tables that an exit wrote; those before `JESYSMSG` say what ran after the last step that did not end with 0000.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Rows of job steps say which step called the procedure
+
+- The searches `smf_job_steps` and `smf_failed_steps` show the field `procstep` as `calling_step`, no longer as `proc_step`. The old name was wrong,
+  and answers exchanged the two steps. Your setting stays; [check your fields once](team-tools.md#splunk-step-names).
+- A program of yours that reads these rows from the gateway needs the new name.
+- The model also reads whether the last run ended otherwise than those before it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 A job is found by its name alone
+
+- `job_status` no longer needs the owner beside the job name. So a chat also finds a job that still runs or never started. What may be
+  listed does not change: [your lists, where you keep them, and z/OS](adr/0012-zos-dataset-read-pilot.md) decide. A list says how many jobs
+  your lists left out.
+- A name that only a manual's excerpt gives is not looked up.
+- The planning prompt changes for every model that has `job_status`: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 C of a compiled program, off by default
+
+- New keys `DECOMPILER_ENABLED`, `DECOMPILER_SECRET`, `DECOMPILER_PROFILE` and four for its size: a chat can ask for one function of a C program
+  [as C](deploy.md#decompiler), made by Ghidra in a pod of its own. Needs the program reader. Off, nothing changes.
+- The planning prompt changes where you switch it on: run the [tool qualification](eval.md#tool-research-qualification) again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 Programs of newer compilers are read
+
+- Where the program reader is on, it and the call map also read [program objects of formats 3 and 4](agent.md#program-reader), as the compilers of C, C++ and COBOL 5 and 6 make them.
+  COBOL 5 and 6 is told as instructions. You do nothing.
+- What this rests on and what is not proven: [ADR-0030](adr/0030-program-reader.md), decision 10.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 A question that names no z/OS system finds the right one
+
+- What Rosetta does not find on the system it chose, it looks for on the user's other ones, in the same step. The answer says where it was found
+  and where nobody looked ([how](agent.md#several-zos-systems)). Nothing to set; with one system nothing changes.
+- These looks use at most half of the [refused names](deploy.md#zos-no-lists). At a site with several systems the planning prompt changes: after the
+  upgrade ask some questions that name no system.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-29 The SMF 30 searches can show the system
+
+- To turn it on, add `system=<field>` to `TOOL_RESEARCH_SPLUNK_SMF30`, the Splunk field that holds SMF30SID, and deploy. The rows then show on
+  which system a step ran, and z/OS is read there first ([contract](team-tools.md#splunk-step-system)).
+- Without it nothing changes and nothing is refused; the check command says that it is missing.
+
+Nothing is removed from the extension surface.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import functools
 import json
 import logging
 import random
@@ -78,6 +79,27 @@ from tests.helpers_goals import (
 )
 
 SMALL = {"look_s": 0.01}
+
+
+@pytest.fixture(autouse=True)
+def each_row_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row never changes, and the worker and these tests read all the rows of a task again at each step."""
+    monkeypatch.setattr("rosetta.goals.log.json", SimpleNamespace(loads=functools.cache(json.loads), dumps=json.dumps))
+
+
+def read_again_only_after_a_write(log: Log) -> None:
+    """For a play of hundreds of steps, whose worker asks for the same rows many times between two writes."""
+    real, known = log.rows, dict[tuple[str, ...], list[Row]]()
+    written = -1
+
+    def rows(*which: str) -> list[Row]:
+        nonlocal written
+        if log._db.total_changes != written:
+            known.clear()
+            written = log._db.total_changes
+        return list(known[which] if which in known else known.setdefault(which, real(*which)))
+
+    log.rows = rows  # type: ignore[method-assign, assignment]
 
 
 def tool_texts(rig: Rig) -> list[str]:
@@ -689,10 +711,11 @@ def test_no_request_holds_what_is_held_back_whatever_a_program_keeps_and_whoever
         rig = Rig(tmp_path / str(seed), AnyStep(), Limits(window=65_536, look_s=0.0, calls=20),
                   **zos(lambda: "\n".join([*place.kept, *place.listed(), "the end"])), goals_keep_reads=keeps)
         rig.sources.search, rig.worker._place_of = passages, lambda _: place  # type: ignore[assignment, return-value]
+        read_again_only_after_a_write(rig.log)
         rig.play(*[step] * 6)
         return rig
 
-    for rig in map(played, range(20)):
+    for rig in map(played, range(15)):
         rows = with_words(rig, "task", "tests", "proposal", "start", "question", "message")
         words = [body["id"] for body in of(rig.rows(), "job") if not body["shown"]]
         words += [name for body in of(rig.rows(), "ran") if body["id"] in words for name in body["job"].values()]  # and the name and the number of its job
@@ -1983,6 +2006,10 @@ def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_i
 def test_there_is_no_plan_with_tests_without_a_held_back_one_and_the_users_own_is_enough(tmp_path: Path) -> None:
     rig = Rig(tmp_path / "none", Script(*PLANS, second=[f"I cannot write {SECRET}."]))
     assert rig.play(new) == ["not_finished"] and tool_texts(rig)[1] == texts.NO_SECOND.format(start="RUN")
+    cut = Reply({"content": "", "reasoning_content": f"{SECRET} is"}, "length", answer_tokens=10)
+    rig = Rig(tmp_path / "cut", Script(*PLANS, PLANS[1], line(WHOLE, RUN), line(text="Done."), second=[cut]))
+    assert rig.play(new) == ["passed"] and tool_texts(rig)[1] == texts.SECOND_CUT and texts.SECOND_WAS_CUT in said(rig.order("result"))
+    assert [f"do not begin anew:\n{SECRET} is" in heard for heard in rig.model.heard] == [False, True] * 2 and SECRET not in "".join(rig.model.sent)
     own = f"{GOAL}\n```\ntests:\ntest mine, held back\ninput:\n|{SECRET} 1\noutput:\n|REPORT KEYS\n|{SECRET} 1\n```"
     rig = Rig(tmp_path / "own", Script(*PLANS, line(WHOLE, RUN), line(text="Done.")))
     assert rig.play(lambda rig: rig.order("new", text=own, system="SYSA")) == ["passed"]

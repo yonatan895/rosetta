@@ -25,7 +25,7 @@ from opentelemetry import trace
 
 from rosetta import call_parts, zos_lines
 from rosetta import tracing as tracing_mod
-from rosetta.mcp import bridge, program_text
+from rosetta.mcp import bridge, program_c, program_text
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
@@ -35,6 +35,7 @@ from rosetta.mcp.program_map import PROGRAMS_MAX, program_map
 from rosetta.mcp.step_map import step_map
 from rosetta.program_reader.asked import LIBRARIES_MAX
 from rosetta.program_reader.asked import SHOWS as PROGRAM_SHOWS
+from rosetta.program_reader.asked import C as SHOW_C
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 
 if TYPE_CHECKING:
@@ -58,6 +59,10 @@ INVALID_PARAMS = -32602
 CALLER_META = "rosetta/audit-tag"
 # And the one that carries the z/OS system a call is for, at a site with several.
 SYSTEM_META = "rosetta/system"
+# How many seconds the agent waits for the answer to a request for C (mcp/program_c.py).
+WITHIN_META = "rosetta/within-s"
+# And the one that marks a look on this system that nobody asked for (`refused_names.RefusedNames.ask`).
+FURTHER_META = "rosetta/further"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -179,6 +184,8 @@ def _run_tool(
     deadline: float | None = None,
     caller: str | None = None,
     system: object = None,
+    within_s: object = None,
+    further: bool = False,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -192,7 +199,8 @@ def _run_tool(
     after the backend's close(), when its connection is closed. No slot by the deadline is the
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
     under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
-    the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A bridge that speaks for named systems
+    the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A `further`
+    call is one that nobody asked for on this system: it gets half of those limits. A bridge that speaks for named systems
     (`config.systems`) refuses a call for any other one, and a bridge without names a call that names
     one, before a session is opened: a call sent to the wrong connector reads nothing."""
     if name not in config.enabled_tools:
@@ -204,6 +212,7 @@ def _run_tool(
         print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
         raise ValueError("no caller named")
     parsed_args = _extract_tool_args(name, args, config)
+    came = time.monotonic() if deadline is None or config.call_timeout_s is None else deadline - config.call_timeout_s
 
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
@@ -214,7 +223,10 @@ def _run_tool(
     send = functools.partial(
         _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
     )
-    return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send)
+    result = send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send, further=further)
+    if isinstance(result, program_c.Masked):  # z/OS has answered and the session is closed: the rest is the decompiler's
+        return program_c.told(config, result, came + program_c.within_s(config, within_s))
+    return result
 
 
 def _send_call(
@@ -381,7 +393,7 @@ TOOL_SCHEMAS: dict[str, dict] = {
         },
     },
     "job_status": {
-        "description": "Query one exact batch job (exact job_id or exact job_name + owner) "
+        "description": "Query one exact batch job (exact job_id) or the jobs of one exact job_name, optionally of one owner, "
         "within the configured JES prefix allowlist.",
         "inputSchema": {
             "type": "object",
@@ -525,7 +537,14 @@ TOOL_SCHEMAS: dict[str, dict] = {
 
 
 def _schema(name: str, config: FTPConfig) -> dict:
-    """What tools/list states of a tool: jes_spool_read takes more where the site lists DD names."""
+    """What tools/list states of a tool: jes_spool_read takes more where the site lists DD names, zos_program_text where it has a decompiler."""
+    if name == PROGRAM_TOOL and config.decompiler_url:
+        entry = TOOL_SCHEMAS[name]
+        properties = entry["inputSchema"]["properties"]
+        return {"description": entry["description"].replace("Nothing of", "Or C of one function, made by a decompiler. Nothing of"), "inputSchema": {
+            **entry["inputSchema"], "properties": {**properties, "show": {**properties["show"], "enum": [*PROGRAM_SHOWS, SHOW_C]},
+                                                   "section": {**properties["section"], "description": "A section of the program, for place, part and c"},
+                                                   "function": {"type": "string", "description": "For c: a function by its name, in place of section and offset"}}}}
     if name != "jes_spool_read" or not config.spool_dds:
         return TOOL_SCHEMAS[name]
     text, lines = {"type": "string"}, TOOL_SCHEMAS[zos_lines.TOOL]["inputSchema"]["properties"]
@@ -537,18 +556,26 @@ def _schema(name: str, config: FTPConfig) -> dict:
     }
 
 
+def _meta(params: dict) -> dict:
+    meta = params.get("_meta")
+    return meta if isinstance(meta, dict) else {}
+
+
 def _caller(params: dict) -> str | None:
     """The agent's audit tag of the person asking (`_meta`), for the limits on refused names only;
     None without a well-formed one."""
-    meta = params.get("_meta")
-    tag = meta.get(CALLER_META) if isinstance(meta, dict) else None
+    tag = _meta(params).get(CALLER_META)
     return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else None
 
 
 def _system(params: dict) -> object:
     """The z/OS system the call names (`_meta`), None when it names none."""
-    meta = params.get("_meta")
-    return meta.get(SYSTEM_META) if isinstance(meta, dict) else None
+    return _meta(params).get(SYSTEM_META)
+
+
+def _further(params: dict) -> bool:
+    """Whether the call is a look on this system that nobody asked for (`_meta`)."""
+    return _meta(params).get(FURTHER_META) is True
 
 
 def _result_bytes(result: dict) -> int:
@@ -635,7 +662,7 @@ def handle_request(
                     result = _run_tool(
                         tool_name, arguments, config, connect, breaker=breaker,
                         session_call=session_call, deadline=deadline, caller=_caller(params),
-                        system=_system(params),
+                        system=_system(params), within_s=_meta(params).get(WITHIN_META), further=_further(params),
                     )
                     if isinstance(result, bridge.ToolError) and result.code == bridge.LOGON_FAILED:
                         program_text.KEPT.clear()

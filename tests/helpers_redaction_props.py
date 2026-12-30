@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 from hypothesis import settings
 from hypothesis import strategies as st
+from hypothesis.internal.conjecture import providers
+from hypothesis.internal.constants_ast import Constants
 
 # Canary letters that no key word, marker, frame line or filler uses, so a
 # 6-character run of them in a result can only come from a planted secret.
@@ -22,7 +24,13 @@ E_ACUTE = b"\xc3\xa9"
 EURO = b"\xe2\x82\xac"
 
 
-def property_settings(max_examples: int, deadline_ms: int = 5000) -> settings:
+# Hypothesis mixes numbers and words of every module of ours that is loaded into its examples, a few in a thousand. In a
+# process of CI all are loaded: the first property test read 430 files for 5 to 10 seconds, and a change to any of them
+# changed the examples of every test. Without them the examples follow from the test alone.
+providers._get_local_constants = Constants
+
+
+def property_settings(max_examples: int, deadline_ms: int | None = 5000) -> settings:
     return settings(
         max_examples=max_examples, derandomize=True, database=None, deadline=deadline_ms
     )

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ftplib
+import functools
 import io
 import itertools
 import json
@@ -34,7 +35,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from rosetta import zos_names
-from rosetta.agent import live_state
+from rosetta.agent import elsewhere, live_state
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import (
     bridge,
@@ -491,9 +492,9 @@ class _Host:
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
-    def read(self, name: str, caller: str = "a" * 64, **search: object) -> str:
+    def read(self, name: str, caller: str = "a" * 64, *, further: bool = False, **search: object) -> str:
         """`LIB(*)` lists the library's members and `HLQ.**` the names, any other name is read, or looked
-        through for `find`."""
+        through for `find`; `further`: a look of the agent that nobody asked for."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -511,14 +512,16 @@ class _Host:
         asked = (("member_list", {"library": library}) if name.endswith("(*)")
                  else ("dataset_list", {"pattern": name}) if name.endswith(".**")
                  else ("dataset_lines" if search else "dataset_read", {"dataset": name, **search}))
-        reply = server.handle_request(_call(*asked, _meta={server.CALLER_META: caller}), self.cfg, connect)
-        if _said(reply).startswith("names_held:"):
+        meta = {server.CALLER_META: caller} | ({server.FURTHER_META: True} if further else {})
+        reply = server.handle_request(_call(*asked, _meta=meta), self.cfg, connect)
+        if _said(reply).startswith(("names_held:", "not_asked:")):
             assert len(self.sent) == before  # nothing was opened, not even a session
         return _said(reply) if reply["result"]["isError"] else "read"
 
 
 REFUSED = "not_readable: the target was not found, or the z/OS user may not read it"
 HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
+KEPT = "not_asked: names were refused a short time ago; those that are left are kept for requests that name this system"
 IS_LIBRARY = "is_library: the data set is a library; name one member of it"
 NOT_ON_SPOOL = "not_on_spool: JES lists no such job for the z/OS user"
 NOT_CATALOGED = ("not_cataloged: the catalog shows the z/OS user no such data set: it does not exist, or the user may "
@@ -642,6 +645,21 @@ def test_a_site_lowers_the_refused_names_or_sets_no_limit(monkeypatch, person: i
     assert host.read("GUESS.N0", "f" * 64) == REFUSED and len(host.sent) == sent  # still not sent again
 
 
+@pytest.mark.parametrize(("person", "everybody", "sent"), [(4, 12, 2), (3, 12, 1), (1, 12, 0), (0, 12, 6), (0, 0, 9)])
+def test_a_further_look_leaves_half_of_the_refused_names_to_people(monkeypatch, person: int, everybody: int, sent: int) -> None:
+    monkeypatch.setattr(refused_names, "CALLER_MAX", person)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", everybody)
+    host = _Host("PAY.LIB(M)")
+    assert host.read("PAY.LIB(M)") == "read"
+    assert [host.read(f"GUESS.N{n}", further=True) for n in range(9)] == [REFUSED] * sent + [KEPT] * (9 - sent)
+    # A library that can be read costs nothing, and what is left is for the names that people ask for.
+    assert host.read("PAY.LIB(M)", further=True) == "read"
+    own = person - sent if person else 1
+    assert [host.read(f"OWN.N{n}") for n in range(own)] == [REFUSED] * own
+    # The look is told that names are left while a request that names this system is still made, and not a moment longer.
+    assert host.read("GUESS.MORE", further=True) == (HELD if person else KEPT if everybody else REFUSED) and host.read("OWN.MORE") == (HELD if person else REFUSED)
+
+
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:
     """Such calls would share one budget, and one person could use it up for everybody."""
     host = _Host()
@@ -703,8 +721,8 @@ def test_job_status_exact_target_and_prefix_allowlist_guardrails() -> None:
     fake = FakeFTP()
     fake.jes_lines = list(JES_FIXTURE)
     for cfg, asked, code in (
-        ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"),
-        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name and owner
+        ({}, {"job_name": "PAY*", "owner": "READER"}, "invalid_params:"), ({}, {"job_name": "PAY*"}, "invalid_params:"),
+        ({}, {"owner": "READER"}, "invalid_params:"), ({}, {}, "invalid_params:"),  # neither a job id nor an exact name
         ({"jes_jobname_prefixes": (), "jes_owner_prefixes": ()}, {"job_id": "JOB00123"}, "denied:"),
     ):
         refused = bridge.job_status(_jes(fake, **cfg), **asked)
@@ -924,9 +942,26 @@ def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str
     for out in (bridge.job_status(_jes(fake), job_id=asked), bridge.jes_spool_read(_jes(fake), asked, "2")):
         assert _said(out).startswith("invalid_params:") and fake.commands == []
     # A started task of the same number is not the job.
-    assert _status_of(task, job_id="JOB00123")[0].endswith("No matching jobs.")
+    # A name can have the form of a number, so that no number was found says nothing of such a job.
+    body = _status_of(task, job_id="JOB00123")[0]
+    assert body.endswith(f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NUMBER_LINE}")
+    assert elsewhere.missed(live_state.ZosJobStatus.of(live_state.job_request({"job_id": "JOB00123"}), live_state.LiveResult(
+        route="live", texts=(body,), acquired_at="t", held_back=True))), "it is looked for on the site's other systems"
     fake.jes_lines = [_JES_HEAD, *task]
     assert _said(bridge.jes_spool_read(_jes(fake), "JOB00123", "2")).startswith("not_found:")
+
+
+@pytest.mark.parametrize(("asked", "said"), [
+    ({"job_name": "JOB123"}, True), ({"job_name": "J123"}, True), ({"job_name": "STC00123"}, True), ({"job_name": "S0000123"}, True),
+    ({"job_name": "JOB00123", "owner": "READER"}, True), ({"job_name": "PAYROLLX"}, False), ({"job_name": "JOBS123"}, False), ({"job_name": "T100"}, False),
+])
+def test_an_empty_answer_to_a_name_like_a_job_number_says_that_no_number_was_looked_for(asked: dict[str, str], said: bool) -> None:
+    """The jobs of these numbers stand on the spool: only their names are others."""
+    fake = FakeFTP()
+    fake.jes_lines = [_JES_HEAD, "PAYROLL  JOB00123 READER   OUTPUT A        RC=0008", "CICSPROD STC00123 READER   ACTIVE A"]
+    out = bridge.job_status(_jes(fake, **_OPEN_JOBS), **asked)
+    assert (f"{bridge.JOBS_NONE_LINE} {bridge.JOBS_NO_NAME_LINE}\n" if said else f"{bridge.JOBS_NONE_LINE}\n") in _said(out)
+    assert out["structuredContent"]["truncated"] is True
 
 
 _LIMIT = "JESENTRYLIMIT of 200 reached.  Additional entries not displayed"
@@ -953,14 +988,24 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
     # A row of another name, and the lines every listing has, are left out as before, without a word.
     usual = ["OTHERJOB STC00999 OTHERUSR ACTIVE A", "", "--------", "1 spool files"]
     for job, shown in ((["PAYROLL  JOB00123 READER   OUTPUT A        RC=0000"], "PAYROLL JOB00123 OUTPUT RC=0000"),
-                       ([], "No matching jobs.")):
+                       ([], bridge.JOBS_NONE_LINE)):
         body, stated, fake = _status_of([*job, *rows, *usual], Replying())
         assert (body, stated) == (f"{note}\n{shown}", {"truncated": True, **facts})
         assert len(_sent(fake, "LIST")) == 1
         held = live_state.ZosJobStatus.of(live_state.job_request({"job_name": "PAYROLL", "owner": "READER"}), live_state.LiveResult(
             route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]))
-        assert held.outcome == "truncated" and held.shortfall() is not None
+        assert held.outcome == "truncated" and held.shortfall() is not None and elsewhere.missed(held) is (not job)
         assert held.ledger_line().endswith("Only part of the text was used.")
+
+
+@pytest.mark.parametrize(("rows", "body", "facts"), [
+    (["PAYROLL  JOB00123 READER   OUTPUT A        RC=0000", "PAYROLL  JOB00140 OPSBAT   OUTPUT A        ABEND=S0C7"],
+     "Jobs left out because the lists of this bridge do not permit them: 1.\nPAYROLL JOB00123 OUTPUT RC=0000", {"not_permitted": 1}),
+    ([], "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see.", {}),
+], ids=["off-the-list-of-owners", "none"])
+def test_a_job_list_by_name_alone_says_that_a_failed_run_may_be_missing(rows: list[str], body: str, facts: dict) -> None:
+    """Kills: a complete list on which the job ended with 0000, while a run of it was dropped, or is off the spool."""
+    assert _status_of(rows, job_name="PAYROLL")[:2] == (body, {"truncated": True, **facts})
 
 
 @pytest.mark.parametrize(("before", "job_id", "note", "facts"), [
@@ -1532,9 +1577,15 @@ def _sweep_offsets(start: int, end: int) -> list[int]:
     return [*range(start - 3, start + edge), *range(start + edge, end - edge, 997), *range(end - edge, end + 3)]
 
 
+# A sweep reads the same head and, from most cuts on, the same rest: what is screened of a text follows from the text.
+_SCREENED_ONCE = {name: functools.lru_cache(1024)(getattr(bridge, name)) for name in ("_normalize_zos_text", "_redact_zos_text", "neutralize_observation_lines")}
+
+
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("family", list(_B1_PAIRS))
-def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str, eol: bytes) -> None:
+def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str, eol: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, once in _SCREENED_ONCE.items():
+        monkeypatch.setattr(bridge, name, once)
     # Evicted reads cut where the ring starts (built directly, so exact), contiguous
     # reads at H; the kept tail must be a line suffix of the whole-file screened text.
     pair = _B1_PAIRS[family].replace(b"\n", eol) + eol

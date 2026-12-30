@@ -20,6 +20,7 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.goals import copy_texts as texts
 from rosetta.goals.log import Row
 from rosetta.goals.rests import not_its_own
+from rosetta.program_reader.asked import C
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
 from rosetta.zos_lines import LinesWanted
 
@@ -55,8 +56,9 @@ class Text(NamedTuple):
 
 
 def keeps(tool: str, args: Mapping[str, Any]) -> bool:
-    """Whether what this read brings may be kept: of the files of a job only the two logs, whose text shows that it has ended."""
-    return tool in TOOLS and (tool != SPOOL or args.get("ddname") in JOB_LOG_DDS)
+    """Whether what this read brings may be kept: of the files of a job only the two logs, whose text shows that it has ended, and of a
+    program no C, whose check may still go on."""
+    return tool in TOOLS and (tool != SPOOL or args.get("ddname") in JOB_LOG_DDS) and not (tool == PROGRAM_TOOL and args.get("show") == C)
 
 
 def standing(rows: Sequence[Row]) -> dict[tuple[str, str], list[Read]]:

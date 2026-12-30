@@ -25,6 +25,7 @@ from rosetta.agent.splunk_tool import (
     SiteOffer,
     SplunkOffer,
     audit_name,
+    of_several_systems,
     read_listing,
 )
 from rosetta.agent.tools import TOOLS, Observation
@@ -33,6 +34,7 @@ from rosetta.logs import error_type, json_log
 from rosetta.ports import ZoweMCP
 from rosetta.tool_names import MAP_TOOL
 from rosetta.zos_names import bare
+from rosetta.zos_systems import several
 
 log = logging.getLogger("agent")
 # Site templates not offered that the start-up line names, with the check each failed.
@@ -130,6 +132,8 @@ async def read_live(
     try:
         if source == "splunk":
             observation = await splunk_search(clients.splunk, clients.offers, asked, tag, timeout_s, investigation=investigation)
+            if several(settings.several_systems(), settings.site_map()):
+                observation = of_several_systems(observation)
         else:
             observation = await gitlab_read(clients.gitlab, asked, tag, timeout_s, clients.schemas or {}, max_chars=max_chars)
         return observation

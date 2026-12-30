@@ -1,0 +1,7 @@
+<!-- Changed by the Rosetta project; the file CHANGES says how. -->
+<opinions>
+  <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+    <constraint primary="22" processor="s390x" endian="big" size="64" variant="default"/>
+    <constraint primary="22" processor="s390x" endian="big" size="32" variant="default"/>
+  </constraint>
+</opinions>

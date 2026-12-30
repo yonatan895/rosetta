@@ -31,6 +31,7 @@ from tests.helpers_airgap import (
     write_signed_manifest,
     write_stub,
 )
+from tests.test_airgap_generations_sh import in_turn, keep_python_answers
 
 IMAGE_SHA = "b" * 40
 
@@ -315,7 +316,7 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
 
 # Each case is the only validate-level test of its own fixed refusal; mapper rows with a
 # test_map_values.py owner are not repeated here.
-@pytest.mark.parametrize("extra_env,exit_code,messages", [
+@in_turn("tree", "extra_env,exit_code,messages", [
     pytest.param({'QDRANT_REPLICATION_FACTOR': None}, 1, ('collection distribution policy is incomplete', 'QDRANT_REPLICATION_FACTOR'),
                  id='validate_partial_policy_fails_closed'),
     pytest.param({'QDRANT_SHARD_NUMBER': '6', 'QDRANT_REPLICATION_FACTOR': '2', 'QDRANT_WRITE_CONSISTENCY_FACTOR': '3'}, 1, ('exceeds',),
@@ -352,15 +353,6 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
     pytest.param({'AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES': 'ok, spaced'}, None,
                  ('AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES must be comma-separated namespace names',),
                  id='validate_network_policy_namespace_list_strict'),
-    pytest.param({'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'AGENT_NETWORK_POLICY': 'false'}, None,
-                 ('FEEDBACK_ENABLED=true requires AGENT_NETWORK_POLICY to be enabled',),
-                 id='validate_feedback_needs_the_network_policy'),
-    pytest.param({'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'FEEDBACK_RETENTION_DAYS': '0'}, None,
-                 ('FEEDBACK_RETENTION_DAYS must be an integer from 1 to 3650',),
-                 id='validate_feedback_retention_bounds'),
-    pytest.param({'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'FEEDBACK_STORAGE_SIZE': 'big'}, None,
-                 ('FEEDBACK_STORAGE_SIZE must be a quantity',),
-                 id='validate_feedback_storage_quantity'),
     pytest.param({'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'Bad_Name!'}, None,
                  ('FEEDBACK_SECRET must be a DNS-subdomain',),
                  id='validate_feedback_secret_name_fails_closed'),
@@ -551,7 +543,7 @@ def test_validate_refuses_plaintext_gateway_key_in_env_file(tree):
         assert "sk-plaintext-must-die" not in r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("line", [
+@in_turn("tree", "line", [
     "export LLM_API_KEY=sk-plaintext-must-die",
     "readonly LLM_API_KEY=sk-plaintext-must-die",
     "declare -x LLM_API_KEY=sk-plaintext-must-die",
@@ -716,7 +708,7 @@ def _guard_run(tree, manifest_rel, extra_env=None):
 
     from tests.helpers_airgap import release_anchor
 
-    env = {"PATH": system_path(), "GUARD_MANIFEST": manifest_rel,
+    env = {"PATH": system_path(tree.parent / "python"), "GUARD_MANIFEST": manifest_rel,
            "SNEAKERNET_TRUSTED_PUB": str(release_anchor())}
     for key, value in (extra_env or {}).items():
         if value is None:
@@ -832,6 +824,7 @@ def approved(tmp_path, _release_checkout):
     checkout = tmp_path / "release"  # what a test puts beside it stays its own
     shutil.copytree(_release_checkout, checkout, symlinks=True)
     _git(checkout, "update-index", "-q", "--refresh")  # as in a checkout: the index knows the files on disk
+    keep_python_answers(checkout, directory="../python")
     return checkout
 
 
@@ -963,7 +956,7 @@ def _sign_approved(approved, manifest, listed="{digest}  MANIFEST.txt\n"):
     sign_sums(dist, _signing_key())
 
 
-@pytest.mark.parametrize(("manifest", "line"), [
+@in_turn("approved", ("manifest", "line"), [
     ("sha: {head} x\norigin: upstream\n", _NO_SHA),
     ("sha:  {head}\norigin: upstream\n", _NO_SHA),
     ("sha: {head}\norigin: upstream\nnote\n", _ORIGIN_REFUSED),
@@ -981,7 +974,7 @@ def test_checkout_guard_refuses_a_signed_manifest_the_release_reader_refuses(app
     assert (r.returncode, r.stdout, r.stderr) == (1, "", line)
 
 
-@pytest.mark.parametrize(("listed", "accepted"), [
+@in_turn("approved", ("listed", "accepted"), [
     ("{digest}  MANIFEST.txt\n", True),
     # Only the MANIFEST.txt entry decides the chain; the member list is load's to judge.
     ("# checksums\n\n" + "0" * 64 + " *repo.bundle\n{digest}  MANIFEST.txt\n", True),
@@ -1485,7 +1478,7 @@ _ORIGIN_CELLS = [
 ]
 
 
-@pytest.mark.parametrize(("origin_case", "signer", "anchor_set"), _ORIGIN_CELLS, ids=["-".join(cell) for cell in _ORIGIN_CELLS])
+@in_turn("approved third_key", ("origin_case", "signer", "anchor_set"), _ORIGIN_CELLS, ids=["-".join(cell) for cell in _ORIGIN_CELLS])
 def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved, third_key, origin_case, signer, anchor_set):
     """Origin, signer and anchors through the real guard: passes only when the signer is the anchor configured for
     the signed origin; every other cell is refused with its fixed message (whole stderr)."""
@@ -1595,7 +1588,7 @@ def test_checkout_guard_an_edited_origin_is_refused_as_an_edit_not_an_origin(app
     assert "origin" not in r.stderr
 
 
-@pytest.mark.parametrize(("origin", "gap_block", "needle"), [
+@in_turn("approved", ("origin", "gap_block", "needle"), [
     ("upstream", "gap_base: " + "1" * 40 + "\n", "declares origin: upstream but carries gap release metadata"),
     ("upstream", "gap_tag: gap-release-1\n", "declares origin: upstream but carries gap release metadata"),
     ("gap", "", "declares origin: gap but is missing or has malformed gap metadata"),
@@ -1871,7 +1864,7 @@ def _manifest(tree, *lines):
 _FEEDBACK_ON = {"FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "fb", "FEEDBACK_RETENTION_DAYS": "90"}
 
 
-@pytest.mark.parametrize(("env", "lines"), [
+@in_turn("tree", ("env", "lines"), [
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "mcp"},
      ["NetworkPolicy:     rag-agent-ingress: agent HTTP 8080 only from this namespace", "(mcp)"]),
     ({"AGENT_NETWORK_POLICY": "false"}, ["NetworkPolicy:     off (AGENT_NETWORK_POLICY=false)"]),
@@ -2008,6 +2001,21 @@ def test_validate_openwebui_refuses_chart_or_bundle_mismatch(tree, edit, needle)
     r = _pins(tree)
     assert r.returncode != 0
     assert needle in r.stderr
+
+
+def test_validate_refuses_the_decompiler_where_the_release_does_not_name_its_image(tree):
+    """Before the load, so that nobody carries files for a release that cannot run it."""
+    on = {"DECOMPILER_ENABLED": "true", "OPENWEBUI_ENABLED": "false"}
+    _manifest(tree)
+    assert _pins(tree, OPENWEBUI_ENABLED="false").returncode == 0
+    lacking = _pins(tree, **on)
+    assert lacking.returncode == 1 and "this release was packed without it" in lacking.stderr
+    assert "set DECOMPILER_ENABLED=false" in lacking.stderr
+    _manifest(tree, "decompiler: ghcr.io/packed/rosetta-decompiler:src-0123456789abcdef")
+    other = _pins(tree, **on)
+    assert other.returncode == 1 and "names rosetta-decompiler:src-0123456789abcdef: wrong bundle" in other.stderr
+    _manifest(tree, "decompiler: ghcr.io/packed/rosetta-decompiler:src-e3b0c44298fc1c14")  # of no sources: the tree has none
+    assert _pins(tree, **on).returncode == 0
 
 
 # --- The stored-layout preflight, with cluster access ------------------------
@@ -2152,7 +2160,7 @@ def test_validate_refuses_a_trace_endpoint_at_the_retired_in_cluster_jaeger(tree
     assert calls == []
 
 
-@pytest.mark.parametrize("endpoint", ["", "http://jaeger-collector.platform:4318", "http://jaeger.example.com:4318"],
+@in_turn("tree", "endpoint", ["", "http://jaeger-collector.platform:4318", "http://jaeger.example.com:4318"],
                          ids=["empty", "a-longer-name", "another-domain"])
 def test_validate_takes_a_trace_endpoint_that_only_looks_like_the_retired_one(tree, endpoint):
     r = _stage(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint},
@@ -2162,7 +2170,7 @@ def test_validate_takes_a_trace_endpoint_that_only_looks_like_the_retired_one(tr
 
 # --- Site sizing keys: airgap.env values validate like env values ----------
 
-@pytest.mark.parametrize("name,value,source", [
+@in_turn("tree", "name,value,source", [
     # The environment source once; each key's validator through the unexported airgap.env
     # path (the harder source).
     pytest.param("QDRANT_DATA_SIZE", "lots", "env", id="env-QDRANT_DATA_SIZE-lots"),
@@ -2340,7 +2348,7 @@ _ZOS_ON_LINE = ("z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent
                 "dataset_read, Secret zos-read; permitted to the groups in ZOS_TOOL_GROUPS; reached only from agent pods")
 
 
-@pytest.mark.parametrize(("env", "line"), [
+@in_turn("tree", ("env", "line"), [
     ({"ZOS_READ_DRY_RUN": "true"}, "DRY RUN (the agent plans reads, never calls)"),
     # Without Open WebUI only a dry run is accepted, and it needs no audit key.
     ({"ZOS_READ_DRY_RUN": "true", "OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": ""},
@@ -2358,7 +2366,7 @@ def test_validate_reports_the_zos_read_selection(tree, env, line):
     assert line in shown
 
 
-@pytest.mark.parametrize(("env", "message"), [
+@in_turn("tree", ("env", "message"), [
     # The selection's refusals are the mapper's table (test_map_values.py): one row links validate to
     # it; the switch value and the misspelt key are the shell's own checks.
     ({"ZOS_TOOL_GROUPS": "zos-readers"}, _admin_outside("ZOS_READ_ENABLED", "ZOS_TOOL_GROUPS")),
@@ -2645,23 +2653,20 @@ def _reports(tree, **env):
     return r.stdout
 
 
-@pytest.mark.parametrize("env", [{}, _ZOS_ON, {**_ZOS_ON, "TOOL_RESEARCH_ENABLED": "false"}], ids=["nothing-on", "zos-reads", "said-off"])
-def test_validate_names_the_tool_research_settings_kept_while_the_mode_is_off_and_nothing_else_changes(tree, env):
-    before = _reports(tree, **env)
-    assert "ool research" not in before
+def test_validate_says_of_tool_research_one_line_while_on_and_only_names_its_settings_while_off(tree):
+    """With the read listed and the entry's Secret in place, validate says what it said before: the mode's summary line and nothing
+    more. Off, said or not, the settings that are kept are named once and nothing else changes."""
     kept = {key: value for key, value in _NAMED_WHILE_OFF.items() if key.startswith("TOOL_RESEARCH_")}
     idle = "".join(f"    Notice: {key} has no effect on the service: TOOL_RESEARCH_ENABLED is off\n" for key in kept)
-    after = _reports(tree, **env, **kept)
-    assert after.count(idle) == 1 and after.replace(idle, "") == before
-
-
-def test_validate_reports_tool_research_in_one_line_while_on(tree):
-    """With the read listed and the entry's Secret in place, validate says what it said before: the
-    mode's summary line and nothing more."""
+    nothing_on, reads_on = _reports(tree), _reports(tree, **_ZOS_ON)
+    assert "ool research" not in nothing_on + reads_on
+    for before, env in ((nothing_on, {}), (reads_on, _ZOS_ON), (reads_on, {**_ZOS_ON, "TOOL_RESEARCH_ENABLED": "false"})):
+        after = _reports(tree, **env, **kept)
+        assert after.count(idle) == 1 and after.replace(idle, "") == before, env
     on = _reports(tree, **_ZOS_ON, **_TOOLS_ON)
     (line,) = [row for row in on.splitlines() if "Tool research:" in row]
     assert line.startswith("    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; ")
-    assert on.replace(line + "\n", "") == _reports(tree, **_ZOS_ON)
+    assert on.replace(line + "\n", "") == reads_on
     assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools none; " in _summary(tree, {"TOOL_RESEARCH_ENABLED": "true"}).stdout
 
 

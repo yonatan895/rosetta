@@ -533,6 +533,31 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- end -}}
 {{- end -}}
 
+{{/* "true" where load modules are also given as C (docs/deploy.md#decompiler). */}}
+{{- define "rosetta.decompiler" -}}
+{{- $d := .Values.decompiler | default dict -}}
+{{- if $d.enabled -}}
+{{- $reads := false -}}
+{{- $taken := list -}}
+{{- range $z := include "rosetta.zosConnectors" . | fromJsonArray -}}
+{{- if $z.programReader }}{{ $reads = true }}{{ end -}}
+{{- $taken = append $taken (toString $z.secretName) -}}
+{{- $taken = append $taken (toString ($z.bridgeToken | default dict).secretName) -}}
+{{- end -}}
+{{- if not (and $reads (include "rosetta.zosReadEnabled" .)) -}}
+{{- fail "decompiler.enabled needs zosRead.enabled and a connector with programReader: C is made only of a program that a connector has read" -}}
+{{- end -}}
+{{- if or (not $d.secretName) (has (toString $d.secretName) $taken) -}}
+{{- fail "decompiler.enabled needs decompiler.secretName, a Secret of its own (key decompiler-token): the pod that reads foreign programs holds no other key" -}}
+{{- end -}}
+{{- $p := $d.profile | default dict -}}
+{{- if ne (empty $p.digest) (empty $p.content) -}}
+{{- fail "decompiler.profile needs digest and content together" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* The pods that hold the bearers of the live sources, as peers of a network policy. */}}
 {{- define "rosetta.readerPeers" -}}
 - podSelector:
@@ -843,8 +868,8 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
 {{- /* What each source may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
-{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
-{{- $also := dict "smf30" "subtype_value, good_code, job_number" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
+{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "" "system" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
+{{- $also := dict "smf30" "subtype_value, good_code, job_number, system" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- $allowed := $backend.allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}

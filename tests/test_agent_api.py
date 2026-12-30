@@ -39,6 +39,7 @@ from tests.helpers_agent_local import (
 from tests.helpers_agent_local import (
     sse_events as _parse_sse_events,
 )
+from tests.helpers_redaction_props import property_settings
 
 
 def _hit(cite_suffix: str = "p. 1-6", text: str = "IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED, REASON=yy") -> SearchHit:
@@ -4975,9 +4976,8 @@ def test_answer_same_display_citation_two_versions_stay_distinct(client, monkeyp
     assert "Source product: z/OS; version: 2.0" in prompt
 
 
-# derandomize: examples are a pure function of the test; database=None: no writes into
-# the tree; deadline=None: cost is bounded by the example count, not runner noise.
-_PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
+# No deadline: pure string functions, their cost is bounded by the example count.
+_PROPERTY = property_settings(200, None)
 
 _SUPPLIED_CITES = (
     "DOC1 Stem Guide, Intro > Part, p. 4",  # filename-stem doc id (make_evidence names entry 1 DOC1)

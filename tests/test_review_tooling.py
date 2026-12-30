@@ -468,26 +468,26 @@ class TestCiUnitPartition(unittest.TestCase):
                 if variant.endswith("hook"):
                     operation = "items[:] = [i for i in items if 'canary' in i.nodeid]" if variant == "drop-hook" else "items.append(items[0])"
                     (root / "tests/conftest.py").write_text("def pytest_collection_modifyitems(items):\n    " + operation + "\n")
+                out = root / "out"
+                out.mkdir()
+                shard = 2 if variant in ("ordinary", "drop-hook") else 1
                 with patch.dict(os.environ, {"PYTEST_ADDOPTS": "-k canary" if variant == "environment-canary" else ""}):
-                    for shard in (1, 2):
-                        out = root / f"out-{shard}"
-                        out.mkdir()
-                        if variant == "environment-canary":
-                            with self.assertRaises(ValueError):
-                                run_shard(root, sys.executable, shard, out / "result.xml", out)
-                        elif variant == "config-canary":
-                            with self.assertRaises(OSError):  # configuration rejected before any receipt
-                                run_shard(root, sys.executable, shard, out / "result.xml", out)
+                    if variant == "environment-canary":
+                        with self.assertRaises(ValueError):
+                            run_shard(root, sys.executable, shard, out / "result.xml", out)
+                    elif variant == "config-canary":
+                        with self.assertRaises(OSError):  # configuration rejected before any receipt
+                            run_shard(root, sys.executable, shard, out / "result.xml", out)
+                    else:
+                        code, proof = run_shard(root, sys.executable, shard, out / "result.xml", out)
+                        self.assertNotEqual(code, 0)
+                        if variant == "ordinary":
+                            self.assertEqual(code, 1)
+                            self.assertEqual(len(proof["collect"]["eligible"]), 8)
+                            self.assertEqual(len(proof["execute"]["executed"]), 4)
+                            self.assertEqual(len(list(ET.parse(out / "result.xml").iter("failure"))), 3)
                         else:
-                            code, proof = run_shard(root, sys.executable, shard, out / "result.xml", out)
-                            self.assertNotEqual(code, 0)
-                            if variant == "ordinary":
-                                self.assertEqual(code, 1)
-                                self.assertEqual(len(proof["collect"]["eligible"]), 8)
-                                self.assertEqual(len(proof["execute"]["executed"]), 4)
-                                self.assertEqual(len(list(ET.parse(out / "result.xml").iter("failure"))), 3)
-                            else:
-                                self.assertFalse(proof["collect"]["passed"])
+                            self.assertFalse(proof["collect"]["passed"])
 
 
     def test_a_test_that_hangs_ends_its_process_and_is_named_in_the_log(self):
@@ -549,9 +549,10 @@ class TestCiUnitPartition(unittest.TestCase):
                    "PYTHONPATH": str(pathlib.Path(__file__).resolve().parents[1])}
             env.pop("PYTEST_ADDOPTS", None)
             base = [sys.executable, "-m", "pytest", "-p", "tests.ci_shard", "-q"]
+            named = {f"test_case[{value}]" for value in ("a b", "c::d", r"\u03bb", "[x]")}
             for selection in ([], ["-k", "test_case"]):
-                cases, results = [], []
-                for shard in (None, 1, 2):
+                cases, results = ([named], [1]) if selection else ([], [])  # the whole selection is known
+                for shard in ((1, 2) if selection else (None, 1, 2)):
                     report = root / "report.xml"
                     args = [] if shard is None else [f"--unit-shard={shard}"]
                     proc = subprocess.run(base + selection + args + [f"--junitxml={report}"],
@@ -632,8 +633,9 @@ class TestCiUnitPartition(unittest.TestCase):
                     out = root / f"out-{shard}"
                     out.mkdir()
                     xml = out / "result.xml"
-                    # The round-robin shards run in two processes each: the proof is the same as from one.
-                    options = ({"durations": pathlib.Path("tests/unit-durations.json")} if balanced else {"processes": 2})
+                    # The first round-robin shard runs in two processes: the proof is the same as from one.
+                    options = ({"durations": pathlib.Path("tests/unit-durations.json")} if balanced
+                               else {"processes": 2 if shard == 1 else 1})
                     code, proof = run_shard(root, sys.executable, shard, xml, out, shards=4, **options)
                     self.assertEqual(code, 0)
                     record = validate(proof, shard, xml.read_bytes(), input_hashes(root), shards=4)

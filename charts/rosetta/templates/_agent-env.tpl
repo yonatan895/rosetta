@@ -218,6 +218,11 @@
   value: "true"
 {{- end }}
 {{- end }}
+{{- if include "rosetta.decompiler" . }}
+# Load modules are given as C too, by each connector that reads them.
+- name: ZOWE_MCP_PROGRAM_C
+  value: "true"
+{{- end }}
 # A read is planned only for a request whose X-Zos-Pipe-Secret
 # header equals this value (the docs Pipe's).
 - name: ZOWE_MCP_PIPE_SECRET

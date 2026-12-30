@@ -10,6 +10,8 @@ a bundle that the real one accepts, with the pinned Task archive.
 from __future__ import annotations
 
 import copy
+import functools
+import hashlib
 import io
 import os
 import re
@@ -17,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -50,6 +53,37 @@ BOOTSTRAP = b"""#!/bin/sh
 [ "$AIRGAP_WORKSPACE" = release ] && [ -f repo.bundle ] || { echo "FAIL: not started as the import starts it"; exit 1; }
 : > bootstrapped
 """
+
+
+# First on the script's PATH. What the release reader says of an unpacked bundle depends on the bundle, the anchors
+# and the reader alone, so runs in which all of these have the same bytes ask it once: the first such run of the
+# process asks the real one, the others get its words and its exit code. Everything else starts the real shell.
+SH_ASKS_THE_READER_ONCE = """#!/bin/sh
+case "${1:-} ${2:-}" in
+"-c "*"check_manifest_chain "* | "-c "*"release_fact "*) ;;
+*) exec /bin/sh "$@" ;;
+esac
+kept="$KEPT_ANSWERS/${2##*&& }"
+if [ ! -f "$kept.rc" ]; then
+    rc=0
+    /bin/sh "$@" > "$kept.out" 2> "$kept.err" || rc=$?
+    echo "$rc" > "$kept.rc"
+fi
+[ ! -s "$kept.out" ] || cat "$kept.out"
+[ ! -s "$kept.err" ] || cat "$kept.err" >&2
+read -r rc < "$kept.rc"
+exit "$rc"
+"""
+
+
+@functools.cache
+def _kept_answers() -> tempfile.TemporaryDirectory[str]:
+    made = tempfile.TemporaryDirectory(prefix="import-reader-")
+    shell = Path(made.name) / "bin" / "sh"
+    shell.parent.mkdir()
+    shell.write_text(SH_ASKS_THE_READER_ONCE, encoding="utf-8")
+    shell.chmod(0o755)
+    return made
 
 
 def lines(prefix: str, count: int) -> str:
@@ -210,12 +244,20 @@ class World:
                    SNEAKERNET_TRUSTED_PUB=str(self.anchor), FORK=str(self.fork), R=str(self.releases / sha))
         if path_prefix:
             env["PATH"] = path_prefix + os.pathsep + env["PATH"]
+        # (What tests/specs/gap_import_conformance.py hands its recorder, CONF_*, says nothing to the reader.)
+        given = sorted((name, value) for name, value in (extra or {}).items() if not name.startswith("CONF_"))
+        asked = [repr(given).encode()] + [path.read_bytes() for path in (
+            Path(env["BUNDLE"]), self.anchor, *(self.fork / name for name in SHIPPED[1:])) if path.is_file()]
+        kept = Path(_kept_answers().name)
+        answers = kept / hashlib.sha256(b"".join(sha256_bytes(part).encode() for part in asked)).hexdigest()
+        answers.mkdir(exist_ok=True)
+        env.update(PATH=f"{kept / 'bin'}{os.pathsep}{env['PATH']}", KEPT_ANSWERS=str(answers))
         for name, value in (extra or {}).items():
             if value is None:
                 env.pop(name, None)
             else:
                 env[name] = value
-        return subprocess.run(["sh", str(self.fork / SCRIPT)], cwd=self.root, env=env, capture_output=True,
+        return subprocess.run(["/bin/sh", str(self.fork / SCRIPT)], cwd=self.root, env=env, capture_output=True,
                               text=True, check=False, start_new_session=True, timeout=600)
 
     def refs(self, repo: Path, *, stash: bool = True) -> str:
@@ -253,6 +295,8 @@ def forked(tmp_path_factory) -> World:
     """Release 1 and the fork made from it."""
     world = World(tmp_path_factory.mktemp("forked") / "w")
     world.create_fork(world.r1)
+    for repo in (world.up, world.bare, world.fork):  # every test copies them: one pack instead of a folder per object
+        world.git(repo, "repack", "-a", "-d", "-q")
     return world
 
 

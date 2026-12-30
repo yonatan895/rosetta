@@ -250,6 +250,90 @@ jobs:
             echo "- SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH, rebuild reproduces the digest: $REPRO (rebuild digest \`$REBUILT\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The decompiler's image (docs/deploy.md#decompiler). Its tag names its sources, so it is built once for each state of
+  # them; every later run finds it. The bundle takes it by the reference that this job gives.
+  # Only the signed run publishes it: its environment holds the job until the maintainer approves. Any other run packs a
+  # bundle without it, since artifacts are public too, and the openwebui lane builds its own (publishes nothing).
+  image-decompiler:
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'release-signing' || 'branch-unsigned' }}
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
+    concurrency:
+      group: image-decompiler-${{ github.ref || github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Look for the image of these sources in the registry
+        id: image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "- decompiler image: left out of this bundle, only the signed run publishes it" >> "$GITHUB_STEP_SUMMARY"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
+          TAG="$(python3 -I scripts/airgap/decompiler_image.py)"
+          IMAGE="ghcr.io/${OWNER_LC}/rosetta-decompiler:$TAG"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if SAID="$(docker buildx imagetools inspect "$IMAGE" 2>&1)"; then
+            printf '%s\n' "$SAID"
+            echo "- decompiler image: \`$IMAGE\`, already in the registry" >> "$GITHUB_STEP_SUMMARY"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only a plain "it is not there" is a reason to build: another image under the tag of the same sources would
+          # make every site carry the file again.
+          case "$SAID" in
+            *"not found"*|*"manifest unknown"*|*"name unknown"*) ;;
+            *) printf '%s\n' "$SAID" >&2; echo "::error::the registry did not say whether it has $IMAGE"; exit 1 ;;
+          esac
+          echo "- decompiler image: \`$IMAGE\`, built in this run" >> "$GITHUB_STEP_SUMMARY"
+          echo "missing=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.image.outputs.missing == 'true'
+        with:
+          python-version: "3.14.8"
+      - if: steps.image.outputs.missing == 'true'
+        run: python scripts/prepare_python.py --python "$(command -v python)" --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
+        timeout-minutes: 4
+      # The archives stay beside the checkout: a file in the image's sources would change its tag.
+      - name: Build the image from the pinned archives
+        if: steps.image.outputs.missing == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          python3 -B images/decompiler/build.py fetch "$RUNNER_TEMP/decompiler-archives"
+          docker build --network=none --build-context archives="$RUNNER_TEMP/decompiler-archives" -f images/decompiler/Containerfile -t "$IMAGE" .
+      - name: Run the image contracts
+        if: steps.image.outputs.missing == 'true'
+        env:
+          DECOMPILER_IMAGE: ${{ steps.image.outputs.image }}
+        run: python -m pytest -p no:cacheprovider --junitxml "$RUNNER_TEMP/decompiler-image.xml" tests/decompiler_image_contracts.py
+      - name: Refuse skipped or xfailed contracts
+        if: steps.image.outputs.missing == 'true'
+        run: python scripts/check_junit_clean.py "$RUNNER_TEMP/decompiler-image.xml"
+      - name: Push the image
+        if: steps.image.outputs.missing == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          # The sources as they were when the tag was made: nothing above may have written into them.
+          test "${IMAGE##*:}" = "$(python3 -I scripts/airgap/decompiler_image.py)"
+          docker push "$IMAGE"
+
   build:
     needs: [select, build-inputs, images]
     if: always() && contains(fromJSON(needs.select.outputs.lanes || '[]'), 'packaging')
@@ -303,7 +387,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    needs: [build]
+    needs: [build, image-decompiler]
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
@@ -339,6 +423,7 @@ jobs:
       - name: airgap-pack
         env:
           IMAGE_SHA: ${{ needs.build.outputs.sha }}
+          AIRGAP_DECOMPILER_IMAGE: ${{ needs.image-decompiler.outputs.image }}
           # Resolved only on a dispatch on main; empty packs with an ephemeral key so the
           # sign/verify plumbing still runs end to end.
           SNEAKERNET_SIGNING_KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.SNEAKERNET_SIGNING_KEY || '' }}
@@ -740,6 +825,42 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh images
 
+      # A bundle that is not signed has no decompiler, so this lane builds it, checks it and gives it to its own registry
+      # alone: nothing of it leaves the runner.
+      - name: Look for the decompiler's image in the bundle
+        id: decompiler
+        if: matrix.lane == 'openwebui'
+        run: |
+          test -s gapbox/MANIFEST.txt
+          BUILD=true
+          ! grep -q '^decompiler: ' gapbox/MANIFEST.txt || BUILD=false
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: decompiler-python
+        if: steps.decompiler.outputs.build == 'true'
+        with:
+          python-version: "3.14.8"
+          update-environment: false
+      - name: Decompiler image of this lane (built and checked here, before the boundary)
+        if: steps.decompiler.outputs.build == 'true'
+        timeout-minutes: 25
+        env:
+          PY: ${{ steps.decompiler-python.outputs.python-path }}
+        run: |
+          export PATH="/usr/local/bin:$PATH" DECOMPILER_IMAGE=rosetta-decompiler:lane
+          cd rehearsal-infra
+          TAG="$(python3 -I scripts/airgap/decompiler_image.py)"
+          "$PY" -B images/decompiler/build.py fetch "$RUNNER_TEMP/decompiler-archives"
+          docker build --network=none --build-context archives="$RUNNER_TEMP/decompiler-archives" -f images/decompiler/Containerfile -t "$DECOMPILER_IMAGE" .
+          rm -rf "$RUNNER_TEMP/decompiler-archives"
+          "$PY" scripts/prepare_python.py --python "$PY" --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
+          "$PY" -m pytest -p no:cacheprovider --junitxml "$RUNNER_TEMP/decompiler-image.xml" tests/decompiler_image_contracts.py
+          "$PY" scripts/check_junit_clean.py "$RUNNER_TEMP/decompiler-image.xml"
+          test "$TAG" = "$(python3 -I scripts/airgap/decompiler_image.py)"
+          docker save -o "$RUNNER_TEMP/decompiler.tar" "$DECOMPILER_IMAGE"
+          skopeo copy "docker-archive:$RUNNER_TEMP/decompiler.tar" "docker://kind-registry:5000/rosetta-decompiler:$TAG"
+          rm "$RUNNER_TEMP/decompiler.tar"
+
       # Open WebUI and its proxy arrive from the bundle via airgap:load. The chart renders
       # https://<OPENWEBUI_HOST> with no port, so the router stand-in's forward must bind 127.0.0.1:443.
       - name: Open WebUI operator lane stand-in images (public images, before the boundary)
@@ -815,13 +936,13 @@ jobs:
           kind: NetworkPolicy
           metadata: {name: rehearsal-default-deny-egress}
           spec:
-            # Every pod except the Open WebUI front end, the Splunk gateway and the z/OS bridge
-            # (openwebui lane; the gateway from its team-tools step, #1077; the bridge from its zos-read
-            # step, #1294): their egress is governed by the chart's own NetworkPolicies alone, the
+            # Every pod except the Open WebUI front end, the Splunk gateway, the z/OS bridge and the decompiler
+            # (openwebui lane; the gateway from its team-tools step, the bridge from its zos-read step, the
+            # decompiler from its zos-c step): their egress is governed by the chart's own NetworkPolicies alone, the
             # policies production ships; a namespace-wide allow here would be unioned into them.
             # acceptance.py fails if any other policy selects Open WebUI or the bridge for egress.
             podSelector:
-              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]}]
+              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp, rag-decompiler]}]
             policyTypes: [Egress]
             egress:
               - to:
@@ -1621,6 +1742,21 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read
 
+      # The image is that of the bundle, loaded also with DECOMPILER_ENABLED off, or the one that this lane built.
+      - name: C of a program acceptance (decompiler through the FTP bridge, by execution)
+        if: matrix.lane == 'openwebui'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-c
+
       - name: Gateway fault contracts
         if: startsWith(matrix.lane, 'gateway-')
         env:
@@ -1773,10 +1909,13 @@ jobs:
           /usr/local/bin/kubectl -n owui-splunk get pods,svc -o wide > diagnostics/openwebui/owui-splunk.txt 2>&1 || true
           # z/OS read phase (#1294): its verdicts and the bridge's log (ids, outcomes and status codes only).
           # Not the zos state directory: it holds the bridge token.
-          for f in logs/zos-read.json logs/apply-zos.log logs/apply-zos-bridge.log; do
+          for f in logs/zos-read.json logs/apply-zos.log logs/apply-zos-bridge.log logs/zos-c.json logs/apply-zos-c.log; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
           done
           /usr/local/bin/kubectl -n "$NS" logs -l app=rag-mcp-ftp --all-containers --tail=200 > diagnostics/openwebui/zos-bridge.log 2>&1 || true
+          # The decompiler's log: sizes, times and codes only.
+          /usr/local/bin/kubectl -n "$NS" describe pod -l app=rag-decompiler > diagnostics/openwebui/decompiler-pod.txt 2>&1 || true
+          /usr/local/bin/kubectl -n "$NS" logs -l app=rag-decompiler --all-containers --tail=200 > diagnostics/openwebui/decompiler.log 2>&1 || true
           # Goals phase: codes of tasks, counts and states only.
           /usr/local/bin/kubectl -n "$NS" logs deploy/rag-goals --all-containers --tail=200 > diagnostics/openwebui/goals.log 2>&1 || true
 

@@ -40,7 +40,7 @@ from rosetta.agent.source_result import (
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
-from rosetta.program_reader.asked import asked, map_asked
+from rosetta.program_reader.asked import asked, map_asked, wait_s
 from rosetta.program_reader.java.asked import asked as java_asked
 from rosetta.retrieve.screen import screen_query
 from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL
@@ -118,6 +118,8 @@ ZOS_OBSERVATION_MARKER = observation_marker(ZOS)
 OBS_BEGIN_PREFIX = observation_begin(ZOS)
 OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
+# The bridge's last line of a job list that holds no job.
+JOBS_NONE_LINE = "No matching jobs. z/OS lists only jobs that are still on the spool and that its user may see."
 # The line the agent appends to a read it capped (`_truncate`).
 LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
 # The line the bridge puts between the two ends of a long job log starts so.
@@ -149,6 +151,13 @@ SYSTEM_PROMPT_SYSTEMS_EXTENSION = (
     "statement is about. What was not found or not read on one system says nothing of another: say on "
     "which system it was not found, never that it does not exist.\n"
 )
+# After that where texts of several systems are there (decided 2026-12-29 by the coordinator under the maintainer's delegation).
+SYSTEM_PROMPT_SEVERAL_SYSTEMS_EXTENSION = (
+    "6. The observations come from more than one system. Where the same name was found on several, say what each one "
+    "holds, with its system. Systems may share disks and job output, so one thing can show on two of them; and one job "
+    "number on two systems can be two jobs. Ask which system is meant only when the question names none and the answer "
+    "depends on it.\n"
+)
 # Ends the line of a call that found nothing on a named system (accepted 2026-12-25).
 THERE_ONLY = " This holds for system {system} only."
 
@@ -172,6 +181,10 @@ _OUTCOMES: dict[str, OutcomeText] = {
     "not_cataloged": ("not_found", f"{NOT_CATALOGED_TEXT}; the same name is not tried again for 10 minutes"),
     "names_held": ("denied", ("too many names were refused, so no new name is tried; "
                               "try again in 15 minutes")),
+    # Only of a look on a system that nobody asked for (agent/elsewhere.py; decided 2026-12-29 by the coordinator
+    # under the maintainer's delegation).
+    "not_asked": ("denied", ("it was not asked for there, because names were refused there a short time ago; name this "
+                             "system in a question to have it read")),
     # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
     "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
                                     "so nothing was looked through")),
@@ -384,6 +397,8 @@ def _call_bridge(
         options["caller"] = audit_tag
     if read.system:
         options["system"] = read.system
+    if read.further:
+        options["further"] = True
     return zowe_mcp.call_tool(read.tool, dict(read.sent), **options)
 
 
@@ -932,14 +947,19 @@ def lines_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
     return SourceRead(LINES_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"dataset": name, **given}, name)
 
 
-def program_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
-    """The text of one program, named by its library and its member (`program_reader.asked`)."""
-    library, member, wanted = args.get("library"), args.get("member"), asked(args)
+def program_request(args: Mapping[str, Any], *_: object, c: bool = False) -> SourceRead | None:
+    """The text of one program, named by its library and its member (`program_reader.asked`). `c`: also as C."""
+    library, member, wanted = args.get("library"), args.get("member"), asked(args, c)
     name = f"{library}({member})"
     if wanted is None or not exact_dataset_name(library) or not exact_dataset_name(name):
         return None
     given = wanted.arguments()
     return SourceRead(PROGRAM_TOOL, f"{name} {json.dumps(given, separators=(',', ':'))}", {"library": library, "member": member, **given}, name)
+
+
+def longer_wait(read: SourceRead) -> float:
+    """What one read may take beyond the time of its source: C is made while it is waited for (ADR-0034)."""
+    return wait_s(read.sent) if read.tool == PROGRAM_TOOL else 0.0
 
 
 def map_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
@@ -993,9 +1013,11 @@ def observe_docs_question(
     step: int | None = None,
     timeout_s: float | None = None,
     system: str = "",
+    further: bool = False,
 ) -> ZosObservation | None:
     """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
-    `system` is the one the turn reads on, at a site with several (rosetta/zos_systems.py).
+    `system` is the one the turn reads on, at a site with several (rosetta/zos_systems.py), and `further` says
+    that nobody asked for it.
 
     `question` must be the user's own latest message, never derived or model text.
     """
@@ -1011,7 +1033,7 @@ def observe_docs_question(
         return ZosObservation(refused if plain else "the named target", *stated(_OUTCOMES, "invalid_request"))
     if target is None:
         return None
-    asked = SourceRead("dataset_read", target, {"dataset": target}, target).on(system)
+    asked = SourceRead("dataset_read", target, {"dataset": target}, target, further=further).on(system)
     return read_named(settings, zowe_mcp, request_id, ZosObservation, asked, audit_tag, step=step, route=route,
                       timeout_s=timeout_s)
 
@@ -1031,14 +1053,18 @@ def _exact(pattern: re.Pattern[str], value: object) -> bool:
 
 
 def job_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
-    """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or by its exact name and owner,
-    `NAME/OWNER`."""
+    """The status of one job by its exact id (`JOBnnnnn` or `Jnnnnnnn`), or of the jobs with one exact name,
+    `NAME`, or with one name and owner, `NAME/OWNER`. A name alone that has the form of an id is that id, the same
+    request: models send it so. So no name has the key of an id, and a job with such a name is found with its owner."""
+    if set(args) == {"job_name"} and _exact(_EXACT_JOB_ID_RE, args["job_name"]):
+        args = {"job_id": args["job_name"]}
     if set(args) == {"job_id"} and _exact(_EXACT_JOB_ID_RE, args["job_id"]):
         return SourceRead("job_status", args["job_id"], {"job_id": args["job_id"]}, args["job_id"])
-    if set(args) != {"job_name", "owner"} or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
+    if set(args) not in ({"job_name"}, {"job_name", "owner"}) or not all(_exact(_JES_NAME_RE, value) for value in args.values()):
         return None
-    name = f"{args['job_name']}/{args['owner']}"
-    return SourceRead("job_status", name, {"job_name": args["job_name"], "owner": args["owner"]}, name)
+    sent = {key: args[key] for key in ("job_name", "owner") if key in args}
+    name = "/".join(sent.values())
+    return SourceRead("job_status", name, sent, name)
 
 
 def spool_request(args: Mapping[str, Any], *_: object) -> SourceRead | None:
@@ -1236,7 +1262,7 @@ class ZosProgram(ZosObservation):
     def of(
         cls, read: SourceRead, result: LiveResult, *, max_bytes: int = NO_BOUND, max_rows: int = NO_BOUND, max_chars: int = NO_BOUND
     ) -> Self:
-        wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)})
+        wanted = asked({key: value for key, value in read.sent.items() if isinstance(value, str)}, c=True)
         assert wanted is not None
         return replace(super(ZosProgram, cls).of(read, result), words=wanted.words)
 

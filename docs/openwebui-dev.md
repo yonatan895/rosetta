@@ -83,6 +83,9 @@ missing or wrong bearer; both directions of the network policy.
 
 Limit: the probes of what the bridge must not reach use names, so a failing name lookup would look like a block.
 
+`acceptance.sh zos-c` goes on from there with the [decompiler](deploy.md#decompiler) from the bundle. It proves: the bridge gives the C of an
+invented program, checked against its machine code; only the bridge reaches the pod, which does not reach the agent; its log names no program.
+
 <a id="operator-lane"></a>
 ### Operator-deploy lane
 

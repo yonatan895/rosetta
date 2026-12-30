@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from scripts.airgap import reference_docs
+from scripts.airgap import decompiler_image, image_manifest, reference_docs
 from scripts.dependency_lock import LockError
 from scripts.image_inventory import check_containerfile_bases, inventory
 
@@ -112,7 +112,7 @@ def checkout(tmp_path_factory) -> Path:
     symlink_tools(root, TOOLS)
     write_stub(root / "bin/skopeo", STUB_SKOPEO)
     (root / "pack-images").mkdir()
-    for image in ("qdrant", "openobserve", "otelcol", "openwebui", "openwebui-proxy"):
+    for image in ("qdrant", "openobserve", "otelcol", "openwebui", "openwebui-proxy", "decompiler"):
         oci_archive(root / f"pack-images/{image}-image.tar", f"config-{image}".encode(), [f"layer-{image}".encode()],
                     compressed=True)
     _write_app_images(root, image_files(root))
@@ -189,6 +189,12 @@ def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree):
     _refused_before_any_pull(pack_tree, "Containerfile base digest check failed")
 
 
+def test_pack_refuses_a_decompiler_image_of_other_sources(pack_tree):
+    """The deploy asks for the tag of this commit's sources, so a bundle with another image could never be deployed."""
+    _refused_before_any_pull(pack_tree, f"must end in /rosetta-decompiler:{decompiler_image.tag(pack_tree)}",
+                             AIRGAP_DECOMPILER_IMAGE="ghcr.io/pack-test/rosetta-decompiler:src-0123456789abcdef")
+
+
 @pytest.mark.parametrize("directive", [
     "COPY --from=evil.example/img:latest / /x",
     "COPY --from=docker.io/library/busybox@sha256:" + "a" * 64 + " / /x",  # by digest, and not in images.txt
@@ -240,11 +246,9 @@ class Packed(NamedTuple):
     run: subprocess.CompletedProcess[str]
 
 
-@pytest.fixture(scope="module")
-def packed(checkout, tmp_path_factory) -> Packed:
-    """Two runs in one clone, which the tests below only read. For the first the registry has one image as a docker
-    archive, so it is refused with dist/ half filled. The second one is an ordinary pack."""
-    root = shutil.copytree(checkout, tmp_path_factory.mktemp("packed") / "checkout", symlinks=True)
+def _packed_twice(root: Path) -> Packed:
+    """Two runs in one clone. For the first the registry has one image as a docker archive, so it is refused with
+    dist/ half filled. The second one is an ordinary pack."""
     _git(root, "branch", "other", _git(root, "commit-tree", "-p", "HEAD", "-m", "not merged", "HEAD^{tree}"))
     member = root / "pack-images/otelcol-image.tar"
     good = member.read_bytes()
@@ -272,6 +276,14 @@ def _digests(root: Path, member: str) -> tuple[str, str]:
     return entry["digest"], manifest["config"]["digest"]
 
 
+def _platform_images_are_files_of_their_image_alone(root: Path, *images: str) -> None:
+    """Not as skopeo wrote them, with the time of the pull. What the same file means: the load suite."""
+    for image in images:
+        again = shutil.copy(root / f"pack-images/{image}-image.tar", root / "again.tar")
+        assert image_manifest.main(["repack", again, os.devnull]) == 0
+        assert (root / f"dist/{image}-image.tar").read_bytes() == Path(again).read_bytes(), image
+
+
 def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
     """Unpack the tarball of this clone elsewhere and run the bootstrap.sh in it; returns the workspace."""
     directory.mkdir()
@@ -282,7 +294,14 @@ def _bootstrap(root: Path, directory: Path, **env: str) -> Path:
     return directory / "qdrant-pdf-rag"
 
 
-def test_pack_success_builds_verified_tarball(packed):
+def test_pack_refuses_an_unverified_image_then_builds_a_tarball_that_a_bastion_accepts(pack_tree, tmp_path):
+    packed = _packed_twice(pack_tree)
+    _refused_an_image_member_that_is_not_a_verified_oci_archive(packed)
+    _is_a_verified_tarball(packed)
+    _origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path)
+
+
+def _is_a_verified_tarball(packed: Packed) -> None:
     root, run = packed.root, packed.run
     assert run.returncode == 0, run.stderr
     dist, head = root / "dist", _git(root, "rev-parse", "HEAD")
@@ -302,7 +321,7 @@ def test_pack_success_builds_verified_tarball(packed):
     lines = (dist / "MANIFEST.txt").read_text().splitlines()
     manifest = dict(line.split(": ", 1) for line in lines)
     assert len(manifest) == len(lines), "a key stands twice"
-    assert not [key for key in manifest if key.startswith(("openwebui", "oauth_proxy"))]
+    assert not [key for key in manifest if key.startswith(("openwebui", "oauth_proxy", "decompiler"))]
     docs_sha = sha256_bytes((dist / "reference-docs.tar.gz").read_bytes())
     # The digests are those of the bundled archives, not the ones that images.txt has for the pull.
     digests = {image: _digests(root, member.replace(f"-{head}", "")) for image, member in members.items()}
@@ -322,6 +341,8 @@ def test_pack_success_builds_verified_tarball(packed):
     assert [sbom["host_tools"][0][key] for key in ("sha256", "license", "license_file")] == [TASK_SHA256, "MIT", "task-LICENSE"]
     assert sbom["reference_docs"]["sha256"] == docs_sha
     assert [docs["id"] for docs in sbom["reference_docs"]["sets"]] == list(REFDOCS_FIXTURE_SETS)
+
+    _platform_images_are_files_of_their_image_alone(root, "qdrant", "openobserve", "otelcol")
 
     # The tarball holds these members and no other; the signed list has the checksum of each.
     signed = {"bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
@@ -350,7 +371,7 @@ def test_pack_success_builds_verified_tarball(packed):
     assert "Open WebUI Image" not in record
 
 
-def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed, tmp_path):
+def _origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(packed: Packed, tmp_path: Path) -> None:
     """The tarball on a bastion: its own bootstrap.sh makes a workspace whose Task runs and whose reference docs are
     whole, and the guard of the live stages accepts the signed origin. The gap key in the upstream role is refused."""
     both = {"SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
@@ -396,7 +417,7 @@ def _assert_reference_docs(tree: Path, unpacked: Path) -> None:
     assert "OpenObserve (openobserve.ai/docs) are not included: upstream publishes them with no licence." in index
 
 
-def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed):
+def _refused_an_image_member_that_is_not_a_verified_oci_archive(packed: Packed) -> None:
     """pack binds digests only from an archive that it has read whole. A changed blob: the load suite."""
     assert packed.refused.returncode != 0
     assert "otelcol-image.tar is not a single-image oci-archive" in packed.refused.stderr
@@ -404,13 +425,30 @@ def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(packed)
     assert not [name for name in packed.left if name.startswith("qdrant-pdf-rag") or name == EARLIER[0]]
 
 
-def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):
-    """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, whose bootstrap.sh takes
-    both. The upstream image that ours is built from is never pulled. This run has a trusted key and says so."""
+def test_pack_bundles_the_optional_images_and_runs_no_stdlib_shadow(pack_tree, tmp_path):
+    """ADR-0007: with a recorded pin the image and its allow-list proxy join the bundle, and the decompiler's when it is
+    named; its bootstrap.sh takes them. The upstream image that ours is built from is never pulled. This run has a trusted key and says so.
+    The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
+    name that a group-only change adds beside a script or at the root, as source or as bytecode, does not run."""
+    marker = tmp_path / "ran.log"
+    python = shutil.which("python3", path=str(pack_tree / "bin"))
+    planted = [
+        *plant_stdlib_shadows(pack_tree, {"": ("json",), "scripts": ("argparse", "hashlib"),
+                                          "scripts/airgap": ("argparse", "hashlib")}, marker, "py", python),
+        *plant_stdlib_shadows(pack_tree, {"scripts": ("json",), "scripts/airgap": ("json", "tarfile")}, marker, "pyc", python)]
     set_openwebui_pin(pack_tree, "sha256:" + "e" * 64)
-    _git(pack_tree, "commit", "-qam", "record the pin")
-    run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true")
+    _git(pack_tree, "add", "-f", *planted)
+    _git(pack_tree, "commit", "-qam", "record the pin, and a group-only change")
+    decompiler = f"ghcr.io/pack-test/rosetta-decompiler:{decompiler_image.tag(pack_tree)}"
+    run = _run_pack(pack_tree, SNEAKERNET_KEY_TRUSTED="true", AIRGAP_DECOMPILER_IMAGE=decompiler)
     assert run.returncode == 0, run.stderr
+    assert not marker.exists(), marker.read_text()
+    # Both forms are live: without -I the same script loads them.
+    subprocess.run([python, "scripts/license_inventory.py", "--root", ".", "check"], cwd=pack_tree, capture_output=True,
+                   check=False)
+    assert "/argparse.py\n" in marker.read_text() and "/json.pyc\n" in marker.read_text()
+
+    assert (pack_tree / "dist/SHA256SUMS.sig").is_file()
     assert "Open WebUI pin is sha256:PENDING" not in run.stdout
     dist = pack_tree / "dist"
     manifest, listed, notices, record = (
@@ -418,16 +456,21 @@ def test_pack_bundles_openwebui_once_digest_recorded(pack_tree, tmp_path):
     assert "signed: true\n" in manifest
     calls = (pack_tree / "skopeo.log").read_text().splitlines()
     images = json.loads((dist / "sbom.json").read_text())["images"]
-    assert len(calls) == len(images) == 7
+    assert len(calls) == len(images) == 8
+    # What it is built from stands in no lock of ours.
+    built = next(image for image in images if image["name"] == "decompiler").pop("built_from")
+    assert [entry["name"] for entry in built] == ["ghidra", "jdk"] and all(len(entry["sha256"]) == 64 for entry in built)
     for name, ref in (("openwebui", f"ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}"),
-                      ("openwebui-proxy", _pinned(pack_tree, "nginxinc/nginx-unprivileged"))):
+                      ("openwebui-proxy", _pinned(pack_tree, "nginxinc/nginx-unprivileged")),
+                      ("decompiler", decompiler)):
         assert f"copy --preserve-digests docker://{ref} oci-archive:{dist}/{name}-image.tar" in calls
         digest, config = _digests(pack_tree, f"{name}-image.tar")
         fact = name.replace("-", "_")
         assert f"\n{fact}: {ref}\n{fact}_digest: {digest}\n{fact}_config_digest: {config}\n" in manifest
         assert {"name": name, "ref": ref, "digest": digest} in images
         assert f"  {name}-image.tar\n" in listed
-        assert f"image:{name}  [approved]" in notices
+        assert name == "decompiler" or f"image:{name}  [approved]" in notices
+    _platform_images_are_files_of_their_image_alone(pack_tree, "openwebui", "openwebui-proxy", "decompiler")
     assert "LicenseRef-Open-WebUI-License" in notices
     assert f"Open WebUI Image:    ghcr.io/yonatan895/rosetta-openwebui@sha256:{'e' * 64}\n" in record
     _bootstrap(pack_tree, tmp_path / "unpacked")
@@ -451,27 +494,6 @@ def test_the_sbom_refuses_an_image_receipt_that_omits_a_package(checkout, tmp_pa
     write_image(tmp_path / "image.tar", [files])
     with pytest.raises(LockError, match="image receipt omits or misattributes installed packages"):
         inventory(checkout, tmp_path / "image.tar")
-
-
-def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path):
-    """The signing key is set while pack runs, so every python3 start is isolated: a module of the standard library's
-    name that a change adds beside a script or at the root, as source or as bytecode, does not run."""
-    marker = tmp_path / "ran.log"
-    python = shutil.which("python3", path=str(pack_tree / "bin"))
-    planted = [
-        *plant_stdlib_shadows(pack_tree, {"": ("json",), "scripts": ("argparse", "hashlib"),
-                                          "scripts/airgap": ("argparse", "hashlib")}, marker, "py", python),
-        *plant_stdlib_shadows(pack_tree, {"scripts": ("json",), "scripts/airgap": ("json", "tarfile")}, marker, "pyc", python)]
-    _git(pack_tree, "add", "-f", *planted)
-    _git(pack_tree, "commit", "-q", "-m", "group-only change")
-    run = _run_pack(pack_tree)
-    assert run.returncode == 0, run.stderr
-    assert (pack_tree / "dist/SHA256SUMS.sig").is_file()
-    assert not marker.exists(), marker.read_text()
-    # Both forms are live: without -I the same script loads them.
-    subprocess.run([python, "scripts/license_inventory.py", "--root", ".", "check"], cwd=pack_tree, capture_output=True,
-                   check=False)
-    assert "/argparse.py\n" in marker.read_text() and "/json.pyc\n" in marker.read_text()
 
 
 # --- the release signing key is reachable only from the protected path
@@ -563,6 +585,38 @@ def test_only_manual_main_dispatch_signs_and_nightly_packs_ephemeral():
         assert (out.stdout.strip() == "trusted") is trusted, f"{where}: trusted flag"
 
 
+def test_only_the_signed_run_publishes_the_decompiler_image_and_builds_it_only_where_the_registry_says_it_has_none(tmp_path):
+    """The tag names the sources, so what stands under it is never made again: a site has it already. A registry that
+    does not answer is no reason to build. Any other run neither asks nor publishes: its bundle is without the image."""
+    import yaml
+
+    jobs = yaml.safe_load((REPO / ".github" / "workflows" / "e2e.yml").read_text())["jobs"]
+    look, *build = jobs["image-decompiler"]["steps"][1:]
+    assert jobs["image-decompiler"]["environment"] == jobs["airgap-package"]["environment"]  # the maintainer's approval
+    assert all(step["if"] == "steps.image.outputs.missing == 'true'" for step in build)
+    wrote = [step.get("run", "") for step in build]
+    done = [next(i for i, run in enumerate(wrote) if word in run) for word in ("docker build", "pytest", "check_junit_clean.py", "docker push")]
+    assert done == sorted(done) and done[-1] == len(wrote) - 1
+    pack = next(s for s in jobs["airgap-package"]["steps"] if s.get("name") == "airgap-pack")
+    assert pack["env"]["AIRGAP_DECOMPILER_IMAGE"] == "${{ needs.image-decompiler.outputs.image }}"
+    write_stub(tmp_path / "docker", '#!/bin/sh\ncase "$1" in login) cat >/dev/null ;; buildx) echo "$SAID" >&2; exit "$RC" ;; *) exit 9 ;; esac\n')
+    for event, ref, rc, said, missing in (
+        ("workflow_dispatch", _MAIN_REF, 0, "Name: it", "false"),
+        ("workflow_dispatch", _MAIN_REF, 1, "ERROR: ghcr.io/x: not found", "true"),
+        ("workflow_dispatch", _MAIN_REF, 1, "ERROR: 503 Service Unavailable", None),
+        ("workflow_dispatch", "refs/heads/feature", 1, "ERROR: ghcr.io/x: not found", "false"),
+        ("schedule", _MAIN_REF, 1, "ERROR: ghcr.io/x: not found", "false"),
+    ):
+        out = tmp_path / "out"
+        out.write_text("")
+        run = subprocess.run(["bash", "-e", "-c", look["run"]], cwd=REPO, capture_output=True, text=True, check=False, env={
+            "PATH": system_path(tmp_path), "GITHUB_REPOSITORY_OWNER": "Owner", "GITHUB_REF": ref, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_TOKEN": "t", "GITHUB_ACTOR": "a", "RC": str(rc), "SAID": said})
+        image = [f"image=ghcr.io/owner/rosetta-decompiler:{decompiler_image.tag(REPO)}"] if (event, ref) == ("workflow_dispatch", _MAIN_REF) else []
+        assert out.read_text().split() == (image if missing is None else [*image, f"missing={missing}"]), run.stderr
+        assert (run.returncode == 0) == (missing is not None)
+
+
 def test_openwebui_product_image_is_the_pinned_upstream_plus_one_ownership_layer():
     """ADR-0007 R1: images/openwebui/Containerfile derives from exactly the upstream
     slim digest recorded in images.txt, adds no content (no COPY/ADD, no installs,
@@ -618,7 +672,7 @@ def _refdocs_cached(tmp_path: Path, entries: list, **row) -> int:
 
 def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monkeypatch, capsys):
     """What is not kept may be a link or have any name: a pinned archive has such names in its test snapshots."""
-    entries = [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE"), *(
+    entries = [*GOOD_DOC_ENTRIES, tar_link(f"{DOC_ROOT}/LINK", "LICENSE"), tar_file(f"{DOC_ROOT}/docs/sample.zip", b"PK"), *(
         tar_file(f"{DOC_ROOT}/snapshots/{name}", b"left out\n")
         for name in ("snap\N{HORIZONTAL ELLIPSIS}shot.snap", "caf\xe9.go", "c1\x85control.go", "back\\slash.go", "del\x7f.go",
                      "new\nline.go"))]

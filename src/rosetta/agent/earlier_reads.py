@@ -43,11 +43,13 @@ from rosetta.agent.answer_tools import (
     STOP_SENTENCES,
     _neutralize,
 )
+from rosetta.agent.elsewhere import NOT_ASKED
 from rosetta.agent.source_result import age_text, seconds_since
 from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
+from rosetta.program_reader.asked import FUNCTION_CHARACTER
 from rosetta.program_reader.java.asked import exact_path
 from rosetta.zos_names import ZOS_SYSTEM, exact_dataset_name, split_system
 
@@ -88,7 +90,7 @@ _ZOS_READ: Final = re.compile(
     re.ASCII,
 )
 _ZOS_PROGRAM: Final = re.compile(
-    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+) read from z/OS{_WHEN}, "
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): program (?:(?P<map>map)|overview|(?:place|part) (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+|as C(?: of {FUNCTION_CHARACTER}+| at (?:[A-Za-z0-9#$@_-]+ )?[0-9A-F]+)?) read from z/OS{_WHEN}, "
     rf"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.|{re.escape(live_state.NOTHING_TOLD)})?",
     re.ASCII,
 )
@@ -383,7 +385,7 @@ def _ledger_reads(paragraph: str, offers: Sequence[SplunkOffer],
         if not line.startswith(prefix):
             continue
         read = parse_line(line[len(prefix):], offers, schemas)
-        if read is not None:
+        if read is not None and f" ({NOT_ASKED}): " not in line:  # nobody asked for that one, and nothing is known of it
             reads.append(read)
     return reads
 

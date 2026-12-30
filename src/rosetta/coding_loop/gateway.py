@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx2
 
+from rosetta.coding_loop.answer import CUTS, block_of, thought_of
 from rosetta.coding_loop.prompt import Prompt
 from rosetta.config import Settings, bearer_auth_headers, new_http_client
 from rosetta.model_args import chat_request_body
@@ -40,10 +41,12 @@ class GatewayModel:
             max_tokens=min(PROGRAM_TOKENS + settings.llm_thinking_reserve_tokens_complex, settings.llm_max_model_len // 2))
 
     def __call__(self, prompt: Prompt, within_s: float) -> str:
-        """Read as a stream: a gateway ends a call that says nothing for long, and stops the model when the caller goes away."""
+        """Read as a stream: a gateway ends a call that says nothing for long, and stops the model when the caller goes away. `Cut` for an
+        answer that the server cut before its program was whole."""
         ends = time.monotonic() + min(within_s, CALL_S)
         parts: list[str] = []
-        ended = False
+        thought: list[str] = []
+        ended = ""
         with self._client.stream(
                 "POST", self.url, json=self.body(prompt), headers=bearer_auth_headers(self._settings.llm_api_key),
                 timeout=httpx2.Timeout(min(within_s, self._settings.answer_timeout_s), connect=min(within_s, _CONNECT_S))) as reply:
@@ -57,8 +60,14 @@ class GatewayModel:
                 if data == line.strip():  # a comment, or another field of the event
                     continue
                 for choice in json.loads(data).get("choices") or ():
-                    parts.append((choice.get("delta") or {}).get("content") or "")
-                    ended = ended or bool(choice.get("finish_reason"))
+                    delta = choice.get("delta") or {}
+                    parts.append(delta.get("content") or "")
+                    thought.append(thought_of(delta))
+                    ended = choice.get("finish_reason") or ended
         if not ended:
             raise EOFError("the answer came to no end")
-        return "".join(parts)
+        answer = "".join(parts)
+        if ended in CUTS:
+            # The end of a long thinking, in at most a quarter of the window: the request and the next answer need the rest.
+            block_of(answer, ended=ended, thought="".join(thought)[-self._settings.llm_max_model_len * 5 // 8:])
+        return answer

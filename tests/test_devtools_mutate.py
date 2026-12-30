@@ -6,10 +6,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests.devtools import mutate
+from tests.test_hazard_sensitivity import python_that_knows_pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = "def double(value):\n    # the doubling rule\n    return value * 2\n"
@@ -72,10 +74,16 @@ def _git(root, *args):
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
+@pytest.fixture(scope="module")
+def python(tmp_path_factory):
+    return python_that_knows_pytest(tmp_path_factory.mktemp("interpreter"))
+
+
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, python):
     # The synthetic tests need no plugins; skipping their autoload keeps each inner run short.
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setattr(mutate, "sys", SimpleNamespace(executable=str(python), stderr=sys.stderr))
     monkeypatch.setenv("PROBE_COUNTER", str(tmp_path / "counter"))
     monkeypatch.setenv("PROBE_PID", str(tmp_path / "pid"))
     monkeypatch.setenv("PROBE_DUMPS", str(tmp_path / "dumps"))

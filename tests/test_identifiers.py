@@ -423,7 +423,7 @@ _SYSTEMS = zos_systems.load(json.dumps({"default": "", "connectors": [
 
 def _system(text: str) -> tuple[tuple[str, ...], str]:
     turn = zos_systems.choose(_SYSTEMS, _SITE, ("all",), (text,))
-    return turn.systems, turn.why
+    return (turn.first,), turn.why
 
 
 def _guide(text: str) -> tool_guidance.Guidance:

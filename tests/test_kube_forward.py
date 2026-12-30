@@ -190,54 +190,42 @@ def _reuse_after_idle(port: int, idle: float, path: str = "/readyz") -> httpx.Re
         return client.get(path)
 
 
-def test_relay_replaces_an_idle_stream_so_reuse_never_hits_a_dead_one(forward):
+def test_without_the_relays_idle_close_a_reused_stream_is_dead(forward):
     start, _ = forward
-    proc, port = start("stale_keepalive", None, "--idle-close", "5")
+    _, port = start("stale_keepalive", None, "--idle-close", "5")
     _wait(lambda: _ready(port))
-    with pytest.raises(httpx.RemoteProtocolError):  # control: idle-close above the idle gap leaves the dead stream in use
+    with pytest.raises(httpx.RemoteProtocolError):
         _reuse_after_idle(port, 0.8)
-    proc.send_signal(signal.SIGTERM)
-    proc.communicate(timeout=10)
-
-    proc, port = start("stale_keepalive", None, "--idle-close", "0.3")
-    _wait(lambda: _ready(port))
-    assert _reuse_after_idle(port, 0.8).status_code == 200
-    proc.send_signal(signal.SIGTERM)
-    output, _ = proc.communicate(timeout=10)
-    assert proc.returncode == 0 and "restart" not in output, output  # no kubectl restart was needed
 
 
-def test_relay_never_closes_a_connection_awaiting_its_response(forward):
+def test_relay_replaces_idle_streams_only_and_a_prompt_restart_binds_its_port(forward):
     start, root = forward
     proc, port = start("stale_keepalive", None, "--idle-close", "0.3")
     _wait(lambda: _ready(port))
     with pytest.raises(ConnectionRefusedError):  # nobody but this host's programs: no other address answers
         socket.create_connection(("127.0.0.2", port), timeout=5)
-    # Each response takes 1.0 s, beyond --idle-close: the in-flight response wins.
-    response = _reuse_after_idle(port, 0.1, "/slow")
-    assert response.status_code == 200 and response.text == "ok"
-    # A raw client on one connection may idle across the same timeout repeatedly;
-    # the relay never closes the client, so no client-side close races the server.
-    request = b"GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    def ask(client: socket.socket, path: bytes) -> None:
+        client.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert client.recv(4096).endswith(b"\r\n\r\nok")
+
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
-        for idle in (0.0, 0.8, 1.6):
-            time.sleep(idle)
-            client.sendall(request)
-            assert client.recv(4096).endswith(b"\r\n\r\nok")
-    proc.send_signal(signal.SIGTERM)
-    output, _ = proc.communicate(timeout=10)
+        ask(client, b"/readyz")
+        # An idle stream is replaced before its next request, for a pooled client and for this one.
+        assert _reuse_after_idle(port, 0.8).status_code == 200
+        ask(client, b"/readyz")
+        # The response takes 1.0 s, beyond --idle-close: the in-flight response wins.
+        ask(client, b"/slow")
+        # One connection may idle across the same timeout repeatedly: the relay never closes the
+        # client, so no client-side close races the server.
+        time.sleep(0.8)
+        ask(client, b"/readyz")
+        proc.send_signal(signal.SIGTERM)
+        output, _ = proc.communicate(timeout=10)
     assert proc.returncode == 0 and "restart" not in output, output
     assert len(_launches(root)) == 1  # one kubectl; only its streams were replaced
 
-
-def test_restart_on_the_same_port_right_after_relay_closed_connections(forward):
-    # Relay-initiated closes leave TIME_WAIT on the public port; a prompt restart must still bind it.
-    start, _ = forward
-    proc, port = start("stale_keepalive", None, "--idle-close", "0.3")
-    _wait(lambda: _ready(port))
-    assert _reuse_after_idle(port, 0.8).status_code == 200
-    proc.send_signal(signal.SIGTERM)
-    proc.communicate(timeout=10)
+    # The stop closed the client's connection from the relay's side, which leaves TIME_WAIT on the public port.
     proc, _ = start("stale_keepalive", port, "--idle-close", "0.3")
     _wait(lambda: _ready(port))
     proc.send_signal(signal.SIGTERM)

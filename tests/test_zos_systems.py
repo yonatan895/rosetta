@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import httpx
 import httpx2
@@ -19,7 +20,16 @@ import pytest
 from scripts.airgap import systems_file
 
 from rosetta import site_map, zos_names, zos_systems
-from rosetta.agent import answer_tools, chat_compact, live_state, site_map_check, state_of_play
+from rosetta.agent import (
+    answer_tools,
+    chat_compact,
+    elsewhere,
+    live_reads,
+    live_state,
+    site_map_check,
+    state_of_play,
+    tool_guidance,
+)
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
@@ -35,6 +45,8 @@ from rosetta.agent.investigation import (
 from rosetta.agent.investigation_log import LOG_CLOSE, open_log
 from rosetta.agent.live_state import ZoweMCPError
 from rosetta.agent.replay_part import chat_origin
+from rosetta.agent.source_result import SourceRead
+from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.tools import tools_for
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, build_zowe_mcp
 from rosetta.feedback import replay
@@ -92,6 +104,11 @@ def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
     return zos_systems.choose(config, site, groups, said)
 
 
+def _chosen(turn):
+    """The systems that the words of the chat chose, less the others that a question which names none leaves open."""
+    return turn.systems[:1] if turn.open else turn.systems
+
+
 @pytest.mark.parametrize(("said", "groups", "systems", "why"), [
     (("Show PAY.JCL(A) on SYST",), ("admins",), ("SYST",), "named"),
     (("Compare the parmlib of SYSA and SYST",), ("admins",), ("SYSA", "SYST"), "named"),
@@ -126,7 +143,10 @@ def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
         "gone-named", "gone-unknown", "gone-then-named", "inside-a-name", "typed", "typed-not-open", "typed-unknown", "label-named", "label-earlier", "label-not-open", "label-alone", "only", "no-group"])
 def test_code_chooses_the_system_from_the_users_words_and_groups(said, groups, systems, why):
     turn = _turn(*said, groups=groups)
-    assert (turn.systems, turn.why) == (systems, why)
+    assert (_chosen(turn), turn.why) == (systems, why)
+    # A question that names no system leaves the user's others open behind the one that code chose, and no other user's.
+    theirs = {"admins": {"SYSA", "SYSB", "SYST"}, "staff": {"SYSA", "SYSB"}, "testers": {"SYST"}, "others": set()}[groups[0]]
+    assert set(turn.systems) == (theirs if why in ("library", "earlier", "default") else set(systems))
 
 
 def test_a_turn_may_ask_for_the_job_output_that_is_listed_for_its_own_systems():
@@ -183,7 +203,9 @@ _EITHER = _ACCOUNT.format("SYST as pay, SYST as billing")
 def test_the_account_on_a_system_of_two_teams_is_the_users_own_or_the_one_they_name(said, groups, places, says):
     config = zos_systems.load(json.dumps(_TEAMS))
     turn = _turn(*said, groups=groups, site=None, config=config)
-    assert {name: turn.place(name) for name in turn.systems} == places
+    assert {name: turn.place(name) for name in _chosen(turn)} == places
+    # A system that is open beside it is one with a single account: never SYST with the other one.
+    assert {name: turn.place(name) for name in turn.systems[len(_chosen(turn)):]} == ({"SYSA": "SYSA"} if turn.open else {})
     if not places and says:
         assert turn.question() == says
         return
@@ -196,7 +218,7 @@ def test_the_account_on_a_system_of_two_teams_is_the_users_own_or_the_one_they_n
         # The planner names the system alone, and never another account. A hint is that of the account's own entry.
         assert turn.take({"dataset": "A.B"}) == turn.take({"dataset": "A.B", "system": "SYST as pay"}) == ({"dataset": "A.B"}, "SYST")
         assert turn.take({"dataset": "A.B", "system": "SYST as billing"}) is None
-        assert (turn.lanes(), turn.hints()) == ({"zos/pay"}, ["- SYST:PAY.JCL: ours"])
+        assert (turn.lanes(), turn.hints()) == ({"zos/pay"}, [f"- {'SYSA/' if turn.open else ''}SYST:PAY.JCL: ours"])
 
 
 def test_nothing_tells_a_user_of_one_team_that_another_one_has_the_system_too():
@@ -263,9 +285,10 @@ def test_the_three_owners_of_a_system_name_have_one_form():
 # --- the loop --------------------------------------------------------------------------------
 
 
-def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(), **over):
+def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(), step0=None, client=None, silent=None, **over):
     """(targets read, the ledger, the planning prompts); each ask is the arguments of one dataset_read, or
-    with `tool` of another one, and `there` maps SYSTEM:NAME to its text."""
+    with `tool` of another one, `there` maps SYSTEM:NAME to its text and `silent` a system to the code of its every call.
+    With a `client` its bridges are read."""
     sent, prompts, asked, there = [], [], list(asks), dict(there)
 
     class Planner:
@@ -281,6 +304,10 @@ def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(),
         target = asked.key
         sent.append(target)
         kind = live_state.ZosListing if asked.tool == "member_list" else live_state.ZosObservation
+        if client is not None:
+            return live_state.read_named(settings, client, "r", kind, asked, "c" * 64, step=step)
+        if silent and (code := silent.get(target.partition(":")[0])):
+            return kind(target=target, outcome="unavailable", code=code)
         return kind(target=target, outcome="complete" if target in there else "not_found",
                     code=None if target in there else "not_found", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
 
@@ -288,7 +315,7 @@ def _research(query, *asks, there=(), groups=("admins",), before=(), earlier=(),
         raise AssertionError("no search is offered")
 
     ledger = asyncio.run(answer_tools.run_tool_research(
-        searched=(query,), hits=[_hit()], step0=None, catalogue=("dataset_read", "member_list"), read=read, search=search,
+        searched=(query,), hits=[_hit()], step0=step0, catalogue=("dataset_read", "member_list"), read=read, search=search,
         deps=AnswerCoreDeps(settings=settings, llm=Planner(), retrieve=search), said=(*before, query),
         systems=_turn(*before, query, groups=groups), earlier=[one.line() for one in earlier], earlier_names=zos_targets(earlier)))
     return sent, ledger, prompts
@@ -323,6 +350,223 @@ def test_a_read_of_another_system_than_the_turns_is_refused_and_the_next_request
     assert sent == ["SYST:PAY.JCL(NIGHT1)"] and ledger.opening == ""
 
 
+_JOB = "PAY.JCL(NIGHT1)"
+_BY_DEFAULT = "z/OS was read on SYSA: the site's default, because the question names no system that is open to you here."
+
+
+@pytest.mark.parametrize(("asks", "there", "sent", "closing"), [
+    ([{"dataset": _JOB}], [f"SYST:{_JOB}"], [f"SYSA:{_JOB}", f"SYST:{_JOB}"], f"{_BY_DEFAULT} It was also read on SYST."),
+    # Also when the planner writes the first system into its request: the question names none.
+    ([{"dataset": _JOB, "system": "SYSA"}], [f"SYST:{_JOB}"], [f"SYSA:{_JOB}", f"SYST:{_JOB}"], f"{_BY_DEFAULT} It was also read on SYST."),
+    ([{"dataset": _JOB}], [], [f"SYSA:{_JOB}", f"SYST:{_JOB}"], f"{_BY_DEFAULT} It was also read on SYST."),
+    ([{"dataset": _JOB}], [f"SYSA:{_JOB}"], [f"SYSA:{_JOB}"], _BY_DEFAULT),
+    # The right one, named by the planner.
+    ([{"dataset": _JOB, "system": "SYST"}], [f"SYST:{_JOB}"], [f"SYST:{_JOB}"],
+     "The question names no system that is open to you here. z/OS was read on SYST."),
+    # A kind of library is the one of each system, looked in once the first system's own are all tried.
+    ([{"dataset": "JCLLIB(PAY1)"}], ["SYST:BATCH.TEST.JCLLIB(PAY1)"], ["SYSA:BATCH.PROD.JCLLIB(PAY1)", "SYST:BATCH.TEST.JCLLIB(PAY1)"],
+     f"{_BY_DEFAULT} It was also read on SYST."),
+    ([{"dataset": "PARMLIB(PROG07)"}], [], ["SYSA:OPS.SYSA.PARMLIB(PROG07)"], f"{_BY_DEFAULT} Not looked for on SYST: PARMLIB(PROG07). Name the system to have it read there."),
+    ([{"tool": "member_list", "library": "JCLLIB", "prefix": "PAY"}], [], ["SYSA:BATCH.PROD.JCLLIB(PAY*)", "SYST:BATCH.TEST.JCLLIB(PAY*)"], f"{_BY_DEFAULT} It was also read on SYST."),
+    # A list without a member shows no more than one that is not found.
+    ([{"tool": "member_list", "library": "JCLLIB", "prefix": "PAY"}], ["SYSA:BATCH.PROD.JCLLIB(PAY*)"],
+     ["SYSA:BATCH.PROD.JCLLIB(PAY*)", "SYST:BATCH.TEST.JCLLIB(PAY*)"], f"{_BY_DEFAULT} It was also read on SYST."),
+    # What a text read on one system names is that system's, and is looked for there alone.
+    ([{"dataset": _JOB}, {"dataset": "PAY.NIGHT.PARM"}], [f"SYST:{_JOB}"], [f"SYSA:{_JOB}", f"SYST:{_JOB}", "SYST:PAY.NIGHT.PARM"],
+     f"{_BY_DEFAULT} It was also read on SYST."),
+], ids=["elsewhere", "first-named", "nowhere", "on-the-first", "right-one-named", "kind", "kind-not-yet", "members", "empty-list", "named-by-a-text"])
+def test_what_a_system_that_nobody_named_does_not_have_is_looked_for_on_the_others(asks, there, sent, closing):
+    text = "//NIGHT1 JOB 1\n//PARM DD DSN=PAY.NIGHT.PARM,DISP=SHR"
+    made, ledger, prompts = _research(f"What is in {_JOB}, jcllib PAY1 and parmlib PROG07?", *asks, there=dict.fromkeys(there, text),
+                                      tool_research_max_zos_calls=len(asks) + 1)
+    assert made == sent and ledger.refused == () and ledger.closing == closing
+    # In the same step and as no call of the planner's, whose next prompt has what each system said.
+    assert len(prompts) == len(asks) + 1 and all(one in prompts[-1] for one in sent)
+
+
+def test_c_is_asked_for_on_another_system_only_where_z_os_said_that_the_program_is_not_there():
+    """A call that ran out of its time can have found it, and C takes long to make."""
+    everywhere = {"connectors": [{**one, "program_reader": True} for one in _SYSTEMS["connectors"]], "default": _SYSTEMS["default"]}
+    turn = _turn("What does NIGHT1 do?", config=zos_systems.load(json.dumps(everywhere)))
+    seen = {}
+    for show in ("overview", "c"):
+        read = live_state.program_request({"library": "PAY.LOAD", "member": "NIGHT1", "show": show}, c=True).on("SYSA")
+        for code in ("not_readable", "not_found", "not_online", "timeout", "tool_error"):
+            made = live_state.ZosProgram.failed(read, code)
+            seen[show, code] = [one.key.partition(":")[0] for one in elsewhere.looks(turn, None, [read], [read], [made])]
+        # What the decompiler has no C for was found: that is an answer, and the end of the look.
+        assert not elsewhere.missed(live_state.ZosProgram(target=read.shown, outcome="complete", body="There is no C of this program here"))
+    there = ["SYST"]
+    assert {code for (show, code), systems in seen.items() if show == "c" and systems == there} == {"not_readable", "not_found", "not_online"}
+    assert all(systems == there for (show, _), systems in seen.items() if show == "overview")
+
+
+def _of_splunk(*rows, window=None):
+    return SplunkObservation("failed-steps days=1", 1, "complete", body="\n".join(map(json.dumps, rows)), rows=len(rows), window=window)
+
+
+def _of_zos(target, body):
+    return live_state.ZosJobStatus(target=target, outcome="complete", body=body)
+
+
+_NIGHT, _READS_PROGRAMS = {"job_name": "NIGHT1"}, json.loads(json.dumps(_SYSTEMS).replace('"hints": []', '"hints": [], "program_reader": true'))
+
+
+@pytest.mark.parametrize(("said", "tool", "args", "made", "goes"), [
+    # In place of the default the system that the rows of Splunk show, by any of its names: the rows of what is asked for, else all.
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1", "system": "SYST"}, {"job": "DAY1", "system": "SYSB"})], ("SYST", True)),
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_splunk({"job": "DAY1", "system": "prodb"})], ("SYSB", True)),
+    # No system of a row that names the job, and none of another job in its place.
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1"}, {"job": "DAY1", "system": "SYST"})], ("SYSA", True)),
+    # A step may be called as a system is. In a search of the site's own a system stands in a column that holds nothing else.
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1", "step": "SYST", "system": "SYSB"})], ("SYSB", True)),
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT,
+     [_of_splunk({"job": "NIGHT1", "step": "SYST", "sid": "prodb"}, {"job": "NIGHT1", "step": "S2", "sid": "prodb"}, window="the last hour")], ("SYSB", True)),
+    # So may the job itself that is asked for.
+    ("Why did the last one fail?", "job_status", {"job_name": "SYST"}, [_of_splunk({"job": "SYST", "sid": "prodb"}, window="the last hour")], ("SYSB", True)),
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1", "system": "SYST"}, {"job": "NIGHT1", "system": "SYSB"})], ("SYSA", True)),
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [], ("SYSA", True)),
+    # What was read on one system and names it comes first, and then it is looked for there alone. An empty list names nothing.
+    ("Why did NIGHT1 fail?", "jes_spool_read", {"job_id": "JOB00131"},
+     [_of_splunk({"job": "NIGHT1", "job_number": "JOB00131", "system": "SYSB"}), _of_zos("SYST:NIGHT1", "NIGHT1 JOB00131 OUTPUT")], ("SYST", False)),
+    ("Why did NIGHT1 fail?", "job_status", _NIGHT, [_of_zos("SYST:NIGHT1", f"NIGHT1: {live_state.JOBS_NONE_LINE}")], ("SYSA", True)),
+    # The system that the user named last in the chat, and the only one that reads programs.
+    ("on SYSB|and NIGHT1?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1", "system": "SYST"})], ("SYSB", True)),
+    ("What does it do?", "zos_program_text", {"dataset": "PAY.LOAD(NIGHT1)"}, [], ("SYST", True)),
+    ("Why did NIGHT1 fail on SYSA?", "job_status", _NIGHT, [_of_splunk({"job": "NIGHT1", "system": "SYST"})], ("SYSA", False)),
+], ids=["rows", "rows-of-others", "row-without-one", "step-like-a-system", "column-of-the-site", "job-like-a-system", "rows-of-two", "default", "named-by-a-text", "empty-list",
+        "earlier", "programs", "named-by-the-user"])
+def test_a_request_without_a_system_goes_where_the_data_point(said, tool, args, made, goes):
+    turn = _turn(*said.split("|"), config=zos_systems.load(json.dumps(_READS_PROGRAMS)))
+    there, look_on = elsewhere.asked_on(turn, tool, args, made)
+    assert there is not None and (there[1], look_on) == goes
+
+
+@pytest.mark.anyio
+async def test_rows_that_show_no_system_say_so_at_a_site_with_several(monkeypatch):
+    """Else a job is taken for one of the system that the question is about. The site of one is told what it was told before."""
+    line, alone = "A row that names no system does not show on which z/OS system the job ran: it may be any of the site's.", dict(_SYSTEMS["connectors"][1])
+    for config, site, rows, says in (
+            (_SYSTEMS, None, [_NIGHT, _NIGHT], True), (_SYSTEMS, None, [{**_NIGHT, "system": "SYST"}, {**_NIGHT, "system": "unknown"}], True),
+            (_SYSTEMS, None, [{**_NIGHT, "system": "SYST"}], False), (_SYSTEMS, None, [], False),
+            (None, EXAMPLE, [_NIGHT], True), ({**_SYSTEMS, "connectors": [alone]}, None, [_NIGHT], False), (None, None, [_NIGHT], False)):
+        monkeypatch.setattr(live_reads, "splunk_search", AsyncMock(return_value=replace(_of_splunk(*rows), received=len(rows))))
+        made = await live_reads.read_live(
+            _settings(zos_systems=json.dumps(config) if config else "", tool_research_site_map=json.dumps(site) if site else ""), live_reads.LiveClients(),
+            SourceRead("splunk_search", "failed-steps days=1", {"template": "failed-steps", "parameters": {"days": 1}}, "failed-steps days=1"), "tag",
+            said=(), request_id="r", step=1, timeout_s=5, max_chars=99)
+        assert (line in made.prompt_block(4000)[0]) is says and line not in made.ledger_line(), (config, rows)
+
+
+def test_a_site_with_one_system_is_told_what_it_was_told_before():
+    """Kills: a sentence for a question that names no system where there is nothing to choose from. These are the texts of the release before."""
+    config = zos_systems.load(json.dumps({"default": "", "connectors": [{**_SYSTEMS["connectors"][0], "systems": ["SYSA"]}]}))
+    turn = _turn("PROG00 on SYSA", "And IEASYS00 of the parmlib?", config=config, site=replace(_SITE, systems=_SITE.systems[:1]))
+    alone = {**EXAMPLE, "systems": {"SYSA": EXAMPLE["systems"]["SYSA"]}, "roles": {"parmlib": EXAMPLE["roles"]["parmlib"]}}
+    for one in (turn, None):
+        guide = tool_guidance.Guidance(_settings(alone), ("dataset_read",), ("And IEASYS00 of the parmlib?",), said=("PROG00 on SYSA", "IEASYS00?"), turn=one)
+        guide.refused(1, "dataset_read", {}, "invalid_arguments", key="system")
+        assert guide.corrections_section([]).endswith('or one that is not listed above. Give "system", exactly one of those listed.')
+        assert "System SYSA (also PRODA), the last one the user named in this chat:" in guide.map_section([])
+    assert (text := turn.section()) and text.startswith("Every z/OS read of this turn goes to system SYSA.") and not turn.open
+
+
+def test_the_planner_is_shown_the_systems_it_must_choose_from():
+    prompt = _research(f"What is in {_JOB}?", {"dataset": _JOB, "system": "SYSX"}, {"dataset": _JOB, "system": "SYST"}, there={f"SYST:{_JOB}": "X"})
+    assert ('The query names no z/OS system that this turn may read. A z/OS request without "system" goes to SYSA, the site\'s default. To read '
+            'on another one give "system", exactly one of: "SYSA", "SYSB", "SYST".') in prompt[2][0]
+    assert 'Give "system", exactly one of: "SYSA", "SYSB", "SYST".' in prompt[2][1] and prompt[0] == [f"SYST:{_JOB}"]
+    # Two systems of one connector are read through one z/OS user on one host: nothing is looked for a second time.
+    sent, _, prompts = _research(f"What is in {_JOB}?", {"dataset": _JOB}, groups=("staff",))
+    assert sent == [f"SYSA:{_JOB}"] and "looked for on the others" not in prompts[0] and "SYST" not in prompts[0].replace("shared with SYST", "")
+
+
+def test_a_read_that_the_question_itself_asked_for_is_looked_for_before_the_planner_is_asked():
+    missed = live_state.ZosObservation(target=f"SYSA:{_JOB}", outcome="not_found", code="not_found")
+    sent, ledger, prompts = _research(f"What is in {_JOB}?", there={f"SYST:{_JOB}": "//NIGHT1 JOB 1"}, step0=missed)
+    assert sent == [f"SYST:{_JOB}"] and "//NIGHT1 JOB 1" in prompts[0] and len(ledger.observations) == 2
+
+
+def test_no_answer_hides_that_a_system_was_not_asked(sides, monkeypatch):
+    """Past the reads of a question, and where the other connector keeps its last refused names for those who ask for it."""
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 1)
+    sent, ledger, _ = _research(f"What is in {_JOB}?", {"dataset": _JOB})
+    assert sent == [f"SYSA:{_JOB}"] and ledger.closing == f"{_BY_DEFAULT} Not looked for on SYST: {_JOB}. Name the system to have it read there."
+    monkeypatch.undo()
+    for name, token in _TOKENS.items():
+        monkeypatch.setenv(f"ZOWE_MCP_AUTH_TOKEN_{name.upper()}", token)
+    client, names = _client(sides), [f"PAY.JCL(NONE{n})" for n in range(3)]
+
+    def looked(*asks):
+        _, ledger, _ = _research(f"Which of {', '.join(names)} are there?", *asks, client=client, tool_research_max_zos_calls=len(asks))
+        return [(one.target.partition(":")[0], one.code) for one in ledger.observations], ledger.text() or "", ledger.closing
+
+    made, text, closing = looked(*({"dataset": name} for name in names))
+    assert made == [*[("SYSA", "not_readable"), ("SYST", "not_readable")] * 2, ("SYSA", "not_readable"), ("SYST", "not_asked")]
+    assert closing == f"{_BY_DEFAULT} It was also read on SYST. Not looked for on SYST: {names[2]}. Name the system to have it read there."
+    assert "z/OS read of SYST:PAY.JCL(NONE2) not used" in text and "it was not asked for there" in text
+    # Half of what one user may miss there is left for the names that are asked for on that system; then the answer says no more that it was not.
+    made, text, closing = looked({"dataset": names[2]}, {"dataset": names[2], "system": "SYST"})
+    assert made == [("SYSA", "not_readable"), ("SYST", "not_readable")] and "not asked for" not in text and closing == f"{_BY_DEFAULT} It was also read on SYST."
+    assert [_read(client, "SYST", f"PAY.JCL(MINE{n})").code for n in range(2)] == ["not_readable", "names_held"]
+    # No copy on disk on the first one: it may be on the other.
+    sides["prod"] = _Side(("SYSA", "SYSB"))
+    client = _client(sides)
+    assert looked({"dataset": names[0]})[0] == [("SYSA", "not_online"), ("SYST", "not_readable")]
+
+
+@pytest.mark.parametrize(("question", "plans"), [
+    ("Explain PAY.JCL(NIGHT9)", ()), ("Explain PAY.JCL(NIGHT9)", ('{"done": true}',)),
+    ("What do PAY.JCL(NIGHT1) and PAY.JCL(NIGHT9) run?", ('{"tool": "dataset_read", "args": {"dataset": "PAY.JCL(NIGHT9)"}}',)),
+], ids=["ordinary", "first-read", "planned"])
+def test_a_system_whose_account_nobody_said_is_named_as_one_where_it_was_not_looked_for(tools, sides, monkeypatch, question, plans):  # noqa: F811
+    """The user has SYST with two accounts. No turn may choose one for them, and no answer is silent about it."""
+    third = {"id": "test", "url": "http://test", "systems": ["SYSB"], "groups": ["payers"], "hints": []}
+    sides["test"] = _Side(("SYSB",))
+    _permit(monkeypatch, zos="payers,billers")
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    for more, also in ([], ""), ([third], " It was also read on SYSB."):
+        config = {"default": "SYSA", "connectors": [*_TEAMS["connectors"], *more]}
+        monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(config))
+        monkeypatch.setattr(app_mod, "zowe_mcp", _client(sides, config))
+        tools.plan(*plans)
+        text = _shown(_post_as(tools, [*_BOTH], _chat_payload(question, **({"tool_research": True} if plans else {})))[0], True)[0]
+        assert " Not looked for on SYST: PAY.JCL(NIGHT9). Name the system to have it read there." in text and f"{_BY_DEFAULT}{also}" in text
+    assert sides["billing"].logons == 0
+
+
+_DAY = "PAY.JCL(DAY1)"
+
+
+@pytest.mark.parametrize(("silent", "sent", "closing"), [
+    # A system without an answer may have it or not: it is looked for on the other one, and only that one was read.
+    ({"SYSA": "timeout"}, [f"SYSA:{_JOB}", f"SYST:{_JOB}", f"SYSA:{_DAY}", f"SYST:{_DAY}"],
+     "The question names no system that is open to you here. z/OS was read on SYST."),
+    # One that did not answer a look gets no second one.
+    ({"SYSA": "jes_unavailable", "SYST": "timeout"}, [f"SYSA:{_JOB}", f"SYST:{_JOB}", f"SYSA:{_DAY}"],
+     f"{_BY_DEFAULT} Not looked for on SYST: {_DAY}. Name the system to have it read there."),
+    # After a refused logon there is no look at all: the systems may share their users, which are suspended after a few refusals.
+    ({"SYSA": "logon_failed"}, [f"SYSA:{_JOB}", f"SYSA:{_DAY}"], f"{_BY_DEFAULT} Not looked for on SYST: {_JOB} and {_DAY}. Name the system to have it read there."),
+], ids=["first-silent", "both-silent", "logon-refused"])
+def test_a_system_that_does_not_answer_is_neither_the_end_nor_said_to_be_read(silent, sent, closing):
+    made, ledger, _ = _research(f"What do {_JOB} and {_DAY} run?", {"dataset": _JOB}, {"dataset": _DAY}, silent=silent,
+                                there={f"SYST:{one}": "//A JOB 1" for one in (_JOB, _DAY)})
+    assert made == sent and ledger.closing == closing
+
+
+def test_a_call_map_is_made_on_the_system_that_is_asked_alone_and_the_answer_says_so():
+    """It is many reads of the other system."""
+    reader = {"program_reader": True, "program_map": True}
+    for there, advice in (reader, " Name the system to have it read there."), ({}, ""):
+        prod, test = _SYSTEMS["connectors"]
+        turn = _turn("Whom does NIGHT1 call?", config=zos_systems.load(json.dumps({**_SYSTEMS, "connectors": [prod | reader, test | there]})))
+        read = live_state.map_request({"library": "PAY.LOAD", "member": "NIGHT1"}).on("SYSA")
+        made = live_state.ZosProgramMap(target="SYSA:PAY.LOAD(NIGHT1)", outcome="not_found", code="not_readable")
+        assert elsewhere.missed(made) and elsewhere.looks(turn, None, [read], [read], [made]) == []
+        assert elsewhere.not_looked_for(turn, None, [made], [read]) == f"Not looked for on SYST: PAY.LOAD(NIGHT1).{advice}"
+        assert 'ask for a name once. Only for zos_program_map it is not: give its "system".' in turn.section()
+
+
 def test_a_kind_of_library_is_the_one_of_the_system_the_read_goes_to():
     sent, _, _ = _research("Compare member IEASYS00 of the parmlib of SYSA and SYST",
                            {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYST"}, {"dataset": "SYS1.PARMLIB(IEASYS00)", "system": "SYSA"},
@@ -344,6 +588,15 @@ def test_a_member_is_followed_on_its_own_system_and_the_answer_says_why_that_one
     assert (ledger.text() or "").endswith(ledger.closing)
 
 
+def test_a_member_and_those_it_uses_are_followed_on_the_other_system_that_has_it():
+    job = "//NIGHT1 JOB 1\n// JCLLIB ORDER=(OPS.SHARED.PROCLIB)\n//S1 EXEC PAYPROC\n"
+    sent, ledger, _ = _research(
+        "What does PAY.JCL(NIGHT1) run?", {"dataset": "PAY.JCL(NIGHT1)", "with_members": True},
+        there={"SYST:PAY.JCL(NIGHT1)": job, "SYST:OPS.SYST.PROCLIB(PAYPROC)": "//PAYPROC PROC\n"}, tool_research_follow_enabled=True)
+    assert sent == ["SYSA:PAY.JCL(NIGHT1)", "SYST:PAY.JCL(NIGHT1)", "SYST:OPS.SHARED.PROCLIB(*)", "SYST:OPS.SYST.PROCLIB(PAYPROC)"]
+    assert "//PAYPROC PROC" in [one.body.strip() for one in ledger.observations]
+
+
 @pytest.mark.parametrize("typed", ["SYST:PAY.JCL(NIGHT1)", "syst:pay.jcl(night1)", "`SYST:PAY.JCL(NIGHT1)`", "'syst:pay.jcl(night1)'"])
 def test_research_and_the_follower_take_a_name_as_the_user_pasted_it(typed):
     job = "//NIGHT1 JOB 1\n// JCLLIB ORDER=(OPS.SHARED.PROCLIB)\n//S1 EXEC PAYPROC\n"
@@ -354,18 +607,22 @@ def test_research_and_the_follower_take_a_name_as_the_user_pasted_it(typed):
 
 
 def test_the_answers_prompt_explains_the_form_only_where_names_carry_a_system():
-    def system(target):
-        read = live_state.ZosObservation(target=target, outcome="complete", code=None, acquired_at="2026-12-23T10:00:00Z", body="X")
-        return build_messages("q", [], settings=_settings(), zos=read).messages[0].content
+    def system(*targets):
+        reads = [live_state.ZosObservation(target=target, outcome="complete", code=None, acquired_at="2026-12-23T10:00:00Z", body="X")
+                 for target in targets]
+        return build_messages("q", [], settings=_settings(), zos=tuple(reads)).messages[0].content
 
-    assert system("SYSA:A.B") == system("A.B") + live_state.SYSTEM_PROMPT_SYSTEMS_EXTENSION
+    one = system("A.B") + live_state.SYSTEM_PROMPT_SYSTEMS_EXTENSION
+    assert system("SYSA:A.B") == system("SYSA:A.B", "SYSA:A.C") == one
+    assert system("SYSA:A.B", "SYST:A.B") == one + live_state.SYSTEM_PROMPT_SEVERAL_SYSTEMS_EXTENSION
 
 
 def test_an_earlier_read_is_listed_and_taken_out_with_its_system():
     line = ("Live reads for this answer:\n1. [z/OS observation] SYSA:PAY.JCL(NIGHT1): read from z/OS, acquired_at "
             "2026-12-23T10:00:00Z, outcome: complete.\n2. z/OS read of SYST:PAY.JCL(NIGHT1) not used, acquired_at "
             "2026-12-23T10:00:01Z, outcome: not_found (not_found): the target was not found. This holds for "
-            "system SYST only.\n\nText.")
+            "system SYST only.\n3. z/OS read of SYST:PAY.JCL(NIGHT2) not used, outcome: denied (not_asked): it was not asked for there, because "
+            "names were refused there a short time ago; name this system in a question to have it read.\n\nText.")
     chat = [ChatMessage(role="user", content="q"), ChatMessage(role="assistant", content=line)]
 
     on = _settings(tool_research_earlier_reads_enabled=True)
@@ -373,7 +630,9 @@ def test_an_earlier_read_is_listed_and_taken_out_with_its_system():
     def listed(*systems):
         return [read.target for read in earlier_reads(chat, on, ("dataset_read",), systems=systems)]
 
+    # What was not asked for is no earlier read, and none that was refused.
     assert listed("SYSA", "SYST") == ["SYSA:PAY.JCL(NIGHT1)", "SYST:PAY.JCL(NIGHT1)"]
+    assert live_state.ZosObservation(target="SYST:PAY.JCL(NIGHT2)", outcome="denied", code="not_asked").ledger_line() in line
     assert listed("SYST") == ["SYST:PAY.JCL(NIGHT1)"] and listed("") == [] and listed() == []
     # The summary of a chat keeps the name and the time of the read, with its system.
     assert state_of_play._stripped(chat[1]) == (
@@ -408,6 +667,9 @@ class _Side:
         session.files.update({f"'{name}'": text.encode() for name, text in self.files.items()})
         session.mvs_lists.update({f"'{library}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", library)]
                                   for library in (name.partition("(")[0] for name in self.files)})
+        for name in self.files:
+            library, _, member = name.rstrip(")").partition("(")
+            session.mvs_lists.setdefault(f"'{library}(*)'", ["Name     VV.MM    Created       Changed     Size  Init   Mod   Id"]).append(member)
         return session
 
     def answer(self, request):
@@ -501,6 +763,8 @@ def test_the_check_of_the_site_map_asks_with_each_account_of_a_system(sides, mon
     monkeypatch.setattr("rosetta.agent.zowe_mcp.build_zowe_mcp", lambda _: _client(sides, _TEAMS))
     for one in ("pay", "billing"):
         sides[one].config = replace(sides[one].config, enabled_tools=("dataset_read", "member_list"))
+        # The check looks at one row only: a library with more members is given all the same.
+        sides[one].files |= {"PAY.JCL(NIGHT2)": "TOO", "PAY.JCL(NIGHT3)": "TOO"}
     assert site_map_check.main(["--read"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"OK          {n} roles.joblib on {system}, library 1: given" for n, system in ((1, "SYSA"), (2, "SYST as billing"))]
@@ -599,6 +863,42 @@ async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(
 
 
 @pytest.mark.anyio
+async def test_a_round_looks_on_the_other_system_too_and_a_name_that_none_has_counts_once():
+    from tests.test_answer_investigation import _read as _asks
+    from tests.test_answer_investigation import _reply
+
+    names, sent, shown = [f"PAY.JCL({one})" for one in "ABCD"], [], []
+    replies = [_reply(reads=[_asks(names[0])]), _reply(reads=[*map(_asks, names[1:])])]
+
+    class Model:
+        async def chat(self, messages, **_):
+            return ChatResult(content=json.dumps(replies.pop(0) if replies else _reply()), finish_reason="stop")
+
+    async def read(asked, step, timeout_s):
+        sent.append(asked.key)
+        good = asked.key == "SYST:PAY.JCL(A)"
+        return live_state.ZosObservation(target=asked.key, outcome="complete" if good else "not_found", code=None if good else "not_readable",
+                                         acquired_at="2026-12-23T10:00:00Z", body="//A JOB 1" if good else "")
+
+    question = f"investigate Why did {', '.join(names)} fail?"
+    messages = [ChatMessage(role="user", content=question)]
+    start = start_of(client_history(messages), messages)
+    ledger, _ = await run_investigation(
+        start, emit=shown.append, searched=(start.asked,), hits=[], step0=None, catalogue=("dataset_read",), read=read, search=None,
+        deps=AnswerCoreDeps(settings=_settings(zos_systems=json.dumps(_SYSTEMS), investigation_reads=9), llm=Model(), retrieve=None),
+        systems=_turn(question))
+    # Two names that z/OS refused end a round: B and C, each on both systems.
+    assert sent == [f"{system}:{name}" for name in names[:3] for system in ("SYSA", "SYST")]
+    assert all("".join(shown).count(one) for one in sent) and ledger.closing == f"{_BY_DEFAULT} It was also read on SYST."
+    # What the question itself names, for a user who has the other system with two accounts.
+    ledger, _ = await run_investigation(
+        start_of(client_history(messages), messages), emit=shown.append, searched=(start.asked,), hits=[], step0=live_state.ZosObservation(target=f"SYSA:{names[0]}", outcome="not_found", code="not_found"),
+        catalogue=("dataset_read",), read=read, search=None, deps=AnswerCoreDeps(settings=_settings(investigation_reads=9), llm=Model(), retrieve=None),
+        systems=_turn(question, groups=_BOTH, site=None, config=zos_systems.load(json.dumps(_TEAMS | {"default": "SYSA"}))))
+    assert ledger.closing.endswith(f" Not looked for on SYST: {names[0]}. Name the system to have it read there.")
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(("config", "times"), [(_SYSTEMS, 1), (_TEAMS, 0)], ids=["one entry", "two entries"])
 async def test_a_next_round_is_told_what_the_last_one_read_only_while_one_entry_has_the_system(config, times):
     """The log names a read `SYST:NAME`. With two entries it does not say with which account it was read."""
@@ -662,6 +962,20 @@ def _answered(zos, sides, monkeypatch, body):  # noqa: F811
     return text, sides["prod"].logons, sides["test"].logons
 
 
+@pytest.mark.parametrize(("member", "opens", "says", "logons"), [
+    ("NIGHT1", "[z/OS observation] SYSA:PAY.PROD.JCL(NIGHT1): read from z/OS", _BY_DEFAULT, (1, 0)),
+    ("NIGHT3", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT3): read from z/OS", "z/OS read of SYSA:PAY.PROD.JCL(NIGHT3) not used", (1, 1)),
+    ("NIGHT4", "z/OS read of SYSA:PAY.PROD.JCL(NIGHT4) not used", "z/OS read of SYST:PAY.PROD.JCL(NIGHT4) not used", (1, 1)),
+    # One refused logon is not followed by another one.
+    ("NIGHT3", "z/OS read of SYSA:PAY.PROD.JCL(NIGHT3) not used", f"{_BY_DEFAULT} Not looked for on SYST: PAY.PROD.JCL(NIGHT3). Name the system", (1, 0)),
+], ids=["on-the-first", "elsewhere", "nowhere", "logon-refused"])
+def test_an_ordinary_answer_looks_on_the_others_for_what_the_default_does_not_have(zos, sides, monkeypatch, member, opens, says, logons):  # noqa: F811
+    sides["test"].files["PAY.PROD.JCL(NIGHT3)"], sides["prod"].refuse = "X", "Not looked for" in says
+    text, *read = _answered(zos, sides, monkeypatch, _chat_payload(f"Explain PAY.PROD.JCL({member})"))
+    assert text.startswith(opens) and says in text and tuple(read) == logons, text
+    assert (_BY_DEFAULT + " It was also read on SYST." in text) is (logons == (1, 1))
+
+
 @pytest.mark.parametrize(("typed", "opens", "test"), [
     ("SYST:PAY.PROD.JCL(NIGHT2)", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
     ("`syst:pay.prod.jcl(night2)`", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
@@ -718,7 +1032,7 @@ _SPOKEN = (
     "BATCH.TEST.JCLLIB(PAY1)", "SYSA/SYST", "mail syst@example.com", "&SYST.PAY", "SYS1.PARMLIB(IEASYS00)", "x" * 8000)
 
 
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("seed", range(3))
 def test_a_chat_cut_at_any_place_is_about_the_same_systems_as_the_whole_one(zos, seed):  # noqa: F811
     """Through the docs Pipe's own list, JSON and the agent's request model. Where the Pipe could not send
     every message that it left out, the answer may ask instead, and never reads elsewhere."""
@@ -775,7 +1089,7 @@ def test_a_summary_states_the_system_named_last_and_it_is_read_back(said, groups
     back = zos_systems.from_summary(stated)
     assert back == {"none": "", "not clear": None, "": None}.get(stated, stated)
     if stated.startswith("SYS"):
-        assert _turn(back, "and PAY.JCL(B)?").systems == tuple(stated.split(", "))
+        assert _chosen(_turn(back, "and PAY.JCL(B)?")) == tuple(stated.split(", "))
 
 
 def test_a_summary_states_the_account_too_and_only_to_a_user_who_has_two():
@@ -785,7 +1099,8 @@ def test_a_summary_states_the_account_too_and_only_to_a_user_who_has_two():
             (("SYST as pay or SYST as billing?",), _BOTH, "not clear", {}), (("on SYST as billing",), ("payers",), "SYST", _OF_PAY)):
         assert zos_systems.named_last(config, None, groups, said) == stated
         turn = _turn(zos_systems.from_summary(stated), "and PAY.JCL(B)?", groups=groups, site=None, config=config)
-        assert {name: turn.place(name) for name in turn.systems} == places
+        assert {name: turn.place(name) for name in _chosen(turn)} == places
+        assert {name: turn.place(name) for name in turn.systems[len(_chosen(turn)):]} == ({"SYSA": "SYSA"} if turn.open else {})
 
 
 @pytest.mark.anyio

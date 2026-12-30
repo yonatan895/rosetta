@@ -251,6 +251,16 @@ spec:
             - name: MCP_PROGRAM_READER
               value: "true"
             {{- end }}
+            {{- if and $z.programReader (include "rosetta.decompiler" $) }}
+            # C of the programs that this connector reads (docs/deploy.md#decompiler).
+            - name: MCP_DECOMPILER_URL
+              value: http://rag-decompiler:8080
+            - name: MCP_DECOMPILER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.decompiler.secretName }}
+                  key: decompiler-token
+            {{- end }}
             {{- if $z.javaReader }}
             - name: MCP_JAVA_READER
               value: "true"
@@ -427,6 +437,15 @@ spec:
           port: {{ $f.passivePorts.first | int }}
           endPort: {{ $f.passivePorts.last | int }}
         {{- end }}
+    {{- if and $z.programReader (include "rosetta.decompiler" $) }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rag-decompiler
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
     {{- with $programs }}
     # The model's gateway, for the worker that writes programs.
     - to:

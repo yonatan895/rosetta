@@ -117,6 +117,16 @@ typing errors would stop everybody); a separate switch (one more key that can co
 #### Jobs and their logs
 
 - `job_status` takes one exact job id, or a job name with its owner. No pattern such as `PAY*`.
+- The name alone is enough too (accepted by the maintainer 2026-12-29). Nobody who asks about a job knows its owner, and a job that runs, waits
+  or never started stands in no SMF record, so its number could not be found.
+- A name alone that has the form of a job id is taken as the id, because models send ids so. A job that really has such a name is found with
+  its owner, and an empty answer to an id says so.
+- What may be listed by a name alone does not change: the
+  site's prefixes of names and owners, where it keeps them, are applied to every job of the list, and z/OS lists a job only for a
+  user with READ to its `JESSPOOL` resource. The `SDSF` resources `ISFCMD.DSP.INPUT`, `.ACTIVE` and `.OUTPUT` decide which states
+  are listed, `ISFCMD.FILTER.OWNER` and `ISFCMD.FILTER.PREFIX` whether other owners and names than the user's own can be asked for
+  (z/OS 2.2 IP Configuration Reference, `JESINTERFACELEVEL`, pages 744 to 746). All people share this one z/OS user, so all see
+  the same jobs.
 - `jes_spool_read` reads `JESMSGLG` or `JESYSMSG` of one job, by its name or the number that JES gave it (proposed).
 - Another file only under a DD name that the site lists (2026-12-26, D3). Of several with one name none is read before
   it is chosen from their list with the steps: the first can be the dump of a step that did not fail.
@@ -297,7 +307,10 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
 4. The connector's tools only read. Jobs on a test system take a second way that the tools cannot reach, and their user
    needs more rights than reading (ADR-0027).
 5. Every name carries its system, from the check of a request to the audit line (`SYSA:SYS1.PARMLIB(IEASYS00)`). "Not
-   found" is said of that system only.
+   found" is said of that system only. When the question named none, the agent looks on the user's other connectors too
+   ([rule](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). It marks these calls, and a connector
+   refuses one with `not_asked` once half of its limit on refused names is used, for the person or for all (2026-12-29). So 2 of 4 names of
+   a person and 6 of 12 of all stay for what somebody asked for there.
 6. A call names its system, and a connector refuses a call for another one before any logon.
 7. A refused logon stops its own connector only. Deploy asks the running connectors first, and refuses to start a pod
    with a password that was refused and not changed since ([the check](../deploy.md#zos-logon-stop)).
@@ -316,8 +329,11 @@ The product cannot prove that an entry's host is the system that it names; the o
 connectors share one label, so one `EgressIP` on it is one address for all their users.
 
 *Refused:* one bridge with several passwords (a fault or a leak would open all systems); a system that the model names
-freely (a wrong guess reads the wrong one and looks right); a name without its system where only one is meant (the
-chat's next question may mean another); an account that the model chooses (nobody would see with whose rights it acts); a
+against the question (a wrong guess reads the wrong one and looks right); a limit of its own for the looks on other systems (the
+security product counts all refused names together); a name without its system where only one is meant (the
+chat's next question may mean another).
+
+*Refused for the entries:* an account that the model chooses (nobody would see with whose rights it acts); a
 title for an account (the site has named its entry); a list of names in the entry (item 2); keeping the count of refused
 logons on a volume (one more thing to lose, and a corrected password would need a second step).
 

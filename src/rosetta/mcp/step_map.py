@@ -18,7 +18,7 @@ from typing import Any, Final
 from rosetta.agent import member_references as jcl
 from rosetta.mcp import bridge
 from rosetta.mcp.backend import MemberRow, ZosBackend
-from rosetta.mcp.job_steps import Ran, steps_of
+from rosetta.mcp.job_steps import NO_LIBRARY, Ran, steps_of
 from rosetta.mcp.program_map import (
     NOT_ASKED,
     Sought,
@@ -98,6 +98,7 @@ NOT_BEFORE: Final = "found behind what was not searched ({libraries})"
 BEHIND: Final = "{what} was found in {library}, behind what was not searched ({libraries})"  # a doubt on a step
 NOT_IN: Final = "not in {libraries}"
 NOT_SOUGHT: Final = "not searched for it: {libraries}"
+ONLY_DEFINED: Final = "it only defines procedures, and no step calls them"
 OF_JCLLIB: Final = "a library of JCLLIB that is not known"
 UNKNOWN: Final = "its name is not known"
 SYSTEMS: Final = f"the step names no library, so it comes from {LPA} or {LINK_LIST}"
@@ -340,6 +341,7 @@ class Reading:
     gaps: Gaps = field(default_factory=Gaps)
     texts: dict[str, tuple[str, bool] | None] = field(default_factory=dict)
     libraries: dict[str, _Library] = field(default_factory=dict)
+    defined: list[str] = field(default_factory=list)  # procedures of a member without a step
 
     def text(self, library: str, member: str) -> tuple[str, bool] | None:
         """The text of a member, and whether that is all of it."""
@@ -412,6 +414,7 @@ class Reading:
                         waiting.append((there, "procedure", one.scope))
         except jcl.TooMuch:
             self.gaps.short(STATEMENTS, target)
+        self.defined = [] if any(job.steps for job in scope.jobs) else [*scope.in_stream]
         return scope.jobs
 
 
@@ -484,12 +487,16 @@ class _Tree:
             return
         self.told[program.number] = order
         self.rows.append(("  " * depth + label, where, self.made(sections[0]) if alone else about))
-        callers = {link.to.partition("+")[0]: one["name"] for one in sections for link in one["links"] if link.way == HERE and link.to}
+        callers: dict[str, dict[str, None]] = {}  # by the section that is called; those without a name are not told
+        for one in sections:
+            for link in one["links"]:
+                if link.way == HERE and link.to and one["name"] not in ("", link.to.partition("+")[0]):
+                    callers.setdefault(link.to.partition("+")[0], {})[one["name"]] = None
         out = [(section["name"] or "(no name)", list(self.calls(section, program)), section) for section in sections]
         quiet = [name for name, calls, _ in out if not calls]
         for name, calls, section in out:
             if not alone and (calls or len(quiet) <= QUIET_MAX):
-                by = f", called by {callers[name]}" if callers.get(name, name) != name else ""
+                by = f", called by {self.gaps.few([*callers[name]], USERS_MAX)}" if name in callers else ""
                 self.rows.append(("  " * (depth + 1) + f"section {name}{by}", f"part of {program.name}", self.made(section)))
             for link in calls:
                 self.follow(link, program, depth + 1 + (not alone))
@@ -547,7 +554,7 @@ def nowhere(link: Sequence[str]) -> Callable[[Mapping[str, str]], str]:
     outside = LPA if link else f"{LPA} or {LINK_LIST}"
 
     def said(unless: Mapping[str, str]) -> str:
-        if them := [one for one in unless if one not in (LPA, LINK_LIST)]:
+        if them := [one for one, why in unless.items() if one not in (LPA, LINK_LIST) and why != NO_LIBRARY]:  # DUMMY holds nothing, and that is known
             return NOT_THERE.format(where="the libraries that were searched", rest=f"{', '.join(them)} (not searched for it), from {outside}")
         return NOT_THERE.format(where="the step's libraries nor in what the site map names of the link list" if link else "the step's libraries", rest=f"{outside} or the rest of that list" if link else outside)
     return said
@@ -690,6 +697,8 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
         rows.append((one.path + (" ?" if doubts else ""),
                      f"procedure {one.procedure.text}, of which no step was read" if one.procedure.text or one.procedure.why else f"PGM={one.program.text}",
                      "; ".join(f"{run.program or run.exec or run.why} ({run.how})" for run in runs if run.program != one.program.text and not run.odd)))
+    if reading.defined:
+        gaps.left(ONLY_DEFINED, *reading.defined)
     begin = "" if not step else MANY if chosen else NO_STEP if all_known else NO_STEP_SEEN
     steps = gaps.table(("Step", "Runs", "Starts"), rows, "the steps")
     return [begin.format(job=target, step=step) + STEPS.format(job=target), *steps, *(["", *facts] if (facts := _facts_of(reading.site)) else []), *gaps.told()]

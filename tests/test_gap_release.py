@@ -935,7 +935,7 @@ def test_member_set_and_manifest_fields_match_pack_sh(world: SimpleNamespace):
     assert {line.split(": ", 1)[0] for line in rendered.splitlines()} <= fields
 
     base_keys = set(release.parse_manifest((world.base_dir / "MANIFEST.txt").read_text())[0])
-    optional = {f for f in fields if f.startswith("openwebui")}
+    optional = {f for f in fields if f.startswith(("openwebui", "decompiler"))}
     assert base_keys == fields - optional - set(release.GAP_MANIFEST_FIELDS)
 
 
@@ -1361,39 +1361,45 @@ for ref in "$@"; do :; done
 echo "registry manifest ${ref##*@sha256:}" >> calls.log
 cat "registry/${ref##*@sha256:}"
 """
-# Every start of python3 and every stage of the lane (not what those start themselves). The green
-# run tapes what a start printed, returned and said in calls.log. A later run plays that tape up
-# to its PLAYED-th airgap:deploy and does the work only from there on; a start that is not the
-# green run's ends it.
+# Every start of python3, every `sh -c` and every stage of the lane (not what those start themselves).
+# The green run tapes what a start printed, returned and said in calls.log. A later run plays that
+# tape for each start that ended with at most UNTIL lines in calls.log and does the work only from there
+# on; a start that is not the green run's ends it. Playing a start costs one process, or two when it printed.
 _TAPED = r"""#!/bin/sh
 set -eu
-[ "${0##*/}" = taped ] || set -- "$PYTHON" "$@"
+case "${0##*/}" in
+sh) [ "$1" = -c ] || exec /bin/sh "$@"; set -- /bin/sh "$@" ;;
+python3) set -- "$PYTHON" "$@" ;;
+esac
 [ -z "${ON_TAPE:-}" ] || exec "$@"
 export ON_TAPE=1
 said=$FAKE_CLUSTER/calls.log
-read -r deploys < "$FAKE_CLUSTER/deploys"
 read -r n < "$FAKE_CLUSTER/starts"
 echo "$((n + 1))" > "$FAKE_CLUSTER/starts"
-printf '%s\n' "$@" > "$FAKE_CLUSTER/start"
-if [ -z "${PLAYED:-}" ]; then
-    cp "$FAKE_CLUSTER/start" "$TAPE/$n"
+if [ -z "${UNTIL:-}" ]; then
+    printf '%s\n' "$@" > "$TAPE/$n"
     lines=$(wc -l < "$said")
     rc=0
     "$@" > "$TAPE/$n.out" || rc=$?
-    echo "$rc" > "$TAPE/$n.rc"
     tail -n "+$((lines + 1))" "$said" > "$TAPE/$n.said"
-    cp "$FAKE_CLUSTER/deploys" "$TAPE/$n.deploys"
-elif [ "$deploys" -ge "$PLAYED" ]; then
-    exec "$@"
-elif cmp -s "$FAKE_CLUSTER/start" "$TAPE/$n"; then
-    cat "$TAPE/$n.said" >> "$said"
-    cp "$TAPE/$n.deploys" "$FAKE_CLUSTER/deploys"
-else
-    echo "not a start of the green run: $*" >&2
-    exit 97
+    read -r deploys < "$FAKE_CLUSTER/deploys"
+    echo "$rc $deploys $(wc -l < "$said")" > "$TAPE/$n.rc"
 fi
-cat "$TAPE/$n.out"
-read -r rc < "$TAPE/$n.rc"
+read -r rc deploys ended < "$TAPE/$n.rc"
+if [ -z "${UNTIL:-}" ]; then :
+elif [ "$ended" -gt "$UNTIL" ]; then
+    exec "$@"
+else
+    asked= taped=
+    for part in "$@"; do asked="$asked$part
+"; done
+    while IFS= read -r part; do taped="$taped$part
+"; done < "$TAPE/$n"
+    [ "$asked" = "$taped" ] || { echo "not a start of the green run: $*" >&2; exit 97; }
+    while IFS= read -r part; do echo "$part"; done < "$TAPE/$n.said" >> "$said"
+fi
+echo "$deploys" > "$FAKE_CLUSTER/deploys"
+[ ! -s "$TAPE/$n.out" ] || cat "$TAPE/$n.out"
 exit "$rc"
 """
 # What scripts/airgap/smoke.sh prints for a search with hits, and with nothing ingested.
@@ -1410,7 +1416,7 @@ _SMOKE_NOTHING_INGESTED = (
 
 
 def _lane(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["sh", str(LANE), *args], capture_output=True, text=True, check=False,
+    return subprocess.run(["/bin/sh", str(LANE), *args], capture_output=True, text=True, check=False,
                           env={"PATH": os.environ["PATH"], **env})
 
 
@@ -1452,21 +1458,33 @@ def _factory_image(path: Path, repo: Path, commit: str, role: str = "agent") -> 
 
 
 @pytest.fixture(scope="module")
-def prepared(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -> SimpleNamespace:
-    """The lane's `prepare`, run once. The Kind job's environment names live registry and
-    cluster credentials; the pack runs in a process without them."""
+def upstream(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -> SimpleNamespace:
+    """What the lane starts from. The Kind job's environment names live registry and cluster
+    credentials; the pack runs in a process without them."""
     root = tmp_path_factory.mktemp("lane")
     base_tar, installed = _lane_release(root, keypairs)
     credential = root / "live-credential"
     credential.write_text("{}", encoding="utf-8")
     env = {"HOME": str(root), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
            "KUBECONFIG": str(credential), "REGISTRY_AUTH_FILE": str(credential)}
-    state = root / "state"
-    proc = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    return SimpleNamespace(root=root, base_tar=base_tar, installed=installed, env=env)
+
+
+def test_rehearsal_lane_prepares_rehearses_promotes_rolls_back_and_compares_with_a_factory_build(
+    tmp_path: Path, upstream: SimpleNamespace
+):
+    """The lane's three commands on what one `prepare` made: it is a quarter of the time of this test. With the
+    lane's ten other endings the `rehearse` part alone takes over 5 s: each is a run of the real script."""
+    state = upstream.root / "state"
+    proc = _lane("prepare", str(upstream.installed), str(upstream.base_tar), str(state), env=upstream.env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    return SimpleNamespace(root=root, base_tar=base_tar, installed=installed, state=state, env=env, proc=proc,
-                           values=values)
+    prepared = SimpleNamespace(**vars(upstream), state=state, proc=proc, values=values)
+    _prepare_ran_the_release_path_with_a_visible_src_change(prepared)
+    for part in (_rehearse_promotes_rolls_back_to_the_base_and_deploys_again,
+                 _differential_builds_each_role_from_the_tagged_commit_and_compares_it):
+        (tmp_path / part.__name__).mkdir()
+        part(tmp_path / part.__name__, prepared)
 
 
 def _own_lane(prepared: SimpleNamespace, tmp_path: Path) -> tuple[Path, Path]:
@@ -1476,7 +1494,7 @@ def _own_lane(prepared: SimpleNamespace, tmp_path: Path) -> tuple[Path, Path]:
     return tmp_path / prepared.installed.relative_to(prepared.root), tmp_path / "state"
 
 
-def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(prepared: SimpleNamespace):
+def _prepare_ran_the_release_path_with_a_visible_src_change(prepared: SimpleNamespace) -> None:
     proc, state, values = prepared.proc, prepared.state, prepared.values
     sha, version, base_sha = values["FORK_SHA"], values["MARKER_VERSION"], values["BASE_SHA"]
     assert base_sha == _git(prepared.installed, "rev-parse", "HEAD").stdout.strip() and values["MARKER_BASE"] == "0.1.0"
@@ -1560,9 +1578,7 @@ def _kind_airgap_env(tmp_path: Path, lane: str) -> str:
     return (workspace / "airgap.env").read_text(encoding="utf-8")
 
 
-def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deploys_again(
-    tmp_path: Path, prepared: SimpleNamespace
-):
+def _rehearse_promotes_rolls_back_to_the_base_and_deploys_again(tmp_path: Path, prepared: SimpleNamespace) -> None:
     checks = gi.rehearsal_checks()
     installed, state = _own_lane(prepared, tmp_path)
     promoted, evidence = state / "gapbox/qdrant-pdf-rag-promoted", state / "evidence"
@@ -1572,7 +1588,7 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
     tools, tape = tmp_path / "tools", tmp_path / "tape"
     tools.mkdir()
     tape.mkdir()
-    for name, text in (("kubectl", _LANE_KUBECTL), ("skopeo", _LANE_SKOPEO), ("taped", _TAPED), ("python3", _TAPED),
+    for name, text in (("kubectl", _LANE_KUBECTL), ("skopeo", _LANE_SKOPEO), ("taped", _TAPED), ("python3", _TAPED), ("sh", _TAPED),
                        ("sleep", '#!/bin/sh\necho "sleep $1" >> "$FAKE_CLUSTER/calls.log"\n')):
         (tools / name).write_text(text, encoding="utf-8")
         (tools / name).chmod(0o755)
@@ -1764,41 +1780,50 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
 
     # Each of these stops the lane with the check's own words, after the green run's steps and no
     # other, and leaves no Secret copy behind. The job summary ends with the last fact the run observed.
-    for name, played, files, message, last, facts in (
+    # Up to its first call that can show something else (after that many deploys) a run is the green one.
+    said = (tmp_path / "green/calls.log").read_text().splitlines()
+    deployed = [0, *(n for n, call in enumerate(said) if call.startswith("airgap:deploy ran in "))]
+    assert len(deployed) == 5
+    left = {path: path.read_bytes() for path in (*state.iterdir(), *evidence.iterdir()) if path.is_file()}
+    pods, smoked = f"workloads of {live}", f"smoke in {live}"
+    for name, deploys, other, files, message, last, facts in (
         # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
         # same endpoints, so the same objects and the same alias. A namespace in use is never loaded into.
-        ("occupied", 0, {f"{rehearsal}/pods": json.dumps({"kind": "List", "items": [
+        ("occupied", 0, None, {f"{rehearsal}/pods": json.dumps({"kind": "List", "items": [
             {"kind": "Pod", "metadata": {"name": "left-over"}}]})},
          f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}", 1),
-        ("stale", 1, shows(1, rehearsal, sha, served="0.1.0"),
+        ("stale", 1, f"served by deploy/rag-agent of {rehearsal}", shows(1, rehearsal, sha, served="0.1.0"),
          "the agent does not serve the expected OpenAPI version", f"served by deploy/rag-agent of {rehearsal}", 3),
-        ("moved", 1, shows(1, live, base_sha, pod=9),
+        ("moved", 1, pods, shows(1, live, base_sha, pod=9),
          "the rehearsal changed the installed release: Pod/rag-agent-0", f"workloads of {live}", 5),
         # The rollback deploy succeeds, yet the pods still run the gap release's image.
-        ("not-restored", 3, shows(3, live, sha),
+        ("not-restored", 3, pods, shows(3, live, sha),
          (f"the running image is not app-agent-{base_sha}.tar: the config digests differ; the image ids are not the ones "
           "the base release ran before the rehearsal"), f"registry manifest {digests[sha]}", 10),
         # The base images run, yet the agent still serves the marked version.
-        ("still-served", 3, shows(3, live, base_sha, served=version),
+        ("still-served", 3, f"served by pod/rag-agent-3 of {live}", shows(3, live, base_sha, served=version),
          "the agent does not serve the expected OpenAPI version", f"served by pod/rag-agent-3 of {live}", 11),
-        ("not-ready", 3, shows(3, live, base_sha, ready=False),
+        ("not-ready", 3, pods, shows(3, live, base_sha, ready=False),
          "the agent container of pod rag-agent-3 is not ready", f"workloads of {live}", 10),
         # A smoke that found nothing ingested exits 0 and proves nothing.
-        ("no-hits", 3, smoke(_SMOKE_NOTHING_INGESTED),
+        ("no-hits", 3, smoked, smoke(_SMOKE_NOTHING_INGESTED),
          "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}", 12),
-        ("smoke-fails", 3, smoke(_SMOKE_REPORT, 1),
+        ("smoke-fails", 3, smoked, smoke(_SMOKE_REPORT, 1),
          "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}", 12),
         # After the rollback the same release must deploy again. A replayed promotion records nothing, so
         # the release refuses this deploy, and the summary ends before it.
-        ("unrecorded", 3, {}, "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal",
+        ("unrecorded", 3, "airgap:deploy asked", {}, "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal",
          "airgap:deploy asked", 14),
         # A redeploy the cluster does not apply.
-        ("not-redeployed", 4, shows(4, live, base_sha),
+        ("not-redeployed", 4, pods, shows(4, live, base_sha),
          f"the running image is not app-agent-{sha}.tar: the config digests differ",
          f"registry manifest {digests[base_sha]}", 15),
     ):
+        for path, content in left.items():
+            path.write_bytes(content)
         proc, stopped, summary = rehearse(
-            name, "gap-rehearsal" if played else "shared-gateway", files, PLAYED=str(played))
+            name, "gap-rehearsal" if other else "shared-gateway", files,
+            UNTIL=str(said.index(other, deployed[deploys]) if other else -1))
         assert proc.returncode == 1 and message in proc.stderr, (name, proc.stderr)
         assert stopped[-2:] == [last, f"state of {rehearsal}"], (name, stopped)
         assert stopped[:-2] == calls[:len(stopped) - 2], name
@@ -1806,9 +1831,7 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
         assert summary == [f"- gap rehearsal proved: {line}" for line in proved[:facts]], name
 
 
-def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and_compares_it(
-    tmp_path: Path, prepared: SimpleNamespace
-):
+def _differential_builds_each_role_from_the_tagged_commit_and_compares_it(tmp_path: Path, prepared: SimpleNamespace) -> None:
     """The factory build and the image export are stood in for (a recorded build, an archive
     the test made); the checkout, the build's inputs, the comparison and the verdicts are the lane's."""
     _, state = _own_lane(prepared, tmp_path)
@@ -1854,16 +1877,16 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
 
 
 def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(
-    tmp_path: Path, prepared: SimpleNamespace
+    tmp_path: Path, upstream: SimpleNamespace
 ):
     installed = tmp_path / "installed"
-    shutil.copytree(prepared.installed, installed, symlinks=True)
+    shutil.copytree(upstream.installed, installed, symlinks=True)
     app = installed / _AGENT_APP
     app.write_text(app.read_text() * 2, encoding="utf-8")
     _git(installed, "commit", "-q", "-am", "two version lines")
     state = tmp_path / "state"
 
-    proc = _lane("prepare", str(installed), str(prepared.base_tar), str(state), env=prepared.env)
+    proc = _lane("prepare", str(installed), str(upstream.base_tar), str(state), env=upstream.env)
 
     assert proc.returncode == 1
     assert "holds 2 lines that set the agent's OpenAPI version; exactly one is expected" in proc.stderr

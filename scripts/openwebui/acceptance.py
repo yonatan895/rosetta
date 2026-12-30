@@ -113,6 +113,22 @@ ZOS_AUTH_CODE = (
     "                  'wrong-bearer': call('/mcp', 'Bearer ' + 'x' * 43, body),\n"
     "                  'agent-bearer': call('/mcp', 'Bearer ' + token, body)}))\n")
 
+# In the same pod: the C of the function at offset 4 of the lane's program (acceptance.sh zos-c). A text that is not
+# ready says so, and the same request brings it later.
+ZOS_C_CODE = (
+    "import json, os, time, urllib.request\n"
+    "body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'zos_program_text',\n"
+    "    'arguments': {'library': 'LANEZOS.LOAD', 'member': 'LANEC', 'show': 'c', 'section': 'LANEC', 'offset': '4'}}}).encode()\n"
+    "headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + os.environ['ZOWE_MCP_AUTH_TOKEN']}\n"
+    "url, until = os.environ['ZOWE_MCP_BASE_URL'].rstrip('/') + '/mcp', time.monotonic() + 180\n"
+    "while True:\n"
+    "    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=90) as r:\n"
+    "        text = json.load(r)['result']['content'][0]['text']\n"
+    "    if time.monotonic() > until or not (' is not ready: ' in text or ' so far, ' in text):\n"
+    "        break\n"
+    "    time.sleep(3)\n"
+    "print(json.dumps(text))\n")
+
 # ------------------------------------------------------------------ cluster access
 def read_text(path: str) -> str:
     with open(path, encoding="utf-8") as fh:
@@ -716,6 +732,25 @@ class Acceptance:
         verdict.name = "zos-log-canary"
         return verdict
 
+    def zos_c(self) -> bool:
+        """After acceptance.sh zos-c: the real decompiler's C of one program, asked of the bridge as the agent asks;
+        who reaches the pod and what it reaches; no token and no name of a program in its log."""
+        agent, pod = current_pods("rag-agent", "app=rag-agent")[0], current_pods("rag-decompiler", "app=rag-decompiler")[0]
+        bridge = current_pods("rag-mcp-ftp", "app=rag-mcp-ftp")[0]
+        proc = kc("exec", "-i", agent, "-c", "agent", "--", "python3", "-", stdin=ZOS_C_CODE.encode())
+        said = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+        self.add(checks.check_zos_c(json.loads(said[-1]) if proc.returncode == 0 and said else ""))
+        probe = read_bytes(PROBE)
+        self.add(checks.check_zos_network({
+            f"{name}:{mode}": kc("exec", "-i", *source, "--", "python3", "-", mode, target, stdin=probe).returncode
+            for name, source, mode, target in (
+                ("bridge->decompiler", [bridge, "-c", "bridge"], "reachable", "rag-decompiler:8080"),
+                ("client->decompiler", [ZOS_CLIENT], "blocked", "rag-decompiler:8080"),
+                ("decompiler->agent", [pod, "-c", "decompiler"], "blocked", "rag-agent:8080"))}))
+        token = read_text(os.path.join(self.state, "zos-c", "decompiler-token")).strip()
+        self.add(checks.scan_logs({"decompiler": logs_of(pod), "bridge": logs_of(bridge)}, {"token": token, "program": "LANEC"}))
+        return checks.overall(self.verdicts)
+
     # -------------------------------------------------------------- operator lane
     def repo_sha(self) -> str:
         return read_text(os.path.join(self.state, "render", "pipe.sha256")).strip()
@@ -978,7 +1013,7 @@ def main(argv: list[str]) -> int:
               "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced,
               "paced-tools": run.paced_tools, "menu": run.menu, "goals": run.goals,
               "copy-later": run.copy_later, "restored": run.restored,
-              "team-tools": run.team_tools, "zos-read": run.zos_read}
+              "team-tools": run.team_tools, "zos-read": run.zos_read, "zos-c": run.zos_c}
     phase = argv[1] if len(argv) > 1 else "checks"
     if phase not in phases:
         print(f"unknown phase {phase!r}; one of {', '.join(phases)}", file=sys.stderr)

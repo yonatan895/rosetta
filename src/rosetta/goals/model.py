@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx2
 
+from rosetta.coding_loop.answer import THINKING
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.goals import texts
 from rosetta.goals.limits import ANSWER_TOKENS
@@ -73,7 +74,7 @@ async def _reply(chunks: AsyncIterator[Mapping[str, Any]]) -> Reply:
         for choice in chunk.get("choices") or ():
             delta = choice.get("delta") or {}
             content.append(delta.get("content") or "")
-            for key in ("reasoning_content", "reasoning"):
+            for key in THINKING:
                 if isinstance(delta.get(key), str):
                     thinking.setdefault(key, []).append(delta[key])
             for part in delta.get("tool_calls") or ():

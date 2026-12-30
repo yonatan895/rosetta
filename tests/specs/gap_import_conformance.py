@@ -207,11 +207,14 @@ else
 fi
 """
 
-# A command that can only read leaves nothing to see.
+# A command that can only read, or that works on the script's scratch index, leaves nothing to see. diff and diff-tree
+# read too, but the script redirects them into `$R` or has just written there.
 GIT = """#!/bin/sh
 sub=$1
 [ "$sub" != -C ] || sub=$3
-case "$sub" in cat-file|log|ls-tree|merge-base|rev-list|rev-parse|show|status) exec "{real}" "$@" ;; esac
+case "$sub" in
+bundle|cat-file|log|ls-tree|merge-base|read-tree|reflog|rev-list|rev-parse|show|status|write-tree) exec "{real}" "$@" ;;
+esac
 "{real}" "$@"
 rc=$?
 set -- "git $sub"

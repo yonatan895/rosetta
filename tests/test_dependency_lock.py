@@ -1189,6 +1189,8 @@ def _containerfile_tree(tmp_path: Path) -> Path:
     (tmp_path / locks.MANIFEST).write_bytes((repo / locks.MANIFEST).read_bytes())
     for path in (repo / "images").glob("Containerfile.*"):
         (tmp_path / "images" / path.name).write_bytes(path.read_bytes())
+    (tmp_path / "images/decompiler").mkdir()
+    (tmp_path / "images/decompiler/Containerfile").write_bytes((repo / "images/decompiler/Containerfile").read_bytes())
     # The dev workspace recipe starts FROM the RPM image this pin records.
     (tmp_path / "images/devkit-rpms-pin.txt").write_bytes((repo / "images/devkit-rpms-pin.txt").read_bytes())
     return tmp_path
@@ -1219,6 +1221,30 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
     rpms = root / "images" / "Containerfile.devkit-rpms"
     rpms.write_text(rpms.read_text().replace(locks.BASE_IMAGE.rpartition("@")[2], "sha256:" + "0" * 64, 1))
     with pytest.raises(locks.LockError, match="base digest differs"):
+        check_containerfile_bases(root)
+
+
+def test_containerfile_check_admits_the_decompilers_archives_in_its_own_recipe_only(tmp_path):
+    root = _containerfile_tree(tmp_path)
+    recipe = root / "images/Containerfile.agent"
+    recipe.write_text(recipe.read_text() + "RUN --mount=type=bind,from=archives,target=/a true\n")
+    with pytest.raises(locks.LockError, match="non-stage image"):
+        check_containerfile_bases(root)
+
+
+@pytest.mark.parametrize("old, new, message", [
+    (locks.BASE_IMAGE + " AS build", locks.BASE_IMAGE[:-8] + "0" * 8 + " AS build", "base digest differs"),
+    (locks.BASE_IMAGE + "\nUSER", locks.BASE_IMAGE[:-8] + "0" * 8 + "\nUSER", "base digest differs"),
+    ("from=archives,", "from=archive,", "non-stage image"),
+], ids=["build-stage", "shipped-stage", "archives-lookalike"])
+def test_containerfile_check_reads_the_decompilers_recipe_too(tmp_path, old, new, message):
+    """It lies in a folder of its own with the sources of its image, outside images/Containerfile.*."""
+    root = _containerfile_tree(tmp_path)
+    recipe = root / "images/decompiler/Containerfile"
+    check_containerfile_bases(root)
+    assert recipe.read_text().count(old) == 1
+    recipe.write_text(recipe.read_text().replace(old, new))
+    with pytest.raises(locks.LockError, match=message):
         check_containerfile_bases(root)
 
 

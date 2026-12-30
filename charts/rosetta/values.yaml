@@ -58,6 +58,12 @@ images:
     repository: nginxinc/nginx-unprivileged
     tag: 1.30.6-alpine
     pullPolicy: IfNotPresent
+  # The decompiler service. Its tag names the sources it is built from
+  # (scripts/airgap/decompiler_image.py); the generator sets it.
+  decompiler:
+    repository: rosetta-decompiler
+    tag: src-0000000000000000
+    pullPolicy: IfNotPresent
 
 # Qdrant release name; the chart derives http://<release>:6333 and the Secret
 # <release>-apikey from it so a rename cannot orphan one reference. The serving
@@ -403,6 +409,24 @@ zosRead:
   # named node drained or tainted the pod stays Pending and reads are unavailable.
   nodeNames: []
 
+# C of load modules by a decompiler (docs/deploy.md#decompiler). Off: nothing renders. Needs a
+# connector with programReader; all connectors share the one pod.
+decompiler:
+  enabled: false
+  # Operator Secret, data key decompiler-token (>= 32 chars of A-Za-z0-9_-): the connectors' bearer.
+  secretName: ""
+  # A sealed profile in place of the image's own: its digest, and the file as it is. Both or none.
+  profile:
+    digest: ""
+    content: ""
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+
 # Tool-directed research (ADR-0017 D4, D10); see docs/deploy.md (Tool-directed research).
 # Off: nothing renders. enabled sets the agent's mode switch and tools its tool
 # list. With Open WebUI on, the docs Pipe sends the mode's secret with every question
@@ -443,7 +467,7 @@ toolResearch:
     # Site names of the gateway's fixed SMF templates, no default: smf30,
     # smf14_15 and smf62_64, each with exactly its names (index, sourcetype,
     # retention_days, job, and for smf30 step, procstep, program, completion,
-    # abend, subtype and, optionally, subtype_value, good_code and job_number; else dataset,
+    # abend, subtype and, optionally, subtype_value, good_code, job_number and system; else dataset,
     # record_type and, optionally, system, for smf62_64 also opened and opened_value).
     # A source left out offers none of its templates; one source, or one template of the site's own with offer_to_agent
     # in teamTools.splunk.config, is required.

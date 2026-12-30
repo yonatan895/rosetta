@@ -26,19 +26,30 @@ _CHARACTERS: Final = [
     c if 32 <= ord(c) < 127 or c in "¬¢£" else "."
     for c in (_IN_1047.get(code, bytes([code]).decode("cp037")) for code in range(256))
 ]
+# What a key word is looked for in: each byte as its character, a line end where it is none. The second is for programs with ASCII texts.
+IN_EBCDIC: Final = "".join(c if c != "." or code == 0x4B else "\n" for code, c in enumerate(_CHARACTERS)).encode("latin-1")
+IN_ASCII: Final = bytes(code if 32 <= code < 127 else 10 for code in range(256))
 _PROGRAM_OBJECT: Final = "IEWPLMH".encode("cp037")
 _FIRST_BYTES: Final = (0x20, 0x40, 0x80)  # of the record that opens a load module
-# A value behind a key word, in the characters of the program, where a line end stands for what is no character.
-_SECRET: Final = re.compile(rf"(?i)\b((?:{VALUE_WORDS})[ \n]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})")
+XPLINK: Final = bytes.fromhex("00C300C500C500F1")  # Language Environment's mark, 16 bytes in front of the entry of a function that is called by its extra performance linkage
+# How a function begins that runs under Language Environment: a branch over its mark, the length of its frame and the place of its prolog area.
+# One of C++ is entered behind these 16 bytes, and what stands there as a branch leads to an odd address.
+_PROLOG: Final = re.compile(rb"\x47\xF0\xF0.\x01\xC3\xC5\xC5", re.DOTALL)
+PROLOG: Final = 16
+# A value behind a key word, in the characters of the program, where a line end stands for what is no character. In ASCII the word and its sign
+# stand together: instructions give a word of two letters by chance.
+_SECRET, _SECRET_IN_ASCII = (
+    re.compile(rf"(?i)\b((?:{VALUE_WORDS})[{between}]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})") for between in (r" \n", " ")
+)
 
 
-def _secrets(text: bytes) -> tuple[set[int], set[int]]:
+def _secrets(text: bytes, characters: bytes = IN_EBCDIC) -> tuple[set[int], set[int]]:
     """Where key words such as PASSWORD= stand with their sign, and where the values behind them stand. The bridge's
     filter reads the finished lines, and a line can end between the two."""
-    said = "".join(c if c != "." or code == 0x4B else "\n" for code, c in zip(text, ebcdic(text), strict=True))
+    said = text.translate(characters).decode("latin-1")
     words: set[int] = set()
     values: set[int] = set()
-    for found in _SECRET.finditer(said):
+    for found in (_SECRET if characters is IN_EBCDIC else _SECRET_IN_ASCII).finditer(said):
         words.update(range(*found.span(1)))
         values.update(range(*found.span(2)))
     return words, values
@@ -70,9 +81,17 @@ class Section:
     compilers: list[str] = field(default_factory=list)
     patches: list[str] = field(default_factory=list)
     remarks: list[str] = field(default_factory=list)
+    within: str = ""  # the class that it is a piece of, in a program object that can have several
+    data: bool = False  # the binder says that no instruction stands in it
+    apart: bool = False  # static data, of which every run of the program gets a copy at a place of its own
 
     def holds(self, at: int) -> bool:
         return self.at <= at < self.at + self.length
+
+    @property
+    def code(self) -> bool:
+        """Whether instructions can stand in it."""
+        return not self.common and not self.data
 
 
 @dataclass(slots=True, frozen=True)
@@ -100,20 +119,33 @@ class Module:
     what: str = "a load module"
     entry: int | None = None  # where it is entered by its own name; None where only the directory of its library says so
     names: dict[str, int | None] = field(default_factory=dict)  # by which a library can hold it, its own first; None: where it is entered by it is not certain
+    length: int = 0  # of the program; behind it `text` can hold static data that is loaded apart
+    offsets: dict[int, tuple[int, str]] = field(default_factory=dict)  # by place, the constants that hold an offset in the static data: their length and what they lead to
+    absent: list[range] = field(default_factory=list)  # places that the copy leaves out, since the program notes that they hold nothing
+    aside: list[str] = field(default_factory=list)  # what is not loaded with the program, or not shown
+    functions: AbstractSet[int] = frozenset()  # entries that have the mark of XPLINK in front
+    prologs: dict[int, int] = field(default_factory=dict)  # entries that begin with the mark of Language Environment, and where the first instruction of each stands
 
-    def load(self, storage: bytes) -> None:
+    def load(self, storage: bytes, length: int | None = None) -> None:
         """Takes the program's storage; the address constants are known by now."""
-        self._as_it_is = storage
-        self._words, values = _secrets(storage)
+        self._as_it_is, self.length = storage, len(storage) if length is None else length
+        (words, values), (more, others) = _secrets(storage), _secrets(storage, IN_ASCII)
+        self._words, values = words | more, values | others
         for one in self.constants if values else ():
             place = range(one.at, one.at + one.length)
             if int.from_bytes(storage[place.start : place.stop], "big") <= len(storage):  # an address, and no characters
                 values.difference_update(place)
         self.hidden = values
         self.text = _masked(storage, self.hidden)
+        self.functions = frozenset(found.end() + 8 for found in re.finditer(re.escape(XPLINK), storage) if not found.start() & 7)
+        self.prologs = {at: at + PROLOG if storage[at + 3] == 1 else at for at in (found.start() for found in _PROLOG.finditer(storage)) if not at & 1}
 
     def hides(self, at: int, length: int) -> bool:
         return bool(self.hidden) and not self.hidden.isdisjoint(range(at, at + length))
+
+    def leaves_out(self, at: int, length: int) -> bool:
+        """Whether a place is on a page that the copy leaves out."""
+        return any(at < pages.stop and pages.start < at + length for pages in self.absent)
 
     def instruction(self, at: int) -> instructions.Instruction | None:
         """The instruction at a place, from the bytes as they are. A key word is text, so nothing runs through it into
@@ -128,13 +160,18 @@ class Module:
             return None
         return self._as_it_is[at : at + len(there)] == there
 
+    def differs(self, at: int, record: bytes) -> bool:
+        """Whether other bytes stand at a place than this record of the member has for it."""
+        return self._as_it_is[at : at + len(record)] != record
+
     def section_at(self, at: int) -> Section | None:
         return next((section for section in self.sections.values() if section.holds(at)), None)
 
     def entries(self, section: Section) -> list[int]:
-        """The places where a section can be entered by a name."""
-        known = {at for _, at in self.labels.values()} | ({self.entry} if self.entry is not None else set())
-        return sorted({section.at} | {at for at in known if section.holds(at)})
+        """The places where a section is known to be entered. One with functions of XPLINK does not begin with an instruction."""
+        functions = {at for at in self.functions if section.holds(at)}
+        known = {at for _, at in self.labels.values()} | ({self.entry} if self.entry is not None else set()) | self.prologs.keys()
+        return sorted(functions | (set() if functions else {section.at}) | {at for at in known if section.holds(at)})
 
 
 def ebcdic(data: bytes) -> str:

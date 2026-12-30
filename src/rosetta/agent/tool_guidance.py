@@ -11,6 +11,7 @@ a prompt only as a target the tool's grammar passed. No name is logged."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -19,6 +20,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
+from rosetta.agent.elsewhere import answered, missed, shown_by_rows, text_names
 from rosetta.agent.live_state import (
     NAME_REFUSED,
     NOT_CATALOGED_TEXT,
@@ -39,7 +41,7 @@ from rosetta.zos_names import (
     on_system,
     split_system,
 )
-from rosetta.zos_systems import TurnSystems
+from rosetta.zos_systems import NAME_IT, NOT_LOOKED_FOR, QUESTION, TurnSystems, listed
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Action
@@ -113,12 +115,19 @@ MAP_RESOLVED: Final = (
 MAP_MOVED: Final = "Read from this site's own library, in its order, in place of the name asked for:"
 MAP_NEXT: Final = " Next in the site's order: {names}."
 MAP_LIST_FIRST: Final = " member_list of that library shows whether it holds the member."
+# After the last library of one system's order, in a turn whose question names no system (decided 2026-12-29 by the
+# coordinator under the maintainer's delegation).
+MAP_NEXT_SYSTEM: Final = " The query names none of the site's systems, so look on {system} next: {name}."
 
 CORRECTIONS_HEADING: Final = "Requests that brought nothing, and what to do next:"
 CLOSE: Final = " Close names the site gives: {names}."
 CLOSE_TOGETHER: Final = " They can be read in one step."
 NONE_CLOSE: Final = " The site gives no close name that is left to try."
 _NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(MEMBER)."
+# Of a look on a system that nobody asked for (decided 2026-12-29 by the coordinator under the maintainer's delegation).
+_KEPT: Final = (
+    "not asked for there by itself, because names were refused there a short time ago. A request that names this system is still made."
+)
 # Of the program reader (ADR-0030), PROPOSED 2026-12-26, PENDING THE MAINTAINER.
 PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "not_a_program": (
@@ -146,6 +155,7 @@ JAVA_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "java_too_large": "it is too large, or it takes too long to be read, so it cannot be read here. The answer can say so.",
     "java_not_read": "Java classes of this system are not read; asking again does not change that.",
     "names_held": "not tried: too many names were refused a short time ago. Ask for no other new path in this turn.",
+    "not_asked": _KEPT,
 })
 READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
@@ -165,6 +175,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "not tried: too many names were refused a short time ago. Ask for no other new data set "
         "name in this turn."
     ),
+    "not_asked": _KEPT,
     **PROGRAM_TEXTS,
     # accepted 2026-12-24
     NOT_IN_CODE_PAGE: (
@@ -228,9 +239,17 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "system": (  # accepted 2026-12-25, only at a site with several z/OS systems
         'That request named no system, or one that is not listed above. Give "system", exactly one of those listed.'
     ),
+    "one_of": (  # the same where the turn may read on several (decided 2026-12-29 by the coordinator under the maintainer's delegation)
+        'That request named no system, or one that this turn does not read. Give "system", exactly one of: {systems}.'
+    ),
     "unnamed_job": (
         "That job is named in neither the query, an excerpt nor an observation, so it was not "
         "asked for."
+    ),
+    "unnamed_job_name": (
+        "That job name, or its owner, is given by neither the user, a read of this turn nor the site map, so it was not looked "
+        "up. What only an excerpt gives is an example. If only the owner is missing, ask with the job name alone. Else take a "
+        "name from a read, or finish, so that the answer asks for it."
     ),
     "splunk_template": (
         "That template is not offered. Use a template name listed above, written exactly so."
@@ -420,7 +439,8 @@ def refusal_text(
         return REFUSAL_TEXTS[reason]
     if unnamed:
         return REFUSAL_TEXTS["unnamed_pattern" if tool == "dataset_list" else
-                             "unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
+                             "unnamed_dataset" if tool in DATASET_TOOLS else
+                             "unnamed_job_name" if "job_name" in (args or {}) else "unnamed_job"]
     args = args or {}
     if tool == "splunk_search" and set(args) == {"template", "parameters"} and not any(
             offer.name == args["template"] for offer in splunk_offers):
@@ -428,7 +448,7 @@ def refusal_text(
     if tool in DATASET_TOOLS and tool != "dataset_list":
         name = args.get(TOOLS[tool].names)
         if not isinstance(name, str) or (tool == "dataset_read" and set(args) != {"dataset"}):
-            return REFUSAL_TEXTS[tool]
+            return tools[tool].usage
         if "*" in name or "%" in name:
             return REFUSAL_TEXTS["wildcard"] + (
                 REFUSAL_TEXTS["wildcard_list"] if listing and tool in _CONTENT_TOOLS else "") + (
@@ -436,7 +456,7 @@ def refusal_text(
         if _GENERATION_RE.search(name):
             return REFUSAL_TEXTS["generation"]
         if exact_dataset_name(name):
-            return REFUSAL_TEXTS[tool]  # a member or another argument beside a library
+            return tools[tool].usage  # a member or another argument beside a library
         return REFUSAL_TEXTS["spelling" if exact_dataset_name(name.strip("' ").upper()) else "grammar"]
     return tools[tool].usage
 
@@ -513,14 +533,21 @@ class Guidance:
         said = said or ("\n".join(searched),)
         # At a site with several connectors the turn's systems are chosen already (rosetta/zos_systems.py), and
         # the map is cut to those the user may ask about: no text here can name another one.
-        self._several = turn is not None
+        self._several, self._turn = turn is not None, turn
         self._why: str = "unclear"
         if self.map and turn is not None:
             self.map = turn.site
-            meant: tuple[System, ...] = tuple(one for one in turn.site.systems if one.name in turn.systems)
+            first = (turn.first,) if turn.first else turn.systems
+            meant: tuple[System, ...] = tuple(one for one in turn.site.systems if one.name in first)
             self._why = "named" if turn.why in ("library", "only") else turn.why
+            left_open = turn.open
         else:
             meant, self._why = self.map.meant(said) if self.map else ((), "unclear")
+            left_open = self._why in ("default", "earlier") and len(meant) == 1
+        # Where the question names no system: the others, whose libraries are looked in after those of the first one.
+        self._further: tuple[System, ...] = tuple(
+            one for one in self.map.systems if one not in meant and (turn is None or one.name in turn.systems)) if self.map and left_open else ()
+        self._no_system = False  # whether a kind of library was asked for while no system is known
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(names_apart(said[-1]).upper())
@@ -545,6 +572,8 @@ class Guidance:
         text = REFUSAL_TEXTS[key] if key else refusal_text(
             tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers,
             tools=self._tools)
+        if key == "system" and self._turn is not None and len(self._turn.systems) > 1:
+            text = REFUSAL_TEXTS["one_of"].format(systems=", ".join(map(json.dumps, self._turn.systems)))
         self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
             name = (args or {}).get(TOOLS[tool].names)
@@ -577,6 +606,77 @@ class Guidance:
         return list(dict.fromkeys(library for library, of in self._full
                                   if (not of or not member or of == member) and self.map.role_of(library) is role))
 
+    # ---- a question that names no system ----
+
+    def _kind_of(self, tool: str, target: str) -> tuple[Role, str] | None:
+        """The kind of library that a read of one of the site's own stands for, and what follows its name; None for a name
+        that the question gives in full, and for one that no order of the target's system holds."""
+        library, _, rest = split_system(target)[1].partition("(")
+        role = self.map.role_of(library) if self.map and tool in (*_CONTENT_TOOLS, "member_list") else None
+        if self.map is None or role is None or any(library == own for own, _ in self._full) or not any(
+                library in self.map.libraries(role, one) for one in self._there(target)):
+            return None
+        return role, f"({rest}"
+
+    def kind_asked(self, tool: str, target: str) -> str:
+        """The name by which an answer states that kind and member, `PARMLIB(PROG07)`; "" where there is none."""
+        found = self._kind_of(tool, target)
+        return f"{found[0].name.upper()}{found[1]}" if found else ""
+
+    def library_on(self, read: SourceRead, system: str, asked: Collection[SourceRead]) -> str | None:
+        """In which library of another system to look for what a read did not find: the first of the same kind there, "" for the
+        name as it stands. None for in none: while the order of the system that was read holds a further library, and where the
+        site gives none of the kind there."""
+        found = self._kind_of(read.tool, read.shown)
+        if found is None or self.map is None:
+            return ""
+        (role, rest), tried = found, {one.shown for one in asked}
+        orders = {one.name: self.map.libraries(role, one) for one in self.map.systems}
+        on = split_system(read.shown)[0]
+        return None if any(on_system(on, one + rest) not in tried for one in orders[on]) else next(iter(orders[system]), None)
+
+    def _in_turn(self, member: str, made: Sequence[Observation]) -> tuple[System, ...]:
+        """The systems whose libraries of a kind are looked in one after the other, at a site with one connector: first the one of
+        whose library a text that was read names the member or, in place of the default, that the rows of Splunk show."""
+        systems = (*self._systems, *self._further)
+        texts = {one.name for obs in made if self.map and obs.tool in DATASET_TOOLS and obs.has_content and text_names(obs.plain, member)
+                 for one in systems if any(_library(obs.target) in self.map.libraries(role, one) for role in self.map.roles)}
+        first = next(iter(texts)) if len(texts) == 1 else shown_by_rows(systems, {member}, made) if self._why == "default" else ""
+        return tuple(sorted(systems, key=lambda one: one.name != first)) if self._further else systems
+
+    def _reached(self, observations: Sequence[Observation]) -> tuple[System, ...]:
+        """The systems that the question does not name and of which a text was read; at a site with one connector from a library
+        that the first system does not have."""
+        read = [split_system(obs.target) for obs in observations if obs.tool in DATASET_TOOLS and obs.has_content and not missed(obs)]
+
+        def holds(one: System, name: str) -> bool:
+            return self.map is not None and any(_library(name) in self.map.libraries(role, one) for role in self.map.roles)
+        return tuple(one for one in self._further if any(
+            on == one.name if self._several else holds(one, name) and not any(holds(first, name) for first in self._systems) for on, name in read))
+
+    def _not_looked_for(self, observations: Sequence[Observation]) -> str:
+        """The sentence on what the libraries of the first system did not hold and which systems' libraries were not looked in, at a site
+        with one connector (`elsewhere.not_looked_for` for one with several)."""
+        if self.map is None or self._several or not self._further:
+            return ""
+        tried = {obs.target for obs in observations if obs.tool in DATASET_TOOLS}
+        held = {obs.target for obs in observations if obs.has_content and not missed(obs)}
+        left: dict[tuple[str, ...], list[str]] = {}
+        for obs in observations:
+            found = self._kind_of(obs.tool, obs.target) if missed(obs) and answered(obs) else None
+            names = {one.name: [library + found[1] for library in self.map.libraries(found[0], one)] for one in self.map.systems} if found else {}
+            if found and not held.intersection(names[self._systems[0].name]):
+                others = tuple(name for name, there in names.items() if name != self._systems[0].name and there and there[0] not in tried)
+                left.setdefault(others, []).append(self.kind_asked(obs.tool, obs.target))
+        return " ".join(NOT_LOOKED_FOR.format(systems=listed(systems), names=listed(list(dict.fromkeys(names)))) + NAME_IT
+                        for systems, names in left.items() if systems)
+
+    def question(self, observations: Sequence[Observation]) -> str:
+        """The question the answer opens with when a kind of library was asked for, no system is known and nothing of z/OS was read, at a
+        site with one connector (`TurnSystems.question` for one with several)."""
+        asks = self._no_system and self.map and not self._several and not any(obs.source == "zos" for obs in observations)
+        return QUESTION.format(systems=", ".join(one.name for one in self.map.systems)) if asks and self.map else ""
+
     def _fitting_kinds(self, observations: Sequence[Observation]) -> list[Role]:
         assert self.map is not None
         tried = {role.name for target in (*self._attempted(observations), *self._moved.values())
@@ -589,7 +689,7 @@ class Guidance:
         and the conventions; for the planning prompt also the facts and how to ask for a member."""
         if self.map is None:
             return ""
-        fitting_kinds, systems = self._fitting_kinds(observations), self.systems()
+        fitting_kinds, systems = self._fitting_kinds(observations), (*self.systems(), *self._reached(observations))
         kinds = fitting_kinds[:KINDS_SHOWN_MAX]
         asked = {word for word in _words(self._searched) if len(word) > 3}
         facts = kinds or self._why == "named" or any(
@@ -605,7 +705,7 @@ class Guidance:
             lines.extend([MAP_NO_READ] if planning else [])
         shown = False
         for system in systems:
-            heading = MAP_SYSTEM_EARLIER if self._why == "earlier" else (
+            heading = MAP_SYSTEM if system in self._further else MAP_SYSTEM_EARLIER if self._why == "earlier" else (
                 MAP_SYSTEM if self._why == "named" or len(self.map.systems) == 1 else MAP_SYSTEM_DEFAULT)
             lines.append(heading.format(system=_called(system)))
             for role in kinds:
@@ -625,7 +725,7 @@ class Guidance:
             lines.append(MAP_FACTS_RULE.format(hours=self.map.facts.old_after_hours))
         if planning and systems and (kinds or shown):
             lines.append(MAP_NAMED + (" " + MAP_BY_KIND.format(kind=kinds[0].name.upper())
-                                      if kinds and len(systems) == 1 else ""))
+                                      if kinds and len(self.systems()) == 1 else ""))
         if self.map.conventions:
             lines += [MAP_CONVENTIONS, *(f"- {one}" for one in self.map.conventions)]
         return "\n".join(lines)
@@ -679,7 +779,7 @@ class Guidance:
         symbols filled in. The names in a text of this module never do."""
         names = [entry.name for entry in self.names]
         if self.map is not None:
-            for system in self.systems():
+            for system in (*self.systems(), *self._further):
                 names += [name for role in self.map.roles for name in self.map.libraries(role, system)]
                 names += [name for name, _ in self.map.facts_names(system)]
         return "\n".join([*names, *(exact for _, exact, _ in self._resolved(observations))])
@@ -774,7 +874,7 @@ class Guidance:
             return on_system(system, called(one))
 
         here = tuple(one for one in self.map.systems if one.name == system) if system else self.map.systems
-        meant = here if system else self.systems()
+        meant = here if system else self._in_turn(member, made)
         asked_as = on_system(system, name)
 
         tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if one_place
@@ -798,6 +898,8 @@ class Guidance:
                 or any(entry.name.partition("(")[0] == library for entry in self.names)):
             return action, ""
         orders = [self.map.libraries(role, one) for one in meant]
+        if self._further and not system:  # one system after the other; a library of the map says itself which one
+            orders = [one for one in orders if library in one][:1] if ours else [tuple(dict.fromkeys(name for one in orders for name in one))]
         if ours and orders:
             orders = [one for one in orders if library in one]
             found = {obs.target for obs in made if obs.has_content}
@@ -806,6 +908,7 @@ class Guidance:
                     or all(target(name) in tried for name in one[:one.index(library)]) for one in orders):
                 return action, ""
         if len(orders) != 1:
+            self._no_system = self._no_system or not orders
             return action, "kind_no_system"
         order = orders[0]
         if not order:
@@ -825,11 +928,28 @@ class Guidance:
         role = self.map.role_of(library) if self.map else None
         if self.map is None or role is None or obs.tool not in _CONTENT_TOOLS:
             return ""
+        first = self._turn.first if self._turn else ""
         for system in self._there(obs.target) if self._several else self.systems():
             order = self.map.libraries(role, system)
             left = [f"{one}({rest}" for one in order if self._on(system, f"{one}({rest}") not in tried]
             if left and (library in order or library in self._own(role, rest.rstrip(")"))):
-                return MAP_NEXT.format(names=left[0]) + (MAP_LIST_FIRST if self._listing else "")
+                return MAP_NEXT.format(names=self._on(system, left[0]) if self._further and system.name != first else left[0]) + (
+                    MAP_LIST_FIRST if self._listing else "")
+        return self._next_system(obs, tried)
+
+    def _next_system(self, obs: Observation, tried: Collection[str]) -> str:
+        """After the last library of a system's order, in a turn whose question names no system: the first one not tried on the next
+        system that is read through the same connector. One of another connector was looked in already (`elsewhere.looks`)."""
+        found = self._kind_of(obs.tool, obs.target) if missed(obs) and answered(obs) else None
+        if self.map is None or found is None:
+            return ""
+        for system in self._further:
+            if self._turn and self._turn.lane(system.name) != self._turn.lane(split_system(obs.target)[0]):
+                continue
+            names = [self._on(system, one + found[1]) for one in self.map.libraries(found[0], system)]
+            if any(name not in tried for name in names):
+                return MAP_NEXT_SYSTEM.format(system=system.name, name=next(name for name in names if name not in tried)) + (
+                    MAP_LIST_FIRST if self._listing else "")
         return ""
 
     def first_read(self, made: Sequence[Observation]) -> str | None:
@@ -875,7 +995,7 @@ class Guidance:
                     text += REFUSAL_TEXTS["wildcard_list"]
                 lines.append(f"- {obs.target}: {text}")
                 continue
-            following = "" if held else self._next(obs, tried)
+            following = "" if held or self._further and _brought(obs.target, observations) else self._next(obs, tried)
             close = [] if held or following else close_names(obs.target, self.names, tried)
             if following:
                 text += following
@@ -904,13 +1024,14 @@ class Guidance:
         missed = any(not _brought(target, observations) for target in failed)
         if self.map is not None and (
                 section := self.map_section(observations, planning=False)):
-            names = dict.fromkeys(self._on(system, name) for system in self.systems()
+            names = dict.fromkeys(self._on(system, name) for system in (*self.systems(), *self._reached(observations))
                                   for role in self._fitting_kinds(observations)
                                   for name in self.map.libraries(role, system))
             return SiteNote(
-                tuple(names)[:NAMES_SHOWN_MAX], max(0, len(names) - NAMES_SHOWN_MAX), failed=missed,
+                tuple(names)[:NAMES_SHOWN_MAX], max(0, len(names) - NAMES_SHOWN_MAX), failed=missed and not self.question(observations),
                 convention="\n".join([section, *self._resolved_lines(observations)]),
-                moved=self._replaced(observations), systems=self._asked_of(observations),
+                moved=self._replaced(observations),
+                systems=(*self._asked_of(observations), *filter(None, [self._not_looked_for(observations)])),
                 ages=self._ages(observations))
         if not self.names or not missed:
             return None

@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
+import httpx2
 import pytest
 
 from rosetta import zos_systems
@@ -18,8 +23,9 @@ from rosetta.agent import live_state
 from rosetta.agent.answer_tools import datasets_named
 from rosetta.agent.earlier_reads import EarlierRead, parse_line
 from rosetta.agent.tools import TOOLS, tools_for
-from rosetta.agent.zowe_mcp import SystemsZoweMCP, ZoweMCPError, _classify_tool_error
-from rosetta.mcp import bridge, program_map, program_text, server
+from rosetta.agent.zowe_mcp import HttpZoweMCP, SystemsZoweMCP, ZoweMCPError, _classify_tool_error
+from rosetta.goals import copies
+from rosetta.mcp import bridge, program_c, program_map, program_text, server
 from rosetta.mcp.backend import (
     DatasetAttributes,
     LogonFailed,
@@ -57,7 +63,7 @@ from tests.test_answer_tools import ScriptedModel, _prompts, _run, _settings
 LIBRARY = "QTST.LOAD"
 LOAD = DatasetAttributes("online", "U", 0, 32760, "PO")
 TOOL = "zos_program_text"
-_FORMAT_4 = ebcdic("IEWPLMH ") + bytes.fromhex("00000078 04000000") + bytes(80)
+_FORMAT_5 = ebcdic("IEWPLMH ") + bytes.fromhex("00000078 05000000") + bytes(80)
 _NOT_TOLD = {"truncated": True, "truncation": "program_object"}
 
 
@@ -83,15 +89,18 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
 
 
 @pytest.mark.parametrize(("asked", "said"), [
-    ({}, ("load module of 106 bytes in 2 sections", "000000     58 QTSTMAIN", "00003A     48 QTSTTAB", "needs from outside: QTSTSUB",
+    ({}, ("load module of 106 bytes in 2 sections", "000000     58 QTSTMAIN", "00003A     48 QTSTTAB", "needs from outside, called or not: QTSTSUB",
           "QTSTSUB: QTSTMAIN+A", "AMOUNT IS NOT A NUMBER", "TABLE OF NAMES")),
     ({"show": "place", "offset": "12", "bytes_at_psw": "98EC D00C"}, (
         "Offset 12 of the program is QTSTMAIN+12.", "The bytes given stand at this place.", ">>  000C AP    D001C(4),D0020(3)",
         "D001C: at first P'0'; set by 000C.", "D0020: at first C'ABC'; set by nothing seen here.")),
+    # As the line DATA AT PSW of a symptom dump has them: from 6 bytes in front of the PSW on.
+    ({"show": "place", "offset": "12", "bytes_at_psw": "FA32C016 C01A98EC D00C07FE"}, (
+        "The bytes given stand 6 bytes in front of this place, where the line DATA AT PSW of a symptom dump begins.", ">>  000C AP ")),
     # The offset of a message of Language Environment or of a CEEDUMP is that of the instruction that failed, the PSW points behind it.
-    ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> begins there: the one that failed when a CEE message or a CEEDUMP gave the offset",
+    ({"show": "place", "offset": "C"}, ("->  000C AP    D001C(4),D0020(3)", "-> is the one at the offset: the one that failed when a CEE message or a CEEDUMP gave the offset",
                                         "D001C: at first P'0'; set by 000C.")),
-    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "The PSW itself holds an address, not these bytes.")),
+    ({"show": "place", "offset": "12", "bytes_at_psw": "0000"}, ("do NOT stand at this place", "Either they are not the program's: a PSW holds an address, ", "Or the offset counts from another place. ")),
     ({"show": "place", "section": "QTSTTAB", "offset": "4"}, ("Offset 3E of the program is QTSTTAB+4.", "TABLE OF NAMES")),
     ({"show": "place", "offset": "6A"}, ("Offset 6A is not inside a section of this program, which ends before offset 6A.",)),
     ({"show": "part", "section": "QTSTMAIN", "offset": "A"}, ("Section QTSTMAIN", "\n  000A call QTSTSUB\n  000C packed(D001C, 4) = packed(D001C, 4) + packed(D0020, 3)\n",
@@ -99,12 +108,22 @@ def _call(data: bytes, entry: DatasetAttributes = LOAD, member: str = "QTSTPGM",
     ({"show": "part", "section": "QTSTTAB"}, ("\n D0000 C'TABLE OF NAMES",)),
     ({"show": "part", "section": "QTSTTAB", "offset": "30"}, ("Offset 30 is not inside section QTSTTAB, which ends before offset 30.",)),
     ({"show": "part", "section": "NOPE"}, ("has no section NOPE. Its sections: QTSTMAIN, QTSTTAB.",)),
-], ids=["overview", "place", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
+], ids=["overview", "place", "data-at-psw", "place-of-a-dump", "other-bytes", "place-in-section", "place-outside", "part", "part-of-a-table", "part-outside", "no-such-section"])
 def test_a_program_is_told_as_text(asked: dict[str, str], said: tuple[str, ...]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert not result["isError"] and result["structuredContent"] == {"truncated": False}
     assert [one for one in said if one not in text] == [], text
     assert text.startswith(bridge.OBS_BEGIN_PREFIX) and backend.calls.count(("stream_dataset", LIBRARY, "QTSTPGM", "binary")) == 1
+
+
+def test_a_place_says_what_an_instruction_worked_on_only_if_it_is_the_one_that_failed() -> None:
+    """Kills: the storage of the AP that never ran told as the cause, where the ZAP in front of it failed."""
+    # 6 ZAP WORK(4),INPUT(3); C AP TOTAL(4),WORK(4); INPUT is C'ABC', and WORK is not filled yet.
+    code = bytes.fromhex("90ECD00C 05C0 F832C016C01A FA33C012C016 98ECD00C 07FE 0000000C 00000000") + ebcdic("ABC")
+    lines = _call(load_module({"QTSTMAIN": code}), show="place", offset="C")[0].split("\n")
+    for name, there in (("0006 ZAP", "26(3,R12) is 3 bytes at GPR12+1A"), ("000C AP", "22(4,R12) is 4 bytes at GPR12+16")):
+        [said] = [line for line in lines if there in line]
+        assert said.startswith(f"If {name} is the one that failed, it worked on this storage, ") and "one that is not ends it with S0C7" in said
 
 
 def test_a_long_part_says_where_it_goes_on() -> None:
@@ -177,7 +196,9 @@ Fields in these lines, with the value they have at first; it can be another one 
         " W+010(P4)\n    0248 CALL 'QTSTSUB' USING W+010(X*)\n", " L1+001(P3)\n    no statement that sets it was found, nor one that sets its address\n",
         "\nIt stands in P-0222, with which the program begins.\n")),
     (1, {"show": "place", "offset": "230"}, (  # as the CEEDUMP of its S0C7 gives it
-        "-> 0230 AP      16(4,R8),1(3,R7) begins at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
+        "-> 0230 AP      16(4,R8),1(3,R7) is the instruction at this offset: it failed if a CEE message or a CEEDUMP gave the offset of a program check",
+        "\n022C BC cannot end with S0C7: it checks no packed number.\n", "16(4,R8) is 4 bytes at GPR8+10, in a CEEDUMP under \"Storage around GPR8\"; ",
+        "If 0230 AP is the one that failed, it worked on this storage, ", "1(3,R7) is 3 bytes at GPR7+1, in a CEEDUMP under \"Storage around GPR7\". An offset in a message is a place in the program's code, not the address of one of these. Each must then be a packed number: ",
         "\nFields of 0230, the value they have at first, and what can set them:\n", " L1+001(P3)\n    no statement that sets it was found")),
     (1, {"show": "part", "offset": "233"}, ("(in P-0222, inside 0228 IF L1+000(X1) = 'Y')\n0230   ADD ",)),
     (2, {}, ("In the same section, at 0400:", "Calls: 'QTSTSUB' at 0648")),
@@ -583,10 +604,10 @@ def test_nothing_is_transferred_that_the_library_s_entry_rules_out(entry: Datase
 
 
 @pytest.mark.parametrize(("data", "member", "whole", "said"), [
-    (program_object(2, failing_program()), "QTSTPGM", True, "QTSTPGM: a program object (format 2) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
+    (program_object(4, failing_program()), "QTSTPGM", True, "QTSTPGM: a program object (format 4) of 106 bytes in 2 sections.\nEntry: QTSTMAIN.\n"),
     (program_object(2, failing_program(), names={"QTSTPGM": 0, "QTSTTAB": 0x3A}), "QTSTTAB", True, (
         "\nEntry: QTSTTAB, by the object's own list of names. QTSTTAB is an alias; the program's own name, QTSTPGM, is entered at QTSTMAIN.\n")),
-    (_FORMAT_4, "QTSTPGM", False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 4; only formats 1 and 2 are read. Look for its source or its "
+    (_FORMAT_5, "QTSTPGM", False, ("QTST.LOAD(QTSTPGM) was not read: it is a program object of format 5; only formats 1 to 4 are read. Look for its source or its "
                         "compile listing; AMBLIST lists it, which a person has to run.\n")),
 ], ids=["read", "alias", "refused"])
 def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, member: str, whole: bool, said: str) -> None:
@@ -596,8 +617,8 @@ def test_a_program_of_a_program_library_is_told_or_why_it_is_not(data: bytes, me
 
 @pytest.mark.parametrize("asked", [
     {"show": "listing"}, {"offset": "12"}, {"show": "place"}, {"show": "place", "offset": "0x12"}, {"show": "part", "bytes_at_psw": "00"},
-    {"show": "part", "section": "A B"}, {"member": "A*"},
-], ids=lambda asked: "-".join(asked.values()))
+    {"show": "part", "section": "A B"}, {"show": "part", "section": "A" * 129}, {"member": "A*"},
+], ids=lambda asked: "-".join(asked.values())[:20])
 def test_a_request_in_another_form_reaches_no_server(asked: dict[str, str]) -> None:
     text, result, backend = _call(failing_program(), **asked)
     assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
@@ -634,6 +655,29 @@ def test_a_value_behind_a_key_word_is_shown_in_no_way() -> None:
         assert "The bytes given were not compared: some of those" in program.place("QTSTMAIN", 0x39, guess)
 
 
+# As compilers of C begin and end a function. QTSTMAIN: by the mark CEE, and with room for its frame from the routine at R12+31C, which comes back behind a word.
+# QTSTSUB: C++, entered behind the mark. The third by the mark of XPLINK, where it is entered behind 16 bytes.
+_OF_C = load_module({
+    "QTSTMAIN": bytes.fromhex("47F0F024 01C3C5C5 000000A0 00000A48 47F0F001 58F0C31C 184E 05EF 00000000 47F0F034 90E5D00C 58E0D04C 5500C314 4720F014"
+                              "50D0E004 18DE 0530 58F0301C 4DE0F010 47000000 58D0D004 58E0D00C 9825D01C 051E 0707 00000060 00000000"),
+    "QTSTSUB": bytes.fromhex("47F0F001 01C3C5C5 00000080 00000A48 90E5D00C 1BFF 98E5D00C 47F0E004"),
+    "QTSTXPL": bytes(2) + bytes.fromhex("00C300C500C500F1 00000000 00000080 1838 0D76 0700 1812 47F07004"),
+}, addresses=(0x58,))
+
+
+def test_functions_of_c_are_followed_from_their_marks_to_their_return() -> None:
+    program = Text(read_module(_OF_C))
+    main, sub, by_xplink = (program.part(name, 0, 9000)[0].split("(at first) behind a service")[1] for name in ("QTSTMAIN", "QTSTSUB", "QTSTXPL"))
+    assert "\n  001A call the address in R15 (it stands at R12+31C)\n L0020 goto L0034\n" in main and "\n  0040 call QTSTSUB+10\n  0048 R13 = " in main and "\n  0054 return" in main
+    assert "\n  0010 save the caller's R14 to R5\n  0014 R15 = 0\n" in sub and "\n  001A goto R14+4" in sub
+    assert "\n  0012 R3 = R8\n  0014 call the address in R6\n  0018 R1 = R2\n  001A return" in by_xplink
+    assert not re.search("(?m)^[?]|SVC|CEE'", main + sub + by_xplink), "the marks and lengths are no instructions, and all others are reached"
+    assert "Its functions are called by XPLINK of Language Environment. At the entry R1 to R3 hold" in program.part("QTSTXPL", 0, 9000)[0]
+    place = program.place("QTSTMAIN", 0x54, b"")
+    assert "\n->  0054 BALR  R1,R14  ; returns\n" in place and "0054 BALR cannot end with S0C7" in place
+    assert json.loads(links.told(program, float("inf"))[0])["sections"][0]["links"] == [["CALL", "QTSTSUB+10", "", 0x40, True, "here"]]
+
+
 def test_text_behind_a_call_that_does_not_come_back_is_no_instruction() -> None:
     body = bytes.fromhex("90ECD00C 05C0 18F5 05EF") + ebcdic("PASSWORD=ZQ7KEY9J") + bytes(9)
     text = _call(load_module({"QTSTMAIN": body}), show="place", offset="13")[0]
@@ -645,6 +689,14 @@ def test_a_value_that_looks_like_instructions_is_not_taken_for_them() -> None:
     body = bytes.fromhex("90ECD00C 05C0 98ECD00C 07FE") + b"\0" + ebcdic("PASSWORD=&-&-&-&-") + bytes.fromhex("1B33 4780C010 5030D008 07FE")
     text = _call(load_module({"QTSTMAIN": body}), show="place", offset="16")[0]
     assert "No instruction is known there" in text and "? 001E SR    R3,R3" in text and "? 0016" not in text
+
+
+def test_a_password_in_ascii_is_not_shown_and_instructions_that_give_the_letters_are_told() -> None:
+    """TM 119(7),16 holds the letters pw, and the byte behind the next one the sign =. A text does not have what is no character between them."""
+    text = _call(failing_program(QTSTDATA=b" password=ZQ7KEY9;".ljust(40)), show="part", section="QTSTDATA")[0]
+    assert "X'2070617373776F72643D5C5C5C5C5C5C5C3B" in text and "bytes 000A to 0010." in text
+    text = _call(load_module({"QTSTMAIN": bytes.fromhex("90ECD00C 05C0 91107077 1B3D 47F0C00E 00000000 98ECD00C 07FE")}), show="part")[0]
+    assert "  000A R3 = R3 - R13\n  0014 restore" in text and "Hidden" not in text
 
 
 def test_an_instruction_behind_a_key_word_is_told_as_it_stands() -> None:
@@ -948,10 +1000,10 @@ _NOT_GIVEN = "z/OS did not give it: for example it does not exist, or the z/OS u
     ({"QTSTA": _caller("QTSTB"), f"{OTHER}(QTSTB)": _caller()}, {"libraries": [OTHER], "over": {"library_allowlist": (LIBRARY,)}},
      ("Not searched: QTST.OTHER, the lists of this connector do not permit it.", "not in the libraries searched; not searched for it: QTST.OTHER"), ["QTSTA"]),
     # Program objects of a PDSE: one is read as a load module is, one is of a format that is not.
-    ({"QTSTA": _caller("QTSTB", "QTSTC"), f"{OTHER}(QTSTB)": program_object(1, _caller("QTSTA")), f"{OTHER}(QTSTC)": _FORMAT_4},
+    ({"QTSTA": _caller("QTSTB", "QTSTC"), f"{OTHER}(QTSTB)": program_object(1, _caller("QTSTA")), f"{OTHER}(QTSTC)": _FORMAT_5},
      {"libraries": [LIBRARY, OTHER], "attributes": {OTHER: dataclasses.replace(LOAD, dsorg="PO-E")}},
      ("2. QTSTB in QTST.OTHER, called by 1 ?.", "CALL QTSTA, left open, at MAIN+000A ? -> 1",
-      "CALL QTSTC, left open, at MAIN+0010 ? -> not followed: it is a program object of format 4; only formats 1 and 2 are read"), ["QTSTA", "QTSTB", "QTSTC"]),
+      "CALL QTSTC, left open, at MAIN+0010 ? -> not followed: it is a program object of format 5; only formats 1 to 4 are read"), ["QTSTA", "QTSTB", "QTSTC"]),
     # By another name of it: where that one enters it only a program object says, and only for a name that stands at its place.
     ({"QTSTA": _caller("INNER", "QTSTOLD"), f"{OTHER}(QTSTB)": program_object(1, _TWO_WAYS, names={"QTSTB": 0, "INNER": 0x2C, "QTSTOLD": 0})},
      {"libraries": [OTHER], "listings": {OTHER: MemberListing("load", (MemberRow("QTSTB"), MemberRow("INNER", alias_of="QTSTB"), MemberRow("QTSTOLD", alias_of="QTSTB")), 3, 0, False)}},
@@ -1009,6 +1061,10 @@ def test_what_a_map_leaves_out_of_a_program_makes_it_truncated(monkeypatch, _in_
             program_text.KEPT.clear()
             text, result, _ = _map(programs)
             assert said in text and result["structuredContent"] == {"truncated": True}, text
+    program_text.KEPT.clear()
+    compiler = b"\x04\x80\x01\0" + ebcdic("5655EC6   ") + bytes.fromhex("0604 23100F")
+    text, result, _ = _map({"QTSTA": b"\x80" + bytes([len(compiler) + 1]) + compiler + _caller("QTSTX")})
+    assert "Not looked through to the end, so calls and files can be missing: MAIN\n" in text and result["structuredContent"] == {"truncated": True}, "Enterprise COBOL 6"
     began: list[int] = []
 
     def begin(self: views.Compiled, *how: Any) -> None:
@@ -1124,13 +1180,229 @@ def test_a_map_asked_for_in_another_form_reaches_no_server(asked: dict[str, Any]
 
 def test_a_first_program_that_is_not_read_is_an_error_and_a_second_map_starts_no_process(_in_this_process) -> None:
     assert _map({}, member="QTSTX")[0].startswith("not_found: ")
-    text, result, _ = _map({"QTSTA": _FORMAT_4})
-    assert "QTST.LOAD(QTSTA) was not read: it is a program object of format 4;" in text and result["structuredContent"] == _NOT_TOLD
+    text, result, _ = _map({"QTSTA": _FORMAT_5})
+    assert "QTST.LOAD(QTSTA) was not read: it is a program object of format 5;" in text and result["structuredContent"] == _NOT_TOLD
     assert _map({"QTSTA": b"NO PROGRAM"})[0].startswith("not_a_program: ")
     _in_this_process.clear()
     programs = {"QTSTA": _caller("QTSTB"), "QTSTB": _caller()}
     first, second = _map(programs), _map(programs)
     assert first[0] == second[0] and _in_this_process == ["QTSTA", "QTSTB"] and _read_of(second[2]) == [f"{LIBRARY}(QTSTA)", f"{LIBRARY}(QTSTB)"]
+
+
+# --- C of a program, made by the decompiler (ADR-0034) -----------------------------------------
+
+_SENTENCE = "made by a decompiler from the machine code of "
+
+
+@pytest.fixture
+def decompiler() -> Iterator[SimpleNamespace]:
+    """A stand-in that keeps to the service's contract: `reply` is what it answers, `seen` what it was sent."""
+    stand_in = SimpleNamespace(reply=(200, {}), seen=[])
+
+    class Service(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            where = urlsplit(self.path)
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            right = where.path == "/v1/c" and self.headers["Authorization"] == "Bearer decompiler-token-1"
+            stand_in.seen.append((dict(parse_qsl(where.query)), body))
+            status, said = stand_in.reply if right else (401, {"error": "unauthorized"})
+            out = said if isinstance(said, bytes) else json.dumps({**said, "engine": "e1", "profile": "p1"}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    stand_in.over = {"decompiler_url": f"http://127.0.0.1:{http.server_port}", "decompiler_token": "decompiler-token-1"}
+    yield stand_in
+    http.shutdown()
+    http.server_close()
+
+
+def _made_by(product: str, section: int) -> bytes:
+    """The origin record that names the compiler of a section."""
+    said = (0x8000 + section).to_bytes(2, "big") + b"\0" + ebcdic(product.ljust(10)) + bytes.fromhex("0204 24001F")
+    return b"\x80" + bytes([len(said) + 2]) + b"\x04" + said
+
+
+def _function(**more: Any) -> dict[str, Any]:
+    return {"name": "report", "section": "TEXT", "offset": "4A", "length": 60, "verdict": "agrees", "why": "", "line": -1, "marks": 0, "inputs": 7, "lines": [9, 10], **more}
+
+
+def _c_answer(functions: int = 1, **shown: Any) -> tuple[int, dict[str, Any]]:
+    one = _function(**{"same_name": 1, **shown}) if shown else None
+    listed = [_function(name=f"f{n}", offset=f"{n:X}", verdict="not_checked", why="running") for n in range(functions)]
+    return 200, {"language": "C", "compiler": "s390", "mode_assumed": True, "functions_total": functions, "functions": listed, "function": one, "truncated": False, "gaps": [],
+                 "checked": 0, "state": "running", "base": "b00000"}
+
+
+_C_PROGRAM = _made_by("5650ZOS", 2) + _made_by("569623400", 1) + load_module({"QTSTTAB": TABLE + bytes(26), "QTSTMAIN": VALUE_USED})
+
+
+def test_c_comes_with_its_doubts_in_front_and_the_decompiler_gets_no_secret(decompiler: SimpleNamespace) -> None:
+    remark = ebcdic("PASSWORD=ZQ7KEY9J")
+    origin = b"\x08\0\x02\x26\x36\x0c" + bytes([len(remark)]) + remark
+    # A record for a test, and one of text that a later one covers, with a value in each code: nobody sees them in the program.
+    secret = ebcdic("PASSWORD=ZQ7KEY9J ")
+    covered = secret + b" password=ZQ7KEY9J "
+    where = _C_PROGRAM.index(b"\1" + bytes(12))
+    data = b"\x80" + bytes([len(origin) + 1]) + origin + _C_PROGRAM[:where] + b"\x40\0\0" + bytes([len(secret)]) + secret \
+        + b"\1" + bytes(14) + bytes([len(covered)]) + covered + _C_PROGRAM[where:]
+    decompiler.reply = _c_answer(verdict="differs", why="another value is stored", line=3, text="int report(void)\n{\n  p = \"PASSWORD=ZQ7\x1b\"\n}\n",
+                                 marks=[f"mark {n}" for n in range(5)])
+    text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": 40}, show="c", section="QTSTMAIN", offset="a")
+    assert "tool=zos_program_text target=QTST.LOAD(QTSTPGM)" in text
+    (query, body), = decompiler.seen
+    assert query["offset"] == "54" and 30 <= int(query["wait"]) <= 33 and "section" not in query
+    assert ebcdic("ZQ7") not in body and b"ZQ7" not in body and b" password=" + 8 * b"\\" in body and ebcdic("PASSWORD=********") in body and read_module(body).text == read_module(data).text
+    assert result["structuredContent"] == {"truncated": False} and "ZQ7" not in text and "\x1b" not in text
+    for line in (_SENTENCE + "a load module. It is not the source", "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04",
+                 "report, 60 bytes from offset 4A on, which is section QTSTMAIN, offset 0 in the section.", "Section QTSTMAIN, offsets in the section; add 4A for",
+                 "Lines from 0 to before 3C of 46, all", "\n  0006 CLC ", "THIS C DIFFERS FROM THE MACHINE CODE: another value is stored.", "seen at line 3: p = ", "5 in all: mark 0; mark 1; mark 2.",
+                 "3 bytes of this function are hidden", "so 31 bits were assumed", "7 inputs were tried to the end and reached 9 of 10 lines", "FUN_00b00000, count from B00000:", "found in the program: 1; ", "1 not checked so far, and not all have"):
+        assert 0 < text.index(line) < text.index("int report(void)"), line
+    for within, offset, why in ((3, "4A", "no time or room for the instructions; show part with offset 4A gives them"), (40, "FFFF", "reader knows no section there")):
+        decompiler.reply = _c_answer(offset=offset, text="int x;")
+        text, result, _ = _call(data, over={**decompiler.over, "call_timeout_s": 15.0}, meta={"rosetta/within-s": within}, show="c", function="report")
+        assert "Only the C stands here, because " in text and why in text and "\nint x;" in text and "  0006 " not in text
+        assert result["structuredContent"] == {"truncated": within == 3}
+    for length, room, more in ((14, 262144, False), (60, 8000, True)):  # the instructions end with the function, or where the room does
+        decompiler.reply = _c_answer(length=length, text="int x;")
+        text, result, _ = _call(data, over={**decompiler.over, "max_bytes": room}, show="c", function="report")
+        assert "  000C R3" in text and "  0028 ABEND" not in text and ("ask for the part from offset" in text) is more and "\nint x;" in text
+        assert result["structuredContent"] == {"truncated": more}
+
+
+def test_a_masked_program_object_is_whole_and_one_of_a_newer_format_is_sent_with_the_compilers_that_it_names(decompiler: SimpleNamespace) -> None:
+    decompiler.reply = 200, {**_c_answer(functions=70)[1], "truncated": True, "gaps": ["overlay", "time"]}
+    old = program_object(2, load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE}))
+    new = _FORMAT_5 + ebcdic("5650ZOS   ") + bytes.fromhex("0204 2026001F") + ebcdic(" PASSWORD=ZQ7KEY9J ") + b"password=ZQ7KEY9J\0"
+    said = [_call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")[0] for data in (old, new)]
+    bodies = [body for _, body in decompiler.seen]
+    assert read_module(bodies[0]).text == read_module(old).text and [len(body) for body in bodies] == [len(old), len(new)]
+    assert all(secret not in body for body in bodies for secret in (ebcdic("ZQ7"), b"ZQ7")) and "offset" not in decompiler.seen[1][0]
+    assert "a program object (format 5)" in said[1] and "Compiler: XL C/C++ of z/OS 2 (5650ZOS version 02.04)." in said[1]
+    assert all("has overlays, which it does not read; its analysis reached the limit of time. So functions" in text for text in said) and "    3B     60 not checked, f59\nand 10 more\n" in said[1] and "Compiler: not named in it, so it may be no C program at all." in said[0]
+    decompiler.reply = 200, {**_c_answer()[1], "functions": [_function(verdict="not_checked", why="no text: the decompiler failed on it")]}
+    read = program_object(4, load_module({"QTSTMAIN": VALUE_USED, "QTSTTAB": TABLE}))  # of the newest format that is read: as the old one, with its instructions
+    text, _, _ = _call(read, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c")
+    assert read_module(decompiler.seen[-1][1]).text == read_module(read).text and ebcdic("ZQ7") not in decompiler.seen[-1][1] and "(format 4)" in text
+    for data in old, new:  # offset 0 is a place, and no request for the list
+        text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="0")
+        assert decompiler.seen[-1][0]["offset"] == "0" and "    4A     60 no C, the decompiler failed on it, report" in text
+    decompiler.reply = _c_answer(text="x = 1;\n" * 40_000)
+    long, result, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", offset="4A")
+    assert program_c.CUT in long and len(long) < 140_000 and result["structuredContent"] == {"truncated": True}
+    overview, _, _ = _call(new, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over)
+    assert "was not read: it is a program object of format 5" in overview and "show c gives its functions as C" in overview
+
+
+@pytest.mark.parametrize(("gaps", "more", "says", "of_c"), [
+    ([], {}, None, None), (["marks"], {}, None, program_c.UNMARKED), (["section"], {"truncated": True}, "a section of the program", None),
+    (["relocation", "marks"], {"truncated": True}, "an address inside the program was not set", f"{program_c.WRONG_ADDRESS}\n{program_c.UNMARKED}"),
+    # A word that this connector does not know, and an answer that says that something is missing and not what.
+    (["overlay", "news", "more"], {"truncated": True}, "the program has overlays, which it does not read; its analysis broke off in part", None), ([], {"truncated": True}, "its analysis broke off in part", None),
+    ([], {"truncated": True, "functions_total": 2001}, None, None),
+], ids=["nothing", "marks", "section", "relocation", "unknown", "unsaid", "list-cut"])
+def test_what_the_decompiler_left_out_is_said_with_the_list_and_with_the_c(
+    gaps: list[str], more: dict[str, Any], says: str | None, of_c: str | None, decompiler: SimpleNamespace) -> None:
+    for shown in {}, {"text": "return 1;"}:
+        decompiler.reply = 200, {**_c_answer(**shown)[1], "gaps": gaps, "state": "done", **more}
+        text, result, _ = _call(_C_PROGRAM, over=decompiler.over, show="c", **({"offset": "4A"} if shown else {}))
+        assert (program_c.MISSING.format(why=says) in text) if says else "left something out" not in text, text
+        assert (of_c in text) if of_c and shown else program_c.WRONG_ADDRESS not in text and program_c.UNMARKED not in text, text
+        assert program_c.CUT not in text and "so far" not in text and (result["structuredContent"]["truncated"] or not more)
+
+
+def _named(*products: str) -> bytes:
+    """A program object of a format that is not read, with the record of each compiler, and the binder's own."""
+    return _FORMAT_5 + b"".join(ebcdic(one.ljust(10)) + bytes.fromhex("0204 2026001F") for one in ("5695PMB01", *products))
+
+
+@pytest.mark.parametrize(("data", "asked", "why"), [
+    (_made_by("569623400", 1) + failing_program(), {}, "name no C compiler, but High Level Assembler (569623400 version 02.04, 2024 day 001). What made QTSTTAB at 3A is not recorded: show c"),
+    (_made_by("569623400", 1) + failing_program(), {"section": "QTSTMAIN"}, "the records of section QTSTMAIN name no C compiler, but High"),
+    (_made_by("5655EC6", 2) + _made_by("PL/X-390", 1) + failing_program(), {}, "name no C compiler, but PL/X-390 version 02.04"),  # as each program of COBOL 5 and 6
+    (failing_program(), {"section": "NONE"}, "This program has no section NONE."),
+    (_named("569623400", "5655EC6"), {}, "the records of the program name no C compiler, but High Level Assembler (569623400 version 02.04), Enterprise COBOL 6"),
+], ids=["program", "section", "cobol", "no-section", "cobol-not-read"])
+def test_what_no_c_compiler_made_is_not_sent(data: bytes, asked: dict[str, str], why: str, decompiler: SimpleNamespace) -> None:
+    text, result, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c", **asked)
+    assert why in text and not result["isError"] and decompiler.seen == []
+
+
+@pytest.mark.parametrize(("data", "said"), [
+    (_made_by("569623400", 1) + failing_program(), "Compiler: not named in it, so it may be"),
+    (_made_by("569623400", 2) + _made_by("5655ZZZ", 1) + failing_program(), "Compiler: 5655ZZZ version 02.04, 2024 day 001, of which none is a C compiler that is known here"),
+    (_named("569623400"), "Compiler: High Level Assembler (569623400 version 02.04), of which none"),  # every C program has such a part
+    (_named("569623400", "5655ZZZ"), "5655ZZZ version 02.04, of which none"),
+    (_named("569623400", "5650ZOS"), "(5650ZOS version 02.04); its records also name High Level"),
+], ids=["no-record", "product-not-known", "assembler-alone-not-read", "product-not-known-not-read", "both-not-read"])
+def test_a_compiler_that_is_not_known_is_no_proof_against_c(data: bytes, said: str, decompiler: SimpleNamespace) -> None:
+    status, answer = _c_answer()
+    decompiler.reply = status, {**answer, "functions": answer["functions"] * 2, "functions_total": 3000, "function": _function(name="f0", marks=[], text="x", same_name=2 if data.startswith(_FORMAT_5) else 1, inputs=0)}
+    text, _, _ = _call(data, dataclasses.replace(LOAD, dsorg="PO-E"), over=decompiler.over, show="c",
+                       **({"function": "f0"} if data.startswith(_FORMAT_5) else {"offset": "3C"} if "not named" in said else {"offset": "1"}))
+    assert said in text and "program: 3000; of the first 2, 0 no difference" in text and len(decompiler.seen) == 1
+    assert ("Only the C stands here, because the program reader does not read this program. C alone led to more wrong" in text) is ("First its instructions as" not in text) is data.startswith(_FORMAT_5)
+    assert "inputs were tried" not in text and ("2 functions of the program have this name" in text) is data.startswith(_FORMAT_5)
+
+
+@pytest.mark.parametrize(("reply", "said"), [
+    ((202, {"state": "running", "phase": "analysis", "seconds": 3}), "is not ready after 1 seconds. The decompiler goes on, or takes it up behind another"),
+    *(((422, {"error": code}), why) for code, why in program_c.WHY.items()),
+    ((401, {"error": "SECRET WORDS"}), program_c.NO_ANSWER), ((200, b"[]"), program_c.NO_ANSWER), ((200, {"functions": 7}), program_c.NO_ANSWER),
+    ((200, json.dumps(_c_answer()[1]).encode() + b" " * program_c.ANSWER_MAX), program_c.NO_ANSWER), (None, program_c.NO_ANSWER),
+], ids=lambda one: str(one[0]) if isinstance(one, tuple) else "" if one else "down")
+def test_a_decompiler_that_gives_no_c_costs_this_answer_alone(reply: Any, said: str, decompiler: SimpleNamespace, capfd) -> None:
+    decompiler.reply = reply
+    over = decompiler.over if reply else {**decompiler.over, "decompiler_url": "http://127.0.0.1:1"}
+    text, result, _ = _call(_C_PROGRAM, over=over, show="c")
+    assert said in text and not result["isError"] and "SECRET" not in text + capfd.readouterr().err
+    # Of one function the same, with the way to its instructions: the others may have their C.
+    for one, what, way in (({"function": "report"}, f"report in {LIBRARY}(QTSTPGM)", program_c.INSTEAD_OF),
+                           ({"offset": "4a"}, f"the function at offset 4A in {LIBRARY}(QTSTPGM)", " show place and part with offset 4A give the instructions there.")):
+        text, _, _ = _call(_C_PROGRAM, over=over, show="c", **one)
+        assert "is not ready" in text or f"There is no C of {what}: " in text and f"{said}.{way}\n" in text, text
+    overview, _, _ = _call(_C_PROGRAM, over=over)
+    assert "in 2 sections" in overview and overview.index("show c gives its functions as C") < overview.index("Names it needs")
+
+
+def test_c_is_offered_only_where_the_site_has_a_decompiler(decompiler: SimpleNamespace) -> None:
+    text, result, backend = _call(failing_program(), show="c")
+    assert result["isError"] and text.startswith("invalid_params: ") and backend.calls == []
+    offered = [server._schema(TOOL, bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, **over)) for over in ({}, decompiler.over)]
+    assert offered[0] is server.TOOL_SCHEMAS[TOOL] and offered[1]["inputSchema"]["properties"]["show"]["enum"] == ["overview", "place", "part", "c"]
+    off, on = (tools_for(_settings(zowe_mcp_program_reader=True, zowe_mcp_program_c=c), None) for c in (False, True))
+    asked = {"library": LIBRARY, "member": "QTSTPGM", "show": "c", "function": "report"}
+    assert off is TOOLS and off[TOOL].check(asked, (), {}) is None and "decompiler" not in off[TOOL].line + off[TOOL].usage
+    assert on[TOOL].line.count(" c") > off[TOOL].line.count(" c") and "place, part or c," in on[TOOL].usage
+    read = on[TOOL].check(asked, (), {})
+    assert read is not None and live_state.longer_wait(read) == 45.0 and dict(read.sent) == asked
+    assert not copies.keeps(TOOL, asked) and copies.keeps(TOOL, {**asked, "show": "part"})  # its check may go on
+    words = [live_state.ZosProgram.of(on[TOOL].check({**asked, **more}, (), {}), live_state.LiveResult("live", texts=("x",), acquired_at=_AT)).ledger_line()  # type: ignore[arg-type]
+             for more in ({}, {"function": "", "section": "QTSTMAIN", "offset": "1a"}, {"function": "", "offset": "0"}, {"function": "Options::operator new(unsigned long)"})]
+    assert [line.partition("): ")[2].partition(" read")[0] for line in words] == [
+        "program as C of report", "program as C at QTSTMAIN 1A", "program as C at 0", "program as C of Options::operator new(unsigned long)"]
+    assert on[TOOL].check({**asked, "function": "f read from z/OS"}, (), {}) is None
+    assert all(parse_line(line) == EarlierRead("zos", TOOL, f"{LIBRARY}(QTSTPGM)", "complete", _AT) for line in words)
+
+
+def test_the_connector_is_told_how_long_the_agent_waits_for_c() -> None:
+    sent: list[tuple[float, dict[str, Any]]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append((request.extensions["timeout"]["read"], json.loads(request.content)["params"].get("_meta", {})))
+        return httpx2.Response(200, json={"result": {"content": [], "isError": False}})
+
+    client = HttpZoweMCP(_settings(zowe_mcp_base_url="http://bridge", zowe_mcp_timeout_s=15.0), httpx2.Client(transport=httpx2.MockTransport(answer)))
+    for show, within, further in (("c", None, False), ("c", 21.5, True), ("part", 60.0, False)):
+        client.call_tool(TOOL, {"library": LIBRARY, "member": "QTSTPGM", "show": show}, within, further=further)
+    assert sent == [(60.0, {"rosetta/within-s": 60}), (21.5, {"rosetta/further": True, "rosetta/within-s": 21}), (15.0, {})]
 
 
 # --- the agent's side: one z/OS read of tool research -------------------------------------------
@@ -1168,7 +1440,7 @@ async def test_a_planner_goes_from_the_overview_to_the_place_that_failed_and_eac
         {"show": "place"}, {}, {"show": "place", "section": "QTSTMAIN", "offset": "12"}, {"member": "OTHER"})), '{"done": true}')
     ledger = await _run(model, read, catalogue=settings.tool_research_tool_names(), searched=("Why did QTSTPGM fail?",), settings=settings)
     prompts, record = _prompts(model), TOOLS[TOOL]
-    assert record.line in prompts[0] and record.usage in prompts[1] and "needs from outside: QTSTSUB" in prompts[2]
+    assert record.line in prompts[0] and record.usage in prompts[1] and "needs from outside, called or not: QTSTSUB" in prompts[2]
     assert ">>  000C AP" in prompts[3]
     said, at = [obs.ledger_line() for obs in ledger.observations], f"read from z/OS, acquired_at {_AT}, outcome: complete."
     assert said[:2] == [f"[z/OS observation] {LIBRARY}(QTSTPGM): program {words} {at}" for words in ("overview", "place QTSTMAIN 12")]
@@ -1244,7 +1516,7 @@ def test_a_map_is_one_read_that_the_answer_cites(member: str, line: str, outcome
 
     class Connector(_Connector):
         def call_tool(self, _name: str, arguments: dict[str, Any], *_: Any, **__: Any) -> dict[str, Any]:
-            text, result, _ = _map({"QTSTA": _caller(), "QTSTF": _FORMAT_4}, **{key: value for key, value in arguments.items() if key != "library"})
+            text, result, _ = _map({"QTSTA": _caller(), "QTSTF": _FORMAT_5}, **{key: value for key, value in arguments.items() if key != "library"})
             if result["isError"]:
                 raise ZoweMCPError(*_classify_tool_error([{"type": "text", "text": text}]))
             return result

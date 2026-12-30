@@ -468,7 +468,7 @@ render_generations_job() {
     done
     shift "$_gen_count"
     unset _arg _gen_count
-    OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
+    OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false DECOMPILER_ENABLED=false \
         TOOL_RESEARCH_ENABLED=false TOOL_RESEARCH_TOOLS= \
         map_app_values --out dist/rosetta-generations-values.yaml "$@"
     helm template mainframe-rag charts/rosetta -f dist/rosetta-generations-values.yaml \

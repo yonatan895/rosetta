@@ -234,7 +234,14 @@ The searches of an [investigation](agent.md#investigation) start only while one 
 - `subtype_value`: what the `subtype` field holds for a step end, `4` when left out;
 - `good_code`: the zeros that the records write for a good step. Then Splunk drops good steps before anything else, which is faster. A code written otherwise costs that speed and never a row;
 - <a id="splunk-job-numbers"></a>`job_number`: the field with SMF30JNM, the job number of JES. `smf_job_steps` and `smf_failed_steps` then show it, and `smf_jobs_by_program` shows one row for each job, with `different_job_numbers` and `last_job_number`. A record without a number counts
-  as `unknown`. JES uses numbers again, so a run is the name, the number and the time together.
+  as `unknown`. JES uses numbers again, so a run is the name, the number and the time together;
+- <a id="splunk-step-system"></a>`system`: the field with SMF30SID, the system a step ran on. The three searches over steps then show it, and `smf_jobs_by_program` counts a job for each system. A question that names no z/OS system
+  is then [read first where the rows show the job](agent.md#several-zos-systems). Where the field holds another name than the systems file, give that one as `other_names` in the [site map](deploy.md#site-map). At a site with several systems the model is told of a row without it that it does not show the system.
+
+<a id="splunk-step-names"></a>
+**Step names in a procedure.** `step` is meant for the field with SMF30STM, the name on `EXEC PGM=`, and `procstep` for SMF30PSN, the step of the job that called the procedure, blank outside one (z/OS 2.2 MVS SMF,
+SA38-0667-09, pages 293 and 294). The rows show them as `step` and `calling_step`. To check your fields, compare one run of a job with a procedure:
+`step` must be the first name after the job in its message IEF142I, `calling_step` the second. Outside a procedure `step` must be filled and `calling_step` blank.
 
 <a id="splunk-data-set-use"></a>
 **Data set use.** When both `SMF14_15` and `SMF62_64` give `system`, the field with the system's id, the search for jobs that used a data set also shows the system, and a second search tells which data sets a job used. A row says

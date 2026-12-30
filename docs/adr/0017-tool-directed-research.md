@@ -322,7 +322,7 @@ the gateways stay the authority: the agent adds checks and never removes one.
 | `member_list` (proposed) | an exact library, and optionally the first characters of the members | the same |
 | `dataset_list` | a pattern of names with a named first qualifier | the same |
 | `dataset_lines` | one exact name, with a text to find, a line number or both | the same |
-| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
+| `job_status`, `jes_spool_read` (proposed) | an exact job id, or a job name, also with its owner; for a file of it, the DD name | the bridge: its job lists or the security product (ADR-0012 D7) |
 | `zos_program_text` (proposed) | one exact load library and member, which text of it, a section and an offset | the same as for `dataset_read`. A key of its own offers it, not the list of tools ([ADR-0030](0030-program-reader.md)) |
 | `zos_java_text` (proposed) | one exact path of a z/OS UNIX file, the class in it, a method, a line or an offset | z/OS alone. A key of its own offers it ([ADR-0031](0031-java-reader.md)) |
 | `zos_program_map` (proposed) | one exact member of a load library, and up to 8 exact libraries; or one exact member with JCL, and a step's name | As `zos_program_text`, for each program it reads, and as `dataset_read` for each member of JCL. A key of its own offers it beside that tool ([ADR-0033](0033-call-map.md)) |
@@ -341,6 +341,8 @@ the gateways stay the authority: the agent adds checks and never removes one.
   log.
 - The line of a fixed Splunk search tells the model to use one day unless the question needs more, and to search again
   with more days when nothing is found (2026-12-22). The only number shown was the longest window, which invited a search of all of it. It is advice: code fills in nothing.
+- For a job that is named it says 7 days (accepted by the maintainer 2026-12-29). In a test with 30 invented failures one day often missed the run
+  asked about, the further searches used up the limit, and nothing showed how the job usually ends. A number of days in the question comes first.
 
 **Refused.** *A client that offers whatever a server lists:* a change of the server would widen the list. *SPL written
 by the model* (ADR-0015 D2). *Showing the model the site's list of data sets:* it turns a read by exact name into a
@@ -356,8 +358,10 @@ z/OS call of D2.
   A list longer than `TOOL_RESEARCH_LISTING_ROWS` (50) is cut and stated as `truncated`. It replaces D3's "member
   listing stays excluded".
 - **`job_status` and `jes_spool_read`** (proposed). Whether a job ended, and with which code, stands in its status and
-  log. A job is read only when its id, or its name and owner, stand in the question, an excerpt or a read of this turn.
-  A job id inside a read passes that check, and two short names are often ordinary words, so the bridge's own lists or
+  log. A job is read only when its id stands in the question, an excerpt or a read of this turn. Its name, and the owner if one is given,
+  must stand in the user's messages, a read of this turn or the site map. An excerpt gives a manual's example, and its lookup
+  answered that no such job was found, about a job nobody had asked for. This asks where a name comes from, not which it is.
+- **What guards the jobs.** A job id inside a read passes that check, and two short names are often ordinary words, so the bridge's own lists or
   the security product are the guard.
 - **`dataset_list`** (2026-12-24). Without it the planner could only guess whole names. While the security product
   decides, the first qualifier must stand in the question, an excerpt, an observation or a name that the site gives; the
@@ -410,14 +414,16 @@ take names from. A site has naming rules and system symbols; a model applies suc
   system does not define is not used there. A symbolic name in a text that was read is given to the planner as its exact
   name, unless the JCL sets that symbol itself.
 - **S27.** Code picks the entries that the question names; the file is never shown whole. A question that names no
-  system is about the one the user named last, else the default. With no default, or when the question seems to name a
+  system is about the one the user named last, else the default, and goes on to the libraries of the others when those of
+  that one were tried (2026-12-29). With no default, or when the question seems to name a
   system that the file does not have, no library is placed and the answer asks. Only the user's own messages decide. The answer says of
   which system it is, and why.
 - **S28.** The planner may name a kind of library in place of a data set, and code puts in the site's first library not
   yet tried. The same happens to a manual's own library name that neither the user nor a read gave. The answer states a
   replaced name. A full name in the question is read as asked.
-- **S29.** After a miss the planner is given the next library of the order, one name only. Every exact name of the map on
-  the turn's systems counts as named; nothing else is loosened.
+- **S29.** After a miss the planner is given the next library of the order, one name only; after the last one, in a question
+  that names no system, the first one of the next system. Every exact name of the map on the turn's systems counts as named;
+  nothing else is loosened.
 - **S30.** The answer gets the entries as the site's convention, never as a citation. A stored command reply comes with
   its age, or with the statement that its age is not known.
 
@@ -621,17 +627,30 @@ a correct-looking answer about the wrong system. ADR-0012 owns the connectors.
 
 - Code decides which systems a turn may read, from the user's words, groups and the site map. The planner picks among
   those with the argument `system`. An answer, an excerpt or a text that was read never adds one.
+- **A question that names no system** (2026-12-29) may be read on all systems of its user. Until then code chose the default
+  and kept to it: a thing on another system ended as not found, and a planner that named the right one was refused. Now code
+  chooses where a request without `system` goes: to the system that the user named last in the chat, else to the one that the
+  turn's own reads show, else to the default.
+- **What that one does not have** (2026-12-29). What it does not show, or gives no answer to, is looked for once on each
+  other connector, in the same step; an empty list is a miss too. After a refused logon there is no such look: systems may share the users of one
+  security product, which suspends a user after a few. A call map is made only where it is asked for: it is many reads.
+- Such looks belong to the call that missed: they count among the z/OS reads of a question, not among the planner's calls. They leave
+  half of the refused names to people (ADR-0012).
+- With a site map alone there is one connector and nothing to look on by itself. The planner is offered the libraries of the next
+  system instead.
+- A question that names a system is read there and nowhere else.
 - When no system is known, no z/OS read is made and the answer opens with one question to the user. The other sources go
   on.
 - A turn's limits count over all systems; reads in flight count for each connector, so one that hangs takes no slot of
   another.
 - Each z/OS name is written `SYSTEM:NAME`. A read that found nothing says that this holds for that system. The answer
-  says which system was read and why, unless the question named it.
+  says which system was read and why, unless the question named it, and on which systems nobody looked.
 - The qualification of D8 has no row for this. A site with several systems asks questions of its own first.
 
-*Refused:* asking in every turn that names no system (most sites have a default); reading on every system at once (more
-logons, and refused names that nobody asked about); a system's name in the tool's name (the list would grow with the
-site).
+*Refused:* asking in every turn that names no system (most sites have a default); reading on every system at once, before one
+has missed (more logons, and refused names that nobody asked about); leaving the look on the other systems to the planner (one more
+planning call for each, and a model that stops at the first miss); a system's name in the tool's name (the list would grow with
+the site).
 
 ### D4. Who asks, and what is recorded
 

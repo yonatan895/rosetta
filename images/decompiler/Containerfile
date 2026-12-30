@@ -1,0 +1,24 @@
+# The decompiler service (docs/decompiler.md): Ghidra without a window, our add-on for z/Architecture, the checker,
+# a Java runtime, and a small Python server in front of them. Nothing is fetched while it is built or while it runs.
+# Build it on the connected host only, from the root of the repository, with the two archives of images/decompiler/pins.txt
+# in one folder:
+#   docker build -f images/decompiler/Containerfile --build-context archives=FOLDER -t rosetta-decompiler .
+FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11 AS build
+USER root
+COPY images/decompiler/ /build/source/
+COPY src/rosetta/decompiler/ /build/package/rosetta/decompiler/
+RUN --mount=type=bind,from=archives,target=/archives \
+    python3 -B /build/source/build.py /archives /build/source /opt/decompiler
+
+FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11
+USER root
+COPY --from=build /opt/decompiler /opt/decompiler
+COPY src/rosetta/decompiler/ /app/src/rosetta/decompiler/
+ENV PYTHONPATH=/app/src \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+# Any user id of group 0 works; restricted-v2 assigns one. The file system is read-only, /tmp is a mount.
+USER 1000:0
+WORKDIR /tmp
+EXPOSE 8080
+CMD ["python3", "-m", "rosetta.decompiler.service"]

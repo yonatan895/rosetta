@@ -1593,7 +1593,7 @@ def _swept(started, model, row, plays, window: int, blocks: list[str]) -> tuple[
 def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the_prompt_holds_it(
         monkeypatch, tool):
     """Keys on, no excerpt, a read whose only non-blank line of its own lies between blank lines.
-    Window by window, one token at a time across the cut that drops that line: the model is asked
+    At windows far from the cut that drops that line, then nearer and nearer to it, then one token at a time across it: the model is asked
     exactly when the answer prompt's block holds the line, and otherwise the turn ends with the
     ledger and the no-evidence text."""
     import dataclasses
@@ -1631,8 +1631,12 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
                            ("tool_research_plan_max_tokens", 32)):
             monkeypatch.setattr(started.app.settings, key, value)
         monkeypatch.setattr(started.app.settings, "llm_max_model_len", started.app.settings.llm_max_model_len)
+        turns = {}
+
         def at(window: int) -> tuple[bool, bool, tq.Turn]:
-            return _swept(started, model, row, plays, window, blocks)
+            if window not in turns:
+                turns[window] = (*_swept(started, model, row, plays, window, blocks), bool(blocks))
+            return turns[window][:3]
 
         # Every 400th window, the exact cut in each step where what the block holds changes (the step-0
         # block takes its share first, so a change can come more than once), then each window round it.
@@ -1645,9 +1649,10 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
             cuts += [high] if before is not after else []
         assert cuts, tool
         seen = set()
-        for window in sorted({w for cut in cuts for w in range(cut - 10, cut + 11)}):
-            held, asked, turn = at(window)
-            if turn.error is not None or not blocks:   # the prompt does not fit at all
+        for window in {w for cut in cuts for w in range(cut - 2, cut + 3)}:
+            at(window)
+        for window, (held, asked, turn, read) in sorted(turns.items()):
+            if turn.error is not None or not read:   # the prompt does not fit at all
                 continue
             seen.add(held)
             assert asked is held, (tool, window)

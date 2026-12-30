@@ -22,7 +22,7 @@ ROOM_BYTES: Final = 2000  # of the result, at most; also at most a quarter of it
 _LINE_CHARS: Final = 400  # no message that is read here is longer
 
 # Fixed lines and words of a result (PROPOSED 2026-12-27).
-STEPS_LINE = "How the steps of job {job} ended, from the messages of z/OS in this file, in their order. Steps found: {n}{unsure}."
+STEPS_LINE = "How the steps of job {job} ended, listed by Rosetta from the messages of z/OS in this file, in their order. Steps found: {n}{unsure}."
 UNSURE = ", of these not certain: {n}"
 NAMELESS = "a step without a name"
 NAME_NOT_SHOWN = "a step whose name cannot be shown here"
@@ -41,10 +41,11 @@ NOT_CERTAIN_LINE = "Not certain: z/OS does not confirm there that the step was o
 NOT_LISTED_LINE = "Steps not listed here for lack of room: {what}."
 KINDS: Final = ("{n} with an abend or an end that is not clear", "{n} with another return code than 0000", "{n} not executed",
                 "{n} with return code 0000")
+# Of a file that tells every step, and how each ended from the last failure on: an answer that says "all later steps were skipped" is often wrong.
+BEHIND_LINE = "After {step}, the last step that ended otherwise than with 0000: {ran} ran and ended with 0000{names}, {left} not executed."
 REPLACED_LINE = "Lines on a step's end that are not listed, because a later line tells the end of a step of that name: {n}."
 JOB_LINE = "The job: {words} ({id})."
-JOB_LOG_LINE = ("z/OS itself writes return codes, and which steps were not executed, to JESYSMSG; "
-                "a table that an exit wrote here is not read.")
+JOB_LOG_LINE = "These lines tell abends. The messages on return codes, and on steps that were not executed, are in JESYSMSG."
 RUNS_LINE = "The job was started {n} times in this file."
 RUNS_LISTED = " The steps of every start are listed."  # not in the job log, which tells abends only
 FILES_LINE = "The job has {n} files {dd}. Only this one was read."
@@ -84,9 +85,12 @@ class _End(NamedTuple):
     how: str
     certain: bool = True
 
+    @property
+    def shown(self) -> str:
+        return ".".join(self.names) or NAMELESS if _are_names(self.names) else NAME_NOT_SHOWN
+
     def __str__(self) -> str:
-        shown = ".".join(self.names) or NAMELESS if _are_names(self.names) else NAME_NOT_SHOWN
-        return f"{shown}: {self.how if self.certain else NOT_CERTAIN.format(end=self.how)}"
+        return f"{self.shown}: {self.how if self.certain else NOT_CERTAIN.format(end=self.how)}"
 
 
 class StepEnds:
@@ -244,6 +248,13 @@ class StepEnds:
         if not self._known and not self._ends:
             return []
         said = [JOB_LINE.format(words=words, id=number) for number, words in self._of_job.items()]
+        if self._dd != JOB_LOG and self._whole and self._job_ended and self._starts < 2 and all(end.certain for end in self._ends):
+            last = max((at for at, end in enumerate(self._ends) if end.kind < 2), default=len(self._ends))
+            behind = self._ends[last + 1:] if last < len(self._ends) and self._ends[last].how not in (NO_WORD, NO_END) else []
+            ran = [end.shown for end in behind if end.kind == 3]
+            if behind:
+                said.append(BEHIND_LINE.format(step=self._ends[last].shown, ran=len(ran), left=len(behind) - len(ran),
+                                               names=f" ({', '.join(ran)})" if 0 < len(ran) <= 8 else ""))
         if self._replaced:
             said.append(REPLACED_LINE.format(n=self._replaced))
         if self._dd == JOB_LOG and not any(end.kind in (1, 3) for end in self._ends):

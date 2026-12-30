@@ -25,6 +25,7 @@ from tests.helpers_helm import (
     env_map,
     ingest_env_map,
     merge_values,
+    parsed,
     refusals,
     run,
     run_new_job_only,
@@ -2859,6 +2860,32 @@ def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, mon
     assert config.name_forms.dataset.auto and config.name_forms.member.auto
 
 
+def test_the_decompiler_takes_calls_of_the_connectors_alone_and_has_no_way_out(zos_chart):
+    chosen = {"enabled": True, "secretName": "decompiler", "profile": {"digest": "ab" * 32, "content": "{}\n"}}
+    docs = _zos(zos_chart, {"programReader": True}, decompiler=chosen)
+    policy = docs["NetworkPolicy", "rag-decompiler"]["spec"]
+    assert policy == {
+        "podSelector": {"matchLabels": {"app": "rag-decompiler"}}, "policyTypes": ["Ingress", "Egress"], "egress": [],
+        "ingress": [{"from": [{"podSelector": {"matchLabels": {"app": "rag-mcp-ftp"}}}], "ports": [{"protocol": "TCP", "port": 8080}]}]}
+    pod = docs["Deployment", "rag-decompiler"]["spec"]["template"]["spec"]
+    (service,), (prepare,) = pod["containers"], pod["initContainers"]
+    for one in (service, prepare):
+        assert one["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
+        assert one["resources"]["limits"]["memory"] == "3Gi"
+        assert {"name": "DECOMPILER_PROFILE_DIGEST", "value": "ab" * 32} in one["env"]
+    assert pod["automountServiceAccountToken"] is False and pod["securityContext"]["runAsNonRoot"] is True
+    volumes = {one["name"]: one for one in pod["volumes"]}
+    assert volumes["token"]["secret"] == {"secretName": "decompiler", "items": [{"key": "decompiler-token", "path": "token"}]}
+    assert volumes["tmp"]["emptyDir"] == {"sizeLimit": "1Gi"}
+    assert {one["name"]: one.get("readOnly", False) for one in service["volumeMounts"]} == {"token": True, "tmp": False, "profile": True}
+    assert "token" not in [one["name"] for one in prepare["volumeMounts"]]
+    assert docs["ConfigMap", "rag-decompiler"]["data"] == {"profile.json": "{}\n"}
+    for zos, given, said in (({}, chosen, "a connector with programReader"), ({"programReader": True}, {**chosen, "secretName": "zos-bridge"}, "a Secret of its own"),
+                             ({"programReader": True}, {**chosen, "profile": {"digest": "ab" * 32}}, "digest and content together")):
+        r = _helm_template_with_values(merge_values(base_values(), _zos_values(zos, decompiler=given)), chart=zos_chart)
+        assert r.returncode != 0 and said in r.stderr
+
+
 def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart, monkeypatch):
     """The operator's word takes the place of every list: the bridge starts with no list for either
     kind and all its tools, and the agent is told the same."""
@@ -3095,7 +3122,7 @@ def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos
         assert r.returncode != 0 and refusal in r.stderr
         return
     assert r.returncode == 0, r.stderr
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d}
+    docs = parsed(r.stdout)
     assert _cross_namespace_peers(docs) == []
     assert ("ServiceMonitor", "rag-agent") not in docs
 
@@ -3430,8 +3457,8 @@ def _render_misses(chart, table: dict[str, str]) -> list[str]:
                 misses.append(f"chart: {tool} is refused otherwise ({refusal[:48]})")
         if closing is not None:
             r = _helm_template_with_values(merge_values(merge_values(base_values(), closing(tool)), _METRICS_ON), chart=chart)
-            docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d} if not r.returncode else {}
-            policy = yaml.safe_dump(docs.get(("NetworkPolicy", "rag-agent-ingress"), "monitoring"))
+            docs = parsed(r.stdout) if not r.returncode else {}
+            policy = json.dumps(docs.get(("NetworkPolicy", "rag-agent-ingress"), "monitoring"))
             if r.returncode or ("ServiceMonitor", "rag-agent") in docs or "monitoring" in policy:
                 misses.append(f"chart: {tool} listed leaves the agent's monitoring path open")
     return misses
@@ -3439,8 +3466,7 @@ def _render_misses(chart, table: dict[str, str]) -> list[str]:
 
 def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monitoring_path(owui_chart):
     """The chart's source guards, its paced-check rule and the monitoring path follow every tool
-    of the agent's table (eight renders: a refusal each and one monitored render per gateway
-    tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
+    of the agent's table (a render for each refusal and one monitored render per gateway tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
     from rosetta.tool_names import SOURCES
 
     assert _render_misses(owui_chart, dict(SOURCES)) == []
@@ -3480,7 +3506,7 @@ def test_splunk_search_makes_the_agent_the_gateways_one_caller(owui_chart, monke
     use = {k: SPLUNK_SMF30[k] for k in ("index", "sourcetype", "retention_days", "job")} | {
         "dataset": "D1", "record_type": "T1", "system": "s.SID"}
     vsam = {**use, "opened": "s.OK", "opened_value": "OK"}
-    sources = {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}, "smf14_15": use, "smf62_64": vsam}
+    sources = {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8", "system": "s.SID"}, "smf14_15": use, "smf62_64": vsam}
     on = _splunk(owui_chart, splunk_tool={"secretName": "rag-tools-splunk", "smf": sources})
     off = _splunk(owui_chart, {"enabled": False})
     assert set(on) - set(off) == SPLUNK_KEYS
@@ -3835,11 +3861,13 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_path, monkeypatch, switches):
     """The rendered pod environment, each serving integration on alone and all together (trace
     export is the base values' OpenObserve): the night's configuration loads, its own agent
-    process (a real Settings in a child of the module's own launcher) reports the expected
-    start-up list, and the night ends ran / rehearsed. The expected list is the same whether it
-    is derived from the CronJob's environment or the serving Deployment's."""
+    reports the expected start-up list, and the night ends ran / rehearsed. With all together the
+    agent is a process of the module's own launcher; with one alone it is a real Settings here, from
+    the environment the launcher would give that process. The expected list is the same whether it is
+    derived from the CronJob's environment or the serving Deployment's."""
     import sys
 
+    from rosetta.config import Settings
     from rosetta.eval import site_night as sn
 
     values = {"siteEval": {"enabled": True}}
@@ -3879,6 +3907,19 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
     class Agents(sn.SiteAgents):
         def __init__(self, pod_env, tmp):
             super().__init__(pod_env, tmp, start_s=60, argv=[sys.executable, "-c", _CHILD_AGENT])
+
+        def start(self, run, arm=(), route="answer"):
+            if len(switches) > 1:
+                return super().start(run, arm, route)
+            with sn._environ(sn.arm_env(self._env, arm)):
+                return Here(Settings().away_from_default())
+
+    class Here(sn.SiteAgent):
+        def __init__(self, settings):
+            self.settings = tuple(settings)
+
+        def stop(self):
+            pass
 
     monkeypatch.setattr(sn, "SiteIdentity", Identity)
     monkeypatch.setattr(sn, "SiteGenerator", Generator)
@@ -4334,6 +4375,8 @@ REFUSED = {
          {"zosRead.enabledTools": ["dataset_read", "job_status"]}),  # the word opens its own kind only
     ],
     "z/OS reads off beside its tool": [
+        (("decompiler.enabled needs zosRead.enabled", "decompiler.enabled needs decompiler.secretName, a Secret of its own", "decompiler.profile needs digest and content"),
+         {"decompiler": {"enabled": True, "secretName": "zos-bridge", "profile": {"digest": "ab" * 32}}}),
         ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true",
          {"zosRead.enabled": False}),
         ("toolResearch.tools lists a tool without toolResearch.auditKey.secretName while zosRead.enabled=false", {"toolResearch.auditKey.secretName": ""}),
@@ -4521,6 +4564,7 @@ SHIPPED_EMPTY = {
     "toolResearch": "tools pipeSecret.secretName auditKey.secretName splunk.secretName splunk.smf gitlab.secretName",
     "groupStatement": "secretName",
     "goals": "secretName model",
+    "decompiler": "secretName profile.digest profile.content",
     "ingest": "corpusPVC peerUrls retireDocs generations.args contextLlmBaseUrl contextLlmModel",
     "pullSecret": "name",
 }

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pymupdf
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from rosetta.ingest.identity import (
@@ -27,6 +27,7 @@ from rosetta.ingest.identity import (
 )
 from tests.helpers_builder import inline_parse  # noqa: F401 — fixture
 from tests.helpers_logging import stderr_actions as _stderr_actions
+from tests.helpers_redaction_props import property_settings
 
 pytestmark = pytest.mark.usefixtures("inline_parse")
 
@@ -75,9 +76,8 @@ def test_label_normalization_and_revision_key_identity():
     assert corpus_relpath("/mnt/secret/other.pdf", Path("/mnt/a/corpus")) == "other.pdf"
 
 
-# derandomize: the examples are a pure function of the test; database=None: nothing written
-# into the tree; deadline=None: pure string functions bounded by the example count.
-_PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
+# No deadline: pure string functions, their cost is bounded by the example count.
+_PROPERTY = property_settings(200, None)
 
 
 @_PROPERTY

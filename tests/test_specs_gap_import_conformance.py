@@ -37,31 +37,17 @@ EDIT = "docs/release-notes.md"  # the file the operator edits
 RESET, REBUILD = 3, 20
 STASH = "R: stash the unfinished import's changes"
 ABORT = "R: abort the pick"
-# The crash points by script phase, so that unit shards share them out: (reset points, first and last rebuild
-# point, ((crash label, first step of the rerun, forbidden step), ...)).
-CRASHES: dict[str, tuple[int, int, int, tuple[tuple[str, str, str | None], ...]]] = {
-    "reset-branch-and-set-aside": (RESET, 1, 6, (("R: stage the ledger cut to its title", STASH, None),)),
-    "merge-and-picks": (0, 7, 13, (("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),)),
-    "ledger-proof-and-marker": (0, 14, REBUILD, (("R: cherry-pick patch 2 stops (empty)", ABORT, None),
-                                                 ("R: stage the re-applied sections", STASH, None))),
-}
-assert [n for _, first, end, _ in CRASHES.values() for n in range(first, end + 1)] == list(range(1, REBUILD + 1))
+# (crash label, first step of the rerun, forbidden step): a conflicted pick and a staged ledger are stashed on the
+# rerun (the stash also ends the pick); an empty pick leaves nothing to stash and is aborted.
+OWN_STATE = (("R: stage the ledger cut to its title", STASH, None),
+             ("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),
+             ("R: cherry-pick patch 2 stops (empty)", ABORT, None),
+             ("R: stage the re-applied sections", STASH, None))
 
 
 @pytest.fixture(scope="module")
 def base_world(tmp_path_factory):
     return Recorded(tmp_path_factory.mktemp("base") / "w")
-
-
-@pytest.fixture(scope="module")
-def ready_world(tmp_path_factory, base_world):
-    """One IMPORT READY world with `$R` removed, cloned by each crash slice."""
-    r = base_world.clone(tmp_path_factory.mktemp("ready") / "w")
-    assert last(r.run()) == f"IMPORT READY {r.sha}"
-    assert r.c.converged()
-    shutil.rmtree(r.w.releases / r.sha)
-    r.rec.environment("the operator removes $R")
-    return r
 
 
 class Recorded:
@@ -137,27 +123,29 @@ def test_an_import_with_every_fate_conforms(tmp_path, base_world):
     assert r.c.converged()
 
 
-@pytest.mark.parametrize("phase", CRASHES)
-def test_a_crash_after_every_write_then_an_ordinary_rerun_conforms(tmp_path, ready_world, phase):
+def test_a_crash_after_every_write_then_an_ordinary_rerun_conforms(tmp_path, base_world):
     """From IMPORT READY with `$R` removed (a full rebuild), a run is killed right after one of its writes. The
     next starts from what that one left, resets it and is killed one write later. The last is an ordinary rerun:
-    it writes nothing more than the points below, and ends with the very commits of the uninterrupted import."""
-    reset, first, end, checks = CRASHES[phase]
-    r = ready_world.clone(tmp_path / "w")
-    for at, on in [(1, "")] * reset + [(n, "from mkdir") for n in range(first, end + 1)]:
+    it writes nothing more than the points below, and ends with the very commits of the uninterrupted import.
+    About 5 s: 25 runs of the real script."""
+    r = base_world.clone(tmp_path / "w")
+    assert last(r.run()) == f"IMPORT READY {r.sha}"
+    assert r.c.converged()
+    straight = r.w.refs(r.w.fork)
+    shutil.rmtree(r.w.releases / r.sha)
+    r.rec.environment("the operator removes $R")
+
+    for at, on in [(1, "")] * RESET + [(n, "from mkdir") for n in range(1, REBUILD + 1)]:
         assert r.run(crash_at=at, crash_on=on).returncode < 0, r.labels()
         assert r.c.trace[-1] == "R crash"
     done = r.run(crash_at=REBUILD + 1, crash_on="from mkdir")
     assert done.returncode == 0 and last(done) == f"IMPORT READY {r.sha}" and r.c.converged(), r.labels()
-    assert r.w.refs(r.w.fork, stash=False) == ready_world.w.refs(ready_world.w.fork)
+    assert r.w.refs(r.w.fork, stash=False) == straight
     assert r.w.git(r.w.fork, "status", "--porcelain") == ""
     # Every rerun rebuilds from one stored state, whatever the killed run left: only the stash may differ.
     assert len({tuple(line for line in raw.lines if "stash" not in line) for raw in parse(r.rec.log.read_text())
                 if raw.what == "mkdir"}) == 1
-    # The script's own state left by a crash: a conflicted pick and a staged
-    # ledger are stashed on the rerun (the stash also ends the pick); an empty
-    # pick leaves nothing to stash and is aborted.
-    for label, answer, forbidden in checks:
+    for label, answer, forbidden in OWN_STATE:
         steps = next_run(r.c.trace, label)
         assert steps[0] == answer
         if forbidden is not None:

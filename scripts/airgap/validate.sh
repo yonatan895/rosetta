@@ -113,6 +113,11 @@ if [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
     echo "    Open WebUI pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
 fi
 
+if [ "$DECOMPILER_ENABLED" = "true" ]; then
+    require_decompiler_image
+    echo "    Decompiler image: rosetta-decompiler:$_dc_tag${MANIFEST:+, as the packed bundle names it}"
+fi
+
 require_qdrant_values_file
 select_qdrant_chart
 echo "    Vendored chart: $CHART"

@@ -61,7 +61,7 @@ def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "memb
         kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(asked.tool, live_state.ZosObservation)
         target = asked.shown
         found = target in there
-        return kind(target=target, outcome="complete" if found else "unavailable",
+        return kind(target=target, outcome="complete" if found else "not_found",
                     code=None if found else "not_readable", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
 
     async def search(query, step):
@@ -187,9 +187,10 @@ def test_a_manuals_library_and_a_kind_are_read_from_the_sites_first_library(aske
 @pytest.mark.parametrize("query", ["Read SYS1.PARMLIB(PROG00)", "is sys1.parmlib(prog00) used?",
                                    "show prog00 of sys1.parmlib on SYSB"])
 def test_a_full_name_the_user_wrote_is_what_is_read_however_the_model_asks(query, asked):
-    sent, ledger, _ = _run(query, asked, there={"SYS1.PARMLIB(PROG00)": "APF"})
+    sent, ledger, prompts = _run(query, asked, there={"SYS1.PARMLIB(PROG00)": "APF"})
     assert sent == ["SYS1.PARMLIB(PROG00)"]
     assert "in place of" not in ledger.text() and "of system" not in ledger.text()
+    assert not any("System SYST" in prompt for prompt in prompts)  # a library that every system lists is not one of theirs
 
 
 def test_after_a_miss_of_the_users_own_name_another_library_is_read_only_by_its_name():
@@ -330,6 +331,29 @@ def test_after_a_miss_the_next_library_is_named_and_each_is_tried_once_in_order(
     assert ledger.site.moved == tuple(("SYS1.PARMLIB(PROG00)", name) for name in sent[:2])
 
 
+_SYSA = [f"{name}(PROG07)" for name in ("OPS.SYSA.PARMLIB", "OPS.PROD.PARMLIB", "SYS1.PARMLIB")]
+
+
+_TO_SYSB = "The query names none of the site's systems, so look on SYSB next: OPS.SYSB.PARMLIB(PROG07)."
+
+
+@pytest.mark.parametrize(("on", "asks", "there", "sent", "says"), [
+    # One kind, asked for again and again: the first system's libraries in their order, then the next systems' own.
+    ("", ["PARMLIB(PROG07)"] * 6, "OPS.TEST.PARMLIB(PROG07)",
+     [*_SYSA, "OPS.SYSB.PARMLIB(PROG07)", "OPS.SYST.PARMLIB(PROG07)", "OPS.TEST.PARMLIB(PROG07)"], ""),
+    ("", ["PARMLIB(PROG07)"] * 3, "", _SYSA, "Not looked for on SYSB and SYST: PARMLIB(PROG07). Name the system to have it read there."),
+    # A library of another system, named in full, is that one. A question that names its system stays there.
+    ("", ["OPS.SYST.PARMLIB(PROG07)"], "OPS.SYST.PARMLIB(PROG07)", ["OPS.SYST.PARMLIB(PROG07)"], ""),
+    (" on SYSA", ["PARMLIB(PROG07)"] * 4, "OPS.SYSB.PARMLIB(PROG07)", _SYSA, ""),
+], ids=["in-turn", "left", "named-in-full", "system-named"])
+def test_a_question_that_names_no_system_goes_on_to_the_other_systems_libraries(on, asks, there, sent, says):
+    made, ledger, prompts = _run(f"prog07 from parmlib{on}", *asks, there={there: "APF"}, settings=_settings(
+        tool_research_max_zos_calls=len(asks) + 1, tool_research_max_steps=len(asks) + 1))
+    statement = ledger.text() or ""
+    assert made == sent and says in statement and ("Not looked for on" in statement) is bool(says)
+    assert any(_TO_SYSB in prompt for prompt in prompts) is (not on and len(asks) > 2)
+
+
 def test_what_fits_beyond_the_shown_systems_and_kinds_is_counted_and_said():
     """In the planning prompt and in what the answer is given; nothing is said while all of it is shown."""
     kinds = {f"kind{n}": {"purpose": "x", "libraries": [f"OPS.&SYSNAME..KIND{n}"]} for n in range(8)}
@@ -372,16 +396,19 @@ def test_a_library_the_map_gives_counts_as_named_and_nothing_else_does():
     assert [reason for _, reason in ledger.refused] == ["invalid_arguments"]
 
 
-@pytest.mark.parametrize(("query", "data", "says"), [
+_WHICH = "Which z/OS system do you mean? Name one of: SYSA, SYSB, SYST. No z/OS system was read for this answer."
+
+
+@pytest.mark.parametrize(("query", "data", "says", "opening"), [
     ("prog00 from parmlib", {key: value for key, value in EXAMPLE.items() if key != "default_system"},
-     "The query names no system, and the site states no default."),
-    ("prog00 from parmlib on SYSQ", EXAMPLE, "a system that the site's file does not have"),
-    ("is prog00 in parmlib of SYSA and SYSB the same?", EXAMPLE, "System SYSB (also PRODB):"),
+     "The query names no system, and the site states no default.", _WHICH),
+    ("prog00 from parmlib on SYSQ", EXAMPLE, "a system that the site's file does not have", _WHICH),
+    ("is prog00 in parmlib of SYSA and SYSB the same?", EXAMPLE, "System SYSB (also PRODB):", ""),
 ])
-def test_without_one_clear_system_no_library_is_guessed(query, data, says):
+def test_without_one_clear_system_no_library_is_guessed_and_the_answer_asks_which(query, data, says, opening):
     sent, ledger, prompts = _run(query, "SYS1.PARMLIB(PROG00)", settings=_settings(data))
     assert sent == [] and says in prompts[0] and "more than one system or none is meant" in prompts[1]
-    assert ledger.site is not None
+    assert ledger.site is not None and ledger.opening == opening and (ledger.text() or "").startswith(opening)
 
 
 def test_symbols_in_what_was_read_are_filled_in_for_the_system_of_the_read():
@@ -445,6 +472,10 @@ def test_the_check_stops_before_it_uses_up_what_the_chats_share():
     names = [name for _, name in site_map_check.places(site)]
     assert len(said) == len(names) == len(set(names)) == 18
     assert not any(name in line for name in names for line in said)
+    said.clear()
+    # A migrated library is a fact about this library and no refused name: the run goes on.
+    assert site_map_check.check(site, lambda name: "not_online" if name in names[:3] else None, say=said.append) == 1
+    assert [line.split()[0] for line in said] == ["NOT"] * 3 + ["OK"] * 15
 
 
 class _ManualsDefault:

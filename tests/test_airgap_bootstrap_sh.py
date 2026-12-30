@@ -3,6 +3,7 @@
 How the script reads MANIFEST.txt and SHA256SUMS is compared with the release reader in
 tests/test_airgap_release_facts.py."""
 
+import functools
 import os
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ from tests.helpers_task_artifact import (
 WORKSPACE = "operator workspace"
 
 
+@functools.cache
 def _small_task():
     """What task_members() and task_manifest() give, for a Task archive of a few bytes with its own pin:
     unpacking and hashing the real one (52 MB) is most of a bootstrap run."""
@@ -91,6 +93,7 @@ def _signed_bundle(tmp_path, task, task_lines, fill=None):
         f"app-ingest-{head}.tar": b"mock-ingest",
         f"app-agent-{head}.tar": b"mock-agent",
         "openwebui-image.tar": b"mock-openwebui",
+        "decompiler-image.tar": b"mock-decompiler",
         "MANIFEST.txt": f"sha: {head}\n{task_lines}origin: upstream\n".encode(),
         **task,
         "PACKING_RECORD.txt": b"record\n",
@@ -167,7 +170,9 @@ def _refused(bundle, needle, env=None, *, cloned=False):
 
 @pytest.mark.parametrize(("tamper", "needle"), [
     (lambda bundle: (bundle / "SHA256SUMS").unlink(), "FAIL: SHA256SUMS not found in current directory"),
-    (lambda bundle: (bundle / "qdrant-image.tar").write_bytes(b"corrupt"), "qdrant-image.tar: FAILED"),
+    (lambda bundle: [(bundle / name).write_bytes(b"") for name in ("sbom.json", "qdrant-image.tar")],
+     "FAIL: empty or damaged: qdrant-image.tar sbom.json. Transfer each again. If your registry holds the image already, you may"
+     + " delete qdrant-image.tar instead: "),
     (lambda bundle: (bundle / "SHA256SUMS").write_text(
         (bundle / "SHA256SUMS").read_text() + "0" * 64 + "  injected\n"),
      "FAIL: SHA256SUMS signature verification failed"),
@@ -175,6 +180,40 @@ def _refused(bundle, needle, env=None, *, cloned=False):
 def test_bootstrap_refuses_a_damaged_or_untrusted_bundle(bundle, tamper, needle):
     tamper(bundle)
     _refused(bundle, needle)
+
+
+def test_bootstrap_takes_a_bundle_without_platform_images_and_names_them(bundle):
+    """An image that is in the registry already need not travel; load asks the registry. No other file may be missing,
+    and a file of an earlier packing stays in dist/ only when it is the signed one."""
+    app = next(bundle.glob("app-agent-*.tar"))
+    # All that is wrong in one refusal, since each round can be another transfer.
+    gone = [bundle / "repo.bundle", app]
+    for path in gone:
+        path.rename(bundle.parent / path.name)
+    cut = bundle / "sbom.json"
+    whole = cut.read_bytes()
+    cut.write_bytes(whole[:-1])
+    said = _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only these files may be left out, ").stderr
+    assert "). empty or damaged: sbom.json. Transfer each again." in said and said.count("FAIL") == 1
+    cut.write_bytes(whole)
+    gone.append(bundle / "qdrant-image.tar")
+    gone[-1].rename(bundle.parent / gone[-1].name)
+    said = _refused(bundle, f"FAIL: not in this directory: repo.bundle {app.name} (only ").stdout
+    assert "    qdrant-image.tar is not in this bundle: airgap:load goes on only when your registry holds exactly the signed" in said
+    for path in gone:
+        (bundle.parent / path.name).rename(path)
+    signed = {path.name: path.read_bytes() for path in bundle.glob("*-image.tar")}
+    assert len(signed) == 5
+    for name in signed:
+        (bundle / name).unlink()
+    said = _accepted(bundle).stdout
+    assert [name for name in signed if f"    {name} is not in this bundle" not in said] == []
+    dist = bundle / WORKSPACE / "dist"
+    assert not list(dist.glob("*-image.tar")) and (dist / app.name).read_bytes() == app.read_bytes()
+    (dist / "qdrant-image.tar").write_bytes(signed["qdrant-image.tar"])
+    (dist / "otelcol-image.tar").write_bytes(b"of an earlier packing")
+    _accepted(bundle)
+    assert [path.name for path in dist.glob("*-image.tar")] == ["qdrant-image.tar"]
 
 
 # --- the workflow steps that hand a bundle over -------------------------------------------------
@@ -214,47 +253,46 @@ def _release_tree(source):
                     *MODEL_CONFIG_FILES)
 
 
-def _handoff(tmp_path, task, chosen):
-    """The acceptance job's step up to the operator's airgap.env, then what `chosen` takes of the rest: the step
-    runs the whole pipeline twice, and each run takes over 2 s. Returns what it printed and the values file."""
+def test_signed_handoff_executes_workflow_with_shipped_model_modes(tmp_path):
+    """The acceptance job's step on a signed bundle with the real Task: the pipeline by its script for the shared
+    gateway, then through Task with direct endpoints and a pull secret. The line that validates is only looked up:
+    the pipeline's first stage is the same check. Every other stage runs once: the first pipeline leaves the load and
+    the smoke test out, the second one the ingest; both validate."""
     import yaml
 
-    gapbox, sha = _gapbox(_signed_bundle(tmp_path, *task, _release_tree))
-    tools = tmp_path / "tools"
+    gapbox, sha = _gapbox(_signed_bundle(tmp_path, task_members(), task_manifest(), _release_tree))
+    checkout, tools = gapbox / "qdrant-pdf-rag", tmp_path / "tools"
     (tools / "bin").mkdir(parents=True)
     for name in ("skopeo", "kubectl", "oc"):
         write_stub(tools / "bin" / name, "#!/bin/sh\nexit 0\n")
     install_rendering_helm(tools)
     command = _workflow_step("airgap-acceptance", "Black-box handoff")["run"]
     bootstrap, pipelines = command.split("AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:validate\n")
-    result = _run_step(bootstrap + chosen(*pipelines.split("# Second PULL_SECRET branch")), tmp_path, SHA=sha, IMAGE_SHA=sha,
-                       PATH=f"{tools / 'bin'}:{os.environ['PATH']}", OPENWEBUI_ENABLED="false")  # default-on (ADR-0008)
+    gateway, direct = pipelines.split("# Second PULL_SECRET branch")
+
+    def without(*stages):
+        return "git checkout -q -- scripts\n" + "".join(f": > scripts/airgap/{stage}.sh\n" for stage in stages)
+
+    result = _run_step(
+        f"{bootstrap}sh scripts/tools/run-task.sh airgap:validate --summary\n"
+        f"{without('load', 'smoke')}{gateway}\ncp dist/rosetta-release-values.yaml ../gateway.yaml\n"
+        f"{without('ingest')}#{direct}",
+        tmp_path, SHA=sha, IMAGE_SHA=sha,
+        PATH=f"{tools / 'bin'}:{os.environ['PATH']}", OPENWEBUI_ENABLED="false")  # default-on (ADR-0008)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PIPELINE DRY-RUN COMPLETE") == 1
-    checkout = gapbox / "qdrant-pdf-rag"
+    assert result.stdout.count("PIPELINE DRY-RUN COMPLETE") == 2
+    assert "EMBED_BASE_URL:    http://gateway:4000/v1" in result.stdout
+    assert "EMBED_BASE_URL:    http://vllm:8000/v1" in result.stdout
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() == sha
     assert (checkout / "dist/MANIFEST.txt").read_text().startswith(f"sha: {sha}\n")
-    return result.stdout, yaml.safe_load((checkout / "dist/rosetta-release-values.yaml").read_text())
-
-
-def test_signed_handoff_executes_workflow_with_shipped_model_modes(tmp_path):
-    """Through Task, with direct endpoints and a pull secret. The line that validates is only looked up:
-    the pipeline's first stage is the same check."""
-    printed, values = _handoff(
-        tmp_path, (task_members(), task_manifest()),
-        lambda first, second: "sh scripts/tools/run-task.sh airgap:validate --summary\n#" + second)
-    assert "EMBED_BASE_URL:    http://vllm:8000/v1" in printed
+    values = yaml.safe_load((gapbox / "gateway.yaml").read_text())
+    assert values["models"]["reasoning"]["model"] == "code"
+    assert values["models"]["embedding"]["baseUrl"] == "http://gateway:4000/v1"
+    assert values["pullSecret"]["name"] == ""
+    values = yaml.safe_load((checkout / "dist/rosetta-release-values.yaml").read_text())
     assert values["models"]["reasoning"]["model"] == ""
     assert values["models"]["embedding"]["baseUrl"] == "http://vllm:8000/v1"
     assert values["pullSecret"]["name"] == "acceptance-pull"
-
-
-def test_signed_handoff_with_the_shared_gateway(tmp_path):
-    """By the pipeline script itself, as the step starts it first."""
-    printed, values = _handoff(tmp_path, _small_task(), lambda first, second: first)
-    assert "EMBED_BASE_URL:    http://gateway:4000/v1" in printed
-    assert values["models"]["reasoning"]["model"] == "code"
-    assert values["pullSecret"]["name"] == ""
 
 
 @pytest.mark.parametrize(("job", "step_name"), [

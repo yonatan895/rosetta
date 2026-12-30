@@ -6,6 +6,7 @@ service, child-pipeline and auto-cancel behavior.
 """
 import ast
 import copy
+import functools
 import hashlib
 import importlib.util
 import json
@@ -42,8 +43,11 @@ from tests import ci_shard
 from tests.helpers_posix_shells import fork_window_proofs, posix_shells
 
 ROOT = Path(__file__).resolve().parents[1]
-GITLAB = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())
-GITHUB = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
+# With libyaml: the whole definition is written out again for each weakened form of it.
+safe_load = functools.partial(yaml.load, Loader=yaml.CSafeLoader)
+safe_dump = functools.partial(yaml.dump, Dumper=yaml.CSafeDumper)
+GITLAB = safe_load((ROOT / '.gitlab-ci.yml').read_text())
+GITHUB = safe_load((ROOT / '.github/workflows/ci.yml').read_text())
 REQUIRED_JOBS = {'hygiene', 'lint', 'test', 'hazards', 'sim', 'gate-l1', 'load', 'agent-probes'}
 SELECTION_JOBS = {'select', 'lanes'}
 # GitLab only: the first jobs of every pipeline but a child, and their one command each. What they
@@ -71,8 +75,11 @@ TIMEOUT_COUNTERPARTS = {'select': ('ci.yml', 'select'), 'hygiene': ('agent-conte
                         'lint': ('ci.yml', 'lint'), 'test': ('ci.yml', 'unit'), 'hazards': ('ci.yml', 'hazards'),
                         'sim': ('ci.yml', 'sim'), 'gate-l1': ('ci.yml', 'gate-l1'),
                         'load': ('load.yml', 'load'), 'agent-probes': ('agent-probes.yml', 'agent-probes')}
-WORKFLOWS = {'ci.yml': GITHUB, **{name: yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+WORKFLOWS = {'ci.yml': GITHUB, **{name: safe_load((ROOT / '.github/workflows' / name).read_text())
                                   for name in ('agent-context.yml', 'load.yml', 'agent-probes.yml')}}
+# GitHub's own forms, which no weakened GitLab definition changes.
+GITHUB_LOAD_TASK = safe_load((ROOT / 'taskfiles/quality.yml').read_text())['tasks']['load']['cmds'][-1]
+GITHUB_SIM = safe_dump(GITHUB['jobs']['sim'])
 # The gate rows the gap cannot produce (ADR-0009 section 6): Docker-driven peers, image build and Kind.
 NOT_RUN = {'ha', 'packaging'}
 # Job keys a service entry may carry: the GitLab 17.0 audit in docs/deploy.md lists no other.
@@ -411,7 +418,7 @@ ABOVE_FLOOR = ('CI_MERGE_REQUEST_DRAFT',)
 def pipeline_violations(doc):
     """Pipeline shape: which jobs run where, on which runner tag."""
     found = rule_shape_violations(doc)
-    text = yaml.safe_dump(doc)
+    text = safe_dump(doc)
     found += [f'{name} needs GitLab above the 17.0 floor' for name in ABOVE_FLOOR if name in text]
     for label, variables in GATE_SCENARIOS.items():
         run = pipeline(doc, variables)
@@ -608,7 +615,7 @@ def github_env(workflow, job, key):
 def hash_opt_in_violations(doc):
     """Hash embeddings are opted into exactly where the GitHub twin opts in, spelled as it spells it."""
     found = []
-    if 'ALLOW_HASH_MODE' in doc.get('variables', {}) or 'ALLOW_HASH_MODE' in yaml.safe_dump(doc.get('default', {})):
+    if 'ALLOW_HASH_MODE' in doc.get('variables', {}) or 'ALLOW_HASH_MODE' in safe_dump(doc.get('default', {})):
         found.append('ALLOW_HASH_MODE is set for every job')
     for name in jobs(doc):
         counterpart = TIMEOUT_COUNTERPARTS.get(name)
@@ -650,8 +657,7 @@ def service_violations(doc):
 def whole_run_violations(doc):
     """load and agent-probes pass only on their whole selection; the probes also on their named witnesses."""
     found = []
-    task = yaml.safe_load((ROOT / 'taskfiles/quality.yml').read_text())['tasks']['load']['cmds'][-1]
-    selections = {'load': selection_of(task), 'agent-probes': selection_of(pytest_line(jobs(doc)['agent-probes']))}
+    selections = {'load': selection_of(GITHUB_LOAD_TASK), 'agent-probes': selection_of(pytest_line(jobs(doc)['agent-probes']))}
     for name, selection in selections.items():
         options = gate_options(jobs(doc)[name])
         lane = next(lane for lane, job in LANE_JOBS.items() if job == name)
@@ -692,7 +698,7 @@ def load_violations(doc):
     if resolve(doc, 'load').get('variables', {}).get('QDRANT_SIM_URL') is None:
         found.append('load: no Qdrant service URL')
     # The tier reads its concurrency and duration knobs from the environment: GitHub sets none.
-    if 'LOAD_' in yaml.safe_dump({k: v for k, v in resolve(doc, 'load').items() if k != 'artifacts'}):
+    if 'LOAD_' in safe_dump({k: v for k, v in resolve(doc, 'load').items() if k != 'artifacts'}):
         found.append('load: a tier knob is set; GitHub runs the defaults')
     return found
 
@@ -841,9 +847,8 @@ def plugin_violations(doc):
     for scope, variables in scopes.items():
         for key in sorted(k for k in variables if k.startswith('PYTEST_')):
             found.append(f'{scope}: {key} is a job variable; no pytest option is set outside a script')
-    github_sim = yaml.safe_dump(GITHUB['jobs']['sim'])
-    gitlab_sim = yaml.safe_dump(resolve(doc, 'sim'))
-    if ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in github_sim) != ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in gitlab_sim):
+    gitlab_sim = safe_dump(resolve(doc, 'sim'))
+    if ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in GITHUB_SIM) != ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in gitlab_sim):
         found.append('sim: plugin loading differs from the GitHub sim job')
     return found
 
@@ -1860,7 +1865,7 @@ def run_select(tmp_path, commits, shell='bash', inputs=SELECT_INPUTS):
     env.pop('GITHUB_OUTPUT', None)
     proc = shell_run(tmp_path, shell, '\n'.join(lines(GITLAB['select'])), env, work)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    config = yaml.safe_load((work / 'lanes.yml').read_text())
+    config = safe_load((work / 'lanes.yml').read_text())
     return pipeline(child_doc(GITLAB, config), CHILD), proc.stdout
 
 

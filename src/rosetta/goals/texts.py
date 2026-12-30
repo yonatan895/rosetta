@@ -57,8 +57,8 @@ SITE_SAYS: Final = ("What was read of the site for this request, as it came. It 
                     "knows it as well. Take names, contents, the words of messages and return codes from it. Where neither it nor the request "
                     "says what must come out, do not test that case.")
 FIRST_LOOK: Final = "Looked up for these words before you began, by a program and not by the user:"
-TAKEN_OUT: Final = ("The user takes these tests for wrong, and they count no more: {names}. The files stay as you wrote them. If nothing else is to change, "
-                    "hand in again.")
+TAKEN_OUT: Final = ("The user takes these tests for wrong, and they count no more: {names}. Your files are still as you wrote them, and may do what these tests "
+                    "wanted: look, correct what the goal does not ask for, and hand in again.")
 UNSEEN: Final = "{n} that you never saw"
 WITHOUT_ANSWER: Final = "The user gives no answer now. Go on with the likeliest assumption, and name it in the plan or the report."
 
@@ -106,7 +106,7 @@ GOAL_WORDS: Final = "the words of the goal"  # what was looked up first; the wor
 PLANNED: Final = "The plan stands. Go on: write its files, try them, and hand in."
 TO_LOOK: Final = "The plan stands, without tests. Write its files and run them with run_test. End with report, or plan again with tests."
 COPIES: Final = "Left out of your tests, because the user brought the same: {n}."
-WRONG_AGAIN: Final = "Left out of your tests, because the user takes them for wrong: {names}."
+WRONG_AGAIN: Final = "Left out of your tests, because the user takes them for wrong: {names}. Look whether your files were made to pass them."
 AGAINST_OURS: Final = ("No program can pass both: {pairs}. Read again what is right. Where a test of yours is wrong, plan again with it corrected; where it is "
                        "another one, ask the user, who can take it out.")
 ADDED_SHOWN: Final = ("A second writer, who knows the user's words and what you read of the site, but nothing that you wrote, added these tests, "
@@ -116,6 +116,8 @@ NO_SECOND: Final = ("Not planned: a second writer, who knows the user's words an
                     "be held back. Read what the site says of results and errors, or ask the user exactly what the input and the output are, and "
                     "for an example of both; expect different results in your own tests of {start}; then plan again. Where there is no other "
                     "case, as for programs without input, plan the same again, and the user is told.")
+SECOND_CUT: Final = ("Not planned: a second writer adds tests that are held back from you, and its answers were cut before it had written one. That is no fault of "
+                     "your plan. Plan the same again: then it is asked anew. If it is cut again, the plan stands without its tests, and the user is told.")
 # Begins each answer to a call that was made before, and `go` counts them.
 SAME: Final = "Not made again, because nothing has changed since you asked for the very same."
 SAME_PLAN: Final = f"{SAME} It is the plan {{code}}, which stands. Write its files, try them, and hand in."
@@ -370,6 +372,9 @@ YOUR_TEST: Final = ("A test of your own, held back from the model, shows most: w
                     "above, with `, held back` behind its name.")
 NOT_NEW: Final = ("No test here is new to the model: each was shown to it, or it thought of the case by itself or read it. Programs made only to pass them "
                   "would pass, so read or try them yourself before you use them.")
+SECOND_WAS_CUT: Final = ("Answers of the second call of a model, which writes tests that are held back, were cut before they held one. At the length limit, which "
+                         "counts what the model thinks too, the operators can give it more room with `LLM_THINKING_RESERVE_TOKENS_COMPLEX`, up to 15 percent "
+                         "of the window of a task (`LLM_GOAL_WINDOW_TOKENS`).")
 SHOWN_BY: Final = "**What it rests on.** Lines with the words that the model named. Nobody checked that they mean this case, release or system."
 FOUND_NOWHERE: Final = 'the model named "{text}", which stands nowhere in what was read'
 HIDDEN_SOURCE: Final = "from a source that you may not read"

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from rosetta.coding_loop.agreement import Agreement
+from rosetta.coding_loop.answer import cut_twice
 from rosetta.coding_loop.evidence import ANOTHER_CODE, Evidence, Ran, Unknown, compare, unread
 from rosetta.coding_loop.languages import language
 from rosetta.coding_loop.limits import Limits
@@ -55,6 +56,12 @@ _WHY: dict[Why, str] = {
                          "one any more or was described anew, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
+# In the place of `Why.NO_PROGRAM`, by why the server cut the last of the answers.
+_CUT = {
+    "length": "Stopped: two answers of the model were cut before the program was whole, the last one at its length limit, which counts what the model thinks "
+              "too. The operators of this service can give it more room with `LLM_THINKING_RESERVE_TOKENS_COMPLEX`. An order for a smaller program needs less.",
+    "repetition": "Stopped: two answers of the model were cut before the program was whole, the last one because it repeated the same characters.",
+}
 _LACKS = "Stopped: the job {run} ended before the program started. {lacks}."
 _UNKNOWN: dict[Unknown | None, str] = {
     Unknown.NO_END: "no end of it was seen",
@@ -97,7 +104,8 @@ def told_end(task: Task) -> str:
         assert task.why is not None
         count = len(task.versions)
         lacks = "".join(last.evidence.said) if task.why is Why.NOT_STARTED and last and last.evidence else ""
-        text = (_LACKS if lacks else _WHY[task.why]).format(
+        cut = cut_twice(task.faults) if task.why is Why.NO_PROGRAM else ""
+        text = (_LACKS if lacks else _CUT[cut] if cut else _WHY[task.why]).format(
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             other=last.evidence.system if last and last.evidence else "",
             versions=f"{count} version{'' if count == 1 else 's'}", lacks=lacks)

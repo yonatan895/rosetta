@@ -4,11 +4,13 @@ the index reader over a real in-memory collection; the rest drives the answer co
 from __future__ import annotations
 
 import asyncio
+import bisect
 from dataclasses import replace
 
 import pytest
 from qdrant_client import models
 from qdrant_client.async_qdrant_client import AsyncQdrantClient
+from qdrant_client.local import sparse_distances
 
 from rosetta.agent import not_filed
 from rosetta.agent.answer_core import (
@@ -45,6 +47,18 @@ _TEXTS = [
 ]
 _MESSAGE, _CODE, _BOOK = "message_id", "system_code", "doc_number"
 _BUILT: list[AsyncQdrantClient] = []
+
+
+def _dot(query: models.SparseVector, vector: models.SparseVector) -> float | None:
+    """The product that the in-memory collection scores by. Its own walks all of a query's thousands of words for each text."""
+    at = [(bisect.bisect_left(query.indices, index), index, value) for index, value in zip(vector.indices, vector.values, strict=True)]
+    shared = [query.values[i] * value for i, index, value in at if query.indices[i:i + 1] == [index]]
+    return sum(shared) if shared else None
+
+
+@pytest.fixture(autouse=True)
+def quick_index(monkeypatch):
+    monkeypatch.setattr(sparse_distances, "sparse_dot_product", _dot)
 
 
 async def _index() -> AsyncQdrantClient:

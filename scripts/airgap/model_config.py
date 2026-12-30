@@ -13,6 +13,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
@@ -310,7 +311,7 @@ def _chart_resources(values: Mapping[str, str], prefix: str) -> dict[str, dict[s
 
 
 SIZING_DEFAULTS = {prefix: _chart_resources({}, prefix) for prefix in (
-    "QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY", "ZOS_BRIDGE")}
+    "QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY", "GITLAB_GATEWAY", "ZOS_BRIDGE", "DECOMPILER")}
 
 
 def qdrant_sizing(values: Mapping[str, str]) -> list[str]:
@@ -892,6 +893,43 @@ def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError(f"{systems_file.resolved(values)['file']}: goals.model must be the id of an enabled model of LLM_MODELS_FILE: "
                          f"{', '.join(served) or 'no such file is set'}")
     return {"secretName": secret, **({"keepReads": True} if held["keep_reads"] else {}), **({"model": held["model"]} if held["model"] else {})}
+
+
+def _decompiler_has_programs(keys: Keys) -> Iterator[str]:
+    """C is made of what a connector has read as a load module."""
+    entries = systems_file.connectors(keys.raw)
+    if not keys["ZOS_READ_ENABLED"]:
+        yield "DECOMPILER_ENABLED=true needs ZOS_READ_ENABLED=true: it gets its programs from the z/OS connector"
+    elif entries and not any(entry["settings"].get("ZOS_READ_PROGRAM_READER") == "true" for entry in entries):
+        yield (f"DECOMPILER_ENABLED=true needs program_reader: true in an enabled entry of {systems_file.resolved(keys.raw)['file']}: "
+               "C is made only of a load module that a connector may read")
+    elif not entries and not keys["ZOS_READ_PROGRAM_READER"]:
+        yield "DECOMPILER_ENABLED=true needs ZOS_READ_PROGRAM_READER=true: C is made only of a load module that the connector may read"
+
+
+def _decompiler_has_its_token(keys: Keys) -> Iterator[str]:
+    """Of its own: the pod reads foreign programs, and what it holds must open nothing else."""
+    own_name = keys["DECOMPILER_SECRET"]
+    others = {keys.raw[key]: key for key in keys.raw if key.endswith("_SECRET") and key != "DECOMPILER_SECRET" and keys.raw[key]}
+    others |= {entry["settings"][key]: key for entry in systems_file.connectors(keys.raw) for key in ("ZOS_READ_SECRET", "ZOS_BRIDGE_TOKEN_SECRET")}
+    if not own_name:
+        yield ("DECOMPILER_ENABLED=true needs DECOMPILER_SECRET: create a Secret with data key decompiler-token, at least 32 "
+               "characters of A-Z a-z 0-9 _ -, and set its name (docs/deploy.md#decompiler)")
+    elif own_name in others:
+        yield f"DECOMPILER_SECRET is the Secret of {others[own_name]}: it must have its own"
+
+
+DECOMPILER_CHECKS = (own_at("decompiler."), sized("DECOMPILER"), *(
+    _while_on("DECOMPILER_ENABLED", texts) for texts in (_decompiler_has_programs, _decompiler_has_its_token)))
+
+
+def decompiler_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `decompiler` values, or None while it is off. common.sh has found and checked the profile's file."""
+    require(values, *DECOMPILER_CHECKS)
+    one: dict[str, Any] | None = block(values, "decompiler.").get("decompiler")
+    if one and (path := values.get("AIRGAP_DECOMPILER_PROFILE", "")):
+        one["profile"]["content"] = Path(path).read_text(encoding="utf-8")
+    return one
 
 
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
@@ -1876,7 +1914,7 @@ def main(argv: list[str] | None = None) -> int:
             require(values, require_no_retired_keys, qdrant_sizing)
             print("\n".join(qdrant_sizing(values)))
             return 0
-        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config, goals_config,
+        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config, goals_config, decompiler_config,
                 group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,

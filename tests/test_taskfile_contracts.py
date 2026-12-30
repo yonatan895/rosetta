@@ -7,6 +7,7 @@ Hermetic and stdlib-only, so the system interpreter can run it.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -46,7 +47,7 @@ _LOGGED_KEYS_LITERAL = "(" + ", ".join(f'"{key}"' for key in LOGGED_ENV_KEYS) + 
 RECORDER = """#!/bin/sh
 # Inert boundary recorder: appends one JSON line per invocation, then exits
 # with $RECORDER_EXIT (default 0). Never touches the network or services.
-python3 - "$RECORDER_LOG" "$RECORDER_TAG" "$@" <<'PYEOF'
+python3 -IS - "$RECORDER_LOG" "$RECORDER_TAG" "$@" <<'PYEOF'
 import json, os, sys
 log, tag, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 keys = __LOGGED_ENV_KEYS__
@@ -62,7 +63,7 @@ VENV_FAKE = """#!/bin/sh
 # (status probes stay observable through rebuild/skip behavior), records all
 # real preparation invocations as JSON. Does not implement artifact semantics.
 if [ "$1" = "-V" ]; then echo "${FAKE_PY_VERSION:-Python 3.14.5}"; exit 0; fi
-python3 - "$RECORDER_LOG" "venv-python" "$@" <<'PYEOF'
+python3 -IS - "$RECORDER_LOG" "venv-python" "$@" <<'PYEOF'
 import json, os, sys
 log, tag, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 keys = __LOGGED_ENV_KEYS__
@@ -77,6 +78,7 @@ exit "${RECORDER_EXIT:-0}"
 """.replace("__LOGGED_ENV_KEYS__", _LOGGED_KEYS_LITERAL)
 
 
+@functools.cache  # it starts the binary: once for every test of a process
 def find_task() -> str | None:
     candidates: list[str] = []
     env_bin = os.environ.get("TASK_BIN")
@@ -848,9 +850,9 @@ class TaskContractsTests(unittest.TestCase):
             self.assertEqual(len(self.tool_calls('docker')), count)
             self.assertEqual(member.read_bytes(), b'corrupted transport bytes')
             member.write_bytes(original)
-            process = self.run_task(*args, extra_env=self.tool_env())
-            self.assertEqual(process.returncode, 0, process.stdout)
-            count += 1
+        process = self.run_task(*args, extra_env=self.tool_env())
+        self.assertEqual(process.returncode, 0, process.stdout)
+        self.assertEqual(len(self.tool_calls('docker')), count + 1)
         process = self.run_task(*args, extra_env={**self.tool_env(), 'RECORDER_EXIT': '7'})
         self.assertNotEqual(process.returncode, 0)
 
@@ -1313,8 +1315,9 @@ class TaskContractsTests(unittest.TestCase):
             self.assertIsNone(re.search(rf"\b{name}\b", airgap), name)
 
     def test_every_example_key_crosses_the_task_cli_and_beats_the_file(self):
-        """Retired keys included (to their refusal), into every operator stage; an ambient
-        value beats the file through the real common.sh snapshot."""
+        """Every operator key and every retired one, into every operator stage: what Task hands the script, and what
+        the real common.sh leaves of it. A CLI value beats an ambient one, an ambient value beats the file, and an
+        empty CLI value is handed over as empty. One Task process runs all stages in a row."""
         from scripts.airgap import tunables
         from scripts.airgap.model_config import RETIRED_KEYS
 
@@ -1332,35 +1335,45 @@ class TaskContractsTests(unittest.TestCase):
         snapshot = set(re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split())
         self.assertEqual(sorted(set(keys) - snapshot), [], "missing from OPERATOR_ENV_KEYS (file would win)")
         self.assertEqual(sorted(set(retired) & snapshot), [], "retired keys are refused, not snapshotted")
+        # Operator keys that the example file does not name cross the bridge as well.
+        bridged = sorted(((snapshot | set(keys)) - set(tunables.BY_NAME) - set(tunables.FILE_ONLY_KEYS)) | set(retired))
+        self.assertIn("AIRGAP_ENV", bridged, "AIRGAP_ENV must be an operator key")
         self.make_airgap_fixtures({key: f"file-{key}" for key in keys})
+        shutil.copy(self.root / "airgap.env", self.root / "ambient.env")
         self.recorder_env = {"RECORDER_LOG": str(self.log)}
-        recorded = keys + retired
-        for script in self.AIRGAP_STAGES.values():
+        recorded = sorted({*bridged, *site})
+        (self.root / "record.py").write_text(
+            f"import json, os, sys\nkeys = {recorded!r}\n"
+            'with open(os.environ["RECORDER_LOG"], "a") as fh:\n'
+            '    fh.write(json.dumps([*sys.argv[1:], {k: os.environ.get(k) for k in keys}]) + "\\n")\n', encoding="utf-8")
+        for stage, script in self.AIRGAP_STAGES.items():
             (self.root / "scripts/airgap" / script).write_text(
-                '#!/bin/sh\n. "$(dirname "$0")/common.sh"\npython3 - <<\'PY\'\nimport json, os\n'
-                + f'keys = {recorded!r}\n'
-                + 'with open(os.environ["RECORDER_LOG"], "a") as fh:\n'
-                + '    fh.write(json.dumps({k: os.environ.get(k) for k in keys}) + "\\n")\nPY\n',
-                encoding="utf-8")
-        cli = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in recorded if key not in site}
-        ambient = {key: f"ambient-{key}" for key in keys}
-        for stage in self.AIRGAP_STAGES:
-            for mode in ("cli", "ambient"):
-                with self.subTest(stage=stage, mode=mode):
-                    self.log.unlink(missing_ok=True)
-                    args = tuple(f"{k}={v}" for k, v in cli.items()) if mode == "cli" else ()
-                    proc = self.run_task(f"airgap:{stage}", *args, extra_env={**self.tool_env(), **ambient})
-                    self.assertEqual(proc.returncode, 0, proc.stdout)
-                    got = json.loads(self.log.read_text(encoding="utf-8"))
-                    if mode == "cli":
-                        self.assertEqual(got, {**cli, **{k: ambient[k] for k in site}})
-                    else:
-                        self.assertEqual({k: got[k] for k in keys}, ambient)
-                        self.assertEqual({k: got[k] for k in retired}, dict.fromkeys(retired, ""))
-                    self.assertFalse((self.root / "SENTINEL").exists())
+                f'#!/bin/sh\npython3 -IS record.py {stage} handed\n'
+                '[ -n "${HANDED_ONLY:-}" ] && exit\n'
+                f'. "$(dirname "$0")/common.sh"\npython3 -IS record.py {stage} kept\n', encoding="utf-8")
+        cli = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in bridged}
+        cli.update(AIRGAP_ENV=str(self.root / "airgap.env"), AIRGAP_DRYRUN="0")
+        ambient = {key: f"ambient {key}" for key in set(recorded) - set(retired)}
+        ambient.update(AIRGAP_ENV=str(self.root / "ambient.env"), AIRGAP_DRYRUN="1")
+        empty = dict.fromkeys(bridged, "")
+        stages = [f"airgap:{stage}" for stage in self.AIRGAP_STAGES]
+        for mode, given in (("cli", cli), ("ambient", {}), ("empty", empty)):
+            with self.subTest(mode=mode):
+                self.reset_log()
+                handed_only = {"HANDED_ONLY": "1"} if mode == "empty" else {}
+                proc = self.run_task(*stages, *(f"{k}={v}" for k, v in given.items()),
+                                     extra_env={**self.tool_env(), **ambient, **handed_only})
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+                expected = {**dict.fromkeys(recorded, ""), **ambient, **given}
+                got = {(stage, when): values for stage, when, values in self.calls()}
+                self.assertEqual(set(got), {(stage, when) for stage in self.AIRGAP_STAGES
+                                            for when in (("handed",) if handed_only else ("handed", "kept"))})
+                for (stage, when), values in got.items():
+                    self.assertEqual(values, expected, (stage, when))
+                self.assertFalse((self.root / "SENTINEL").exists())
 
     def test_task_cli_forwards_the_retired_keys_to_their_refusal(self):
-        """The stage refuses with the fixed migration text, never the value."""
+        """Each stage refuses exactly its share of the retired keys with the fixed migration text, never the value."""
         from scripts.airgap.model_config import RETIRED_KEYS
 
         self.make_airgap_fixtures({})
@@ -1370,15 +1383,18 @@ class TaskContractsTests(unittest.TestCase):
             (self.root / "scripts/airgap" / script).write_text(
                 '#!/bin/sh\n. "$(dirname "$0")/common.sh"\nrefuse_retired_keys\n'
                 'echo reached >> "$RECORDER_LOG"\n', encoding="utf-8")
-        cases = [("validate", key, ref) for key, ref, _ in RETIRED_KEYS]
-        cases += [(stage, "OPENSHIFT_NAMESPACE", "547d04d") for stage in self.AIRGAP_STAGES]
-        for stage, key, ref in cases:
-            with self.subTest(stage=stage, key=key):
-                self.log.unlink(missing_ok=True)
-                proc = self.run_task(f"airgap:{stage}", f"{key}=retired-sentinel-value",
+        refs = {key: ref for key, ref, _ in RETIRED_KEYS}
+        # One key alone starts the check only when this list names it; the runs below give several at once.
+        gate = re.search(r'^_RETIRED_ENV_KEYS="([^"]+)"', (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual(sorted(gate.group(1).split()), sorted(refs))
+        for i, stage in enumerate(self.AIRGAP_STAGES):
+            share = dict(list(refs.items())[i::len(self.AIRGAP_STAGES)])
+            self.assertTrue(share)
+            with self.subTest(stage=stage, keys=sorted(share)):
+                proc = self.run_task(f"airgap:{stage}", *(f"{key}=retired-sentinel-value" for key in share),
                                      extra_env=self.tool_env())
                 self.assertNotEqual(proc.returncode, 0, proc.stdout)
-                self.assertIn(f"{key} (retired in {ref})", proc.stdout)
+                self.assertEqual(dict(re.findall(r"(\w+) \(retired in (\w+)\)", proc.stdout)), share)
                 self.assertNotIn("retired-sentinel-value", proc.stdout)
                 self.assertFalse(self.log.exists(), "the stage must not run past the refusal")
         # The next ordinary invocation, without the retired key, runs.
@@ -1398,40 +1414,6 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual([c["argv"] for c in calls],
                          [["--rollback", "--confirm", "mainframe_manuals", "--to", "mainframe_manuals__genA"]])
         self.assertEqual(calls[0]["cwd"], str(self.root))
-
-    def test_bridge_set_matches_operator_keys(self):
-        common = (REPO / "scripts/airgap/common.sh").read_text(encoding="utf-8")
-        from scripts.airgap import tunables
-
-        # Site tunables are operator keys the bridge does not carry (file or environment only).
-        keys = [key for key in re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split()
-                if key not in tunables.BY_NAME and key not in tunables.FILE_ONLY_KEYS]
-        self.assertIn("AIRGAP_ENV", keys, "AIRGAP_ENV must be an operator key")
-        self.make_airgap_fixtures({})
-        self.recorder_env = {"RECORDER_LOG": str(self.log)}
-        values = {key: f"cli {key} Ω ;$(touch SENTINEL) ' \"\t\nend" for key in keys}
-        values.update(AIRGAP_ENV=str(self.root / "airgap.env"),
-                      AIRGAP_DRYRUN="0")
-        ambient = {key: f"ambient {key}" for key in keys}
-        # Exercise the public stages, not the number/indentation of YAML maps.
-        for stage in ("pack", "load", "deploy", "ingest", "smoke", "validate", "pipeline"):
-            script = self.root / "scripts/airgap" / f"{stage}.sh"
-            script.write_text(
-                '#!/bin/sh\npython3 - <<\'PY\'\nimport json, os\n'
-                + f'keys = {keys!r}\n'
-                + 'with open(os.environ["RECORDER_LOG"], "a") as fh:\n'
-                + '    fh.write(json.dumps({k: os.environ.get(k) for k in keys}) + "\\n")\nPY\n',
-                encoding="utf-8")
-            for mode in ("cli", "ambient", "empty"):
-                with self.subTest(stage=stage, mode=mode):
-                    self.reset_log()
-                    expected = values if mode == "cli" else ambient if mode == "ambient" else dict.fromkeys(keys, "")
-                    args = () if mode == "ambient" else tuple(f"{k}={v}" for k, v in expected.items())
-                    proc = self.run_task(f"airgap:{stage}", *args,
-                                         extra_env={**self.tool_env(), **ambient})
-                    self.assertEqual(proc.returncode, 0, proc.stdout)
-                    self.assertEqual(json.loads(self.log.read_text(encoding="utf-8")), expected)
-                    self.assertFalse((self.root / "SENTINEL").exists())
 
     def test_operator_precedence_three_way_conflict(self):
         # CLI wins over ambient and file; ambient wins over file.

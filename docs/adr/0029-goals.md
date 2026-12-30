@@ -40,7 +40,7 @@ The coding loop stays. It goes when this worker is not worse on the same tasks, 
    because a stop must not be lost.
 3. **The model does not judge itself** (accepted 2026-12-28). Its own tests are shown to it. A second call writes others, at least one of them held back from the first; or the user brings them, with the goal or later, where the
    model did not think of the same case. The second writer hears the user's words, what was read of the site, and of the first only the assumption that the user answers by its number. It writes anew only after new words
-   of the user, or a model could plan again until an easy test came.
+   of the user, or a model could plan again until an easy test came. An answer of it that was cut is asked for again as in [ADR-0028](0028-coding-loop.md), decision 3.
 
    *The price:* nobody has checked these tests before they judge. The page says so in plain words wherever it speaks of them, names those that Rosetta changed
    later, and its user can take a wrong one out. Programs without input have one case, so the page says that none is new.

@@ -5,7 +5,9 @@ A register's value is ("at", offset) for a place in the program, ("is", number),
 ("was", number) for a number that stands in a place at first and may be another one when it is loaded, ("from", offset
 or (name, offset)) for what stood in a place that changes, ("of", offset) for one of a table of addresses, or None for unknown. Two ways into one
 instruction that disagree make a value unknown, so what is said holds on every way that was seen. By convention, not by
-proof: register 15 holds the entry's address, and a program that is called keeps registers 2 to 13."""
+proof: register 15 holds the entry's address, and a program that is called keeps registers 2 to 13; a function that is
+called by the extra performance linkage of Language Environment (XPLINK) keeps 4 and 8 to 15, and nothing is known of its
+registers at its entry."""
 from __future__ import annotations
 
 import functools
@@ -15,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from rosetta.program_reader import cobol, instructions
-from rosetta.program_reader.load_module import Module, Section
+from rosetta.program_reader.load_module import PROLOG, Module, Section
 
 type Value = tuple[Any, ...] | None
 type Registers = list[Value]
@@ -30,6 +32,12 @@ MANY = {"LM": 4, "LMY": 4, "LMH": 4, "LMG": 8, "STM": 4, "STMY": 4, "STMH": 4, "
 MASKED = {"ICM", "ICMY", "ICMH", "STCM", "STCMY", "STCMH", "CLM", "CLMY", "CLMH"}  # a byte for each bit of the mask
 NUMBERS = ("is", "was")
 MOVES = {"BC", "BCR", "BRC", "BRCL"}  # branches with a mask
+VOLATILE, VOLATILE_XPLINK = (0, 1, 14, 15), (0, 1, 2, 3, 5, 6, 7)  # registers that a program that is called can change
+XPLINK_RETURN = 7  # the register that a call of that linkage keeps its return address in
+# Behind register 12, in the control block of Language Environment (CEECAA): the address of the static data, and that of the routine that makes room for a
+# frame. It is called at this offset of a function, with a word behind the call, and leaves register 15 as it was at the entry.
+STATIC, ROOM, ASKED = 500, 796, 26
+RETURN: Final = instructions.decode(bytes.fromhex("07FE"), 0)
 LINKS = {"BAL", "BALR", "BAS", "BASR", "BRAS", "BRASL", "BASSM"}
 ENDS = {"PR", "LPSW", "LPSWE", "BSM"}
 NO_RETURN = {3, 7, 13}  # EXIT, XCTL, ABEND
@@ -58,6 +66,7 @@ class Flow:
     leads: dict[int, set[int]] = field(default_factory=dict)  # the same, from the branch
     uses: dict[int, list[tuple[int, int, bool]]] = field(default_factory=dict)  # place of data: (instruction, length, written)
     calls: dict[int, Value] = field(default_factory=dict)  # instruction that calls: value of the address
+    asks: set[int] = field(default_factory=set)  # calls of the routine of Language Environment that makes room for a frame
     outside: dict[tuple[str, int], list[tuple[int, int, bool]]] = field(default_factory=dict)  # like uses, for places outside
     copied: dict[tuple[str, int], list[tuple[int, int]]] = field(default_factory=dict)  # place outside: (place in the module it is filled from, length)
     kept: dict[tuple[str, int], set[Value]] = field(default_factory=dict)  # word outside: the values that the program puts there
@@ -68,6 +77,12 @@ class Flow:
     routines: dict[int, dict[int, Routine | None]] = field(default_factory=dict)  # routine inside: by the register with the return address, None if not followed to its end
     lasting: list[range] = field(default_factory=list)  # places that hold what stands there at first: a COBOL compiler's constants. In any other program no way to a store can be ruled out
     callers: dict[int, frozenset[tuple[int, int]]] = field(default_factory=dict)  # before the instruction: (register, 13 or 14) where a register still holds what the caller gave in that one
+    xplink: bool = False  # its functions are called by XPLINK
+
+    def returns(self, i: instructions.Instruction) -> bool:
+        """Whether a branch goes back to the caller as a function of XPLINK does: behind the no-operation that follows the call."""
+        to = i.operands[-1][1] if self.xplink and i.name == "BC" else None
+        return isinstance(to, instructions.Address) and to.base == XPLINK_RETURN and not to.indexed and to.displacement in (2, 4)
 
     def lasts(self, at: int, length: int) -> bool:
         """Whether these bytes of the program are what they are at first."""
@@ -169,7 +184,12 @@ class _Follower:
         self.dead: set[int] = set()
         self.names = m.externals
         self.cells = {r.at: r for r in m.constants}
-        self.constant = {a for r in self.cells.values() for a in range(r.at, r.at + r.length)}
+        self.constant = {a for r in self.cells.values() for a in range(r.at, r.at + r.length)} | {b for at in m.prologs if s.holds(at) for b in range(at + 4, at + PROLOG)}
+        self.xplink = any(at in m.functions for at in m.entries(s))
+        self.marked = {one: at for at, one in m.prologs.items()}  # the first instruction of each function with the mark of Language Environment, and its entry
+        self.of_c = any(s.holds(at) for at in m.prologs)
+        # Only code that a compiler made reentrant has offsets in the static data as constants, and it runs under Language Environment.
+        self.static = next((one.at for one in m.sections.values() if one.apart), None) if any(s.holds(at) for at in m.offsets) else None
         self.stored: set[int] = set()  # bytes that the section writes, or the system when it opens a file
         for d in file_blocks(self.text):
             self.stored.update(range(d, d + FILE_BLOCK))
@@ -199,7 +219,10 @@ class _Follower:
 
     def at(self, n: int) -> instructions.Instruction | None:
         if n not in self.decoded:
-            self.decoded[n] = self.m.instruction(n)
+            i = self.m.instruction(n)
+            if self.of_c and RETURN and i and i.name in ("BALR", "BASR") and i.operands == (("r", 1), ("r", 14)):  # so a function of C returns
+                i = RETURN._replace(at=n)
+            self.decoded[n] = i
         return self.decoded[n]
 
     def seen(self, i: instructions.Instruction) -> instructions.Instruction:
@@ -211,8 +234,10 @@ class _Follower:
     # --- values
     def word(self, at: int, length: int = 4) -> Value:
         """What a load finds: the address constant or the number that the binder left there, unless the section writes on it. An address is followed as it stands at first."""
-        if at < 0 or at + length > len(self.text) or not self.stored.isdisjoint(range(at, at + length)):
+        if at < 0 or at + length > len(self.text) or not self.stored.isdisjoint(range(at, at + length)) or self.m.leaves_out(at, length):
             return None
+        if length == 4 and (r := self.cells.get(at - 4)) and r.length == 8:
+            at, length = r.at, r.length  # the part of a long address that counts
         for r in (self.cells.get(a) for a in range(at, at + length)):
             if r is not None:
                 if r.at + r.length != at + length:
@@ -221,6 +246,8 @@ class _Follower:
                 return ("ext", self.names[r.to], n) if r.to in self.names else ("at", n)
         if self.m.hides(at, length):
             return None
+        if (offset := self.m.offsets.get(at)) and offset[0] == length:
+            return ("is", int.from_bytes(self.text[at:at + length], "big"))
         return ("is" if self.frames else "was", int.from_bytes(self.text[at:at + length], "big", signed=True))
 
     def held(self, name: str, at: int) -> Value:
@@ -345,6 +372,8 @@ class _Follower:
                 out[r1] = ("of", where[1])
             elif where and where[0] == "ext" and not loose and self.frames and name in ("L", "ICM"):
                 out[r1] = self.held(*where[1:])
+            elif where is None and self.static is not None and name == "L" and (second.base, second.indexed or None, second.displacement) == (12, None, STATIC):
+                out[r1] = ("at", self.static)
             elif where and not loose and not self.frames and name != "LH":
                 if where[0] == "is" and where[1] in SYSTEM:
                     out[r1] = ("ext", SYSTEM[where[1]], 0)
@@ -385,8 +414,9 @@ class _Follower:
             self.restores.setdefault(stm, set()).add(i.at)
         return stm
 
-    def lost(self, regs: Registers, more: Collection[int] = ()) -> Registers:
-        return [None if r in (0, 1, 14, 15) or r in more else v for r, v in enumerate(regs)]
+    def lost(self, regs: Registers, more: Collection[int] = (), link: int = 14) -> Registers:
+        gone = VOLATILE_XPLINK if self.xplink and link == XPLINK_RETURN else VOLATILE
+        return [None if r in gone or r in more else v for r, v in enumerate(regs)]
 
     # --- routines inside
     @staticmethod
@@ -524,7 +554,7 @@ class _Follower:
         if not where or where[0] != "at" or not 0 <= where[1] < len(self.text):
             return [(i.end, self.lost(out))]
         own = self.s.holds(where[1])
-        if not own and self.header(where[1]):
+        if where[1] in self.marked or not own and self.header(where[1]):
             return [(i.end, self.lost(out))]
         did = self.routine(where[1], link, out, depth)
         if did is None:
@@ -654,7 +684,19 @@ class _Follower:
             return
         where, _ = self.target(i, regs)
         f.calls[i.at] = where
+        if i.operands == (("r", 14), ("r", 15)) and (asks := self.at(i.at - 6)) and asks.name == "L" and (asks.addresses[0].base, asks.addresses[0].displacement) == (12, ROOM):
+            behind = self.lost(out)
+            behind[15] = ("at", i.at - ASKED) if i.at - ASKED in self.m.prologs else None
+            f.comes[i.at] = {i.end + 4}
+            f.asks.add(i.at)
+            self.go(i.end + 4, behind, sure)
+            return
         register, changed = i.operands[0][1], set[int]()
+        if self.xplink and register == XPLINK_RETURN:
+            if where and where[0] == "at":
+                self.go(where[1], [None] * 16, sure, i.at)
+            self.go(i.end, self.lost(out, link=register), sure)
+            return
         if where and where[0] == "at":
             self.go(where[1], out, sure, i.at)
             if register in (0, 1, 15) and i.end <= where[1] <= i.end + 4096:
@@ -760,7 +802,7 @@ class _Follower:
         writes: dict[int, set[int]] = {}
         out: dict[int, frozenset[tuple[int, int]]] = {}
         entry = frozenset({(13, 13), (14, 14)})
-        begins = [a for a in self.m.entries(self.s) if a in f.code]
+        begins = [a for a in (self.m.prologs.get(b, b) for b in self.m.entries(self.s)) if a in f.code]
 
         def word(a: instructions.Address, regs: Registers, more: int) -> Any:
             where, loose = address(regs, a)
@@ -965,7 +1007,7 @@ class _Follower:
                     regs = self.after(i, regs)
                     if where and where[0] == "at" and i.operands[0][1] == 14 and not self.frames and (did := self.routine(where[1], 14, regs)) and did[0]:
                         at += min(did[0])
-                regs = self.lost(regs)
+                regs = self.lost(regs, link=i.operands[0][1] if i.name in LINKS else 14)
                 if jump and i.operands[0][1] in (0, 1, 15) and at < jump <= at + 4096:
                     at = jump
             else:
@@ -1018,6 +1060,8 @@ class _Follower:
 
     def entry(self, at: int) -> bool:
         """Whether a section's start can be code at all: some sections are tables or texts."""
+        if at in self.m.functions or at in self.m.prologs:
+            return True
         i = self.at(at)
         if i is None:
             return False
@@ -1032,18 +1076,18 @@ class _Follower:
 
 def follow(m: Module, s: Section) -> Flow:
     one = _Follower(m, s)
-    starts: list[Start] = [(at, [None] * 15 + [("at", at)], True) for at in m.entries(s) if not s.common and one.entry(at)]
+    starts: list[Start] = [(m.prologs.get(at, at), [None] * 16 if one.xplink else [None] * 15 + [("at", at)], True) for at in m.entries(s) if s.code and one.entry(at)]
     starts += [(*x.fill, True) for x in one.frames.values() if x.fill]
     for turn in range(12):  # until the places written and the registers changed are those already reckoned with
         before = one.reckoned()
         one.followed.clear()
-        one.flow = Flow(s, kept=one.kept, frames=list(one.frames.values()), record=one.record)
+        one.flow = Flow(s, kept=one.kept, frames=list(one.frames.values()), record=one.record, xplink=one.xplink)
         one.run(starts)
         if one.frames and turn < 8 and before != one.reckoned():
             one.routines(turn > 2)
             continue  # each turn knows more return cells and leads further; what only looks like code waits until they are all known
         for _ in range(8):
-            more = [] if s.common else one.gaps()
+            more = one.gaps() if s.code else []
             if not more:
                 break
             one.run(more)

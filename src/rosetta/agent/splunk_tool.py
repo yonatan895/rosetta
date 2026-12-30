@@ -22,7 +22,8 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cache
 from importlib import resources
 from types import MappingProxyType
@@ -46,6 +47,7 @@ from rosetta.agent.source_result import (
     screened,
     utc_now,
 )
+from rosetta.zos_names import on_system
 
 if TYPE_CHECKING:
     from rosetta.agent.splunk_explore import ExploreOffer
@@ -133,9 +135,12 @@ _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 # The usual window of the SMF templates, said once after what "days" is (ADR-0017 D3, amended
-# 2026-12-22): without it the only number a template's line shows is the longest window.
+# 2026-12-22 and 2026-12-29): without it the only number a template's line shows is the longest window.
+# One day misses the run of "yesterday at 2", and says nothing of how the job usually ends.
+JOB_USUAL_DAYS: Final = 7
 SMF_USUAL_DAYS: Final = (
-    " Use 1 unless the question needs a longer window; if nothing is found, search again with more days."
+    " Use the number of days that the question gives. If it gives none, use {days} for a job named, else 1 unless "
+    "the question needs a longer window. If nothing is found, search again with more days."
 )
 # The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
 # operators wrote what follows, and the preference for one template over several searches. They are
@@ -176,7 +181,34 @@ JOB_NUMBER_LINE: Final = (
     "A job number is reused over time: one run of a job is its name, its job number and its time together. "
     '"unknown" means that a record gave no job number, so its run cannot be told from another.'
 )
+# Of a step in a procedure SMF gives both names.
+CALLING_STEP_LINE: Final = (
+    '"step" is the name on EXEC PGM=, in a procedure the name there; "calling_step" is the step of the job that called the procedure.')
 _JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
+# At a site with several z/OS systems, where a row does not show its own (decided 2026-12-29 by the coordinator under the
+# maintainer's delegation): else a job is taken for one of the system that the question names.
+SYSTEM_NOT_SHOWN_LINE: Final = "A row that names no system does not show on which z/OS system the job ran: it may be any of the site's."
+_ROW_WITH_SYSTEM_RE: Final = re.compile(r'\{.*"system": "(?!unknown")[^"]')
+# Stated before the rows of a job's steps, counted from all of them: a model that counts rows itself is often wrong, and that a step ends
+# with the same code in every run is seen only by comparing the runs. It says what was recorded, never what is usual or right.
+RUNS_LINE: Final = "Counted by Rosetta from all {rows} rows received: {runs}. The first of these steps ended {first}, the last {last}{latest}."
+RUNS: Final = "{n} different job numbers"
+RUNS_ON: Final = " on {systems}"  # where the rows show more than one system: a job of one name on each is not one job
+RUNS_NOT_KNOWN: Final = "how many runs they are cannot be told, because a job number is missing"
+LATEST_RUN: Final = ", in the run {number}, of which {rows} rows are here"
+CODES_LINE: Final = "How often each step ended with each code, in these rows: {steps}."
+# A run can be here in part only (the window begins in it, or the rows were cut): a step is compared with the runs that have a row for it.
+SAME_LINE: Final = "Each step of the run {number} has the same codes in its rows as in those of each earlier run here ({n})."
+OTHER_LINE: Final = ("In the run {number} these steps ended with a code that is in none of their rows from earlier runs "
+                     "(in brackets: how many earlier runs have a row for the step): {steps}.")
+NO_ROW_LINE: Final = "No earlier run here has a row for {n} of the steps of the run {number}, so they are not compared: {steps}."
+FEW_RUNS_LINE: Final = "So few runs do not show what a step ends with as a rule."
+NOT_RUN_LINE: Final = "0000 alone does not tell whether a step ran: SMF has it for both, the job's JESYSMSG tells which."
+FEW_RUNS: Final = 5  # below it, FEW_RUNS_LINE
+_STEPS_COUNTED: Final = 40  # steps of CODES_LINE
+# What of a row may stand in these lines; a row with anything else leaves them out.
+_COUNTED_RE: Final = re.compile(r"[A-Z0-9@#$*]{0,8}")
+_ENDED_RE: Final = re.compile(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}[+-][0-9]{4}")
 # The tool line of a deployment that offers its own templates only.
 SITE_ONLY_HEAD: Final = (
     "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
@@ -587,7 +619,8 @@ def tool_line(
     (splunk_lines.py)."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
-    usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
+    longest = max((offer.max_days for offer in smf), default=1)
+    usual = SMF_USUAL_DAYS.format(days=min(JOB_USUAL_DAYS, longest)) if longest > 1 else ""
     head = (
         "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a "
         "template and its parameters and never write a search. Arguments: "
@@ -659,6 +692,10 @@ class SplunkObservation(SourceResult):
     counted: bool = False
     # An SMF search whose rows carry a job number.
     numbered: bool = False
+    # What `runs_counted` says of the rows of a job's steps.
+    counts: str = ""
+    # An SMF search with a row that names no system, at a site with several (`of_several_systems`).
+    system_not_shown: bool = False
 
     @staticmethod
     def _asked(read: SourceRead) -> dict[str, Any]:
@@ -667,6 +704,11 @@ class SplunkObservation(SourceResult):
         if "earliest" in given:
             return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}"}
         return {"target": read.shown, "days": given["days"]}
+
+    @property
+    def of_smf(self) -> bool:
+        """One of the gateway's own searches, whose columns are the same at every site."""
+        return self.tool == TOOL and self.window is None
 
     @property
     def stated_window(self) -> str:
@@ -715,7 +757,9 @@ class SplunkObservation(SourceResult):
     def _header(self, omitted_chars: int) -> str:
         if self.window is None:
             what = "a fixed search of the site's Splunk SMF records"
-            note = JOB_NUMBER_LINE if self.numbered else ""
+            note = "\n".join(filter(None, (
+                JOB_NUMBER_LINE if self.numbered else "", CALLING_STEP_LINE if '"calling_step": "' in self.body else "", self.counts,
+                SYSTEM_NOT_SHOWN_LINE if self.system_not_shown else "")))
             if self.limits is not None:
                 note = " ".join(self.limits) if self.received else self.limits[0]
         else:
@@ -774,6 +818,12 @@ class SplunkObservation(SourceResult):
         }
 
 
+def of_several_systems(made: SplunkObservation) -> SplunkObservation:
+    """A search as a site with several z/OS systems states it: that a row of an SMF search does not show which one, where that is so."""
+    return replace(made, system_not_shown=made.of_smf and made.received > 0 and not all(
+        _ROW_WITH_SYSTEM_RE.match(row) for row in made.body.splitlines()[:made.rows]))
+
+
 def window_text(days: int) -> str:
     """The stated window of a search: the last N days, or the last day."""
     return "the last day" if days == 1 else f"the last {days} days"
@@ -791,6 +841,63 @@ def kept_rows(rows: Sequence[object]) -> list[str]:
         lines.append(line)
         used += size
     return lines
+
+
+def runs_counted(rows: Sequence[object]) -> str:
+    """How many runs the rows of one job's steps hold, from when to when, and how often each step ended with which code. "" where a row
+    does not have the names and codes of such a search. Where the rows show several systems, a run is named with its own, and one row
+    without its system beside others with theirs is not counted either."""
+    codes: dict[str, dict[str, list[str]]] = {}
+    by_run: dict[str, dict[str, list[str]]] = {}
+    numbers: set[str] = set()
+    ends: list[tuple[datetime, str, str]] = []
+    systems = sorted({str(row["system"]).strip() for row in rows if isinstance(row, dict) and row.get("system")})
+    for row in reversed(rows):  # they come with the last first
+        if not isinstance(row, dict):
+            return ""
+        step, within, number, code, abend, ended, system = (
+            "" if row.get(name) is None else str(row[name]).strip()
+            for name in ("step", "calling_step", "job_number", "completion_code", "abend_code", "ended", "system"))
+        abend = abend if abend.strip("0") else ""  # nothing but zeros is no abend
+        if not (step and all(map(_COUNTED_RE.fullmatch, (step, within, code, abend, system))) and _ENDED_RE.fullmatch(ended)) or (
+                systems and not system):
+            return ""
+        number = on_system(system if len(systems) > 1 else "", number) if number and _COUNTED_RE.fullmatch(number) else ""
+        numbers.add(number)
+        try:
+            ends.append((datetime.fromisoformat(ended), ended, number))
+        except ValueError:  # a date that there is not
+            return ""
+        name = f"{within}.{step}" if within else step  # as the read of a job's log names it
+        codes.setdefault(name, {}).setdefault(abend or code or "no code", []).append(number)
+        by_run.setdefault(number, {}).setdefault(name, []).append(abend or code or "no code")
+    if not rows:
+        return ""
+    known, last = "" not in numbers, max(ends, key=lambda end: end[0])
+    told = [f"{name} " + ", ".join(
+        f"{code} {len(runs)} times" if len(runs) > 1 else f"{code} once" + (f" ({runs[0]})" if runs[0] and len(numbers) > 1 else "")
+        for code, runs in sorted(ended_with.items(), key=lambda one: -len(one[1]))) for name, ended_with in codes.items()]
+    if len(told) > _STEPS_COUNTED:
+        told[_STEPS_COUNTED:] = [f"and {len(told) - _STEPS_COUNTED} more steps, not counted here"]
+    compared, fewest = [], len(numbers)
+    if known and len(numbers) > 1:
+        latest = by_run.pop(last[2])
+        earlier = {name: [run[name] for run in by_run.values() if name in run] for name in latest}
+        new = [(name, code) for name, ended_with in latest.items() for code in dict.fromkeys(ended_with)
+               if earlier[name] and not any(code in run for run in earlier[name])]
+        if new:
+            fewest = min(len(earlier[name]) for name, _ in new) + 1
+            compared = [OTHER_LINE.format(number=last[2], steps=", ".join(f"{name} {code} ({len(earlier[name])})" for name, code in new[:_STEPS_COUNTED]))]
+        elif all(run == latest for run in by_run.values()):
+            compared = [SAME_LINE.format(number=last[2], n=len(by_run))]
+        if alone := [name for name, runs in earlier.items() if not runs]:
+            compared.append(NO_ROW_LINE.format(n=len(alone), number=last[2], steps=", ".join(alone[:_STEPS_COUNTED])))
+    return " ".join([
+        RUNS_LINE.format(rows=len(rows), runs=(RUNS.format(n=len(numbers)) if known else RUNS_NOT_KNOWN) + (
+                             RUNS_ON.format(systems=" and ".join(systems)) if known and len(systems) > 1 else ""),
+                         first=min(ends)[1], last=last[1],
+                         latest=LATEST_RUN.format(number=last[2], rows=sum(end[2] == last[2] for end in ends)) if known else ""),
+        CODES_LINE.format(steps="; ".join(told)), *compared, *([FEW_RUNS_LINE] if known and min(fewest, len(numbers)) < FEW_RUNS else []), NOT_RUN_LINE])
 
 
 def observation_from_result(
@@ -819,5 +926,6 @@ def observation_from_result(
         code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         lag_s=lag_s, counted=counted,
+        counts=runs_counted(rows) if window is None and read.sent.get("template") == "job-steps" else "",
         numbered=window is None and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

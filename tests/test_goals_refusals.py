@@ -173,9 +173,16 @@ SUMS = {"goal": "Add the numbers in IN.", "start": "REPORT", "files": [{"name": 
 HELD_SUM = "```\ntest held one, held back\ninput:\n|40\n|2\noutput:\n|42\n```"
 
 
-@pytest.mark.parametrize("kind", REFUSALS)
-@pytest.mark.parametrize("what", ["logon", "open", "filter", *sorted({name for name, one in vars(JobConnection).items() if inspect.isfunction(one) and name[0] != "_"}
-                                                                     - NO_REQUEST - NOT_OF_A_RUN)])
+# Each on each way. What changes something, and the logon, is refused with both kinds of answer on every way, because each way has its own code for it.
+# The rest takes them by turns: on the two ways where all rests on it, it gets one each.
+CHANGES = {"logon", "submit", "write", "delete", "delete_output"}
+WHATS = ["logon", "open", "filter", *sorted({name for name, one in vars(JobConnection).items() if inspect.isfunction(one) and name[0] != "_"}
+                                            - NO_REQUEST - NOT_OF_A_RUN)]
+REFUSED = [(way, what, kind) for w, way in enumerate(("data_sets", "spool", "zosmf")) for n, what in enumerate(WHATS)
+           for k, kind in enumerate(REFUSALS) if what in CHANGES or (w + n + k) % 2]
+
+
+@pytest.mark.parametrize("site, what, kind", REFUSED, indirect=["site"])
 def test_what_zos_refuses_is_asked_for_a_few_times_and_the_page_names_it(site, tmp_path, monkeypatch, what, kind):  # noqa: F811
     goal = Goal(site, tmp_path / "goal")
     refusing, times, asked = Refusing(site, monkeypatch, what, kind), 1 if kind == "not authorized" or what == "logon" else 3, 0

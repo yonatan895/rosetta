@@ -19,11 +19,13 @@ SHA256SUMS    `<64 lowercase hex><two spaces><name>` lines, a name of letters, d
               those characters anywhere in the list.
 
 Command line (prints the answer, one value per line; no text on a refusal, each stage prints its own):
-  fact MANIFEST KEY | origin MANIFEST | gap-fields MANIFEST ORIGIN | checksum SHA256SUMS NAME | names SHA256SUMS
+  fact MANIFEST KEY | origin MANIFEST | gap-fields MANIFEST ORIGIN | checksum SHA256SUMS NAME | names SHA256SUMS |
+  present SHA256SUMS DIRECTORY (the list without the platform images whose file is not in the directory)
 Exit status 0: answered. 3: the fact or entry is absent. Any other status is a refusal.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -35,6 +37,16 @@ GAP_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
     "openwebui-image.tar",
     "openwebui-proxy-image.tar",
+    "decompiler-image.tar",
+)
+# The images that rarely change: a site whose registry holds them already may leave these files out of
+# the transfer, and no other one. bootstrap.sh and load.sh say which are missing; load.sh goes on only
+# when the registry proves that it holds the signed image.
+PLATFORM_IMAGE_MEMBERS: tuple[str, ...] = (
+    "qdrant-image.tar",
+    "openobserve-image.tar",
+    "otelcol-image.tar",
+    *OPTIONAL_IMAGE_MEMBERS,
 )
 # The bundle's members in the order pack.sh signs them; the optional images sit between the two.
 _MEMBERS_BEFORE_OPTIONAL: tuple[str, ...] = (
@@ -219,6 +231,12 @@ def checksum(text: str, name: str) -> str:
     return match[1]
 
 
+def present(text: str, directory: str) -> list[str]:
+    """The lines of the list to check in a directory: all but those of platform images that are not there."""
+    return [f"{digest}  {name}" for name, digest in parse_sums(text).items()
+            if name not in PLATFORM_IMAGE_MEMBERS or os.path.lexists(os.path.join(directory, name))]
+
+
 def optional_members(sums: Mapping[str, str], sha: str) -> tuple[str, ...]:
     """The optional images a checksum list names; the list must name exactly the bundle's members."""
     optional = tuple(name for name in OPTIONAL_IMAGE_MEMBERS if name in sums)
@@ -251,6 +269,8 @@ def main(argv: Sequence[str]) -> int:
             answer = [checksum(text, rest[0])]
         elif command == "names" and not rest:
             answer = list(parse_sums(text))
+        elif command == "present" and len(rest) == 1:
+            answer = present(text, rest[0])
         else:
             return 2
     except Refused as refusal:

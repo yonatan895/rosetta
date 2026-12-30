@@ -17,7 +17,7 @@ from rosetta.program_reader.load_module import Section
 from rosetta.program_reader.text import Text, maker
 
 # How the names of the run-time libraries of the compilers, of CICS and of DB2 begin: the binder adds their sections.
-RUN_TIME: Final = ("CEE", "DFH", "DSN", "EDC", "IBM", "IGZ", "ILB")
+RUN_TIME: Final = ("CEE", "CELQ", "DFH", "DSN", "EDC", "IBM", "IGZ", "ILB")
 FACTS_MAX: Final = 300  # of one section, each kind
 SECTIONS_MAX: Final = 200
 _BY_SERVICE: Final = re.compile(r"(LINK|XCTL|LOAD|ATTACH)(?: '([^']*)')?( \(at first\))?")
@@ -30,7 +30,7 @@ def told(t: Text, until: float, program: str = "") -> tuple[str, bool]:
     """The facts as JSON, and whether every section was looked through to its end. The section with the name of the `program` is told whatever that
     begins like."""
     m = t.m
-    own = [s for s in m.sections.values() if not s.common and (s.name == program or not (s.name.startswith(RUN_TIME) and s.length))]
+    own = [s for s in m.sections.values() if s.code and (s.name == program or not (s.name.startswith(RUN_TIME) and s.length))]
     of_cobol: dict[int, _OfCobol] = {}
     late = set[int]()
 
@@ -46,24 +46,24 @@ def told(t: Text, until: float, program: str = "") -> tuple[str, bool]:
     left += own[SECTIONS_MAX:]
     sections, seen = [], set[str]()
     for s in looked:
-        when = _day(s.compilers[0]) if s.compilers else ""
+        made, when = (maker(s.compilers[0]).partition(" (")[0], _day(s.compilers[0])) if s.compilers else ("", "")
         if (cobol := of_cobol.get(s.number)) is not None:
             found, files, unread, when = cobol
         elif unread := s.number in late:
             found, files = [], []
         else:
-            unread = is_yours(m, s)  # the reader for COBOL does not understand it, and a name in a field is not seen then
+            unread = bool(t.unread(s))  # a CALL by the name in a field is not seen then
             words = t.cobol(s.number)
             found = list(_of_instructions(t, s))
             files = [*(words.files if words else ()), *(t.dcb(d) for d in sorted(t.dcbs) if s.holds(d))]
         if unread:
             left.append(s)
         seen |= {one.to for one in found if one.way == OPEN}
-        sections.append({"name": s.name, "made": maker(s.compilers[0]).partition(" (")[0] if s.compilers else "", "when": when,
+        sections.append({"name": s.name or (f"(no name, at {s.at:X})" if s.within else ""), "made": made, "when": when,
                          "patched": _day(s.patches[-1]) or "a day not known" if s.patches else "",
                          "links": [list(one) for one in found[:FACTS_MAX]], "files": [_file(one) for one in files[:FACTS_MAX]],
                          "more": max(len(found) - FACTS_MAX, 0) + max(len(files) - FACTS_MAX, 0)})
-    return json.dumps({"sections": sections, "needs": sorted(set(m.externals.values()) - seen), "left": [s.name for s in left], **_names(t)}), not left
+    return json.dumps({"sections": sections, "needs": sorted(set(m.externals.values()) - {""} - seen), "left": [s.name for s in left], **_names(t)}), not left
 
 
 def _names(t: Text) -> dict[str, Any]:
@@ -107,7 +107,7 @@ def _of_instructions(t: Text, s: Section) -> Iterator[Link]:
                 how, name, first = service.groups()
                 yield Link(how, (name or "").strip(), "a name in the program" if first else "", at - s.at, sure and not first)
             continue
-        if at not in f.calls:
+        if at not in f.calls or at in f.asks:
             continue
         value = f.calls[at]
         said = words.statement(value, f.regs[at], lambda at, length: "") if words else None

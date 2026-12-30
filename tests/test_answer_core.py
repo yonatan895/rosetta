@@ -1485,18 +1485,13 @@ def _assert_core_import_boundary(facts_of):
         pending += [dep for _, dep in facts["imports"]] + facts["typing"]
 
 
-def test_core_import_graph_excludes_transports_and_application_singleton():
-    _assert_core_import_boundary(_module_facts)
-
-
-@pytest.mark.parametrize("injected", ["def deferred():\n    from rosetta.webui import routes",
-                                      "if TYPE_CHECKING:\n    import rosetta.webui.routes"], ids=["deferred", "type-only"])
-def test_core_import_checker_rejects_forbidden_dependency(injected):
+def _core_import_checker_rejects_a_forbidden_dependency():
     name = "rosetta.agent.model_adapter"
     source = SRC.joinpath(*name.split(".")).with_suffix(".py").read_text(encoding="utf-8")
-    added = _facts(f"{source}\n{injected}\n", "rosetta.agent")
-    with pytest.raises(AssertionError, match=re.escape("rosetta.webui.routes")):
-        _assert_core_import_boundary(lambda module: added if module == name else _module_facts(module))
+    for injected in ("def deferred():\n    from rosetta.webui import routes", "if TYPE_CHECKING:\n    import rosetta.webui.routes"):
+        added = _facts(f"{source}\n{injected}\n", "rosetta.agent")
+        with pytest.raises(AssertionError, match=re.escape("rosetta.webui.routes")):
+            _assert_core_import_boundary(lambda module, added=added: added if module == name else _module_facts(module))
 
 
 @pytest.mark.anyio
@@ -3607,6 +3602,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.agent.app",
     "rosetta.agent.serve",
     "rosetta.agent.turn_record",
+    "rosetta.decompiler.service",
     "rosetta.feedback.service",
     "rosetta.feedback.exchange",
     "rosetta.feedback.report",
@@ -3641,7 +3637,7 @@ PDF_SCOPE_ENTRY_MODULES = (
 )
 # Offline and batch tools that read no PDF, probed like serving entries. The scheduled evaluation is not a serving
 # entry for the static walk: it loads the docs Pipe by file path, which that walk cannot follow.
-NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
+NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.feedback.replay", "rosetta.decompiler.workbench", "rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
                                 "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
                                 "rosetta.eval.site_map_first_read")
@@ -3845,7 +3841,16 @@ def _serving_closure(entries=SERVING_ENTRY_MODULES):
     return seen, at_import, deferred
 
 
-def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does():
+def test_the_import_graphs_of_the_core_the_serving_entries_and_the_scheduled_evaluation_keep_their_bounds():
+    """One test for all: each walks the sources of several hundred modules, which takes a second or more and is done once here."""
+    _assert_core_import_boundary(_module_facts)  # no transport and not the application singleton
+    _core_import_checker_rejects_a_forbidden_dependency()
+    _serving_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports()
+    _only_ingest_only_callables_reach_the_deferred_pymupdf_imports()
+    _the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does()
+
+
+def _the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entry_does():
     """The night imports its project modules inside functions, so the fresh-import probe says little for it; this walk
     follows those imports. Its one import by file path loads the docs Pipe, which names no PDF library."""
     seen, at_import, deferred = _serving_closure(("rosetta.eval.site_night",))
@@ -3864,7 +3869,7 @@ def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entr
     assert at_module_level == []
 
 
-def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports():
+def _serving_reaches_pymupdf_only_through_pinned_ingest_only_deferred_imports():
     """Static companion of the fresh-import probe: it also follows function-level
     imports, so no request path can load PyMuPDF behind an import-time check."""
     seen, at_import, deferred = _serving_closure()
@@ -3875,7 +3880,7 @@ def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_de
     assert dynamic == set()  # an import by string would bypass this walk
 
 
-def test_only_ingest_only_callables_reach_the_deferred_pymupdf_imports():
+def _only_ingest_only_callables_reach_the_deferred_pymupdf_imports():
     """A serving caller of upsert_chunks would load PyMuPDF at request time with both import
     checks green: only the pinned ingest-only callables may reach the deferred imports."""
     seen, _, _ = _serving_closure()

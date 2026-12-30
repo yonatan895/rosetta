@@ -34,8 +34,10 @@ PACKED_SHA=$(sed -n 's/^sha: //p' MANIFEST.txt)
 [ "${#PACKED_SHA}" -eq 40 ] || { echo "FAIL: MANIFEST must name a full commit SHA." >&2; exit 1; }
 case "$PACKED_SHA" in *[!0-9a-f]*) echo "FAIL: invalid MANIFEST SHA." >&2; exit 1;; esac
 MEMBERS="bootstrap.sh repo.bundle reference-docs.tar.gz task_linux_amd64.tar.gz task-pin.txt task-LICENSE qdrant-image.tar openobserve-image.tar otelcol-image.tar app-ingest-$PACKED_SHA.tar app-agent-$PACKED_SHA.tar MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub"
-[ ! -f openwebui-image.tar ] || MEMBERS="$MEMBERS openwebui-image.tar"
-[ ! -f openwebui-proxy-image.tar ] || MEMBERS="$MEMBERS openwebui-proxy-image.tar"
+OPTIONAL_IMAGES="openwebui-image.tar openwebui-proxy-image.tar decompiler-image.tar"
+for item in $OPTIONAL_IMAGES; do
+    if [ -f "$item" ] || grep -q "  $item\$" SHA256SUMS; then MEMBERS="$MEMBERS $item"; fi
+done
 awk -v members="$MEMBERS" '
     BEGIN { n=split(members, names, " "); for (i=1; i<=n; i++) wanted[names[i]]=1 }
     NF != 2 || $0 != $1 "  " $2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || !($2 in wanted) || seen[$2]++ { bad=1 }
@@ -120,7 +122,53 @@ if [ -n "${SNEAKERNET_TRUSTED_PUB:-}${SNEAKERNET_GAP_TRUSTED_PUB:-}" ]; then
         echo "FAIL: packed MANIFEST declares origin: gap but is missing or has malformed gap metadata (gap_base, gap_issue, gap_tag and gap_tree are each required once) — use a bundle packed by release.sh." >&2; exit 1;
     }
 fi
-sha256sum -c SHA256SUMS
+# These images rarely change, so the registry may hold them already: their files alone may be left
+# out of the transfer. No registry is known yet; airgap:load asks it for the signed image and
+# pushes nothing before it has proved each one.
+PLATFORM_IMAGES="qdrant-image.tar openobserve-image.tar otelcol-image.tar $OPTIONAL_IMAGES"
+PRESENT=""
+LEFT_OUT=""
+MISSING=""
+for item in $MEMBERS; do
+    if [ -e "$item" ] || [ -L "$item" ]; then
+        PRESENT="$PRESENT $item"
+        continue
+    fi
+    case " $PLATFORM_IMAGES " in
+        *" $item "*) LEFT_OUT="$LEFT_OUT $item" ;;
+        *) MISSING="$MISSING $item" ;;
+    esac
+done
+# $1 = directory, $2 = members: each is there with its signed checksum.
+check_members() {
+    _lines=$(awk -v members="$2" '
+        BEGIN { n=split(members, names, " "); for (i=1; i<=n; i++) wanted[names[i]]=1 }
+        $2 in wanted { print; n-- }
+        END { exit (n != 0) }
+    ' SHA256SUMS) || return 1
+    printf '%s\n' "$_lines" | (cd "$1" && sha256sum -c -)
+}
+BAD=""
+MAY_GO=""
+check_members . "$PRESENT" || {
+    for item in $PRESENT; do
+        ! check_members . "$item" >/dev/null 2>&1 || continue
+        BAD="$BAD $item"
+        case " $PLATFORM_IMAGES " in *" $item "*) MAY_GO="$MAY_GO $item" ;; esac
+    done
+    [ -z "$MAY_GO" ] || MAY_GO=" If your registry holds the image already, you may delete$MAY_GO instead: airgap:load then asks the registry for it."
+}
+for item in $LEFT_OUT; do
+    [ "$item" != decompiler-image.tar ] || { echo "    $item is not in this bundle: it is needed only with DECOMPILER_ENABLED=true, when your registry does not hold the signed image."; continue; }
+    echo "    $item is not in this bundle: airgap:load goes on only when your registry holds exactly the signed image."
+done
+# One refusal for all of them, since each round can be another transfer.
+[ -z "$MISSING$BAD" ] || {
+    [ -z "$MISSING" ] || MISSING=" not in this directory:$MISSING (only these files may be left out, when your registry holds the image: $PLATFORM_IMAGES)."
+    [ -z "$BAD" ] || BAD=" empty or damaged:$BAD."
+    echo "FAIL:$MISSING$BAD Transfer each again.$MAY_GO" >&2
+    exit 1
+}
 # A gap bundle is never trust-on-first-use (ADR-0009 F2): with no anchor set,
 # and now that SHA256SUMS has authenticated MANIFEST.txt, refuse origin: gap
 # and refuse gap metadata on a non-gap MANIFEST.
@@ -206,23 +254,27 @@ mkdir -p "$DEST_DIR/dist"
 mkdir "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
-for item in $MEMBERS SHA256SUMS SHA256SUMS.sig; do
+for item in $PRESENT SHA256SUMS SHA256SUMS.sig; do
     cp "$item" "$STAGE/"
 done
 for item in SHA256SUMS SHA256SUMS.sig; do
     cmp -s "$item" "$STAGE/$item" || { echo "FAIL: staged $item differs from the bundle; dist/ was not modified." >&2; exit 1; }
 done
-(cd "$STAGE" && openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SHA256SUMS >/dev/null && sha256sum -c SHA256SUMS >/dev/null) \
+(cd "$STAGE" && openssl dgst -sha256 -verify sneakernet-signing.pub -signature SHA256SUMS.sig SHA256SUMS >/dev/null) && check_members "$STAGE" "$PRESENT" >/dev/null \
     || { echo "FAIL: staged artifacts failed verification (interrupted or corrupt copy); dist/ was not modified." >&2; exit 1; }
-for item in $MEMBERS; do
+for item in $PRESENT; do
     [ "$item" = MANIFEST.txt ] || mv -f "$STAGE/$item" "$DEST_DIR/dist/$item"
+done
+# An image file of an earlier run stays only when it is the signed one.
+for item in $LEFT_OUT; do
+    check_members "$DEST_DIR/dist" "$item" >/dev/null 2>&1 || rm -f "$DEST_DIR/dist/$item"
 done
 mv -f "$STAGE/SHA256SUMS.sig" "$DEST_DIR/dist/SHA256SUMS.sig"
 mv -f "$STAGE/SHA256SUMS" "$DEST_DIR/dist/SHA256SUMS"
 mv -f "$STAGE/MANIFEST.txt" "$DEST_DIR/dist/MANIFEST.txt"
 rm -rf "$STAGE"
 trap - EXIT HUP INT TERM
-(cd "$DEST_DIR/dist" && sha256sum -c SHA256SUMS >/dev/null) \
+check_members "$DEST_DIR/dist" "$PRESENT" >/dev/null \
     || { echo "FAIL: committed dist/ does not verify against SHA256SUMS; rerun bootstrap.sh." >&2; exit 1; }
 
 echo "==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs (GH#1174)"

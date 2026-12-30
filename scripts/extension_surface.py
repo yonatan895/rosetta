@@ -137,7 +137,8 @@ ZOS_INPUT = {
     "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_AUDIT_SECRET_KEY": "audit-key",
     "ZOS_TOOL_GROUPS": "users,admins", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
     "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status,jes_spool_read", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
-    "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_READ_SPOOL_DDS": "CEEDUMP", "ZOS_READ_PROGRAM_READER": "true", "ZOS_READ_JAVA_READER": "true", "ZOS_READ_PROGRAM_MAP": "true", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
+    "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_READ_SPOOL_DDS": "CEEDUMP", "ZOS_READ_PROGRAM_READER": "true", "ZOS_READ_JAVA_READER": "true", "ZOS_READ_PROGRAM_MAP": "true",
+    "DECOMPILER_ENABLED": "true", "DECOMPILER_SECRET": "decompiler", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
     "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
     "ZOS_FTP_ENCODING": "latin-1", "ZOS_BRIDGE_NODES": "worker-a",
     "ZOS_FTP_DATASET_FORM": "'{dsn}'", "ZOS_FTP_MEMBER_FORM": "'{dsn}({member})'",
@@ -162,7 +163,8 @@ ZOS_INPUT = {
     "TOOL_RESEARCH_AUDIT_SECRET": "zos-audit", "TOOL_RESEARCH_AUDIT_SECRET_KEY": "audit-key",
     # The mode's start-up bound: the mapper refuses the maximal input's 200 s with the mode on.
     "REQUEST_DEADLINE_S": "270",
-    **{f"ZOS_BRIDGE_{res}_{kind}": ("1" if res == "CPU" else "1Gi") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
+    **{f"{prefix}_{res}_{kind}": ("1" if res == "CPU" else "1Gi")
+       for prefix in ("ZOS_BRIDGE", "DECOMPILER") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
 }
 
 

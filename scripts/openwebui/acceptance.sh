@@ -9,6 +9,7 @@
 #   ... run         port-forwards, provision, the checks
 #   ... team-tools  after run: the agent alone reaches the Splunk gateway, vs a fake Splunk (kind-splunk.yaml)
 #   ... zos-read    after run: the z/OS FTP bridge in mock mode, ADR-0012 checks (kind-zos.yaml)
+#   ... zos-c       after zos-read: the decompiler's pod gives the C of an invented program through that bridge
 #
 # Operator-deploy lane: chart objects come from the operator's airgap:pipeline/airgap:deploy;
 # these steps stand in only for OpenShift and the site's people (site steps: docs/deploy.md):
@@ -442,6 +443,63 @@ zos_read() {
     phase zos-read
 }
 
+# ------------------------------------------------------------------ C of a program
+# After zos-read: the chart's decompiler pod (docs/deploy.md#decompiler) from the image that the bundle brought, and
+# the bridge with the program reader, over a load module that this lane makes; then acceptance.py zos-c.
+zos_c() {
+    prepare_state
+    zos_dir="$STATE/zos"; c_dir="$STATE/zos-c"
+    [ -s "$zos_dir/values.json" ] || die "run zos-read first"
+    mkdir -p "$c_dir"; chmod 700 "$c_dir"
+    AGENT_IMAGE=$(k -n "$APP_NS" get deploy rag-agent -o 'jsonpath={.spec.template.spec.containers[0].image}')
+    [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
+    tag=$("$PY" -I "$REPO/scripts/airgap/decompiler_image.py")
+    ( umask 077
+      [ -s "$c_dir/decompiler-token" ] ||
+          $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$c_dir/decompiler-token" )
+    "$PY" -I - "$zos_dir/values.json" "$c_dir" "${AGENT_IMAGE%/*}/rosetta-decompiler" "$tag" "$REPO/tests" <<'PY'
+import json, os, sys
+source, out, repository, tag, tests = sys.argv[1:6]
+sys.path.insert(0, tests)
+from load_modules import load_module
+with open(source, encoding="utf-8") as fh:
+    values = json.load(fh)
+values["images"]["decompiler"] = {"repository": repository, "tag": tag}
+values["zosRead"].update(programReader=True, libraryAllowlist=["LANEZOS.LOAD"])
+values["decompiler"] = {"enabled": True, "secretName": "rag-decompiler",  # the node holds the whole lane: its share is small
+                        "resources": {"requests": {"cpu": "250m", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "3Gi"}}}
+def dump(name, data):
+    with open(os.path.join(out, name), "wb") as fh:
+        fh.write(data)
+dump("values.json", json.dumps(values).encode())
+# L 2,0(,1); L 2,0(,2); AHI 2,3; LR 15,2; BR 14: a number of the caller, and 3.
+dump("LANEC", load_module({"LANEC": bytes.fromhex("58201000 58202000 A72A0003 18F2 07FE")}))
+dump("_meta.json", json.dumps({"recfm": "U", "lrecl": 0, "blksize": 32760, "dsorg": "PO", "form": "load"}).encode())
+items = [{"key": key, "path": "datasets/LANEZOS.LOAD/" + key} for key in ("LANEC", "_meta.json")]
+dump("mock-patch.json", json.dumps({"spec": {"template": {"spec": {
+    "volumes": [{"name": "zos-mock", "configMap": {"name": "zos-mock-program", "items": items}}]}}}}).encode())
+PY
+    render_values "$c_dir/values.yaml"
+    "$HELM" template rag "$REPO/charts/rosetta" --namespace "$APP_NS" -f "$c_dir/values.yaml" -f "$c_dir/values.json" \
+        --show-only templates/zos-bridge.yaml --show-only templates/decompiler.yaml > "$c_dir/chart.yaml"
+    ! grep -qFf "$c_dir/decompiler-token" "$c_dir/chart.yaml" || die "the decompiler's token is in the render"
+    k -n "$APP_NS" create secret generic rag-decompiler --from-file="$c_dir/decompiler-token" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create configmap zos-mock-program --from-file="$c_dir/LANEC" --from-file="$c_dir/_meta.json" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    # The bridge keeps the arguments of mock mode from zos-read; the patch gives it this program in place of the notes.
+    k apply -f "$c_dir/chart.yaml" > "$STATE/logs/apply-zos-c.log"
+    k -n "$APP_NS" patch deploy/rag-mcp-ftp --type strategic --patch-file "$c_dir/mock-patch.json" >/dev/null
+    for name in rag-decompiler rag-mcp-ftp; do
+        if ! k -n "$APP_NS" rollout status "deploy/$name" --timeout=300s; then
+            k -n "$APP_NS" get pods -l "app=$name" >&2 || true
+            k -n "$APP_NS" logs "deploy/$name" --tail=20 >&2 || true
+            die "$name is not Ready"
+        fi
+    done
+    phase zos-c
+}
+
 # ------------------------------------------------------------------ operator-deploy lane
 require_workspace() {
     WS=${OWUI_WORKSPACE:?set OWUI_WORKSPACE to the bootstrapped operator workspace}
@@ -802,6 +860,7 @@ case "$CMD" in
     run) run ;;
     team-tools) team_tools ;;
     zos-read) zos_read ;;
+    zos-c) zos_c ;;
     operator) shift; operator "$@" ;;
     *) sed -n '2,/^set -eu/p' "$0" | sed '$d' >&2; exit 2 ;;
 esac

@@ -8,6 +8,7 @@ shadowing file and must run first in its job, isolated (`python3 -I`).
 from __future__ import annotations
 
 import fnmatch
+import functools
 import os
 import re
 import runpy
@@ -99,13 +100,17 @@ def written(tmp_path: Path) -> Path:
     return tmp_path / '.gitlab/CODEOWNERS'
 
 
-@pytest.fixture(scope='module')
-def pinned() -> dict[str, frozenset[str]]:
-    """The derivation on this checkout."""
-    return closure.pinned(ROOT, SIGNING_ENTRY_POINTS)
+def test_the_signing_closure_of_this_checkout_is_protected_and_the_lists_track_the_scripts(tmp_path):
+    """One test: deriving the closure from this checkout is nearly all of its time."""
+    pinned = closure.pinned(ROOT, SIGNING_ENTRY_POINTS)
+    _protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_signing_closure(pinned)
+    _every_file_the_signing_entry_points_run_is_protected(pinned, tmp_path)
+    _import_guards_track_where_the_signing_closure_imports_repository_modules(pinned)
+    protected = entries(written(tmp_path).read_text(), '[Protected list]')
+    assert {f'/{path} {" ".join(APPROVERS)}' for path in pinned['SIGNING_CLOSURE']} <= set(protected)
 
 
-def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_signing_closure(pinned):
+def _protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_signing_closure(pinned) -> None:
     workflows = {'.github/workflows/' + p.workflow for p in PRODUCERS}
     signing, dirs, names = pinned['SIGNING_CLOSURE'], pinned['SIGNING_IMPORT_DIRS'], pinned['SIGNING_IMPORT_NAMES']
     guards = {f'{d}/{n}{form}' for d in dirs for n in names for form in ('.py', '/')} - signing
@@ -116,7 +121,7 @@ def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_sig
     assert [p for p in codeowners.protected_paths() if p.startswith('gap/')] == [RECORDS]
 
 
-def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts(pinned, tmp_path):
+def _every_file_the_signing_entry_points_run_is_protected(pinned, tmp_path) -> None:
     # A group-only change to code a signer or verifier runs could change what is packed,
     # signed or accepted; a new dependency fails here until it is protected.
     signing = pinned['SIGNING_CLOSURE']
@@ -135,7 +140,7 @@ def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_track
     assert {name: frozenset(value) for name, value in runpy.run_path(str(copy)).items() if name in pinned} == pinned
 
 
-def test_the_import_guards_track_where_the_signing_closure_imports_repository_modules(pinned):
+def _import_guards_track_where_the_signing_closure_imports_repository_modules(pinned) -> None:
     # A package scripts/dependency_lock/ beats the module
     # beside it, and scripts/scripts/ answers `from scripts import` once a heredoc
     # appended scripts/. The generator's directories and names must equal the
@@ -454,13 +459,16 @@ def commit(root: Path) -> None:
     git(root, '-c', 'user.name=fork', '-c', 'user.email=fork@example.invalid', 'commit', '-q', '-m', 'fork')
 
 
+@functools.cache
+def _step() -> str:
+    steps = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())['hygiene']['script']
+    return next(s for s in steps if 'gap_codeowners.py check' in s)
+
+
 def hygiene_step(root: Path) -> subprocess.CompletedProcess[str]:
     """The job's code-owner step, as written in .gitlab-ci.yml, run from the fork root."""
-    steps = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())['hygiene']['script']
-    step = next(s for s in steps if 'gap_codeowners.py check' in s)
     env = {**os.environ, 'PATH': os.pathsep.join([str(Path(sys.executable).parent), os.environ['PATH']])}
-    return subprocess.run(['sh', '-ec', step], cwd=root, env=env, capture_output=True, text=True, check=False)
-
+    return subprocess.run(['sh', '-ec', _step()], cwd=root, env=env, capture_output=True, text=True, check=False)
 
 
 def needs_approver(root: Path, path: str) -> bool:
@@ -470,45 +478,51 @@ def needs_approver(root: Path, path: str) -> bool:
                for entry in (line.split(' ')[0] for line in protected))
 
 
-@pytest.mark.parametrize('path', [
+COMPILED = (
     'scripts/dependency_lock.cpython-314-x86_64-linux-gnu.so',  # an extension beats the source
     'scripts/__pycache__/dependency_lock.cpython-314.pyc',  # unchecked hash-based bytecode
     'scripts/argparse.pyc', 'scripts/airgap/tarfile.pyo', 'scripts/devkit/x.pyd', 'gap/tools/helper.so',
     'docs/__pycache__/notes.txt', 'Scripts.PYC',
-])
-def test_a_tracked_compiled_python_file_fails_the_step_until_removed(tmp_path, path):
+)
+
+
+def test_a_tracked_compiled_python_file_fails_the_step_until_removed(tmp_path):
     # Compiled Python loads without its reviewed source,
-    # even under python3 -I. The protected check refuses it wherever it is tracked.
+    # even under python3 -I. The protected check refuses it wherever it is tracked: each of these alone.
     root = fork(tmp_path)
-    (root / path).parent.mkdir(parents=True, exist_ok=True)
-    (root / path).write_bytes(b'\0')
-    git(root, 'add', '-f', '--', path)
-    commit(root)
-    failed = hygiene_step(root)
-    assert failed.returncode == 1 and failed.stderr == codeowners.COMPILED_ERROR, failed.stderr
-    git(root, 'rm', '-q', '--', path)
+    for path in COMPILED:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(b'\0')
+        git(root, 'add', '-f', '--', path)
+        commit(root)
+        failed = hygiene_step(root)
+        assert failed.returncode == 1 and failed.stderr == codeowners.COMPILED_ERROR, (path, failed.stderr)
+        git(root, 'rm', '-q', '--', path)
     commit(root)
     passed = hygiene_step(root)
     assert passed.returncode == 0, passed.stderr
 
 
-@pytest.mark.parametrize('path', [
+SHADOWS = (
     'scripts/dependency_lock/__init__.py',  # a package beats the module beside it
     'scripts/scripts/__init__.py',  # `from scripts import` after a heredoc appended scripts/
     'scripts/scripts.py',
     'scripts/image_manifest.py',  # scripts/ is appended before scripts/airgap/
     'scripts/airgap/dependency_lock.py',
     'scripts/airgap/model_config/__init__.py',
-])
-def test_a_module_shadowing_a_signer_import_needs_the_named_approver(tmp_path, path):
+)
+
+
+def test_a_module_shadowing_a_signer_import_needs_the_named_approver(tmp_path):
     # The generated file the protected check holds equal
     # to the generator makes such a group-only change need a named approver.
     root = fork(tmp_path)
     assert not needs_approver(root, UNPROTECTED_SCRIPT)  # the evaluator is not vacuous
-    tracked(root, path)
+    tracked(root, *SHADOWS)
     commit(root)
     assert hygiene_step(root).returncode == 0
-    assert needs_approver(root, path)
+    assert [path for path in SHADOWS if not needs_approver(root, path)] == []
+
 
 def code_owners(root: Path, path: str) -> dict[str, set[str]]:
     """The owners GitLab 17.0 requires for one changed path, by section of the committed file: an
@@ -748,13 +762,3 @@ def test_an_unparseable_or_untracked_entry_point_fails_closed(tmp_path):
         derived(root)
     with pytest.raises(closure.Unresolved, match='not a tracked file'):
         derived(root, 'scripts/absent.sh')
-
-
-def test_the_generated_file_names_the_approver_on_every_signing_dependency(tmp_path, pinned):
-    # The simulated fork commit: the real generator writes the closure into
-    # the protected section, and the hygiene step passes on it.
-    root = fork(tmp_path)
-    protected = entries((root / codeowners.TARGET).read_text(), '[Protected list]')
-    for path in pinned['SIGNING_CLOSURE']:
-        assert f'/{path} {APPROVERS[0]}' in protected
-    assert hygiene_step(root).returncode == 0

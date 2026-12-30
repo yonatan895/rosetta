@@ -1,0 +1,2 @@
+# Definitions of instructions made at the site, one SLEIGH constructor in each line (SITE-GUIDE.md, way A). A definition here replaces the one of the add-on
+# with the same operation code. Write them with: site new-instruction NAME

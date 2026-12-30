@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import json
 import random
+import sys
 from collections import Counter
 
 import httpx2
@@ -1642,6 +1643,26 @@ class _Confirming(FallbackTokenizer):
         return sum(self.count_tokens(m.content) + 8 for m in messages)
 
 
+def read_each_text_once(monkeypatch, *more):
+    """Generated prompts hold the same long texts many times over, each of a few lines. What a text costs and names follows from
+    the text alone, so the real functions are asked once for each text, and for its price once for each line: no token spans two."""
+    from rosetta.agent import prompt_frames, tokenizer, user_message
+    from rosetta.retrieve import filters
+
+    price, estimate = functools.cache(user_message.conservative_tokens), functools.cache(tokenizer.estimate_tokens)
+    found = {user_message.conservative_tokens: lambda text: sum(map(price, lines := text.split("\n"))) + len(lines) - 1,
+             tokenizer.estimate_tokens: lambda text: text and max(1, sum(estimate(line) for line in text.split("\n") if line.strip())) or 0}
+    lines = "\n a, bC1\n\n  dd=0F3B \N{HEBREW LETTER SHIN}\n\n"
+    assert all(once(lines) == real(lines) for real, once in found.items())
+    for real in (prompt_frames.neutralize_frames, user_message.is_prose_line, user_message.is_hex_line, user_message._identifier_terms,
+                 filters.without_step_names, filters.find_query_system_codes, filters.without_data_set_names, *more):
+        found[real] = functools.cache(real)
+    for module in [module for name, module in sys.modules.items() if name.startswith(("rosetta.", "tests."))]:
+        for real, once in found.items():
+            if vars(module).get(real.__name__) is real:
+                monkeypatch.setattr(module, real.__name__, once)
+
+
 def _built(chat, hits, **kw):
     """The prompt; None when it is refused or holds none of the excerpts."""
     try:
@@ -1680,13 +1701,14 @@ class _Counting(FallbackTokenizer):
 
 @pytest.mark.parametrize("window, answered, whole, most_counts", [
     (8192, 9, 0, 4), (32_768, 19, 4, 5), (65_536, 20, 13, 3), (262_144, 20, 21, 1)])
-def test_a_longer_history_loses_nothing_that_the_short_forms_hold(window, answered, whole, most_counts):
+def test_a_longer_history_loses_nothing_that_the_short_forms_hold(window, answered, whole, most_counts, monkeypatch):
     """Generated chats (docs/agent.md#earlier-messages): each one answered with earlier messages of
     4,000 characters is answered at the default, with the same question, as much of the live read,
     the same earlier messages at least, and of each at least the text it had. `whole` counts the
     scripts over 4,000 characters that are whole, `most_counts` the prompt counts of one question."""
     from rosetta.agent.live_state import ZosObservation
 
+    read_each_text_once(monkeypatch)
     rng = random.Random(window)
     small = {"llm_reserved_output_tokens": 1024, "llm_thinking_reserve_tokens_simple": 1024,
              "llm_thinking_reserve_tokens_complex": 1024} if window == 8192 else {}
@@ -1787,12 +1809,10 @@ def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshol
     on, holding the same question and as much of the read. What gives way is the last exchange,
     down to its form without the key, then the summary at a line end, then the whole summary; the
     prompt says so exactly when the model's own text was shortened."""
-    from rosetta.agent import chat_compact, user_message
+    from rosetta.agent import chat_compact
     from rosetta.agent.live_state import ZosObservation
 
-    # The long texts repeat a few lines tens of thousands of times: what a line says and a text costs is worked out once.
-    for name in ("conservative_tokens", "find_query_system_codes", "is_prose_line", "_identifier_terms"):
-        monkeypatch.setattr(user_message, name, functools.cache(getattr(user_message, name)))
+    read_each_text_once(monkeypatch)
     rng = random.Random(20261222)
     off = Settings(**settings_kw(llm_max_model_len=window, chat_max_body_chars=1_048_576,
                                  chat_max_prior_turn_chars=4000))

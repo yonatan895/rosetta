@@ -159,6 +159,7 @@ def test_layer_replacement_paths(path):
     "images/Containerfile.ingest",
     "images/Containerfile.devkit",
     "images/openwebui/Containerfile",
+    "src/rosetta/decompiler/engine.py",
     "charts/qdrant-1.19.2.tgz",
     "charts/other/Chart.yaml",
     "licenses/inventory.json",

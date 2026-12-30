@@ -1649,8 +1649,8 @@ SMF_NAMES: dict[str, Any] = {
                  "dataset": "H_DSN", "record_type": "H_RTY"},
 }
 _STEPS = ('| sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename F_JOB AS job, '
-          'F_STEP AS step, F_PSTEP AS proc_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
-          '| table ended, job, step, proc_step, program, completion_code, abend_code')
+          'F_STEP AS step, F_PSTEP AS calling_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
+          '| table ended, job, step, calling_step, program, completion_code, abend_code')
 _SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
          'last_seen=strftime(last_seen, "%Y-%m-%dT%H:%M:%S%z")')
 
@@ -1917,6 +1917,23 @@ def test_a_named_job_number_reaches_every_step_search_and_changes_no_filter_or_l
         'mfr_unnumbered BY F_JOB | rename F_JOB AS job, mfr_last_jnum AS last_job_number | eval different_job_numbers='
         f'if(mfr_unnumbered>0, "unknown", mfr_jnums) | sort 0 - last_seen {_SEEN} | table job, steps, '
         'different_job_numbers, last_job_number, first_seen, last_seen | head 100')
+
+
+def test_a_named_system_reaches_every_step_search_and_changes_no_filter_or_limit(tmp_path: Path):
+    """Without the name each search keeps its bytes (pinned above). Kills: a step without a system left out of the count, or the jobs of
+    one name on two systems counted as one."""
+    fake = FakeSplunkMcp()
+    names = {"smf30": {**SMF_NAMES["smf30"], "job_number": "s.jnm", "system": "s.sid"}}
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names=names), transport=fake.transport())
+    for tool, args in (("smf_job_steps", {"job": "PAY01"}), ("smf_failed_steps", {}), ("smf_jobs_by_program", {"program": "P"})):
+        _agent_run(gateway, tool, days=1, **args)
+    steps, failed, jobs = (q.partition(" ```")[0].partition(" latest=now ")[2] for q in fake.queries)
+    listed = ("AS abend_code, mfr_jnum AS job_number, s.sid AS system | table ended, job, system, job_number, step, calling_step, "
+              "program, completion_code, abend_code | head 100")
+    assert steps.startswith('(sourcetype="st:a" F_SUB="4" F_JOB="PAY01") |') and steps.endswith(listed) and failed.endswith(listed)
+    assert "| eval mfr_sys=if(isnull('s.sid') OR trim(tostring('s.sid'))=\"\", \"unknown\", 's.sid') | stats count AS steps" in jobs
+    assert " BY F_JOB, mfr_sys | rename F_JOB AS job, mfr_sys AS system, mfr_last_jnum AS last_job_number |" in jobs
+    assert jobs.endswith("| table job, system, steps, different_job_numbers, last_job_number, first_seen, last_seen | head 100")
 
 
 @pytest.mark.parametrize(("names", "message"), [
@@ -2436,13 +2453,15 @@ def test_the_check_command_reports_every_templates_fault_at_its_place_and_shows_
     config = _env(tmp_path, _config_doc())["GATEWAY_CONFIG_FILE"]
     rc, out = _check_command(tmp_path, capsys, {"templates": templates[-1:]}, "--config", config)
     assert rc == 1 and "template 1 (other).indexes names an index outside allowed_indexes" in out
-    # A site that upgraded without the job number is told, and nothing is refused for it.
-    said = "their rows show no job number, so two runs of one job look alike: add job_number="
-    for names, told in ((SMF_NAMES, True), ({"smf30": {**SMF_NAMES["smf30"], "job_number": "J"}}, False), ({}, False)):
+    # A site that upgraded without the job number or the system is told, and nothing is refused for it.
+    said = ("their rows show no job number, so two runs of one job look alike: add job_number=",
+            "do not show on which z/OS system a job ran: where there are several, add system=")
+    for names, told in ((SMF_NAMES, [True, True]), ({"smf30": {**SMF_NAMES["smf30"], "job_number": "J"}}, [False, True]),
+                        ({"smf30": {**SMF_NAMES["smf30"], "system": "S"}}, [True, False]), ({}, [False, False])):
         (tmp_path / "names.json").write_text(json.dumps(names))
         monkeypatch.setenv("SPLUNK_SMF_NAMES_FILE", str(tmp_path / "names.json"))
         rc, out = _check_command(tmp_path, capsys, SITE)
-        assert (rc, said in out) == (0, told)
+        assert (rc, [one in out for one in said]) == (0, told)
     # So is one whose names turn on half of the data set use searches, or none of the open's outcome.
     for names, told in ((SMF_NAMES, "It is missing in TOOL_RESEARCH_SPLUNK_SMF14_15 and TOOL_RESEARCH_SPLUNK_SMF62_64."),
                         ({**_USE_NAMES, "smf62_64": SMF_NAMES["smf62_64"]}, "It is missing in TOOL_RESEARCH_SPLUNK_SMF62_64."),

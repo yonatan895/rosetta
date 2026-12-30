@@ -43,6 +43,7 @@ SAYS = {
     "not_found": "not found, or it may not be read",
     "not_readable": "does not exist, or the z/OS user may not read it",
     "not_cataloged": NOT_CATALOGED_TEXT,  # proposed 2026-12-26
+    "not_online": "not confirmed on disk, so it is neither listed nor recalled",  # decided 2026-12-29
 }
 
 
@@ -133,8 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         system, _, library = name.rpartition(":")
         asked = library_request({"library": library})
         assert asked is not None  # the map holds only names of this grammar
-        return read_named(settings, bridge, "site-map-check", ZosListing, asked.on(system), CALLER, step=0, max_rows=1,
-                          max_chars=200).code
+        one = read_named(settings, bridge, "site-map-check", ZosListing, asked.on(system), CALLER, step=0, max_rows=1,
+                         max_chars=200)
+        # A list that was cut, here to one row, is a library that was given.
+        return None if one.outcome == "truncated" else one.code
 
     try:
         return check(site, listed, only=args.system, start=args.start, systems=settings.several_systems())

@@ -45,6 +45,7 @@ It answers whether the release that you applied is the one that serves. It chang
 | c. served code | every agent pod holds exactly the files of the signed commit, and runs with the settings of the last deploy |
 | d. gateway probe | the models answer from an agent pod |
 | e. smoke | a real search finds something, and the same agent pods still serve |
+| f. sign-in | with Open WebUI on: its pod reaches the identity provider and trusts its certificate |
 
 The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
 reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
@@ -58,7 +59,7 @@ ingest.
 
   - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
   - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
-  - Sign-in: in a browser, at the Open WebUI Route (no command).
+  - Sign-in: in a browser with an account of an allowed group, at the Open WebUI Route (no command).
   - A saved chat: in the same browser session (no command).
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
@@ -548,6 +549,28 @@ The digest in an image's name and its `*_digest` can differ; that is no error
 ([why](#image-identity-across-archive-and-registry-formats)). `airgap:pack` builds nothing: it fetches the images that
 CI built for the checked-out `main` commit.
 
+<a id="lean-transfer"></a>
+### Transfer with a scanner that stops single files
+
+Unpack the tarball before the transfer and carry its files as one folder; `bootstrap.sh` checks each one there. No file of
+a bundle is a `.zip`.
+
+- **Six files may stay behind** when an earlier release put the image into your registry: `qdrant-image.tar`,
+  `openobserve-image.tar`, `otelcol-image.tar`, `openwebui-image.tar`, `openwebui-proxy-image.tar` and `decompiler-image.tar`.
+  You set nothing. The last is not even asked for while `DECOMPILER_ENABLED` is `false`.
+  `bootstrap.sh` names what is missing, and `airgap:load` pushes nothing before the registry has shown that it holds exactly
+  the signed image.
+- **The load refuses** when the registry has no such image, or another one, and names every file that has to travel: put them
+  into the workspace's `dist/` and load again. The file of an earlier bundle serves too if its checksum is the one in
+  `SHA256SUMS`: from this release on the same image is always the same file. Files of bundles packed before it cannot stand in.
+- **The proof covers the image's manifest and config**, not the layers that the registry stores: if a pull fails later, put that
+  file into `dist/` and load again.
+- **Another file is stopped.** It must arrive with its signed checksum, so never edit or replace it. A wrapping that your scanner
+  accepts is allowed if the same file comes out again. Otherwise ask for that one file to be let through, by its checksum.
+- **Delete what a scanner leaves** of a stopped file: an empty or cut file is refused, a missing one of the six is not.
+- **Keep one complete bundle** of each release you may go back to. The [import into GitLab](adr/0009-gap-fork.md) and a
+  [release made at your site](runbooks/gap-release.md) need every file.
+
 <a id="bundle-image-format"></a>
 ### Images and the registry
 
@@ -659,6 +682,7 @@ Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in 
 | Splunk gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`, `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT` |
 | GitLab gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `GITLAB_GATEWAY_CPU_REQUEST`, `GITLAB_GATEWAY_MEMORY_REQUEST`, `GITLAB_GATEWAY_CPU_LIMIT`, `GITLAB_GATEWAY_MEMORY_LIMIT` |
 | z/OS bridge, when on | 1 for each connector | 50m, 128Mi | 500m, 512Mi | `ZOS_BRIDGE_CPU_REQUEST`, `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`, `ZOS_BRIDGE_MEMORY_LIMIT` |
+| Decompiler, when on | 1 | 1, 1Gi | 2, 3Gi | `DECOMPILER_CPU_REQUEST`, `DECOMPILER_MEMORY_REQUEST`, `DECOMPILER_CPU_LIMIT`, `DECOMPILER_MEMORY_LIMIT` |
 
 **Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod before
 it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The ingest pod
@@ -967,6 +991,8 @@ needs.
 
 - CI builds the agent and ingest images once, from `main`, on Red Hat UBI 9 with CPython 3.14. They hold all Python
   packages and the BM25 weights, so nothing is downloaded at a site.
+- It builds the [decompiler's](#decompiler) once for each state of its sources, which its tag names: a release that did not change them
+  brings the same image.
 - [`images.txt`](../images.txt) names every other image with its digest. A release runs exactly these.
 
 **For whoever changes a version,** with internet:
@@ -983,7 +1009,7 @@ needs.
 
 `airgap:load` pushes to these paths under `INTERNAL_REGISTRY` (host, and a folder if you use one). The push login must
 be able to write there, the logins of the cluster and the runner to read. The agent and the ingest have the release
-commit as tag, the others a version.
+commit as tag, the decompiler a digest of its sources, the others a version.
 
 | Image | Path | Used by |
 |---|---|---|
@@ -994,6 +1020,7 @@ commit as tag, the others a version.
 | Collector | `otel/opentelemetry-collector-contrib` | metrics, beside that OpenObserve with `METRICS_ENABLED=true` |
 | Open WebUI | `rosetta-openwebui` | the chat page, on by default |
 | Its proxy | `nginxinc/nginx-unprivileged` | the same pod |
+| Decompiler | `rosetta-decompiler` | [C of a program](#decompiler), off by default |
 | Dev workspace | `qdrant-pdf-rag-devkit:<kit key>` | the bastion, the dev pod and every GitLab job; comes with the [dev kit](runbooks/devkit-windows.md), not with a release |
 | CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`), `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | GitLab jobs `setup-services`, `sim`, `gate-l1`, `load`, `agent-probes`; put in place by `sh scripts/airgap/ci_service_images.sh` |
 
@@ -1098,7 +1125,7 @@ the rollout, deploy and `prove.sh` compare the `imageID` of every pod with the r
 able to list Deployments, StatefulSets, ReplicaSets and Pods.
 
 - **"is not the packed image"**: the tag was moved or never loaded. Run `airgap:load` again, then deploy.
-- **Let only `airgap:load` write to these repositories.** Our own images, Open WebUI and its proxy run by digest;
+- **Let only `airgap:load` write to these repositories.** Our own images, the decompiler's too, Open WebUI and its proxy run by digest;
   Qdrant, OpenObserve and the collector run by tag. A tag that moves while their pods start is noticed only
   afterwards.
 
@@ -1316,8 +1343,9 @@ WebUI's own name, logo and theme unchanged: its licence allows others only with 
 any change and the running release stays. Supply the keys and the Secret, or set `OPENWEBUI_ENABLED=false`.
 
 **CA of the identity provider.** When an enterprise CA issued the provider's certificate, set
-`OPENWEBUI_IDP_CA_FILE` to a PEM file with that CA (root and intermediates); without it nobody can sign in. With
-a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, put the CA into that bundle instead and leave this key unset.
+`OPENWEBUI_IDP_CA_FILE` to a PEM file with that CA (root and intermediates); without it nobody can sign in. A CA
+in `GATEWAY_CA_CONFIGMAP` does not count here. While the key is empty `airgap:validate` warns, and
+[`prove.sh`](#prove) stops when the sign-in cannot start.
 
 **Site procedure.**
 
@@ -1388,7 +1416,7 @@ client.
    - `roles` for everybody, a custom rule: `=> issue(Type = "roles", Value = "signed-in");`
    - `roles` for one AD group each, "Send Group Membership as a Claim" with a value of the allowed list
      (`docs-user`) or of the admin list (`docs-admin`).
-4. *CA.* Export the one that issued the AD FS certificate as PEM, for `OPENWEBUI_IDP_CA_FILE`.
+4. *CA.* Export the one that issued the AD FS certificate as PEM, for `OPENWEBUI_IDP_CA_FILE`, with every CA above it up to the root.
 5. *Egress.* `OPENWEBUI_IDP_EGRESS_CIDRS` takes the IPv4 addresses that `<adfs-host>` has from inside the
    cluster.
 6. *Verify.* From the bastion fetch `https://<adfs-host>/adfs/.well-known/openid-configuration` with
@@ -1837,7 +1865,7 @@ its key is not offered. An SMF key is a list `name=value,name=value` of what you
 | Key | Names |
 |---|---|
 | all three | `index` (one of the gateway's `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job` |
-| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
+| `TOOL_RESEARCH_SPLUNK_SMF30` | `step`, `procstep`, `program`, `completion`, `abend`, `subtype`. Optional: `job_number` tells two runs of a job apart, `system` (SMF30SID) says [on which system a step ran](team-tools.md#splunk-step-system), `subtype_value` when a step end is not `4`, `good_code` (such as `0000`) makes the search for failed steps faster |
 | `TOOL_RESEARCH_SPLUNK_SMF14_15` | `dataset`, `record_type`. Optional: `system` |
 | `TOOL_RESEARCH_SPLUNK_SMF62_64` | The same. Optional too: `opened`, `opened_value`. `system` in both keys turns on [searches over data set use](team-tools.md#splunk-data-set-use) |
 
@@ -1915,9 +1943,9 @@ say `pass`. Validate, deploy, and ask: "What does README.md in the <name> reposi
 To rotate an `agent-secret` change the Secret, then restart the agent and that gateway.
 
 <a id="tool-research-job-tools"></a>
-**The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job and its
+**The job tools** (`job_status`, `jes_spool_read`; proposed) read the status line of one exact job, or of the jobs with one exact name, and of one job its
 `JESMSGLG` or `JESYSMSG`, a long one cut to its first and last lines, with [how each step ended](agent.md#step-ends) before it. They never list jobs by a pattern and never
-change a job.
+change a job. z/OS lists a job, and gives its output, only with READ to its `JESSPOOL` resource ([what else decides](adr/0012-zos-dataset-read-pilot.md)).
 
 To turn them on, name them in `ZOS_READ_ENABLED_TOOLS` with the jobs that may be read
 (`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES` or both), run the [site probe](#zos-read-deploy)
@@ -1946,7 +1974,7 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 **Load modules as text** (proposed, [ADR-0030](adr/0030-program-reader.md)). `ZOS_READ_PROGRAM_READER=true`, or `program_reader: true` in the
 [systems file](#systems-file), lets the model read what a program calls, says and does at an offset. **Everybody in the groups can then read the programs
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
-Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 and 2 only.
+Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 to 4.
 
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
@@ -1957,6 +1985,26 @@ and [several reads in one step](#reads-per-step); each may hold an FTP session o
 It opens no program that the reader could not. One question then reads up to 20 programs of the libraries named, one after the other, in one session of the
 z/OS user, and lists those libraries. It can start at [a step of a job](agent.md#step-map) too, and then also reads up to 20 members of JCL and lists the
 [source libraries](#site-map-sources).
+
+<a id="decompiler"></a>
+**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function of a program that a C compiler made. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
+the program reader only, with the values behind words like `PASSWORD=` hidden, and reaches nothing itself. The C is not the source; a check against the machine code
+stands in front of it.
+
+1. **Turn on.** Create a Secret with the key `decompiler-token`, then set `DECOMPILER_ENABLED=true` and `DECOMPILER_SECRET`:
+
+   ```sh
+   python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > token
+   oc create secret generic decompiler --from-file=decompiler-token=token && rm token
+   ```
+
+   The bundle can leave the image out when your registry has it. The pod needs 1 CPU and 1Gi, at most 2 and 3Gi ([sizes](#site-sizing-keys)). A large function can need
+   more than a minute: give a turn time with [`TOOL_RESEARCH_STAGE_BUDGET_S`](#owui-tool-research).
+2. **Look.** `oc logs deploy/rag-decompiler` shows sizes, times and codes, never a name or a text of a program. Each answer in a chat says how many functions agree.
+   After a change of the Secret, run `oc rollout restart deploy/rag-decompiler` and restart the connectors.
+3. **Another profile.** A profile holds what was tuned on the [workbench](decompiler.md#the-workbench). Put its file `decompiler-profile*.json` beside `airgap.env` and set `DECOMPILER_PROFILE` to its digest. A deploy
+   refuses a file that was changed, not sealed, or made for another engine. To go back, set the digest before, or nothing for the image's own.
+4. **Turn off.** `DECOMPILER_ENABLED=false` and a deploy remove the pod. Nothing is stored.
 
 <a id="java-reader"></a>
 **Java classes as text** (proposed, [ADR-0031](adr/0031-java-reader.md)). `ZOS_READ_JAVA_READER=true`, or `java_reader: true` in the
@@ -2118,7 +2166,9 @@ a manual names (`SYS1.<KIND>`, or your `manual_names`) is replaced by yours, and
 is the one named, else the last one named in the chat, else your `default_system`, else the answer asks; the
 line under the reads states it.
 
-*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. A library that was read before does
+*Trying several libraries.* Set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 3 or more. When a question names no system and the libraries
+of the first one do not hold a member, the model may go on to those of the next system; without a systems file each costs one
+call, so raise the key by one for each further system. The answer says in which systems nobody looked. A library that was read before does
 not count against the limit on [refused names](#zos-no-lists) until three members in a row were not given from
 it.
 
@@ -2329,9 +2379,9 @@ empty list removes them all. Without the admin key it prints `shared prompts NOT
 With [goals](#goals) on, the deploy adds eight commands for tasks from `goal_prompts.json` beside it: `goal`,
 `steer`, `progress`, `stop`, `resume`, `tasks`, `delete` and `help`. Leave these names free in your file.
 
-Prompts that the deploy did not make are left alone, and one that already holds your command stops it, before
-anything changes: rename it under Workspace, then Prompts, and deploy again. Users
-only read them, because a stored prompt could run a script in another user's browser.
+Prompts that the deploy did not make are left alone. When one already holds a command of the release, the deploy
+names the command and stops with the new release already answering: rename or delete the prompt under Workspace,
+then Prompts, and deploy again. Users only read them, because a stored prompt could run a script in another user's browser.
 
 <a id="tool-groups"></a>
 ## Who may use a live tool: one group list for each source
@@ -2406,7 +2456,7 @@ groups. A site with neither gateway changes nothing but `TEAM_MODEL_EGRESS_*`, w
    that people need.
 5. *The gateway's file* may stay as it is: `auth`, `token_exchange` and the limits for one user are no longer read, and
    `airgap:validate` says so. Leave them in until the release is accepted.
-6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens and keeps its text. Its model answers "Model not found"; the chat goes on once another model is chosen in it.
+6. *Tell the members:* they ask Rosetta. An old chat with a Team model opens, keeps its text and goes on with the member's default model. A tab that was open before says "Model not found" until it is loaded again.
 
 **After it,** once the release is accepted. Until then keep the Secret keys, because the way back needs them.
 
@@ -2575,6 +2625,7 @@ several z/OS systems, use the [systems file](#systems-file).
 | `ZOS_READ_PROGRAM_READER` | `false` | `true`: [load modules as text](#program-reader) |
 | `ZOS_READ_JAVA_READER` | `false` | `true`: [Java classes as text](#java-reader) |
 | `ZOS_READ_PROGRAM_MAP` | `false` | `true`, with the program reader: [the call map of a program](#program-map) |
+| `DECOMPILER_ENABLED`, `DECOMPILER_SECRET`, `DECOMPILER_PROFILE` | `false` | `true`, with the program reader: [C of a program](#decompiler) |
 | `ZOS_READ_DATASET_ATTRIBUTES` | `false` | `true`: look at the data set's entry first and refuse load libraries and data sets not on disk, as `security-product` always does. Then try one read: an entry in an unknown form refuses it too |
 | `ZOS_BRIDGE_NODES` | any node | [The nodes the bridge may run on](#zos-source-address) |
 | `ZOS_FTP_DATASET_FORM`, `ZOS_FTP_MEMBER_FORM` | see there | [How a name is written](#zos-name-forms) |
@@ -2702,6 +2753,10 @@ Ask also how many refused accesses suspend the user, within what time, and what 
 the user. So with `security-product` a refused name is not sent again for 10 minutes, and after 4 refused names from one person, or 12 from everybody, within 15 minutes
 no new name is sent until the 15 minutes are over. Names read since the bridge started keep working. The user reads which of the two happened.
 
+*Looks on other systems.* Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
+fewer than half are used, 2 of 4 and 6 of 12. Each connector counts by itself: where the systems share one security product, the names of one person
+add up there, 4 on the first system and 2 on each other one.
+
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
 If the product suspends after fewer attempts, lower `zos.max_refused_names_per_person` and `zos.max_refused_names` in the
@@ -2772,7 +2827,7 @@ or stopped stops no other.
 
 - **What is read, z/OS alone decides:** no entry has name lists, so each z/OS user needs what [`security-product`](#zos-no-lists) asks for.
 - **The names of systems** must be those of the [site map](#site-map) when there is one; it then names the default system, else `default_system` here may. Users are offered only the systems
-  that one of their groups may use, and each name in an answer carries its system. A question that names no system is [decided or asked](agent.md#several-zos-systems).
+  that one of their groups may use, and each name in an answer carries its system. A question that names no system starts at the default and [goes on to the user's others](agent.md#several-zos-systems); without a default the answer asks.
 - **Long chats:** the summary of a long chat keeps the system that the user named last.
 - <a id="systems-file-teams"></a>**Two teams on one system** (2026-12-26): both entries name it, each with its own z/OS user, Secrets, groups and [path for jobs](#zos-jobs). The members of one team write `SYST`
   and learn of no other account. Who is in the groups of both, as every admin is, is asked and writes `SYST as pay` with the name of the entry, so name an entry as the team is called.
@@ -3345,8 +3400,9 @@ menu:              # the models of the list, in this order; the first one is for
   sets an entry's groups; a change of Medium's groups does not change them.
 - *What it hides.* The three levels leave the list and still answer the chats that have them.
 - *A model taken out* is gone from its chats: they go on with the first model, whose name they show.
-- *Going back.* Take the block out and deploy: the three levels stand in the list again. Lines with /effort in older
-  chats then go to the model like any other words.
+- *Going back.* Take the block out and deploy, or deploy an earlier release: the three levels stand in the list again, and
+  a chat with a model of the menu goes on with the user's default model. A tab that was open says "Model not found" until it is
+  loaded again. Lines with /effort in older chats then go to the model like any other words.
 
 <!-- models.yaml fields: generated by operator_keys.py --write, do not edit -->
 

@@ -1161,6 +1161,48 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED ZOS_READ_PROGRAM_READER", lifecycle="interlock",
     ),
     OperatorKey(
+        "DECOMPILER_ENABLED", _SEC_ZOS, "bool", False,
+        "The model may ask for C of a load module that a C compiler made. A decompiler (Ghidra) in a pod of its own makes it; it gets the program from the connector, with possible secrets masked, and reaches nothing.",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.enabled",
+        acts_with="ZOS_READ_ENABLED TOOL_RESEARCH_ENABLED ZOS_READ_PROGRAM_READER|ZOS_SYSTEMS_FILE", lifecycle="switch",
+    ),
+    OperatorKey(
+        "DECOMPILER_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret, data key decompiler-token: the connectors' bearer to the decompiler (required when enabled).",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.secretName",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "DECOMPILER_PROFILE", _SEC_ZOS, "str", "",
+        "Digest of the sealed profile that the decompiler runs with, from a file decompiler-profile*.json beside the operator file; empty: the profile in the image.",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.profile.digest",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", form="digest", lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "DECOMPILER_CPU_REQUEST", _SEC_ZOS, "str", "1",
+        "Site sizing override for the decompiler container CPU request.",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.resources.requests.cpu",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", form="cpu", lifecycle="capacity",
+    ),
+    OperatorKey(
+        "DECOMPILER_MEMORY_REQUEST", _SEC_ZOS, "str", "1Gi",
+        "Site sizing override for the decompiler container memory request.",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.resources.requests.memory",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", form="bytes", lifecycle="capacity",
+    ),
+    OperatorKey(
+        "DECOMPILER_CPU_LIMIT", _SEC_ZOS, "str", "2",
+        "Site sizing override for the decompiler container CPU limit (must be >= request).",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.resources.limits.cpu",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", form="cpu", lifecycle="capacity",
+    ),
+    OperatorKey(
+        "DECOMPILER_MEMORY_LIMIT", _SEC_ZOS, "str", "3Gi",
+        "Site sizing override for the decompiler container memory limit (must be >= request).",
+        _EX_MAP - {"task_bridge"}, helm_path="decompiler.resources.limits.memory",
+        acts_with="ZOS_READ_ENABLED DECOMPILER_ENABLED", form="bytes", lifecycle="capacity",
+    ),
+    OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",
@@ -1310,7 +1352,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
         "retention_days, job, step, procstep, program, completion, abend, subtype, and optionally subtype_value "
         "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
-        "faster failed-steps search) and job_number (the field that holds SMF30JNM) (unset: no SMF 30 templates).",
+        "faster failed-steps search), job_number (the field that holds SMF30JNM) and system (the field that holds "
+        "SMF30SID, the system a step ran on) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
         acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS=splunk_search", form="SMF names", lifecycle="site-fact",
     ),

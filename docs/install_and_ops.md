@@ -280,7 +280,7 @@ runbook](#upgrade-and-recovery-runbook).
 This step makes the one file that crosses to the site. Only the connected `main` branch builds images; the bundle takes them
 from the registry by the full commit SHA.
 
-**From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment. It packs the
+**From CI.** Dispatch the `e2e.yml` workflow by hand on `main` and approve its `release-signing` environment, once for the decompiler's image and once for the bundle. It packs the
 commit that `main` points to at that moment, and only that run signs with the release key ([who holds
 it](deploy.md#4-signing-and-provenance)). The artifact `sneakernet-bundle-<sha>` holds the tarball, its digest, `MANIFEST.txt`
 and `PACKING_RECORD.txt` for 90 days. Other runs pack too, marked `signed: ephemeral`: never take one to a site.
@@ -307,6 +307,9 @@ inside](deploy.md#4-signing-and-provenance)). Two settings save downloads:
 - `AIRGAP_TASK_ARCHIVE=<absolute path>`: a Task archive you already have, instead of the installer's `.tools/cache`.
 - `AIRGAP_REFDOCS_CACHE=<directory>`: the upstream documents, about 1.4 GB, [that you already have](deploy.md#reference-docs).
 
+`AIRGAP_DECOMPILER_IMAGE=<registry path>/rosetta-decompiler:<tag>` adds the [decompiler's](deploy.md#decompiler) image; the release
+workflow sets it. `python3 scripts/airgap/decompiler_image.py` prints the tag. Unset, the bundle is without the image.
+
 **The signing key** is made once, in a protected directory:
 
 ```sh
@@ -321,7 +324,8 @@ copy. Give `signing.pub` to the operators by another way than the bundle: it is 
 
 This step carries the tested bundle to the site and unpacks it into a workspace of its own. First complete [the release
 gate](release-verification.md) and [its record](release-record.md) for exactly this tarball: a missing or failed check blocks
-the transfer. Never rebuild or repack it afterwards.
+the transfer. Never rebuild or repack it afterwards. If a scanner stops single files, [some may stay
+behind](deploy.md#lean-transfer).
 
 On the bastion, once the tarball and its `.sha256` file have arrived:
 
@@ -342,7 +346,7 @@ sh bootstrap.sh
 cd qdrant-pdf-rag
 ```
 
-`bootstrap.sh` checks the signature and every member, clones the code, compares its commit with the manifest and installs the
+`bootstrap.sh` checks the signature and every file, clones the code, compares its commit with the manifest and installs the
 pinned Task runner, all without a network. It creates `airgap.env` only where there is none. When it refuses or was
 interrupted, read [signing and provenance](deploy.md#4-signing-and-provenance) before you try again.
 

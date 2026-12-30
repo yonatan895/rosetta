@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 
 from rosetta.coding_loop.agreement import AgreedTest, NotUsable
-from rosetta.coding_loop.answer import NoProgram, block_of
+from rosetta.coding_loop.answer import Cut, NoProgram, block_of, thought_of
 from rosetta.coding_loop.prompt import for_tests
 from rosetta.coding_loop.proposal import read_tests
 from rosetta.goals.agreement import Proposal, plain
@@ -20,14 +20,21 @@ Ask = Callable[[Sequence[Message]], Awaitable[Reply]]  # one call of the model w
 
 
 async def second_tests(ask: Ask, title: str, request: str, fit: Callable[[Sequence[AgreedTest]], Proposal]) -> Proposal:
-    """The plan with the tests that it wrote. `NotUsable` when no try gave tests that can be used; its text never goes to the model."""
-    last, reason = "", ""
-    for _ in range(TRIES):
-        prompt = for_tests(title, request, last, reason)
+    """The plan with the tests that it wrote. `NotUsable` when no try gave tests that can be used; its text never goes to the model. `Cut` when the
+    server cut its answers: they say nothing of what it can write, so they count by themselves."""
+    last, reason, thought, cuts, others = "", "", "", 0, 0
+    while True:
+        prompt = for_tests(title, request, last, reason, thought)
         reply = await ask([{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}])
         last = str(reply.message.get("content") or "")
         try:
-            return fit([replace(test, name=plain(test.name)) for test in read_tests(block_of(last, "all tests"))])
+            tests = block_of(last, "all tests", ended=reply.cut, thought=thought_of(reply.message))
+            return fit([replace(test, name=plain(test.name)) for test in read_tests(tests)])
+        except Cut as cut:
+            reason, thought, cuts = str(cut), cut.thought, cuts + 1
+            if cuts == TRIES:
+                raise
         except (NotUsable, NoProgram) as fault:
-            reason = str(fault)
-    raise NotUsable(reason)
+            reason, thought, others = str(fault), "", others + 1
+            if others == TRIES:
+                raise NotUsable(reason) from None
