@@ -65,7 +65,7 @@ broken by a later change:
 | PyMuPDF | AGPL-3.0, for the ingest and tools that an operator runs offline ([record](#pymupdf)) | it is modified, leaves the organisation, can be reached over a network, or the legal owner refuses |
 | OpenObserve | AGPL-3.0 accepted for the unmodified upstream program, run as a service of its own ([ADR-0006](adr/0006-openobserve-traces-metrics-backend.md)) | it is modified, or an Enterprise feature is changed |
 | Open WebUI, and the slim image it is built from | Its own licence: BSD-3-Clause plus a clause on branding, not an OSI-approved one ([ADR-0007](adr/0007-open-webui-docs-front-end.md)) | its name, logo, theme or styles change, or more than 100 people use it: that needs written permission or an enterprise licence |
-| Java and JavaHelp in [the decompiler's image](#decompiler-image) | GPL-2.0 with the Classpath Exception, both unmodified, with the address and digest of their sources and no offer | the version changes, one is modified, or the legal owner answers question 3 |
+| Java and JavaHelp in [the decompiler's image](#decompiler-image) | GPL-2.0 with the Classpath Exception, no code of either changed, with the address and digest of their sources and no offer | the version changes, one is modified, or the legal owner answers question 3 |
 | UBI 9 base image | Red Hat's UBI terms, with [the list of its packages](../licenses/ubi9-python-314-minimal.rpms.txt) | a source offer is wanted |
 | BM25 files | Apache-2.0, as the model card says at the pinned revision; no licence file ships with them | the revision changes |
 | Qdrant and the collector | Apache-2.0, the upstream project's licence | |
@@ -83,7 +83,7 @@ is [a decision of the owners](#what-the-owners-must-decide).
 |---|---|---|
 | Permissive (MIT, BSD, PSF and others) | The copyright notice and the licence text with each copy | Both, inside the images or in the notices |
 | Apache-2.0 | A copy of the licence, the notices, the text of a `NOTICE` file, and a mark on changed files (section 4) | The licence and `NOTICE` files of the packages; those of image layers are not listed |
-| MPL-2.0 (`certifi`, part of `tqdm`) | Tell the receiver how to get the source, promptly and at no more than cost (section 3.2) | Unmodified packages with their licence; **no pointer to the source** |
+| MPL-2.0 (`certifi`, part of `tqdm`, the lists of domains and of trusted certificates in Java) | Tell the receiver how to get the source, promptly and at no more than cost (section 3.2) | Unmodified, with their licence; **a pointer to the source** only for the two lists in Java |
 | LGPL (packages of the UBI base) | Licence text, the source or an offer, and the ability to exchange the library (sections 4 to 6) | Names, versions and licence tags; **neither texts nor source** |
 | GPL (packages of the UBI base, such as `bash`) | The source with the copy, or a written offer (GPL-2.0 section 3, GPL-3.0 section 6) | The same list; **no source, no offer** |
 | AGPL-3.0 (PyMuPDF, OpenObserve) | As the GPL; and a modified program that people use over a network must offer them its source (section 13) | PyMuPDF's one-line declaration; **no AGPL text and no source** |
@@ -144,7 +144,7 @@ both archives, and `images/decompiler/NOTICE` what we took, left out and changed
 | Ghidra and most of its libraries | Apache-2.0, BSD-3-Clause, MIT, zlib | The licences and notices | `ghidra/LICENSE`, `ghidra/licenses/` |
 | JDOM, a library of Ghidra | A licence of its own, with the words of Saxpath | Its notice; no product with the name JDOM | `ghidra/licenses/` |
 | JavaHelp, a library of Ghidra | GPL-2.0 with the Classpath Exception | The source of JavaHelp with the copy, or an offer | `ghidra/licenses/` |
-| Java (Eclipse Temurin) | GPL-2.0 with the Classpath Exception | The source of Java with the copy, or an offer | `jre/legal/` |
+| Java (Eclipse Temurin) | GPL-2.0 with the Classpath Exception; in it the lists of domains and of trusted certificates under MPL-2.0, and libraries of GCC under GPL-3.0 with their Runtime Library Exception | The source of Java with the copy, or an offer; for the lists, where their source is | `jre/legal/` |
 | The add-on | Apache-2.0 | The licence, `NOTICE`, a mark on each changed file | `addon/source/` |
 
 The exception lets a program that uses such a library keep its own licence. Ghidra's GPL programs, its pictures under LGPL and

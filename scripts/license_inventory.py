@@ -852,6 +852,7 @@ def render_notices(root: Path, inventory: dict, bundle_dir: Path | None) -> str:
         "declared licenses of what the bundle ships and carries the notice texts the",
         "repository holds. It is not a legal approval: an entry is approved only when an",
         "owner decision is recorded in protected release records (see docs/licensing.md).",
+        "An image that this bundle leaves out is listed too; MANIFEST.txt says what it holds.",
         "",
         f"Owner approval of this inventory: {state}",
         f"Inventory scope digest: {scope_digest(inventory)}",
