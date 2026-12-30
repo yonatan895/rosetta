@@ -413,6 +413,8 @@ _ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
 # sent back with the chat. What it says is escaped, so nothing in a program ends the block before this line.
 _COMPLETE_OPEN = "\n\n<details>\n<summary>Complete text of "
 _COMPLETE_CLOSE = "\n</details>"
+# The chart of a call map (docs/agent.md#call-charts), folded and kept to the reader in the same way. Open WebUI draws a mermaid block.
+_CHART_OPEN = "\n\n<details>\n<summary>Call chart of "
 # Open WebUI's add_file_context block (utils/middleware.py); only that exact shape is removed.
 _ATTACHED_FILES = re.compile(r"<attached_files>\n.*?\n</attached_files>\n\n", re.DOTALL)
 
@@ -763,14 +765,29 @@ def _complete_blocks(final: dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _without_complete(text: str) -> str:
+def _chart_blocks(final: dict[str, Any]) -> str:
+    """The charts of the call maps that the answer rests on, each in a folded block: how to read it and what is missing, then the chart."""
+    parts = []
+    for one in given if isinstance(given := final.get("call_charts"), list) else []:
+        if not isinstance(one, dict) or not all(isinstance(one.get(name), str) for name in ("title", "head", "text")):
+            continue
+        title = re.sub(r"[<>&\s]+", " ", one["title"])
+        stated = "" if one.get("lacks") == "" else ", NOT COMPLETE"  # an agent that does not say it does not know
+        head = "\n".join(part for line in one["head"].split("\n") for part in textwrap.wrap(line, 90))
+        parts += [f"{_CHART_OPEN}{title}{stated}</summary>\n", _fenced(head, "text"), _fenced(one["text"], "mermaid"), _COMPLETE_CLOSE]
+    return "".join(parts)
+
+
+def _without_folded(text: str) -> str:
     """An answer without those blocks. One that has no end, since the answer was cut there, goes with all that is behind it."""
-    kept = []
-    while (start := text.find(_COMPLETE_OPEN)) >= 0:
-        kept.append(text[:start])
-        end = text.find(_COMPLETE_CLOSE, start)
-        text = "" if end < 0 else text[end + len(_COMPLETE_CLOSE):]
-    return "".join([*kept, text])
+    for opening in (_CHART_OPEN, _COMPLETE_OPEN):
+        kept = []
+        while (start := text.find(opening)) >= 0:
+            kept.append(text[:start])
+            end = text.find(_COMPLETE_CLOSE, start)
+            text = "" if end < 0 else text[end + len(_COMPLETE_CLOSE):]
+        text = "".join([*kept, text])
+    return text
 
 
 # An answer's end (docs/agent.md#docs-pipe): the reference line, after which only what chat auto-compact
@@ -842,11 +859,11 @@ def _take_compact(text: str) -> tuple[str, str]:
 
 
 def _stored_answer(text: str) -> tuple[str, str, str]:
-    """A stored answer without its reference line, its summary blocks and the complete texts of programs; the last
+    """A stored answer without its reference line, its summary blocks, its charts and the complete texts of programs; the last
     summary block; and the line that a summary failed, which stands last and stays in the chat the agent reads."""
     body, _, added = split_reference(text)
     text, block = _take_compact(body + added)
-    text = _without_complete(text)
+    text = _without_folded(text)
     body = text.rstrip()
     if body.endswith(_COMPACT_FAILED):
         return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
@@ -1886,7 +1903,7 @@ class Pipe:
     @staticmethod
     def _ending(final: dict[str, Any], agent_list: list[str], images_on: bool,
                 shown: _CitationsFilter, rateable: bool) -> str:
-        """What follows the model's text: the validated list, the complete texts of programs, the image reads, and
+        """What follows the model's text: the validated list, the charts of call maps, the complete texts of programs, the image reads, and
         the reference line last (the rating Action reads it there). They replace pending line ends."""
         request_id = final.get(_REQUEST_ID_KEY)
         # No reference on a turn kept out of the feedback store (ADR-0012 D6, a temporary chat): it
@@ -1896,7 +1913,7 @@ class Pipe:
                      and final.get("feedback_suppressed") is not True
                      else "")
         reads = _image_reads_block(final) if images_on else ""
-        complete = _complete_blocks(final)
+        complete = _chart_blocks(final) + _complete_blocks(final)
         pending = "" if reference or reads or complete else shown.newlines()
         return (agent_list[0] if agent_list else pending) + complete + reads + reference
 

@@ -3741,6 +3741,24 @@ def test_the_complete_text_of_a_program_is_folded_and_never_sent_back(images_on,
     assert body["messages"][1] == {"role": "assistant", "content": "Answer." + SHOWN_LIST_A}
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut-in-the-chart"])
+def test_the_chart_of_a_call_map_is_folded_and_never_sent_back(references_on, cut):
+    """A chart is called complete only where the agent says so. It stands before a complete text, and Open WebUI gets its lines as they are."""
+    text = 'flowchart LR\nn0[["A & B<br/>QTST.LOAD"]]:::start\nn0 -.->|"?"| n1'
+    charts = [{"title": "QTST.LOAD(<A>)", "head": "No model drew it. " + "word " * 30 + "\n- ```\n</details>", "text": text, **lacks} for lacks in ({"lacks": ""}, {"lacks": "not complete"}, {})]
+    program = {"title": "QTST.LOAD(A)", "head": "It is not the source.", "text": "int main;", "language": "c", "lacks": ""}
+    answer, _ = run_pipe(FakeAgent(_reads_frames(call_charts=[*charts, {"title": "no text"}, "x"], complete_texts=[program])))
+    blocks = answer[len("Answer." + SHOWN_LIST_A):]
+    assert re.findall("<[^>]*>", blocks) == ["<details>", "<summary>", "</summary>", "</details>"] * 4
+    assert re.findall("<summary>(.*)</summary>", blocks) == ["Call chart of QTST.LOAD( A )", *["Call chart of QTST.LOAD( A ), NOT COMPLETE"] * 2, "Complete text of QTST.LOAD(A)"]
+    assert html.unescape(blocks).count(f"\n```mermaid\n{text}\n```\n\n</details>") == 3 and _owui_history(answer) == answer
+    stored = answer[:answer.index("n0 -.-")] if cut else answer
+    fake = FakeAgent()
+    run_pipe(fake, messages=[{"role": "user", "content": QUESTION}, {"role": "assistant", "content": stored}, {"role": "user", "content": "And then?"}])
+    (body,) = fake.bodies()
+    assert body["messages"][1] == {"role": "assistant", "content": "Answer." + SHOWN_LIST_A}
+
+
 # --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
 
 
