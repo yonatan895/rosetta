@@ -78,6 +78,10 @@ class Answer:
         return str(self._its["why"])
 
     @property
+    def told(self) -> str:
+        return str(self._its.get("told", ""))
+
+    @property
     def whole(self) -> bool:
         self._must_be_ok()
         self._asked_whole = True
@@ -90,7 +94,7 @@ class Answer:
     def __getattr__(self, field: str) -> Any:
         read = contract.READS[self._name]
         if field not in read.fields:
-            raise WrongUse(f"{self._name} has no field {field[:40]}: it has ok, why, whole, {contract.listed(read.fields)}")
+            raise WrongUse(f"{self._name} has no field {field[:40]}: it has ok, why, told, whole, {contract.listed(read.fields)}")
         self._must_be_ok()
         value = self._its.get(field, [] if field == read.content else None)
         if field == read.content and not value and self._its["ok"] and not self._its["whole"] and not self._asked_whole:
@@ -125,8 +129,8 @@ class Reads:
             clean.append((name, given))
         keys = [contract.key_of(name, given) for name, given in clean]
         wanted = {key: [name, given] for key, (name, given) in zip(keys, clean) if key not in self._made}  # noqa: B905  (Python 3.9 hosts)
-        if len(self._made) + len(wanted) > contract.READS_MAX:
-            raise WrongUse(f"a call may make {contract.READS_MAX} reads; with these it would be {len(self._made) + len(wanted)}")
+        if told := contract.too_many([json.loads(key)[0] for key in (*self._made, *wanted)]):
+            raise WrongUse(told)
         if wanted:
             self._wanted = list(wanted.values())
             raise Ended

@@ -117,8 +117,42 @@ def run(reads, library, days):
         {"name": "NEW", "changed": "2026/03/09 10:00", "lines": 12}, {"name": "OLD", "changed": "2026/03/07 10:00", "lines": None}])],
         "NEW 2026/03/09"), "now": "2026-03-10T08:00:00", "must_not_hold": ["OLD"]}])
 
+# Which programs a step runs, where their source stands in GitLab, and what was not followed.
+_SOURCES = files("site_step_sources", r"""
+def run(reads, job, step, project):
+    found = reads.zos_program_map(job=job, step=step)
+    names = list(dict.fromkeys(row["to"] for row in found.rows if not row["why"]))
+    places = reads.several([("search_code", {"project": project, "query": "PROGRAM-ID. " + name}) for name in names[:11]])
+    out = [f"{name}: {place.rows[0]['path'] if place.rows else 'no source found'}" for name, place in zip(names, places)]
+    out += [f"{name}: not looked for" for name in names[11:]]
+    out += [f"{row['name'] or 'a name in a field'}, called by {row['program']}: {row['why']}" for row in found.rows if row["why"]]
+    return "\n".join(out + ([] if found.whole else ["Calls can be missing: the map is not whole."]))
+""", ["zos_program_map", "search_code"], {"job": {"kind": "mvs_member"}, "step": {"kind": "mvs_name"}, "project": {"kind": "gitlab_project"}}, [
+    _case({"job": "A.B.JCL(PAY)", "step": "S1", "project": "pay/batch"}, [
+        _read("zos_program_map", {"job": "A.B.JCL(PAY)", "step": "S1"}, cut=True, rows=[
+            {"program": program, "library": library, "how": how, "name": name, "to": to, "to_library": "A.B.LOAD" if to else "", "certain": certain, "why": why}
+            for program, library, how, name, to, certain, why in (
+                ("", "", "EXEC", "PAYRUN", "PAYMAIN", True, ""), ("PAYMAIN", "A.B.LOAD", "CALL", "PAYCALC", "PAYCALC", True, ""),
+                ("PAYCALC", "A.B.LOAD", "LINK", "", "", False, "no_name"))]),
+        _read("search_code", {"project": "pay/batch", "query": "PROGRAM-ID. PAYMAIN"}, next=None, rows=[
+            {"path": "cobol/PAYMAIN.cbl", "line": 2, "text": "       PROGRAM-ID. PAYMAIN."}]),
+        _read("search_code", {"project": "pay/batch", "query": "PROGRAM-ID. PAYCALC"}, next=None, rows=[]),
+    ], "PAYMAIN: cobol/PAYMAIN.cbl", "PAYCALC: no source found", "a name in a field, called by PAYCALC: no_name", "Calls can be missing")])
+
+_DEPLOYED = files("site_deployed", r"""
+def run(reads, member, project, path):
+    here, there = reads.several([("dataset_read", {"dataset": member}), ("read_file", {"project": project, "file_path": path})])
+    same = [line[:72].rstrip() for line in here.lines] == [line[:72].rstrip() for line in there.lines]
+    part = "" if here.whole and there.whole else " in the part that was read"
+    return f"{member} and {path} are {'the same' if same else 'different'}{part}."
+""", ["dataset_read", "read_file"], {"member": {"kind": "mvs_member"}, "project": {"kind": "gitlab_project"}, "path": {"kind": "gitlab_path"}}, [
+    _case({"member": "A.B.JCL(X1)", "project": "pay/batch", "path": "jcl/X1.jcl"}, [
+        _read("dataset_read", {"dataset": "A.B.JCL(X1)"}, lines=["//S1 EXEC PGM=ONE    00010000"]),
+        _read("read_file", {"project": "pay/batch", "file_path": "jcl/X1.jcl"}, cut=True, lines=["//S1 EXEC PGM=ONE"]),
+    ], "are different in the part")])
+
 USEFUL = {"site_last_found": example_of_the_record(), "site_failed_steps": _FAILED_STEPS, "site_total": _TOTAL,
-          "site_compare": _COMPARE, "site_dump": _DUMP, "site_changed": _MEMBERS}
+          "site_compare": _COMPARE, "site_dump": _DUMP, "site_changed": _MEMBERS, "site_step_sources": _SOURCES, "site_deployed": _DEPLOYED}
 
 _CALLS = """
 import ctypes

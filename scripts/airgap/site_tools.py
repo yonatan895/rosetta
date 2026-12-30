@@ -44,7 +44,7 @@ arguments:
   dataset: {{kind: mvs_dataset, description: The data set}}
   find: {{kind: text, description: The text to look for}}
 """
-TOOL_PY = """# reads.NAME(argument=...) gives a read. Each has ok, why and whole, and:
+TOOL_PY = """# reads.NAME(argument=...) gives a read. Each has ok, why, told and whole, and:
 {table}
 # A read that failed ends the tool by itself, unless the code asks .ok first. One that was cut gives a part, and .whole is False:
 # then a count, a total, a last one or "none" holds for that part only, and the text has to say so, as here.
@@ -94,7 +94,7 @@ def new(name: str, project: Path) -> int:
     if not contract.NAME.fullmatch(name):
         raise Refused("the name of a tool is site_ and 1 to 27 of a-z, 0-9 and _")
     table = "\n".join(
-        f"#   {read}({', '.join([*its.must, *(one + '?' for one in (*its.one_of, *its.may, *contract.EVERY_READ))])}): "
+        f"#   {read}({', '.join([*its.must, *(one + '?' for one in its.optional)])}): "
         + (f"{its.content}, texts" if its.lines else f"{its.content} with {', '.join(its.rows)}" if its.rows else f"{its.content} with the columns of the search")
         + (f"; {', '.join(its.others)}" if its.others else "") for read, its in contract.READS.items())
     folder = project / name

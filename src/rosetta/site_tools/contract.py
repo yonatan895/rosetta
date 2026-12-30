@@ -42,6 +42,8 @@ _WHOLE: Final = re.compile(r"-?(?:0|[1-9][0-9]{0,8})")
 _QUALIFIER: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 _DATASET: Final = re.compile(rf"(?=[^(]{{1,44}}(?:\(|$)){_QUALIFIER}(?:\.{_QUALIFIER})+")
 _MEMBER_NAME: Final = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
+_PROJECT_PART: Final = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}"
+_NO_STEP_UP: Final = r"(?!(?:.*/)?\.\.?(?:/|\Z))"  # no part of a path is . or ..
 
 # The kinds of an argument that are texts, with how a refusal tells each.
 KINDS: Final[Mapping[str, tuple[re.Pattern[str], str]]] = {
@@ -52,8 +54,24 @@ KINDS: Final[Mapping[str, tuple[re.Pattern[str], str]]] = {
     "job_name": (re.compile(_MEMBER_NAME), "a job name of 1 to 8 upper-case characters"),
     "job_id": (re.compile(r"(?:JOB|STC|TSU)[0-9]{5,7}|[JST][0-9]{7}"), "a job number, such as JOB01234"),
     "system": (re.compile(r"[A-Za-z0-9#$@_-]{1,32}"), "the name of a system"),
+    "uss_path": (re.compile(rf"/|(?=.{{1,1023}}\Z){_NO_STEP_UP}(?:/[!#$%()+,.0-9=@A-Z^_a-z{{}}-]+)+"),
+                 "an absolute path of z/OS UNIX without a blank or a pattern, such as /etc/profile"),
+    "gitlab_project": (re.compile(rf"{_PROJECT_PART}(?:/{_PROJECT_PART}){{1,19}}"), "the path of a GitLab project, such as group/project"),
+    "gitlab_path": (re.compile(rf"(?=.{{1,255}}\Z){_NO_STEP_UP}[\w.+@#$%=,~-]+(?:/[\w.+@#$%=,~-]+)*"),
+                    "a path in a GitLab project without a blank, such as jcl/PAY.jcl"),
 }
 ALL_KINDS: Final = (*KINDS, "text", "enum", "integer")
+# The forms that an argument of a read can have beside a text of 1 to 64 characters (Read.forms).
+_FORMS: Final[Mapping[str, tuple[re.Pattern[str], str]]] = {
+    **KINDS,
+    "step": (re.compile(rf"{_MEMBER_NAME}(?:\.{_MEMBER_NAME})?"), "a step as STEP or STEP.PROCSTEP"),
+    "ref": (re.compile(r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./+-]{0,254}"), "a branch, a tag or a commit"),
+    "query": (re.compile(r"\S.{0,198}\S"), "2 to 200 printable characters without a blank at either end"),
+}
+# A request of splunk_explore: its forms, the names in its parts, and a value. Which source and field there are is the gateway's to say.
+_SEARCHES: Final = ("rows", "top", "over_time", "seen", "compare", "around")
+_IN_PARTS: Final = frozenset({"field", "op", "values", "what", "earliest", "latest"})
+_VALUE: Final = re.compile(r"[A-Za-z0-9_.:#$@/=+-](?:[A-Za-z0-9_.:#$@/=+ -]{0,62}[A-Za-z0-9_.:#$@/=+-])?")
 
 MODULES: Final = ("re", "json", "datetime", "calendar", "time", "decimal", "fractions", "math", "statistics", "collections", "itertools",
                   "functools", "operator", "string", "textwrap", "unicodedata", "difflib", "bisect", "heapq", "dataclasses", "enum", "typing",
@@ -66,8 +84,10 @@ _NOT_HERE: Final = {"open": "ask for a read", "input": "take an argument", "exec
 
 @dataclass(frozen=True)
 class Read:
-    """A read that a tool may ask for: `must` and `may` name its arguments, `one_of` those of which at least one is given.
-    `rows`: the columns, None where a search names them. `never_empty`: without a row it is the reply for "not there"."""
+    """A read that a tool may ask for: `must` and `may` name its arguments, `one_of` those of which at least one is given, `forms`
+    those with a form of their own (_FORMS). `rows`: the columns, None where a search names them; the words that one can hold
+    stand between "|". `never_empty`: without a row it is the reply for "not there". `never_whole`: it brings the best, not all.
+    `empty_is_cut`: that it found nothing proves nothing."""
 
     must: tuple[str, ...]
     may: tuple[str, ...] = ()
@@ -76,6 +96,15 @@ class Read:
     rows: Mapping[str, str] | None = field(default_factory=dict)
     others: Mapping[str, str] = field(default_factory=dict)
     never_empty: bool = False
+    never_whole: bool = False
+    empty_is_cut: bool = False
+    forms: Mapping[str, str] = field(default_factory=dict)
+    on_system: bool = True  # it takes `system`
+    most: int = READS_MAX  # of one call
+
+    @property
+    def optional(self) -> tuple[str, ...]:
+        return (*self.one_of, *self.may, *(("system",) if self.on_system else ()))
 
     @property
     def content(self) -> str:
@@ -95,14 +124,36 @@ READS: Final[Mapping[str, Read]] = {
                        rows={"job_name": "text", "job_id": "text", "status": "text", "completion": "text"}),
     "jes_spool_read": Read(("job_id", "ddname"), lines=True, others={"gap": "whole?"}),
     "splunk_search": Read(("template", "parameters"), rows=None),
+    "splunk_explore": Read(("form",), ("filters", "earliest", "latest", "rows", "show", "order", "by", "measure", "min_count", "every_minutes",
+                                       "before", "after", "only", "at", "minutes"), ("source", "sources"), rows=None, empty_is_cut=True, on_system=False),
+    "uss_read": Read(("path",), ("from_line",), rows={"number": "whole", "text": "text"}, others={"last": "whole", "code_page": "text"},
+                     forms={"path": "uss_path"}),
+    "uss_list": Read(("path",), rows={"name": "text", "kind": "file|directory|link|pipe|device|socket|other", "size": "whole?", "target": "text"},
+                     forms={"path": "uss_path"}),
+    # Who calls whom. `why` is "" where the program `to` was read too, so that its own calls are rows.
+    "zos_program_map": Read((), ("step", "member", "libraries"), ("job", "library"), rows={
+        "program": "text", "library": "text", "how": "EXEC|CALL|LINK|XCTL|LOAD|ATTACH|CICS LINK|CICS XCTL|CICS LOAD", "name": "text", "to": "text",
+        "to_library": "text", "certain": "flag", "why": "|no_name|run_time|not_found|not_searched|other_library|exec|not_readable|refused|wrong_kind|"
+                                                        "not_online|limit|not_asked|unavailable"},
+                            forms={"job": "mvs_member", "step": "step", "library": "mvs_dataset", "member": "mvs_name"}, most=2),  # each opens up to 20 programs
+    "read_file": Read(("project", "file_path"), ("ref",), lines=True, on_system=False,
+                      forms={"project": "gitlab_project", "file_path": "gitlab_path", "ref": "ref"}),
+    "list_repository_tree": Read(("project",), ("path", "ref", "start"), rows={"path": "text", "type": "blob|tree|commit"}, others={"next": "whole?"},
+                                 never_empty=True, on_system=False, forms={"project": "gitlab_project", "path": "gitlab_path", "ref": "ref"}),
+    "search_code": Read(("project", "query"), ("ref", "start"), rows={"path": "text", "line": "whole", "text": "text"}, others={"next": "whole?"},
+                        on_system=False, forms={"project": "gitlab_project", "query": "query", "ref": "ref"}),
+    "manuals_search": Read(("query",), rows={"document": "text", "page": "text", "heading": "text", "text": "text"}, never_empty=True, never_whole=True,
+                           on_system=False, forms={"query": "query"}),
 }
-EVERY_READ: Final = ("system",)
+TOLD_MAX: Final = 2000  # characters of `told`
 WHY: Final[Mapping[str, str]] = {
     "not_readable": "it does not exist, or the user may not read it",
     "refused": "Rosetta did not send it",
-    "wrong_kind": "it is a library, or not text",
+    "wrong_kind": "it is of another kind, such as a library, a directory or no text",
+    "not_one": "the name stands for more than one",
     "not_online": "it is not on disk",
-    "limit": "no read or no time was left",
+    "limit": "no read or no time was left, or it is too large",
+    "too_wide": "the search would read too many events",
     "unavailable": "the source gave no answer",
 }
 
@@ -157,7 +208,7 @@ def request_problem(name: object, given: object) -> str:
     if not isinstance(name, str) or name not in READS:
         return f"there is no read {str(name)[:40]}: it is one of {listed(READS, 'or')}"
     read = READS[name]
-    takes = (*read.must, *read.one_of, *read.may, *EVERY_READ)
+    takes = (*read.must, *read.optional)
     if not isinstance(given, dict) or not all(isinstance(key, str) for key in given):
         return f"the arguments of {name} are a dict"
     for key in given:
@@ -170,6 +221,14 @@ def request_problem(name: object, given: object) -> str:
         return f"{name} needs {listed(read.one_of, 'or')}"
     if name == "job_status" and "job_id" in given and len({"job_name", "owner"} & set(given)):
         return "job_status takes job_id alone, or job_name with or without owner"
+    if name == "zos_program_map" and set(given) - {"system"} not in ({"job", "step"}, {"library", "member"}, {"library", "member", "libraries"}):
+        return "zos_program_map takes job and step, or library and member with or without libraries"
+    if name == "splunk_explore":
+        if given["form"] not in _SEARCHES:
+            return f"form of {name} is one of {listed(_SEARCHES, 'or')}"
+        return next((f"{key} of {name} holds texts of 1 to 64 of A-Z a-z 0-9 _ . : # $ @ / = + - and blank, whole numbers, and lists and dicts of them "
+                     f"with {listed(sorted(_IN_PARTS), 'or')}" for key, value in given.items() if not _is_part(value)),
+                    "" if len(json.dumps(given)) <= 4000 else f"the request of {name} is longer than 4,000 characters")
     for key, value in given.items():
         if key == "find":
             if not (isinstance(value, list) and 1 <= len(value) <= 3 and all(isinstance(one, str) and 1 <= len(one) <= 64 and one.isprintable() for one in value)):
@@ -177,6 +236,17 @@ def request_problem(name: object, given: object) -> str:
         elif key == "from_line":
             if type(value) is not int or not 1 <= value < 10**9:
                 return f"from_line of {name} is a whole number from 1"
+        elif key == "start":
+            if type(value) is not int or not 0 <= value < 10**9:
+                return f"start of {name} is a whole number from 0"
+        elif key == "libraries":
+            if not (isinstance(value, list) and 1 <= len(value) <= 8 and all(isinstance(one, str) and _DATASET.fullmatch(one) for one in value)
+                    and len(set(value)) == len(value)):
+                return f"libraries of {name} is a list of 1 to 8 different load libraries"
+        elif key in read.forms:
+            shape, told = _FORMS[read.forms[key]]
+            if not (isinstance(value, str) and value.isprintable() and shape.fullmatch(value)):
+                return f"{key} of {name} is {told}"
         elif key == "parameters":
             if not (isinstance(value, dict) and len(value) <= 20 and all(
                     isinstance(one, str) and len(one) <= 64 and one.isprintable()
@@ -190,6 +260,24 @@ def request_problem(name: object, given: object) -> str:
     return ""
 
 
+def too_many(names: Sequence[str]) -> str:
+    """Why a call may not make these reads together, by their names ("": it may)."""
+    if len(names) > READS_MAX:
+        return f"a call may make {READS_MAX} reads; with these it would be {len(names)}"
+    return next((f"a call may make {READS[name].most} reads of {name}; with these it would be {names.count(name)}"
+                 for name in names if names.count(name) > READS[name].most), "")
+
+
+def _is_part(value: object, depth: int = 0) -> bool:
+    if isinstance(value, str):
+        return _VALUE.fullmatch(value) is not None
+    if isinstance(value, list) and depth < 4:
+        return len(value) <= 16 and all(_is_part(one, depth + 1) for one in value)
+    if isinstance(value, dict) and depth < 4:
+        return set(value) <= _IN_PARTS and all(_is_part(one, depth + 1) for one in value.values())
+    return type(value) is int and abs(value) < 10**15
+
+
 def key_of(name: str, given: Mapping[str, Any]) -> str:
     """One read and its arguments, the same whatever their order."""
     return json.dumps([name, given], sort_keys=True)
@@ -197,17 +285,24 @@ def key_of(name: str, given: Mapping[str, Any]) -> str:
 
 def target_of(name: str, given: Mapping[str, Any]) -> str:
     """The read as a sentence names it."""
-    return f"{name} of {next((str(given[key]) for key in ('dataset', 'pattern', 'library', 'job_id', 'job_name', 'template') if key in given), '')}"
+    its = [given[key] for key in ("project", "dataset", "pattern", "library", "member", "job", "step", "job_id", "job_name", "template", "form", "source",
+                                  "sources", "path", "file_path", "query") if key in given]
+    return f"{name} of {' '.join(', '.join(one) if isinstance(one, list) else str(one) for one in its)}"
 
 
 def not_read(name: str, given: Mapping[str, Any], its: Mapping[str, Any]) -> str:
-    """The sentence that ends a call which takes this read for an answer ("": it is one)."""
+    """The sentence that ends a call which takes this read for an answer ("": it is one). It repeats nothing of `told`: that comes
+    back from the tool's side, or out of a file of cases, and only the agent, which made the read, can say whose words it is."""
     if not its["ok"]:
         return f"{target_of(name, given)} was not read: {WHY[its['why']]}"
-    return "" if its["whole"] or its[READS[name].content] else f"{target_of(name, given)} was cut before anything of it came"
+    if its["whole"] or its[READS[name].content]:
+        return ""
+    return target_of(name, given) + (" found nothing, which proves nothing" if READS[name].empty_is_cut else " was cut before anything of it came")
 
 
 def _is(kind: str, value: object) -> bool:
+    if "|" in kind:
+        return isinstance(value, str) and value in kind.split("|")
     if kind.endswith("?") and value is None:
         return True
     return {"text": isinstance(value, str), "whole": type(value) is int, "flag": type(value) is bool}[kind.rstrip("?")]
@@ -218,13 +313,17 @@ def answer_problem(name: str, answer: object) -> str:
     read = READS[name]
     if not isinstance(answer, dict) or type(answer.get("ok")) is not bool or type(answer.get("whole")) is not bool:
         return f"{name}: ok and whole are true or false"
+    told = answer.get("told", "")
+    if not isinstance(told, str) or len(told) > TOLD_MAX or not told.isprintable():
+        return f"{name}: told is one line of at most {TOLD_MAX:,} printable characters"
+    its = {"ok", "why", "whole", *({"told"} & set(answer))}
     if not answer["ok"]:
         if answer["whole"]:
             return f"{name}: a read that is not ok is not whole"
-        if answer.get("why") not in WHY or set(answer) != {"ok", "why", "whole"}:
+        if answer.get("why") not in WHY or set(answer) != its:
             return f"{name}: a read that is not ok has why, one of {listed(WHY, 'or')}, and no fields"
         return ""
-    if answer.get("why") != "" or set(answer) != {"ok", "why", "whole", *read.fields}:
+    if answer.get("why") != "" or set(answer) != its | set(read.fields):
         return f"{name}: a read that is ok has the fields {listed(read.fields)}"
     for key, kind in read.others.items():
         if not _is(kind, answer[key]):
@@ -233,7 +332,9 @@ def answer_problem(name: str, answer: object) -> str:
     if not isinstance(content, list):
         return f"{name}: {read.content} is a list"
     if read.never_empty and not content:
-        return f"{name} without a row is ok: false with why: not_readable, for z/OS has one reply for not found and not permitted"
+        return f"{name} without a row is ok: false with why: not_readable, for there is one reply for not found and not permitted"
+    if answer["whole"] and (read.never_whole or read.empty_is_cut and not content):
+        return f"{name} {'brings the best and never all' if read.never_whole else 'without a row proves nothing'}: write whole: false"
     for row in content:
         if read.lines:
             good = isinstance(row, str)
@@ -400,6 +501,11 @@ class Form:
         other = ", or null" if kind.endswith("?") else ""
         if other and node.kind == "scalar" and node.plain and node.text in ("null", "~", ""):
             return None
+        if "|" in kind:
+            said = self.text(node, what)
+            if not _is(kind, said):
+                self.say(node.line, f"{what} is one of {listed([one or repr(one) for one in kind.split('|')], 'or')}")
+            return said
         kind = kind.rstrip("?")
         return self.whole(node, what, other) if kind == "whole" else self.flag(node, what, other) if kind == "flag" else self.text(node, what)
 
@@ -531,7 +637,7 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
 def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, Any]) -> None:
     """One recorded read, put into `reads` under its key."""
     before = len(form.problems)
-    entry = form.fields(node, "a recorded read", ("read", "arguments"), ("gives", "ok", "why", "whole"))
+    entry = form.fields(node, "a recorded read", ("read", "arguments"), ("gives", "ok", "why", "whole", "told"))
     name = form.text(entry.get("read"), "read")
     if "read" in entry and name not in tool["reads"]:
         form.say(entry["read"].line, f"{name[:40]} does not stand under reads in tool.yaml")
@@ -542,22 +648,24 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
     for key, value in form.fields(entry["arguments"], "arguments", (), free=True).items():
         if key == "find":
             given[key] = [form.text(one, "an entry of find") for one in form.many(value, "find", 1, 3)]
-        elif key == "from_line":
+        elif key == "libraries":
+            given[key] = [form.text(one, "an entry of libraries") for one in form.many(value, "libraries", 1, 8)]
+        elif key in ("from_line", "start"):
             given[key] = form.whole(value, key)
-        elif key == "parameters":
-            given[key] = {one: int(its.text) if its.plain and _WHOLE.fullmatch(its.text) else form.text(its, one)
-                          for one, its in form.fields(value, key, (), free=True).items()}
+        elif key == "parameters" or name == "splunk_explore":
+            given[key] = _part(form, value, key)
         else:
             given[key] = form.text(value, key)
     told = "" if len(form.problems) > before else request_problem(name, given)
     ok = form.flag(entry["ok"], "ok") if "ok" in entry else True
-    answer: dict[str, Any] = {"ok": ok, "why": form.text(entry.get("why"), "why"), "whole": form.flag(entry["whole"], "whole") if "whole" in entry else ok}
+    answer: dict[str, Any] = {"ok": ok, "why": form.text(entry.get("why"), "why"), "whole": form.flag(entry["whole"], "whole") if "whole" in entry else ok and not read.never_whole,
+                              **({"told": form.text(entry["told"], "told")} if "told" in entry else {})}
     if ok and "gives" not in entry:
         told = told or f"a read that is ok needs gives, with {listed(read.fields)}"
     elif not ok and "gives" in entry:
         told = told or "a read that is not ok gives nothing. Take gives out"
-    elif ok and entry["gives"].kind == "mapping" and any(key.text in ("ok", "why", "whole") for key, _ in entry["gives"].pairs):
-        told = told or "ok, why and whole stand beside gives, not in it"
+    elif ok and entry["gives"].kind == "mapping" and any(key.text in ("ok", "why", "whole", "told") for key, _ in entry["gives"].pairs):
+        told = told or "ok, why, whole and told stand beside gives, not in it"
     elif ok:
         gives = form.fields(entry["gives"], "gives", read.fields)
         answer.update({key: form.value(gives[key], key, kind) for key, kind in read.others.items() if key in gives})
@@ -572,6 +680,15 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
         if told or key in reads:
             form.say(node.line, told or "this read stands in the case twice. Keep one")
         reads[key] = answer
+
+
+def _part(form: Form, node: Node, what: str) -> Any:
+    """An argument with parts: a number without quotes is one, every other value is a text."""
+    if node.kind == "mapping":
+        return {name: _part(form, value, name) for name, value in form.fields(node, what, (), free=True).items()}
+    if node.kind == "list":
+        return [_part(form, one, what) for one in node.items]
+    return int(node.text) if node.plain and _WHOLE.fullmatch(node.text) else form.text(node, what)
 
 
 def _row(form: Form, node: Node, read: Read) -> dict[str, Any]:

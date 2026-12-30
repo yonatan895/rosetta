@@ -5072,3 +5072,10 @@ Nothing is removed from the extension surface.
   [limit of refused names](deploy.md#zos-no-lists) allows. Now each refused path counts. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 Tools of a site can be written for more reads
+
+- The [contract](adr/0036-site-tools.md#the-contract) of site tools now has z/OS UNIX files, call maps, GitLab files and code search, the manuals and the general Splunk search. `site_tools.py new` lists them.
+- As before, such tools can be written and checked, not put live. You do nothing.
+
+Nothing is removed from the extension surface.

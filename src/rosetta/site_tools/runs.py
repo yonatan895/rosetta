@@ -156,9 +156,10 @@ def _checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict
         if (kind == "error" and isinstance(value, dict) and value.keys() == {"line", "text"} and type(value["line"]) is int
                 and isinstance(value["text"], str) and len(value["text"]) <= 1000):
             return out
-        if kind == "reads" and isinstance(value, list) and 1 <= len(value) <= contract.READS_MAX - len(made) and all(
+        if kind == "reads" and isinstance(value, list) and value and all(
                 isinstance(one, list) and len(one) == 2 and one[0] in declared and not contract.request_problem(*one)
-                and contract.key_of(*one) not in made for one in value) and len({contract.key_of(*one) for one in value}) == len(value):
+                and contract.key_of(*one) not in made for one in value) and len({contract.key_of(*one) for one in value}) == len(value) and not contract.too_many(
+                [json.loads(key)[0] for key in made] + [one[0] for one in value]):
             return out
     raise Stopped("form")
 

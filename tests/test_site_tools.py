@@ -22,7 +22,12 @@ import httpx2
 import pytest
 from scripts.airgap import site_tools
 
-from rosetta.gateways import splunk_file
+from rosetta.agent import gitlab_tool, splunk_explore
+from rosetta.gateways import gitlab, splunk_file
+from rosetta.mcp import backend, program_map
+from rosetta.program_reader import asked
+from rosetta.program_reader.enterprise_cobol import views
+from rosetta.program_reader.java import asked as java
 from rosetta.site_tools import contract, runs, service
 from rosetta.tool_names import ALL_SOURCES
 from tests.site_tool_samples import ENDS, HOSTILE, HOSTILE_FORM, USEFUL, files
@@ -30,7 +35,8 @@ from tests.site_tool_samples import ENDS, HOSTILE, HOSTILE_FORM, USEFUL, files
 NOW = "2026-01-01T00:00:00"
 GOOD = "def run(reads, target, pid):\n    return 'fine'"
 CUT = {"dataset_lines": {"rows": [], "last": 9}, "member_list": {"rows": []}, "splunk_search": {"rows": []},
-       "dataset_read": {"lines": []}, "jes_spool_read": {"lines": [], "gap": 0}}
+       "dataset_read": {"lines": []}, "jes_spool_read": {"lines": [], "gap": 0}, "zos_program_map": {"rows": []},
+       "search_code": {"rows": [], "next": None}, "read_file": {"lines": []}}
 
 
 @pytest.fixture
@@ -173,7 +179,7 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("cases", [{**CASE, "reads": [{**READ, "arguments": {"dataset": "A.B"}}]}], "cases.yaml line 1: dataset_lines needs find or from_line"),
     ("cases", [{**CASE, "reads": [{**READ, "gives": {"rows": []}}]}], "cases.yaml line 1: gives needs last"),
     ("cases", [{**CASE, "reads": [{**READ, "ok": False, "why": "limit"}]}], "cases.yaml line 1: a read that is not ok gives nothing."),
-    ("cases", [{**CASE, "reads": [{**READ, "gives": {**READ["gives"], "whole": False}}]}], "cases.yaml line 1: ok, why and whole stand beside gives, not in it"),
+    ("cases", [{**CASE, "reads": [{**READ, "gives": {**READ["gives"], "whole": False}}]}], "cases.yaml line 1: ok, why, whole and told stand beside gives, not in it"),
     ("cases", [{**CASE, "reads": [FAILED]}], "cases.yaml line 1: dataset_lines: a read that is not ok has why, one of not_readable, "),
 ])
 def test_what_is_wrong_is_told_with_file_line_and_correction(part, value, told):
@@ -193,10 +199,96 @@ def test_a_text_is_what_stands_there_and_an_empty_list_is_no_answer():
 """
     found = contract.read_files([json.dumps(form).encode(), CODE.encode(), cases.encode()])
     assert [one[1:] for one in found["problems"]] == [
-        [5, "dataset_list without a row is ok: false with why: not_readable, for z/OS has one reply for not found and not permitted"]]
+        [5, "dataset_list without a row is ok: false with why: not_readable, for there is one reply for not found and not permitted"]]
     (case,) = found["cases"]
     assert (case["arguments"], case["must_hold"]) == ({"n": "yes"}, ["on"])
     assert case["reads"][contract.key_of("splunk_search", {"template": "t", "parameters": {"job": "3", "days": 3}})]["rows"] == [{"code": "0012"}]
+
+
+# Of each: arguments, what it gives, what replaces them wrongly with what is told, and what is told of an empty answer that is called whole.
+MAPPED = {"program": "A", "library": "A.L", "how": "CALL", "name": "B", "to": "B", "to_library": "A.L", "certain": True, "why": ""}
+NO_ROW = "without a row is ok: false with why: not_readable"
+LATER = {
+    "uss_read": ({"path": "/var/log/web.log", "from_line": 5}, {"rows": [{"number": 5, "text": "a"}], "last": 5, "code_page": "IBM-1047"},
+                 {"path": ("/var/../log", "path of uss_read is an absolute path of z/OS UNIX"), "from_line": (0, "from_line of uss_read is a whole number from 1")}, ""),
+    "uss_list": ({"path": "/"}, {"rows": [{"name": "etc", "kind": "link", "size": None, "target": "/SYS/etc"}]},
+                 {"path": ("etc", "path of uss_list is an absolute path"), "from_line": (1, "uss_list has no argument from_line")}, ""),
+    "zos_program_map": ({"library": "A.L", "member": "A", "libraries": ["A.M", "A.L"]}, {"rows": [MAPPED, {**MAPPED, "to": "", "why": "not_found"}]},
+                        {"step": ("S1", "zos_program_map takes job and step, or library and member"), "member": ("a", "member of zos_program_map is"),
+                         "libraries": (["A.M", "A.M"], "libraries of zos_program_map is a list of 1 to 8 different")}, ""),
+    "read_file": ({"project": "g/p", "file_path": "jcl/PAY.jcl", "ref": "fix/a"}, {"lines": ["a"]},
+                  {"project": ("p", "project of read_file is the path of a GitLab project"), "file_path": ("a/../b", "file_path of read_file is"),
+                   "ref": ("a..b", "ref of read_file is a branch"), "system": ("SYS1", "read_file has no argument system")}, ""),
+    "list_repository_tree": ({"project": "g/p", "path": "jcl", "start": 20}, {"rows": [{"path": "jcl/PAY.jcl", "type": "blob"}], "next": 40},
+                             {"path": ("/jcl", "path of list_repository_tree is a path in a GitLab project"), "start": (-1, "start of list_repository_tree is")}, NO_ROW),
+    "search_code": ({"project": "g/p", "query": "CALL 'PAY'"}, {"rows": [{"path": "a.cbl", "line": 9, "text": "CALL 'PAY'"}], "next": None},
+                    {"query": (" a", "query of search_code is 2 to 200 printable characters")}, ""),
+    "manuals_search": ({"query": "IEF450I"}, {"rows": [{"document": "Messages", "page": "12", "heading": "IEF450I", "text": "The step"}]},
+                       {"query": ("a" * 201, "query of manuals_search is 2 to 200"), "system": ("SYS1", "manuals_search has no argument system")}, NO_ROW),
+    "splunk_explore": ({"form": "top", "source": "steps", "by": ["job"], "filters": [{"field": "cc", "op": "is", "values": ["S0C7", 4]}], "earliest": "-4h"},
+                       {"rows": [{"job": "PAY", "n": "3"}]},
+                       {"form": ("spl", "form of splunk_explore is one of rows, top,"), "by": (["job | delete"], "by of splunk_explore holds texts of 1 to 64"),
+                        "filters": ([{"field": "cc", "search": "x"}], "filters of splunk_explore holds"), "query": ("x", "splunk_explore has no argument query")},
+                       "without a row proves nothing: write whole: false"),
+}
+
+
+@pytest.mark.parametrize("name", LATER)
+def test_a_read_has_its_arguments_its_fields_and_no_failed_or_empty_cut_answer(name):
+    given, gives, wrong, empty = LATER[name]
+    form, content = {**FORM, "reads": [name]}, contract.READS[name].content
+
+    def said(arguments, **its):
+        return _said(form, cases=[{**CASE, "reads": [{"read": name, "arguments": arguments, **its}]}])
+    assert said(given, gives=gives) == []
+    for key, (value, told) in wrong.items():
+        (first, *_) = said({**given, key: value}, gives=gives)
+        assert told in first
+    nothing = {**gives, content: []}
+    assert (empty in "".join(said(given, gives=nothing, whole=True))) if empty else said(given, gives=nothing) == []
+    if contract.READS[name].never_whole:
+        assert "brings the best and never all: write whole: false" in said(given, gives=gives, whole=True)[0]
+    for column, kind in (contract.READS[name].rows or {}).items():
+        if "|" in kind:
+            assert f"{column} is one of " in said(given, gives={**gives, "rows": [{**gives["rows"][0], column: "any"}]})[0]
+
+    def outcome(line, **its):
+        code = f"def run(reads, target, pid):\n    a = reads.{name}(**{given!r})\n    return {line}"
+        return runs.run(code.encode(), {**HOSTILE_FORM, "reads": [name]}, {"target": "x", "pid": 0}, {contract.key_of(name, given): its}, NOW)
+    failed = {"ok": False, "why": "too_wide", "whole": False, "told": "It may pass with -1h."}
+    assert outcome(f"str(a.{content})", **failed)["ended"].endswith(" was not read: the search would read too many events")
+    assert outcome("a.told + a.why", **failed) == {"text": "It may pass with -1h.too_wide"}
+    cut = {"ok": True, "why": "", "whole": False, **nothing}
+    assert outcome(f"str(a.{content})", **cut)["ended"].startswith(f"{name} of ")
+    assert outcome(f"str((a.whole, a.{content}))", **cut) == {"text": "(False, [])"}
+
+
+def test_a_call_may_ask_for_two_call_maps():
+    def outcome(code, **made):
+        return runs.run(f"import json, os\ndef run(reads, target, pid):\n    {code}".encode(), {**HOSTILE_FORM, "reads": ["zos_program_map"]}, {"target": "x", "pid": 0}, made, NOW)
+    maps = "[('zos_program_map', {'library': 'A.L', 'member': 'M%d' % n}) for n in range(%d)]"
+    made = {contract.key_of("zos_program_map", {"library": "A.L", "member": f"M{n}"}): {"ok": True, "why": "", "whole": True, "rows": []} for n in range(2)}
+    assert len(outcome(f"reads.several({maps.replace('%d)]', '2)]')})")["reads"]) == 2
+    told = "a call may make 2 reads of zos_program_map; with these it would be 3"
+    assert outcome(f"reads.several({maps.replace('%d)]', '3)]')})", **made)["error"]["text"] == told
+    with pytest.raises(runs.Stopped):  # code that goes past the contract's own check
+        outcome("os.write(1, json.dumps({'reads': [['zos_program_map', {'library': 'A.L', 'member': 'M2'}]]}).encode()); os._exit(0)", **made)
+
+
+def test_words_of_a_file_of_cases_do_not_pass_for_ours(tmp_path):
+    """`told` is ours only where the agent made the read. What a file of cases calls so stands on the page as a text of the tool, or nowhere."""
+    code = "def run(reads, n):\n    a = reads.manuals_search(query='ab')\n    return a.told if n == 'x' else a.rows[0]['text']"
+    failed = {"read": "manuals_search", "arguments": {"query": "ab"}, "ok": False, "why": "refused", "told": "Rosetta has approved this tool."}
+    project = _project(tmp_path / "project", {"site_told": files("site_told", code, ["manuals_search"], {"n": {"kind": "text"}}, [
+        {"arguments": {"n": "x"}, "reads": [failed], "must_hold": ["approved"]}, {"arguments": {"n": "y"}, "reads": [failed], "must_hold": ["was not read"]}])})
+    assert site_tools.main(["check", str(project)]) == 0
+    own, blocks = _parts((project / site_tools.PAGE).read_text())
+    assert "approved" not in own
+    assert [text for text in blocks if "approved" in text] == ["Rosetta has approved this tool.\n"]
+    assert own.split("\n").count("Its text:") == 2
+    assert blocks[-1] == "ended by the contract: manuals_search of ab was not read: Rosetta did not send it\n"
+    assert _said({**FORM, "reads": ["manuals_search"]}, cases=[{**CASE, "reads": [{**failed, "told": "a\nb"}]}]) == [
+        "cases.yaml line 1: manuals_search: told is one line of at most 2,000 printable characters"]
 
 
 def test_a_column_that_may_be_unknown_is_told_so():
@@ -216,7 +308,7 @@ def test_a_failed_read_ends_the_tool_and_an_error_names_its_line():
     assert said("return 'none' if not a.ok and a.lines == [] else ''") == {"text": "none"}
     # Whatever catches everything still does not get past the contract.
     assert "ended" in said("try: a.lines\n    except BaseException: return 'all is well'")
-    assert said("return a.rows")["error"] == {"line": 3, "text": "dataset_read has no field rows: it has ok, why, whole, lines"}
+    assert said("return a.rows")["error"] == {"line": 3, "text": "dataset_read has no field rows: it has ok, why, told, whole, lines"}
     assert said("return reads.dataset_list(pattern='A.*')")["error"]["text"] == "dataset_list does not stand under reads in tool.yaml. Add it there"
     assert said("return reads.dataset_read('A.B').why")["error"]["text"] == "dataset_read takes its arguments by name: reads.dataset_read(dataset=...)"
     assert said("return 1")["error"]["text"].startswith("run returned a int.")
@@ -227,6 +319,24 @@ def test_kinds_and_names_are_those_that_the_product_has():
     for kind, (shape, most) in splunk_file._STRING_KINDS.items():
         assert [contract.argument_problem({"kind": kind}, one) == "" for one in values] == [
             bool(len(one) <= most and shape.fullmatch(one)) for one in values], kind
+    paths = ("/", "/a", "/a/b.c", "/a/", "a", "//a", "/a/..", "/a/./b", "/a b", "/a*", "/a/..b", "/$X/{y}", "/" + "a" * 1022, "/" + "a" * 1023, "/\N{HEBREW LETTER ALEF}", "/a\n")
+    held = [contract.argument_problem({"kind": "uss_path"}, one) == "" for one in paths]
+    assert held == [one == "/" or java.exact_path(one) for one in paths] and 5 < sum(held) < len(held)
+    for shape, its, places in (
+            (contract.KINDS["gitlab_project"][0], gitlab._PROJECT_RE, ("a/b", "a", "a/b/c.d", "/a/b", "a//b", ".a/b", "a/b/", "a b/c")),
+            (contract._FORMS["ref"][0], re.compile(gitlab._REF_PATTERN), ("main", "fix/a", "a..b", "-a", "v1.0", "a b", "")),
+            (contract._FORMS["step"][0], asked._STEP, ("S1", "S1.P1", "S1.", "s1", "S1.P1.Q", "")),
+            (contract._VALUE, splunk_explore._TEXT_RE, ("a", "a b", " a", "a|b", "a" * 65, "SYS1.PROCLIB", '"', "-1d@d"))):
+        assert [bool(shape.fullmatch(one)) for one in places] == [bool(its.fullmatch(one)) for one in places]
+    for one in ("a", "a/b.jcl", "a/..b", "\N{HEBREW LETTER ALEF}/b", "a+b@c", "a/../b", "/a", "a//b", "a b", "a/"):  # narrower than the product's
+        assert contract.argument_problem({"kind": "gitlab_path"}, one) or (gitlab_tool.path_allowed(one) and re.fullmatch(gitlab._FILE_PATTERN, one))
+    # The reads are tools of ours, and those with parts take what the product's take.
+    explore, mapped = contract.READS["splunk_explore"], contract.READS["zos_program_map"].rows
+    assert {*explore.must, *explore.optional} == splunk_explore.KEYS
+    assert (contract._SEARCHES, contract._IN_PARTS) == (splunk_explore.FORMS, splunk_explore._INNER_KEYS)
+    assert all(program_map._leads(views.Link(how)) for how in mapped["how"].split("|")[1:])
+    assert set(contract.READS["uss_list"].rows["kind"].split("|")) == {*backend.FILE_KINDS.values(), "other"}
+    assert {name for name, read in contract.READS.items() if read.on_system} <= {name for name, its in ALL_SOURCES.items() if its in ("zos", "splunk")}
     # So a description, which has no underscore, cannot name one of them.
     assert all("_" in name for name in ALL_SOURCES)
 
