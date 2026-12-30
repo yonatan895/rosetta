@@ -21,6 +21,7 @@ import json
 import re
 import subprocess
 import sys
+import textwrap
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -31,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from rosetta.site_tools import contract, runs
 
 PAGE = "review.md"
-SHOWN_LINES, SHOWN_CHARS = 20, 160
+SHOWN_LINES, SHOWN_CHARS, WIDTH = 20, 160, 120
 
 TOOL_YAML = """contract: {contract}
 name: {name}
@@ -137,19 +138,29 @@ def before(project: Path, base: str, name: str) -> list[bytes] | None:
     return there if len(there) == len(contract.FILES) else None
 
 
-def block(text: str) -> list[str]:
+def block(lines: Sequence[str]) -> list[str]:
     """The one way of text from the tools onto the page: a block of code between two fences that are longer than any run of backticks
-    in it. So nothing in it is a line of the page, a link or a name to call, and every character shows as it is."""
-    lines = contract.visible(text).split("\n")
-    cut = [line[:SHOWN_CHARS] + ("..." if len(line) > SHOWN_CHARS else "") for line in lines[:SHOWN_LINES]]
-    cut += [f"... and {len(lines) - SHOWN_LINES} more lines"] if len(lines) > SHOWN_LINES else []
-    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", "\n".join(cut))), default=0))
-    return ["", fence, *cut, fence, ""]
+    in it. So nothing in it is a line of the page, a link or a name to call, and every character shows as it is. It cuts nothing."""
+    text = contract.visible("\n".join(lines))
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
+    return ["", fence, *text.split("\n"), fence, ""]
 
 
-def _differs(old: Sequence[str], now: Sequence[str]) -> str:
+def shortened(text: str) -> list[str]:
+    """What a tool was given or says in a case. Each place where it is cut says how much is missing."""
+    lines = text.split("\n")
+    shown = [line[:SHOWN_CHARS] + (f" [... {len(line) - SHOWN_CHARS} more characters]" if len(line) > SHOWN_CHARS else "") for line in lines[:SHOWN_LINES]]
+    return shown + ([f"[... {len(lines) - SHOWN_LINES} more lines]"] if len(lines) > SHOWN_LINES else [])
+
+
+def fact(word: str, text: str) -> list[str]:
+    """A line that a person approves by: never cut. What does not fit goes on below the text, where no line of ours begins."""
+    return textwrap.wrap(text, WIDTH, initial_indent=f"{word:<9}", subsequent_indent=" " * 9, break_long_words=False, break_on_hyphens=False)
+
+
+def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
     more, less = [one for one in now if one not in old], [one for one in old if one not in now]
-    return "".join(f"   {word}: {', '.join(names)}" for word, names in (("NEW", more), ("GONE", less)) if names)
+    return [line for word, names in (("  NEW:", more), ("  GONE:", less)) if names for line in fact(word, ", ".join(names))]
 
 
 def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: dict[str, Any], old: list[bytes] | None) -> list[str]:
@@ -169,15 +180,15 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
         return json.dumps([case["arguments"], case["must_hold"], case["must_not_hold"]], sort_keys=True)
     gone = len({asked(case) for case in was["cases"]} - {asked(case) for case in found["cases"]})
     lost = runs.when_nothing_is_read(files[1], found)
-    out = ["## A changed tool" if old else "## A new tool", *block("\n".join([
-        f"name:    {name}", f"version: {contract.version(verdict['digest'])}", f"purpose: {tool['description']}",
-        f"reads:   {', '.join(tool['reads'])}{_differs(was['tool']['reads'], tool['reads']) if changed else ''}",
-        f"takes:   {', '.join(signed) or 'nothing'}{_differs(had, signed) if changed else ''}"])),
+    out = ["## A changed tool" if old else "## A new tool", *block([
+        *fact("name:", name), *fact("version:", contract.version(verdict["digest"])), *fact("purpose:", tool["description"]),
+        *fact("reads:", ", ".join(tool["reads"])), *(_differs(was["tool"]["reads"], tool["reads"]) if changed else []),
+        *fact("takes:", ", ".join(signed) or "nothing"), *(_differs(had, signed) if changed else [])]),
         f"Its tool.py has {size}. Its {len(cases)} cases all passed."]
     out += ["", f"**{gone} of the earlier cases are gone or ask for something else.**"] if gone else []
-    out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(lost)] if lost else ["", "When no read succeeds, the contract ends it.", ""]
+    out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["", "When no read succeeds, the contract ends it.", ""]
     for number, case in enumerate(cases, 1):
-        out += [f"Case {number}, {case['reads']} reads. Asked:", *block(json.dumps(case["arguments"], ensure_ascii=False)), "Its text:", *block(case["text"])]
+        out += [f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:", *block(shortened(case["text"]))]
     return out
 
 
@@ -237,7 +248,7 @@ def check(project: Path, base: str, compare: bool) -> int:
     gone = [one for one in (there or b"").decode().splitlines() if contract.NAME.fullmatch(one) and one not in names]
     page = "\n".join(["# Tools of this site: what the merge changes", "",
                       f"Written by site_tools.py check; compared with {since[:12] if since else 'nothing, so every tool is new'}.", "", *pages,
-                      *(["## Taken out", *block("\n".join(gone))] if gone else []), *(["## Unchanged", *block("\n".join(same))] if same else [])])
+                      *(["## Taken out", *block(gone)] if gone else []), *(["## Unchanged", *block(same)] if same else [])])
     path = project / PAGE
     if path.is_symlink():
         raise Refused(f"{path} is a link. Take it out: the page would be written to where it points")
