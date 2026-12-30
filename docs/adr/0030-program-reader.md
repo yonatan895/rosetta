@@ -66,6 +66,16 @@
    - **What is not proven.** No z/OS system has sent the member of a PDSE yet, so it is not known either whether it would leave empty pages out. No COBOL program of format 2 was at hand, no
      PL/I of formats 3 and 4, and none that AMASPZAP had changed: the text says that one was, without the date. Four of the 14 objects of formats 1 and 2 hold no address, so for them the
      comparison of the two lists shows nothing. The place where a program is entered, and the letters of a name, stand in an object only once.
+11. **Who asks for a program's text gets all of it, and not from the model** (ordered by the maintainer on 2026-12-30; the form and the texts are proposed). One mechanism for this
+    reader, for [C](0034-decompiler.md) and for [Java](0031-java-reader.md):
+    - *When.* The model adds `complete: "yes"` to the read when the user wants to see the program itself; its tool line says not to do so to explain a failure. Code checks the
+      form, and drops the word for an investigation and for the coding loop, which have no reader at that moment. A rule that looked for words such as "source" in the question would
+      fail in other languages, and showing the text after every read would bury the answer.
+    - *What.* The program, the section, the function, the class or the method that the request names. The model gets the same part as without the word.
+    - *How.* The connector makes the text from the bytes that it has already, in a second process, screens it and sends it beside the answer of the read. The agent takes it out before a prompt, a check of
+      the answer, a log or a record can see it, and gives it to the client as `complete_texts`. It is kept nowhere, not even as decision 9 keeps the model's part. The docs Pipe shows it folded and never
+      sends it back.
+    - *How much.* 400,000 characters under one answer. The head says what it is, that it is not the source, what is missing and how to ask for that. The time is that of the one read.
 
 *Refused:* reuse on the word of the directory; a job that lists the program on z/OS, or copies it from a PDSE into a PDS (this connector's reads submit nothing, and six of the 14 objects of formats 1 and 2
 say that they cannot be converted); a disassembler in an image of its own, or as a dependency (a table of the instructions is

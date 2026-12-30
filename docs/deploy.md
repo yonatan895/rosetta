@@ -1980,6 +1980,9 @@ groups of both entries is asked which one is meant, and writes `SYST as dumps`.
 that the z/OS user may read, with their constants;** a password without a word like `PASSWORD=` before it is shown. Needs [tool research](#owui-tool-research) with at least one tool listed.
 Try one program first. If a large one is refused, raise `ZOS_BRIDGE_CPU_LIMIT`. PDSE programs: formats 1 to 4.
 
+A user who asks to see a program gets [its complete text](agent.md#complete-text) below the answer, up to 400,000 characters, also of Java classes and as C. Open WebUI stores it with the
+chat, like every answer. Nothing to set.
+
 A pod of 512Mi reads one program or class at a time, one of 1Gi two, one of 2Gi four. For four set `ZOS_BRIDGE_MEMORY_LIMIT=2Gi`, `ZOS_BRIDGE_CPU_LIMIT=2`
 and [several reads in one step](#reads-per-step); each may hold an FTP session of the z/OS user.
 
@@ -1991,7 +1994,7 @@ z/OS user, and lists those libraries. It can start at [a step of a job](agent.md
 [source libraries](#site-map-sources).
 
 <a id="decompiler"></a>
-**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function of a program that a C compiler made. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
+**C of a program** (proposed, [ADR-0034](adr/0034-decompiler.md)). Off by default. With it a chat can ask for one function, or for all the C, of a program that a C compiler made. Ghidra makes the C in a pod of its own, `rag-decompiler`, for all connectors. It gets the program from a connector with
 the program reader only, with the values behind words like `PASSWORD=` hidden, and reaches nothing itself. The C is not the source; a check against the machine code
 stands in front of it.
 
