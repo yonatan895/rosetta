@@ -3027,6 +3027,9 @@ def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_i
     ledger = text.split("\n\n", 1)[0]
     for value in ("QX01", "HIGH", "min_count"):
         assert value not in caplog.text and value not in ledger and value not in json.dumps(final)
+    # The model alone is told what was searched for, before the rows and in their frame: rows seldom repeat it.
+    given = "template=cics_abends) ---\nsearched for: tran=QX01 severity=HIGH min_count=5\n"
+    assert given in _final_prompt(site_splunking, True)[-1].content and given in site_splunking.plans[1][1].content
 
 
 def test_a_refused_site_template_search_names_only_its_template_and_window_too(site_splunking, caplog):

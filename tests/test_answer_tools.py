@@ -3380,8 +3380,8 @@ async def test_a_counting_templates_search_says_that_no_row_is_no_proof(tmp_path
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-4m", True), ("-5m", False), ("-1h", False)])
 async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_inside_it(
         tmp_path: Path, latest: str, lagged: bool):
-    """Kills: a parameter value in any line a person or a log can read. The declared lag is stated when the window can
-    end inside it."""
+    """Kills: a parameter value in any line a person or a log can read. The model alone is told them, in the frame. The
+    declared lag is stated when the window can end inside it."""
     site = await _Site(tmp_path).start()
     asked = splunk_tool.template_request({"template": "cics_abends", "parameters": {
         **_SITE_ASK, "latest": latest}}, site.offers)
@@ -3397,14 +3397,14 @@ async def test_a_site_search_is_stated_by_its_name_and_window_and_its_lag_only_i
         "Splunk observation (untrusted rows from a site template's fixed search of the site's Splunk data; "
         f"search: {shown}; window: the window from -4h to {latest}; acquired_at: {obs.acquired_at}; "
         f"outcome: complete):\n{lag.strip() + chr(10) if lagged else ''}--- BEGIN UNTRUSTED SPLUNK OBSERVATION "
-        "(tool=splunk_search template=cics_abends) ---\n")
+        "(tool=splunk_search template=cics_abends) ---\nsearched for: tran=QX01 severity=HIGH min_count=5\n")
     assert obs.fields()["target"] == shown and obs.fields()["window_days"] is None
     assert obs.shortfall() == ("late_data" if lagged else None)
     failed = TOOLS["splunk_search"].kind.failed(asked, "timeout")
     assert (failed.target, failed.ledger_line()) == (shown, (
         f"Splunk search {shown}: the search gave no answer, outcome: unavailable (timeout): "
         "the Splunk search timed out."))
-    for text in (obs.ledger_line(), block, json.dumps(obs.fields()), failed.ledger_line()):
+    for text in (obs.ledger_line(), repr(obs), obs.own_text, json.dumps(obs.fields()), repr(failed), failed.ledger_line()):
         assert "QX01" not in text and "HIGH" not in text and "min_count" not in text
 
 # --- the GitLab reads: read_file and read_job_log (ADR-0017 D3, D4, D5, D7) ------------------

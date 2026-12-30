@@ -509,7 +509,8 @@ macros, and one template of theirs can read several feeds in one search.
    prefer the one template that answers in the fewest searches.
 6. One template may read several allowed indexes; subsearches stay forbidden.
 7. `lag_s` says how late a feed is. The answer then says that the end of the window may be incomplete.
-8. Ledger and audit name the template and the window, never a parameter's value.
+8. Ledger and audit name the template and the window, never a parameter's value. The model is told the values inside the
+   frame of the rows: rows seldom say what was searched for, and it then declined to answer from them.
 9. The gateway's probe runs each marked template's example once at the site.
 10. With `default_earliest` the template's line tells the model the usual start of the window (accepted 2026-12-22). The
     model still gives the times. It needs no new run of D8: the run plays the repository's own templates, and none of

@@ -5042,5 +5042,7 @@ Nothing is removed from the extension surface.
 - **Before you use it:** run the [tool qualification](eval.md#tool-research-qualification). It now counts the rows of both settings. If only
   those fail with your model, set `ANSWER_OBSERVATION_EVIDENCE_ENABLED=false`, which turns both off, and run it again.
 - Lines that set one of them to `true` may go.
+- The model is now told which values a [Splunk template of the site](team-tools.md#splunk-agent-templates) searched for, so it can say
+  what the rows are about. Users and logs still see only the template's name and window.
 
 Nothing is removed from the extension surface.
