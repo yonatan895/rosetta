@@ -2073,19 +2073,22 @@ can then read every text file, and see the names in every directory, that the z/
 
 Each of these is a [site tunable](#site-tunables), off unless a default is given, and changes what the model is
 told or may ask for. Before you turn one on, run the [qualification](eval.md#tool-research-qualification) with
-the key off and with it on in the agent's environment. To go back, remove the line and deploy.
+the key off and with it on in the agent's environment. To go back, remove the line and deploy; set one that is on by default to `false`.
 
 <a id="live-evidence"></a>
-**Live reads as evidence.** `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`. The model may answer from a live read
-that no manual explains, instead of declining. Such an answer stays an unverified draft, and a live read is
-never a citation ([contract](agent.md#live-evidence)).
+**Live reads as evidence** (on). The model may answer from a live read that no manual explains, instead of
+declining. Such an answer stays an unverified draft, and a live read is never a citation
+([contract](agent.md#live-evidence)). `ANSWER_OBSERVATION_EVIDENCE_ENABLED=false` turns this and the next one off.
 
 <a id="tool-research-without-excerpts"></a>
-**When the manuals have nothing.** `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true`, with the key above on. A
+**When the manuals have nothing** (on; off with `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=false`). A
 question for which the manuals have nothing still makes live reads and is answered from them; when they bring no
 text either, the usual no-evidence text follows the list of reads
 ([contract](agent.md#tool-research-without-excerpts)). It costs such a question up to `TOOL_RESEARCH_MAX_STEPS`
 planning calls and their reads.
+
+The [qualification](eval.md#tool-research-qualification) counts the rows of both. If only those rows fail with
+your model, turn off the key that the table there names and run it again.
 
 <a id="codes-read"></a>
 **Codes that a read showed.** `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED=true`. The manuals are searched before the live reads, so the entry of

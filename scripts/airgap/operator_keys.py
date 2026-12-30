@@ -112,8 +112,8 @@ def _idle(entry: OperatorKey, values: Mapping[str, str]) -> str:
 
 def keys_without_effect(values: Mapping[str, str]) -> list[str]:
     """One line for each key that is set and changes nothing in the service as the others stand
-    (docs/deploy.md#no-effect). A switch counts as set while it is on, by its default too: then another key
-    stopped it. Off, or 0, is no setting to speak of. A model's key is judged for each model, any other key for
+    (docs/deploy.md#no-effect). A switch that is on by its default counts too where another key's
+    value stops it, not where the part it serves is off. Off, or 0, is no setting to speak of. A model's key is judged for each model, any other key for
     all of them together. Nothing is said of a value that its owner refuses."""
     models = [("", values), *((f"models.{name}: ", own) for name, own in _model_config.other_model_values(values))]
     lines = []
@@ -122,7 +122,7 @@ def keys_without_effect(values: Mapping[str, str]) -> list[str]:
             where, own = group[0]
             try:
                 held = _held(entry.name, own)
-                is_set = held is True or held and own.get(entry.name)
+                is_set = held and own.get(entry.name) or held is True and ">" in acts_with(entry)
                 reasons = [_idle(entry, judged) for _, judged in group] if is_set else [""]
             except ValueError:
                 continue

@@ -485,8 +485,8 @@ class Settings(BaseSettings):
     # (agent/script_places.py, docs/agent.md#script-places).
     answer_script_places_enabled: bool = False
     # An answer prompt holding a live observation states the excerpts and the observations
-    # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
-    answer_observation_evidence_enabled: bool = False
+    # together as its evidence (docs/agent.md#live-evidence). Off: it states the excerpts alone.
+    answer_observation_evidence_enabled: bool = True
     # The end of the answer prompt asks for the excerpt's number after each statement, shown as
     # [#n] (docs/agent.md#excerpt-numbers). Off: every prompt is unchanged, and a chat answer
     # only keeps a number the model wrote anyway from linking to another source.
@@ -575,8 +575,8 @@ class Settings(BaseSettings):
     # With a source tool in the catalogue, a turn the manuals cannot seed still gets an
     # investigation and an answer from what it read (ADR-0017 D1 as proposed 2026-12-16; the
     # rule is answer_tools.run_tool_research's). Needs answer_observation_evidence_enabled, the
-    # only wording that lets an answer rest on an observation alone. Off: every turn unchanged.
-    tool_research_without_excerpts_enabled: bool = False
+    # only wording that lets an answer rest on an observation alone, and is off with it unless set.
+    tool_research_without_excerpts_enabled: bool = True
     # The codes beside a failure that only a live read showed are looked up in the manuals after the reads
     # (agent/codes_read.py), with the limits of the identifier lookups. Off: every turn unchanged.
     tool_research_code_lookups_enabled: bool = False
@@ -1125,6 +1125,8 @@ class Settings(BaseSettings):
             )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
+        if not self.answer_observation_evidence_enabled and "tool_research_without_excerpts_enabled" not in self.model_fields_set:
+            self.tool_research_without_excerpts_enabled = False
         if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:
             # The registry's needs_message, word for word: an answer from live observations
             # alone needs the evidence key's wording (ADR-0017 D1 as proposed 2026-12-16).

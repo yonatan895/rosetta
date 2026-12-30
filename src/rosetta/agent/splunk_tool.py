@@ -696,13 +696,16 @@ class SplunkObservation(SourceResult):
     counts: str = ""
     # An SMF search with a row that names no system, at a site with several (`of_several_systems`).
     system_not_shown: bool = False
+    # The parameters of a site template's search, for the model alone (`lead`): no log, ledger or reply holds them.
+    given: str = field(default="", repr=False)
 
     @staticmethod
     def _asked(read: SourceRead) -> dict[str, Any]:
         """Its name and its window: an SMF template's days, or in words a site template's own."""
         given = read.sent["parameters"]
         if "earliest" in given:
-            return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}"}
+            return {"target": read.shown, "days": 0, "window": f"the window from {given['earliest']} to {given['latest']}",
+                    "given": " ".join(f"{name}={value}" for name, value in given.items() if name not in ("earliest", "latest"))}
         return {"target": read.shown, "days": given["days"]}
 
     @property
@@ -739,6 +742,11 @@ class SplunkObservation(SourceResult):
         """A search that answered counts as text it brought, with no row on purpose: that no
         event matched is the search's finding, written by the gateway from Splunk's reply."""
         return self.has_content
+
+    @property
+    def lead(self) -> str:
+        """What a site template searched for: its rows seldom repeat it, and its target leaves it out."""
+        return f"searched for: {self.given}\n" if self.given else ""
 
     @property
     def records(self) -> range:

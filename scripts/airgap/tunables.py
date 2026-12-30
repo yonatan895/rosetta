@@ -165,7 +165,7 @@ class Tunable:
     # A boolean whose true needs the operator boolean key `needs` true as well (the one
     # dependent switch: ADR-0017 D1's (as proposed) answer from observations alone needs the wording of the
     # Live Evidence Protocol). True without it is refused with needs_message(), here and by the
-    # agent's Settings; false, or unset, needs nothing.
+    # agent's Settings; false needs nothing, and unset it is false where the needed key is.
     needs: str = ""
     # What must hold for the key to act at all, as the code that uses it decides (OperatorKey.acts_with has the
     # form); empty: it always acts. Set while that does not hold, it is named by validate, deploy and
@@ -574,12 +574,12 @@ TUNABLES: tuple[Tunable, ...] = (
                           "guidance and approved scripts ingested: graduate to the default or retire the key",
             review_by=_PAIRED_REVIEW_BY),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
-    Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
+    Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", True, _AGENT, "measured",
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "
             "the observations together as its evidence, so an answer may rest on an observation that no "
-            "excerpt explains (docs/deploy.md#live-evidence).",
+            "excerpt explains. False tells the model to answer from the excerpts alone (docs/deploy.md#live-evidence).",
             acts_with=f"ZOS_READ_ENABLED|TOOL_RESEARCH_TOOLS=splunk_search/{_GITLAB}", lifecycle="rollout",
-            exit_evidence="a tool-qualification run with it on and the maintainer's sign-off of the prompt bytes",
+            exit_evidence="a comparison of declined answers with it on at a deployment: retire the key",
             review_by="2027-02-01"),
     # Excerpt numbers in the answer text (docs/agent.md#excerpt-numbers).
     Tunable("ANSWER_EXCERPT_NUMBERS_ENABLED", "bool", False, _AGENT, "measured",
@@ -823,14 +823,14 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=4,
             acts_with=f"{_TOOLS}=manuals_search", lifecycle="capacity"),
     # Tool research when the manuals have nothing (docs/agent.md#tool-directed-research).
-    Tunable("TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED", "bool", False, _AGENT, "measured",
+    Tunable("TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED", "bool", True, _AGENT, "measured",
             "With a source tool listed, a tool-research turn whose first retrieval finds no usable "
             "excerpt still plans and reads, a fruitless follow-up search no longer ends the loop, and "
-            "an answer may rest on what was read alone; needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true "
-            "(docs/deploy.md#tool-research-without-excerpts).",
+            "an answer may rest on what was read alone; needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true and "
+            "is off with it unless set (docs/deploy.md#tool-research-without-excerpts).",
             needs="ANSWER_OBSERVATION_EVIDENCE_ENABLED",
             acts_with=_LIVE_TOOLS, lifecycle="rollout",
-            exit_evidence="a tool-qualification run with it on, after ANSWER_OBSERVATION_EVIDENCE_ENABLED graduates",
+            exit_evidence="ANSWER_OBSERVATION_EVIDENCE_ENABLED retires: retire the key with it",
             review_by="2027-02-01"),
     # What only a live read showed, looked up in the manuals (docs/agent.md#codes-read).
     Tunable("TOOL_RESEARCH_CODE_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
@@ -1435,7 +1435,11 @@ def effective(values: Mapping[str, str]) -> dict[str, Value]:
     accepted value, else the Setting's default. Cross-setting rules read this, never a
     pinned copy of a default."""
     chosen = _set(values)
-    return {entry.setting: chosen.get(entry.name, entry.default) for entry in TUNABLES}
+    held = {entry.name: chosen.get(entry.name, entry.default) for entry in TUNABLES}
+    for entry in TUNABLES:
+        if entry.needs and entry.name not in chosen and held[entry.needs] is False:
+            held[entry.name] = False
+    return {entry.setting: held[entry.name] for entry in TUNABLES}
 
 
 def off_baseline(values: Mapping[str, str]) -> list[str]:
