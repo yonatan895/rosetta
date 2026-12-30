@@ -34,7 +34,7 @@
 11. **Who asks for the C of a program gets all of it** (ordered by the maintainer on 2026-12-30), by the carrier of [ADR-0030](0030-program-reader.md), decision 11: every function in the
     order of the offsets, each behind a comment with its place and its check, the doubts of decision 5 in front. Functions without C and unchecked ones say so there; what is beyond time or limit comes with "continue".
 12. **The connector collects it, function by function,** with `wait=0`, inside the cluster and with the member it holds, once the service has the texts. Measured with the real service: 197 functions of
-    a program of 455 kB took 0.7 s. One answer with all texts would save that and need a new image; the image stays as it is.
+    a program of 455 kB took 0.7 s. The C of a function that is longer than one answer comes in pieces, from a character on; of a service of an older release the head says what is missing.
 
 *Refused:* Ghidra in the connector (Java and foreign programs beside the z/OS password); a tool of its own (a longer prompt, two tools for one program); a store of results (it would outlive
 the right to read); C++ class names, PL/I, assembler and COBOL through it, for now.
