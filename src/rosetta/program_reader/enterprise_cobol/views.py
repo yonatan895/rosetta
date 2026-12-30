@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from rosetta.program_reader import instructions
+from rosetta.program_reader import bounds, instructions
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
 from rosetta.program_reader.enterprise_cobol.limit import Limit
 from rosetta.program_reader.enterprise_cobol.program import HEAD, begins, opened
@@ -67,12 +67,13 @@ def entry(p: Program) -> list[tuple[int, dict[Any, Any]]]:
 
 
 def listed(them: list[str], most: int = LISTED, between: str = " ") -> str:
+    most = bounds.most(most)
     return between.join(them[:most]) + (f" and {len(them) - most} more" if len(them) > most else "")
 
 
 def short(text: str, most: int = LINE_MAX) -> str:
     """The way out for every line: what is cut off does not take a doubt with it."""
-    if len(text) <= most:
+    if len(text) <= (most := bounds.most(most)):
         return text
     return text[: most - 6] + (" ... ?" if "?" in text[most - 6 :] else " ...")
 
@@ -347,7 +348,7 @@ class View:
             m = n
             while m < len(rows) and rows[m].at is not None and rows[m].depth == rows[n].depth and SIMPLE.match(rows[m].text):
                 m += 1
-            if m - n < RUN:
+            if m - n < bounds.most(RUN):
                 yield n + 1, self.line(n), list(rows[n].fields)
                 n += 1
                 continue
@@ -535,6 +536,11 @@ class Compiled:
 
     def place(self, at: int) -> list[str]:
         return self.views[self.holds(at)].place(at)
+
+    def every(self, title: str) -> str:
+        """All lines of all of them, each program's with the fields that they name."""
+        out = [view.part(o, title, bounds.NO_BOUND, bounds.NO_BOUND, self.length)[0] for o, view in zip(self.begin, self.views, strict=True)]
+        return "\n\n".join([out[0], *(text.replace(f"{LEGEND}\n", "", 1) for text in out[1:])])
 
     def part(self, start: int, head: str, most: int, room: int) -> tuple[str, bool]:
         n = self.holds(start)

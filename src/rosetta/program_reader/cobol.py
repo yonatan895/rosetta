@@ -11,6 +11,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from rosetta.program_reader import bounds
 from rosetta.program_reader.load_module import Module, ebcdic
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
 START, DATA_AREA, CONSTANTS = 0x4C, 0x40, 0xFC  # from the entry: address of the PROCEDURE DIVISION's code; of the TGT or of the DAB; the PGT itself
 WORKING_MAX, FILES_MAX = 128 << 20, 1000  # a length that stands in the program is not believed beyond this
+LONG = f"the rest of a DISPLAY, OPEN or CLOSE with more than {bounds.LIST} items"
 VECTOR, BASES, BLW, WORKING, TGT_EYE = 0x5C, 0x124, 0x12C, 0x114, "3TGT".encode("cp037")  # in the TGT: the address of COBVEC, the first cell that is a base, the cells for WORKING-STORAGE; its address; the mark at +48
 
 # byte of the information: the names of its bits from the left; "on/off" where the absence says something too, "" where the bit is not used
@@ -123,12 +125,14 @@ def shown(text: bytes, at: int, base: Callable[[str, int], Value]) -> list[tuple
         return None
     out: list[tuple[int, int, Value]] = []
     at += 1
-    while text[at:at + 1] not in (b"\xff", b"") and len(out) < 40:
+    while text[at:at + 1] not in (b"\xff", b"") and len(out) < bounds.most(40, bounds.LIST):
         b = text[at:at + 10]
         start = base({8: "PGT", 9: "TGT"}.get(b[4], ""), int.from_bytes(b[6:8], "big"))
         length = int.from_bytes(b[2:4], "big")
         out.append((b[0], b[1] or length, start and (*start[:-1], start[-1] + int.from_bytes(b[8:10], "big"))))
         at += 10
+    if len(out) == bounds.LIST:
+        bounds.lack(LONG)
     return out
 
 
@@ -235,7 +239,7 @@ class Names:
         self.text = m.text
         self.cells = {r.at for r in m.constants if r.length == 4}
         self.known = {k: v for x in f.frames for k, v in x.known.items()}
-        fibs = files(m.text, f.section.at, max(x.area for x in f.frames))[:FILES_MAX]
+        fibs = files(m.text, f.section.at, max(x.area for x in f.frames))[:bounds.most(FILES_MAX)]
         self.files = [file(m.text, a) for a in fibs]
         self.blocks: dict[Any, str] = {
             place: name for (place, at), values in f.kept.items()
@@ -305,9 +309,11 @@ class Names:
         if verb[:5] in ("OPEN", "OPEN ", "CLOSE") and r1 and r1[0] == "at" and self.text[r1[1]] in (0x80, 0x40):
             p = r1[1] + 1
             names: list[str] = []  # one call for all files of a statement: the numbers of the files, then a byte 80
-            while len(names) < 40 and self.text[p:p + 1] not in (b"\x80", b""):
+            while len(names) < bounds.most(40, bounds.LIST) and self.text[p:p + 1] not in (b"\x80", b""):
                 n = int.from_bytes(self.text[p:p + 2], "big")
                 names.append(self.files[n - 1].partition(":")[0] if 0 < n <= len(self.files) else f"file {n}")
                 p += 2
+            if len(names) == bounds.LIST:
+                bounds.lack(LONG)
             return "{} {}".format("OPEN" if self.text[r1[1]] == 0x80 else "CLOSE", ", ".join(names))
         return verb

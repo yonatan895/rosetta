@@ -753,7 +753,8 @@ def _complete_blocks(final: dict[str, Any]) -> str:
             continue
         title = re.sub(r"[<>&\s]+", " ", one["title"])
         part = re.sub(r"[^A-Za-z0-9 ]", "", one["part"]) if isinstance(one.get("part"), str) else ""
-        stated = (f", {part}" if part else "") + ("" if one["text"] else ": not shown") + ('. Write "continue" for the next part' if one["text"] and one.get("goes_on") else "")
+        missing = one["text"] and one.get("lacks") != ""  # an agent that does not say it does not know
+        stated = (f", {part}" if part else "") + (", with something missing" if missing else "" if one["text"] else ": not shown") + ('. Write "continue" for the next part' if one["text"] and one.get("goes_on") else "")
         # Its head too stands in a fence: a name in a program must not become a link, a picture or a heading.
         head = "\n".join(part for line in one["head"].split("\n") for part in textwrap.wrap(line, 90))
         language = one["language"] if one["language"].isalnum() else ""

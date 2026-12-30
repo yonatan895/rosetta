@@ -1308,6 +1308,9 @@ class ZosJobLines(ZosLines):
 COMPLETE_BELOW: Final = (
     "The complete text of it stands below your answer, unchanged, where the reader can open it. Do not write it out again: say what it is and "
     "does, and quote only the lines that you explain.")
+PARTLY_BELOW: Final = (
+    "The text of it stands below your answer, unchanged, where the reader can open it, but something is missing in it: its first lines say what. Say that too. Do not write "
+    "the text out again: say what it is and does, and quote only the lines that you explain.")
 COMPLETE_GOES_ON: Final = ' It is {part}. Say so, and that the user gets the next one by writing "continue".'
 
 
@@ -1338,7 +1341,7 @@ class ZosCompiled(ZosObservation):
 
     def shown_below(self, complete: Complete) -> Self:
         """The read once this text of it stands below the answer, or the reason why there is none."""
-        below = COMPLETE_BELOW + (COMPLETE_GOES_ON.format(part=complete.part) if complete.goes_on else "") if complete.text else ""
+        below = (PARTLY_BELOW if complete.lacks else COMPLETE_BELOW) + (COMPLETE_GOES_ON.format(part=complete.part) if complete.goes_on else "") if complete.text else ""
         return replace(self, complete=None, below=below, stated=ledger_words(complete))
 
 

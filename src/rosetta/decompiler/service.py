@@ -35,7 +35,8 @@ KEPT_BYTES, KEPT_MOST, KEPT_S = 48 << 20, 32, 3600.0
 SCRATCH_MAX: Final = 768 << 20
 OWN_BYTES: Final = 450 << 20  # this process with bodies and results, and what an engine takes between two looks at it
 WAIT_MAX_S: Final = 60
-ANSWER_CHARS: Final = 400_000  # of one function
+ANSWER_CHARS: Final = 400_000  # of one function in one answer; `from` asks for those behind them
+MARKS_MAX: Final = 2000  # of one function
 LIST_MAX: Final = 2000
 BODIES: Final = 4  # requests with a program at one time
 START_S: Final = 120.0  # an engine that is not ready by then never will be
@@ -260,7 +261,7 @@ class Service:
             self.changed.notify_all()
         return self.now
 
-    def answer(self, data: bytes, place: Place, wait: float, assumed: bool = False) -> tuple[int, dict[str, Any]]:
+    def answer(self, data: bytes, place: Place, wait: float, assumed: bool = False, begin: int = 0) -> tuple[int, dict[str, Any]]:
         key, until = hashlib.sha256(data).hexdigest(), time.monotonic() + wait
         with self.changed:
             r: Result | None = self.kept.get(key, (0.0, None))[1]
@@ -282,7 +283,7 @@ class Service:
                         if i in r.missing:
                             return self.refused(r.missing[i])
                         if i in r.texts and (late or r.over or i in r.verdicts):
-                            return self.listed(r, i, assumed)
+                            return self.listed(r, i, assumed, begin)
                         if i >= 0 and r is self.now and self.engine and i not in self.asked:
                             self.asked.add(i)
                             self.engine.ask(i)
@@ -297,18 +298,19 @@ class Service:
     def refused(self, code: str) -> tuple[int, dict[str, Any]]:
         return CODES[code], {"error": code, **self.names}
 
-    def one(self, r: Result, i: int, text: bool) -> dict[str, Any]:
+    def one(self, r: Result, i: int, text: bool, begin: int = 0) -> dict[str, Any]:
         (name, at, body), marks = r.functions[i], r.marks(i)
         why = f"no text: {WHY[r.missing[i]]}" if i in r.missing else "running" if not r.over else "another program was next" if r.left else NOT_REACHED.get(r.code, NOT_REACHED["timeout"])
         v = r.verdicts.get(i) or {"state": "not_checked", "why": why, "line": -1, "inputs": 0, "lines": [0, 0]}
         out = {"name": name, "section": next((n for n, s, size in r.sections if s <= at < s + size), ""), "offset": f"{at:X}", "length": max(a + n for a, n in body) - at,
-               "verdict": v["state"], "why": v["why"], "line": v["line"], "inputs": v["inputs"], "lines": v["lines"], "marks": marks[:200] if text else len(marks)}
-        return {**out, "text": (r.texts[i] or "")[:ANSWER_CHARS], "same_name": sum(f[0] == name for f in r.functions)} if text else out
+               "verdict": v["state"], "why": v["why"], "line": v["line"], "inputs": v["inputs"], "lines": v["lines"], "marks": marks[:MARKS_MAX] if text else len(marks)}
+        whole = r.texts[i] or ""
+        return {**out, "text": whole[begin:begin + ANSWER_CHARS], "from": begin, "chars": len(whole), "marks_total": len(marks), "same_name": sum(f[0] == name for f in r.functions)} if text else out
 
-    def listed(self, r: Result, i: int | None, assumed: bool) -> tuple[int, dict[str, Any]]:
+    def listed(self, r: Result, i: int | None, assumed: bool, begin: int = 0) -> tuple[int, dict[str, Any]]:
         order = sorted(range(len(r.functions)), key=lambda k: r.functions[k][1])
         return 200, {"language": "C", "compiler": r.compiled, "base": f"{r.base:X}", "mode_assumed": assumed, "gaps": r.gaps, "functions_total": len(order), "functions": [self.one(r, k, False) for k in order[:LIST_MAX]],
-                     "function": None if i is None else self.one(r, i, True), "truncated": len(order) > LIST_MAX or r.lost != "" or i is not None and len(r.texts[i] or "") > ANSWER_CHARS,
+                     "function": None if i is None else self.one(r, i, True, begin), "truncated": len(order) > LIST_MAX or r.lost != "" or i is not None and len(r.texts[i] or "") > begin + ANSWER_CHARS,
                      "checked": checked(r), "state": "done" if r.over else "running", **self.names}
 
 
@@ -368,9 +370,9 @@ class Handler(BaseHTTPRequestHandler):
             q = dict(parse_qsl(query, keep_blank_values=True, max_num_fields=8))
         except ValueError:
             q = {"": ""}
-        offset, wait, entry, amode = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode"))
+        offset, wait, entry, amode, begin = (q.pop(n, "") for n in ("offset", "wait", "entry", "amode", "from"))
         place = Place(q.pop("section", ""), int(offset, 16) if HEX.fullmatch(offset) else None, q.pop("function", ""))
-        if q or bool(place.function and offset or place.section and not offset) or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (NUMBER.fullmatch(wait) and int(wait) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
+        if q or bool(place.function and offset or place.section and not offset) or begin and (place.none or not HEX.fullmatch(begin)) or not all(not x or HEX.fullmatch(x) and int(x, 16) < 1 << 24 for x in (offset, entry)) or amode and amode not in AMODE or wait and not (NUMBER.fullmatch(wait) and int(wait) <= WAIT_MAX_S) or max(len(place.section), len(place.function)) > 200:
             return self._refuse(400, "bad_request")
         if not self.bodies.acquire(blocking=False):
             return self._refuse(503, "busy")
@@ -381,7 +383,7 @@ class Handler(BaseHTTPRequestHandler):
             module = data[:1] == b"\x20"  # a load module does not say where it is entered nor in which mode
             if module and (entry or amode):
                 data = headed(data, int(entry or "0", 16), amode or "31")
-            status, body = self.service.answer(data, place, int(wait or 0), module and not amode)
+            status, body = self.service.answer(data, place, int(wait or 0), module and not amode, int(begin or "0", 16))
         finally:
             self.bodies.release()
         self._say(status, body)

@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 
-def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: float, room: int, begin: list[Any] | None = None) -> dict[str, Any]:
-    """The text, and whether it is all of it; or the code of a file that is not read. `begin`: the fields of the
-    place from which on the complete text of the class, or of the method that is given, is told; what is not begun within twice so many seconds is left out."""
-    from rosetta.program_reader.complete import Place
+def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: float, room: int, begin: str = "", made_from: str = "") -> dict[str, Any]:
+    """The text, and whether it is all of it; or the code of a file that is not read. `begin`: the
+    place from which on the complete text of the class, or of the method that is given, is told, and `made_from` the mark of what it is made from; what is not begun within twice so many seconds is left out."""
+    from rosetta.program_reader.complete import START, wanted
     from rosetta.program_reader.java import class_file, jar
     from rosetta.program_reader.java.text import Text
     from rosetta.program_reader.load_module import Refused
@@ -32,11 +32,11 @@ def answer(data: bytes, cls: str, method: str, line: int, offset: int, seconds: 
         within = room - len(note)
         if cls and program.name != cls:
             text, whole = f"The file holds the class {program.head.removeprefix('Java class ')}\nNothing is shown for {cls}, which was asked for.", True
-            if begin is not None:
+            if begin:
                 return {"text": "", "said": text}
-        elif begin is not None:
-            told = program.whole(method, Place(*begin), room, until)
-            return {**told, "said": note + told["said"]}
+        elif begin:
+            told = program.whole(method, wanted(begin) or START, room, until, made_from)
+            return {**told, **({"said": note + told["said"]} if "said" in told else {})}
         elif line >= 0:
             text, whole = program.place(line, method, within)
         elif method:

@@ -19,7 +19,8 @@ FUNCTION_CHARACTER: Final = r"[A-Za-z0-9_$#@:~.()&*<>,=+!|^%\[\] -]"
 C_WAIT_S: Final = 45.0  # that a request for C may take longer than any other
 NAMES: Final = frozenset({"library", "member", "show", "section", "offset", "bytes_at_psw", complete.ARGUMENT})
 _FUNCTION: Final = re.compile(rf"[A-Za-z_$#@~]{FUNCTION_CHARACTER}{{0,127}}")
-_SECTION: Final = re.compile(r"[A-Za-z#$@_*][A-Za-z0-9#$@_.*-]{0,127}")  # longer names are shown shortened to 128 characters
+SECTION_CHARACTER: Final = r"[A-Za-z0-9#$@_.*-]"
+_SECTION: Final = re.compile(rf"[A-Za-z#$@_*]{SECTION_CHARACTER}{{0,127}}")  # longer names are shown shortened to 128 characters
 _OFFSET: Final = re.compile(r"[0-9A-Fa-f]{1,8}")
 _BYTES: Final = re.compile(r"(?:[0-9A-Fa-f]{2}){1,32}")
 

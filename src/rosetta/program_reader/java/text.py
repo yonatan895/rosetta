@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Final
 
 from rosetta.mcp.logon_screen import REDACTED
-from rosetta.program_reader import complete
+from rosetta.program_reader import bounds, complete
 from rosetta.program_reader.java import words
 from rosetta.program_reader.java.class_file import (
     CLASS,
@@ -47,7 +47,6 @@ from rosetta.program_reader.java.words import (
 ROW_MAX: Final = 2000  # characters of one row
 CASES_MAX: Final = 200  # of one switch
 RANGES_MAX: Final = 40
-NO_BOUND: Final = 1 << 40  # characters and rows of a complete text, which is divided when it is made
 OTHERS_MAX: Final = 30  # names given for one that is not there
 
 KNOWN: Final = "Read from the bytes of its class file; nothing was run, and this is not its source."
@@ -64,7 +63,8 @@ def flags(value: int, names: Iterable[tuple[int, str]]) -> str:
 
 
 def cut(row: str) -> str:
-    return row if len(row) <= ROW_MAX else f"{row[:ROW_MAX]}... (cut)"
+    most = bounds.most(ROW_MAX)
+    return row if len(row) <= most else f"{row[:most]}... (cut)"
 
 
 def some(names: Sequence[str]) -> str:
@@ -248,7 +248,8 @@ class Text:
         above = f" It can come from a class above it: this one extends {dotted(self.cls.above)}." if self.cls.above not in ("", "java/lang/Object") and not same else ""
         return f"The class has no method {wanted}.{above} It has: {some(others) or 'none'}."
 
-    def _ranges(self, code: Code, first: int, last: int, most: int = RANGES_MAX) -> list[str]:
+    def _ranges(self, code: Code, first: int, last: int) -> list[str]:
+        most = bounds.most(RANGES_MAX)
         held = [one for one in code.ranges if one.first < last and one.last > first]
         rows = [f"  from {one.first} to before {one.last}: {dotted(one.kind) if one.kind else 'every exception'} is handled at {one.handler}"
                 for one in held[:most]]
@@ -321,7 +322,7 @@ class Text:
             f"{'It has' if wanted else 'The class has'}:", *(f"  {self._sized(one)}" for one in methods if one.code and one.code.lines)]
         return _within([self.head, *rows], room)
 
-    def whole(self, wanted: str, begin: complete.Place, room: int, until: float) -> dict[str, Any]:
+    def whole(self, wanted: str, begin: complete.Place, room: int, until: float, made_from: str) -> dict[str, Any]:
         """The class with the instructions of all its methods, or the methods of this name, as far as they have room from `begin` on. The text of each
         is the same every time, for a later request goes on in it."""
         methods = self.cls.methods
@@ -338,18 +339,21 @@ class Text:
             units.insert(0, complete.Unit(0, "what the class holds", 40 * len(units) + 40))
         begun = False
 
-        def told(unit: complete.Unit) -> tuple[str, str]:
-            nonlocal begun
-            if begun and time.monotonic() > until:
-                raise complete.Stop(complete.TIME_OVER)
-            begun = True
-            if unit.number == 0:
-                return "", self.overview(0, NO_BOUND)[0]
-            one = methods[unit.number - 1]
-            return "", "\n".join(self._told(one, 0, NO_BOUND)[0] if one.code else [self._sized(one)])
+        with bounds.all_of_it(until) as making:
+            def told(unit: complete.Unit) -> complete.Told:
+                nonlocal begun
+                if begun and time.monotonic() > until:
+                    raise complete.Stop(complete.TIME_OVER)
+                begun = True
+                if unit.number == 0:
+                    text = self.overview(0, bounds.NO_BOUND)[0]
+                else:
+                    one = methods[unit.number - 1]
+                    text = "\n".join(self._told(one, 0, bounds.NO_BOUND)[0] if one.code else [self._sized(one)])
+                return complete.Told(text, lacks=making.lacks())
 
-        part = complete.part_of(units, "pieces (what the class holds, then each method)" if kind == complete.CLASS else "methods", begin, room, told)
-        return complete.answered(part, kind, "" if kind == complete.CLASS else units[0].name if kind == complete.METHOD and units else chosen[0].name if chosen else "")
+            part = complete.part_of(units, kind, "pieces (what the class holds, then each method)" if kind == complete.CLASS else "methods", begin, room, told, made_from)
+        return complete.answered(part, "" if kind == complete.CLASS else units[0].name if kind == complete.METHOD and units else chosen[0].name if chosen else "")
 
     def part(self, wanted: str, offset: int, room: int) -> tuple[str, bool]:
         """The instructions of one method from this place on."""
@@ -389,7 +393,7 @@ class Text:
                 end = one.at
                 break
             rows.append(row)
-        return [*rows, *self._ranges(code, offset, end, NO_BOUND if room == NO_BOUND else RANGES_MAX)], end
+        return [*rows, *self._ranges(code, offset, end)], end
 
     def _on_entry(self, one: Member, code: Code) -> str:
         """Which slot holds what when the method begins: the object, then what it takes; a long or a double fills two."""
@@ -404,9 +408,10 @@ class Text:
 def _cases(cases: Sequence[tuple[int, int]], other: int) -> str:
     """The numbers of a switch by where they lead."""
     by: dict[int, list[str]] = {}
-    for value, to in cases[:CASES_MAX]:
+    most = bounds.most(CASES_MAX)
+    for value, to in cases[:most]:
         by.setdefault(to, []).append(str(value))
-    more = [f"{len(cases) - CASES_MAX} more numbers not shown"] if len(cases) > CASES_MAX else []
+    more = [f"{len(cases) - most} more numbers not shown"] if len(cases) > most else []
     return "; ".join([*(f"{', '.join(values)} to {to}" for to, values in by.items()), *more, f"every other to {other}"])
 
 

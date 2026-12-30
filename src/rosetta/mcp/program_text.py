@@ -12,7 +12,6 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Hashable, Mapping
-from dataclasses import astuple
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, get_args
@@ -173,9 +172,9 @@ def complete_of(title: str, begin: Place, data: bytes, order: Mapping[str, Any],
     what stands in `KEPT` answers the same question again, and this is asked once."""
     until = time.monotonic() + within_s
 
-    def read(room: int) -> dict[str, Any]:
+    def read(room: int, made_from: str) -> dict[str, Any]:
         left = until - time.monotonic()
-        return read_apart(data, {**order, "room": room, "begin": astuple(begin)}, left, **how) if left >= MARGIN_S else {}
+        return read_apart(data, {**order, "room": room, "begin": str(begin), "made_from": made_from}, left, **how) if left >= MARGIN_S else {}
 
     return complete_text.of_reader(title, begin, data, read if within_s >= MARGIN_S else None)
 

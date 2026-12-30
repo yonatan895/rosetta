@@ -89,6 +89,11 @@ class Known:
         c = next((c for p in self.places if (c := p.get(area, off)) is not UNSET), None)
         return c
 
+    def any(self, area: str, off: int, n: int) -> bool:
+        """Whether something is known to stand in these bytes at first."""
+        first = self.places[-1]
+        return area == "W" and first.image is not None and any(first.image[off : off + n]) or any((area, page) in first.pages for page in range(off // PAGE, (off + n - 1) // PAGE + 1))
+
     def bytes(self, area: str, off: int, n: int) -> bytes | None:
         out = [self.cell(area, off + j) for j in range(n)]
         if (
