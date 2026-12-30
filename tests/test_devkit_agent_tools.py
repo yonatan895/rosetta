@@ -644,6 +644,7 @@ def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_calle
            "XDG_CONFIG_HOME": "/work/xdg", **CONTROLLER_DROPPED}
     done = subprocess.run(["sh", str(wrapper), "-c", "--session", "s 1", "--prompt=go", "--print-logs"],
                           capture_output=True, text=True, env=env, check=False, stdin=subprocess.DEVNULL)
+    controller.chmod(0o755)  # else its file, and so the test's folder, cannot be removed
     assert done.returncode == 0, done.stderr
     shell = "/bin/bash" if os.access("/bin/bash", os.X_OK) else "/bin/sh"
     assert done.stdout.splitlines() == [
