@@ -5026,3 +5026,10 @@ Nothing is removed from the extension surface.
   [asks for the members as well](agent.md#what-the-zos-bridge-does) before it gives up, without recalling an archived library. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 The tool qualification runs at a site with a systems file
+
+- With `ZOS_SYSTEMS_FILE` set, `qualify_tools.sh` refused every list with a z/OS tool (`catalogue_refused`) while a reader of programs was on,
+  and failed its z/OS rows without one. The run now [leaves the systems file out](eval.md#tool-research-qualification). You do nothing.
+
+Nothing is removed from the extension surface.

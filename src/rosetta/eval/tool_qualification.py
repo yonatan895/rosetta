@@ -113,7 +113,9 @@ MAX_REPEATS: Final = 20
 # The site's other tool-research Settings (stage budget, answer reserve, lowered ceilings, the
 # planning reply cap, the mode deadline) are kept: the qualification runs the site's own bounds.
 # The run asks for no user, so its agent process keeps the site's model key.
-DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_",
+# The list of z/OS systems is a site source too: its connectors, its groups and the readers of
+# programs that it switches on, which no row uses, as those of a single bridge.
+DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "ZOS_SYSTEMS",
                            "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",

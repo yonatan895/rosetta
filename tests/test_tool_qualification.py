@@ -402,12 +402,18 @@ def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():
     """The pod's bridge, Splunk gateway, feedback and trace settings never reach the in-process
-    agent, nor who may use its sources and the keys that state it (the run's agent serves the run's
+    agent, nor its list of z/OS systems with the readers of programs that the run has no rows for,
+    nor who may use its sources and the keys that state it (the run's agent serves the run's
     group only); its own tool-research bounds do; the fixtures are what is called; and the agent
     module is left as it was found."""
     canary = "CANARY-site-bridge-5521"
+    readers = {"program_reader": True, "java_reader": True, "program_map": True}
+    systems = {"default": "SYSA", "connectors": [
+        {"id": "prod", "url": f"http://{canary}.invalid", "systems": ["SYSA"], "groups": [canary], "hints": [], **readers},
+        {"id": "test", "url": f"http://{canary}.invalid", "systems": ["SYST"], "groups": [canary], "hints": []}]}
     pod = {**SPLUNK_ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
-           "ZOWE_MCP_AUTH_TOKEN": canary, "FEEDBACK_ENABLED": "true",
+           "ZOWE_MCP_AUTH_TOKEN": canary, "ZOWE_MCP_PROGRAM_READER": "true", "ZOWE_MCP_JAVA_READER": "true",
+           "ZOWE_MCP_PROGRAM_MAP": "true", "ZOS_SYSTEMS": json.dumps(systems), "FEEDBACK_ENABLED": "true",
            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://{canary}.invalid:4317",
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
            "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
