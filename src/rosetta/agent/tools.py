@@ -181,11 +181,13 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "and where its fields were set. part: the lines from an offset on. An offset counts from the start of the section named, "
         "as in a message that gives a compile unit offset, and without a section from the start of the program. With bytes_at_psw, "
         "the storage that a dump shows at that place, not the PSW itself, place says whether this is the program that ran. Use it for a program that failed "
-        "when a message or a dump gives an offset, or when its source is not at hand; its library stands in the job's STEPLIB or JOBLIB."
+        "when a message or a dump gives an offset, or when its source is not at hand; its library stands in the job's STEPLIB or JOBLIB. "
+        'Only when the user asks to see the program itself, its source, code or listing, add "complete": "yes": the reader then gets the complete '
+        "text of the program, or of the section named with part, below your answer. Never add it to explain a failure."
     ), usage=(
         'zos_program_text takes "library", one exact load library without a member, and "member"; optionally "show", which is '
         'overview, place or part, "section" and "offset", in hexadecimal digits, for place and part, and "bytes_at_psw", in '
-        'hexadecimal digits, for place. place needs an offset.'
+        'hexadecimal digits, for place. place needs an offset. "complete", which is "yes", the place of a next part, or left out, goes with overview and part.'
     )),
     # Decided 2026-12-28 by the coordinator under the maintainer's delegation, sent only while the site's keys for programs and for call maps are on (ADR-0033).
     MAP_TOOL: ToolRecord(map_request, ZosProgramMap, names="library", unsent=_BEFORE_LOGON | {"no_program_map"}, line=(
@@ -210,10 +212,12 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "path alone: what the class holds, or which classes are in the jar. line: the instructions of that source line and what "
         "they call; for a line of a stack trace such as at com.example.pay.PayRun.post(PayRun.java:212) give class, method and line. "
         "method without line: its instructions. offset: where a long text goes on. Use it for a Java program that failed or whose "
-        "source is not at hand; its path stands in the job's CLASSPATH or in the script that starts it."
+        "source is not at hand; its path stands in the job's CLASSPATH or in the script that starts it. Only when the user asks to see the class "
+        'itself, its source, code or listing, add "complete": "yes": the reader then gets the complete text of the class, or of the method named, below your '
+        "answer. Never add it to explain a failure."
     ), usage=(
         'zos_java_text takes "path", one absolute path of a .class or .jar file without a wildcard; optionally "class", its full '
-        'name, "method", and either "line" or "offset", a whole number.'
+        'name, "method", and either "line" or "offset", a whole number. "complete", which is "yes", the place of a next part, or left out, does not go with "line".'
     )),
     # PROPOSED BYTES of 2026-12-30, PENDING THE MAINTAINER, each sent only while its tool is listed (ADR-0035).
     USS_READ: ToolRecord(file_request, ZosFile, unsent=_BEFORE_LOGON, line=(
@@ -412,8 +416,9 @@ _WITH_C: Final = replace(TOOLS[PROGRAM_TOOL], check=partial(program_request, c=T
     "<overview, place or part>", "<overview, place, part or c>").replace("With bytes_at_psw, the storage", (
         'c, for a program that a C compiler made, also one that the other shows do not read: one function as C, beside its instructions where those can be read, by "function": "<its name, as a traceback gives '
         'it>" or by an offset, and with neither the list of its functions. A decompiler makes it from the machine code, so it is not the source; its head says how '
-        "far it was checked. It can take a minute. With bytes_at_psw, the storage")), usage=TOOLS[PROGRAM_TOOL].usage.replace(
-            "overview, place or part, ", "overview, place, part or c, ").replace("for place and part", "for place, part and c")
+        "far it was checked. It can take a minute. With bytes_at_psw, the storage")).replace(
+        "the section named with part, below", "the section named with part, or with c the C of all its functions or of the one named, below"), usage=TOOLS[PROGRAM_TOOL].usage.replace(
+            "overview, place or part, ", "overview, place, part or c, ").replace("for place and part", "for place, part and c").replace("goes with overview and part", "goes with overview, part and c")
     + ' c also takes "function", the name of one function, in place of "section" and "offset".')
 
 

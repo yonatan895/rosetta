@@ -37,20 +37,22 @@ cannot tell in which language a program was written, so whoever asks has to know
 | In the query | |
 |---|---|
 | `function`, or `offset` | the function wanted: its name, or a byte in it, hexadecimal, from the start of the program. With neither, the list alone. Of several with one name comes the first, and `same_name` counts them |
+| `from` | only with a function: the character of its C, hexadecimal, from which on `text` is given |
 | `section` | only with `offset`, which then counts from the start of this section |
 | `entry`, `amode` | of a load module, from its directory entry: hexadecimal; 24, 31, 64 or `any`. Without a mode 31 is assumed, and `mode_assumed` is true: with a wrong one C and verdict can both be wrong. Without an entry its start is assumed. A program object says both itself |
 | `wait` | seconds, 0 to 60, that the answer may take; 0 without it |
 
 **200:** `language`, `compiler`, `base`, `mode_assumed`, `functions_total`, `functions` (`name`, `section`, `offset`, `length`, `verdict`, `why`, `line`, `inputs`, `lines`, `marks` as a number), `function` (the same with `marks`
-as texts, `same_name` and `text`), `checked` (how many have one of the first three verdicts), `gaps`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
+as texts, `marks_total`, `same_name`, `text`, `from` and `chars`, the length of all its C), `checked` (how many have one of the first three verdicts), `gaps`, `truncated`, `state`, `engine`, `profile`. While `state` is `running`, more verdicts come; the same request gets them.
 
 - **Places:** `offset` counts from the start of the program, `length` from there to the end of the last instruction, constants between included. Addresses in `text`, `marks` and made-up names (`FUN_2a3001ac`) count from `base`,
   `line` from 1 in `text`; it is -1 for none.
 - **The list** has what the analysis found: by names, by marks of the compiler, by calls. Code to which none of these leads is not in it, nor is a routine of the runtime system (`CEE…`, `CELQ…`, `EDC…`, `IGZ…`).
 - **Names** are those of the compiler's marks, and of a load module or a program object of format 3 or 4 also the binder's. Of format 1 the engine has none of the binder's and of format 2 the entry's alone: a function there has a
   made-up name, and a call in the C leads to an address. The program reader knows the names; ask by `offset`.
+- **All the C:** one request for each function of the list, by `offset`. Once `state` is not `running` each comes at once. The connector does so for the [complete text](agent.md#complete-text), part by part.
 - **No C:** `why` begins with `no text: ` for a function of which the decompiler gave none. Whoever asks for it gets `damaged`, `too_large` or `timeout`.
-- **`truncated`:** the text or the list was cut (400,000 characters, 2,000 functions), or `gaps` says that functions can be missing.
+- **`truncated`:** the list was cut (2,000 functions), or more of the text stands behind the 400,000 characters of one answer; `from` gives it, or `gaps` says that functions can be missing.
 - **`gaps`:** what could not be had of the program, empty when nothing is missing. A function at such a place, or one that refers to it, has a mark.
 
 | In `gaps` | Functions can be missing | |

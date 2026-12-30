@@ -9,6 +9,7 @@ import struct
 from typing import Final
 
 from rosetta.mcp.logon_screen import KEY_WORDS, REDACTED
+from rosetta.program_reader import bounds
 from rosetta.program_reader.java.class_file import damaged
 from rosetta.program_reader.load_module import _SECRET
 
@@ -26,7 +27,8 @@ def plain(said: str) -> str:
 
 
 def shown(name: str) -> str:
-    return plain(name[:NAME_MAX]) + (f"... ({len(name)} characters)" if len(name) > NAME_MAX else "")
+    most = bounds.most(NAME_MAX)
+    return plain(name[:most]) + (f"... ({len(name)} characters)" if len(name) > most else "")
 
 
 def dotted(name: str) -> str:
@@ -43,8 +45,9 @@ def quoted(said: str, secret: frozenset[str]) -> str:
     if said in secret:
         return REDACTED
     clean = _SECRET.sub(lambda found: found[0][: found.start(1) - found.start()] + REDACTED, said)
-    more = f"... ({len(said)} characters)" if len(clean) > TEXT_MAX else ""
-    return f'"{plain(clean[:TEXT_MAX])}"{more}'
+    most = bounds.most(TEXT_MAX)
+    more = f"... ({len(said)} characters)" if len(clean) > most else ""
+    return f'"{plain(clean[:most])}"{more}'
 
 
 def _type_at(kind: str, at: int) -> tuple[str, int]:

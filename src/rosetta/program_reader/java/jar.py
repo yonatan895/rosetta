@@ -69,7 +69,7 @@ def note(jar: Jar, name: str) -> str:
     """What has to be said of the class before it is read: which of several it is."""
     same, newer = len(jar.classes[name]), jar.newer.get(name)
     said = f"The jar holds this class {same} times; the last one is shown, and which one Java takes is not known here.\n" if same > 1 else ""
-    return said + (f"The jar has this class again for Java {', '.join(newer[:9])} and later; this is the one for every other Java.\n" if newer else "")
+    return said + (f"The jar has this class again for Java {some(newer)} and later; this is the one for every other Java.\n" if newer else "")
 
 
 def listed(jar: Jar, wanted: str, start: int, room: int) -> tuple[str, bool]:

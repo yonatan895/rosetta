@@ -25,6 +25,7 @@ import gc
 import time
 from collections.abc import Callable
 
+from rosetta.program_reader import bounds
 from rosetta.program_reader.enterprise_cobol import limit, module, program, views
 from rosetta.program_reader.load_module import Module, Section
 
@@ -45,6 +46,9 @@ def told[T](m: Module, s: Section, ask: Callable[[views.Compiled], T], at: int |
     own.names = {c.at: m.externals[c.to] for c in m.constants if c.to in m.externals}
     try:
         return ask(views.Compiled(own, s.at, s.length, at, 0 if until is None else max(until - time.monotonic(), 1e-6)))
+    except MemoryError:
+        if (making := bounds.complete()) is not None:
+            making.short = True
     except (Exception, limit.TimeUp):  # noqa: BLE001, S110 - whatever a damaged program leads to, there is an answer
         pass
     gc.collect()  # what was made up to here takes the room that the general text needs

@@ -16,7 +16,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from rosetta.program_reader import cobol, instructions
+from rosetta.program_reader import bounds, cobol, instructions
 from rosetta.program_reader.load_module import PROLOG, Module, Section
 
 type Value = tuple[Any, ...] | None
@@ -25,6 +25,7 @@ type Routine = tuple[tuple[int, ...], dict[int, Value]]  # how many bytes behind
 type Start = tuple[int, Registers, bool]  # where to go on, with which registers, and whether an entry leads there
 
 FILE_BLOCK: Final = 88  # bytes of a data control block
+TABLE_MAX: Final = 256  # addresses of one table that are followed
 COPIES = {"LR", "LGR", "LTR", "LTGR", "LGFR", "LLGTR", "LLGFR"}
 WORDS = {"L", "LY", "LG", "LGF", "LLGF", "LLGT", "LT", "LTG", "LRL", "LGRL", "LGFRL", "LLGFRL"}
 SUMS = {"A", "S", "AH", "SH", "AL", "SL", "AY", "SY"}
@@ -577,7 +578,7 @@ class _Follower:
     def points(self, at: int) -> list[int]:
         """The places inside that a table of addresses at `at` leads to."""
         out: list[int] = []
-        while (r := self.cells.get(at) or self.cells.get(at + 1)) and r.to not in self.names and r.at + r.length == at + 4 and len(out) < 256 and (v := self.word(at)) and v[0] == "at":
+        while (r := self.cells.get(at) or self.cells.get(at + 1)) and r.to not in self.names and r.at + r.length == at + 4 and len(out) < bounds.most(TABLE_MAX, bounds.FAR) and (v := self.word(at)) and v[0] == "at":
             out.append(v[1])
             at += 4
         return out if len(out) > 1 else []

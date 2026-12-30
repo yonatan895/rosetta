@@ -5,10 +5,12 @@ rests on what the file holds. What is not there is said, and no other place is s
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Final
+from typing import Any, Final
 
 from rosetta.mcp.logon_screen import REDACTED
+from rosetta.program_reader import bounds, complete
 from rosetta.program_reader.java import words
 from rosetta.program_reader.java.class_file import (
     CLASS,
@@ -61,7 +63,8 @@ def flags(value: int, names: Iterable[tuple[int, str]]) -> str:
 
 
 def cut(row: str) -> str:
-    return row if len(row) <= ROW_MAX else f"{row[:ROW_MAX]}... (cut)"
+    most = bounds.most(ROW_MAX)
+    return row if len(row) <= most else f"{row[:most]}... (cut)"
 
 
 def some(names: Sequence[str]) -> str:
@@ -246,11 +249,12 @@ class Text:
         return f"The class has no method {wanted}.{above} It has: {some(others) or 'none'}."
 
     def _ranges(self, code: Code, first: int, last: int) -> list[str]:
+        most = bounds.most(RANGES_MAX)
         held = [one for one in code.ranges if one.first < last and one.last > first]
         rows = [f"  from {one.first} to before {one.last}: {dotted(one.kind) if one.kind else 'every exception'} is handled at {one.handler}"
-                for one in held[:RANGES_MAX]]
-        if len(held) > RANGES_MAX:
-            rows.append(f"  and {len(held) - RANGES_MAX} more")
+                for one in held[:most]]
+        if len(held) > most:
+            rows.append(f"  and {len(held) - most} more")
         return ["Exceptions that are handled for these instructions:", *rows] if rows else ["No exception is handled for these instructions."]
 
     # ---- what is asked for ----
@@ -318,6 +322,39 @@ class Text:
             f"{'It has' if wanted else 'The class has'}:", *(f"  {self._sized(one)}" for one in methods if one.code and one.code.lines)]
         return _within([self.head, *rows], room)
 
+    def whole(self, wanted: str, begin: complete.Place, room: int, until: float, made_from: str) -> dict[str, Any]:
+        """The class with the instructions of all its methods, or the methods of this name, as far as they have room from `begin` on. The text of each
+        is the same every time, for a later request goes on in it."""
+        methods = self.cls.methods
+        chosen = self._chosen(wanted) if wanted else []
+        kind = begin.kind or (complete.CLASS if not wanted else complete.METHOD if len(chosen) == 1 else complete.NAMED)
+        if wanted and not chosen:
+            return {"text": "", "said": self._no_method(wanted)}
+        if begin.kind in (complete.NAMED, complete.METHOD):
+            held = next((one for n, one in enumerate(methods, 1) if n == begin.unit), None)
+            chosen = [one for one in methods if held is not None and (one is held or kind == complete.NAMED and one.name == held.name)]
+        units = [complete.Unit(n, called(one.name, one.kind), one.code.size + 40 if one.code else 40) for n, one in enumerate(methods, 1)
+                 if kind == complete.CLASS or any(one is each for each in chosen)]
+        if kind == complete.CLASS:
+            units.insert(0, complete.Unit(0, "what the class holds", 40 * len(units) + 40))
+        begun = False
+
+        with bounds.all_of_it(until) as making:
+            def told(unit: complete.Unit) -> complete.Told:
+                nonlocal begun
+                if begun and time.monotonic() > until:
+                    raise complete.Stop(complete.TIME_OVER)
+                begun = True
+                if unit.number == 0:
+                    text = self.overview(0, bounds.NO_BOUND)[0]
+                else:
+                    one = methods[unit.number - 1]
+                    text = "\n".join(self._told(one, 0, bounds.NO_BOUND)[0] if one.code else [self._sized(one)])
+                return complete.Told(text, lacks=making.lacks())
+
+            part = complete.part_of(units, kind, "pieces (what the class holds, then each method)" if kind == complete.CLASS else "methods", begin, room, told, made_from)
+        return complete.answered(part, "" if kind == complete.CLASS else units[0].name if kind == complete.METHOD and units else chosen[0].name if chosen else "")
+
     def part(self, wanted: str, offset: int, room: int) -> tuple[str, bool]:
         """The instructions of one method from this place on."""
         methods = self._chosen(wanted)
@@ -331,7 +368,18 @@ class Text:
             return _within(rows, room)
         if offset >= code.size:
             return _within([*rows, f"Offset {offset} is not inside this method, which ends before {code.size}."], room)
-        rows.append(cut(f"What it begins with: {self._on_entry(methods[0], code)}."))
+        told, end = self._told(methods[0], offset, room * 3 // 4 - len(self.head))
+        rows = [self.head, *told]
+        if end < code.size:
+            rows.append(f"Instructions from {offset} to before {end} of {code.size}; ask with offset {end} for the next ones.")
+        text, whole = _within(rows, room)
+        return text, whole and end == code.size
+
+    def _told(self, method: Member, offset: int, room: int) -> tuple[list[str], int]:
+        """The method with its instructions from this place on that have room, and the place before which they end."""
+        code = method.code
+        assert code is not None
+        rows = [self._sized(method), cut(f"What it begins with: {self._on_entry(method, code)}.")]
         lines = dict(code.lines)
         size, end, before = sum(map(len, rows)), code.size, len(rows)
         for place, one in enumerate(code.instructions):
@@ -341,15 +389,11 @@ class Text:
             if one.at in lines:
                 row = f"line {lines[one.at]}:\n{row}"
             size += len(row) + 1
-            if size > room * 3 // 4 and len(rows) > before:
+            if size > room and len(rows) > before:
                 end = one.at
                 break
             rows.append(row)
-        rows += self._ranges(code, offset, end)
-        if end < code.size:
-            rows.append(f"Instructions from {offset} to before {end} of {code.size}; ask with offset {end} for the next ones.")
-        text, whole = _within(rows, room)
-        return text, whole and end == code.size
+        return [*rows, *self._ranges(code, offset, end)], end
 
     def _on_entry(self, one: Member, code: Code) -> str:
         """Which slot holds what when the method begins: the object, then what it takes; a long or a double fills two."""
@@ -364,9 +408,10 @@ class Text:
 def _cases(cases: Sequence[tuple[int, int]], other: int) -> str:
     """The numbers of a switch by where they lead."""
     by: dict[int, list[str]] = {}
-    for value, to in cases[:CASES_MAX]:
+    most = bounds.most(CASES_MAX)
+    for value, to in cases[:most]:
         by.setdefault(to, []).append(str(value))
-    more = [f"{len(cases) - CASES_MAX} more numbers not shown"] if len(cases) > CASES_MAX else []
+    more = [f"{len(cases) - most} more numbers not shown"] if len(cases) > most else []
     return "; ".join([*(f"{', '.join(values)} to {to}" for to, values in by.items()), *more, f"every other to {other}"])
 
 

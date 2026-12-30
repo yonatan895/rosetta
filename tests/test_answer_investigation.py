@@ -65,6 +65,7 @@ from rosetta.agent.investigation import (
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import (
+    ZosCompiled,
     ZosDatasetList,
     ZosDirectory,
     ZosFile,
@@ -862,7 +863,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 def _kinds(base=SourceResult):
     """Each kind once: `slots=True` makes the class anew, and until the garbage collector has run the first one is
     a subclass too. Only the new one is what its module holds."""
-    found = [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
+    found = [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one not in (ZosRows, ZosCompiled)]  # shared bases
     return [one for one in found if getattr(sys.modules[one.__module__], one.__name__) is one]
 
 

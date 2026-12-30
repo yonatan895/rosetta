@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from rosetta.program_reader import instructions
+from rosetta.program_reader import bounds, instructions
 from rosetta.program_reader.enterprise_cobol import flow, head, lift, render, shape
 from rosetta.program_reader.enterprise_cobol.limit import Limit
 from rosetta.program_reader.enterprise_cobol.program import HEAD, begins, opened
@@ -67,12 +67,13 @@ def entry(p: Program) -> list[tuple[int, dict[Any, Any]]]:
 
 
 def listed(them: list[str], most: int = LISTED, between: str = " ") -> str:
+    most = bounds.most(most)
     return between.join(them[:most]) + (f" and {len(them) - most} more" if len(them) > most else "")
 
 
 def short(text: str, most: int = LINE_MAX) -> str:
     """The way out for every line: what is cut off does not take a doubt with it."""
-    if len(text) <= most:
+    if len(text) <= (most := bounds.most(most)):
         return text
     return text[: most - 6] + (" ... ?" if "?" in text[most - 6 :] else " ...")
 
@@ -325,16 +326,16 @@ class View:
         goes_on = then if whole else max(self.keys[cut], start + 1)
         if goes_on is not None:
             title += f"\nLines from {start:X} to before {goes_on:X} of {length:X}; ask for the part from offset {goes_on:X} for the next ones."
-        return "\n".join([title, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out))]), goes_on is None
+        return "\n".join([title, LEGEND, *out, *self.named(fields, room - sum(len(x) + 1 for x in out), FIELDS * max(1, most // 200))]), goes_on is None
 
-    def named(self, fields: dict[Any, None], room: int) -> list[str]:
+    def named(self, fields: dict[Any, None], room: int, most: int) -> list[str]:
         """the lines of the data for the fields of a part"""
         said = [self.data[k] for k in sorted((k for k in fields if k in self.data), key=lambda k: ("WSLF".find(k[0][0]), k[0], k[1], -k[2]))]
         out = ["", "Fields in these lines, with the value they have at first; it can be another one by then:"]
         room -= len(out[1]) + 40
         for n, line in enumerate(said):
             room -= len(line) + 2
-            if n == FIELDS or room < 0:
+            if n == most or room < 0:
                 out.append(f" and {len(said) - n} more")
                 break
             out.append(" " + short(line))
@@ -347,7 +348,7 @@ class View:
             m = n
             while m < len(rows) and rows[m].at is not None and rows[m].depth == rows[n].depth and SIMPLE.match(rows[m].text):
                 m += 1
-            if m - n < RUN:
+            if m - n < bounds.most(RUN):
                 yield n + 1, self.line(n), list(rows[n].fields)
                 n += 1
                 continue
@@ -535,6 +536,11 @@ class Compiled:
 
     def place(self, at: int) -> list[str]:
         return self.views[self.holds(at)].place(at)
+
+    def every(self, title: str) -> str:
+        """All lines of all of them, each program's with the fields that they name."""
+        out = [view.part(o, title, bounds.NO_BOUND, bounds.NO_BOUND, self.length)[0] for o, view in zip(self.begin, self.views, strict=True)]
+        return "\n\n".join([out[0], *(text.replace(f"{LEGEND}\n", "", 1) for text in out[1:])])
 
     def part(self, start: int, head: str, most: int, room: int) -> tuple[str, bool]:
         n = self.holds(start)

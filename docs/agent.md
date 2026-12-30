@@ -1466,9 +1466,9 @@ Each call makes one bounded read and writes nothing. The model names a tool and 
 | `uss_read`, `uss_list` (proposed) | [the lines of one text file, or the entries of one directory](#unix-files), of z/OS UNIX | `path`; for a file optionally `from_line` |
 | `job_status` (proposed) | the status of one z/OS job, or of the jobs with one name | `job_id`, or `job_name`, optionally with `owner` |
 | `jes_spool_read` (proposed) | one log, or [another file](#job-output), of one z/OS job | `job_id` and `ddname`: `JESMSGLG` or `JESYSMSG` |
-| `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`, and [`c`](#decompiler)), `section`, `offset`, `bytes_at_psw`, `function` |
+| `zos_program_text` (proposed) | [one load module](#program-reader), as text | `library`, `member`, optionally `show` (`overview`, `place`, `part`, and [`c`](#decompiler)), `section`, `offset`, `bytes_at_psw`, `function`, [`complete`](#complete-text) |
 | `zos_program_map` (proposed) | [which programs one calls](#program-map), and those call; or [what one step of a job runs](#step-map) | `library`, `member`, optionally `libraries`, up to 8; or `job`, optionally `step` |
-| `zos_java_text` (proposed) | [one Java class](#java-reader) of a z/OS UNIX file, as text | `path`, optionally `class`, `method`, and `line` or `offset` |
+| `zos_java_text` (proposed) | [one Java class](#java-reader) of a z/OS UNIX file, as text | `path`, optionally `class`, `method`, and `line` or `offset`, [`complete`](#complete-text) |
 | `splunk_search` | the rows of one search that the site or the release wrote | `template` and its `parameters` |
 | `splunk_explore` | one general search over the site's Splunk catalogue | a request made of checked parts |
 | `read_file` | one file of a GitLab project | `project`, `file_path`, optionally `ref` |
@@ -1995,6 +1995,8 @@ the agent's streaming `POST /v1/chat` and keeps no state of its own. The only co
 - *Sources.* One for each citation in the checked list, with the excerpts that the prompt really held. An excerpt that was
   supplied and not cited is no source. The label is `source-matched` or `inferred, not grounding`. Nothing becomes a link: a name
   that looks like an address gets `Citation: ` in front.
+- *The complete text* of a [program that the user asked to see](#complete-text) stands folded below the sources, one block each: the head
+  first, then the text in a code block that nothing in it can close. It is removed before the chat is sent again.
 - *Steps.* Each [progress frame](#3-streaming-sse) becomes "Step N: " and a fixed text. An unknown frame is skipped.
 - *The closing status* states the [answer state](#answer-contract):
 
@@ -2438,6 +2440,7 @@ It serves the tools that `ZOS_READ_ENABLED_TOOLS` names, `dataset_read` alone by
 - **What a step's map is not sure of.** `?`, or a sentence at the step, marks what a library that was not searched, or a member that was read in part, can change. The symbols and libraries are those of the system that the user's messages are about; the map names it.
 - <a id="unix-files"></a>**z/OS UNIX files** (proposed, [ADR-0035](adr/0035-unix-files.md)), where the site [switched them on](deploy.md#unix-files). The path, or for a file its directory, must stand in the user's messages, an excerpt, a read of this turn or the site map. A file comes as numbered lines, with the code page that was used; a longer one is `truncated` and goes on with `from_line`. Pipes and devices are never opened. Each refused path counts as a [refused name](deploy.md#zos-no-lists). A directory comes by name, at most `TOOL_RESEARCH_LISTING_ROWS` entries; over FTP it is `truncated` when no name begins with a dot, because the server may hide them.
 - <a id="java-reader"></a>**Java classes** (proposed, [ADR-0031](adr/0031-java-reader.md)), where the site [switched it on](deploy.md#java-reader). `path` alone shows what a class holds, or which classes are in a jar; `line` the instructions of a source line and what they call; `method` those of a method, which `offset` continues. A class without line numbers says so. Only the form of the path is checked here: z/OS decides, and each refused path counts as a [refused name](deploy.md#zos-no-lists). A file that is no class, is damaged or is too large is refused with its own code.
+- <a id="complete-text"></a>**The complete text** (proposed, [ADR-0030](adr/0030-program-reader.md), decision 11). When the user asks to see a program, the model adds `complete: "yes"` to an `overview`, a `part`, `c`, or a class or method of Java, and gets the same part as without it. The final frame of the chat has `complete_texts`, a list of `title`, `head`, `text`, `language`, `part`, `goes_on` and `lacks`: at most 400,000 characters together. A longer text goes on when the user writes "continue": `complete` is then its `goes_on`, which the line of the read states. Where something is missing `lacks` is set, and the head says what. No prompt, log, trace or record holds them. An investigation and the coding loop get none.
 - **Errors** have a fixed message and a code, never text of z/OS.
 - **Start-up.** The agent asks the bridge for its list of tools. The log line `zowe_mcp_unreachable` means that there was no list, an empty one, or one with a tool that this release does not know. The agent starts all the same.
 
