@@ -5079,3 +5079,10 @@ Nothing is removed from the extension surface.
   [a chart](agent.md#call-charts) folded below it. Rosetta draws it, not the model. A chart that does not show everything says "NOT COMPLETE" and why. Nothing else to set.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-30 Tools of a site can be written for more reads
+
+- The [contract](adr/0036-site-tools.md#the-contract) of site tools now has z/OS UNIX files, call maps, GitLab files and code search, the manuals and the general Splunk search. `site_tools.py new` lists them.
+- As before, such tools can be written and checked, not put live. You do nothing.
+
+Nothing is removed from the extension surface.
