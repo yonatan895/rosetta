@@ -110,7 +110,8 @@ BEFORE: Final = "Something was missing in a part before, as it says there."
 NONE: Final = "Nothing of this part is here, because {why}."
 ENDS: Final = "It ends there because {why}."
 CONTINUE: Final = 'Write "continue" for the next part.'
-AGAIN: Final = 'Write "continue" to ask for it again. If that brings nothing each time, ask for a part of it by its offset.'
+BY_OFFSET: Final = ("What works for any size is a part of a section or method by its offset: ask for the part from offset 0 on, and each answer names the next offset.")
+AGAIN: Final = f'Write "continue" to ask for it again. If that brings nothing a second time, do not go on with it. {BY_OFFSET}'
 NOT_SAID: Final = "perhaps more, for its reader does not say that this is all"
 
 
