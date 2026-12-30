@@ -5,6 +5,7 @@ read once by the program reader. A library's directory says where a program is, 
 from __future__ import annotations
 
 import contextlib
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -15,7 +16,7 @@ from rosetta.mcp import bridge, program_text
 from rosetta.mcp.backend import MemberListing, MemberRow, ZosBackend
 from rosetta.mcp.refused_names import AskedName
 from rosetta.program_reader import asked as request
-from rosetta.program_reader import links
+from rosetta.program_reader import chart, links
 from rosetta.program_reader.enterprise_cobol.views import HERE, OPEN, Link
 from rosetta.program_reader.text import first
 from rosetta.tool_names import MAP_TOOL as TOOL
@@ -24,6 +25,7 @@ PROGRAMS_MAX: Final = 20
 STEP_S: Final = 1.0  # with less time than this no further list or program is begun
 PLACES_MAX: Final = 6  # of one call
 LINES_MAX: Final = 60  # of one program, and of one list
+BINDER: Final = "IEWBLIT"  # a name of the binder's own, which every program with Language Environment leaves open
 _ORDER: Final = {"show": "links", "section": "", "offset": 0, "there": "", "room": 1 << 20}
 
 # What the map says (PROPOSED 2026-12-27, PENDING THE MAINTAINER).
@@ -482,6 +484,75 @@ def _lines(program: _Program) -> tuple[list[str], bool]:
     return [title, *(f"   {one}" for one in lines or ["no call and no file was found"])], whole
 
 
+# --- the chart of a map (decision 8)
+
+ALIKE: Final = "not followed, for the names begin like those of the run-time library, CICS or DB2"
+NOT_LOOKED: Final = "not looked through to the end, so calls can be missing"
+NAMELESS: Final = "the name of the called program is not in the module"
+NEEDED: Final = "needed from outside a program, with no call seen"
+MORE: Final = "more calls or files than are told of a section"
+NOT_SEARCHED: Final = "not searched for every name: {why}"
+PROGRAM: Final[chart.Key] = (1,)  # where the map of a program begins: the first one that it reads
+
+
+def draw(walk: _Walk, sketch: chart.Sketch) -> None:
+    """The programs that were read and each call of them that was found, from what the walk holds. A call that stays in its program is none of these."""
+    for program in walk.programs:
+        sketch.box((program.number,), program.name, *([chart.IN_PART] if program.facts["left"] else []), library=program.library,
+                   kind="start" if sketch.start == (program.number,) else "program")
+    for program in walk.programs:
+        for section in program.facts["sections"]:
+            for link in section["links"]:
+                if not _leads(link) or link.way == HERE:
+                    continue
+                if link.to and link.to not in program.to:  # taken for a name of the run-time library
+                    sketch.left(ALIKE, f"{link.to} ({link.how} in {program.name})")
+                    continue
+                call(sketch, (program.number,), program.to[link.to] if link.to else _Way(why=UNKNOWN), link.to, "" if link.how == "CALL" else link.how, not link.sure or link.way == OPEN)
+
+
+def call(sketch: chart.Sketch, start: chart.Key, way: _Way, name: str, says: str, doubtful: bool) -> None:
+    """The arrow of one call, and the box of a program that was not read."""
+    sure = not doubtful and not way.unless
+    if way.program is not None:
+        sketch.arrow(start, (way.program.number,), ", ".join(filter(None, (says, "" if name == way.program.name else f"as {name}"))), sure)
+        return
+    state = chart.NOT_READ if way.library else chart.NO_NAME if not name else chart.NOT_SOUGHT if way.why in NOT_ASKED else chart.NOT_FOUND
+    end = sketch.box(("gone", name, way.library, state, *(() if name else start)), *([name] if name else []), state, library=way.library, kind="gone")
+    sketch.arrow(start, end, says, sure and bool(name))
+
+
+def _points(walk: _Walk, sketch: chart.Sketch) -> None:
+    """What the map of a program does not know. That of a step has it in one place of its own."""
+    for library in walk.known.values():
+        if why := library.why or library.missed:
+            sketch.left(NOT_SEARCHED.format(why=why), library.name)
+    for program in walk.programs:
+        sections = [(section["name"] or "(no name)", section) for section in program.facts["sections"]]
+        sketch.left_of(NAMELESS, [f"{link.how} at {name}+{link.at:04X} of {program.name}{f' by {link.by}' if link.by else ''}"
+                                  for name, section in sections for link in section["links"] if _leads(link) and link.way != HERE and not link.to])
+        for name, way in program.to.items():
+            if way.program is None:
+                sketch.left(way.why, f"{name} (of {program.name})")
+        sketch.left_of(NOT_LOOKED, [f"{one or '(no name)'} of {program.name}" for one in program.facts["left"]])
+        sketch.left_of(NEEDED, [f"{one} ({program.name})" for one in program.facts["needs"] if not one.startswith((*links.RUN_TIME, BINDER))])
+        sketch.left_of(MORE, [f"{section['more']} in {name} of {program.name}" for name, section in sections if section["more"]])
+
+
+def charted(result: dict[str, Any], walk: _Walk, sketch: chart.Sketch, title: str, whole: bool) -> dict[str, Any]:
+    """The answer with the chart beside its text. The text is the same with and without one, also when no chart can be made."""
+    try:
+        draw(walk, sketch)
+        if sketch.start == PROGRAM:
+            _points(walk, sketch)
+        sketch.whole = whole
+        made = chart.drawn(sketch, title, bridge.screen_zos_text)
+    except Exception as exc:  # noqa: BLE001 — the map is worth more than its picture
+        print(f"mcp bridge: a call map has no chart: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return result
+    return result if made is None else {**result, "structuredContent": {**result["structuredContent"], chart.ARGUMENT: made.facts()}}
+
+
 def program_map(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], caller: str | None, *, clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -512,7 +583,8 @@ def program_map(
         text = "\n".join(out)
         if len(text) > room:
             whole, text = False, text[:room].rpartition("\n")[0]
-        return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=target),
-                "structuredContent": {"truncated": not whole}}
+        result = {**bridge._tool_result(text, frame_tool=TOOL, frame_target=target),
+                  "structuredContent": {"truncated": not whole}}
+        return charted(result, walk, chart.Sketch(PROGRAM), target, whole)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

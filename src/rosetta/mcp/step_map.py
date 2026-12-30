@@ -20,6 +20,7 @@ from rosetta.mcp import bridge
 from rosetta.mcp.backend import MemberRow, ZosBackend
 from rosetta.mcp.job_steps import NO_LIBRARY, Ran, steps_of
 from rosetta.mcp.program_map import (
+    BINDER,
     NOT_ASKED,
     Sought,
     _doubtful,
@@ -29,9 +30,11 @@ from rosetta.mcp.program_map import (
     _Walk,
     _Way,
     as_alias,
+    call,
+    charted,
 )
 from rosetta.program_reader import asked as request
-from rosetta.program_reader import links
+from rosetta.program_reader import chart, links
 from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.program_reader.text import first
 from rosetta.tool_names import MAP_TOOL as TOOL
@@ -46,7 +49,6 @@ REASONS_MAX: Final = 60
 DOUBTS_MAX: Final = 6  # about one step, and of what decides whether it runs
 USERS_MAX: Final = 6  # programs that use one DD statement
 ALIKE_MAX: Final = 60  # names of the run-time library
-BINDER: Final = "IEWBLIT"  # a name of the binder's own, which every program with Language Environment leaves open
 type Read = Callable[[str, str], tuple[str, bool] | None]  # the text of a member, and whether that is all of it
 type Row = tuple[str, ...]
 
@@ -54,6 +56,7 @@ type Row = tuple[str, ...]
 HEAD: Final = "Step {step} of {job} runs {what} ({where})."
 UNDER: Final = " Whether it runs is decided by {places}."
 DOUBT: Final = " It is not certain that z/OS takes this step so: {doubts}."
+IN_DOUBT: Final = "it is not certain that z/OS takes this step so"
 ODD: Final = "Not worked out: {what}; what follows may differ."
 LEGEND: Final = (
     "It shows what stands in the JCL and in the load modules now, not what ran. ? marks what is not certain: the name was found, not that this program "
@@ -342,6 +345,8 @@ class Reading:
     texts: dict[str, tuple[str, bool] | None] = field(default_factory=dict)
     libraries: dict[str, _Library] = field(default_factory=dict)
     defined: list[str] = field(default_factory=list)  # procedures of a member without a step
+    sketch: chart.Sketch | None = None  # of the one step that is told, whose name is
+    told: str = ""
 
     def text(self, library: str, member: str) -> tuple[str, bool] | None:
         """The text of a member, and whether that is all of it."""
@@ -596,12 +601,18 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
     its = places(one.libraries)
     order = [*its, _Library(LPA, why=OUTSIDE), *(map(walk.library, site.link) if site.link else [_Library(LINK_LIST, why=OUTSIDE)])]
     tree, not_read, first_said = _Tree(reading), list[tuple[str, str]](), ""
+    begin: chart.Key = ("step",)
+    sketch = reading.sketch = chart.Sketch(begin)
+    sketch.box(begin, f"step {one.path}", target, kind="start")
+    reading.told = one.path
     for run in runs_of(one, reading.text):
         if run.odd:
             odd.append(jcl.not_carried(run.odd, run.how))
             continue
-        about = run.how + (f", {run.said}" if run.said else "")
+        about, says = run.how + (f", {run.said}" if run.said else ""), run.how.partition(" in ")[0]
         if run.why:
+            if name := run.program or run.exec:
+                sketch.arrow(begin, sketch.box(("gone", name, "", run.why), name, chart.NOT_FOLLOWED, kind="gone"), says, False)
             tree.rows.append((run.program or run.exec or "(no name)", "not followed", about))
             (gaps.short if run.unknown else gaps.left)(run.why, run.program or run.exec or run.how)
             continue
@@ -617,6 +628,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
                 if found:
                     reading.in_doubt(way.unless, run.program)
                 label = run.program + (" ?" if found and way.unless else "")
+                call(sketch, begin, way, run.program, says, False)
                 if way.program is None:
                     tree.rows.append((label, f"{way.library}, not read" if way.library else "not found", about))
                     gaps.left(way.why if own or its or site.link else SYSTEMS, run.program)
@@ -637,15 +649,21 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
         unless, kind = {**unless, **sought.unless}, "command" if run.program else "exec"
         if sought.library is not None:
             tree.rows.append((f"{kind} {run.exec}{' ?' if unless else ''}", sought.library.name, about))
+            sketch.arrow(begin, sketch.box(("exec", sought.library.name, run.exec), f"{kind} {run.exec}", chart.NOT_FOLLOWED, library=sought.library.name, kind="gone"), says, not unless)
             gaps.left(IN_EXEC, f"{sought.library.name}({run.exec})")
             reading.in_doubt(unless, run.exec)
             continue
         tree.rows.append((f"{kind} {run.exec}", "not found", about))
+        sketch.arrow(begin, sketch.box(("gone", run.exec, kind), f"{kind} {run.exec}", chart.NOT_FOUND, kind="gone"), says, not unless)
         searched = [library.name for library in execs if library.name not in sought.unless]
         whys = [NO_COMMAND if run.program else "", "" if execs else NO_EXECS.format(names=" or ".join(behind)), _missing(searched, unless, NO_EXEC)]
         (gaps.short if unless else gaps.left)("; ".join(filter(None, whys)), run.exec)  # what an exec that was not read starts is not known
         if run.program:  # neither a command of TSO nor one of the libraries that were searched
             odd.append(jcl.not_carried(f"{run.exec} {run.said}".strip(), run.how.removeprefix("command ")))
+    sketch.certain = not (odd or doubts)
+    sketch.left_of(IN_DOUBT, [*doubts, *odd])
+    for why, them in gaps.open.items():  # what is told from here on is of sources and files, not of calls
+        sketch.left(why, *them)
     of_sources, used = list[Row](), dict[str, list[str]]()
     for program in walk.programs:
         named = [section["name"] for section in program.facts["sections"] if section["name"]]
@@ -724,6 +742,7 @@ def step_map(
         if len(text) > room:
             text = text[:room - len(CUT) - 1]
             text = f"{text.rpartition('\n')[0] or text}\n{CUT}"
-        return {**bridge._tool_result(text, frame_tool=TOOL, frame_target=target), "structuredContent": {"truncated": not whole}}
+        result = {**bridge._tool_result(text, frame_tool=TOOL, frame_target=target), "structuredContent": {"truncated": not whole}}
+        return result if reading.sketch is None else charted(result, walk, reading.sketch, f"step {reading.told} of {target}", whole)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)
