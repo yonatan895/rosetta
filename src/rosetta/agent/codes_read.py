@@ -5,7 +5,8 @@ The manuals were searched before anything was read, so a code that a read shows 
 looked up by code, by a fixed rule, so that no planner has to ask for it. In this order, at most CODES_MAX and none twice: of a job's output the abend codes, then the system's messages, then those in the files of its programs; at last the abend codes in lists of jobs and in
 rows of SMF 30. A message counts where it begins a line, in the system's files only among the lines of a step that did not end with 0000.
 Those that refused a step or call for an action come before the others and those on the whole job after them; those that tell the course of
-every job are left out. In the text of a program, in a data set or in a repository a code stands for any reason, so nothing is taken from there."""
+every job are left out. A job that a read shows to have ended well has no failure, so its messages are not taken, also not those in the files of
+its programs; the code in a dump is, because that is an abnormal end that a program lived through. In the text of a program, in a data set or in a repository a code stands for any reason, so nothing is taken from there."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from rosetta.agent.tools import Observation
 from rosetta.agent.user_message import PastedIdentifier
 from rosetta.regexes import MSG_RE
 from rosetta.zos_joblog import BEFORE, read_ends
+from rosetta.zos_names import BATCH_JOB_ID, batch_job_number, split_system
 
 CODES_MAX: Final = 4
 
@@ -34,7 +36,13 @@ _JOB_NAME = re.compile(r"\bjob (\S+) ended")
 _DUMP = re.compile(r"\bSYSTEM COMPLETION CODE\s?=\s?S?([0-9A-F]{3})\b()", re.IGNORECASE)
 _LISTED = re.compile(rf"\bABEND[= ]?{_CODE}")
 _ROW = re.compile(rf'"abend_code":\s?"{_CODE}')
-_LINE_NUMBER = re.compile(r"[0-9]+[:-] ")
+_LINE_NUMBER = re.compile(r"^[0-9]+[:-] ")
+# How the bridge says that a job is over and that a step, or the job, ended with 0000; and each of its words for anything else.
+_OVER_WITH_ZERO = re.compile(r": return code 0000$.*, up to the end of the job\.$|^The job: ENDED - RC=0000 \(.*, up to the end of the job\.$", re.MULTILINE | re.DOTALL)
+_NOT_WELL = re.compile(r": (?:return code (?!0000$)|(?:cancelled, )?abend|refused before|ended, no|began, no)|\(not certain\)|^The job: (?!ENDED - RC=0000 )|"
+                       r"[0-9] with (?:an abend|another return code)", re.MULTILINE)
+_JOB = re.compile(BATCH_JOB_ID)
+_LISTED_WELL = re.compile(rf"^\S+ ({BATCH_JOB_ID}) \S+ RC=0+$", re.MULTILINE)
 # Before a message stands what `zos_joblog.BEFORE` says, the number of the statement for one on JCL, or the sign of a program's own.
 _START = re.compile(rf"{BEFORE}(?:[0-9]+\s+(?=IEFC))?[+@*$ ]*")
 _FOR_ACTION: Final = "ACDES"  # the last letter of a message that calls for an action, or tells an error
@@ -51,6 +59,8 @@ def codes_read(observations: Sequence[Observation], held: Callable[[PastedIdenti
     """The codes to look up for what was read, the most telling first, without those whose entry the turn holds."""
     output = [one for one in observations if isinstance(one, ZosJobLog | ZosJobLines)]
     found = [code for one in output for code in (*_abends(_SAID_ABEND, one.stated), *_abends(_DUMP, one.body))]
+    well = _ended_well(observations)
+    output = [one for one in output if _job_of(one.target) not in well]
     of_the_job = [number for one in output if isinstance(one, ZosJobLog) for number in _SAID_JOB.findall(one.stated)]
     numbers = [number for one in output if isinstance(one, ZosJobLog) for number in _of_the_system(one)]
     numbers += [number for one in output if isinstance(one, ZosJobLines)
@@ -60,6 +70,22 @@ def codes_read(observations: Sequence[Observation], held: Callable[[PastedIdenti
         if type(one) is ZosJobStatus or isinstance(one, SplunkObservation):
             found += _abends(_LISTED if one.source == "zos" else _ROW, one.body)
     return [one for one in dict.fromkeys(found) if not held(one)][:CODES_MAX]
+
+
+def _job_of(target: str) -> tuple[str, int | None]:
+    """The system and the number of the job that a read of its output names."""
+    system, name = split_system(target)
+    job = _JOB.match(name)
+    return system, batch_job_number(job[0]) if job else None
+
+
+def _ended_well(observations: Sequence[Observation]) -> set[tuple[str, int | None]]:
+    """The jobs that a log or a list of jobs shows to be over without a failure. One log that tells a failure outweighs the rest."""
+    logs = [one for one in observations if isinstance(one, ZosJobLog)]
+    well = {_job_of(one.target) for one in logs if _OVER_WITH_ZERO.search(one.stated)}
+    well |= {(split_system(one.target)[0], batch_job_number(job)) for one in observations if type(one) is ZosJobStatus
+             for job in _LISTED_WELL.findall(one.body)}
+    return {job for job in well if job[1] is not None} - {_job_of(one.target) for one in logs if _NOT_WELL.search(one.stated)}
 
 
 def _abends(form: re.Pattern[str], text: str) -> list[PastedIdentifier]:

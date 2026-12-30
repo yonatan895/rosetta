@@ -42,7 +42,8 @@ def _spool(ddname: str, text: str, **asked: object) -> live_state.ZosObservation
     """What a read of a job's file brings: the real bridge's text as the agent takes it up."""
     result, _ = _output({3: (ddname, text)}, ddname=ddname, over={"spool_dds": ("SYSOUT",)}, **asked)
     kind = live_state.ZosJobLog if ddname.startswith("JES") and not asked else live_state.ZosJobLines
-    read = SourceRead("jes_spool_read", f"JOB04711({ddname})", {"job_id": "JOB04711", "ddname": ddname, **asked})
+    name = f"JOB04711({ddname})"
+    read = SourceRead("jes_spool_read", name, {"job_id": "JOB04711", "ddname": ddname, **asked}, name)
     settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge", zowe_mcp_auth_token="t", _env_file=None)
     return live_state.read_named(settings, SimpleNamespace(call_tool=lambda *a, **k: result), "r", kind, read, "c" * 64, step=1)
 
@@ -53,6 +54,9 @@ def _step(*said: str, code: str = "0012", then: str = "") -> str:
                       f"{then} IEF033I  JOB/QTSTJOB /STOP  2026361.0216", ""))
 
 
+# A job that ended well, with what such a job says all the same.
+_WELL = _step(" IEC161I 056-084,QTSTJOB,GO,IN,,,A.B", code="0000")
+_COPIED = "IEB1135I IEBCOPY\nIEB167I FOLLOWING MEMBER(S) COPIED\nIEB147I END OF JOB - 0 WAS HIGHEST SEVERITY CODE\n"
 _REFUSED = (" IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND\n IEF272I QTSTJOB TWO - STEP WAS NOT EXECUTED.\n"
             " IEF373I STEP/TWO     /START 2026361.0215\n IEF032I STEP/TWO     /STOP  2026361.0215\n")
 
@@ -67,19 +71,33 @@ _REFUSED = (" IEF212I QTSTJOB TWO IN - DATA SET NOT FOUND\n IEF272I QTSTJOB TWO 
     ([("JESYSMSG", _step(" XYZ100I NOTED", " IGD103I SMS ALLOCATED TO DDNAME OUT", " ICE113A 0 RECORD LENGTH"))], ["ICE113A", "XYZ100I"]),
     ([("JESYSMSG", _step(" ICE113A 0 RECORD LENGTH", then=_REFUSED))], ["IEF212I", "ICE113A"]),
     ([("JESYSMSG", _step(" XYZ100I NOTED", code="0000", then=_REFUSED))], ["IEF212I"]),
-    ([("JESYSMSG", _step(" ICE113A 0 RECORD LENGTH", code="0000"))], ["ICE113A"]),
-    ([("JESYSMSG", _step(" IGD103I SMS ALLOCATED TO DDNAME OUT", code="0000"))], []),
+    ([("JESYSMSG", _WELL), ("SYSOUT", _COPIED)], []),
+    # Its log does not show the end, so nobody knows; and one log that tells a failure outweighs the other.
+    ([("JESYSMSG", _WELL[: _WELL.index(" IEF033I")])], ["IEC161I"]),
+    ([("JESYSMSG", _WELL), ("JESMSGLG", f"{_CLOCK}IEF453I QTSTJOB - JOB FAILED - JCL ERROR\n")], ["IEC161I", "IEF453I"]),
+    # A dump is an abnormal end, also where the program went on after it.
+    ([("JESYSMSG", _WELL), ("SYSOUT", "CEE3207S A DATA EXCEPTION (SYSTEM COMPLETION CODE=0C7).\n")], ["0C7"]),
+    ([("JESYSMSG", _step(" IGD103I SMS ALLOCATED TO DDNAME OUT", code="0012"))], []),
     ([("JESYSMSG", "        3 IEFC605I UNIDENTIFIED OPERATION FIELD\n")], ["IEFC605I"]),
     ([("JESYSMSG", " IAT4401 LOCATE FOR STEP=GO, DD=IN DSN=A.B\n IAT4404 DATA SET NOT FOUND ON MAIN PROCESSOR SYS1\n"),
       ("JESMSGLG", " 02:14:12  IAT6140 JOB ORIGIN FROM GROUP=LOCAL\n 02:14:13  IAT4801 JOB QTSTJOB (JOB04711) EXPRESS CANCELED\n")], ["IAT4404", "IAT4801"]),
     ([("SYSOUT", "STARTED\nCEE3207S The system detected a data exception (System Completion Code=0C7).\nNO IEC141I HERE\n"),
       ("JESYSMSG", _step(" ICE113A 0 RECORD LENGTH"))], ["0C7", "ICE113A", "CEE3207S"]),
     ([("SYSOUT", "SYSTEM COMPLETION CODE=000  REASON CODE=00000001\n")], []),
-], ids=["steps", "cancelled", "language-environment", "own-code", "of-the-failed-step", "refused-step", "refused-alone", "none-failed", "course-of-a-job", "jcl",
-        "jes3", "program-output", "dump-of-a-user-code"])
+], ids=["steps", "cancelled", "language-environment", "own-code", "of-the-failed-step", "refused-step", "refused-alone", "ended-well", "end-not-shown", "logs-differ",
+        "dump-in-a-job-that-ended-well", "course-of-a-job", "jcl", "jes3", "program-output", "dump-of-a-user-code"])
 def test_what_stands_beside_a_failure_is_looked_up_and_what_every_job_says_is_not(reads, codes):
     made = [_spool(ddname, text) for ddname, text in reads]
     assert all(one.has_content for one in made) and [one.value for one in codes_read(made, _none)] == codes
+
+
+@pytest.mark.parametrize(("listed", "codes"), [
+    ("QTSTJOB JOB04711 OUTPUT RC=0000", []), ("QTSTJOB J0004711 OUTPUT RC=0000", []), ("QTSTJOB JOB04711 OUTPUT RC=0012", ["ICE113A"]),
+    ("QTSTJOB JOB04712 OUTPUT RC=0000", ["ICE113A"]), ("QTSTJOB JOB04711 ACTIVE", ["ICE113A"])])
+def test_a_list_of_jobs_that_shows_a_good_end_leaves_the_output_of_that_job_alone(listed, codes):
+    status = live_state.ZosJobStatus(target="QTSTJOB", outcome="complete", code=None, body=listed)
+    made = [status, _spool("SYSOUT", "ICE113A 0 RECORD LENGTH\n")]
+    assert [one.value for one in codes_read(made, _none)] == codes
 
 
 def test_a_program_or_a_data_set_gives_none_and_a_code_whose_entry_is_there_takes_no_place():

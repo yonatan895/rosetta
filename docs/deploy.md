@@ -2075,8 +2075,8 @@ planning calls and their reads.
 <a id="codes-read"></a>
 **Codes that a read showed.** `TOOL_RESEARCH_CODE_LOOKUPS_ENABLED=true`. The manuals are searched before the live reads, so the entry of
 a code that only a job's output shows can be missing from the answer. With this key up to four such codes are looked
-up after the reads ([contract](agent.md#codes-read)). No model is asked. *Test:* ask why a known job failed, key off
-and on: with it the answer explains the code from the manual and cites the entry.
+up after the reads ([contract](agent.md#codes-read)). No model is asked. A job that ended well gives none,
+unless it holds a dump. *Test:* ask why a known job failed, key off and on: with it the answer explains the code from the manual and cites the entry.
 
 <a id="earlier-reads"></a>
 **Earlier reads of the chat.** `TOOL_RESEARCH_EARLIER_READS_ENABLED=true`. In a follow-up the planning call also
