@@ -107,7 +107,10 @@ asking a model whether to plan (the same price); keeping the entry; telling the 
 permitted (noise; the log has it). *Later:* when most questions of a site need a live source, or a planning call becomes
 cheap, the rule by words can go.
 
-#### Answers without an excerpt (proposed)
+#### Answers without an excerpt
+
+Accepted, and both keys on by default since 2026-12-30: the maintainer found the answers too reluctant where live data was
+there and no excerpt supported it. A deployment whose model fails the rows of these keys turns them off.
 
 With `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` and a live source in the list, a first search that finds nothing no longer
 ends the turn. The maintainer: "Even if there isn't sufficient evidence in the corpus, the agent should be able to
@@ -878,7 +881,7 @@ How an answer states what rests on a live read (last changed 2026-12-24).
 - An answer that rests on live reads alone stays `unverified_draft`. A fixed sentence that says so is decided and not
   built.
 - The ledger's line for a search of the manuals says how many of its excerpts are in the answer's prompt.
-- **Live reads as evidence** (proposed): with `ANSWER_OBSERVATION_EVIDENCE_ENABLED` a read is evidence beside the
+- **Live reads as evidence** (accepted, on by default): with `ANSWER_OBSERVATION_EVIDENCE_ENABLED` a read is evidence beside the
   excerpts, and the model declines only what neither answers. Citations and states keep their rules.
 
 **Refused.** *A fifth state for answers from live reads:* the states are a contract with the Pipe and the metrics, so a

@@ -491,7 +491,7 @@ documents that is every name. The model is told to state index, sourcetype and t
 reading of pasted results with an `Interpretation checklist:`.
 
 <a id="live-evidence"></a>
-**Live evidence** (off; [`ANSWER_OBSERVATION_EVIDENCE_ENABLED`](deploy.md#live-evidence)) (proposed). Without it a prompt with a
+**Live evidence** (on; [`ANSWER_OBSERVATION_EVIDENCE_ENABLED`](deploy.md#live-evidence)). Without it a prompt with a
 live read still tells the model to rely on the excerpts. With it, excerpts and live reads together are the evidence, so the
 model may answer from a read that no excerpt explains.
 
@@ -1584,7 +1584,7 @@ A new frame must be added in that module. The question a user typed is left as i
 
 Each is off by default; the link leads to its key, cost and check.
 
-- <a id="tool-research-without-excerpts"></a>**Without excerpts** (proposed; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
+- <a id="tool-research-without-excerpts"></a>**Without excerpts** (on; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
 - **Text that counts** for this is the source's own. An empty member or list, or only a line that the agent, the bridge or a gateway added, does not count. A completed Splunk or line search without a result does, because that is its finding.
 - <a id="codes-read"></a>**Codes read** ([key](deploy.md#codes-read)). After the loop, up to four message and abend codes that stand beside a failure in a job's output, in a list of jobs or in rows of SMF 30, and whose entry no excerpt holds, are looked up in the manuals by code, unseen by the reranker (`agent/codes_read.py`). Their entries stand behind the turn's excerpts; a code without one is not named. It keeps to the limits of the [identifier lookups](#long-messages) and to the answer reserve. Not in a round of an investigation.
 - **How the job ended decides.** Of a job that a log or a list of jobs shows to have ended well only the code in a dump is looked up. Where no read shows how a job ended, its messages count.

@@ -396,7 +396,8 @@ def test_the_tooling_and_the_agent_read_one_text_as_one_value(entry, monkeypatch
 def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatch, tmp_path):
     """The one dependent switch: true without the key it needs is refused with the same
     names-only message at validate and in the mapper, and the agent refuses to start; with
-    the key it needs, or false, it is accepted. A malformed value is still the entry's own
+    the key it needs, or false, it is accepted. Unset, it is off where the key it needs is
+    set off, so one line switches both off. A malformed value is still the entry's own
     refusal, before any rule between keys."""
     dependent = [entry for entry in tunables.TUNABLES if entry.needs]
     assert [(entry.name, entry.needs) for entry in dependent] == [
@@ -405,7 +406,7 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
     message = "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
     assert entry.needs_message() == message
     out = tmp_path / "values.yaml"
-    for alone in ({entry.name: "true"}, {entry.name: "true", entry.needs: "false"}):
+    for alone in ({entry.name: "true", entry.needs: "false"},):
         with pytest.raises(ValueError) as caught:
             tunables.effective(alone)
         assert str(caught.value) == message
@@ -419,8 +420,16 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
             with pytest.raises(ValidationError) as refused:
                 Settings(_env_file=None)
             assert message in str(refused.value)
-    for accepted in ({entry.name: "true", entry.needs: "true"}, {entry.name: "false"}):
+    for accepted, on in (({entry.name: "true", entry.needs: "true"}, True), ({entry.name: "true"}, True), ({}, True),
+                         ({entry.name: "false"}, False), ({entry.needs: "false"}, False)):
         assert run_tool("model_config.py", env=accepted).returncode == 0
+        assert tunables.effective(accepted)[entry.setting] is on, accepted
+        with monkeypatch.context() as scoped:
+            for name in NAMES:
+                scoped.delenv(name, raising=False)
+            for name, value in accepted.items():
+                scoped.setenv(name, value)
+            assert getattr(Settings(_env_file=None), entry.setting) is on, accepted
     with pytest.raises(ValueError) as caught:
         tunables.effective({entry.name: "yes"})
     assert str(caught.value) == entry.message()
