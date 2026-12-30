@@ -301,7 +301,8 @@ def test_a_repository_command_taken_by_an_unmanaged_prompt_is_refused_before_any
     with pytest.raises(prompts.ProvisionError) as refused:
         prompts.provision(client, SET_A, SET_A_SHA)
     # Every name at once, what to do, and that the rest of the deploy stands; nothing of the prompt itself.
-    assert all(part in str(refused.value) for part in ("/alpha, /beta-two", "Workspace > Prompts", "no prompt was changed"))
+    assert all(part in str(refused.value) for part in (
+        "/alpha, /beta-two", "Nobody can change a prompt in the browser", "docs/deploy.md#owui-shared-prompts", "no prompt was changed"))
     assert "hand text" not in str(refused.value)
     assert _writes(state) == []
     assert json.dumps(state.prompts[hand], sort_keys=True) == before
