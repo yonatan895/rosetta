@@ -970,6 +970,9 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     code, out = status()
     assert code == 0 and out.startswith(f"Live set: 2 tools of commit {commit[:12]}\nRelease: r1\n  site_compare: offered, version ")
 
+    # Notes that somebody wrote by hand leave the rest as it is.
+    namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"] = "[1]"
+    assert status() == (code, out)
     namespace.agent["reads"] = ["dataset_lines"]
     assert "site_compare: offered to nobody, for this site's settings do not offer dataset_read" in status()[1]
     namespace.agent = {"runner": {"code": "away"}, "reads": list(contract.READS)}
@@ -991,6 +994,13 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     assert namespace.config["data"] == {} and "Taken away: site_compare, site_total" in capsys.readouterr().out
     assert site_tools.main(["deploy", "--none"]) == 0
     assert capsys.readouterr().out == "No tool of the site is live\n"
+    # A pod that cannot be asked, stopped or for want of rights, is not waited for, and nothing is claimed about it.
+    namespace.write({"metadata": {}, "data": {"site_x.tool.yaml": "x"}})
+    asked, namespace.ask = namespace.ask, lambda *_: {"code": "no_answer"}
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert "Not checked, for the pod cannot be asked" in capsys.readouterr().out and namespace.config["data"] == {}
+    assert "Offered: none, for the pod cannot be asked" in status()[1]
+    namespace.ask = asked
     namespace.runner.no_walls = runs.NO_WALLS_TOLD
     monkeypatch.setattr(runs, "walls", lambda: runs.NO_WALLS_TOLD)
     assert "ask the platform team which seccomp profile the pod gets" in status()[1]

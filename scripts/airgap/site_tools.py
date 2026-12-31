@@ -333,7 +333,7 @@ class Cluster:
 
     def ask(self, what: str, body: bytes = b"", pod: str = NAMED) -> dict[str, Any]:
         """What the runner answers in its own pod, or what the agent's pod gets from it."""
-        done = self.call("exec", *(["-i"] if body else []), f"deploy/{pod}", *(["-c", "agent"] if pod != NAMED else []), "--",
+        done = self.call("exec", "--pod-running-timeout=20s", *(["-i"] if body else []), f"deploy/{pod}", *(["-c", "agent"] if pod != NAMED else []), "--",
                          "python3", "-m", "rosetta.site_tools.service", "ask", what, given=body, seconds=runs.JUDGE_S + 90 if body else 90)
         try:
             answer = json.loads(done.stdout)
@@ -355,8 +355,8 @@ SAYS = {
     "no_walls": "the pod cannot shut the code of a tool in",
     "busy": "the pod judges for somebody else, or is too busy. Try again in a minute",
     "outside": "something else than the tool ended its process in the pod, three times: the pod lacks memory or processor time. Try again; if it stays so, look at the node",
-    "away": f"the pod does not answer. Look at its log: logs deploy/{NAMED}",
-    "no_answer": f"the pod cannot be asked. Look at it: get pods -l app={NAMED}",
+    "away": f"the pod does not answer. Look at its log: kubectl logs deploy/{NAMED}",
+    "no_answer": f"the pod cannot be asked. Look at it: kubectl get pods -l app={NAMED}",
 }
 
 
@@ -471,11 +471,22 @@ def note_of(config: Mapping[str, Any], key: str) -> str:
     return str(((config.get("metadata") or {}).get("annotations") or {}).get(NOTE + key, ""))
 
 
+def left_out_of(config: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The tools of the commit that did not go live, as deploy noted them. A note that somebody else wrote reads as none."""
+    try:
+        return [(contract.visible(str(one["tool"])), contract.visible(str(one["where"]))) for one in json.loads(note_of(config, "left-out"))]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def wait_until_seen(cluster: Cluster, wanted: Mapping[str, str]) -> None:
     print(f"Waiting until the pod has them, up to {SEEN_WITHIN_S:.0f} s (stopping this changes nothing)", flush=True)
     until = time.monotonic() + SEEN_WITHIN_S
     while time.monotonic() < until:
         answer = cluster.ask("tools")
+        if answer.get("code") == "no_answer" and not wanted:
+            print(f"Not checked, for {refusal_of(answer)}. The set is empty: a pod that runs drops the tools within about two minutes, one that starts has none")
+            return
         if "code" not in answer and {one["name"]: one["version"] for one in answer["tools"]} == dict(wanted):
             print("The pod has them. The agent asks for the list every 30 s; questions asked after that have it.")
             return
@@ -552,18 +563,18 @@ def status() -> int:
     config, there = cluster.get("configmap"), cluster.get("deployment")
     live, commit = live_of(config), note_of(config, "commit")
     print(f"Live set: {f'{count(len(live))} of commit {commit[:12] or "unknown"}' if live else 'none'}")
-    for one in json.loads(note_of(config, "left-out") or "[]"):
-        print(f"  {one['tool']}: not live, {one['where']} did not pass. site_tools.py check says more")
+    for name, where in left_out_of(config):
+        print(f"  {name}: not live, {where} did not pass. site_tools.py check says more")
     if not there:
         print(f"Offered: none. Namespace {cluster.namespace} has no {NAMED}: SITE_TOOLS_ENABLED is off, or airgap:deploy has not run since")
         return 1 if live else 0
     runner = cluster.ask("tools")
     if "code" in runner:
-        print(f"Offered: none. {refusal_of(runner)}")
+        print(f"Offered: none, for {refusal_of(runner)}")
         return 1
     print(f"Release: {runner['release'][:12]}")
     if not runner["walls"]:
-        print(f"Offered: none. {told_of_walls(runner)}")
+        print(f"Offered: none, for {told_of_walls(runner)}")
         return 1
     offered = {one["name"]: one for one in runner["tools"]}
     agent = cluster.ask("agent", pod="rag-agent")

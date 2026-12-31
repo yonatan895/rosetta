@@ -3611,6 +3611,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.gateways.splunk_probe",
     "rosetta.gateways.gitlab",
     "rosetta.gateways.gitlab_probe",
+    "rosetta.site_tools.service",
     "rosetta.goals.service",
     "rosetta.mcp.__main__",
     "rosetta.mcp.site_probe",
