@@ -44,6 +44,7 @@ from rosetta.zos_jobs.session import JobSession, SpoolJob
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.templates import TEMPLATE_DIR, TemplateError
 from rosetta.zos_jobs.texts import told, told_delete, told_jobs, told_part, told_test
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.test_mcp_ftp_bridge import certs  # noqa: F401  (fixture)
 
 PREFIX = "DEMO.SYSA.WORK"

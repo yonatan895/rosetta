@@ -26,6 +26,7 @@ from rosetta.goals.limits import Limits
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
 from tests.helpers_helm import parsed
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 EXAMPLE = (REPO / "docs/systems.example.yaml").read_text(encoding="utf-8")

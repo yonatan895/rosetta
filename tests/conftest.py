@@ -146,24 +146,6 @@ def _let_no_client_that_hangs_up_write_into_another_test() -> None:
 _let_no_client_that_hangs_up_write_into_another_test()
 
 
-def _let_no_cleaning_of_jobs_write_into_another_test() -> None:
-    """Each connector with a jobs block that a test starts has a thread that cleans up after ten minutes, and it outlives its
-    test. It then printed into whichever test ran at that time. Here its wait has no end; the cleaning has tests of its own."""
-    import threading
-    from types import SimpleNamespace
-
-    from rosetta.zos_jobs import endpoint
-
-    class Endless(threading.Event):
-        def wait(self, timeout=None):
-            return super().wait()
-
-    endpoint.threading = SimpleNamespace(Thread=threading.Thread, Event=Endless)
-
-
-_let_no_cleaning_of_jobs_write_into_another_test()
-
-
 class _HermeticAsyncQdrant:
     """Empty-store lifespan double (issue #362): the agent lifespan reads
     the representation manifest at startup, so unit tests must never

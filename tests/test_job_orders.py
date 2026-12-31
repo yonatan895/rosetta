@@ -17,6 +17,7 @@ from rosetta.agent.zowe_mcp import ALLOWLIST, ZoweMCPError, build_zowe_mcp
 from rosetta.config import new_http_client
 from rosetta.ports import ChatMessage
 from tests.helpers_eval_local import silent_port
+from tests.helpers_job_cleaning import no_cleaning_of_jobs  # noqa: F401  (fixture)
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
