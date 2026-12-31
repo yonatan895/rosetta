@@ -19,10 +19,10 @@ class ReadList:
         self._rows: list[dict[str, str | int | None]] = []
 
     @contextlib.contextmanager
-    def one(self, tool: str, target: str | None, *, asked: bool = True) -> Iterator[Callable[[Observation], None]]:
+    def one(self, tool: str, target: str | None, *, asked: bool = True, named: bool = True) -> Iterator[Callable[[Observation], None]]:
         """List the read made inside, when it has ended: by the observation handed over, else as
         one the turn stopped waiting for or that failed, under `target`. Not `asked`: without
-        an observation there was no read."""
+        an observation there was no read. Not `named`: `target` stands for what the observation calls itself."""
         started = time.monotonic()
 
         def ended(target: str | None, outcome: str, code: str | None, size: int) -> None:
@@ -33,7 +33,7 @@ class ReadList:
         def observed(observation: Observation) -> None:
             nonlocal asked
             asked = False
-            ended(observation.fields()["target"], observation.outcome, observation.code, observation.byte_count)
+            ended(observation.fields()["target"] if named else target, observation.outcome, observation.code, observation.byte_count)
 
         try:
             yield observed

@@ -153,7 +153,7 @@ def checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict[
             return out
         if kind == "ended" and value and value in [contract.not_read(name, given, its) for key, its in made.items() for name, given in [json.loads(key)]]:
             return out
-        if (kind == "error" and isinstance(value, dict) and value.keys() == {"line", "text"} and type(value["line"]) is int
+        if (kind == "error" and isinstance(value, dict) and value.keys() == {"line", "text"} and type(value["line"]) is int and 0 <= value["line"] <= 10**5
                 and isinstance(value["text"], str) and len(value["text"]) <= 1000):
             return out
         if kind == "reads" and isinstance(value, list) and value and all(

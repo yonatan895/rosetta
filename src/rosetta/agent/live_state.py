@@ -314,7 +314,7 @@ def _audit(
         "action": "live_fetch",
         "route": route,
         "tools": tools,
-        "targets": list(targets),
+        "targets": [one for one in targets if one],  # a name that a program of the site made up has none
         "bytes": byte_count,
         "degraded": degraded,
     }
@@ -516,7 +516,7 @@ def fetch_live(
         )
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
-    _audit(request_id, route, used, byte_count, degraded, targets=targets, audit_tag=audit_tag,
+    _audit(request_id, route, used if made_for is None else planned_names, byte_count, degraded, targets=targets, audit_tag=audit_tag,
                step=step, source=source, system=system, made_for=made_for)
     return LiveResult(
         route=route,

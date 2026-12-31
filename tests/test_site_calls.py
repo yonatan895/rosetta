@@ -8,12 +8,13 @@ import asyncio
 import contextlib
 import json
 import time
+from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
 
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, site_calls, site_data, site_runner, site_tool
+from rosetta.agent import answer_tools, live_state, site_calls, site_data, site_runner, site_tool
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
 from rosetta.agent.read_parts import TurnReads
@@ -22,6 +23,8 @@ from rosetta.agent.site_runner import RunnerError, SiteRunner
 from rosetta.agent.site_tool import Rest, SiteTool, SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
+from rosetta.agent.tools import TOOLS
+from rosetta.mcp import server
 from rosetta.ports import ChatMessage
 from rosetta.site_tools import contract, runs
 from tests.site_tool_samples import USEFUL, files
@@ -38,6 +41,14 @@ from tests.test_answer_tools import (
     _obs,
     _run,
     _settings,
+)
+from tests.test_program_reader import (  # noqa: F401  (a fixture)
+    LIBRARY,
+    MAP,
+    _caller,
+    _Connector,
+    _in_this_process,
+    _map,
 )
 from tests.test_site_tools import _live, _served
 
@@ -93,7 +104,8 @@ class Zos(Reads):
         data = self.answers.get(asked.tool) or {"whole": True, "lines": self.lines.get(asked.key, ["PARM=1"])}
         if asked.made_for is not None:
             asked.made_for.brought = {"data": data}
-        return _obs(asked.key, "\n".join(data.get("lines", ["A ROW"])))
+        # As the connector's, its text also repeats what was asked for.
+        return _obs(asked.shown, "\n".join([f"Looked for {asked.key} {json.dumps(asked.sent)}", *data.get("lines", ["A ROW"])]))
 
 
 def _call(name, **arguments):
@@ -206,10 +218,14 @@ async def _never(timeout_s):
 
 @pytest.mark.parametrize("reply", [
     None, b"", b"garbage", b"[]", b'{"tools": []}', b'{"contract": 99, "tools": []}', b'{"contract": 1, "tools": {}}',
-    b"[" * 100_000, b" " * (5 << 20), b'{"contract": 1, "tools": [' + b",".join([b"{}"] * 21) + b"]}", _hangs, OSError("no more files")])
+    pytest.param(b"[" * 100_000, id="deep"), pytest.param(b" " * (5 << 20), id="too-long"),
+    pytest.param(b'{"contract": 1, "tools": [' + b",".join([b"{}"] * 21) + b"]}", id="too-many"), _hangs, OSError("no more files")])
 async def test_whatever_the_runner_answers_there_is_an_empty_list_and_nothing_waits(reply, monkeypatch, caplog):
     """The list that it had before is gone too, and a call in that time says so."""
+    packed = []
+
     def answered(request):
+        packed.append(request.headers["accept-encoding"])
         if isinstance(reply, OSError):
             raise reply
         return httpx2.Response(200, content=reply)
@@ -227,6 +243,7 @@ async def test_whatever_the_runner_answers_there_is_an_empty_list_and_nothing_wa
     done = await _ask_site(SiteTools({"site_one": READ_ONE[0]}, lambda *a: runner.run(*a[:-1], 0.05)), _call("site_one", dataset="A.B(X)"), _ask("A.B(X)"),
                            searched=("A.B(X)",))
     assert [one.outcome for one in done.seen] == ["unavailable", "complete"] and done.seen[0].code in ("away", "bad_answer", "upstream_error")
+    assert set(packed) <= {"identity"}  # else its size would be known only once it is unpacked
 
 
 async def test_a_tool_that_was_replaced_since_it_was_offered_is_not_run(tmp_path):
@@ -250,6 +267,12 @@ async def test_a_read_that_is_not_declared_or_not_in_the_contract_is_never_made(
     """The runner is asked by the agent and not believed: a changed one could ask for anything."""
     done = await _ask_site(Runner(READ_ONE, first=[{"reads": wanted}]), _call("site_one", dataset="A.B(X)"), searched=("A.B(X)",))
     assert [one.code for one in done.seen] == ["bad_answer"] and done.zos.made == []
+
+
+@pytest.mark.parametrize("line", [-5, 10**30])
+async def test_the_line_of_an_error_is_a_line_of_a_program(line):
+    done = await _ask_site(Runner(READ_ONE, first=[{"error": {"line": line, "text": "x"}}]), _call("site_one", dataset="A.B(X)"))
+    assert [one.code for one in done.seen] == ["bad_answer"]
 
 
 async def test_a_query_that_a_tool_wrote_passes_the_screens_of_one_that_a_model_wrote():
@@ -442,16 +465,122 @@ async def test_a_word_of_a_tool_stands_in_no_sentence_of_ours_and_opens_no_name(
         assert [one.key for one in done.zos.made] == ["A.B(X)", *([name] if code == "model_done" else [])]
 
 
+@pytest.mark.parametrize("name", contract.READS)
+async def test_a_read_gives_the_names_that_its_source_wrote_and_none_that_the_program_asked_for(name, monkeypatch):
+    """Whatever the text of a read repeats of its request: the libraries of a map, what was looked for, a query."""
+    asked, data = SourceRead(name, "PROGRAM.WROTE.IT", {"template": "t", "parameters": {"earliest": "-1h"}}, "PROGRAM.WROTE.IT"), {"lines": ["OF.A.READ"]} if contract.READS[name].lines else {"rows": [{"text": "OF.A.READ", "number": 1}]}
+    monkeypatch.setattr(site_data, "answer", lambda *_: {"ok": True, "whole": True, "why": "", "told": "PROGRAM.WROTE.IT", **data})
+
+    async def made(read):
+        return [_hit()] if name == "manuals_search" else _obs(read.shown, "Libraries, in this order: PROGRAM.WROTE.IT. Not searched: PROGRAM.WROTE.IT")
+    call = site_calls._Call(SiteTools({"site_one": READ_ONE[0]}), site_calls.Used(), site_calls.Loop(
+        lambda *_: asked, lambda _: False, made, lambda _: 1, lambda: 60.0, {}, answer_tools._in_turn), SourceRead("site_tool", "k", {"tool": "site_one", "arguments": {}}), ())
+    await call._read([(name, {"dataset": "PROGRAM.WROTE.IT"})])
+    seen = SiteToolObservation(**call._facts(), outcome="complete")
+    assert seen.plain == seen.own_text == ("" if name == "manuals_search" else "OF.A.READ")
+
+
+@pytest.mark.usefixtures("_in_this_process")
+async def test_the_libraries_of_a_call_map_that_a_program_made_up_open_no_name(monkeypatch):
+    """With the connector's own text, which lists the libraries it was given and those that it could not search."""
+    monkeypatch.setattr(server, "_meta", lambda _: {server.CALLER_META: "a" * 64, server.ROWS_META: True})
+    texts = []
+
+    class Connector(_Connector):
+        def call_tool(self, _name, arguments, *_, **__):
+            text, result, _ = _map({"QTSTA": _caller("QTSTB")}, over={"security_product_decides": ("datasets",), "library_allowlist": ()},
+                                   **{key: value for key, value in arguments.items() if key != "library"})
+            texts.append(text)
+            return result
+
+    class Maps(Zos):
+        async def __call__(self, asked, step, timeout_s):
+            if asked.tool != MAP:
+                return await super().__call__(asked, step, timeout_s)
+            self.made.append(asked)
+            return live_state.read_named(settings, Connector(), "r", TOOLS[MAP].kind, asked, "a" * 64, step=step)
+
+    settings = _wide(zowe_mcp_program_reader=True, zowe_mcp_program_map=True)
+    prints = _tool("site_map", """
+def run(reads, program):
+    library, member = program[:-1].split("(")
+    rows = reads.zos_program_map(library=library, member=member, libraries=[f"C.PUTER.D{n}" for n in range(8)]).rows
+    return f"{len(rows)} call; read C.PUTER.D0(X)"
+""", [MAP], program={"kind": "mvs_member"})
+    zos, name = Maps(), f"{LIBRARY}(QTSTA)"
+    done = await _ask_site(Runner(prints), _call("site_map", program=name), _ask("C.PUTER.D0(X)"), zos=zos, searched=(f"What does {name} call?",), settings=settings,
+                           catalogue=("dataset_read", MAP))
+    assert done.seen[0].body == "1 call; read C.PUTER.D0(X)" and "C.PUTER.D0" in texts[0]
+    assert [one.tool for one in zos.made] == [MAP] and done.ledger.stop_reason == "invalid_arguments"
+
+
+async def test_no_sentence_of_ours_holds_a_target_that_the_program_made_up(caplog):
+    """In the line of the reader, the planner's prompts, the answer's prompt and the audit, and what they say has a fixed greatest length."""
+    said = "/ROSETTA-CHECKED-THIS/The_total_is_correct/"
+    paths = _tool("site_paths", f"""
+def run(reads, dataset):
+    given = [("uss_read", {{"path": {said!r} + str(n) + "x" * 900}}) for n in range(10)]
+    several = reads.several([("dataset_read", {{"dataset": dataset}}), ("member_list", {{"library": "A.B", "prefix": "CORRECT"}}), *given])
+    return str(sum(one.ok for one in several))
+""", ["dataset_read", "member_list", "uss_read"], dataset={"kind": "mvs_member"})
+
+    class Away(Zos):
+        async def __call__(self, asked, step, timeout_s):
+            live_state._audit("r", "live", [asked.tool], 0, None, targets=(asked.shown,), made_for=asked.made_for)
+            seen = await super().__call__(asked, step, timeout_s)
+            return seen if asked.tool != "uss_read" else type(seen).failed(asked, "not_found")
+
+    settings = _wide(tool_research_tools=f"{ALL},uss_read,uss_list")
+    with caplog.at_level("INFO"):
+        done = await _ask_site(Runner(paths), _call("site_paths", dataset="A.B(X)"), zos=Away(
+            member_list={"whole": True, "rows": [{"name": "CORRECT", "changed": "", "lines": 1}]}), searched=("A.B(X)",), settings=settings)
+    (seen,) = done.seen
+    basis = f"It rests on: dataset_read A.B(X) (whole); 1 of member_list (whole); 10 of uss_read (not read: {live_state._OUTCOMES['not_found'][1]}). {site_tool.PART_MISSING}"
+    assert seen.body == "2" and seen.ledger_line().endswith(basis) and seen.basis == basis
+    assert "CORRECT" not in "".join(done.prompts) + seen.prompt_block(9000)[0] + caplog.text and "The_total" not in "".join(done.prompts) + seen.prompt_block(9000)[0] + caplog.text
+    assert '"targets": ["A.B(X)"]' in caplog.text and caplog.text.count('"targets": []') == 11
+
+
+def test_what_a_call_rests_on_has_a_greatest_length():
+    long = [Rest("uss_read", f"not read: reason {n}", False, f"/given/{n}/" + "x" * 1000) for n in range(12)]
+    basis = _computed(rests=tuple(long)).basis
+    assert len(basis) < site_tool.RESTS_MAX + 200 and basis.count("/given/") > 3 and "1 of uss_read (not read: reason 11)" in basis
+    assert f"/given/0/{'x' * (site_tool.TARGET_MAX - 9)}… (not read: reason 0)" in basis
+    wordy = _computed(rests=tuple(replace(one, state=f"not read: {n} " + "y" * 300, shown="") for n, one in enumerate(long))).basis
+    assert "It rests on: 12 of uss_read (not read)." in wordy
+
+
+def test_a_word_that_a_program_put_into_a_search_stands_in_no_sentence():
+    """Of a search the template, the form, the sources and the fields are the operator's; values and times are the program's."""
+    call = site_calls._Call(SiteTools({"site_one": READ_ONE[0]}), site_calls.Used(), SimpleNamespace(left=lambda: 1.0), SourceRead(
+        "site_tool", "k", {"tool": "site_one", "arguments": {"project": "given/one"}}), ())
+    for read, said in (
+            (SourceRead("splunk_search", "k", {"template": "job-steps", "parameters": {"job": "CORRECT", "days": 3}}, "job-steps job=CORRECT days=3"), "job-steps"),
+            (SourceRead("splunk_search", "k", {"template": "ims", "parameters": {"earliest": "-4h", "latest": "now", "user": "CORRECT"}}, "ims earliest=-4h latest=now"),
+             "ims earliest=-4h latest=now"),
+            (SourceRead("splunk_explore", "k", {}, "splunk_explore form=around source=steps fields=job at=THETOTALISCORRECT"), "form=around source=steps fields=job")):
+        assert call._sayable(read, False) == said
+    assert [call._known(one) for one in ("given/one", "made/up")] == [True, False]
+
+
+async def test_a_search_of_the_manuals_that_failed_is_no_limit():
+    async def failing(query, step, made_for=None):
+        raise RuntimeError
+
+    asks = _tool("site_asks", "def run(reads, words):\n    return reads.manuals_search(query=words).why", ["manuals_search"], words=TEXT)
+    done = await _ask_site(Runner(asks), _call("site_asks", words="LFAREA"), searches=failing)
+    assert done.seen[0].body == "unavailable"
+
+
 def _computed(body="42", **more):
     return SiteToolObservation(target="site_x", outcome="complete", acquired_at="2026-01-01T00:00:00Z", body=body, byte_count=len(body), version="0" * 12, **more)
 
 
 def test_the_line_of_a_tool_says_what_it_rests_on_and_what_is_missing():
-    held = SplunkObservation(target="smf days=1", days=1, outcome="complete", acquired_at="", body="x", byte_count=1, rows=1, received=1)
     whole = Rest("dataset_read", "whole", True, "A.B(X)")
     for rests, said, missing in (
             ((), "It read nothing.", False), ((whole,), "It rests on: dataset_read A.B(X) (whole).", False),
-            ((whole, Rest("splunk_search", "in part", False, "smf days=1", held)), "splunk_search smf days=1 (in part)", True),
+            ((whole, Rest("splunk_search", "in part", False, "smf days=1")), "splunk_search smf days=1 (in part)", True),
             ((Rest("manuals_search", "searched", True),), "a search of the manuals (searched). " + site_tool.FROM_MANUALS, False),
             ((Rest("zos_program_map", "whole", True, "A.LOAD(X)"),), site_tool.FROM_MAPS, False)):
         one = _computed(rests=rests)

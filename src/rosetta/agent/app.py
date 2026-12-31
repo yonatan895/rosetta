@@ -1495,7 +1495,7 @@ async def _attach_tool_research(
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[asked.tool], tag)):
             raise RuntimeError("tool is not offered")
         # A read the loop stops waiting for is listed as the ledger states it.
-        with owner.reads.one(asked.tool, asked.shown or None) as listed:
+        with owner.reads.one(asked.tool, asked.shown or None, named=asked.made_for is None) as listed:
             observation = await _call(asked, step, timeout_s)
             listed(observation)
             return observation

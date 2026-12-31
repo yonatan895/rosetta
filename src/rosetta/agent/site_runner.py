@@ -91,7 +91,7 @@ class SiteRunner:
         try:
             async with asyncio.timeout(timeout_s):  # also of an answer that comes in drops
                 async with httpx2.AsyncClient(transport=self._transport, timeout=limits, follow_redirects=False, trust_env=False) as client, client.stream(
-                        method, self._url + path, content=content, headers={"Content-Type": "application/json"}) as reply:
+                        method, self._url + path, content=content, headers={"Content-Type": "application/json", "Accept-Encoding": "identity"}) as reply:
                     async for part in reply.aiter_bytes():
                         answer += part
                         if len(answer) > most:

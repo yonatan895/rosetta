@@ -7,7 +7,6 @@ made as every read of the loop is, by `Loop.make`. No answer of the runner is ta
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import re
@@ -19,10 +18,12 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from rosetta.agent import site_data
+from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.site_runner import RunnerError
 from rosetta.agent.site_tool import MANUALS, Rest, SiteTool, SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult, screened, utc_now
-from rosetta.agent.splunk_tool import SplunkOffer, template_named
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_tool import SplunkOffer, audit_name, template_named
 from rosetta.logs import json_log
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_tools import contract, runs
@@ -34,6 +35,10 @@ log = logging.getLogger("agent")
 CALLS_MAX: Final = 2  # of one question
 LAST_RUN_S: Final = 3.0  # of a call's time, kept for the run that makes a text of what the reads brought
 type Seen = SourceResult | Sequence[SearchHit] | None
+
+
+class NoAnswer(Exception):
+    """The source gave none, though there was time for it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,8 +68,8 @@ class Used:
 @dataclass(frozen=True, slots=True)
 class Loop:
     """What a call needs of the loop that makes it. `check` gives the read that a request comes to, on its system, None where Rosetta has
-    none; `screened_out` says of a query that a tool wrote whether the screens for a model's queries refuse it; `make` makes one read and
-    gives None where the stage's time ended first; `room` is how many more reads of a source the question has. `together` awaits the reads of
+    none; `screened_out` says of a query that a tool wrote whether the screens for a model's queries refuse it; `make` makes one read, gives
+    None where the stage's time ended first and raises `NoAnswer`; `room` is how many more reads of a source the question has. `together` awaits the reads of
     one round, at the same time where the steps of the loop may."""
 
     check: Callable[[str, Mapping[str, Any]], SourceRead | None]
@@ -184,8 +189,7 @@ class _Call:
         for (name, given), (rest, answer) in zip(wanted, made, strict=True):
             self._answers[contract.key_of(name, given)] = answer
             self._rests.append(rest)
-            if name != MANUALS:
-                self._texts += _texts_of(answer)
+            self._texts += rest.names
 
     async def _one(self, name: str, read: SourceRead | str, look: bool, until: float) -> tuple[Rest, dict[str, Any]]:
         """One read and its answer; `read` is a text where it is not made."""
@@ -193,17 +197,35 @@ class _Call:
         if isinstance(read, str):
             answer = site_data.no_answer(read)
         else:
-            read = replace(read, further=look, made_for=MadeFor(f"{self._tool.name} {self._tool.version}"))
+            read, late = replace(read, shown=self._sayable(read, look), further=look, made_for=MadeFor(f"{self._tool.name} {self._tool.version}")), "limit"
             if (left := until - time.monotonic()) > 0:
-                with contextlib.suppress(TimeoutError):
+                try:
                     async with asyncio.timeout(left):
                         seen = await self._loop.make(read)
-            answer = site_data.no_answer("limit") if seen is None else await asyncio.to_thread(site_data.answer, read, seen, self._loop.schemas)
+                except TimeoutError:
+                    pass
+                except NoAnswer:
+                    late = "unavailable"
+            answer = site_data.no_answer(late) if seen is None else await asyncio.to_thread(site_data.answer, read, seen, self._loop.schemas)
         source = seen if isinstance(seen, SourceResult) else None
         why = source.failure if source is not None and not source.has_content else contract.WHY.get(answer["why"], "")
         state = f"not read: {why}" if not answer["ok"] else "searched" if name == MANUALS else "whole" if answer["whole"] else "in part"
-        shown = read.shown if isinstance(read, SourceRead) and ALL_SOURCES[name] in ("zos", "splunk") else ""
-        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, source), answer
+        shown = read.shown if isinstance(read, SourceRead) else ""
+        if isinstance(source, GitLabObservation) and source.has_content and isinstance(read, SourceRead) and self._known(project := str(read.sent.get("project"))):
+            shown = f"project={project}"
+        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer))), answer
+
+    def _known(self, name: str) -> bool:
+        return name in self._asked.sent["arguments"].values() or stands(name, self._texts)
+
+    def _sayable(self, read: SourceRead, look: bool) -> str:
+        """What a sentence, an audit line or a record of ours calls a read: a name only where it was given or read, and of a search what the
+        operator named. Anything else is the program's word."""
+        if read.tool == SPLUNK_EXPLORE:
+            return " ".join(word for word in read.shown.split(" ") if word.startswith(("form=", "source=", "fields=")))
+        if ALL_SOURCES[read.tool] == "splunk":
+            return audit_name(read)
+        return "" if look or "prefix" in read.sent and not self._known(read.sent["prefix"]) else read.shown
 
     def _admit(self, name: str, given: Mapping[str, Any]) -> SourceRead | str:
         """The read of a request, counted; or why it is not made."""

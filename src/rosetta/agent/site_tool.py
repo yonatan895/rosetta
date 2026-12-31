@@ -8,11 +8,11 @@ reads that were made for it do."""
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final
 
-from rosetta.agent.gitlab_tool import GitLabObservation, arguments_of
 from rosetta.agent.prompt_frames import SITE_TOOL as FRAME
 from rosetta.agent.prompt_frames import (
     SITE_TOOLS_DATA,
@@ -28,6 +28,9 @@ from rosetta.tool_names import MAP_TOOL, SITE_TOOL
 MARKER: Final = observation_marker(FRAME)
 PROMPT_CUT_MARKER: Final = "[text cut to fit the prompt]"
 MANUALS: Final = "manuals_search"
+# What a sentence of ours says of the reads behind a call, in characters: of one target, and of all reads.
+TARGET_MAX: Final = 120
+RESTS_MAX: Final = 1200
 
 # The planner's lines (texts decided 2026-12-31 by the builder under the maintainer's delegation; sent only while a tool is offered).
 HEADING: Final = (
@@ -97,20 +100,26 @@ def forms(tools: Sequence[SiteTool]) -> list[Callable[[], str]]:
 
 @dataclass(frozen=True, slots=True)
 class Rest:
-    """One read that a call rests on, as the reader is told of it. `seen`: what its source gave, where it was asked."""
+    """One read that a call rests on, as the reader is told of it."""
 
     tool: str
     state: str  # a fixed text
     whole: bool  # of the manuals, whether they were searched: that is never all
-    shown: str = ""  # its target, of a source whose targets may stand in a sentence
-    seen: SourceResult | None = None
+    shown: str = ""  # its target, "" where the program wrote it: then no sentence of ours holds it
+    names: tuple[str, ...] = ()  # the texts of its data, which its source wrote; what a read says of its request is not among them
 
-    def __str__(self) -> str:
-        if self.tool == MANUALS:
-            return f"a search of the manuals ({self.state})"
-        project = arguments_of(self.seen.target).get("project") if isinstance(self.seen, GitLabObservation) and self.seen.has_content else None
-        what = f" project={project}" if project else f" {self.shown}" if self.shown else ""
-        return f"{self.tool}{what} ({self.state})"
+
+def _told(rests: Sequence[Rest]) -> str:
+    """These reads in at most `RESTS_MAX` characters: each with its target as far as there is room, the others by tool and number."""
+    def told(most: int, reasons: bool = True) -> str:
+        named = [one for one in rests if one.shown][:most]
+        others = Counter((one.tool, one.state if reasons else one.state.partition(":")[0]) for one in rests if not any(one is its for its in named))
+        return "; ".join([
+            *(f"{one.tool} {one.shown if len(one.shown) <= TARGET_MAX else one.shown[:TARGET_MAX] + '…'} ({one.state})" for one in named),
+            *(f"{('a search' if count == 1 else f'{count} searches') + ' of the manuals' if tool == MANUALS else f'{count} of {tool}'} ({state})"
+              for (tool, state), count in others.items())])
+
+    return next((text for most in range(len(rests), -1, -1) if len(text := told(most)) <= RESTS_MAX), "") or told(0, reasons=False)
 
 
 _OUTCOMES: Final[Mapping[str, OutcomeText]] = {
@@ -170,17 +179,14 @@ class SiteToolObservation(SourceResult):
     def lead(self) -> str:
         return f"arguments: {self.given}\n" if self.given else ""
 
-    def _of_reads(self) -> list[SourceResult]:
-        return [one.seen for one in self.rests if one.seen is not None and one.seen.has_content]
-
     @property
     def plain(self) -> str:
-        """What the reads behind it brought: its own text names nothing."""
-        return "\n".join(one.plain for one in self._of_reads())
+        """What the sources of its reads wrote: its own text names nothing, and no more does a line that repeats what its program asked for."""
+        return "\n".join(text for one in self.rests for text in one.names)
 
     @property
     def own_text(self) -> str:
-        return "\n".join(one.own_text for one in self._of_reads())
+        return self.plain
 
     def own_line(self, number: int, line: str, start: int) -> bool:
         return False
@@ -190,7 +196,7 @@ class SiteToolObservation(SourceResult):
         """Which reads it rests on, and what they cannot show."""
         tools = {one.tool for one in self.rests}
         return " ".join(filter(None, (
-            f"It rests on: {'; '.join(map(str, self.rests))}." if self.rests else "It read nothing.",
+            f"It rests on: {_told(self.rests)}." if self.rests else "It read nothing.",
             PART_MISSING if self.part_missing else "", FROM_MANUALS if MANUALS in tools else "", FROM_MAPS if MAP_TOOL in tools else "")))
 
     def _frame_facts(self) -> str:

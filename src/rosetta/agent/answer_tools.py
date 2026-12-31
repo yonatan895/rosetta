@@ -86,7 +86,7 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.site_calls import CALLS_MAX as SITE_CALLS_MAX
-from rosetta.agent.site_calls import Loop, Seen, SiteTools, Used, site_call
+from rosetta.agent.site_calls import Loop, NoAnswer, Seen, SiteTools, Used, site_call
 from rosetta.agent.site_tool import SiteTool, site_request
 from rosetta.agent.site_tool import forms as site_forms
 from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
@@ -1656,7 +1656,11 @@ async def run_tool_research(
         async def make(made: SourceRead) -> Seen:
             lane = systems.lane(made.system) if systems is not None and made.system else ""
             result = await _make(_Admitted(made, 0, lane), step, solo=False, further=True)
-            return (result.found.hits if result.found is not None else None) if isinstance(result, _Searched) else result
+            if isinstance(result, _Searched):
+                if result.found is None and result.failed:
+                    raise NoAnswer
+                return result.found.hits if result.found is not None else None
+            return result
 
         def room(source: str) -> int:
             return {"manuals": 1, "zos": min(_zos_left() - under_way.get("zos", 0), _live_left() - sum(under_way.values()))}.get(
