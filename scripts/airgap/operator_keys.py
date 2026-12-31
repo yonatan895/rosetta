@@ -21,6 +21,7 @@ does not carry tunables, so `--write` never touches taskfiles/.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -124,7 +125,8 @@ def keys_without_effect(values: Mapping[str, str]) -> list[str]:
     chosen = values.get(_presets.SELECT_KEY, "") in _presets.CHOICES and _presets.TOOLS in values[_presets.SELECT_KEY]
     for entry in OPERATOR_KEYS:
         if chosen and entry.name in _presets.PRESETS[_presets.TOOLS] and _presets.origin(entry.name, values):
-            of_preset.append(_idle(entry, values))
+            with contextlib.suppress(ValueError):
+                of_preset.append(_idle(entry, values))
             continue
         for group in [[model] for model in models] if entry.model_field else [models]:
             where, own = group[0]

@@ -1121,3 +1121,4 @@ def test_a_preset_for_live_tools_is_silent_on_the_sources_a_site_lacks_and_says_
     assert [line.split()[0] for line in own] == ["TOOL_RESEARCH_MAX_ZOS_CALLS"]
     assert operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": ""}) == [
         "SETTINGS_PRESET deep-tools has no effect on the service: TOOL_RESEARCH_ENABLED is off"]
+    assert operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_ENABLED": "maybe"}) == []  # its owner refuses it
