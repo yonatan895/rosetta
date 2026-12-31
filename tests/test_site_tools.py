@@ -863,7 +863,7 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     assert (tmp_path / "page").read_text() == page
 
 
-def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_path):
+def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_path, capsys):
     """Whoever writes a tool has nothing else to go by. What contract.py says of itself is filled in; the rest is held here."""
     guide = site_tools.guide()
     assert "<<" not in guide and len(guide.splitlines()) <= 250
@@ -892,12 +892,18 @@ def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_p
     assert len(quoted) > 8
     assert [one for one in quoted if not any(re.search(".*".join(map(re.escape, one.split("…"))), told) for told in said)] == []
 
-    # new writes it again, never through a link.
+    # new writes it again, never through a link, and leaves a file of the site's own alone.
     (tmp_path / "GUIDE.md").symlink_to(tmp_path / "elsewhere")
     assert site_tools.main(["new", "site_one", "--in", str(tmp_path)]) == 0
     assert (tmp_path / "GUIDE.md").read_text() == guide and not (tmp_path / "elsewhere").exists()
     assert site_tools.main(["check", str(tmp_path / "site_one")]) == 0  # the folder of a tool stands for its project
     assert "A user would ask:" in (tmp_path / site_tools.PAGE).read_text()
+    (tmp_path / "GUIDE.md").write_text("# Our house rules\n")
+    capsys.readouterr()
+    assert site_tools.main(["new", "site_two", "--in", str(tmp_path)]) == 0
+    assert (tmp_path / "GUIDE.md").read_text() == "# Our house rules\n" and "so it stays as it is. To have the guide" in capsys.readouterr().out
+    (tmp_path / "GUIDE.md").write_text(guide.split("\n")[0] + "\nof an earlier release\n")
+    assert site_tools.main(["new", "site_three", "--in", str(tmp_path)]) == 0 and (tmp_path / "GUIDE.md").read_text() == guide
 
 
 def test_judging_ends_in_time_and_names_the_cases_that_it_did_not_reach(monkeypatch):

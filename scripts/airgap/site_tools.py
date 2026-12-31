@@ -148,11 +148,16 @@ def new(name: str, project: Path) -> int:
     for file, text in zip(contract.FILES, (  # noqa: B905  (Python 3.9 hosts)
             TOOL_YAML.format(contract=contract.CONTRACT, name=name), TOOL_PY.format(guide=GUIDE), CASES_YAML)):
         (folder / file).write_text(text, encoding="utf-8")
-    # Again at each call, so that it is the one of this release. What stands in its place is replaced, also a link.
+    # Again at each call, so that it is the one of this release. A link is replaced and not followed; a file of the site's own stays.
+    text, place = guide(), project / GUIDE
+    if place.exists() and not (place.is_file() and place.read_bytes().startswith(text.split("\n")[0].encode())):
+        print(f"{folder}: change the three files, then run check. {place} is not the guide of these tools, so it stays as it is. "
+              "To have the guide, give that file another name and run new again, with another NAME")
+        return 0
     begun = project / f".{GUIDE}.{os.getpid()}"
-    begun.write_text(guide(), encoding="utf-8")
-    os.replace(begun, project / GUIDE)
-    print(f"{folder}: read {project / GUIDE}, change the three files, then run check")
+    begun.write_text(text, encoding="utf-8")
+    os.replace(begun, place)
+    print(f"{folder}: read {place}, change the three files, then run check")
     return 0
 
 
