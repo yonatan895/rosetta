@@ -164,7 +164,7 @@ and z/OSMF. If a new Python breaks a tool, its cases show it at `deploy`.
 **Kinds:** `identifier`, `mvs_name`, `mvs_dataset`, `enum`, `integer` as in Splunk templates, and `mvs_member` (`A.B.JCL(X1)`), `job_id`, `job_name`, `text` (1 to 64 printable characters), `system`,
 `uss_path` (`/etc/profile`), `gitlab_project` (`group/project`), `gitlab_path` (`jcl/PAY.jcl`).
 
-`tool.py`: `run(reads, …)` with the arguments by name; returns 1 to 20,000 characters. A run has 5 s of the processor, 10 s by the clock and 256 MB; over 1 s it belongs to the [slow ones](#tools-that-hang).
+`tool.py`: `run(reads, …)` with the arguments by name; returns 1 to 20,000 characters. A run has 5 s of the processor, 10 s by the clock and 192 MB; over 1 s it belongs to the [slow ones](#tools-that-hang).
 
 | `reads.` | Arguments | Fields |
 |---|---|---|

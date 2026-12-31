@@ -12,8 +12,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import statistics
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -474,6 +476,70 @@ def test_what_is_not_the_tools_fault_never_counts_against_it(tmp_path, monkeypat
                 runner.run(asked)
     assert runner.tools()["paused"] == []
     assert "reads" in runner.run(asked)
+
+    # Nor does it decide what a judging says of a tool: it is tried again, and then there is no verdict at all.
+    begin, ends = runs.subprocess.Popen, itertools.count()
+
+    def fails(*words, **given):
+        if next(ends) % 2 == 0:
+            raise OSError(12, "no memory")
+        return begin(*words, **given)
+    sent = {"folder": "site_compare", "files": [base64.b64encode(one).decode() for one in USEFUL["site_compare"]]}
+    monkeypatch.setattr(runs.time, "sleep", lambda _: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(runs.subprocess, "Popen", fails)
+        verdict = runner.judge(sent)
+    assert (verdict["passed"], verdict["receipt"].encode()) == (True, contract.receipt(verdict["digest"], "r1"))
+    monkeypatch.setattr(runs, "OUTSIDE_TRIES", 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "look", lambda files, folder: contract.read_files(files, folder))
+        patch.setattr(runs.subprocess, "Popen", fails)
+        with pytest.raises(service.Refused, match="outside"):
+            runner.judge(sent)
+
+
+def test_a_pod_says_why_it_shuts_nothing_in_and_what_it_reaches(tmp_path, monkeypatch):
+    monkeypatch.setattr(runs.platform, "machine", lambda: "aarch64")
+    assert "x86-64 alone, and this is aarch64" in service.Runner(tmp_path, "r1").tools()["why"]
+    monkeypatch.undo()
+    monkeypatch.setattr(runs, "_process", lambda *_: (_ for _ in ()).throw(runs.Stopped("outside")))
+    assert service.Runner(tmp_path, "r1").tools()["why"] == runs.NOT_TRIED  # a want of memory is no fault of the node
+    monkeypatch.setattr(service.Path, "read_text", lambda *_, **__: "search a\nnameserver\n")
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+    with service.socket.create_server(("127.0.0.1", 0)) as there:
+        monkeypatch.setenv("KUBERNETES_SERVICE_PORT", str(there.getsockname()[1]))
+        assert service.ways_out() == ["the cluster's API server"]
+    monkeypatch.setattr(service.socket, "create_connection", lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    assert service.ways_out() == []
+
+
+def test_requests_wait_for_room_before_their_body_is_read(monkeypatch):
+    monkeypatch.setattr(service, "WAIT_S", 0.05)
+    bodies = service.Bodies(10)
+    with bodies.room(6), bodies.room(4), pytest.raises(service.Refused, match="busy"), bodies.room(1):
+        pass
+    with bodies.room(10):
+        pass
+
+
+def test_the_bastion_asks_the_runner_in_its_pod_and_the_runner_ends_when_it_is_told(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    runs_it = [sys.executable, "-m", "rosetta.site_tools.service"]
+    env = {**os.environ, "PYTHONPATH": str(Path(service.__file__).parents[2]), "SITE_TOOLS_URL": f"http://127.0.0.1:{port}"}
+
+    def ask(what, body=b""):
+        return json.loads(subprocess.run([*runs_it, "ask", what], input=body, env=env, capture_output=True, check=True).stdout)
+    assert ask("tools") == {"code": "away"}
+    with subprocess.Popen([*runs_it, str(tmp_path / "not there"), "r1", str(port)], env=env, stderr=subprocess.PIPE) as runner:
+        assert b'"start"' in runner.stderr.readline()
+        for _ in range(100):
+            if (listed := ask("tools")) != {"code": "away"}:
+                break
+        assert (listed["release"], listed["walls"], listed["tools"]) == ("r1", True, [])
+        assert ask("judge", b"[]") == {"code": "invalid_request"}
+        runner.terminate()
+        assert runner.wait(5) == 0
 
 
 def _simulate(tools):

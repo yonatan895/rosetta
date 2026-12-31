@@ -16,12 +16,13 @@ import contextlib
 import importlib.util
 import json
 import os
+import platform
 import select
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,6 +35,8 @@ SECONDS: Final[Mapping[str, float]] = {"run": 10.0, "read": 30.0, "probe": 10.0}
 JUDGE_S = 120.0  # by the clock, for all cases of a tool together
 ROOM: Final[Mapping[str, int]] = {"run": 1 << 19, "read": 1 << 25, "probe": 1 << 10}
 NO_WALLS_TOLD: Final = "the filter of system calls cannot be set on this machine, so no code of a site's tool runs here"
+NOT_TRIED: Final = "the trial of the filter of system calls did not come to an end: the machine is too busy or lacks memory. It is tried again at each question"
+OUTSIDE_TRIES: Final = 3  # of a run while judging that something else than the tool ended
 STOPPED: Final[Mapping[str, str]] = {
     "time": "it did not end in time",
     "died": "its process ended without an answer: it used more memory or time than a run has, or gave itself up",
@@ -68,7 +71,9 @@ def _process(mode: str, header: Mapping[str, Any], files: Sequence[bytes], secon
     out, code = bytearray(), ""
     try:
         with contextlib.suppress(BrokenPipeError):  # it ended early: what it left says why
-            child.stdin.write(json.dumps({"mode": mode, **header}).encode() + b"\n" + b"".join(files))
+            child.stdin.write(json.dumps({"mode": mode, **header}, ensure_ascii=False).encode("utf-8", "surrogatepass") + b"\n")
+            for data in files:
+                child.stdin.write(data)
             child.stdin.close()
         while not code:
             if not select.select([child.stdout], [], [], max(0.0, until - time.monotonic()))[0]:
@@ -113,13 +118,16 @@ def _end(child: subprocess.Popen[bytes], until: float) -> tuple[int, float, bool
         time.sleep(0.001)
 
 
-def walls_hold() -> bool:
-    """Whether code can be shut in here, tried in a process that then tries to get out."""
+def walls() -> str:
+    """Why code cannot be shut in here, "" where it can, tried in a process that then tries to get out."""
+    if platform.machine() != "x86_64":
+        return f"{NO_WALLS_TOLD}: it is for x86-64 alone, and this is {platform.machine()[:20] or 'unknown'}"
     try:
-        return bool(_process("probe", {}, ()) == {"text": "the walls hold"})
-    except (NoWalls, Stopped, OSError):
-        return False
-
+        return "" if _process("probe", {}, ()) == {"text": "the walls hold"} else NO_WALLS_TOLD
+    except NoWalls:
+        return NO_WALLS_TOLD
+    except (Stopped, OSError):
+        return NOT_TRIED
 
 def look(files: Sequence[bytes], folder: str = "", seconds: float = 0.0) -> dict[str, Any]:
     """contract.read_files in a process of its own. Raises Stopped or NoWalls."""
@@ -133,11 +141,25 @@ def look(files: Sequence[bytes], folder: str = "", seconds: float = 0.0) -> dict
     return told
 
 
+def _again(act: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """act(), once more after an end that was not the tool's doing: a verdict on a tool must not hang on what else the machine did."""
+    for left in reversed(range(OUTSIDE_TRIES)):
+        try:
+            return act()
+        except Stopped as stopped:
+            if stopped.code != "outside" or not left:
+                raise
+            time.sleep(0.5)
+    raise AssertionError("unreachable")
+
+
 def read(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:
-    """The same, with an end without an answer as a problem of the files."""
+    """The same, with an end without an answer as a problem of the files. Raises Stopped where it was not theirs."""
     try:
-        return look(files, folder)
+        return _again(lambda: look(files, folder))
     except Stopped as stopped:
+        if stopped.code == "outside":
+            raise
         return {"tool": {}, "cases": [], "problems": [["the files", 0, f"they cannot be read: {stopped}. Write them simpler"]]}
 
 
@@ -188,7 +210,7 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], unti
             if left <= 0:
                 failed = f"{over} in this case. Shorten what it does"
                 break
-            outcome = run(tool_py, tool, case["arguments"], made, case["now"], min(left, SECONDS["run"]))
+            outcome = _again(lambda: run(tool_py, tool, case["arguments"], made, case["now"], min(max(0.1, until - time.monotonic()), SECONDS["run"])))
             if "reads" not in outcome:
                 break
             for name, given in outcome["reads"]:
@@ -198,6 +220,8 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], unti
                     break
                 made[key] = case["reads"][key]
     except Stopped as stopped:
+        if stopped.code == "outside":
+            raise
         failed = f"{contract.FILES[1]}: {stopped}. Shorten what it does, or ask for less"
     text = "" if failed else told(outcome)
     if not failed and "error" in outcome:
@@ -212,7 +236,8 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], unti
 
 def judge(files: Sequence[bytes], folder: str = "", found: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """A tool by its three files: {digest, tool, problems, cases, passed}. It passes when nothing is wrong and every case holds.
-    After JUDGE_S no case begins; those not reached fail and say so. `found`: what read() said of them, where that is known."""
+    After JUDGE_S no case begins; those not reached fail and say so. Raises Stopped where the machine, and not the tool, was at fault.
+    `found`: what read() said of them, where that is known."""
     until = time.monotonic() + JUDGE_S
     found = read(files, folder) if found is None else found
     cases = [] if found["problems"] else [_case(files[1], found["tool"], case, until) for case in found["cases"]]

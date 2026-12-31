@@ -203,8 +203,9 @@ def check(project: Path, base: str, compare: bool) -> int:
     if not project.is_dir():
         raise Refused(f"there is no folder {project}")
     try:
-        if not runs.walls_hold():
-            raise runs.NoWalls(runs.NO_WALLS_TOLD)
+        why = runs.walls()
+        if why:
+            raise runs.NoWalls(why)
         names = folders_of(project)
         if not names:
             raise Refused(f"{project} has no folder of a tool. Begin with: site_tools.py new site_NAME")
@@ -237,6 +238,8 @@ def check(project: Path, base: str, compare: bool) -> int:
                     pages += section(name, files, found, verdict, old)
     except runs.NoWalls as error:
         raise Refused(f"{error}. No tool was checked") from None
+    except runs.Stopped:
+        raise Refused("this machine ended the process of a tool, or could not begin it: it may lack memory. That is no fault of the tools. Run it again") from None
     except ModuleNotFoundError:
         raise Refused("this Python lacks PyYAML, which tool.yaml needs") from None
     for line in wrong:
