@@ -7,6 +7,7 @@ offered. The other rows wait for the agent and the chart."""
 import base64
 import contextlib
 import dataclasses
+import io
 import itertools
 import json
 import os
@@ -795,3 +796,203 @@ def test_a_case_says_why_it_fails():
     lacks, holds = runs.judge((form, code, json.dumps([{**case, "reads": case["reads"][:1]}, {**case, "must_not_hold": ["PGM=SIX"]}]).encode()))["cases"]
     assert holds["failed"].startswith("the text holds 'PGM=SIX'. It is: ---")
     assert lacks["failed"].startswith('the tool asks for dataset_read with {"dataset": "A.B.JCL(X2)"}, which this case does not hold.')
+
+
+# ---- deploy and status, on a namespace made up here
+
+
+class Namespace:
+    """What kubectl reaches: one ConfigMap with its version, the runner with it as its folder, and the agent beside it."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.config, self.on, self.count = folder, None, True, 0
+        self.runner = service.Runner(folder, "r1")
+        self.agent = {"reads": list(contract.READS)}
+        self.meanwhile = lambda: None  # done while the pod judges
+
+    def ask(self, what: str, body: bytes) -> dict:
+        try:
+            if what == "judge":
+                self.meanwhile()
+                return self.runner.judge(json.loads(body))
+            return self.runner.tools() if what == "tools" else {"runner": self.runner.tools(), **self.agent}
+        except service.Refused as refused:
+            return {"code": refused.code}
+
+    def write(self, config: dict) -> None:
+        self.count += 1
+        self.config = {**config, "metadata": {**config["metadata"], "resourceVersion": str(self.count)}}
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.folder.mkdir()
+        for name, text in config["data"].items():
+            (self.folder / name).write_bytes(text.encode())
+
+    def call(self, _cluster, *words, given=b"", seconds=60.0):
+        def done(out=b"", err=b""):
+            return subprocess.CompletedProcess(words, 1 if err else 0, out, err)
+        if words[0] == "get":
+            found = self.config if words[1] == "configmap" else {"kind": "Deployment"} if self.on else None
+            return done(json.dumps(found).encode() if found else b"")
+        if words[0] == "exec":
+            return done(b"  " + json.dumps(self.ask(words[-1], given)).encode())
+        config = json.loads(given)
+        there = self.config and self.config["metadata"]["resourceVersion"]
+        if (words[0] == "create") is bool(there) or config["metadata"].get("resourceVersion") != there:
+            return done(err=b"Error from server (Conflict): the object has been modified")
+        self.write(config)
+        return done()
+
+
+@pytest.fixture
+def namespace(tmp_path, monkeypatch):
+    here = Namespace(tmp_path / "live")
+    monkeypatch.setenv("NAMESPACE", "ns")
+    monkeypatch.setenv("KC", "kubectl")
+    monkeypatch.setattr(site_tools.Cluster, "call", lambda *words, **more: here.call(*words, **more))
+    monkeypatch.setattr(site_tools.time, "sleep", lambda _: pytest.fail("the pod has them at once"))
+    return here
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """The bastion's clone of the site's project, and a function that commits there, on main or on a branch that is merged."""
+    origin, here = tmp_path / "origin.git", tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(here)], check=True, capture_output=True)
+
+    def commit(tools=None, push=True) -> str:
+        if tools is not None:
+            for path in here.glob("site_*"):
+                shutil.rmtree(path)
+            _project(here, tools)
+        _git(here, "add", "-A")
+        _git(here, "commit", "-qm", "change")
+        if push:
+            _git(here, "push", "-q", "origin", "HEAD:main")
+        return subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    commit.folder = here
+    return commit
+
+
+def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wrong_with_the_rest(clone, namespace, capsys):
+    form, code, cases = USEFUL["site_compare"]
+    fails = (form.replace(b"site_compare", b"site_wrong"), code, cases.replace(b"+//S2 EXEC PGM=SIX", b"+//S2 EXEC PGM=TEN"))
+    # Files as no checkout would give them back: a line end that git changes on its way out, and letters beyond ASCII.
+    odd = code.replace(b"\n", b"\r\n") + "# של\n".encode()
+    commit = clone({"site_compare": (form, odd, cases), "site_wrong": fails, "site_total": USEFUL["site_total"]})
+    where = str(clone.folder)
+    assert site_tools.main(["deploy", commit, where]) == 2
+    assert f"git -C {where} remote set-head origin --auto" in capsys.readouterr().err  # which branch is the default one is never guessed
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    (clone.folder / "site_compare/tool.py").write_text("a change that nobody reviewed")
+
+    assert site_tools.main(["deploy", commit[:12], where]) == 1
+    out = capsys.readouterr().out
+    digest = contract.digest(form, odd)
+    assert namespace.config["data"] == {
+        "site_compare.tool.yaml": form.decode(), "site_compare.tool.py": odd.decode(), "site_compare.receipt": contract.receipt(digest, "r1").decode(),
+        "site_total.tool.yaml": USEFUL["site_total"][0].decode(), "site_total.tool.py": USEFUL["site_total"][1].decode(),
+        "site_total.receipt": contract.receipt(contract.digest(*USEFUL["site_total"][:2]), "r1").decode()}
+    assert {one["name"] for one in namespace.runner.tools()["tools"]} == {"site_compare", "site_total"}
+    assert f"  site_compare: passed, version {contract.version(digest)}\n" in out and "Live now: site_compare, site_total\n" in out
+    assert re.search(r"  site_wrong: NOT live\n    cases.yaml line 1: the text does not hold .*PGM=TEN.*PGM=SIX.*\n", out)
+    assert "The core's qualification with these tools offered: not run\n" in out
+    # Whoever may read the ConfigMap learns where, and nothing of the recorded data.
+    assert json.loads(namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"]) == [{"tool": "site_wrong", "where": "cases.yaml line 1"}]
+
+    shutil.rmtree(clone.folder / "site_total")
+    (clone.folder / "site_total").symlink_to("site_compare")
+    (clone.folder / "site_wrong/tool.py").unlink()
+    (clone.folder / "site_wrong/tool.py").symlink_to("/etc/hostname")
+    held = namespace.config
+    assert site_tools.main(["deploy", clone(), where]) == 1  # none passes: the live set stays
+    out = capsys.readouterr().out
+    assert "site_total: NOT live\n    it is a file or a link and no folder" in out and "site_wrong: NOT live\n    tool.py is missing or a link" in out
+    assert "No tool passed, so nothing was changed" in out and namespace.config is held
+
+
+def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, capsys):
+    where = str(clone.folder)
+    first = clone({"site_compare": USEFUL["site_compare"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    _git(clone.folder, "checkout", "-qb", "change")
+    inside = clone({"site_total": USEFUL["site_total"]}, push=False)
+    clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]}, push=False)
+    assert site_tools.main(["deploy", inside, where]) == 2  # not merged, not even pushed
+    _git(clone.folder, "checkout", "-q", "main")
+    _git(clone.folder, "merge", "-q", "--no-ff", "-m", "merge", "change")
+    _git(clone.folder, "push", "-q", "origin", "main")
+    assert site_tools.main(["deploy", inside, where]) == 2  # merged as a part of the change, but nobody approved it as it stands there
+    assert "was never the state of origin/main, the default branch" in capsys.readouterr().err
+    for wrong, told in (("main", "7 or more of its digits"), ("0" * 40, "fetch origin")):
+        assert site_tools.main(["deploy", wrong, where]) == 2
+        assert told in capsys.readouterr().err
+    assert namespace.config is None
+    # git may be told to show another object in the place of one; the bytes of the commit stay what they are.
+    _git(clone.folder, "replace", f"{first}:site_compare/tool.py", f"{inside}:site_total/tool.py")
+    assert site_tools.main(["deploy", first, where]) == 0
+    assert namespace.config["data"]["site_compare.tool.py"] == USEFUL["site_compare"][1].decode()
+    assert "1 newer on origin/main" in capsys.readouterr().out
+
+
+def test_a_deploy_that_breaks_off_or_meets_another_leaves_a_whole_set(clone, namespace, capsys):
+    commit = clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    ask = ["deploy", commit, str(clone.folder)]
+    theirs = {"metadata": {"name": "rag-site-tools"}, "data": {"site_theirs.tool.yaml": "x"}}
+
+    def stops():
+        raise KeyboardInterrupt
+    for meanwhile, code, told in (
+            (stops, 130, "stopped. The live set is whole"),
+            (lambda: setattr(namespace, "runner", service.Runner(namespace.folder, "r2")), 2, "the pod was replaced while it judged site_"),
+            (lambda: namespace.write(theirs), 2, "somebody else changed the tools in the meantime, and theirs stay")):
+        namespace.meanwhile = meanwhile
+        assert site_tools.main(ask) == code
+        assert told in capsys.readouterr().err
+    assert namespace.config["data"] == theirs["data"]
+    namespace.meanwhile = lambda: None
+    namespace.runner.judge = lambda _: (_ for _ in ()).throw(service.Refused(503, "outside"))
+    assert site_tools.main(ask) == 2
+    assert "site_compare got no verdict: something else than the tool ended its process in the pod" in capsys.readouterr().err
+    assert namespace.config["data"] == theirs["data"]
+
+
+def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monkeypatch, capsys):
+    def status():
+        code = site_tools.main(["status"])
+        return code, capsys.readouterr().out
+    assert status() == (0, "Live set: none\nRelease: r1\n")
+    commit = clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    assert site_tools.main(["deploy", commit, str(clone.folder)]) == 0
+    capsys.readouterr()
+    code, out = status()
+    assert code == 0 and out.startswith(f"Live set: 2 tools of commit {commit[:12]}\nRelease: r1\n  site_compare: offered, version ")
+
+    namespace.agent["reads"] = ["dataset_lines"]
+    assert "site_compare: offered to nobody, for this site's settings do not offer dataset_read" in status()[1]
+    namespace.agent = {"runner": {"code": "away"}, "reads": list(contract.READS)}
+    namespace.runner.ways_out = ["the name server"]
+    code, out = status()
+    assert code == 1 and "The agent does not reach the pod" in out and "The pod reaches the name server, though" in out
+
+    # An upgrade: the pod of the next release offers none of them, and says so to whoever deployed it, with the command.
+    namespace.runner, namespace.agent = service.Runner(namespace.folder, "r2"), {"reads": list(contract.READS)}
+    again = f"deploy {commit} DIR"
+    assert status()[1].count(f"not offered, it was judged in another release. Run: {site_tools.SELF} {again}") == 2
+    for release, config, lines in (("r2", namespace.config, 1), ("r1", namespace.config, 0), ("r2", {}, 0), ("r2", [], 0)):
+        monkeypatch.setattr("sys.stdin", type("In", (), {"buffer": io.BytesIO(json.dumps(config).encode())}))
+        assert site_tools.main(["after-a-release", release]) == 0
+        told = capsys.readouterr().out
+        assert told.count("\n") == lines and (not lines or again in told)
+
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert namespace.config["data"] == {} and "Taken away: site_compare, site_total" in capsys.readouterr().out
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert capsys.readouterr().out == "No tool of the site is live\n"
+    namespace.runner.no_walls = runs.NO_WALLS_TOLD
+    monkeypatch.setattr(runs, "walls", lambda: runs.NO_WALLS_TOLD)
+    assert "ask the platform team which seccomp profile the pod gets" in status()[1]
+    namespace.on = False
+    assert "SITE_TOOLS_ENABLED is off" in status()[1]

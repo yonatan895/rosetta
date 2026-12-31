@@ -8,7 +8,7 @@
 
 `python3 -m rosetta.site_tools.service FOLDER RELEASE [PORT]`. FOLDER holds NAME.tool.yaml, NAME.tool.py and NAME.receipt of each
 tool. This process compares and passes on the bytes of the first two and never parses them. A log line has names, sizes, times and
-codes, never an argument, a read or a text. `python3 -m rosetta.site_tools.service ask tools|judge` asks the runner of this pod, or
+codes, never an argument, a read or a text. `python3 -m rosetta.site_tools.service ask tools|judge|agent` asks the runner of this pod, or
 the one that SITE_TOOLS_URL names: the bastion runs it with exec, so the runner needs no other way in."""
 
 from __future__ import annotations
@@ -408,7 +408,7 @@ def serve(folder: Path, release: str, port: int = PORT, host: str = "0.0.0.0") -
 
 def ask(what: str, body: bytes) -> int:
     """Asks the runner and prints its answer; a judging takes up to two minutes. For whoever runs it in a pod with exec."""
-    path, seconds = {"tools": ("/v1/tools", 60.0), "judge": ("/v1/judge", runs.JUDGE_S + runs.SECONDS["read"] + 30)}[what]
+    path, seconds = ("/v1/judge", runs.JUDGE_S + runs.SECONDS["read"] + 30) if what == "judge" else ("/v1/tools", 60.0)
     url = os.environ.get("SITE_TOOLS_URL") or f"http://127.0.0.1:{PORT}"
     done = threading.Event()
 
@@ -426,6 +426,9 @@ def ask(what: str, body: bytes) -> int:
     except OSError:
         said = b'{"code": "away"}'
     done.set()
+    if what == "agent":  # in the agent's pod: also which reads its settings offer
+        from rosetta.config import Settings
+        said = json.dumps({"runner": json.loads(said), "reads": Settings().tool_research_tool_names()}).encode()
     sys.stdout.write(said.decode() + "\n")
     return 0
 
