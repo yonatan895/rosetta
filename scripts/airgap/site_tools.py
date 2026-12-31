@@ -811,6 +811,8 @@ def _asked(path: str, request: Mapping[str, Any]) -> dict[str, Any]:
             end.settimeout(10.0)
             end.connect(path)
             owner = struct.unpack("3i", end.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        except PermissionError:
+            raise Refused(f"this account may not open {path}: it has to be in the group that the author named (--group), since its last login") from None
         except OSError:
             raise Refused(f"nobody lends the right to try drafts here ({path}). A person starts it with: {SELF} author --url URL --group GROUP") from None
         with contextlib.suppress(KeyError):

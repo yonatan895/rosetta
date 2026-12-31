@@ -1248,6 +1248,12 @@ def test_an_author_is_told_what_is_in_the_way(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
     assert "at a terminal" in said()
 
+    def closed(*_):
+        raise PermissionError
+    monkeypatch.setattr(socket.socket, "connect", closed)
+    with pytest.raises(site_tools.Refused, match="in the group that the author named"):
+        site_tools._asked(str(path), {})
+
 
 def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatch, capsys):
     odd = "X שלום \N{RIGHT-TO-LEFT MARK}\x7f\x85\N{LINE SEPARATOR}\N{ZERO WIDTH NO-BREAK SPACE} \N{GRINNING FACE} \"q\" \\ : # {a}\t"
