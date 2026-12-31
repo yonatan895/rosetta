@@ -63,6 +63,8 @@ admin role is limited to the team.
   the audit tag ([ADR-0012](0012-zos-dataset-read-pilot.md)) and the signed statement of the user's groups
   ([ADR-0017](0017-tool-directed-research.md) G10). The name, the e-mail address and the tokens of a user never leave the
   Pipe, and the id leaves it only as the audit tag. One more parameter is a recorded decision.
+- **Recorded exception** (2026-12-31), only while the operator names authors of a site's tools: the Pipe asks for the request, to read whether it came with an
+  API key, and reads when that key was made, both for [drafts](0036-site-tools.md#try-a-draft-on-live-data) alone.
 - **Ratings** (2026-11-16, on where the feedback store is on): two buttons that send to the agent's `/v1/feedback`. Each
   answer then ends with a line that holds its request id, because the text of the chat is all that a button can read.
 - With a pasted image the agent makes one more model call for each image.
@@ -96,7 +98,9 @@ Route of the cluster cannot block that, because it compares the path before it i
 - Users get the repository's `/` commands and cannot make their own (2026-11-16). Commands are written only from inside
   the pod, and an admin's API key opens nothing but Functions and commands.
 - Accepted 2026-12-30, beginning with step 4 of [ADR-0036](0036-site-tools.md): an author's API key may send drafts of a site's tool as chat
-  messages, and nothing else.
+  messages, and nothing else. Open WebUI's own list of endpoints does not hold that (tried): a key also read its owner's chats and settings. So with authors
+  this nginx lets a key reach the chat address alone and writes the request itself, from one text. A key is whatever is not clearly a browser's session;
+  inside the pod the installers keep their paths.
 
 ### R3. Identity
 

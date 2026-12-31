@@ -1546,6 +1546,8 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - A tool that the site made itself ([ADR-0036](adr/0036-site-tools.md)) is offered where `SITE_TOOLS_URL` names their runner ([how to turn it on](deploy.md#site-tools)). A question has 2 calls and 12 reads of such tools, which count
   against the fixed 20 z/OS and 30 live reads alone, never against your keys or a step. A call takes at most half of the stage's time left.
+- `POST /v1/site-draft` exists only with `SITE_TOOL_AUTHOR_GROUPS` ([how](deploy.md#site-tool-drafts)). It makes one call of a tool that is not live, with the groups, limits, names and audit of a question of its author, and asks no model.
+  The draft is in no list, prompt or record. A second one at the same time gets `draft_running`, the 31st in an hour `too_many_drafts`; each pod counts alone.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - A source that failed is not asked on and on (proposed). With a limit above the default of 2, a source that timed out twice in a row is
   closed for the rest of the question, and z/OS after one refused logon; a reply that asks for it costs its step and does not end the loop. A z/OS name that neither the question, the site nor a read gave is then sent

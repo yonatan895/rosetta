@@ -5110,3 +5110,10 @@ Nothing is removed from the extension surface.
 - One run of a tool now has 192 MB instead of 256 MB. Off by default: without the key you do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 A model on site can try a tool on live data before its review
+
+- `SITE_TOOL_AUTHOR_GROUPS` names the groups whose members may lend a model their right to [try drafts](deploy.md#site-tool-drafts), with `site_tools.py author` and `try`. Unset, nobody can, and nothing changes.
+- With it an API key from outside the pod opens nothing but drafts. The deploy's installers run inside; a script of your own that uses an admin's key through the Route is refused.
+
+Nothing is removed from the extension surface.

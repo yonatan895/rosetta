@@ -1,7 +1,7 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
 - **Status:** accepted 2026-12-30 by the maintainer, with drafts sent by a personal key and a writing model that sees its author's data: "It should allow them to extend the product in useful ways, but never break the core product".
-  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 to 3 are built. It is [off by default](../deploy.md#site-tools):
+  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 to 4 are built. It is [off by default](../deploy.md#site-tools):
   without the runner's address the agent has none of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
 - **Unproven:** everything on OpenShift, a z/OS system or a real model. *Tried* means throwaway code in a locked container, with made-up reads; *on a cluster* means a local one of Kubernetes 1.33, with a scripted model.
 - **Context:** A site's models know its data. A new tool needs a release.
@@ -117,19 +117,24 @@ By `site_tools.py`:
 A model must write, try on real data and correct, with no person at each step and no key in its hands.
 
 - **Chosen: a chat message through Open WebUI, with the author's own API key.** The Route, the Pipe, its signed groups and the audit tag exist.
+- *Tried on the pinned images:* Open WebUI's own list of what a key opens is not enough. With it a key also read its owner's chats and the settings of the Pipe. So our proxy in the pod writes the request.
 - Pasted in the browser it needs no key, but a person at each step.
 - *Refused:* exec into the agent pod, which has every key; an address of the agent, a new way in; a caller class of the gateways, whose agents get [no users' data](0011-gateway-caller-classes.md).
 
-1. The operator lists the groups of authors; unset, nobody. In Open WebUI an admin lets them make API keys, and the chart opens `/api/chat/completions` to keys.
+1. The operator lists the groups of authors; unset, nobody, and nothing of this is rendered. In Open WebUI an admin lets them make API keys.
 2. The author signs in, makes a key and gives it to `site_tools.py author`, which keeps it in memory and serves a socket. The model, under another account, has only the socket.
-3. The message is `/try`, the arguments and the two files. **From a key the Pipe takes nothing else,** and only for 8 hours after it was made, since groups are read at sign-in.
-4. The agent checks the signed groups and treats the draft as a question of its author with one call of a tool: same pod, walls, sources, limits, names and audit. No model is asked. An author has one draft at a time, 30 an hour.
+3. A draft, the arguments and the two files, is one text. **Three locks** stand before it. The *proxy* counts as a key whatever is not clearly a browser's session, lets a key reach the chat address alone,
+   takes one text of letters, digits, `_` and `-`, and writes the chat request around it. The *Pipe* takes from a key only `/try`, for 8 hours after the key was made; where Open WebUI does not say that a request came with a key, or
+   when that was made, there is no draft and nothing else changes. The *agent* checks the signed groups.
+4. The agent treats the draft as a question of its author with one call of a tool: same pod, walls, sources, limits, names and audit. No model is asked. An author has one draft at a time, 30 an hour.
 
-**A leaked key** opens for at most 8 hours what its author may read through the contract, 12 reads a draft, under the author's name in the audit. It can use up their refused names and add messages to their chats. It asks no
-model, reads no chat, makes no key, puts nothing live. Out of the group in Open WebUI, it ends at the next request.
+**A leaked key** opens for at most 8 hours what its author may read through the contract, 12 reads a draft, under the author's name in the audit. It can use up their refused names. It asks no
+model, reads or writes no chat, makes no key, puts nothing live. Out of the group in Open WebUI, it ends at the next request.
 
-**This changes** [ADR-0007](0007-open-webui-docs-front-end.md) E1: a key opens only what the installers need. The model sees what its author reads, on the coding agents' machine too, which changes
-[ADR-0011](0011-gateway-caller-classes.md). That the Pipe can tell a key and its age was read in Open WebUI's source, not tried.
+**Groups can be 16 hours old:** they are read at sign-in, and a key can be made at the end of a session of 8 hours. The time of the sign-in cannot be counted from: Open WebUI deletes its row when the provider does not renew a token.
+
+**This changes** [ADR-0007](0007-open-webui-docs-front-end.md) E1, the proxy, and V2, what the Pipe may ask. The model sees what its author reads, on the coding agents' machine too, which changes
+[ADR-0011](0011-gateway-caller-classes.md). Not tried: a cluster's Route, a real sign-in provider.
 
 ## Reads beside data sets and jobs
 

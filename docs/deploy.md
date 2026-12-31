@@ -2102,6 +2102,21 @@ can stop the agent; nor a release, where the quota has [room for it](#site-tools
 The two commands need `kubectl` or `oc` with the rights to run `exec` in pods and to write ConfigMaps, and the namespace from `NAMESPACE` or the operator file. Whoever has these rights can also
 change the live tools without a review, so give them to nobody for this alone. `SITE_TOOL_GROUPS` keeps the tools to some [groups](#tool-groups).
 
+<a id="site-tool-drafts"></a>
+**Drafts on live data.** A model can try a tool before its review, with the rights of a person, the author, who lends them for at most 8 hours. **The model then sees what that person may read,** on the machine it
+works on. Off until you name authors.
+
+1. Set `SITE_TOOL_AUTHOR_GROUPS='CORP\tool-authors'` ([names](#user-group-names)), validate and deploy. The [signed group statement](#tool-groups) is needed.
+2. In Open WebUI an admin gives this group, and no other, the permission for API keys (Admin Panel, Users, Groups).
+3. The author makes a key (Settings, Account) and runs this at a terminal on the machine of the model. GROUP is the group of the model's account there. The key is typed, stays in memory and is shown nowhere:
+
+   ```sh
+   python3 scripts/airgap/site_tools.py author --url https://OPENWEBUI_HOST --group GROUP
+   ```
+4. The model runs `python3 scripts/airgap/site_tools.py try FOLDER NAME=VALUE`. It prints the text and writes the reads as a case into `cases.yaml`. That file then holds data of the site.
+
+An author has one draft at a time and 30 an hour for each agent pod. The audit has each read under the author's name. A new key, or none, ends the old one at once.
+
 | `status` says | What to do |
 |---|---|
 | The filter of system calls cannot be set | The pod needs a node with x86-64 and the seccomp profile `RuntimeDefault`, which `restricted-v2` gives. Ask the platform team which profile it gets |
@@ -2439,7 +2454,8 @@ and the Pipe's installation to find a path that the pages newly need.
 Such a key works only on `/api/v1/functions` and `/api/v1/prompts`, with a [menu of models](#model-menu) also on
 `/api/v1/models`, and users cannot create one. You may delete
 it after an install, but put one back before each upgrade: without it the old Pipe and prompts stay, and the
-deploy says so.
+deploy says so. While [authors of site tools](#site-tool-drafts) are named, it works only inside the pod, where the installers
+run; a script of your own that sends it through the Route gets 403.
 
 <a id="owui-shared-prompts"></a>
 **Shared prompts** are the `/` commands of the chat, up to 50, in `charts/rosetta/files/openwebui/prompts.json`:
@@ -2471,6 +2487,7 @@ One key for each source names the Open WebUI groups whose members may use it:
 A key holds up to 8 [group names](#user-group-names), separated by commas:
 `SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Unset, it permits nobody. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`)
 may be wider: the others are answered from the manuals. `SITE_TOOL_GROUPS` is another kind of key: it only narrows who gets the [tools that the site wrote](#site-tools).
+`SITE_TOOL_AUTHOR_GROUPS` names who may [try a draft](#site-tool-drafts) of one.
 Unset, everybody has them who may use every source that the tool reads.
 
 - *Admins:* every value of `OPENWEBUI_OIDC_ADMIN_ROLES` must be in the key of each source that is on, also when
