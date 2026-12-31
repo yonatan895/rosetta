@@ -234,27 +234,13 @@ def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
     return [line for word, names in (("  NEW:", more), ("  GONE:", less)) if names for line in fact(word, ", ".join(names))]
 
 
-def unseen(tool: Mapping[str, Any], cases: Sequence[Mapping[str, Any]]) -> list[str]:
-    """What no case shows of each kind of read: one that is cut, one that failed, one without a row. A remark, never a refusal.
-    A read in parts is one read, and cut only when its last part is."""
-    out = []
-    for name in tool["reads"]:
-        its, had = contract.READS[name], set()
-        for case in cases:
-            reads: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
-            for key, answer in case["reads"].items():
-                asked, given = json.loads(key)
-                if asked == name:
-                    at = given.pop("from_line", 0) or given.pop("start", 0)
-                    reads.setdefault(json.dumps(given, sort_keys=True), []).append((at, answer))
-            for parts in reads.values():
-                answers = [answer for _, answer in sorted(parts, key=lambda part: part[0])]
-                if not all(answer["ok"] for answer in answers):
-                    had.add("a failed")
-                    continue
-                had |= ({"a cut"} if not answers[-1]["whole"] else set()) | ({"an empty"} if not any(answer[its.content] for answer in answers) else set())
-        none = [one for one in ("a cut", "a failed", "an empty") if one not in had and not (one == "an empty" and its.never_empty)]
-        out += [f"No case has {contract.listed(none, 'or')} {name}: what the tool then says was never seen."] if none else []
+def halved(tool_py: bytes, found: Mapping[str, Any]) -> list[str]:
+    """What the tool says when half of a read is held back, for each kind of read. A person judges it: no code can."""
+    out: list[str] = []
+    for name, held, text in runs.when_half_is_held_back(tool_py, found):
+        lines = [part for line in text.split("\n") for part in textwrap.wrap(line, WIDTH, break_on_hyphens=False) or [""]]
+        out += ["", f"**Here half of what {name} gives was held back. Does this text say anything that it cannot know?**", *block([held]), "Its text:", *block(shortened("\n".join(lines)))] if held else [
+            "", f"No half of {name} can be held back: " + ("it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows.")]
     return out
 
 
@@ -280,7 +266,7 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
         *fact("reads:", ", ".join(tool["reads"])), *(_differs(was["tool"]["reads"], tool["reads"]) if changed else []),
         *fact("takes:", ", ".join(signed) or "nothing"), *(_differs(had, signed) if changed else [])]),
         f"Its tool.py has {size}. Its {len(cases)} cases all passed."]
-    out += [line for one in unseen(tool, found["cases"]) for line in ("", f"**{one}**")]
+    out += halved(files[1], found)
     out += ["", f"**{gone} of the earlier cases are gone or ask for something else.**"] if gone else []
     out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["", "When no read succeeds, the contract ends it.", ""]
     for number, case in enumerate(cases, 1):
@@ -318,7 +304,6 @@ def check(project: Path, base: str, compare: bool) -> int:
         wrong: list[str] = []
         pages: list[str] = []
         same: list[str] = []
-        remarks: list[str] = []
         if len(names) > contract.TOOLS_MAX:
             wrong.append(f"{len(names)} tools; a site has at most {contract.TOOLS_MAX}. Take some out or join them")
         for name in names:
@@ -340,7 +325,6 @@ def check(project: Path, base: str, compare: bool) -> int:
                     same.append(name)
                 else:
                     pages += section(name, files, found, verdict, old)
-                    remarks += [f"{name}: {one}" for one in unseen(found["tool"], found["cases"])]
     except runs.NoWalls as error:
         raise Refused(f"{error}. No tool was checked") from None
     except runs.Stopped:
@@ -368,7 +352,7 @@ def check(project: Path, base: str, compare: bool) -> int:
             return 1
     else:
         path.write_text(page, encoding="utf-8")
-    print("\n".join([f"{len(names)} tools, all cases passed" + ("" if compare else f"; {path} is written"), *remarks]))
+    print(f"{len(names)} tools, all cases passed" + ("" if compare else f"; {path} is written"))
     return 0
 
 

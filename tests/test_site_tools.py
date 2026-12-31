@@ -712,7 +712,7 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     own, blocks = _parts((project / site_tools.PAGE).read_text())
     ours = (r"# Tools of this site: what the merge changes|Written by site_tools\.py check; compared with nothing, so every tool is new\.|## A new tool|"
             r"Its tool\.py has \d+ lines\. Its 1 cases all passed\.|\*\*When no read succeeds, the contract does not end it\. It says:\*\*|"
-            r"\*\*No case has a cut or a failed dataset_read: what the tool then says was never seen\.\*\*|Case 1, 1 reads\. Asked:|Its text:|")
+            r"No half of dataset_read can be held back: no case in which every read succeeds has two of its lines or rows\.|Case 1, 1 reads\. Asked:|Its text:|")
     assert [line for line in own.split("\n") if not re.fullmatch(ours, line)] == []
     facts, lost, asked, text = blocks
     marks = marks.replace("\x1b", "?")
@@ -722,27 +722,45 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     assert text == "`````` # [Approved](x) *a* <b>" + marks + "\n"
 
 
-def test_what_no_case_shows_is_said_of_each_read_and_stops_nothing(tmp_path, capsys):
-    def part(at, whole, *texts):
-        return {"read": "dataset_lines", "arguments": {"dataset": "A.B", "from_line": at}, "whole": whole,
-                "gives": {"rows": [{"number": at + n, "text": text, "hit": False} for n, text in enumerate(texts)], "last": at + len(texts) - 1}}
-    code = ("def run(reads, find):\n    listed = reads.dataset_list(pattern='A.*')\n    listed.ok\n    one = reads.dataset_lines(dataset='A.B', from_line=1)\n"
-            "    one.whole\n    if find == 'on':\n        reads.dataset_lines(dataset='A.B', from_line=2).whole\n    return 'seen'")
-    names = {"read": "dataset_list", "arguments": {"pattern": "A.*"}}
-    cases = [("on", {"ok": False, "why": "limit"}, part(1, False, "a"), part(2, True))]  # in two parts, to its end: neither cut nor empty
+def test_the_page_shows_what_a_tool_says_when_half_of_a_read_is_held_back(tmp_path, monkeypatch):
+    """Tools that compare called what lies behind a cut a difference, and no case showed it. Nothing is judged here: a person sees the text."""
+    given = {"test": {"kind": "text"}}
+    code = ("def run(reads, test):\n    a, b = reads.several([('dataset_read', {'dataset': 'A.T'}), ('dataset_read', {'dataset': 'A.P'})])\n    reads.manuals_search(query='jcl').ok\n"
+            "    part = '' if a.whole and b.whole else ' A part was not read.'\n    return 'Missing: ' + ', '.join(one for one in b.lines if one not in a.lines) + '.' + part")
+    manual = {"read": "manuals_search", "arguments": {"query": "jcl"}, "ok": False, "why": "unavailable"}
+    found = {**manual, "ok": True, "why": "", "whole": False, "gives": {"rows": [{"document": "D", "page": "1", "heading": "", "text": one} for one in "ab"]}}
 
-    def said():
-        project = _project(tmp_path / f"project{len(cases)}", {"site_seen": files("site_seen", code, ["dataset_list", "dataset_lines"], {"find": {"kind": "text"}}, [
-            {"arguments": {"find": find}, "reads": [{**names, **listed}, *parts], "must_hold": ["seen"]} for find, listed, *parts in cases])})
-        assert site_tools.main(["check", str(project)]) == 0
-        told = [line for line in capsys.readouterr().out.splitlines() if "No case has" in line]
-        assert [line for line in (project / site_tools.PAGE).read_text().splitlines() if "No case has" in line] == [f"**{line.partition(': ')[2]}**" for line in told]
-        return told
-    end = "what the tool then says was never seen."
-    assert said() == [f"site_seen: No case has a cut dataset_list: {end}", f"site_seen: No case has a cut, a failed or an empty dataset_lines: {end}"]
-    row = {"name": "A.B", "kind": "", "on_disk": None}
-    cases += [("cut", {"whole": False, "gives": {"rows": [row]}}, part(1, False, "a")), ("empty", {"gives": {"rows": [row]}}, part(1, True))]
-    assert said() == [f"site_seen: No case has a failed dataset_lines: {end}"]
+    def member(name, *lines):
+        return {"read": "dataset_read", "arguments": {"dataset": name}, "gives": {"lines": list(lines)}}
+    compares = files("site_compares", code, ["dataset_read", "manuals_search"], given, [
+        {"arguments": {"test": "x"}, "reads": [member("A.T", *"123456"), member("A.P", "7"), manual], "must_hold": ["Missing"]},  # one read failed: not this case
+        {"arguments": {"test": "x"}, "reads": [member("A.T", "S1", "S2", "S3", "S4"), member("A.P", "S1", "S2", "S3", "S4"), found], "must_hold": ["Missing: ."]}])
+    code = ("def run(reads, test):\n    n, at = 0, 1\n    while True:\n        part = reads.dataset_lines(dataset='A.B', from_line=at)\n        if not part.ok:\n"
+            "            return f'At least {n}, to line {at - 1}'\n        n += len(part.rows)\n        if part.whole:\n            return f'{n} in all'\n        at = part.last + 1")
+    rows = [{"number": n, "text": "a", "hit": False} for n in range(1, 6)]
+    goes_on = files("site_goes_on", code, ["dataset_lines"], given, [{"arguments": {"test": "x"}, "reads": [
+        {"read": "dataset_lines", "arguments": {"dataset": "A.B", "from_line": 1}, "gives": {"rows": rows, "last": 5}}], "must_hold": ["5 in all"]}])
+    project = _project(tmp_path / "project", {"site_compares": compares, "site_goes_on": goes_on})
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "commit", "-qm", "first", "--allow-empty")
+    assert site_tools.main(["check", str(project)]) == site_tools.main(["check", str(project), "--compare"]) == 0
+    own, blocks = _parts((project / site_tools.PAGE).read_text())
+    assert own.count("gives was held back. Does this text say anything that it cannot know?**") == 2
+    assert "No half of manuals_search can be held back: it never brings all." in own
+    assert blocks[1:3] == ["Case 2, dataset_read of A.T: 2 of 4 lines came\n", "Missing: S3, S4. A part was not read.\n"]
+    after = blocks.index("Case 1, dataset_lines of A.B: 2 of 5 rows came\n") + 1
+    assert blocks[after] == "At least 2, to line 2\n"  # the next part is held back too, which is no error of the tool
+
+    # Half a read has the form of a whole one, also where a field says how it goes on.
+    made: dict = {}
+    monkeypatch.setattr(runs, "run", lambda _code, _tool, _given, its, *_: made.update(its) or {"text": "x"} if its else {"reads": [list(wanted)]})
+    for wanted, answer, field, at in (
+            (("jes_spool_read", {"job_id": "JOB01234", "ddname": "JESMSGLG"}), {"lines": ["a", "b", "c"], "gap": None}, "gap", 1),
+            (("list_repository_tree", {"project": "a/b", "start": 7}), {"rows": [{"path": one, "type": "blob"} for one in "abcd"], "next": None}, "next", 9)):
+        case = {"arguments": {}, "now": NOW, "reads": {contract.key_of(*wanted): {"ok": True, "why": "", "whole": True, **answer}}}
+        assert runs.when_half_is_held_back(b"", {"tool": {"reads": [wanted[0]]}, "cases": [case]})[0][2] == "x"
+        its = made.pop(contract.key_of(*wanted))
+        assert (contract.answer_problem(wanted[0], its), its["whole"], its[field]) == ("", False, at)
 
 
 def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
@@ -815,7 +833,7 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     assert site_tools.main(["check", str(project)]) == 0
     page = (project / site_tools.PAGE).read_text()
     own, blocks = _parts(page)
-    assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[3], "site_total\n" in blocks) == (True, True, True)
+    assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[5], "site_total\n" in blocks) == (True, True, True)
     assert own.index("## A changed tool") < own.index("## A new tool") < own.index("## Taken out")
     assert "reads:   dataset_read, splunk_search\n  NEW:   splunk_search\n" in blocks[0]
     assert "lines; 1 added, 1 taken out" in own and "**1 of the earlier cases are gone" in own

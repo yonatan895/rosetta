@@ -36,7 +36,7 @@ Run the commands in the folder of the release. DIR is the site's GitLab project,
 4. `try` adds the call to `cases.yaml` as a case. **Its `must_hold` is what the tool SAID, not what is right.** `check` then passes also for a wrong tool. So work the
    answer out from the reads in that case, without the tool. Is the tool wrong, correct it. Then write into `must_hold` the few words that decide, as
    they have to be. Take secrets out. If the reads are very long, delete the case and write a short one by hand with a few of its lines.
-5. Add the cases of part 6. `check` again.
+5. Add the cases of part 6. `check` again. Then read in `review.md` what the tool says when half of a read is held back: is it still true?
 6. Commit the folder and `review.md`, which `check` wrote. Open a merge request. A person reviews it, and a person puts it live.
 
 ## 3. tool.yaml

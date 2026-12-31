@@ -257,3 +257,43 @@ def when_nothing_is_read(tool_py: bytes, found: Mapping[str, Any]) -> str:
             made.update({contract.key_of(*one): {"ok": False, "why": "unavailable", "whole": False} for one in outcome["reads"]})
     except Stopped as stopped:
         return str(stopped)
+
+
+def when_half_is_held_back(tool_py: bytes, found: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """For each kind of read (its name, what was held back, what the tool then says); "" twice where no case can show it.
+    Of the longest read of that kind only the first half comes, cut; the other reads of its case are as they were. What the tool then
+    asks for besides, such as the next part, is held back too. So a person sees whether it speaks of what it did not get."""
+    out, until = [], time.monotonic() + JUDGE_S
+    for name in found["tool"]["reads"]:
+        its = contract.READS[name]
+        fit = [(all(one["whole"] for one in case["reads"].values()), len(answer[its.content]), -number, key)
+               for number, case in enumerate(found["cases"], 1) if all(one["ok"] for one in case["reads"].values())
+               for key, answer in case["reads"].items() if json.loads(key)[0] == name and len(answer[its.content]) > 1]
+        if its.never_whole or not fit:
+            out.append((name, "", ""))
+            continue
+        _, size, number, key = max(fit, key=lambda one: one[:3])  # of equal ones the first
+        case, given, half = found["cases"][-number - 1], json.loads(key)[1], size // 2
+        answer = {**case["reads"][key], "whole": False}
+        answer[its.content] = answer[its.content][:half]
+        if "last" in its.others:
+            answer["last"] = answer[its.content][-1]["number"]
+        if "next" in its.others:
+            answer["next"] = given.get("start", 0) + half
+        if "gap" in its.others:
+            answer["gap"] = half
+        there = {**case["reads"], key: answer}
+        made: dict[str, Any] = {}
+        try:
+            while True:
+                outcome = _again(lambda: run(tool_py, found["tool"], case["arguments"], made, case["now"], min(max(0.1, until - time.monotonic()), SECONDS["run"])))  # noqa: B023  (called at once)
+                if "reads" not in outcome:
+                    text = told(outcome)
+                    break
+                made.update({one: there.get(one, {"ok": False, "why": "limit", "whole": False}) for one in (contract.key_of(*asked) for asked in outcome["reads"])})
+        except Stopped as stopped:
+            if stopped.code == "outside":
+                raise
+            text = str(stopped)
+        out.append((name, f"Case {-number}, {contract.target_of(name, given)}: {half} of {size} {its.content} came", text))
+    return out
