@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from rosetta.ports import ChatMessage, Tokenizer
@@ -34,12 +34,13 @@ SHORTER_COUNTS_S: Final = 2.0
 @dataclass(frozen=True)
 class Chosen:
     """The prompt a step sends, and per tool of `Forms` which of its forms stands in it (0 the
-    usual one, None the tool is not offered in this step). `write` is the place of the prompt taken
-    among the `writes` of `choose`."""
+    usual one, None the tool is not offered in this step), and those lines. `write` is the place of the
+    prompt taken among the `writes` of `choose`."""
 
     messages: list[ChatMessage]
     forms: Mapping[str, int | None]
     write: int = 0
+    lines: Mapping[str, str] = field(default_factory=dict)
 
 
 class ToolLines:
@@ -66,9 +67,24 @@ class ToolLines:
             at = await self._longest(write, forms, rungs, others=out + 1 < len(tools))
             messages = None if at is None else write(_lines(forms, rungs[at]))
             if at is not None and messages is not None:
-                return Chosen(messages, rungs[at], last)
+                return Chosen(messages, rungs[at], last, _lines(forms, rungs[at]))
         found = await self._counted(write, forms, dict.fromkeys(forms)) if forms else None
         return found and replace(found, write=last)
+
+    async def beside(self, chosen: Chosen, tool: str, lines: Forms, write: Write) -> Chosen:
+        """The prompt chosen for the other tools with the longest of these lines that fits beside it, without them where none does.
+        So a tool that comes last changes nothing of the prompt that there would be without it."""
+        def holds(at: int, counter: Tokenizer | None) -> bool:
+            messages = write({**chosen.lines, tool: lines[at]()})
+            return messages is not None and self._fits(messages, counter)
+
+        for at in range(len(lines)):
+            held = await self._in_time(holds, at)
+            if await asyncio.to_thread(holds, at, None) if held is None else held:
+                messages = write({**chosen.lines, tool: lines[at]()})
+                assert messages is not None
+                return replace(chosen, messages=messages, forms={**chosen.forms, tool: at})
+        return chosen
 
     async def _longest(self, write: Write, forms: Mapping[str, Forms], rungs: Sequence[Mapping[str, int | None]],
                        others: bool) -> int | None:
@@ -122,7 +138,7 @@ class ToolLines:
         messages = write(_lines(forms, form))
         if messages is None or not await asyncio.to_thread(self._fits, messages, self._tokenizer):
             return None
-        return Chosen(messages, form)
+        return Chosen(messages, form, lines=_lines(forms, form))
 
 
 def _lines(forms: Mapping[str, Forms], form: Mapping[str, int | None]) -> dict[str, str]:

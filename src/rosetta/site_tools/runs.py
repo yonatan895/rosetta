@@ -141,7 +141,7 @@ def read(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:
         return {"tool": {}, "cases": [], "problems": [["the files", 0, f"they cannot be read: {stopped}. Write them simpler"]]}
 
 
-def _checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict[str, Any]:
+def checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict[str, Any]:
     """The answer when it has a form of the contract. The code could have written it itself, so its own checks do not count here."""
     try:
         json.dumps(out, ensure_ascii=False).encode()  # half a character would break whoever writes the text on
@@ -167,7 +167,7 @@ def _checked(out: Any, declared: Sequence[str], made: Mapping[str, Any]) -> dict
 def run(tool_py: bytes, tool: Mapping[str, Any], arguments: Mapping[str, Any], made: Mapping[str, Any], now: str, seconds: float = 0.0) -> dict[str, Any]:
     """One run of a tool with the reads made so far (by contract.key_of). Raises Stopped or NoWalls."""
     out = _process("run", {"arguments": arguments, "made": made, "now": now, "reads": tool["reads"]}, (tool_py,), seconds)
-    return _checked(out, tool["reads"], made)
+    return checked(out, tool["reads"], made)
 
 
 def told(outcome: Mapping[str, Any]) -> str:

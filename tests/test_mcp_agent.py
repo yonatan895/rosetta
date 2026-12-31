@@ -509,6 +509,23 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     assert [json.loads(line[line.index("{"):]).get("late") for line in lines if '"tools"' in line] == late
 
 
+@pytest.mark.parametrize("runner", ["off", "away", "hangs"])
+def test_the_start_waits_for_no_answer_of_the_runner_of_the_sites_tools(monkeypatch, capsys, runner) -> None:
+    """ADR-0036: without its address nothing of it is there, and nothing that it does keeps the agent from its start or its end."""
+    import socket
+
+    from rosetta.agent import app as app_mod
+
+    with socket.create_server(("127.0.0.1", 0)) as hanging:  # takes a connection and says nothing
+        url = {"off": {}, "away": {"SITE_TOOLS_URL": "http://127.0.0.1:9"},
+               "hangs": {"SITE_TOOLS_URL": f"http://127.0.0.1:{hanging.getsockname()[1]}"}}[runner]
+        begun = time.monotonic()
+        found, _, log = _started(monkeypatch, capsys, lambda self: ["dataset_read"], **_RESEARCH, **url)
+    assert found == ("dataset_read",) and time.monotonic() - begun < 5
+    assert (app_mod.site_runner is None) is (runner == "off")
+    assert [json.loads(line[line.index("{"):]).get("fault") for line in log if '"site_tools"' in line] == (["away"] if runner == "away" else [])
+
+
 @contextlib.contextmanager
 def _served(app, port: int):
     """`app` behind a real port, for as long as this is open."""

@@ -423,6 +423,7 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
            "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
            "ZOWE_MCP_AUTH_TOKEN": canary, "ZOWE_MCP_PROGRAM_READER": "true", "ZOWE_MCP_JAVA_READER": "true",
            "ZOWE_MCP_PROGRAM_MAP": "true", "ZOS_SYSTEMS": json.dumps(systems), "FEEDBACK_ENABLED": "true",
+           "SITE_TOOLS_URL": f"http://{canary.lower()}.invalid",
            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://{canary}.invalid:4317",
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
            "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
@@ -438,7 +439,7 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
     with tq.started_agent(pod, ("dataset_read", "splunk_search"), llm=model,
                           tokenizer=_FALLBACK) as agent:
         assert canary not in json.dumps(dict(os.environ))
-        assert agent.app.feedback is None and agent.app.zowe_mcp is agent.zos
+        assert agent.app.feedback is None and agent.app.zowe_mcp is agent.zos and agent.app.site_runner is None
         assert agent.app.splunk_gateway is agent.splunk
         url, secret = agent.splunk.bound or ("", "")
         assert url == "http://qualification-splunk.invalid" and canary not in secret
@@ -608,6 +609,7 @@ def test_the_ledger_counts_the_lines_of_every_declared_source(monkeypatch):
     from rosetta.agent.answer_tools import SOURCE_TOOLS
     from rosetta.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER
     from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
+    from rosetta.agent.site_tool import MARKER
     from rosetta.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
 
     monkeypatch.setattr(tq, "LEDGER_MARKS", MappingProxyType(
@@ -621,7 +623,7 @@ def test_the_ledger_counts_the_lines_of_every_declared_source(monkeypatch):
     monkeypatch.undo()
     assert set(tq.LEDGER_MARKS) == set(SOURCE_TOOLS.values()) - {"manuals"}
     assert dict(tq.LEDGER_MARKS) == {"zos": ZOS_OBSERVATION_MARKER, "splunk": SPLUNK_OBSERVATION_MARKER,
-                                     "gitlab": GITLAB_OBSERVATION_MARKER}
+                                     "gitlab": GITLAB_OBSERVATION_MARKER, "site": MARKER}
 
 
 def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agent_at_a_gateway():

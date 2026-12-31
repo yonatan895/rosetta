@@ -192,7 +192,9 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
-from rosetta.agent.source_result import SourceRead, utc_now
+from rosetta.agent.site_calls import SiteTools
+from rosetta.agent.site_runner import SiteRunner
+from rosetta.agent.source_result import MadeFor, SourceRead, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.splunk_tool import (
     SplunkOffer,
@@ -325,6 +327,8 @@ live_facts: dict[str, Any] | None = None
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
 # per step.
 tool_reads_in_flight: InFlight | None = None
+# The tools that the site made itself (ADR-0036); None without the key.
+site_runner: SiteRunner | None = None
 # Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
 # its key. Without one no request has groups.
 group_statements: GroupStatements = GroupStatements(None)
@@ -1504,9 +1508,10 @@ async def _attach_tool_research(
             return owner.took_complete(await live_reads.read_live(
                 settings, clients, asked, tag,
                 said=said or ("\n".join(core_input.searched_texts),), request_id=request.state.request_id, step=step, timeout_s=timeout_s,
-                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None, complete=start is None), str(asked.sent.get(COMPLETE, "")))
+                max_chars=PLAN_OBSERVATION_CHARS, investigation=start is not None,
+                complete=start is None and asked.made_for is None), str(asked.sent.get(COMPLETE, "")))
 
-    async def search(query: str, step: int) -> RetrievalResult:
+    async def search(query: str, step: int, made_for: MadeFor | None = None) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
         request's product and version, the server's limits, nothing from the model but the
         text. A failure is the loop's to state: the turn goes on (ADR-0017 F6), so it leaves the
@@ -1527,7 +1532,7 @@ async def _attach_tool_research(
                                      error=error_type(exc)))
             raise
         finally:
-            audit_call(request.state.request_id, tag, "manuals", "manuals_search", step=step, degraded=degraded)
+            audit_call(request.state.request_id, tag, "manuals", "manuals_search", step=step, degraded=degraded, made_for=made_for)
 
     if start is not None:
         ledger, core_input.report = await run_investigation(
@@ -1570,6 +1575,7 @@ async def _attach_tool_research(
             goes_on_names=rest_names,
             said=said,
             systems=systems,
+            site=None if site_runner is None else SiteTools(site_runner.tools, site_runner.run),
         )
     # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
     # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
@@ -1930,7 +1936,7 @@ async def _check_count_sources(models: Sequence[ServedModel]) -> None:
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global splunk_gateway, gitlab_gateway
-    global tool_reads_in_flight
+    global tool_reads_in_flight, site_runner
     global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
     global other_models, model_discovery, model_admission, answer_levels, answer_menu
@@ -2021,6 +2027,9 @@ async def lifespan(_app: FastAPI):
         splunk_gateway, gitlab_gateway = clients.splunk, clients.gitlab
         await owned.enter_async_context(live_reads.live_tools(settings, clients, _offer_tools))
         tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
+        site_runner = SiteRunner(settings.site_tools_url) if settings.site_tools_url else None
+        if site_runner is not None:  # nothing waits for its list
+            owned.push_async_callback(_stop_task, asyncio.create_task(site_runner.keep()))
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.

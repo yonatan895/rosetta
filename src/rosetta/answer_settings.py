@@ -119,7 +119,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
     "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
-    "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
+    "tool_research_gitlab_secret", "site_tools_url", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "goals_url", "goals_token", "goals_store_path", "goals_search_url", "goals_keep_reads", "goals_model", "llm_goal_window_tokens", "llm_goal_compact_at_tokens", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
     "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
     # Whose key pays for a turn's model calls: the same model answers, or the turn is refused.

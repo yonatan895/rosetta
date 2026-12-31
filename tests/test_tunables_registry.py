@@ -955,7 +955,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader", "zowe_mcp_java_reader", "zowe_mcp_program_map", "zowe_mcp_program_c", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
-        "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
+        "tool_research_gitlab_url", "site_tools_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
         "llm_levels", "llm_menu", "goals_url", "goals_store_path", "goals_search_url", "goals_keep_reads", "goals_model",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
