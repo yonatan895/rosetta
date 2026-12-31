@@ -15,7 +15,16 @@ from rosetta.site_tools import contract
 from tests.helpers_agent_local import _FALLBACK
 from tests.site_tool_samples import files
 from tests.test_site_tools import _live, _served
-from tests.test_tool_qualification import DONE, ENV, PLANNED, ROWS, Scripted, _answer, _read, _search
+from tests.test_tool_qualification import (
+    DONE,
+    ENV,
+    PLANNED,
+    ROWS,
+    Scripted,
+    _answer,
+    _read,
+    _search,
+)
 
 NAME = "site_pages"
 OWN = {"tool": NAME, "question": "How many pages has QBMQ.REPORT(PAGES)?", "arguments": {"report": "QBMQ.REPORT(PAGES)"}}
