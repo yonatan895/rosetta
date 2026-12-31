@@ -29,8 +29,8 @@ class SourceRead:
     takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
     where that is nothing. `system` is the z/OS system it goes to, at a site with several, by its name in the
-    systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look on a system that nobody
-    asked for (agent/elsewhere.py), of which that connector is told."""
+    systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look that nobody asked for,
+    on another system (agent/elsewhere.py) or for a name that nobody gave (`answer_tools.name_given`), of which that connector is told."""
 
     tool: str
     key: str

@@ -57,6 +57,7 @@ UNREACHED = {
     Unreached("REPLANNED", "drop-row", "'project_not_named'"): _ROW,
     Unreached("REPLANNED", "drop-row", "'screen_unsearchable'"): _ROW,
     Unreached("REPLANNED", "drop-row", "'screen_too_long'"): _ROW,
+    Unreached("REPLANNED", "drop-row", "'source_closed'"): _ROW,
     Unreached("ceiling", "drop-operand-1",
               "s.zos + s.gitlab + s.unsent + reads_ahead >= cfg.total and cfg.sensitivity != 'no-total'"): _GUARD,
     Unreached("settle", "drop-operand-1",

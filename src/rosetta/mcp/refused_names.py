@@ -18,8 +18,8 @@ A name that is still on its way counts as refused, so that calls at the same tim
 limit together. Where only such names reach a limit, the next one waits for their answers.
 
 A look that nobody asked for (`further`: the agent looks on another system for what the first one does not
-have) is sent only while less than half of a limit is used. The other half stays for the names that people
-and their questions ask for on this system.
+have, or its model asks for a name that neither the user nor a read gave) is sent only while less than half of a
+limit is used. The other half stays for the names that people and their questions ask for on this system.
 
 A limit of 0 is none (docs/deploy.md#zos-no-lists says when).
 

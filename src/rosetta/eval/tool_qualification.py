@@ -2464,8 +2464,8 @@ class FixtureZos:
         return [*here, *(tool for tool in FILE_TOOLS if tool in self._tools and tool not in here)]
 
     def call_tool(self, name: str, arguments: dict[str, str],
-                  timeout_s: float | None = None, *, caller: str | None = None) -> dict[str, Any]:
-        return dict(self._client.call_tool(name, arguments, timeout_s, caller=caller))
+                  timeout_s: float | None = None, *, caller: str | None = None, further: bool = False) -> dict[str, Any]:
+        return dict(self._client.call_tool(name, arguments, timeout_s, caller=caller, further=further))
 
     def close(self) -> None:
         if self._client is not None:

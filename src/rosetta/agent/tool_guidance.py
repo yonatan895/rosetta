@@ -128,6 +128,10 @@ _NAME_A_MEMBER: Final = "this is a library: name one member of it, as LIBRARY(ME
 _KEPT: Final = (
     "not asked for there by itself, because names were refused there a short time ago. A request that names this system is still made."
 )
+# Of a name that neither the user nor a read gave (ADR-0017 S57), PROPOSED 2026-12-31, PENDING THE MAINTAINER.
+_NAME_KEPT: Final = (
+    "not sent, because names were refused a short time ago. Ask only for names that the question or a read gives."
+)
 # Of the program reader (ADR-0030), PROPOSED 2026-12-26, PENDING THE MAINTAINER.
 PROGRAM_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "not_a_program": (
@@ -156,6 +160,7 @@ JAVA_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "java_not_read": "Java classes of this system are not read; asking again does not change that.",
     "names_held": "not tried: too many names were refused a short time ago. Ask for no other new path in this turn.",
     "not_asked": _KEPT,
+    "name_kept": _NAME_KEPT,
 })
 # The tools that name a z/OS UNIX path, for which no name of a data set helps, and their texts. Those of the
 # files (ADR-0035) are PROPOSED 2026-12-30, PENDING THE MAINTAINER.
@@ -188,6 +193,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "name in this turn."
     ),
     "not_asked": _KEPT,
+    "name_kept": _NAME_KEPT,
     **PROGRAM_TEXTS,
     # accepted 2026-12-24
     NOT_IN_CODE_PAGE: (
@@ -205,6 +211,8 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "unknown_tool": "That tool is not offered. Use a tool name listed above, written exactly so.",
     "repeated_action": "That read was already made, and asking again does not change its outcome.",
     "source_call_limit": "No further read of that source is possible in this turn.",
+    # PROPOSED 2026-12-31, PENDING THE MAINTAINER.
+    "source_closed": "That source gave no answer twice or refused the logon, so it is not asked again in this turn.",
     "read_left": (
         "The reply named more reads than were left when it was checked, so this one was not made. A "
         "read is left now: ask for it again if it is still needed."

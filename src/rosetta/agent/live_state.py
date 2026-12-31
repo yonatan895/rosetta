@@ -190,6 +190,9 @@ _OUTCOMES: dict[str, OutcomeText] = {
     # under the maintainer's delegation).
     "not_asked": ("denied", ("it was not asked for there, because names were refused there a short time ago; name this "
                              "system in a question to have it read")),
+    # Only of a name that neither the user nor a read gave (agent/answer_tools.py; proposed 2026-12-31).
+    "name_kept": ("denied", ("it was not sent to z/OS, because names were refused a short time ago and neither the question nor a "
+                             "read gives this one; name it in a question to have it read")),
     # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
     "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
                                     "so nothing was looked through")),

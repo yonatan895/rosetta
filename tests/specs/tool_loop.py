@@ -56,6 +56,7 @@ STOPS: dict[str, tuple[str, bool]] = {
     "stage_budget": ("top", True),
     "prompt_budget": ("top", True),
     "source_call_limit": ("top", True),
+    "source_closed": ("top", True),
     "search_limit": ("top", True),
     "packed_cap": ("top", True),
     "plan_timeout": ("call", True),
@@ -85,7 +86,7 @@ STOPS: dict[str, tuple[str, bool]] = {
 # planning call end the loop as before.
 REPLANNED = frozenset({"malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space",
                        "repeated_action", "duplicate_query", "screen_unsearchable", "screen_too_long",
-                       "source_call_limit", "search_limit", "packed_cap", "project_not_named"})
+                       "source_call_limit", "source_closed", "search_limit", "packed_cap", "project_not_named"})
 
 
 def _plans_again(cfg: Config, s: State, reasons: list[str]) -> bool:
@@ -102,7 +103,7 @@ def _struck(cfg: Config, s: State) -> State:
 # Endings this model never produces (see the header): their example tests stay.
 NOT_MODELLED = frozenset({"plan_length", "path_with_space", "screen_unsearchable", "screen_too_long",
                           "system_not_known", "code_search_refused", "issue_search_refused",
-                          "merge_search_refused", "project_search_refused", "project_not_named"})
+                          "merge_search_refused", "project_search_refused", "project_not_named", "source_closed"})
 
 
 def replace[T](one: T, **changes: object) -> T:

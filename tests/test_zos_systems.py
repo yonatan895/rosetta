@@ -515,6 +515,12 @@ def test_no_answer_hides_that_a_system_was_not_asked(sides, monkeypatch):
     assert looked({"dataset": names[0]})[0] == [("SYSA", "not_online"), ("SYST", "not_readable")]
 
 
+def test_a_refused_logon_closes_its_own_system_and_no_other():
+    asks = [{"dataset": f"PAY.JCL(NIGHT{n})", "system": system} for n, system in enumerate(("SYSA", "SYSA", "SYST"))]
+    sent, ledger, _ = _research("Compare PAY.JCL on SYSA and SYST", *asks, silent={"SYSA": "logon_failed"}, tool_research_max_zos_calls=6)
+    assert sent == ["SYSA:PAY.JCL(NIGHT0)", "SYST:PAY.JCL(NIGHT2)"] and ledger.refused == ((2, "source_closed"),)
+
+
 @pytest.mark.parametrize(("question", "plans"), [
     ("Explain PAY.JCL(NIGHT9)", ()), ("Explain PAY.JCL(NIGHT9)", ('{"done": true}',)),
     ("What do PAY.JCL(NIGHT1) and PAY.JCL(NIGHT9) run?", ('{"tool": "dataset_read", "args": {"dataset": "PAY.JCL(NIGHT9)"}}',)),
@@ -546,7 +552,8 @@ _DAY = "PAY.JCL(DAY1)"
     ({"SYSA": "jes_unavailable", "SYST": "timeout"}, [f"SYSA:{_JOB}", f"SYST:{_JOB}", f"SYSA:{_DAY}"],
      f"{_BY_DEFAULT} Not looked for on SYST: {_DAY}. Name the system to have it read there."),
     # After a refused logon there is no look at all: the systems may share their users, which are suspended after a few refusals.
-    ({"SYSA": "logon_failed"}, [f"SYSA:{_JOB}", f"SYSA:{_DAY}"], f"{_BY_DEFAULT} Not looked for on SYST: {_JOB} and {_DAY}. Name the system to have it read there."),
+    # Of this question, which may read z/OS more often than shipped, the refused system is not asked again either.
+    ({"SYSA": "logon_failed"}, [f"SYSA:{_JOB}"], f"{_BY_DEFAULT} Not looked for on SYST: {_JOB}. Name the system to have it read there."),
 ], ids=["first-silent", "both-silent", "logon-refused"])
 def test_a_system_that_does_not_answer_is_neither_the_end_nor_said_to_be_read(silent, sent, closing):
     made, ledger, _ = _research(f"What do {_JOB} and {_DAY} run?", {"dataset": _JOB}, {"dataset": _DAY}, silent=silent,
