@@ -1,9 +1,7 @@
 # How to write a tool of this site
 
-For the model that writes one. site_tools.py new writes this file again each time, so change nothing in it.
-
-A tool is a small program. A user asks a question in the chat; the chat's model calls the tool; the tool asks for a few reads and returns
-one text. It can only read. The reads are made with the rights of the user who asks.
+For the model that writes one. site_tools.py new writes this file again each time, so change nothing in it. A tool is a small program: a user asks
+a question in the chat, the chat's model calls the tool, the tool asks for a few reads and returns one text. It can only read, with the rights of that user.
 
 ## 1. First decide: is it worth a tool?
 
@@ -34,14 +32,12 @@ Run the commands in the folder of the release. DIR is the site's GitLab project,
 1. `new`. Then change the three files: `tool.yaml`, `tool.py`, `cases.yaml`. Replace all of the example, but keep one case, with your arguments
    and two or three invented rows: with an empty `cases.yaml`, `check` and `try` refuse.
 2. `check`. Correct what it says, from the first line on. Each line names the file, the line and what is wrong.
-3. `try` with real names; put quotes around a value with ( ) in it.
+3. `try` with real names; put quotes around a value with ( ) in it. If nobody lends the right to try, ask a person to start `author`.
 4. `try` adds the call to `cases.yaml` as a case. **Its `must_hold` is what the tool SAID, not what is right.** `check` then passes also for a wrong tool. So work the
    answer out from the reads in that case, without the tool. Is the tool wrong, correct it. Then write into `must_hold` the few words that decide, as
    they have to be. Take secrets out. If the reads are very long, delete the case and write a short one by hand with a few of its lines.
 5. Add the cases of part 6. `check` again.
 6. Commit the folder and `review.md`, which `check` wrote. Open a merge request. A person reviews it, and a person puts it live.
-
-If `try` says that nobody lends the right to try drafts, a person has to start `author`. Go on with cases that you write by hand.
 
 ## 3. tool.yaml
 
@@ -70,14 +66,12 @@ Take `mvs_dataset`, `mvs_member`, `job_name`, `job_id` or `uss_path` for a name 
 
 ## 4. tool.py
 
-One function, `run(reads, …)`, with the arguments of `tool.yaml` by name. It returns a text of 1 to <<text_max>> characters.
+One function, `run(reads, …)`, and helpers of your own beside it. It is called with the arguments of `tool.yaml` by name. It returns a text of 1 to <<text_max>> characters.
 
 ```python
 import decimal
 import re
-
 ROW = re.compile(r"\d{7} +([\d,]+\.\d\d)(-?)\s*$")
-
 
 def run(reads, report):
     total, count, strange, at = decimal.Decimal(0), 0, 0, 1
@@ -130,6 +124,7 @@ This is where tools go wrong. **Each read** has beside its fields:
   count it as zero, as "no difference" or as "not found".
 - **Always ask `whole`** before you say a total, a count, "last", "none" or "no difference". If it is `False`, say so **in the same sentence**: "At least
   120 rows, total 4,510.00, in lines 1 to 900. The rest was not read." With `last` or `next` go on first, as in the example.
+  To compare, take only the lines up to where the shorter read was cut: a line after that is not "added" or "missing", nobody has looked.
 - **It found nothing and is whole:** then "none" is true. Say where you looked.
 
 `why` is one of these. "Not found" and "not permitted" are one answer on z/OS. So never write "does not exist": write "it does not exist, or you may not read it".
@@ -202,6 +197,11 @@ is not tested. Write at least these, for the same arguments:
           - {number: 3, text: "0000002       10.25-", hit: false}
         last: 3
   must_hold: ["2 amounts", "total 990.25"]
+- arguments: {report: PAY.REPORT.DAILY}   # in two parts
+  reads:
+    - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 1}, whole: false, gives: {rows: [{number: 1, text: "0000001    1.50", hit: false}], last: 1}}
+    - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 2}, gives: {rows: [{number: 2, text: "0000002    2.00", hit: false}], last: 2}}
+  must_hold: ["2 amounts", "total 3.50"]
 - arguments: {report: PAY.REPORT.DAILY}
   reads:
     - {read: dataset_lines, arguments: {dataset: PAY.REPORT.DAILY, from_line: 1}, ok: false, why: not_readable}

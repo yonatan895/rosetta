@@ -772,6 +772,21 @@ The other checks are counted: `completed`, `clean_stop`, `reads`, `searches`, `l
 called directly), and keep its receipt. Not covered: the [long answer check](deploy.md#long-answer-check),
 and questions that need two live sources at once.
 
+<a id="site-tools-comparison"></a>
+**With the tools that the site wrote.** The run above never offers [them](deploy.md#site-tools). Whether they draw the model away from ours is asked apart, on the bastion, and is no part of any verdict on the core:
+
+```sh
+python3 scripts/airgap/site_tools.py deploy COMMIT DIR --qualify [--model-id ID]
+```
+
+After the deploy it asks the rows of this pod's `TOOL_RESEARCH_TOOLS` that gate, on the invented sources, without the live tools and with them, beside each other. A row that comes out differently is asked
+twice more both ways, and most of the three count. Then each tool is asked the first `question` in its cases. Code: `eval/site_tool_qualification.py`.
+
+- **Lost:** the rows that pass without and fail with, by name, with the tools that were called there. Exit 1; the tools stay live. Narrow the description, or put the commit before it live again.
+- **A tool called in vain costs no row** when the model still makes the row's reads and answers right. Counts of calls are not compared there.
+- **NOT chosen**, or other arguments: the description does not say what the user's words say. It is no lost row.
+- Two calls to the model are never the same. One lost row out of many, with no tool called in it, may be chance: run it again.
+
 <a id="site-map-first-read"></a>
 ### First read with a site map
 
