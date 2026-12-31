@@ -151,7 +151,8 @@ class _Call:
         return replace(SiteToolObservation.failed(self._asked, code, utc_now()), version=self._tool.version, rests=self._gone_on(), detail=detail)
 
     def _gone_on(self) -> tuple[Rest, ...]:
-        """What the call rests on. A part after which the program read on, to the end, is no part that is missing."""
+        """What the call rests on. A part after which the program read on, to the end, is no part that is missing: unless something of the
+        part itself is, for which no later read makes up."""
         made = [(*json.loads(key), answer) for key, answer in self._answers.items()]
         found = {contract.key_of(name, given): answer for name, given, answer in made}
 
@@ -166,7 +167,7 @@ class _Call:
                     return False
             return False
 
-        return tuple(replace(rest, state="in part, and read on to the end", whole=True) if rest.state == "in part" and ends(*its) else rest
+        return tuple(replace(rest, state="in part, and read on to the end", whole=True) if rest.rest_is_behind and ends(*its) else rest
                      for rest, its in zip(self._rests, made, strict=True))
 
     async def _run(self, now: str) -> dict[str, Any]:
@@ -235,7 +236,8 @@ class _Call:
         shown = read.shown if isinstance(read, SourceRead) else ""
         if isinstance(source, GitLabObservation) and source.has_content and isinstance(read, SourceRead) and self._known(project := str(read.sent.get("project"))):
             shown = f"project={project}"
-        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer))), answer
+        behind = seen is not None and isinstance(read, SourceRead) and state == "in part" and site_data.rest_is_behind(read, seen)
+        return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer)), behind), answer
 
     def _known(self, name: str) -> bool:
         return name in self._asked.sent["arguments"].values() or stands(name, self._texts)

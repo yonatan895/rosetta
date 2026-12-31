@@ -13,6 +13,9 @@ from contextvars import ContextVar
 from typing import Any, Final
 
 FIELD: Final = "data"  # of `structuredContent`
+# Beside the fields of the contract, for the agent alone: "room" or "time" where nothing else ended a part, so that the next one brings all
+# that this one lacks. Without it, or with another word, something of the part itself is missing.
+CUT_FOR: Final = "cut_for"
 _ASKED: ContextVar[dict[str, Any] | None] = ContextVar("read_rows", default=None)
 
 

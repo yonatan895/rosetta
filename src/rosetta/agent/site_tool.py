@@ -107,6 +107,7 @@ class Rest:
     whole: bool  # of the manuals, whether they were searched: that is never all
     shown: str = ""  # its target, "" where the program wrote it: then no sentence of ours holds it
     names: tuple[str, ...] = ()  # the texts of its data, which its source wrote; what a read says of its request is not among them
+    rest_is_behind: bool = False  # of a part: only room or time ended it, so the next one has all that it lacks
 
 
 def _told(rests: Sequence[Rest]) -> str:

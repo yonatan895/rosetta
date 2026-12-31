@@ -139,7 +139,7 @@ This is where tools go wrong. **Each read** has beside its fields:
 <<dataset_lines>>
   `find` is a list of 1 to 3 texts, each 2 to 64 characters, no pattern; upper and lower case are the same. `hit` is True on lines that hold one;
   the others stand within 3 lines of it. With `find` at most 200 rows. With `from_line` alone it gives all lines from there, some thousand in one read.
-  While it is not whole, go on with `from_line=read.last + 1`.
+  While it is not whole, go on with `from_line=read.last + 1`. A line of more than 1,000 characters comes cut, with a mark in it, and no later part has the rest: Rosetta then says beside your text that a part is missing.
 <<dataset_list>>
   `%` in a pattern is one character, `*` part of a qualifier, `**` any number of them. Generations of a group: `A.B.G%%%%V%%`; the last row is the newest.
   `kind` is library, sequential or "". There is no date. With no row it is not ok.

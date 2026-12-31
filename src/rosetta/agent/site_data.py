@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from rosetta.agent.elsewhere import NAME_KEPT, NOT_ASKED
 from rosetta.agent.gitlab_tool import CONTINUED, READ_FILE, GitLabObservation, gitlab_request
-from rosetta.agent.source_result import DATA, SourceRead, SourceResult, gateway_body
+from rosetta.agent.source_result import CUT_FOR, DATA, SourceRead, SourceResult, gateway_body
 from rosetta.agent.splunk_explore import REFUSED_AFTER_COUNT, REQUEST_REFUSED, ExploreObservation
 from rosetta.agent.splunk_tool import GATEWAY_ROW_CAP_LINE, SplunkObservation
 from rosetta.retrieve.query import SearchHit
@@ -68,6 +68,7 @@ def answer(asked: SourceRead, seen: SourceResult | Sequence[SearchHit], schemas:
         brought = asked.made_for.brought if asked.made_for is not None else None
         found = _of_gateway(asked, seen, brought or {}, schemas) if seen.source != "zos" else dict((brought or {}).get(DATA) or {})
         told = seen.note if isinstance(seen, ExploreObservation) else ""
+    found.pop(CUT_FOR, None)
     read = contract.READS[name]
     if "why" in found:  # its text says that it read nothing
         return no_answer(str(found["why"]) if found["why"] in contract.WHY else "unavailable")
@@ -77,6 +78,19 @@ def answer(asked: SourceRead, seen: SourceResult | Sequence[SearchHit], schemas:
     if contract.answer_problem(name, out):
         return no_answer("unavailable")
     return out if len(json.dumps(out, ensure_ascii=False)) <= contract.ANSWER_MAX else no_answer("limit")
+
+
+def rest_is_behind(asked: SourceRead, seen: SourceResult | Sequence[SearchHit]) -> bool:
+    """Of a part: whether the next one brings all that it lacks, because only room or time ended it. A line that was cut, a character that
+    could not be read and whatever else is missing in it come with no later part. Where the source does not say why it is a part, it is no."""
+    if not isinstance(seen, SourceResult) or asked.made_for is None:
+        return False
+    brought = asked.made_for.brought or {}
+    if seen.source == "zos":
+        data = brought.get(DATA)
+        return isinstance(data, Mapping) and data.get(CUT_FOR) in ("room", "time")
+    # The gateway says "truncated" of rows that it left out for their size and of a text that it cut in a row, and not which.
+    return seen.source == "gitlab" and (gateway_body(brought) or ({}, ""))[0].get("truncated") is False
 
 
 def _of_gateway(asked: SourceRead, seen: SourceResult, brought: Mapping[str, Any], schemas: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

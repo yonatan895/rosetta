@@ -34,10 +34,17 @@ from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tools import TOOLS
 from rosetta.agent.zowe_mcp import ZoweMCPError
-from rosetta.mcp import server
+from rosetta.gateways.common import Limits, ToolOutput, render_untrusted
+from rosetta.gateways.gitlab import CONTINUE_LINE
+from rosetta.mcp import read_rows, server
+from rosetta.mcp.bridge import FTPConfig
+from rosetta.mcp.dataset_lines import dataset_lines
 from rosetta.mcp.refused_names import AskedName, RefusedNames
+from rosetta.mcp.uss_files import uss_read
 from rosetta.ports import ChatMessage
 from rosetta.site_tools import contract, runs
+from rosetta.zos_lines import LinesWanted
+from tests.mock_zos_backend import MockZosBackend
 from tests.site_tool_samples import USEFUL, files
 from tests.test_answer_tools import (
     _EVERY,
@@ -733,7 +740,7 @@ def run(reads, dataset):
             at = asked.sent.get("from_line", 1)
             if at == 5 and last_part is None:
                 return type(await super().__call__(asked, step, timeout_s)).failed(asked, "not_found")
-            self.answers["dataset_lines"] = {"whole": False, **(last_part or {} if at == 5 else {}), "last": at + 1, "rows": [
+            self.answers["dataset_lines"] = {"whole": False, "cut_for": "room", **(last_part or {} if at == 5 else {}), "last": at + 1, "rows": [
                 {"number": n, "text": "A ROW", "hit": False} for n in (at, at + 1)]}
             return await super().__call__(asked, step, timeout_s)
 
@@ -741,6 +748,60 @@ def run(reads, dataset):
     (seen,) = done.seen
     assert (seen.body, seen.part_missing) == ("4" if last_part is None else "6", missing)
     assert ("dataset_lines A.B (in part, and read on to the end); dataset_lines A.B (in part, and read on to the end); dataset_lines A.B (whole)." in seen.basis) is not missing
+
+
+READS_ON = """
+def run(reads, words):
+    seen, at = 0, {first}
+    for parts in range(1, 10):
+        part = reads.{read}({given}, **({{"{argument}": at}} if at else {{}}))
+        whole = part.whole
+        seen += sum(row["text"].count("ABEND") for row in part.rows)
+        if whole:
+            return f"{{seen}} in {{parts}}"
+        at = part.{field} + {more}
+"""
+
+
+@pytest.mark.parametrize(("read", "given", "source", "text", "missing"), [
+    ("dataset_lines", "dataset='A.B'", "A\n" * 4 + "ABEND " * 301 + "\nB\n", "166 in 2", True),
+    ("dataset_lines", "dataset='A.B', find=['ABEND']", b"AB\xffEND\nB\n", "0 in 2", True),
+    ("dataset_lines", "dataset='A.B'", b"AB\xffEND\n" + b"ABEND 45678\n" * 6000, "6000 in 2", True),
+    ("dataset_lines", "dataset='A.B'", "ABEND 45678\n" * 6000, "6000 in 2", False),
+    ("dataset_lines", "dataset='A.B', find=['ABEND']", ("ABEND\n" + "B\n" * 6) * 40, "40 in 2", False),
+    ("uss_read", "path='/u/a/log'", "ABEND " * 301 + "\nB\n", "166 in 2", True),
+    ("uss_read", "path='/u/a/log'", "ABEND 45678\n" * 6000, "6000 in 2", False),
+    ("search_code", "project='a/b', query='ABEND'", ["ABEND " * 301, "ABEND"], "167 in 2", True),
+    ("search_code", "project='a/b', query='ABEND'", ["ABEND ", "ABEND"], "2 in 2", False),
+], ids=["a-line-was-cut", "a-character-could-not-be-read", "a-character-in-a-line-that-is-shown", "room", "room-of-a-search", "a-line-of-a-file-was-cut",
+        "room-of-a-file", "a-row-of-code-was-cut", "a-page-of-code"])
+async def test_reading_on_makes_up_for_room_and_for_nothing_that_is_missing_in_a_part(read, given, source, text, missing):
+    """With the connector's and the gateway's own code. What was cut out of a line comes with no later part, and the tool cannot tell."""
+    first, argument, field, more = (0, "start", "next", 0) if read == "search_code" else (1, "from_line", "last", 1)
+    tool = _tool("site_reads_on", READS_ON.format(read=read, given=given, first=first, argument=argument, field=field, more=more), [read], words=TEXT)
+    config = FTPConfig(host="h", user="u", password="p", dataset_allowlist=("A.B",), max_bytes=65536, encoding="utf-8")
+    backend = MockZosBackend(datasets={"A.B": source}, uss_files={"/u/a/log": source})
+
+    class Real(Zos):
+        async def __call__(self, asked, step, timeout_s):
+            if read == "search_code":
+                at = asked.sent.get("start", 0)
+                output = ToolOutput(rows=[{"path": "p", "ref": "r", "startline": 1, "data": source[at]}], continuation=lambda _: None if at else (
+                    CONTINUE_LINE.format(count="", noun="matches", tool=read, start=1)))
+                asked.made_for.brought = {"content": [{"text": render_untrusted("gitlab", read, output, Limits(max_field_chars=1000))[0]}]}
+                return GitLabRows(read, asked.key, "complete", None, "", "x", 1, rows=1)
+            with read_rows.asked(True) as found:
+                if read == "uss_read":
+                    uss_read(backend, config, "/u/a/log", LinesWanted((), asked.sent.get("from_line", 1)))
+                else:
+                    dataset_lines(backend, config, "A.B", asked.sent.get("find"), asked.sent.get("from_line"))
+            asked.made_for.brought = {"data": found}
+            return _obs(asked.shown)
+
+    done = await _ask_site(Runner(tool), _call("site_reads_on", words="x"), zos=Real(), searched=("A.B /u/a/log a/b",), settings=_wide(
+        tool_research_tools=read, tool_research_gitlab_url="http://gl:8080", tool_research_gitlab_secret="g" * 32),
+        gitlab_schemas={"search_code": {**_schema("project", "query"), "properties": {"project": {"type": "string"}, "query": {"type": "string"}, "start": {"type": "integer"}}}})
+    assert (done.seen[0].body, done.seen[0].part_missing) == (text, missing), done.seen[0]
 
 
 async def test_a_search_of_the_manuals_that_failed_is_no_limit():

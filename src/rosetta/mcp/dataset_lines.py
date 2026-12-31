@@ -351,8 +351,12 @@ def found(scan: LineScan, wanted: LinesWanted) -> dict[str, Any]:
     numbers, left = sorted(scan.rows), scan.matched - _matches_shown(scan) if wanted.find else 0
     shown = [n for n in numbers if scan.rows[n][1]]
     last = scan.last if wanted.find and not left or not numbers else shown[-1]
+    # A read behind `last` brings what room or time left out, and nothing of a line that was cut or could not be read.
+    lost = (scan.cut_lines or bool(scan.unsure) or scan.stop == "long_line" or not numbers and bool(scan.full or left)
+            or any("\N{REPLACEMENT CHARACTER}" in text for text, _ in scan.rows.values()))
+    whole = scan.stop is None and not (scan.full or left or scan.cut_lines or scan.unsure)
     return {"rows": [{"number": n, "text": scan.rows[n][0], "hit": bool(wanted.find) and scan.rows[n][1]} for n in numbers],
-            "last": last, "whole": scan.stop is None and not (scan.full or left or scan.cut_lines or scan.unsure)}
+            "last": last, "whole": whole, **({} if whole or lost else {read_rows.CUT_FOR: "time" if scan.stop == "time_cap" else "room"})}
 
 
 def room_for_lines(config: bridge.FTPConfig) -> int:

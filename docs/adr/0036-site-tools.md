@@ -85,7 +85,7 @@ Where a question may read z/OS more often than shipped, an argument that nobody 
 ## What the reader sees
 
 Code writes this line, not the model: "[Site tool observation] site_last_found, version 3f9c2a1b04de: computed by a program of this site, not read from a source. It rests on:" and the reads with their outcomes.
-If one was cut and the code did not read on to its end: "Part of what it read is missing, so what it does not mention may exist." The frame says it to the model.
+If one was cut and the code did not read on to its end, or a part lacks something that no later part brings, such as the rest of a long line: "Part of what it read is missing, so what it does not mention may exist." The frame says it to the model.
 The version is the digest in the receipt; the audit line of each read has it too. No log has a text.
 
 ## Why nobody edits the core

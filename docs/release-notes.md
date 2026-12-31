@@ -5122,6 +5122,6 @@ Nothing is removed from the extension surface.
 
 - `site_tools.py new` writes `GUIDE.md` beside the tools. Whoever approves one has [ten questions](site-tools-review.md); `review.md` shows what a tool says when half of a read is held back.
 - `site_tools.py deploy … --qualify` shows whether live tools draw the model away from ours ([how](eval.md#site-tools-comparison)). Without it nothing changes.
-- A total over a report read in several parts, to its end, is no longer called incomplete.
+- A total over a report read in several parts, to its end, is no longer called incomplete, unless something in a part was cut or could not be read.
 
 Nothing is removed from the extension surface.
