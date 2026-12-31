@@ -237,6 +237,11 @@
   value: {{ join "," . | quote }}
 {{- end }}
 {{- end }}
+{{- if include "rosetta.siteTools" . }}
+# The runner of the site's own tools (docs/deploy.md#site-tools). The agent starts and answers without it too.
+- name: SITE_TOOLS_URL
+  value: http://rag-site-tools:8090
+{{- end }}
 {{- if include "rosetta.goals" . }}
 # The worker that reaches goals (docs/deploy.md#goals), and the bearer that the two share.
 - name: GOALS_URL

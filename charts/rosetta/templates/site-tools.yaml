@@ -1,0 +1,130 @@
+{{- /*
+Runs the code of tools that the site wrote itself (docs/adr/0036-site-tools.md). What it runs is foreign code, so
+the pod has nothing to take and no way out: no Secret, no service account token, no volume with data but the tools, a
+read-only file system without the usual /dev/shm, and a policy without egress, not even to the name server. Only the
+agent calls it; the bastion goes in with exec. The ConfigMap is not of this release: site_tools.py deploy writes it. It is
+optional, so nothing here waits for it, and the agent does not wait for this pod.
+*/ -}}
+{{- if include "rosetta.siteTools" . }}
+{{- $image := .Values.images.agent }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-site-tools
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-site-tools
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  {{- with include "rosetta.progressDeadline" (dict "ctx" . "own" 0) }}
+  progressDeadlineSeconds: {{ . }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: rag-site-tools
+  template:
+    metadata:
+      labels:
+        app: rag-site-tools
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: {{ ternary (list (dict "name" .Values.pullSecret.name)) list (not (empty .Values.pullSecret.name)) | toJson }}
+      containers:
+        - name: runner
+          image: {{ include "rosetta.image" (dict "name" "agent" "image" $image) }}
+          imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The release that a tool's cases have to have passed in: the commit of the image.
+          command: [python3, -m, rosetta.site_tools.service, /site-tools, {{ $image.tag | default $image.digest | quote }}]
+          ports:
+            - containerPort: 8090
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              {{- toYaml .Values.siteTools.resources.requests | nindent 14 }}
+            limits:
+              cpu: {{ .Values.siteTools.resources.limits.cpu | quote }}
+              # Not a setting: how many runs there are at one time, and what one may use, fit into this.
+              memory: 1Gi
+          volumeMounts:
+            - name: tools
+              mountPath: /site-tools
+              readOnly: true
+            # In the place of the shared memory that every container gets: the one folder that could be written.
+            - name: nothing
+              mountPath: /dev/shm
+              readOnly: true
+      volumes:
+        - name: tools
+          configMap:
+            name: rag-site-tools
+            optional: true
+        - name: nothing
+          emptyDir: {}
+---
+# ClusterIP only; never a Route.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-site-tools
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-site-tools
+spec:
+  type: ClusterIP
+  selector:
+    app: rag-site-tools
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rag-site-tools
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-site-tools
+spec:
+  podSelector:
+    matchLabels:
+      app: rag-site-tools
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rag-agent
+      ports:
+        - protocol: TCP
+          port: 8090
+  egress: []
+{{- end }}

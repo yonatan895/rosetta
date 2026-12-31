@@ -45,7 +45,7 @@ from tests.helpers_agent_local import (
     chat_frames,
     sse_events,
 )
-from tests.helpers_groups import PROVEN, permit_live_sources
+from tests.helpers_groups import GROUP, PROVEN, permit_live_sources
 from tests.test_prompt_packing_units import read_each_text_once
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
@@ -7644,3 +7644,8 @@ def run(reads, dataset, job):
 
     away = Runner()
     assert turn(None) == turn(away) and away.asked == []
+    # The operator may keep the site's tools from a user who may use every source; without groups nobody is kept from them.
+    plain = turn(None)
+    for groups, offered in (("others", False), (f"others,{GROUP}", True), ("", True)):
+        monkeypatch.setattr(app_mod.settings, "site_tool_groups", groups)
+        assert (turn(runner) != plain) is offered, groups

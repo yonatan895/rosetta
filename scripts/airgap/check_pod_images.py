@@ -28,6 +28,8 @@ ROLE_TARGETS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
     # and so does the worker that reaches goals (ADR-0029).
     "goals": ("Deployment", "rag-goals", "goals"),
+    # and what runs the site's own tools (ADR-0036).
+    "site_tools": ("Deployment", "rag-site-tools", "runner"),
     # C of load modules: an image of its own, also in the init container that takes a profile over.
     "decompiler": ("Deployment", "rag-decompiler", "decompiler"),
 }

@@ -67,7 +67,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "zowe_mcp_spool_dds", "zowe_mcp_program_reader",
     "zowe_mcp_java_reader", "zowe_mcp_program_map", "zowe_mcp_program_c",
     # Whose turns may use a live source: they decide what such a turn read.
-    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "zos_systems",
+    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "site_tool_groups", "zos_systems",
     # Prompt, packing and the model call.
     "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
@@ -156,6 +156,8 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
 
 # Addresses that say by being set whether answers have a source: that one is set counts, and not which.
 SET_OR_NOT: Final[frozenset[str]] = frozenset({"site_tools_url"})
+# Of ANSWER_SETTINGS, these count only while they are set, so that the digest of a site without them stays as it was.
+WHILE_SET: Final[frozenset[str]] = frozenset({"site_tool_groups"})
 
 
 def unclassed_settings(names: Iterable[str]) -> list[str]:
@@ -167,7 +169,7 @@ def answer_settings_digest(settings: Settings) -> str:
     """12 hex characters over the effective values of ANSWER_SETTINGS, defaults included, so a
     release that changes a default or adds a counted Setting gives a new digest too. A changed limit
     of limits.yaml that is no Setting counts as well; without one the digest is of the Settings alone."""
-    values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    values = {name: getattr(settings, name) for name in ANSWER_SETTINGS if getattr(settings, name) or name not in WHILE_SET}
     values |= {name: True for name in SET_OR_NOT if getattr(settings, name)}
     values |= {name: value for name, value in limits.changed("agent", os.environ).items()
                if limits.BY_NAME[name].env["agent"].lower() not in Settings.model_fields}

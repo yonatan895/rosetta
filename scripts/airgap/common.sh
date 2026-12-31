@@ -288,6 +288,11 @@ SITE_EVAL_START
 SITE_EVAL_STOP_AFTER_FAILURES
 SITE_EVAL_WINDOW_MINUTES
 SITE_MAP_FILE
+SITE_TOOLS_CPU_LIMIT
+SITE_TOOLS_CPU_REQUEST
+SITE_TOOLS_ENABLED
+SITE_TOOLS_MEMORY_REQUEST
+SITE_TOOL_GROUPS
 SKOPEO_ARGS
 SNAPSHOT_STORAGE_CLASS
 SNEAKERNET_GAP_TRUSTED_PUB
@@ -1809,7 +1814,8 @@ describe_zos_read() {
 # selection is described only while on, so an unset key changes no script output.
 resolve_tool_research() {
     TOOL_RESEARCH_ENABLED=$(bool_flag TOOL_RESEARCH_ENABLED false)
-    export TOOL_RESEARCH_ENABLED
+    SITE_TOOLS_ENABLED=$(bool_flag SITE_TOOLS_ENABLED false)
+    export TOOL_RESEARCH_ENABLED SITE_TOOLS_ENABLED
     [ "$TOOL_RESEARCH_ENABLED" = "true" ] || return 0
     check_secret_name "${TOOL_RESEARCH_PIPE_SECRET:-}" TOOL_RESEARCH_PIPE_SECRET
     check_secret_name "${TOOL_RESEARCH_AUDIT_SECRET:-}" TOOL_RESEARCH_AUDIT_SECRET
@@ -1821,6 +1827,8 @@ TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log
 
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"
+    [ "$SITE_TOOLS_ENABLED" != "true" ] ||
+        printf '%s' ". TOOLS OF THE SITE: Deployment rag-site-tools (1 replica, agent image) runs their code; reached only from the agent, reaches nothing; site_tools.py status says what is offered"
 }
 
 # The Secret of department model keys (docs/agent.md#caller-model-keys), before mutation: every
@@ -2125,7 +2133,7 @@ check_route_exposure() {
     else
         _route_owui="--openwebui=disabled"
     fi
-    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods rag-goals rag-decompiler) || exit 1
+    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods rag-goals rag-decompiler rag-site-tools) || exit 1
     case "$_route_out" in
         *owned-route-present*) OWNED_ROUTE_PRESENT=1 ;;
     esac

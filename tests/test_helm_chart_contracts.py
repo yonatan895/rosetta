@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from rosetta.site_tools import child, service
 from tests.helpers_helm import (
     CHART,
     FAKE_CA,
@@ -4395,6 +4396,7 @@ REFUSED = {
         ("toolResearch.auditKey.key must not be empty", {"zosRead.enabled": False, "toolResearch.auditKey.key": ""}),
     ],
     "the mode off beside its tools": [
+        ("siteTools.enabled needs toolResearch.enabled", {"siteTools": {"enabled": True}}),
         (("toolResearch.tools is set while toolResearch.enabled=false", "toolResearch.tools must be a subset of dataset_read, manuals_search,"),
          {"toolResearch.enabled": False, "toolResearch.tools": ["dataset_read", "no_such_tool"]}),
         (tuple(f"{missing}{part}.config, {part}.caBundle, models.reasoning.model. "
@@ -4496,6 +4498,40 @@ def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
             set_path(values, key, 0 if ".passivePorts." in key else [] if key.endswith(("cidrs", "Allowlist")) else "")
         messages = refusals(values)
         assert [start for start, *_ in lacking if not any(message.startswith(start) for message in messages)] == [], sorted(messages)
+
+
+def test_the_code_of_a_sites_tools_runs_where_there_is_nothing_to_take_and_no_way_out():
+    """The row "Reach a network, a credential or a model, or write" of the record's table, as far as the chart holds it."""
+    values = _everything()
+    off = run_new_template(values)
+    assert run_new_template(set_path(json.loads(json.dumps(values)), "siteTools", {"enabled": False})) == off
+    on = run_new_template(merge_values(values, {"siteTools": {"enabled": True}}))
+    name = "rag-site-tools"
+    assert set(on) - set(off) == {("Deployment", name), ("Service", name), ("NetworkPolicy", name)}
+    assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent"), ("CronJob", "rag-site-eval")}
+    for key, env in ((key, env_map(on[key])) for key in [("Deployment", "rag-agent")]):
+        assert env["SITE_TOOLS_URL"] == {"name": "SITE_TOOLS_URL", "value": f"http://{name}:{service.PORT}"}, key
+        assert {n: e for n, e in env.items() if n != "SITE_TOOLS_URL"} == env_map(off[key])
+    assert on["NetworkPolicy", name]["spec"] == {
+        "podSelector": {"matchLabels": {"app": name}}, "policyTypes": ["Ingress", "Egress"], "egress": [],
+        "ingress": [{"from": [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}], "ports": [{"protocol": "TCP", "port": service.PORT}]}]}
+    pod = on["Deployment", name]["spec"]["template"]["spec"]
+    (runner,) = pod.pop("containers")
+    # The one volume with data is the tools, and the pod starts without it. All that it has is written out here: whatever is added shows.
+    assert pod == {"automountServiceAccountToken": False, "enableServiceLinks": False, "imagePullSecrets": [],
+                   "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
+                   "volumes": [{"name": "tools", "configMap": {"name": name, "optional": True}}, {"name": "nothing", "emptyDir": {}}]}
+    assert not {"env", "envFrom"} & set(runner)
+    assert runner["volumeMounts"] == [{"name": "tools", "mountPath": "/site-tools", "readOnly": True},
+                                      {"name": "nothing", "mountPath": "/dev/shm", "readOnly": True}]
+    assert runner["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
+    assert runner["resources"]["limits"] == {"cpu": "2", "memory": "1Gi"}
+    # What fits into it: every place taken by a run at its limit, and as much again for the runner as its requests may hold.
+    places = service.QUICK_PLACES + service.SLOW_PLACES + 1
+    assert places * child.MEMORY_MAX + 6 * service.BODIES_MAX <= 1 << 30
+    # The release of a receipt is the commit of the image, which the agent runs too.
+    assert runner["image"] == on["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert runner["command"] == ["python3", "-m", "rosetta.site_tools.service", "/site-tools", values["images"]["agent"]["tag"]]
 
 
 def test_the_agents_own_secret_for_a_gateway_is_none_of_the_other_secrets():

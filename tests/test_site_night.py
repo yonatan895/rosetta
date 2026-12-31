@@ -1190,7 +1190,8 @@ SERVING_SWITCHES = {
     "zos_reads": {"ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://rag-mcp-ftp:8081",
                   "ZOWE_MCP_AUTH_TOKEN": "t", "ZOWE_MCP_PIPE_SECRET": "p", "ZOWE_MCP_DRY_RUN": "false"},
     "tool_research": {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
-                      "TOOL_RESEARCH_MAX_STEPS": "4"},
+                      "TOOL_RESEARCH_MAX_STEPS": "4", "SITE_TOOLS_URL": "http://rag-site-tools:8090",
+                      "SITE_TOOL_GROUPS": "ops"},
     # The models after the first: the night asks the first, and a start counts one call.
     "models": {"LLM_MODELS": '{"keys": [], "models": [{"id": "small", "label": "Small", "settings": {}}]}'},
 }

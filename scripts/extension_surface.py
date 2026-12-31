@@ -154,6 +154,7 @@ ZOS_INPUT = {
     "TOOL_RESEARCH_SPLUNK_SMF62_64": "index=main,sourcetype=s,retention_days=1,job=a,dataset=b,record_type=c",
     "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301",
     "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
+    "SITE_TOOLS_ENABLED": "true", "SITE_TOOLS_CPU_REQUEST": "1", "SITE_TOOLS_CPU_LIMIT": "1", "SITE_TOOLS_MEMORY_REQUEST": "1Gi",
     "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_SECRET": "splunk",
     "SPLUNK_TOOL_GROUPS": "splunk-users,admins", "GITLAB_TOOL_GROUPS": "gitlab-users,admins",
     "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",

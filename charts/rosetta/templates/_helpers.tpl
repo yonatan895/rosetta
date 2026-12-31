@@ -533,6 +533,16 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- end -}}
 {{- end -}}
 
+{{/* "true" where the agent may use tools that the site wrote itself (docs/deploy.md#site-tools). */}}
+{{- define "rosetta.siteTools" -}}
+{{- if (.Values.siteTools | default dict).enabled -}}
+{{- if not (.Values.toolResearch | default dict).enabled -}}
+{{- fail "siteTools.enabled needs toolResearch.enabled: only tool research calls them" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* "true" where load modules are also given as C (docs/deploy.md#decompiler). */}}
 {{- define "rosetta.decompiler" -}}
 {{- $d := .Values.decompiler | default dict -}}

@@ -49,3 +49,9 @@ def refusal(settings: Settings, source: str, groups: Collection[str]) -> Refusal
     if not groups:
         return "no_groups"
     return None if settings.tool_groups(source).intersection(groups) else "not_in_group"
+
+
+def may_use_site_tools(settings: Settings, groups: Collection[str]) -> bool:
+    """Whether the operator keeps the site's own tools from a user. What a tool reads is asked for each source besides."""
+    named = settings.tool_groups("site")
+    return not named or not named.isdisjoint(groups)

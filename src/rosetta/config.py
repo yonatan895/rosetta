@@ -672,6 +672,8 @@ class Settings(BaseSettings):
     # The runner of the tools that the site made itself (ADR-0036), such as http://rag-site-tools:8090: a chat answer's
     # tool research may call them. Unset: there are none.
     site_tools_url: str | None = None
+    # The Open WebUI groups whose members may use them. Empty: whoever may use every source that a tool reads. It only narrows that.
+    site_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
@@ -1102,7 +1104,7 @@ class Settings(BaseSettings):
         return (*listed, *(added if listed and self.zowe_mcp_enabled and self.tool_research_enabled else ()))
 
     def tool_groups(self, source: str) -> frozenset[str]:
-        """The Open WebUI groups that may use a live source (zos, splunk, gitlab)."""
+        """The Open WebUI groups that may use a live source (zos, splunk, gitlab), or the site's own tools (site)."""
         raw: str = getattr(self, f"{source}_tool_groups")
         return frozenset(name.strip() for name in raw.split(",") if name.strip())
 
