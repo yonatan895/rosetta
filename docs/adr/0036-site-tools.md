@@ -37,7 +37,7 @@ Only a release of ours changes what forbids it, unless the row names somebody el
 | **Take a failed read, or an empty cut one, for an answer** | [The contract](#a-read-that-failed-or-was-cut) ends the call | Each example with all reads failed, or cut and empty |
 | **Reach a network, a credential or a model, or write** | No way out of the pod, no token, no Secret, read-only disk; no write among the reads. Who may edit the namespace can change that | Rendered pod; at its start the runner tries a socket and a file |
 | **Change the core's qualification** | It [runs](../eval.md#tool-research-qualification) without the runner's address | Same model requests with and without |
-| **Fail an upgrade** | The ConfigMap is optional. The runner is ready when its server is. Without a receipt for the running release a tool is not offered | Deploy and `prove.sh` with broken tools |
+| **Fail an upgrade** | The ConfigMap is optional. The runner is ready when its server is. Without a receipt for the running release a tool is not offered. Too little quota for its pod and a rollout is refused before any change; where quotas cannot be read, that is said, and a short one can hold a rollout up | Deploy and `prove.sh` with broken tools; a deploy with and without room |
 | **Stay when it should go** | `deploy --none` empties the ConfigMap, `deploy <commit>` replaces the whole set. The agent names the version it listed, and the runner refuses any other. An upgrade brings none back. Who may edit the namespace can change that | Emptied between two calls; then an upgrade |
 
 *Tried:* with limits alone, a tool killed another user's call and left a file in shared memory. With the filter of system calls none of 41 broken or hostile tools

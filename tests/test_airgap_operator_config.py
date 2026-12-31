@@ -67,14 +67,23 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
 
 # The operator's host runs these with its own python3, 3.9 or newer (pyproject.toml, the note
 # on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
-HOST_PYTHON_SCRIPTS = [*sorted((REPO / "scripts" / "airgap").glob("*.py")),
-                       REPO / "src" / "rosetta" / "tool_names.py",
-                       # What `site_tools.py check` runs.
-                       *(REPO / "src" / "rosetta" / "site_tools" / name for name in ("contract.py", "child.py", "runs.py", "syscalls.py")),
-                       # A deploy finds and checks the decompiler's profile with it.
-                       REPO / "src" / "rosetta" / "decompiler" / "profile.py",
-                       # The Splunk gateway's rules for its file, which model_config runs (_splunk_file).
-                       *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py"))]
+def _named_by_operator_scripts() -> set[Path]:
+    """The files beyond scripts/airgap that its scripts name: run, loaded or read by path. One under /app/ runs in a pod."""
+    found = set()
+    for path in (REPO / "scripts" / "airgap").iterdir():
+        if path.suffix in (".py", ".sh") and path.name != "pack.sh":  # that one runs where the bundle is made
+            text = path.read_text(encoding="utf-8")
+            found |= {REPO / one for one in re.findall(r"(?<![\w/])(?:\$REPO_ROOT/)?((?:src|scripts)/[\w/]+\.py)", text)}
+            found |= {REPO.joinpath("src", "rosetta", *re.findall(r'"([\w.]+)"', one))
+                      for one in re.findall(r'"src"(?:,| /) "rosetta"((?:(?:,| /) "[\w.]+")+)', text)}
+    return {one for one in found if one.is_file()}
+
+
+HOST_PYTHON_SCRIPTS = sorted({*(REPO / "scripts" / "airgap").glob("*.py"), *_named_by_operator_scripts(),
+                              # What those import: site_tools.py, model_config.py (_splunk_file) and release.py.
+                              *(REPO / "src" / "rosetta" / "site_tools" / name for name in ("contract.py", "child.py", "runs.py", "syscalls.py")),
+                              *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py")),
+                              *(REPO / "scripts" / "gap" / name for name in ("allowlist.py", "sign_vault.py"))})
 # The registry, the tunables it reads and the scripts that import them: standard library only.
 HOST_PYTHON_IMPORT_CHAIN = ("tunables", "model_config", "operator_keys", "map_values", "config_tool")
 
@@ -124,8 +133,9 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
         source = path.read_text(encoding="utf-8")
         ast.parse(source, filename=str(path), feature_version=(3, 9))  # match, except*, 3.10+ syntax
         found += [(path.name, *union) for union in _evaluated_type_unions(ast.parse(source))]
-        found += [(path.name, node.lineno, "zip(strict=)") for node in ast.walk(ast.parse(source))
-                  if isinstance(node, ast.Call) and ast.unparse(node.func) == "zip" and node.keywords]
+        # Two tools of the signing factory have such a call where they read an image; the bastion has its guard and its file list of them.
+        found += [(path.name, node.lineno, "zip(strict=)") for node in ast.walk(ast.parse(source)) if path.parent.name != "gap"
+                  and isinstance(node, ast.Call) and ast.unparse(node.func) == "zip" and node.keywords]
     assert found == []
     # Quotes and backslashes inside f-strings, which this Python's own parser lets pass (3.12).
     newer = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--output-format=concise", "--target-version=py39", "--select=E9", *HOST_PYTHON_SCRIPTS],

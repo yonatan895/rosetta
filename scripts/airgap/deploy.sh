@@ -368,6 +368,7 @@ next_step "corpus ready? sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<
 # The site's own tools were judged in the release before, so none is offered until a person deploys them again. Nothing waits for
 # them, and nothing here can fail a deploy (docs/deploy.md#site-tools).
 if [ "$SITE_TOOLS_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-    $KC -n "$NAMESPACE" get configmap rag-site-tools --ignore-not-found -o json 2>/dev/null |
-        python3 -I -B scripts/airgap/site_tools.py after-a-release "$IMAGE_SHA" 2>/dev/null || true
+    { _st_live=$($KC -n "$NAMESPACE" get configmap rag-site-tools --ignore-not-found -o json 2>/dev/null) &&
+        printf '%s' "$_st_live" | python3 -I -B scripts/airgap/site_tools.py after-a-release "$IMAGE_SHA" 2>/dev/null; } ||
+        echo "==> Notice: the tools of the site could not be looked at. In a new release none is offered until you run, after prove.sh says PROVED: python3 scripts/airgap/site_tools.py deploy COMMIT DIR"
 fi
