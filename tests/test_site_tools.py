@@ -543,6 +543,37 @@ def test_the_bastion_asks_the_runner_in_its_pod_and_the_runner_ends_when_it_is_t
         assert runner.wait(5) == 0
 
 
+def test_a_draft_is_run_without_being_offered_and_cannot_pause_a_live_tool_of_the_same_bytes(tmp_path, monkeypatch, capfd):
+    crashes = files("site_crashes", "import enum\ndef run(reads, target, pid):\n    return 'ok' if pid else enum.sys.modules['os']._exit(3)",
+                    ["dataset_read"], HOSTILE_FORM["arguments"], [])
+    runner = service.Runner(_live(tmp_path / "tools", {"site_crashes": crashes}), "r1")
+    listed = runner.tools()
+    (live,) = listed["tools"]
+
+    def draft(its, name="site_crashes", **call):
+        return runner.draft({"folder": name, "files": [base64.b64encode(one).decode() for one in its[:2]], **call})
+
+    def call(pid):
+        return {"arguments": {"target": "secret-word", "pid": pid}, "made": [], "now": NOW}
+    assert draft(crashes) == {"tool": live, "problems": []}
+    assert [draft(crashes, **call(0)) for _ in range(4)] == [{"stopped": "died"}] * 3 + [{"stopped": "paused"}]
+    assert runner.tools() == listed  # and this listing does not end the pause of the draft
+    assert draft(crashes, **call(1)) == {"stopped": "paused"}
+    assert runner.run({"tool": "site_crashes", "version": live["version"], **call(1)}) == {"text": "ok"}
+    monkeypatch.setattr(service, "DRAFTS_MAX", 2)
+    for name in ("site_a", "site_b", "site_c"):
+        assert draft(files(name, GOOD, ["dataset_read"], HOSTILE_FORM["arguments"], []), name)["tool"]["name"] == name
+    assert len(runner._drafts) == 2 and sorted(one.name for one in (tmp_path / "tools").iterdir()) == ["site_crashes.receipt", "site_crashes.tool.py", "site_crashes.tool.yaml"]
+    assert [one[0] for one in draft((b"[", b"("))["problems"]] == ["tool.yaml"] and len(runner._drafts) == 2
+    assert "it is not run for 15 minutes" in draft(crashes)["problems"][0][2]
+    with pytest.raises(service.Refused, match="invalid_request"):
+        draft(files("site_c", GOOD, ["dataset_read"], HOSTILE_FORM["arguments"], []), "site_c", arguments={"target": "x"}, made=[], now=NOW)
+    for wrong in ({"folder": "dataset_read"}, {"files": ["", "", ""]}, {"files": ["!", ""]}):
+        with pytest.raises(service.Refused, match="invalid_request"):
+            runner.draft({"folder": "site_a", "files": ["", ""], **wrong})
+    assert "secret-word" not in capfd.readouterr().err
+
+
 def _simulate(tools):
     """Twenty minutes by a clock of the test. Tools of {name: (how long its runs take in turn, callers, rest between two)}. A caller gives up after WAIT_S. Gives {name: [(when it asked, how long it waited, was it given a place)]}. A run over 10 s is stopped."""
     now = [0.0]
