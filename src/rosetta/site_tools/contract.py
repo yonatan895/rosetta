@@ -126,7 +126,7 @@ READS: Final[Mapping[str, Read]] = {
     "job_status": Read((), ("owner",), ("job_id", "job_name"), never_empty=True,
                        rows={"job_name": "text", "job_id": "text", "status": "text", "completion": "text"}),
     "jes_spool_read": Read(("job_id", "ddname"), lines=True, others={"gap": "whole?"}),
-    "splunk_search": Read(("template", "parameters"), rows=None),
+    "splunk_search": Read(("template", "parameters"), rows=None, on_system=False, about="A search that takes a system has it in its parameters."),
     "splunk_explore": Read(("form",), ("filters", "earliest", "latest", "rows", "show", "order", "by", "measure", "min_count", "every_minutes",
                                        "before", "after", "only", "at", "minutes"), ("source", "sources"), rows=None, empty_is_cut=True, on_system=False),
     "uss_read": Read(("path",), ("from_line",), rows={"number": "whole", "text": "text"}, others={"last": "whole", "code_page": "text"},

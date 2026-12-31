@@ -210,6 +210,8 @@ def test_a_text_is_what_stands_there_and_an_empty_list_is_no_answer():
 MAPPED = {"program": "A", "library": "A.L", "how": "CALL", "name": "B", "to": "B", "to_library": "A.L", "certain": True, "why": ""}
 NO_ROW = "without a row is ok: false with why: not_readable"
 LATER = {
+    "splunk_search": ({"template": "t", "parameters": {"days": 3, "system": "SYS1"}}, {"rows": [{"code": "4"}]},
+                      {"system": ("SYS1", "splunk_search has no argument system: it takes template and parameters")}, ""),
     "uss_read": ({"path": "/var/log/web.log", "from_line": 5}, {"rows": [{"number": 5, "text": "a"}], "last": 5, "code_page": "IBM-1047"},
                  {"path": ("/var/../log", "path of uss_read is an absolute path of z/OS UNIX"), "from_line": (0, "from_line of uss_read is a whole number from 1")}, ""),
     "uss_list": ({"path": "/"}, {"rows": [{"name": "etc", "kind": "link", "size": None, "target": "/SYS/etc"}]},
@@ -355,7 +357,7 @@ def test_kinds_and_names_are_those_that_the_product_has():
     assert (contract._SEARCHES, contract._IN_PARTS) == (splunk_explore.FORMS, splunk_explore._INNER_KEYS)
     assert all(program_map._leads(views.Link(how)) for how in mapped["how"].split("|")[1:])
     assert set(contract.READS["uss_list"].rows["kind"].split("|")) == {*backend.FILE_KINDS.values(), "other"}
-    assert {name for name, read in contract.READS.items() if read.on_system} <= {name for name, its in ALL_SOURCES.items() if its in ("zos", "splunk")}
+    assert {name for name, read in contract.READS.items() if read.on_system} == {name for name in contract.READS if ALL_SOURCES[name] == "zos"}
     # So a description, which has no underscore, cannot name one of them.
     assert all("_" in name for name in ALL_SOURCES)
 
