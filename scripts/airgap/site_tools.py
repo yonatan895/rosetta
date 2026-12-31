@@ -240,16 +240,21 @@ def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
 
 
 def halved(tool_py: bytes, found: Mapping[str, Any]) -> list[str]:
-    """What the tool says when half of a read is held back, for each kind of read. A person judges it: no code can."""
+    """What the tool says when half of a read is held back, for each read of a case in turn. A person judges it: no code can."""
     out: list[str] = []
-    asks = "Here half of what {} gives was held back. Does this text say anything that it cannot know?"
-    for name, held, text in runs.when_half_is_held_back(tool_py, found):
-        if held:
-            out += [f"**{asks.format(name)}**", *block([held]), "Its text:", *block(shortened(text))]
-            asks = "The same with half of {}:"
-        else:
-            out += [f"No half of {name} can be held back: " + (
-                "it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows."), ""]
+    half = runs.when_half_is_held_back(tool_py, found)
+    asks = "Here half of one read was held back. Does the text say anything that it cannot know?"
+    for text, held in half.texts.items():
+        out += [f"**{asks}**", *block(held), "Its text:" if len(held) == 1 else "Its text, the same with half of each of these alone:", *block(shortened(text))]
+        asks = "The same with half of another read:"
+    if half.left_out:
+        out += ["Not shown, or not tried since a run had to be stopped:" if runs.NO_TEXT in half.texts else
+                f"With half of these it says other texts. The page has at most {runs.HALVES_MAX} for one kind of read:", *block(half.left_out)]
+    if half.too_short:
+        out += ["No half of these can be held back, for they have fewer than two lines or rows there:", *block(half.too_short)]
+    for name in half.never:
+        out += [f"No half of {name} can be held back: " + (
+            "it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows."), ""]
     return out
 
 

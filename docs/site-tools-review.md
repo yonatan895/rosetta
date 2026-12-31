@@ -5,7 +5,8 @@ nothing live; [an operator](deploy.md#site-tools) does that. The tool can only r
 
 Ask, and send it back at the first "no":
 
-1. **If it compares two reads: is what lies behind a cut never called a difference?** Nobody has looked there. The page shows it under "Here half of …".
+1. **If it compares two reads: is what lies behind a cut never called a difference?** Nobody has looked there. The page shows it from "Here half of …" on, with each read of a case cut in turn: look at
+   both sides. What it leaves out there it names.
    Wrong, from a tool whose cases all passed: "would add 2 lines: //OUT, //STEP3. The rest of PROD.JCL(PAYX) was not read". Production had both, behind the cut.
 2. **Is it worth a tool?** One read or one Splunk search is not: the chat does the first, a Splunk template the second.
 3. **Is the result right?** Take one recorded case. Work the answer out from its reads yourself. `try` writes down what the tool said, not what is right; the page says which cases still expect just that.

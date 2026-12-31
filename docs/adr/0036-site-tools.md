@@ -104,7 +104,7 @@ By `site_tools.py`:
 
 - **`new`, `check`** (model on site): a folder from a template, and beside it `GUIDE.md`, all that a writer needs, with its tables filled from the contract; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
 - **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder; a second try replaces it only while it expects just what the tool of now says of its reads. So no try turns a failing case into a passing one.
-- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case, and of a recorded one its day, that its data is real, and whether it expects only the tool's own text; what the tool says when half of a read is held back. The project's readers see the recorded reads.
+- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case, and of a recorded one its day, that its data is real, and whether it expects only the tool's own text; what the tool says when half of one read is held back, each read of a case in turn. The project's readers see the recorded reads.
 - **`deploy <commit>`** (person, on the bastion): only what was the state of the default branch, so no commit from inside a merged branch (after a fast-forward git shows no difference). The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.
 

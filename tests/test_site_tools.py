@@ -744,7 +744,7 @@ def test_the_page_shows_what_a_tool_says_when_half_of_a_read_is_held_back(tmp_pa
     _git(project, "commit", "-qm", "first", "--allow-empty")
     assert site_tools.main(["check", str(project)]) == site_tools.main(["check", str(project), "--compare"]) == 0
     own, blocks = _parts((project / site_tools.PAGE).read_text())
-    assert own.count("gives was held back. Does this text say anything that it cannot know?**") == 2
+    assert own.count("**Here half of one read was held back. Does the text say anything that it cannot know?**") == 2
     assert "No half of manuals_search can be held back: it never brings all." in own
     assert blocks[1:3] == ["Case 2, dataset_read of A.T: 2 of 4 lines came\n", "Missing: S3, S4. A part was not read.\n"]
     after = blocks.index("Case 1, dataset_lines of A.B: 2 of 5 rows came\n") + 1
@@ -757,9 +757,38 @@ def test_the_page_shows_what_a_tool_says_when_half_of_a_read_is_held_back(tmp_pa
             (("jes_spool_read", {"job_id": "JOB01234", "ddname": "JESMSGLG"}), {"lines": ["a", "b", "c"], "gap": None}, "gap", 1),
             (("list_repository_tree", {"project": "a/b", "start": 7}), {"rows": [{"path": one, "type": "blob"} for one in "abcd"], "next": None}, "next", 9)):
         case = {"arguments": {}, "now": NOW, "reads": {contract.key_of(*wanted): {"ok": True, "why": "", "whole": True, **answer}}}
-        assert runs.when_half_is_held_back(b"", {"tool": {"reads": [wanted[0]]}, "cases": [case]})[0][2] == "x"
+        assert list(runs.when_half_is_held_back(b"", {"tool": {"reads": [wanted[0]]}, "cases": [case]}).texts) == ["x"]
         its = made.pop(contract.key_of(*wanted))
         assert (contract.answer_problem(wanted[0], its), its["whole"], its[field]) == ("", False, at)
+
+
+def test_each_read_of_a_case_is_cut_in_turn_so_that_a_comparison_shows_both_its_sides():
+    """Where only the longest read was cut, a tool that calls new what production has behind the cut looked right on the page."""
+    prod = ["//PAYX JOB", "//STEP1 EXEC PGM=A", "//STEP2 EXEC PGM=B", "//OUT DD SYSOUT=*"]
+
+    def half(says, *cases):
+        code = "def run(reads, test):\n    got = reads.several([('dataset_read', {'dataset': one}) for one in test.split()])\n" + says
+        tool = files("site_new_lines", code, ["dataset_read"], {"test": {"kind": "text"}}, [{"arguments": {"test": " ".join(case)}, "must_hold": ["a"], "reads": [
+            {"read": "dataset_read", "arguments": {"dataset": name}, "gives": {"lines": lines}} for name, lines in case.items()]} for case in cases])
+        return runs.when_half_is_held_back(tool[1], runs.read(tool, "site_new_lines"))
+
+    adds = "    new = [one for one in got[0].lines if one not in got[1].lines]\n    return f'adds {len(new)}: ' + ', '.join(new)"
+    found = half(adds, {"A.TEST": ["x"] * 9, "A.PROD": ["x"]}, {"A.TEST": [*prod, "//STEP3 EXEC PGM=C"], "A.PROD": prod})  # the first has one side only to cut
+    assert found.texts == {"adds 0: ": ["Case 2, dataset_read of A.TEST: 2 of 5 lines came"],
+                           "adds 3: //STEP2 EXEC PGM=B, //OUT DD SYSOUT=*, //STEP3 EXEC PGM=C": ["Case 2, dataset_read of A.PROD: 2 of 4 lines came"]}
+    assert half(adds, {"A.TEST": prod, "A.PROD": ["x"]}).too_short == ["Case 1, dataset_read of A.PROD"]
+
+    # Two libraries of four members each: both are there, a text that is the same stands once, and what the bound leaves out is named.
+    eight = {f"A.{side}.M{n}": ["a", "b", "c"] for side in ("TEST", "PROD") for n in range(4)}
+    found = half("    return ' '.join(str(sum(one not in b.lines for one in a.lines)) for a, b in zip(got[:4], got[4:]))", eight)
+    assert {text: len(reads) for text, reads in found.texts.items()} == {"0 0 0 0": 4, "0 0 0 2": 1, "2 0 0 0": 1}
+    assert [one.split(":")[0] for one in found.left_out] == ["Case 1, dataset_read of A.PROD.M1", "Case 1, dataset_read of A.PROD.M2"]
+
+    # The page is compared, so nothing of the machine or of its Python is on it.
+    fails = half("    return max(one for one in got[0].lines if one == 'c') + 'a'", {"A.B": ["a", "b", "c"]})
+    assert list(fails.texts) == ["Its program fails (ValueError), and the user is told no more than that."]
+    never = half("    while not all(one.whole for one in got):\n        pass\n    return 'a'", {"A.B": ["a", "b"], "A.C": ["a", "b"]})
+    assert (list(never.texts), len(never.left_out)) == ([runs.NO_TEXT], 1)
 
 
 def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
@@ -832,7 +861,7 @@ def test_new_makes_a_tool_that_passes_and_the_page_tells_what_a_merge_changes(tm
     assert site_tools.main(["check", str(project)]) == 0
     page = (project / site_tools.PAGE).read_text()
     own, blocks = _parts(page)
-    assert ("name:    site_compare" in blocks[0], "name:    site_seen" in blocks[5], "site_total\n" in blocks) == (True, True, True)
+    assert ("name:    site_compare" in blocks[0], any("name:    site_seen" in one for one in blocks[1:]), "site_total\n" in blocks) == (True, True, True)
     assert own.index("## A changed tool") < own.index("## A new tool") < own.index("## Taken out")
     assert "reads:   dataset_read, splunk_search\n  NEW:   splunk_search\n" in blocks[0]
     assert "lines; 1 added, 1 taken out" in own and "**1 of the earlier cases are gone" in own
