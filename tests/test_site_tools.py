@@ -6,6 +6,7 @@ offered. The other rows wait for the agent and the chart."""
 
 import base64
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -28,7 +29,7 @@ from rosetta.mcp import backend, program_map
 from rosetta.program_reader import asked
 from rosetta.program_reader.enterprise_cobol import views
 from rosetta.program_reader.java import asked as java
-from rosetta.site_tools import contract, runs, service
+from rosetta.site_tools import child, contract, runs, service
 from rosetta.tool_names import ALL_SOURCES
 from tests.site_tool_samples import ENDS, HOSTILE, HOSTILE_FORM, USEFUL, files
 
@@ -357,6 +358,20 @@ def test_kinds_and_names_are_those_that_the_product_has():
     assert {name for name, read in contract.READS.items() if read.on_system} <= {name for name, its in ALL_SOURCES.items() if its in ("zos", "splunk")}
     # So a description, which has no underscore, cannot name one of them.
     assert all("_" in name for name in ALL_SOURCES)
+
+
+def test_a_case_that_is_older_than_a_column_stays_valid_and_a_live_answer_has_every_column(monkeypatch):
+    read = contract.READS["dataset_lines"]
+    newer = dataclasses.replace(read, rows={**read.rows, "level": "whole"}, others={**read.others, "owner": "text"}, later=("level", "owner"))
+    old = {"rows": [{"number": 1, "text": "a", "hit": True}], "last": 1}
+    new = {"rows": [{**old["rows"][0], "level": 2}], "last": 1, "owner": "b"}
+    monkeypatch.setitem(contract.READS, "dataset_lines", newer)
+    assert [_said(cases=[{**CASE, "reads": [{**READ, "gives": gives}]}]) for gives in (old, new)] == [[], []]
+    assert "level is a whole number" in _said(cases=[{**CASE, "reads": [{**READ, "gives": {**new, "rows": [{**new["rows"][0], "level": "x"}]}}]}])[0]
+    live = [contract.answer_problem("dataset_lines", {"ok": True, "why": "", "whole": True, **gives}) for gives in (new, {**new, "rows": old["rows"]}, {**old, "rows": new["rows"]})]
+    assert live[0] == "" and "each of rows holds" in live[1] and "has the fields" in live[2]
+    with pytest.raises(child.WrongUse, match="before the contract had owner. Record it again"):
+        child.Answer(child.Reads(["dataset_lines"], {}, NOW), "dataset_lines", READ["arguments"], {"ok": True, "why": "", "whole": True, **old}).owner  # noqa: B018
 
 
 # ---- the runner

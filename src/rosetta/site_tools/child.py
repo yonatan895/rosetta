@@ -96,6 +96,8 @@ class Answer:
         if field not in read.fields:
             raise WrongUse(f"{self._name} has no field {field[:40]}: it has ok, why, told, whole, {contract.listed(read.fields)}")
         self._must_be_ok()
+        if self._its["ok"] and field not in self._its:
+            raise WrongUse(f"this {self._name} was recorded before the contract had {field}. Record it again")
         value = self._its.get(field, [] if field == read.content else None)
         if field == read.content and not value and self._its["ok"] and not self._its["whole"] and not self._asked_whole:
             self._reads.end(self._told)
