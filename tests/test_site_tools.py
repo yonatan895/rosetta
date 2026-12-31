@@ -7,15 +7,20 @@ offered. The other rows wait for the agent and the chart."""
 import base64
 import contextlib
 import dataclasses
+import io
 import itertools
 import json
 import os
 import re
 import shutil
+import signal
+import socket
 import statistics
 import subprocess
+import sys
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -52,6 +57,7 @@ def beside(tmp_path):
             except runs.Stopped as stopped:
                 return {"stopped": stopped.code}
         outcome.untouched = lambda: process.poll() is None and not target.exists()
+        outcome.ended_by = lambda: process.wait(10)
         yield outcome
         process.kill()
 
@@ -106,7 +112,7 @@ def test_without_a_filter_that_holds_no_code_runs_and_nothing_is_offered(tmp_pat
     monkeypatch.setattr(contract, "CPU_S", {"run": 1}, raising=False)
     acts = ["calls", "reads_a_file", "kills"]
     assert [name for name in acts if "DONE" in json.dumps(beside(HOSTILE[name]))] == acts
-    assert not beside.untouched()
+    assert beside.ended_by() == -signal.SIGTERM  # it may take a moment
     assert beside(HOSTILE["never_ends"], 5.0) == {"stopped": "died"}  # by the time of the processor, not by the clock
     writes = "import os\ndef run(reads, target, pid):\n    os.write(os.open(target, os.O_CREAT | os.O_WRONLY), b'x')"
     assert "File too large" in beside(writes)["error"]["text"]
@@ -475,6 +481,70 @@ def test_what_is_not_the_tools_fault_never_counts_against_it(tmp_path, monkeypat
     assert runner.tools()["paused"] == []
     assert "reads" in runner.run(asked)
 
+    # Nor does it decide what a judging says of a tool: it is tried again, and then there is no verdict at all.
+    begin, ends = runs.subprocess.Popen, itertools.count()
+
+    def fails(*words, **given):
+        if next(ends) % 2 == 0:
+            raise OSError(12, "no memory")
+        return begin(*words, **given)
+    sent = {"folder": "site_compare", "files": [base64.b64encode(one).decode() for one in USEFUL["site_compare"]]}
+    monkeypatch.setattr(runs.time, "sleep", lambda _: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(runs.subprocess, "Popen", fails)
+        verdict = runner.judge(sent)
+    assert (verdict["passed"], verdict["receipt"].encode()) == (True, contract.receipt(verdict["digest"], "r1"))
+    monkeypatch.setattr(runs, "OUTSIDE_TRIES", 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "look", lambda files, folder: contract.read_files(files, folder))
+        patch.setattr(runs.subprocess, "Popen", fails)
+        with pytest.raises(service.Refused, match="outside"):
+            runner.judge(sent)
+
+
+def test_a_pod_says_why_it_shuts_nothing_in_and_what_it_reaches(tmp_path, monkeypatch):
+    monkeypatch.setattr(runs.platform, "machine", lambda: "aarch64")
+    assert "x86-64 alone, and this is aarch64" in service.Runner(tmp_path, "r1").tools()["why"]
+    monkeypatch.undo()
+    monkeypatch.setattr(runs, "_process", lambda *_: (_ for _ in ()).throw(runs.Stopped("outside")))
+    assert service.Runner(tmp_path, "r1").tools()["why"] == runs.NOT_TRIED  # a want of memory is no fault of the node
+    monkeypatch.setattr(service.Path, "read_text", lambda *_, **__: "search a\nnameserver\n")
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+    with service.socket.create_server(("127.0.0.1", 0)) as there:
+        monkeypatch.setenv("KUBERNETES_SERVICE_PORT", str(there.getsockname()[1]))
+        assert service.ways_out() == ["the cluster's API server"]
+    monkeypatch.setattr(service.socket, "create_connection", lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    assert service.ways_out() == []
+
+
+def test_requests_wait_for_room_before_their_body_is_read(monkeypatch):
+    monkeypatch.setattr(service, "WAIT_S", 0.05)
+    bodies = service.Bodies(10)
+    with bodies.room(6), bodies.room(4), pytest.raises(service.Refused, match="busy"), bodies.room(1):
+        pass
+    with bodies.room(10):
+        pass
+
+
+def test_the_bastion_asks_the_runner_in_its_pod_and_the_runner_ends_when_it_is_told(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    runs_it = [sys.executable, "-m", "rosetta.site_tools.service"]
+    env = {**os.environ, "PYTHONPATH": str(Path(service.__file__).parents[2]), "SITE_TOOLS_URL": f"http://127.0.0.1:{port}"}
+
+    def ask(what, body=b""):
+        return json.loads(subprocess.run([*runs_it, "ask", what], input=body, env=env, capture_output=True, check=True).stdout)
+    assert ask("tools") == {"code": "away"}
+    with subprocess.Popen([*runs_it, str(tmp_path / "not there"), "r1", str(port)], env=env, stderr=subprocess.PIPE) as runner:
+        assert b'"start"' in runner.stderr.readline()
+        for _ in range(100):
+            if (listed := ask("tools")) != {"code": "away"}:
+                break
+        assert (listed["release"], listed["walls"], listed["tools"]) == ("r1", True, [])
+        assert ask("judge", b"[]") == {"code": "invalid_request"}
+        runner.terminate()
+        assert runner.wait(5) == 0
+
 
 def _simulate(tools):
     """Twenty minutes by a clock of the test. Tools of {name: (how long its runs take in turn, callers, rest between two)}. A caller gives up after WAIT_S. Gives {name: [(when it asked, how long it waited, was it given a place)]}. A run over 10 s is stopped."""
@@ -729,3 +799,249 @@ def test_a_case_says_why_it_fails():
     lacks, holds = runs.judge((form, code, json.dumps([{**case, "reads": case["reads"][:1]}, {**case, "must_not_hold": ["PGM=SIX"]}]).encode()))["cases"]
     assert holds["failed"].startswith("the text holds 'PGM=SIX'. It is: ---")
     assert lacks["failed"].startswith('the tool asks for dataset_read with {"dataset": "A.B.JCL(X2)"}, which this case does not hold.')
+
+
+# ---- deploy and status, on a namespace made up here
+
+
+class Namespace:
+    """What kubectl reaches: one ConfigMap with its version, the runner with it as its folder, and the agent beside it."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.config, self.on, self.count = folder, None, True, 0
+        self.runner = service.Runner(folder, "r1")
+        self.runner.ways_out = []
+        self.agent = {"reads": list(contract.READS)}
+        self.meanwhile = lambda: None  # done while the pod judges
+        self.answers = True  # whether what is written has an answer; "never": it does not even arrive
+
+    def ask(self, what: str, body: bytes) -> dict:
+        try:
+            if what == "judge":
+                self.meanwhile()
+                return self.runner.judge(json.loads(body))
+            return self.runner.tools() if what == "tools" else {"runner": self.runner.tools(), **self.agent}
+        except service.Refused as refused:
+            return {"code": refused.code}
+
+    def write(self, config: dict) -> None:
+        self.count += 1
+        self.config = {**config, "metadata": {**config["metadata"], "resourceVersion": str(self.count)}}
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.folder.mkdir()
+        for name, text in config["data"].items():
+            (self.folder / name).write_bytes(text.encode())
+
+    def call(self, _cluster, *words, given=b"", seconds=60.0):
+        def done(out=b"", err=b""):
+            return subprocess.CompletedProcess(words, 1 if err else 0, out, err)
+        if words[0] == "get":
+            found = self.config if words[1] == "configmap" else {"kind": "Deployment"} if self.on else None
+            return done(json.dumps(found).encode() if found else b"")
+        if words[0] == "exec":
+            return done(b"  " + json.dumps(self.ask(words[-1], given)).encode())
+        if self.answers == "never":
+            return done(err=b"no answer in time")
+        config = json.loads(given)
+        there = self.config and self.config["metadata"]["resourceVersion"]
+        if (words[0] == "create") is bool(there) or config["metadata"].get("resourceVersion") != there:
+            return done(err=b"Error from server (Conflict): the object has been modified")
+        self.write(config)
+        return done(err=b"" if self.answers else b"no answer in time")
+
+
+@pytest.fixture
+def namespace(tmp_path, monkeypatch):
+    here = Namespace(tmp_path / "live")
+    monkeypatch.setenv("NAMESPACE", "ns")
+    monkeypatch.setenv("KC", "kubectl")
+    monkeypatch.setattr(site_tools.Cluster, "call", lambda *words, **more: here.call(*words, **more))
+    clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: pytest.fail("the pod has them at once"))
+    monkeypatch.setattr(site_tools, "time", clock)  # of this module alone: everything else in the process has to sleep
+    return here
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """The bastion's clone of the site's project, and a function that commits there, on main or on a branch that is merged."""
+    origin, here = tmp_path / "origin.git", tmp_path / "clone"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(here)], check=True, capture_output=True)
+
+    def commit(tools=None, push=True) -> str:
+        if tools is not None:
+            for path in here.glob("site_*"):
+                shutil.rmtree(path)
+            _project(here, tools)
+        _git(here, "add", "-A")
+        _git(here, "commit", "-qm", "change")
+        if push:
+            _git(here, "push", "-q", "origin", "HEAD:main")
+        return subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    commit.folder = here
+    return commit
+
+
+def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wrong_with_the_rest(clone, namespace, capsys):
+    form, code, cases = USEFUL["site_compare"]
+    fails = (form.replace(b"site_compare", b"site_wrong"), code, cases.replace(b"+//S2 EXEC PGM=SIX", b"+//S2 EXEC PGM=TEN"))
+    # Files as no checkout would give them back: a line end that git changes on its way out, and letters beyond ASCII.
+    odd = code.replace(b"\n", b"\r\n") + "# של\n".encode()
+    commit = clone({"site_compare": (form, odd, cases), "site_wrong": fails, "site_total": USEFUL["site_total"]})
+    where = str(clone.folder)
+    assert site_tools.main(["deploy", commit, where]) == 2
+    assert f"git -C {where} remote set-head origin --auto" in capsys.readouterr().err  # which branch is the default one is never guessed
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    (clone.folder / "site_compare/tool.py").write_text("a change that nobody reviewed")
+
+    assert site_tools.main(["deploy", commit[:12], where]) == 1
+    out = capsys.readouterr().out
+    digest = contract.digest(form, odd)
+    assert namespace.config["data"] == {
+        "site_compare.tool.yaml": form.decode(), "site_compare.tool.py": odd.decode(), "site_compare.receipt": contract.receipt(digest, "r1").decode(),
+        "site_total.tool.yaml": USEFUL["site_total"][0].decode(), "site_total.tool.py": USEFUL["site_total"][1].decode(),
+        "site_total.receipt": contract.receipt(contract.digest(*USEFUL["site_total"][:2]), "r1").decode()}
+    assert {one["name"] for one in namespace.runner.tools()["tools"]} == {"site_compare", "site_total"}
+    assert f"  site_compare: passed, version {contract.version(digest)}\n" in out and "Live now: site_compare, site_total\n" in out
+    assert re.search(r"  site_wrong: NOT live\n    cases.yaml line 1: the text does not hold .*PGM=TEN.*PGM=SIX.*\n", out)
+    assert "The core's qualification with these tools offered: not run\n" in out
+    # Whoever may read the ConfigMap learns where, and nothing of the recorded data.
+    assert json.loads(namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"]) == [{"tool": "site_wrong", "where": "cases.yaml line 1"}]
+
+    shutil.rmtree(clone.folder / "site_total")
+    (clone.folder / "site_total").symlink_to("site_compare")
+    (clone.folder / "site_wrong/tool.py").unlink()
+    (clone.folder / "site_wrong/tool.py").symlink_to("/etc/hostname")
+    held = namespace.config
+    assert site_tools.main(["deploy", clone(), where]) == 1  # none passes: the live set stays
+    out = capsys.readouterr().out
+    assert "site_total: NOT live\n    it is a file or a link and no folder" in out and "site_wrong: NOT live\n    tool.py is missing or a link" in out
+    assert "No tool passed, so nothing was changed" in out and namespace.config is held
+
+
+def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, namespace, capsys):
+    """The pod gives no verdict on such a name, so it is judged here. Folders that only look like a tool are named and left alone."""
+    names = ("site_A2", "site_" + "x" * 28, "site_two-words")
+    for folder in ("examples", "docs"):
+        (clone.folder / folder).mkdir()
+        (clone.folder / folder / ("tool.py" if folder == "examples" else "guide.md")).write_text("no tool")
+    commit = clone({name: USEFUL["site_total"] for name in (*names, "site_total")})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    assert site_tools.main(["deploy", commit, str(clone.folder)]) == 1
+    out = capsys.readouterr().out
+    assert "Live now: site_total\n" in out and all(f"  {name}: NOT live\n    no tool may have this name. After site_ it has 1 to 27 lower-case" in out for name in names)
+    assert out.startswith("Not looked at: examples. The folder of a tool has a name that begins with site_\n") and "docs" not in out
+    assert site_tools.main(["deploy", clone({"site_total": USEFUL["site_total"]}), str(clone.folder)]) == 0  # examples/ is nothing to correct
+    assert site_tools.main(["check", str(clone.folder)]) == 0
+    assert "Not looked at: examples." in capsys.readouterr().out
+
+
+def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, capsys):
+    where = str(clone.folder)
+    first = clone({"site_compare": USEFUL["site_compare"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    _git(clone.folder, "checkout", "-qb", "change")
+    inside = clone({"site_total": USEFUL["site_total"]}, push=False)
+    clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]}, push=False)
+    assert site_tools.main(["deploy", inside, where]) == 2  # not merged, not even pushed
+    _git(clone.folder, "checkout", "-q", "main")
+    _git(clone.folder, "merge", "-q", "--no-ff", "-m", "merge", "change")
+    _git(clone.folder, "push", "-q", "origin", "main")
+    assert site_tools.main(["deploy", inside, where]) == 2  # merged as a part of the change, but nobody approved it as it stands there
+    assert "was never the state of origin/main, the default branch" in capsys.readouterr().err
+    for wrong, told in (("main", "7 or more of its digits"), ("0" * 40, "fetch origin")):
+        assert site_tools.main(["deploy", wrong, where]) == 2
+        assert told in capsys.readouterr().err
+    assert namespace.config is None
+    # git may be told to show another object in the place of one; the bytes of the commit stay what they are.
+    _git(clone.folder, "replace", f"{first}:site_compare/tool.py", f"{inside}:site_total/tool.py")
+    assert site_tools.main(["deploy", first, where]) == 0
+    assert namespace.config["data"]["site_compare.tool.py"] == USEFUL["site_compare"][1].decode()
+    assert "1 newer on origin/main" in capsys.readouterr().out
+
+
+def test_a_deploy_that_breaks_off_or_meets_another_leaves_a_whole_set(clone, namespace, capsys):
+    commit = clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    ask = ["deploy", commit, str(clone.folder)]
+    theirs = {"metadata": {"name": "rag-site-tools"}, "data": {"site_theirs.tool.yaml": "x"}}
+
+    def stops():
+        raise KeyboardInterrupt
+    for meanwhile, code, told in (
+            (stops, 130, "stopped. The live set is whole"),
+            (lambda: setattr(namespace, "runner", service.Runner(namespace.folder, "r2")), 2, "the pod was replaced while it judged site_"),
+            (lambda: namespace.write(theirs), 2, "somebody else changed the tools in the meantime, and theirs stay")):
+        namespace.meanwhile = meanwhile
+        assert site_tools.main(ask) == code
+        assert told in capsys.readouterr().err
+    assert namespace.config["data"] == theirs["data"]
+    namespace.meanwhile = lambda: None
+    namespace.answers = "never"
+    assert site_tools.main(ask) == 2
+    assert "cannot be written, and the tools of before stay: no answer in time" in capsys.readouterr().err
+    namespace.config, namespace.answers = None, False  # written, and only the answer is lost
+    assert site_tools.main(ask) == 0 and "Live now: site_compare, site_total" in capsys.readouterr().out
+    namespace.write(theirs)
+    namespace.answers = True
+    namespace.runner.judge = lambda _: (_ for _ in ()).throw(service.Refused(503, "outside"))
+    assert site_tools.main(ask) == 2
+    assert "site_compare got no verdict: something else than the tool ended its process in the pod" in capsys.readouterr().err
+    assert namespace.config["data"] == theirs["data"]
+
+
+def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monkeypatch, capsys):
+    def status():
+        code = site_tools.main(["status"])
+        return code, capsys.readouterr().out
+    assert status() == (0, "Live set: none\nRelease: r1\n")
+    commit = clone({"site_compare": USEFUL["site_compare"], "site_total": USEFUL["site_total"]})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    assert site_tools.main(["deploy", commit, str(clone.folder)]) == 0
+    capsys.readouterr()
+    code, out = status()
+    assert code == 0 and out.startswith(f"Live set: 2 tools of commit {commit[:12]}\nRelease: r1\n  site_compare: offered, version ")
+
+    # Notes that somebody wrote by hand leave the rest as it is.
+    namespace.config["metadata"]["annotations"]["rosetta.site-tools/left-out"] = "[1]"
+    assert status() == (code, out)
+    namespace.agent["reads"] = ["dataset_lines"]
+    assert "site_compare: offered to nobody, for this site's settings do not offer dataset_read" in status()[1]
+    namespace.agent = {"runner": {"code": "away"}, "reads": list(contract.READS)}
+    namespace.runner.ways_out = ["the name server"]
+    code, out = status()
+    assert code == 1 and "The agent does not reach the pod" in out and "The pod reaches the name server, though" in out
+    # Only the way into the agent's pod is closed to this login: that says nothing of the agent.
+    namespace.agent, namespace.runner.ways_out = {"code": "no_answer", "said": "pods is forbidden"}, None
+    code, out = status()
+    assert code == 1 and "its own pod cannot be asked (pods is forbidden)" in out and "The agent does not reach" not in out
+    assert "was not looked at yet" in out
+    namespace.agent = {"reads": list(contract.READS), "groups": "ops,storage"}
+    assert "Offered only to ops,storage: SITE_TOOL_GROUPS\n" in status()[1]
+
+    # An upgrade: the pod of the next release offers none of them, and says so to whoever deployed it, with the command.
+    namespace.runner, namespace.agent = service.Runner(namespace.folder, "r2"), {"reads": list(contract.READS)}
+    again = f"deploy {commit} DIR"
+    assert status()[1].count(f"not offered, it was judged in another release. Run: {site_tools.SELF} {again}") == 2
+    for release, config, lines in (("r2", namespace.config, 1), ("r1", namespace.config, 0), ("r2", {}, 0), ("r2", [], 0)):
+        monkeypatch.setattr("sys.stdin", type("In", (), {"buffer": io.BytesIO(json.dumps(config).encode())}))
+        assert site_tools.main(["after-a-release", release]) == (1 if config == [] else 0)
+        told = capsys.readouterr().out
+        assert told.count("\n") == lines and (not lines or again in told)
+
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert namespace.config["data"] == {} and "Taken away: site_compare, site_total" in capsys.readouterr().out
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert capsys.readouterr().out == "No tool of the site is live\n"
+    # A pod that cannot be asked, stopped or for want of rights, is not waited for, and nothing is claimed about it.
+    namespace.write({"metadata": {}, "data": {"site_x.tool.yaml": "x"}})
+    asked, namespace.ask = namespace.ask, lambda *_: {"code": "no_answer"}
+    assert site_tools.main(["deploy", "--none"]) == 0
+    assert "Not checked, for the pod cannot be asked" in capsys.readouterr().out and namespace.config["data"] == {}
+    assert "Offered: none, for the pod cannot be asked" in status()[1]
+    namespace.ask = asked
+    namespace.runner.no_walls = runs.NO_WALLS_TOLD
+    monkeypatch.setattr(runs, "walls", lambda: runs.NO_WALLS_TOLD)
+    assert "ask the platform team which seccomp profile the pod gets" in status()[1]
+    namespace.on = False
+    assert "SITE_TOOLS_ENABLED is off" in status()[1]

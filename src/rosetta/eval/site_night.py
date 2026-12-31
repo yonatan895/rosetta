@@ -143,7 +143,7 @@ CHILD_SWITCHES = {
     "TOOL_RESEARCH_ENABLED": "false",
 }
 # The night asks for no user, so its agent process keeps the site's model key.
-CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "ZOWE_MCP_", "TOOL_RESEARCH_",
+CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "ZOWE_MCP_", "TOOL_RESEARCH_", "SITE_TOOL",
                   "OTEL_EXPORTER_OTLP_", "LLM_MODELS", "GROUP_STATEMENT_", "PREVIOUS_GROUP_STATEMENT_",
                   "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
 

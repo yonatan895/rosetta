@@ -96,6 +96,11 @@ ALLOWED = {
     ('v1', 'Service', 'rag-decompiler'),
     ('v1', 'ConfigMap', 'rag-decompiler'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-decompiler'),
+    # The runner of the site's own tools (docs/deploy.md#site-tools), default off: the release prunes them. The ConfigMap
+    # of the same name is not of the release: site_tools.py writes it, and no deploy path touches it.
+    ('apps/v1', 'Deployment', 'rag-site-tools'),
+    ('v1', 'Service', 'rag-site-tools'),
+    ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-site-tools'),
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.

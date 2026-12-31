@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 from scripts.airgap.tunables import TUNABLES
 
+from rosetta import answer_settings
 from rosetta.answer_settings import (
     ANSWER_SETTINGS,
     OTHER_SETTINGS,
@@ -434,6 +435,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "zos_tool_groups": "",
     "splunk_tool_groups": "",
     "gitlab_tool_groups": "",
+    "site_tool_groups": "",
     "group_statement_key": None,
     "previous_group_statement_key": None,
     "caller_model_keys_enabled": False,
@@ -999,6 +1001,10 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers(mon
     assert moved == ANSWER_SETTINGS | {"site_tools_url"}
     here, there = (plain.model_copy(update={"site_tools_url": f"http://{host}:8080"}) for host in ("a", "b"))
     assert answer_settings_digest(here) == answer_settings_digest(there) and answer_settings_away_from_default(here) == ["SITE_TOOLS_URL"]
+    # A site without a key of these has the digest that it had before there was one.
+    with monkeypatch.context() as patch:
+        patch.setattr(answer_settings, "ANSWER_SETTINGS", ANSWER_SETTINGS - answer_settings.WHILE_SET)
+        assert answer_settings_digest(plain) == digest
     # A changed limit that is no Setting makes another configuration too.
     monkeypatch.setenv("LIMIT_READS_PLANNER_CHARS", "8000")
     assert answer_settings_digest(plain) != digest

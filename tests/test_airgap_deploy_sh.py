@@ -23,7 +23,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
-from scripts.airgap import check_app_ownership, check_qdrant_render, check_route_exposure
+from scripts.airgap import (
+    check_app_ownership,
+    check_qdrant_render,
+    check_route_exposure,
+    quota_room,
+)
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -35,6 +40,7 @@ from tests.helpers_airgap import (
     connected_checkout,
     copy_chart,
     copy_gap_tools,
+    copy_repo_files,
     gap_release_anchor,
     gap_release_key,
     install_rendering_helm,
@@ -4913,6 +4919,132 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == deadline
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+def test_a_release_waits_for_no_tool_of_the_site_and_ends_with_what_to_run_for_them(tree):
+    """ADR-0036: the tools were judged in the release before. A runner that never starts, a ConfigMap that cannot be read or holds
+    anything else changes neither the result nor what is said, and without the key nobody looks."""
+    root = tree[0]
+    copy_repo_files(root, "scripts/airgap/site_tools.py", "scripts/airgap/quota_room.py", *(f"src/rosetta/site_tools/{name}.py" for name in ("__init__", "contract", "runs", "syscalls", "child")))
+    kubectl, live = root / "bin/kubectl.rest", root / "live.json"
+    kubectl.write_text(kubectl.read_text().replace("  *'get configmap openshift-service-ca.crt'*)",
+                                                   f"  *'get configmap rag-site-tools '*) cat '{live}' || exit 1 ;;\n  *'get configmap openshift-service-ca.crt'*)", 1))
+    commit = "c" * 40
+
+    def of(release: str) -> str:
+        return json.dumps({"metadata": {"annotations": {"rosetta.site-tools/commit": commit}}, "data": {
+            "site_x.tool.yaml": "a", "site_x.tool.py": "b", "site_x.receipt": json.dumps({"contract": 1, "digest": "d", "release": release})}})
+
+    line = (f"Site tools are not offered in this release until you run, after prove.sh says PROVED: python3 scripts/airgap/site_tools.py deploy {commit} DIR"
+            "   (DIR: the clone of the project with the tools)")
+    unknown = ("==> Notice: the tools of the site could not be looked at. In a new release none is offered until you run, after prove.sh says PROVED: "
+               "python3 scripts/airgap/site_tools.py deploy COMMIT DIR")
+    for text, last in ((of("b" * 40), line), (of(IMAGE_SHA), ""), ("no json", unknown), (None, unknown)):
+        live.write_text(text) if text is not None else live.unlink()
+        r = _tools_alone_deploy(tree, SITE_TOOLS_ENABLED="true", ROLLOUT_FAIL_TARGET="rag-site-tools")
+        assert r.returncode == 0, r.stderr
+        assert ("Site tools" in r.stdout) is (last == line) and r.stdout.rstrip().endswith(last or "airgap:smoke")
+        assert "No such file" not in r.stderr and "rag-site-tools" in (root / "dist/agent-rendered.yaml").read_text()
+    assert _tools_alone_deploy(tree).returncode == 0
+    assert _helm_log(tree).count("rag-site-tools") == 4 == _helm_log(tree).count("\nresourcequotas,")  # nor at a quota
+
+
+def test_the_sites_tools_need_room_in_the_quota_beside_a_rollout_of_the_agent(tree, capsys):
+    """ADR-0036, "Fail an upgrade": their pod may not take the room without which the next agent pod never starts. So a deploy that would
+    bring it for the first time and finds too little changes nothing. Once it is there, or when a part of the figures cannot be read, that
+    is said and the release goes on, whatever is short."""
+    root = tree[0]
+    copy_repo_files(root, "scripts/airgap/quota_room.py")
+    kubectl = root / "bin/kubectl.rest"
+    kubectl.write_text(kubectl.read_text().replace("  *'get configmap openshift-service-ca.crt'*)", (
+        f"  *'get resourcequotas,'*) cat '{root}/quota.json' && [ ! -e '{root}/no-pods' ] || exit 1 ;;\n  *'get configmap openshift-service-ca.crt'*)"), 1))
+    unread = _tools_alone_deploy(tree, SITE_TOOLS_ENABLED="true")
+    not_known = "==> Notice: the namespace's quotas, or what runs in it, could not be read"
+    assert unread.returncode == 0 and unread.stdout.count(not_known) == 1
+
+    # The namespace as the release before left it: 3 Qdrant pods of 32Gi, 3 of the agent of 2Gi, Open WebUI 2304Mi, OpenObserve 2Gi.
+    dist = root / "dist"
+    objects = [one for name in ("agent-rendered.yaml", "qdrant-size-probe.yaml") for one in yaml.safe_load_all((dist / name).read_text())
+               if one and one["kind"] in ("Deployment", "StatefulSet")]
+    pods = [{"kind": "Pod", "metadata": {"name": f"{one['metadata']['name']}-{n}", "labels": one["spec"]["selector"]["matchLabels"]},
+             "spec": one["spec"]["template"]["spec"], "status": {"phase": "Running"}} for one in objects for n in range(one["spec"]["replicas"])]
+    runner = next(one for one in pods if one["metadata"]["name"] == "rag-site-tools-0")
+    before = [one for one in pods if one is not runner]
+    used = 108_800  # Mi
+
+    def quota(name="limits.memory", hard: object = f"{used + 2048}Mi", taken: object = f"{used}Mi", **spec):
+        return {"kind": "ResourceQuota", "metadata": {"name": "ours"}, "spec": spec, "status": {"hard": {name: hard}, "used": {name: taken}}}
+
+    enough = quota(hard=f"{used + 3072}Mi")
+    changed = _helm_log(tree).split("\n").count("upgrade")
+    figures = ("  Quota ours, limits.memory: 1Gi short. Of 110848Mi 2Gi are free, and this release takes 3Gi more "
+               "(2Gi for rag-agent with one more pod during its rollout, 1Gi for rag-site-tools)\n")
+    there = next(one for one in objects if one["metadata"]["name"] == "rag-site-tools")
+    goes_on = "That pod is there already, so the release goes on.\n" + figures
+    for held, more, unreadable, stops, says in ((quota(), [], False, True, ""), (enough, [], False, False, ""), (quota(), [there], False, False, goes_on), (quota(), [], True, False, not_known)):
+        (root / "quota.json").write_text(json.dumps({"items": [held, *before, *more]}))
+        if unreadable:  # kubectl gives what it may read, and fails
+            (root / "no-pods").touch()
+        r = _tools_alone_deploy(tree, SITE_TOOLS_ENABLED="true")
+        assert r.returncode == stops and ("==> Notice: the namespace's quota" in r.stdout) is bool(says) and says in r.stdout
+        if stops:
+            assert _helm_log(tree).split("\n").count("upgrade") == changed and " apply " not in _helm_log(tree)
+            assert "E_QUOTA_SHORT: the namespace's quota does not hold this release together with the pod of the site's tools. Nothing was changed.\n" + figures in r.stderr
+    capsys.readouterr()
+
+    def told(*quotas, pods=before) -> str:
+        (dist / "quota-live.json").write_text(json.dumps({"items": [*quotas, *pods]}))
+        code, out = quota_room.main([str(dist)]), capsys.readouterr().out.strip()
+        assert code == ((4 if there in pods else 3) if out else 0)
+        return out
+
+    with_runner = quota(hard=f"{used + 3072}Mi", taken=f"{used + 1024}Mi")
+    decompiler = {"kind": "Deployment", "metadata": {"name": "rag-decompiler", "annotations": {"meta.helm.sh/release-name": "mainframe-rag"}},
+                  "spec": {"selector": {"matchLabels": {"app": "rag-decompiler"}}}}
+    of_it = {**runner, "metadata": {"name": "d", "labels": {"app": "rag-decompiler"}}}  # 1Gi, as the runner
+    foreign = {**decompiler, "metadata": {"name": "theirs"}}
+    ends = {**of_it, "metadata": {**of_it["metadata"], "deletionTimestamp": "2026-12-31T00:00:00Z"}}
+    in_use = {"hard": {"limits.memory": f"{used + 2048}Mi"}, "used": {"limits.memory": f"{used}Mi"}}
+    over = {"kind": "AppliedClusterResourceQuota", "metadata": {"name": "over"}, "spec": {"quota": {"hard": {}}}, "status": {"total": in_use}}
+    agent = [one for one in pods if one["metadata"]["name"].startswith("rag-agent-")]
+    broken = [*before, {**agent[0], "metadata": {**agent[0]["metadata"], "name": "never-ready"}}]  # what a rollout that did not end left
+    small = json.loads(json.dumps(agent))
+    for one in small:
+        one["spec"]["containers"][0]["resources"]["limits"]["memory"] = "1Gi"
+    rest = [one for one in before if one not in agent]
+    for short, *live in (
+            # The corrected release and the way back need no pod beside those four, with the site's pod there, coming, or without room for it.
+            ("", quota(hard=f"{used + 3072}Mi", taken=f"{used + 3072}Mi"), *broken, runner, there), ("", quota(hard=f"{used + 3072}Mi", taken=f"{used + 2048}Mi"), *broken),
+            ("1Gi", quota(taken=f"{used + 2048}Mi"), *broken), ("1Gi", quota(taken=f"{used + 2048}Mi"), *broken, there),
+            # Agent pods that grow from 1Gi to 2Gi: at the most three new ones stand beside one of before.
+            ("", quota(taken=f"{used - 3072}Mi"), *rest, *small), ("1Mi", quota(hard=f"{used + 2047}Mi", taken=f"{used - 3072}Mi"), *rest, *small),
+            ("", with_runner, *pods), ("", enough, *before), ("1Gi", quota(), *before),
+            # Of several quotas each has to hold it, and one that counts other pods holds nothing back.
+            ("1Gi", enough, quota(scopes=["NotTerminating"]), *before), ("", enough, quota(scopes=["Terminating"]), *before),
+            ("", quota(scopeSelector={"matchExpressions": [{"scopeName": "PriorityClass", "operator": "In", "values": ["high"]}]}), *before),
+            ("1Gi", over, *before), ("", {**over, "spec": {"quota": {"scopes": ["BestEffort"]}}}, *before),
+            # The other names, and quantities as an API server writes them. 4 CPU: 2 for the site's pod, 2 for one more of the agent.
+            ("1", quota("pods", "10", "9"), *before), ("250m", quota("cpu", "13100m", "13"), *before), ("", quota("requests.cpu", "13350m", "13"), *before),
+            ("1", quota("limits.cpu", "35", "32"), *before), ("256Mi", quota("memory", str(512 * 2**20), "0"), *before), ("", quota("services", "1", "1"), *before),
+            # A workload that this release takes away leaves its room, one of somebody else does not, and a pod that ends does.
+            ("", quota(), *before, decompiler, of_it), ("1Gi", quota(), *before, foreign, of_it), ("", quota(), *before, ends),
+            # Nothing runs yet: all of it is needed.
+            ("111872Mi", quota(hard="0", taken="0"))):
+        said = told(*[one for one in live if "Quota" in one["kind"]], pods=[one for one in live if "Quota" not in one["kind"]])
+        assert f": {short} short" in said if short else not said, (short, said)
+    four = yaml.safe_load(next(one for one in (dist / "agent-rendered.yaml").read_text().split("\n---\n") if "name: rag-agent\n" in one and "kind: Deployment" in one))
+    # From four replicas on one may be missing, so a rollout needs no pod beside them.
+    assert [quota_room.none_may_be_missing(four, replicas) for replicas in (0, 1, 3, 4)] == [False, True, True, False]
+    # Any other workload with one pod of its own that this release may not change at all needs nothing.
+    collector = {**four, "metadata": {"name": "otelcol"}, "spec": {**four["spec"], "replicas": 1, "selector": {"matchLabels": {"app": "otelcol"}}}}
+    with (dist / "agent-rendered.yaml").open("a") as render:
+        render.write("\n---\n" + yaml.safe_dump(collector))
+    assert told(enough, pods=[*before, {**agent[0], "metadata": {"name": "c", "labels": {"app": "otelcol"}}}]) == ""
+    assert ": 2Gi short" in told(enough)  # but one that comes with this release is counted
+    # A part of the answer that is missing is not known, and no shortage.
+    for unknown in ({"spec": {"hard": {"limits.memory": "1Gi"}}, "status": {"hard": {}, "used": {}}}, {"status": {"hard": {"limits.memory": "1Gi"}}}):
+        (dist / "quota-live.json").write_text(json.dumps({"items": [quota(), {**quota(), **unknown}, *before]}))
+        assert quota_room.main([str(dist)]) == 2, unknown
 
 
 def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy_takes_it_off(tree):

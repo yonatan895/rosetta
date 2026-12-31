@@ -74,7 +74,7 @@ spec:
               name: http
           env:
             {{- range $entry := include "rosetta.agentEnv" . | fromYamlArray }}
-            {{- if ternary (regexMatch "^(ZOWE_MCP_AUTH_TOKEN_.*|TOOL_RESEARCH_(SPLUNK|GITLAB)_SECRET|GOALS_TOKEN)$" $entry.name) (not (regexMatch "^(QDRANT|EMBED|RERANK|FEEDBACK|OTEL|DEPARTMENT|GOALS)_" $entry.name)) (hasKey $entry "valueFrom") }}
+            {{- if ternary (regexMatch "^(ZOWE_MCP_AUTH_TOKEN_.*|TOOL_RESEARCH_(SPLUNK|GITLAB)_SECRET|GOALS_TOKEN)$" $entry.name) (not (regexMatch "^(QDRANT|EMBED|RERANK|FEEDBACK|OTEL|DEPARTMENT|GOALS|SITE_TOOLS?)_" $entry.name)) (hasKey $entry "valueFrom") }}
             - {{ toYaml $entry | nindent 14 | trim }}
             {{- end }}
             {{- end }}

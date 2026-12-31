@@ -150,6 +150,7 @@
       "RRF_WEIGHT_DENSE_NL": {"type": "number", "minimum": 1, "maximum": 10},
       "RRF_WEIGHT_SPARSE_IDENTIFIER": {"type": "number", "minimum": 1, "maximum": 10},
       "RRF_WEIGHT_SPARSE_NL": {"type": "number", "minimum": 1, "maximum": 10},
+      "SITE_TOOL_GROUPS": {"type": "string", "pattern": "^(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)(?:,(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)){0,7}$"},
       "SPLUNK_TOOL_GROUPS": {"type": "string", "pattern": "^(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)(?:,(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)){0,7}$"},
       "STATE_OF_PLAY_ENABLED": {"type": "boolean"},
       "STATE_OF_PLAY_MAX_TOKENS": {"type": "integer", "minimum": 200, "maximum": 4000},
@@ -642,6 +643,23 @@
           }
         },
         "resources": { "$ref": "#/definitions/resources" }
+      }
+    },
+    "siteTools": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Tools that the site wrote itself, in a pod without a way out (docs/deploy.md#site-tools).",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": { "type": "object", "additionalProperties": false, "required": ["cpu", "memory"], "properties": { "cpu": { "type": ["string", "number"] }, "memory": { "type": "string" } } },
+            "limits": { "type": "object", "additionalProperties": false, "required": ["cpu"], "properties": { "cpu": { "type": ["string", "number"] } } }
+          }
+        }
       }
     },
     "siteEval": {

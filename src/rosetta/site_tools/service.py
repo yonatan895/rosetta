@@ -4,11 +4,12 @@
     GET  /healthz    200 as soon as it listens, whatever the tools are like
     GET  /v1/tools   {contract, release, walls, tools: [form and version], left_out: [{tool, why}], paused: [{tool, why, last, seconds}]}
     POST /v1/run     {tool, version, arguments, made: [{read, arguments, answer}], now}: an outcome (runs.py), {stopped} or {code}
-    POST /v1/judge   {folder, files: the three in base64}: runs.judge
+    POST /v1/judge   {folder, files: the three in base64}: runs.judge, with `release` and, where it passed, its `receipt`
 
 `python3 -m rosetta.site_tools.service FOLDER RELEASE [PORT]`. FOLDER holds NAME.tool.yaml, NAME.tool.py and NAME.receipt of each
 tool. This process compares and passes on the bytes of the first two and never parses them. A log line has names, sizes, times and
-codes, never an argument, a read or a text."""
+codes, never an argument, a read or a text. `python3 -m rosetta.site_tools.service ask tools|judge|agent` asks the runner of this pod, or
+the one that SITE_TOOLS_URL names: the bastion runs it with exec, so the runner needs no other way in."""
 
 from __future__ import annotations
 
@@ -16,9 +17,14 @@ import base64
 import binascii
 import contextlib
 import json
+import os
+import signal
+import socket
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,11 +35,13 @@ from rosetta.site_tools import contract, runs
 
 PORT: Final = 8090
 BODY_MAX: Final = 12 << 20  # twelve reads of 256 KB, as JSON: more when it is written with an escape for each letter that is not ASCII
-QUICK_PLACES, SLOW_PLACES = 2, 1  # processes of calls at one time, 256 MiB each; judging has one more
+QUICK_PLACES, SLOW_PLACES = 2, 1  # processes of calls at one time, child.MEMORY_MAX each; judging has one more
 QUICK_S = 1.0  # by the clock, for a run in a quick place
 HALF_S = 600.0
 STOPS_MAX, STOPS_WITHIN_S, PAUSE_S = 3, 600.0, 900.0
 WAIT_S = 12.0  # for a place: longer than any run
+BODIES_MAX = 3 * BODY_MAX  # of all requests at one time: one holds up to six times its size of memory
+LOOKS_OUT_EVERY_S = 900.0
 FILE_ENDS: Final = (".tool.yaml", ".tool.py", ".receipt")
 
 
@@ -168,14 +176,64 @@ class Places:
                     del known[version]
 
 
+class Bodies:
+    """How much of requests is in memory at one time. A request waits for room before its body is read."""
+
+    def __init__(self, most: int = BODIES_MAX) -> None:
+        self._free, self._changed = most, threading.Condition()
+
+    @contextlib.contextmanager
+    def room(self, size: int) -> Iterator[None]:
+        with self._changed:
+            if not self._changed.wait_for(lambda: self._free >= size, WAIT_S):
+                raise Refused(503, "busy")
+            self._free -= size
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._free += size
+                self._changed.notify_all()
+
+
+def ways_out() -> list[str]:
+    """What this pod reaches, though its network policy lets it reach nothing. No tool can use it: its process has no socket."""
+    places = {"the cluster's API server": (os.environ.get("KUBERNETES_SERVICE_HOST", ""), os.environ.get("KUBERNETES_SERVICE_PORT", "443"))}
+    with contextlib.suppress(OSError):
+        for line in Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.split()[:1] == ["nameserver"] and len(line.split()) > 1:
+                places["the name server"] = (line.split()[1], "53")
+    reached = []
+    for name, (host, port) in places.items():
+        if host and port.isdigit():
+            try:
+                socket.create_connection((host, int(port)), 3).close()
+            except ConnectionRefusedError:  # an answer too
+                pass
+            except OSError:
+                continue
+            reached.append(name)
+    return reached
+
+
 class Runner:
     def __init__(self, folder: Path, release: str) -> None:
         self.folder, self.release = folder, release
-        self.walls = runs.walls_hold()
+        self.no_walls = runs.walls()  # why code cannot be shut in, "" where it can
+        self.ways_out: list[str] | None = None  # None: not looked yet
         self._forms: dict[tuple[str, str], dict[str, Any]] = {}  # by name and digest: the good ones of the tools that are there now
         self._lock = threading.Lock()
         self._places, self._judging = Places(), threading.Lock()
-        log("start", release=release, walls=self.walls)
+        log("start", release=release, walls=not self.no_walls, why=self.no_walls)
+
+    def look_out(self) -> None:
+        """Again and again, for as long as the process runs. A policy can begin to act some seconds after the pod, or cease to."""
+        while True:
+            time.sleep(60 if self.ways_out is None or self.ways_out else LOOKS_OUT_EVERY_S)
+            now = ways_out()
+            if now != self.ways_out:
+                log("ways_out", reached=now)
+            self.ways_out = now
 
     def _live(self) -> dict[str, tuple[bytes, bytes, bytes]]:
         """The files of each tool, as they are now. One that is missing reads as empty, so its tool has no receipt that fits."""
@@ -207,9 +265,9 @@ class Runner:
         return "", {**found["tool"], "version": contract.version(digest)}
 
     def tools(self) -> dict[str, Any]:
-        self.walls = self.walls or runs.walls_hold()  # a machine that was too busy at the start is asked again
+        self.no_walls = self.no_walls and runs.walls()  # a machine that was too busy at the start is asked again
         offered, left_out, paused = [], [], []
-        live = self._live() if self.walls else {}
+        live = {} if self.no_walls else self._live()
         for place, (name, files) in enumerate(live.items()):
             why, form = (f"a site has at most {contract.TOOLS_MAX} tools", {}) if place >= contract.TOOLS_MAX else self._why_not(name, files)
             if why:
@@ -223,11 +281,11 @@ class Runner:
         with self._lock:
             there = {(name, contract.digest(files[0], files[1])) for name, files in live.items()}
             self._forms = {key: form for key, form in self._forms.items() if key in there}
-        return {"contract": contract.CONTRACT, "release": self.release, "walls": self.walls, "why": "" if self.walls else runs.NO_WALLS_TOLD,
-                "tools": offered, "left_out": left_out, "paused": paused}
+        return {"contract": contract.CONTRACT, "release": self.release, "walls": not self.no_walls, "why": self.no_walls,
+                "tools": offered, "left_out": left_out, "paused": paused, "ways_out": self.ways_out}
 
     def run(self, asked: Mapping[str, Any]) -> dict[str, Any]:
-        if not self.walls:
+        if self.no_walls:
             raise Refused(503, "no_walls")
         name, wanted, given, now = (asked.get(key) for key in ("tool", "version", "arguments", "now"))
         files = self._live().get(name) if isinstance(name, str) else None
@@ -258,7 +316,8 @@ class Runner:
         return out
 
     def judge(self, asked: Mapping[str, Any]) -> dict[str, Any]:
-        if not self.walls:
+        self.no_walls = self.no_walls and runs.walls()
+        if self.no_walls:
             raise Refused(503, "no_walls")
         folder, files = asked.get("folder"), asked.get("files")
         if not isinstance(folder, str) or not contract.NAME.fullmatch(folder) or not isinstance(files, list) or len(files) != len(contract.FILES):
@@ -271,15 +330,18 @@ class Runner:
             raise Refused(503, "busy")
         try:
             verdict = runs.judge(data, folder)
+        except runs.Stopped:
+            raise Refused(503, "outside") from None
         finally:
             self._judging.release()
         log("judge", tool=folder, version=contract.version(verdict["digest"]), passed=verdict["passed"], cases=len(verdict["cases"]), problems=len(verdict["problems"]))
-        return verdict
+        return {**verdict, "release": self.release, "receipt": contract.receipt(verdict["digest"], self.release).decode() if verdict["passed"] else ""}
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version, protocol_version, timeout = "site-tools", "", "HTTP/1.1", 60
     runner: ClassVar[Runner]
+    bodies: ClassVar[Bodies]
 
     def log_message(self, format: str, *args: object) -> None:        return
 
@@ -294,12 +356,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(out)
         self.close_connection = True
 
-    def _asked(self) -> dict[str, Any]:
+    def _size(self) -> int:
         size = self.headers.get("Content-Length", "")
         if not size.isascii() or not size.isdigit() or int(size) > BODY_MAX:
             raise Refused(413, "too_large")
+        return int(size)
+
+    def _asked(self, size: int) -> dict[str, Any]:
         try:
-            body = json.loads(self.rfile.read(int(size)))
+            body = json.loads(self.rfile.read(size))
         except (ValueError, RecursionError):
             raise Refused(400, "invalid_request") from None
         if not isinstance(body, dict):
@@ -313,7 +378,9 @@ class Handler(BaseHTTPRequestHandler):
             elif get and self.path == "/v1/tools":
                 self._say(200, self.runner.tools())
             elif not get and self.path in ("/v1/run", "/v1/judge"):
-                self._say(200, getattr(self.runner, self.path.rpartition("/")[2])(self._asked()))
+                with self.bodies.room(size := self._size()):
+                    said = getattr(self.runner, self.path.rpartition("/")[2])(self._asked(size))
+                self._say(200, said)
             else:
                 raise Refused(404, "not_found")
         except Refused as refused:
@@ -333,11 +400,50 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(folder: Path, release: str, port: int = PORT, host: str = "0.0.0.0") -> ThreadingHTTPServer:
     """The server, listening and not yet running."""
-    handler = type("Bound", (Handler,), {"runner": Runner(folder, release)})
+    handler = type("Bound", (Handler,), {"runner": Runner(folder, release), "bodies": Bodies()})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
 
 
+def ask(what: str, body: bytes) -> int:
+    """Asks the runner and prints its answer; a judging takes up to two minutes. For whoever runs it in a pod with exec."""
+    path, seconds = ("/v1/judge", runs.JUDGE_S + runs.SECONDS["read"] + 30) if what == "judge" else ("/v1/tools", 60.0)
+    url = os.environ.get("SITE_TOOLS_URL") or f"http://127.0.0.1:{PORT}"
+    done = threading.Event()
+
+    def still_here() -> None:  # a blank in front of the JSON: what stands between here and the bastion closes a silent connection
+        while not done.wait(10):
+            sys.stdout.write(" ")
+            sys.stdout.flush()
+    threading.Thread(target=still_here, daemon=True).start()
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(urllib.request.Request(url + path, data=body or None, headers={"Content-Type": "application/json"}), timeout=seconds) as reply:
+            said = reply.read()
+    except urllib.error.HTTPError as error:
+        said = error.read()
+    except OSError:
+        said = b'{"code": "away"}'
+    done.set()
+    if what == "agent":  # in the agent's pod: also which reads its settings offer
+        from rosetta.config import Settings
+        settings = Settings()
+        said = json.dumps({"runner": json.loads(said), "reads": settings.tool_research_tool_names(), "groups": settings.site_tool_groups}).encode()
+    sys.stdout.write(said.decode() + "\n")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["ask"]:
+        return ask(argv[1], sys.stdin.buffer.read() if argv[1] == "judge" else b"")
+    server = serve(Path(argv[0]), argv[1], int(argv[2]) if len(argv) > 2 else PORT)
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))  # the first process of a container has no default for it
+    runner: Runner = server.RequestHandlerClass.runner  # type: ignore[attr-defined]
+    threading.Thread(target=runner.look_out, daemon=True).start()
+    server.serve_forever()
+    return 0
+
+
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else PORT).serve_forever()
+    sys.exit(main(sys.argv[1:]))

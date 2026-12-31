@@ -683,6 +683,11 @@ TUNABLES: tuple[Tunable, ...] = (
             "holds a backslash or a blank. Every OPENWEBUI_OIDC_ADMIN_ROLES value must be among them.",
             unset_means="permits nobody",
             pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", acts_with="GITLAB_GATEWAY_ENABLED", lifecycle="site-fact"),
+    Tunable("SITE_TOOL_GROUPS", "str", "", _AGENT, "operational",
+            "The Open WebUI groups whose members may use the tools that the site wrote itself, comma-separated exact names "
+            "as in ZOS_TOOL_GROUPS. It only narrows: a tool is offered to nobody who may not use every source that it reads.",
+            unset_means="permits whoever may use every source that a tool reads",
+            pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", acts_with="SITE_TOOLS_ENABLED", lifecycle="site-fact"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
             "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
             "documents when an answer read a library member whole, from the budget left, each once.",
@@ -1473,6 +1478,7 @@ FILE_ONLY_KEYS: tuple[str, ...] = (
     "SITE_MAP_FILE", "LIMITS_FILE", "ZOS_SYSTEMS_FILE", "ZOS_READ_SPOOL_DDS", "ZOS_READ_PROGRAM_READER", "ZOS_READ_JAVA_READER",
     "ZOS_READ_PROGRAM_MAP", "DECOMPILER_ENABLED", "DECOMPILER_SECRET", "DECOMPILER_PROFILE",
     "DECOMPILER_CPU_REQUEST", "DECOMPILER_MEMORY_REQUEST", "DECOMPILER_CPU_LIMIT", "DECOMPILER_MEMORY_LIMIT",
+    "SITE_TOOLS_ENABLED", "SITE_TOOLS_CPU_REQUEST", "SITE_TOOLS_CPU_LIMIT", "SITE_TOOLS_MEMORY_REQUEST",
     "SETTINGS_PRESET", LONG_ANSWER_KEY)
 
 

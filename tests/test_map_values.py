@@ -56,7 +56,7 @@ ZOS_KEYS = (
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
                       "TOOL_RESEARCH_SPLUNK_SMF30", "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64",
-                      "TOOL_RESEARCH_GITLAB_SECRET")
+                      "TOOL_RESEARCH_GITLAB_SECRET", "SITE_TOOLS_ENABLED", "SITE_TOOLS_CPU_REQUEST", "SITE_TOOLS_MEMORY_REQUEST")
 SITE_EVAL_KEYS = ("SITE_EVAL_ENABLED", "SITE_EVAL_START", "SITE_EVAL_WINDOW_MINUTES", "SITE_EVAL_MAX_CALLS",
                   "SITE_EVAL_PAUSE_S", "SITE_EVAL_ROWS", "SITE_EVAL_ARMS")
 MAPPER_KEYS = [
@@ -3314,7 +3314,7 @@ def test_tool_research_off_emits_nothing_and_writes_byte_identical_values(monkey
         assert r.returncode == 0, r.stderr
         unset = out.read_bytes()
         assert b"toolResearch" not in unset
-        for selected in ({"TOOL_RESEARCH_ENABLED": "false"}, {"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": ""},
+        for selected in ({"TOOL_RESEARCH_ENABLED": "false"}, {"SITE_TOOLS_ENABLED": "false", "SITE_TOOLS_CPU_REQUEST": "1"}, {"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": ""},
                          {"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": " , "},
                          # The entry's Secret references, kept in airgap.env while the mode is off.
                          {"TOOL_RESEARCH_PIPE_SECRET": "tools-pipe", "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit",
@@ -3484,6 +3484,10 @@ _TOOLS_REFUSALS = [
     # set (dataset_read) when ZOS_READ_ENABLED_TOOLS is unset: else the agent offers nothing.
     ({"TOOL_RESEARCH_TOOLS": "member_list", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"}, TOOLS_NOT_REGISTERED),
     ({"ZOS_READ_ENABLED_TOOLS": "job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM"}, TOOLS_NOT_REGISTERED),
+    # The site's own tools ask only for reads of that list.
+    ({"SITE_TOOLS_ENABLED": "true", "TOOL_RESEARCH_TOOLS": ""}, "SITE_TOOLS_ENABLED=true needs TOOL_RESEARCH_ENABLED=true and TOOL_RESEARCH_TOOLS"),
+    ({"SITE_TOOLS_ENABLED": "true", "SITE_TOOLS_CPU_REQUEST": "3"}, "SITE_TOOLS_CPU_LIMIT must not be below SITE_TOOLS_CPU_REQUEST"),
+    ({"SITE_TOOLS_ENABLED": "true", "SITE_TOOLS_MEMORY_REQUEST": "1025Mi"}, "SITE_TOOLS_MEMORY_REQUEST must not be above 1Gi, the pod's limit"),
     # Any listed tool needs the entry's own Secret, with z/OS reads on or off, in a Secret of
     # its own; the audit-tag key is the read's while reads are on and the entry's own otherwise.
     ({"TOOL_RESEARCH_PIPE_SECRET": None}, TOOLS_NEED_SECRET),

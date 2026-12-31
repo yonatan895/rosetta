@@ -219,6 +219,7 @@ from rosetta.agent.tokenizer import build_tokenizer, check_count_source
 from rosetta.agent.tool_groups import (
     LIVE_SOURCES,
     NOT_PERMITTED_NOTICE,
+    may_use_site_tools,
     refusal,
 )
 from rosetta.agent.tools import Observation
@@ -1575,7 +1576,8 @@ async def _attach_tool_research(
             goes_on_names=rest_names,
             said=said,
             systems=systems,
-            site=None if site_runner is None else SiteTools(site_runner.tools, site_runner.run),
+            site=(SiteTools(site_runner.tools, site_runner.run)
+                  if site_runner is not None and may_use_site_tools(settings, facts.groups) else None),
         )
     # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
     # which keeps the excerpts its searches found and says nothing of them. A round was asked for.

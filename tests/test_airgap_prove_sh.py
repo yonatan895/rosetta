@@ -93,6 +93,7 @@ WORKLOADS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge", "agent"),
     "zos_bridge.test": ("Deployment", "rag-mcp-ftp-test", "bridge", "agent"),
     "goals": ("Deployment", "rag-goals", "goals", "agent"),
+    "site_tools": ("Deployment", "rag-site-tools", "runner", "agent"),
     "decompiler": ("Deployment", "rag-decompiler", "decompiler", "decompiler"),
     "openwebui": ("Deployment", "rag-openwebui", "openwebui", "openwebui"),
 }
@@ -924,6 +925,17 @@ def _a_part_that_runs_and_does_not_serve_is_not_proved(site: Site) -> None:
     site.listing(rollout(*part))
     site.listing(_not_ready(rollout(*part), "rag-decompiler"), after=True)
     _refused(site.run(**settings), "check e (smoke)", "FAIL: Deployment rag-decompiler is not Ready (0 of 1 pods)", said)
+
+
+def test_the_runner_of_the_sites_own_tools_is_named_and_never_decides(site: Site) -> None:
+    """ADR-0036: whatever became of it, the release is proved, and the receipt says that it is no part of the proof."""
+    ready, no_part = "receipt: the runner of the site's own tools is Ready on the agent's image", "receipt: NOT PART OF THE PROOF: the runner of the site's own tools"
+    unready = _not_ready(rollout("site_tools"), "rag-site-tools")
+    for items, said in ((rollout("site_tools"), ready), (unready, no_part), (rollout("site_tools", site_tools="sha256:" + "0" * 64), no_part), (rollout(), no_part)):
+        site.listing(items)
+        result = site.run(SITE_TOOLS_ENABLED="true")
+        assert result.returncode == 0, result.stderr
+        assert next(line for line in result.stdout.splitlines() if "own tools" in line).startswith(said) and result.stdout.splitlines()[-1].startswith("PROVED")
 
 
 def _scaled_to_zero(items: list[dict]) -> list[dict]:

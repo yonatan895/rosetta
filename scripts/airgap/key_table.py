@@ -1401,6 +1401,31 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="toolResearch.gitlab.secretName",
         acts_with=f"TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS={'/'.join(_tunables.tool_names.of('gitlab'))}", lifecycle="site-fact",
     ),
+    # --- Tools that the site wrote itself (default OFF) ---
+    OperatorKey(
+        "SITE_TOOLS_ENABLED", _SEC_TOOL_RESEARCH, "bool", False,
+        "The model may call tools that the site wrote itself. Their code runs in a pod of its own that reaches nothing; site_tools.py deploy puts them live (docs/deploy.md#site-tools).",
+        _EX_MAP - {"task_bridge"}, helm_path="siteTools.enabled",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS", lifecycle="switch",
+    ),
+    OperatorKey(
+        "SITE_TOOLS_CPU_REQUEST", _SEC_TOOL_RESEARCH, "str", "100m",
+        "Site sizing override for the CPU request of the pod that runs the site's own tools.",
+        _EX_MAP - {"task_bridge"}, helm_path="siteTools.resources.requests.cpu",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS SITE_TOOLS_ENABLED", form="cpu", lifecycle="capacity",
+    ),
+    OperatorKey(
+        "SITE_TOOLS_CPU_LIMIT", _SEC_TOOL_RESEARCH, "str", "2",
+        "Site sizing override for its CPU limit (must be >= request). With less than 1 even a short tool can be stopped after its second.",
+        _EX_MAP - {"task_bridge"}, helm_path="siteTools.resources.limits.cpu",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS SITE_TOOLS_ENABLED", form="cpu", lifecycle="capacity",
+    ),
+    OperatorKey(
+        "SITE_TOOLS_MEMORY_REQUEST", _SEC_TOOL_RESEARCH, "str", "256Mi",
+        "Site sizing override for its memory request, at most 1Gi, which is its fixed limit.",
+        _EX_MAP - {"task_bridge"}, helm_path="siteTools.resources.requests.memory",
+        acts_with="TOOL_RESEARCH_ENABLED TOOL_RESEARCH_TOOLS SITE_TOOLS_ENABLED", form="bytes", lifecycle="capacity",
+    ),
 
     # --- Scheduled site evaluation (default OFF) ---
     # The load defaults (start 01:30, a 240-minute window, 600 calls, a 2 s pause, one call at a

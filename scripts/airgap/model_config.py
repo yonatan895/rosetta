@@ -935,6 +935,33 @@ def decompiler_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return one
 
 
+def _site_tools_have_reads(keys: Keys) -> Iterator[str]:
+    if not (keys["TOOL_RESEARCH_ENABLED"] and keys["TOOL_RESEARCH_TOOLS"]):
+        yield ("SITE_TOOLS_ENABLED=true needs TOOL_RESEARCH_ENABLED=true and TOOL_RESEARCH_TOOLS: only tool research calls the "
+               "site's own tools, and they are offered only with reads of that list")
+
+
+def _site_tools_fit(keys: Keys) -> Iterator[str]:
+    names = ("SITE_TOOLS_CPU_LIMIT", "SITE_TOOLS_CPU_REQUEST", "SITE_TOOLS_MEMORY_REQUEST")
+    yield from refusals(keys.raw, own(*names))
+    if len([*keys.readable(*names)]) == len(names):
+        limit, request, memory = (key_forms.quantity(keys[name]) for name in names)
+        if limit < request:
+            yield "SITE_TOOLS_CPU_LIMIT must not be below SITE_TOOLS_CPU_REQUEST"
+        if memory > 1 << 30:
+            yield "SITE_TOOLS_MEMORY_REQUEST must not be above 1Gi, the pod's limit"
+
+
+SITE_TOOLS_CHECKS = (own_at("siteTools."), rule(_site_tools_fit), _while_on("SITE_TOOLS_ENABLED", _site_tools_have_reads))
+
+
+def site_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `siteTools` values, or None while they are off."""
+    require(values, *SITE_TOOLS_CHECKS)
+    one: dict[str, Any] | None = block(values, "siteTools.").get("siteTools")
+    return one
+
+
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
     raw = values.get(key, "")
     if raw == "":
@@ -1917,7 +1944,7 @@ def main(argv: list[str] | None = None) -> int:
             require(values, require_no_retired_keys, qdrant_sizing)
             print("\n".join(qdrant_sizing(values)))
             return 0
-        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config, goals_config, decompiler_config,
+        require(values, validate_operator_booleans, *ACCESS_CHECKS, *TEAM_CHECKS, zos_read_config, goals_config, decompiler_config, site_tools_config,
                 group_statement, tool_research_config, site_eval_config, tunables.overrides,
                 require_zos_bridge_agent_bounds, validate_model_config, require_research_mode_starts,
                 require_one_text_around_hits, require_plan_effort_sent, require_callers_keys_encrypted,

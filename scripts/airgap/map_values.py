@@ -266,6 +266,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # What an area writes beside its rows. Each of these refuses first what its own rules refuse.
     areas: dict[str, typing.Callable[[Mapping[str, str]], dict | None]] = {
         "zosRead": model_config.zos_read_config, "goals": model_config.goals_config, "decompiler": model_config.decompiler_config, "toolResearch": model_config.tool_research_config,
+        "siteTools": model_config.site_tools_config,
         "groupStatement": model_config.group_statement, "siteEval": model_config.site_eval_config, "tunables": tunables.overrides}
     checks: list[Check] = [
         _release_is_named, *_passed("DENSE_DIM"), *model_config.MODEL_CHECKS, *OBSERVABILITY_CHECKS,
@@ -293,7 +294,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         die(*said)
 
     values = block(os.environ, "", without=(
-        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "decompiler.", "toolResearch.", "siteEval.", "ingest."))
+        "gateway.caConfigMapName", "openwebui.oidc.caBundle", "zosRead.", "decompiler.", "toolResearch.", "siteTools.", "siteEval.", "ingest."))
     held = {name: config(os.environ) or {} for name, config in areas.items()}
     tracing, endpoint, monitored = observability()
     policy_enabled, policy_namespaces = keys["AGENT_NETWORK_POLICY"], keys["AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"]

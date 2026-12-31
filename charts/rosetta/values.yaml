@@ -428,6 +428,17 @@ decompiler:
       cpu: "2"
       memory: 3Gi
 
+# Tools that the site wrote itself (docs/deploy.md#site-tools). Off: nothing renders. Needs toolResearch.enabled.
+# The pod runs the agent's image; its memory limit, 1Gi, is part of the design and no value.
+siteTools:
+  enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+
 # Tool-directed research (ADR-0017 D4, D10); see docs/deploy.md (Tool-directed research).
 # Off: nothing renders. enabled sets the agent's mode switch and tools its tool
 # list. With Open WebUI on, the docs Pipe sends the mode's secret with every question

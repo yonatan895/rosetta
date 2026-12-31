@@ -37,7 +37,7 @@ _NAMED_MAX = 20
 
 # What this process never inherits from its pod: the store itself, metrics, spans, the live sources, and the
 # keys of users and their groups, since a replay has no user. The served models stay.
-_DROPPED = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "TOOL_RESEARCH_", "GROUP_STATEMENT_",
+_DROPPED = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "TOOL_RESEARCH_", "SITE_TOOL", "GROUP_STATEMENT_",
             "PREVIOUS_GROUP_STATEMENT_", "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
 _SET = {"FEEDBACK_ENABLED": "false", "METRICS_ENABLED": "false", "ZOWE_MCP_ENABLED": "false",
         "TOOL_RESEARCH_ENABLED": "false", "LOG_LEVEL": "WARNING"}

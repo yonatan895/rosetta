@@ -137,7 +137,7 @@ echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
 # Opt out of deploy-owned parts: the Route, Open WebUI (its Route needs the service CA
 # only deploy fetches), the Splunk and GitLab gateways (need Open WebUI), z/OS reads (live reads need it)
 # and tool research (an answer-path mode; its dataset_read needs z/OS reads).
-OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false DECOMPILER_ENABLED=false \
+OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false DECOMPILER_ENABLED=false SITE_TOOLS_ENABLED=false \
     TOOL_RESEARCH_ENABLED=false TOOL_RESEARCH_TOOLS= map_app_values --out dist/rosetta-ingest-values.yaml
 helm template mainframe-rag charts/rosetta -f dist/rosetta-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml

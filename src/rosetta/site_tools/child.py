@@ -25,7 +25,7 @@ import types
 from rosetta.site_tools import contract, syscalls
 
 NO_WALLS: Final = 77
-MEMORY_MAX: Final = 256 << 20
+MEMORY_MAX: Final = 192 << 20  # four at one time, and the runner beside them, fit into the 1 GiB of the pod
 
 
 def load() -> None:
