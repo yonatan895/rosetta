@@ -3245,10 +3245,9 @@ the last with a plus sign: `SETTINGS_PRESET=recommended+deep-tools`.
 | `TOOL_RESEARCH_NOTES_ENABLED` | [notes on long reads](#tool-research-notes) | `false` | `true` |
 
 - **The times fit your site:** below `ROUTE_TIMEOUT_S`, and below 300 s until the [long answer check](#long-answer-check) has
-  passed: as shipped 299 and 66 s. The full times need a route of 541 or more.
-- **Costs.** A question, or an [investigation](#investigation), holds its place longer. Check the
-  [z/OS sessions](#zos-session-cap) and the [Splunk quota](#splunk-searches-per-turn) first. Names that the model guesses use at most half
-  of those [z/OS may refuse](#zos-no-lists).
+  passed: as shipped 299 and 66 s.
+- **Costs.** A question holds its place longer, and its answer's prompt can more than double. In a window of 131,072 tokens or less many
+  long reads are cut so short that a late line can be lost. Check the [z/OS sessions](#zos-session-cap) and [Splunk quota](#splunk-searches-per-turn).
 - **Then** repeat the [tool qualification](eval.md#tool-research-qualification). No real model was measured.
 
 <a id="evidence-supply"></a>

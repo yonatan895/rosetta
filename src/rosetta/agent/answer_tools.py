@@ -263,7 +263,7 @@ _QUERY_REFUSED: Final = "the model asked for a manuals search with a query that 
 STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "step_limit": "the step limit was reached",
     "source_call_limit": "the limit on live reads was reached",
-    "source_closed": "a live source gave no answer twice or refused the logon",  # proposed 2026-12-31
+    "source_closed": "a live source gave no answer twice in a row or refused the logon",  # proposed 2026-12-31
     "stage_budget": "the time allowed for live reads ran out",
     "prompt_budget": "the planning prompt no longer fit the model window",
     "plan_timeout": "a planning call timed out",
@@ -1366,7 +1366,7 @@ async def run_tool_research(
     code chose is looked for once on each other connector, in the same step (`elsewhere`): these reads count in the
     bounds of a question and not as calls. While none is known the first z/OS read asked for is
     refused, no z/OS tool is offered after it, and the answer opens with the question which one is meant.
-    A source that a question may read more often than shipped is closed for the rest of it once it was silent twice or
+    A source that a question may read more often than shipped is closed for the rest of it once it was silent twice in a row or
     refused the logon, and there a z/OS name that nobody gave is marked, so that the bridge keeps half of the names it may
     refuse (`question_limits`).
     `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
@@ -1495,7 +1495,7 @@ async def run_tool_research(
         return systems.lane(system) if systems is not None and system else ""
 
     if step0 is not None:
-        closed.note("zos", _lane(split_system(step0.target)[0]) or "zos", step0.code)
+        closed.note("zos", _lane(split_system(step0.target)[0]) or "zos", step0.code, 0)
 
     def _ceiling(tool: str, ahead: Mapping[str, int] = MappingProxyType({})) -> ToolStopReason | None:
         """The ceiling that leaves `tool` no further call, None while it may be called. The
@@ -1585,7 +1585,7 @@ async def run_tool_research(
             notes.started("read")
         made = await read_once(read, one, step, settings, deadline_left, in_flight, slot_ms,
                                on_end=notes.ended if solo else None)
-        closed.note(one.source, one.lane, made.code)
+        closed.note(one.source, one.lane, made.code, step)
         # The bridge has one word for a name it keeps back; what the reader can do about it differs.
         return replace(made, code=NAME_KEPT) if one.new_name and made.code == NOT_ASKED else made
 
@@ -1632,6 +1632,8 @@ async def run_tool_research(
         "read": _read_one, "search": _search_one,
     }
 
+    left_out: list[_Admitted] = []  # the reads of a step not made because their source was closed by one beside them
+
     async def _make(one: _Admitted, step: int, *, solo: bool,
                     further: bool) -> Observation | _Searched | None:
         """One admitted read. The first of a step is made at once, as at one read per step; a
@@ -1656,7 +1658,10 @@ async def run_tool_research(
             if source.held_to_end:
                 offered = _LEASE.set(lease)
         try:
-            if _left() <= 0 or one.lane in closed:
+            if _left() <= 0:
+                return None
+            if one.lane in closed:
+                left_out.append(one)
                 return None
             return await lanes[source.lane](one, step, solo, slot_ms)
         finally:
@@ -1987,13 +1992,14 @@ async def run_tool_research(
                 asks_which = "system_not_known" in turned_down and "system_not_known" not in earlier_stops
                 # Once in a turn without a key too: the next prompt says so, and a search finds the path.
                 # A trap beside it, or anything else that is never planned again, ends the loop all the same.
-                supposed = ("project_not_named" in turned_down and "project_not_named" not in earlier_stops
-                            and all(reason in REPLANNED for reason in turned_down))
+                # A reply for a closed source costs its step only: the others still answer.
+                supposed: ToolStopReason | None = "source_closed" if "source_closed" in turned_down else (
+                    "project_not_named" if "project_not_named" in {*turned_down} - earlier_stops else None)
                 earlier_stops.update(turned_down)
                 if brought_back or asks_which or _planned_again(step, turned_down):
                     continue
-                if supposed:
-                    no_call.append((step, "project_not_named"))
+                if supposed and all(reason in REPLANNED for reason in turned_down):
+                    no_call.append((step, supposed))
                     pending = turned_down[0]
                     continue
                 return _finish(turned_down[0], True)
@@ -2043,6 +2049,7 @@ async def run_tool_research(
             # first waiting for its source's slot, and what they returned is taken up in the
             # order named.
             solo = len(named) == 1
+            left_out.clear()
             if solo:
                 made = [await _make(admitted[0], step, solo=True, further=False)]
             else:
@@ -2058,10 +2065,10 @@ async def run_tool_research(
             no_new = False
             for one, result in zip(admitted, made, strict=True):
                 if result is None:
-                    if one.lane in closed:  # by a read beside it
+                    if one in left_out:
                         refused.append((step, "source_closed"))
                         note_refused(step, "source_closed")
-                        if guide is not None:
+                        if guide is not None and one.lane in closed:  # an answer that came later opens it again
                             guide.refused(step, one.read.tool, one.read.sent, "source_closed")
                     continue
                 if isinstance(result, _Searched):
@@ -2093,7 +2100,7 @@ async def run_tool_research(
                         )
             await _look_on([one.read for one, result in zip(admitted, made, strict=True)
                             if one.look_on and isinstance(result, ZosObservation) and missed(result)], step)
-            if any(result is None and one.lane not in closed for one, result in zip(admitted, made, strict=True)):
+            if any(result is None and one not in left_out for one, result in zip(admitted, made, strict=True)):
                 # The stage's time ran out before a read of the step could start.
                 return _finish("stage_budget")
             if no_new:

@@ -1545,8 +1545,8 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
   count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
-- A source that failed is not asked on and on (proposed). With a limit above the default of 2, a source that timed out twice is closed for
-  the rest of the question, and z/OS after one refused logon. A z/OS name that neither the question, the site nor a read gave is then sent
+- A source that failed is not asked on and on (proposed). With a limit above the default of 2, a source that timed out twice in a row is
+  closed for the rest of the question, and z/OS after one refused logon; a reply that asks for it costs its step and does not end the loop. A z/OS name that neither the question, the site nor a read gave is then sent
   only while less than [half of the names that may be refused](deploy.md#zos-no-lists) is used.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
 
@@ -1561,7 +1561,7 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 | `model_done` | the model asked for nothing more |
 | `trap_query`, `no_hits`, `no_usable_excerpts` | no step was made: a trap question, or nothing usable in the manuals |
 | `step_limit`, `source_call_limit`, `search_limit`, `packed_cap` | a limit was reached: steps, live reads, searches of the manuals, excerpts they may add |
-| `source_closed` | every live source left was silent twice or refused the logon |
+| `source_closed` | every live source left was silent twice in a row or refused the logon |
 | `stage_budget`, `prompt_budget` | the time for live reads ran out; the planning prompt no longer fit the model window |
 | `plan_timeout`, `plan_error`, `plan_length` | a planning call timed out, failed, or was cut at the length limit twice |
 | `malformed_reply`, `unknown_tool` | the reply was no valid action; the tool is not offered |

@@ -1125,7 +1125,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
     assert dict(answer_tools.STOP_SENTENCES) == {
         "step_limit": "the step limit was reached",
         "source_call_limit": "the limit on live reads was reached",
-        "source_closed": "a live source gave no answer twice or refused the logon",
+        "source_closed": "a live source gave no answer twice in a row or refused the logon",
         "stage_budget": "the time allowed for live reads ran out",
         "prompt_budget": "the planning prompt no longer fit the model window",
         "plan_timeout": "a planning call timed out",
@@ -6504,6 +6504,44 @@ async def test_a_search_that_waited_beside_two_silent_ones_is_not_made():
                             tool_research_reads_per_step=3, tool_research_max_splunk_calls=6))
     assert calls == ["splunk_search"] * 2 + ["dataset_read"]
     assert (ledger.stop_reason, ledger.refused) == ("model_done", ((1, "source_closed"),))
+
+
+@pytest.mark.parametrize(("steps", "unmade"), [
+    (["T", "A", "T", "A"], 0),
+    # Reads of one step end in any order: one that answers speaks for the source, whichever is noted last.
+    *((["".join(order), "T", "A"], 0) for order in ("TTA", "TAT", "ATT")),
+    (["TA", "T", "T", "A"], 1),
+])
+async def test_an_answer_shows_that_a_source_is_not_silent(steps: list[str], unmade: int):
+    """Kills: a source that answers closed for two timeouts that did not follow each other, and one closed by the order
+    in which the reads of a step end."""
+    names = [[f"A.B({kind}{step}{at})" for at, kind in enumerate(kinds)] for step, kinds in enumerate(steps)]
+    ended: list[str] = []
+
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
+        at = names[step - 1].index(asked.key)
+        await asyncio.sleep(0)  # until all of the step are under way
+        while len(ended) < at + sum(map(len, names[:step - 1])):  # in the order named
+            await asyncio.sleep(0)
+        ended.append(asked.key)
+        return _obs(asked.key, outcome="unavailable", code="timeout") if "(T" in asked.key else _obs(asked.key)
+
+    ledger = await _run(ScriptedModel(*(_batch(*map(_ask, step)) for step in names), '{"done": true}'), read,  # type: ignore[arg-type]
+                        settings=_settings(tool_research_max_zos_calls=8, tool_research_reads_per_step=3, tool_research_max_steps=8))
+    asked_for = [name for step in names for name in step]
+    assert ended == asked_for[:len(asked_for) - unmade]
+    assert (ledger.stop_reason, ledger.refused) == ("source_closed" if unmade else "model_done", ())
+
+
+async def test_asking_for_a_closed_source_costs_no_read_of_another():
+    """Without the guidance or the replan key. Kills: a reply for a closed source that ends the loop, also the second one."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    reads = Reads({f"job-steps job=JOB1 days={n}": _obs("X", outcome="unavailable", code="timeout") for n in (1, 2)})
+    model = ScriptedModel(*(_splunk_ask("job-steps", job="JOB1", days=n) for n in (1, 2, 3, 4)), _ask("A.B(ONE)"), '{"done": true}')
+    ledger = await _run(model, reads, catalogue=("dataset_read", "splunk_search"), splunk_offers=offers,
+                        settings=_splunk_settings(tool_research_max_splunk_calls=6, tool_research_max_steps=8))
+    assert [call[0] for call in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"]
+    assert (ledger.stop_reason, ledger.refused) == ("model_done", ((3, "source_closed"), (4, "source_closed")))
 
 
 async def test_a_name_in_a_text_of_the_agent_never_counts_as_named(monkeypatch: pytest.MonkeyPatch):

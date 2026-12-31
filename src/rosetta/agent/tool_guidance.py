@@ -212,7 +212,7 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "repeated_action": "That read was already made, and asking again does not change its outcome.",
     "source_call_limit": "No further read of that source is possible in this turn.",
     # PROPOSED 2026-12-31, PENDING THE MAINTAINER.
-    "source_closed": "That source gave no answer twice or refused the logon, so it is not asked again in this turn.",
+    "source_closed": "That source gave no answer twice in a row or refused the logon, so it is not asked again in this turn.",
     "read_left": (
         "The reply named more reads than were left when it was checked, so this one was not made. A "
         "read is left now: ask for it again if it is still needed."

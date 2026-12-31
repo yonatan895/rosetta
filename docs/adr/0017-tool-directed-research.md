@@ -309,7 +309,9 @@ What bounds a turn (last changed 2026-12-24). The highest values are constants i
     is sent only while less than half of the names that may be refused is used
     ([ADR-0012](0012-zos-dataset-read-pilot.md)). A name that stands only in an excerpt is one, and so is a member
     that the model made up. A name that was given or read goes on.
-  - **S58.** A source that timed out twice is closed for the rest of the question.
+  - **S58.** A source that timed out twice in a row is closed for the rest of the question. Any other outcome is an answer
+    and starts the count anew; the reads of one step end in any order, so a timeout beside an answer does not count.
+    A reply that asks for a closed source costs its step and does not end the loop.
   - **S59.** After one refused logon z/OS is closed for it, at a site with several connectors that connector alone.
 - **S14.** A search by the model that fails is one line in the ledger, and the turn goes on without further searches
   (2026-12-22). The reads beside it are kept. Before, it lost the whole turn.

@@ -5091,7 +5091,7 @@ Nothing is removed from the extension surface.
 
 - `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time ([values and costs](deploy.md#deep-tools)). It is off by
   default. Repeat the tool qualification: no real model was measured.
-- With more than 2 reads of a source, also set by yourself, one that is silent twice or refuses the logon is closed for the question;
+- With more than 2 reads of a source, also set by yourself, one that is silent twice in a row or refuses the logon is closed;
   guessed z/OS names use half of those allowed.
 
 Nothing is removed from the extension surface.
