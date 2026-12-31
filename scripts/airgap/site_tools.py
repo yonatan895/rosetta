@@ -244,6 +244,23 @@ def halved(tool_py: bytes, found: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def own_words(text: str) -> list[str]:
+    """What try writes into must_hold for a text: its first lines."""
+    return [line.strip()[:200] for line in text.split("\n") if line.strip()][:CASE_TEXTS]
+
+
+def expectation(case: Mapping[str, Any], text: str) -> list[str]:
+    """Where a case comes from, and whether what it expects is only what the tool says. Compared with the text of now, so no remark in the file counts."""
+    own = case["must_hold"] == own_words(text) and not case["must_not_hold"]
+    if not case["recorded"]:
+        return ["What it expects is word for word the tool's own text."] if own else []
+    lines = {line.strip()[:200] for line in text.split("\n")}
+    return [f"**Real data of the site, recorded {case['recorded']}, visible to all readers of the project.** " + (
+        "What it expects is the tool's own text: nobody has corrected or confirmed it." if own else
+        "What it expects is whole lines of the tool's own text: whether somebody confirmed them cannot be seen here." if set(case["must_hold"]) <= lines else
+        "What it expects is not just lines of the tool's text: somebody wrote it, or an older tool.py said it.")]
+
+
 def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: dict[str, Any], old: list[bytes] | None) -> list[str]:
     """What a person has to know of one tool that is new or changed."""
     tool, cases = verdict["tool"], verdict["cases"]
@@ -272,6 +289,8 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
     for number, case in enumerate(cases, 1):
         out += ["A user would ask:", *block(shortened(case["question"]))] if case["question"] else []
         out += [f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:", *block(shortened(case["text"]))]
+        said_ = expectation(found["cases"][number - 1], case["text"])
+        out += [*said_, ""] if said_ else []
     return out
 
 
@@ -772,6 +791,14 @@ def token_of(raw: bytes) -> tuple[str, str]:
     return name, base64.urlsafe_b64encode(sent).decode().rstrip("=")
 
 
+def _way(path: str, *owners: int) -> None:
+    """Refuses a socket in a folder of another account, which could put its own there and get the drafts."""
+    folder = Path(path).resolve().parent
+    for one in (folder, *folder.parents):
+        if (owner := one.stat().st_uid) not in (0, os.getuid(), *owners):
+            raise Refused(f"{one} belongs to account {owner}, which could take the place of {path}. Take another place with --socket, here and for the other command")
+
+
 @contextlib.contextmanager
 def listening(path: str, group: str) -> Iterator[socket.socket]:
     """A socket that this account and the members of `group` can open, and nobody else at any moment. Gone afterwards."""
@@ -780,6 +807,7 @@ def listening(path: str, group: str) -> Iterator[socket.socket]:
     except KeyError:
         raise Refused(f"this machine has no group {group}. Name the one of the account that the models work under") from None
     with contextlib.suppress(FileNotFoundError):
+        _way(path)
         there = os.lstat(path)
         with socket.socket(socket.AF_UNIX) as probe:
             if not stat.S_ISSOCK(there.st_mode) or there.st_uid != os.getuid():
@@ -858,6 +886,7 @@ def author(url: str, group: str, path: str, ca_file: str) -> int:
         if not KEY.fullmatch(key):
             raise Refused("that is no API key of Open WebUI: one begins with sk-")
         print(f"The members of group {group} can now try drafts with your rights, for {HOURS} hours at most. z/OS and the logs see the reads as yours.\n"
+              f"What they read is written into the tool's folder, and with it all readers of the project see it.\n"
               f"Ctrl-C ends it. A new key in Open WebUI ends this one everywhere.", flush=True)
         try:
             why = lend(door, Sender(f"https://{parts.netloc}", key, ca_file), time.monotonic() + HOURS * 3600)
@@ -877,6 +906,7 @@ def _asked(path: str, request: Mapping[str, Any]) -> dict[str, Any]:
             raise Refused(f"this account may not open {path}: it has to be in the group that the author named (--group), since its last login") from None
         except OSError:
             raise Refused(f"nobody lends the right to try drafts here ({path}). A person starts it with: {SELF} author --url URL --group GROUP") from None
+        _way(path, owner)
         with contextlib.suppress(KeyError):
             print(f"With the rights of {pwd.getpwuid(owner).pw_name}")
         try:
@@ -896,7 +926,9 @@ def _yaml(value: object) -> str:
                    for char in json.dumps(value, ensure_ascii=False))
 
 
-RECORDED = "# Recorded by try. It holds data of the site. In must_hold keep only the words that decide.\n- arguments: "
+RECORDED = ("# Real data of the site, recorded {day} by try: all readers of the project see it. No secret may stand in it.\n"
+            "# must_hold is the tool's own text, which nobody has corrected or confirmed. Correct what is wrong and keep only the words that decide,\n"
+            "# then take these two lines out. Try leaves a case alone whose must_hold is not just the tool's own text.\n")
 
 
 def case_of(answer: Mapping[str, Any]) -> str:
@@ -906,10 +938,10 @@ def case_of(answer: Mapping[str, Any]) -> str:
         its = dict(one["answer"])
         beside = {key: its.pop(key) for key in ("ok", "why", "whole", "told") if key in its}
         reads.append({"read": one["read"], "arguments": one["arguments"], **{key: value for key, value in beside.items() if value != ""}, **({"gives": its} if beside["ok"] else {})})
-    lines = [line.strip()[:200] for line in answer["text"].split("\n") if line.strip()]
-    return "".join([f"{RECORDED}{_yaml(answer['arguments'])}\n",
-                    f"  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
-                    "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in lines[:CASE_TEXTS])])
+    day = str(answer["now"])[:10]
+    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n",
+                    f"  recorded: {_yaml(day)}\n  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
+                    "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in own_words(answer["text"]))])
 
 
 def _cases(folder: Path) -> bytes:
@@ -918,31 +950,64 @@ def _cases(folder: Path) -> bytes:
     return data if data.strip() else b""
 
 
-def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) -> str:
-    """Adds the case to cases.yaml when it holds there, and says what became of it."""
+def _without(was: bytes, case: Mapping[str, Any]) -> bytes:
+    """cases.yaml without this entry and what try wrote above it. In a list of the form that try writes, each entry begins at the left."""
+    lines, ours = was.splitlines(keepends=True), RECORDED.format(day=case["recorded"]).encode().splitlines(keepends=True)
+    first, last = case["line"] - 1, case["line"]
+    while last < len(lines) and (not lines[last].strip() or lines[last][:1] in b" \t"):
+        last += 1
+    while first and lines[first - 1] in ours:
+        first -= 1
+    return b"".join(lines[:first] + lines[last:])
+
+
+def _left(folder: Path, files: Sequence[bytes], was: bytes, answer: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str, bool]:
+    """(the case that try wrote for this call, "", True) when nothing would be lost with it. One whose expectation is not what the tool of now
+    says of the recorded reads was corrected, or the tool was changed: it stays, with (None, what to tell, whether all of it holds)."""
+    cases = runs.read([*files, was], folder.name)["cases"] if was else []
+    same = [number for number, case in enumerate(cases) if case["recorded"] and case["arguments"] == answer["arguments"]]
+    if not same:
+        return None, "", True
+    judged_ = runs.judge([*files, was], folder.name)["cases"]
+    for number in same:
+        case, now = cases[number], judged_[number]
+        if was.splitlines()[case["line"] - 1].startswith(b"- ") and case["must_hold"] == own_words(now["text"]) and not case["must_not_hold"]:
+            continue
+        holds = all(one in answer["text"] for one in case["must_hold"]) and not any(one in answer["text"] for one in case["must_not_hold"])
+        told = "" if holds and now["passed"] else "; the text of now does not hold it" if not holds else "; with the recorded reads the tool does not hold it"
+        return None, (f"No case was written: case {number + 1} has the same arguments. Kept your expectation{told}. Correct tool.py, or must_hold where that is wrong. "
+                   "To record this call anew, take the case out first"), holds and now["passed"]
+    return cases[same[-1]], "", True
+
+
+def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) -> tuple[bool, str]:
+    """Adds the case to cases.yaml when it holds there. Whether the file has a case of this call that holds, and what became of it."""
     path = folder / contract.FILES[2]
     if answer.get("reads") is None:
-        return "No case was written: what was read is too large for one. Ask for less"
-    was, before = _cases(folder), ""
-    # A model tries the same call after each change of its code: the last answer is the one that counts.
-    own = f"{RECORDED}{_yaml(answer['arguments'])}\n".encode()
-    if (start := was.find(own)) >= 0:
-        after = re.compile(rb"^(?=[^\s])", re.MULTILINE).search(was, start + len(own))
-        was, before = was[:start] + (was[after.start():] if after else b""), ", in place of the one with the same arguments"
-    now = was + (b"" if not was or was.endswith(b"\n") else b"\n") + case_of(answer).encode()
+        return False, "No case was written: what was read is too large for one. Ask for less"
+    was = _cases(folder)
+    old, kept, good = _left(folder, files, was, answer)
+    if kept:
+        return good, contract.visible(kept)
+    base = _without(was, old) if old else was
+    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer).encode()
     verdict = runs.judge([*files, now], folder.name)
     wrong = [str(contract.Problem(*one)) for one in verdict["problems"]] or [one["failed"] for one in verdict["cases"][-1:] if not one["passed"]]
     if wrong:
-        return f"No case was written, for with it: {contract.visible(wrong[0])[:300]}"
+        return False, f"No case was written, for with it: {contract.visible(wrong[0])[:300]}"
     new_ = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         new_.write_bytes(now)
+        if _cases(folder) != was:
+            new_.unlink()
+            return False, f"No case was written: {path} was changed at the same time. Try again"
         os.replace(new_, path)
     except OSError as error:
         with contextlib.suppress(OSError):
             new_.unlink()
-        return f"No case was written: {path} cannot be changed ({error.strerror})"
-    return f"{path} has this call as case {len(verdict['cases'])}{before}. Look at its must_hold, and that no secret stands in it"
+        return False, f"No case was written: {path} cannot be changed ({error.strerror})"
+    return True, (f"{path} has this call as case {len(verdict['cases'])}{', in place of the one with the same arguments' if old else ''}. "
+                  "What it expects is the tool's own text: correct it where it is wrong, and see that no secret stands in the case")
 
 
 def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> int:
@@ -979,7 +1044,8 @@ def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> i
                 print(contract.visible(str(answer[key])))
         if not answer.get("text"):
             return 1
-        print(recorded(folder, files, answer))
+        good, told = recorded(folder, files, answer)
+        print(told)
     except runs.NoWalls as error:
         raise Refused(f"{error}. Nothing was sent") from None
     except runs.Stopped:
@@ -988,7 +1054,7 @@ def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> i
         raise Refused("this Python lacks PyYAML, which tool.yaml needs") from None
     except (KeyError, TypeError, IndexError):
         raise Refused("the answer is not one of this release. Is the site on the same release as these commands?") from None
-    return 0
+    return 0 if good else 1
 
 
 def after_a_release(release: str) -> int:

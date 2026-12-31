@@ -7726,7 +7726,8 @@ def run(reads, dataset, job):
     folder = tmp_path / "site_draft"
     folder.mkdir()
     sent = [base64.b64decode(one) for one in json.loads(base64.urlsafe_b64decode(draft["draft"] + "=="))["files"]]
-    assert "has this call as case 1." in site_tools.recorded(folder, sent, told)
+    written, said = site_tools.recorded(folder, sent, told)
+    assert written and "has this call as case 1." in said
 
     assert drafting.listed() == before and "site_draft" not in app_mod.site_runner.tools
     drafting.plan('{"done": true}')

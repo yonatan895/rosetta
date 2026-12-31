@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -232,6 +233,9 @@ sys.exit(refused)' "$PODS_FILE" "$3" "$5" ;;
     printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
   *'get pods -l app=rag-openwebui '*'deletionGracePeriodSeconds'*)
     printf '%s\\n' "${{OWUI_OLD_POD_S:-}}" ;;
+  *'exec deploy/rag-openwebui '*' /app/backend/data/webui.db')
+    while [ "$1" != "--" ]; do shift; done
+    exec python3 -I -c "$5" "${{OWUI_DB:-/nonexistent}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check: runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -2033,6 +2037,30 @@ def test_a_settings_file_with_a_line_that_is_no_setting_refuses_the_deploy_befor
     assert not _helm_log(tree)
 
 
+def test_a_deploy_without_authors_names_a_permission_for_api_keys_that_is_left(tree):
+    """docs/deploy.md#site-tool-drafts-off: such a key then opens more than drafts. Never a refusal, and no word where there is none."""
+    db = tree[0] / "webui.db"
+    with contextlib.closing(sqlite3.connect(db)) as table:
+        table.execute('CREATE TABLE "group" (name TEXT, permissions JSON)')
+        table.executemany('INSERT INTO "group" VALUES (?, ?)', [("nobody's", None), ("empty", "null"), ("people", '{"features": {"api_keys": false}}')])
+        table.commit()
+        authors = ("SITE_TOOLS_ENABLED", "true"), ("SITE_TOOL_AUTHOR_GROUPS", "authors")
+
+        def said(*more, held=str(db)):
+            r = _part(tree, "resolve_deploy_inputs\nKC=kubectl\nnotice_openwebui_keys", ("OWUI_DB", held), *more)
+            assert r.returncode == 0, r.stderr
+            return "".join(line for line in r.stdout.splitlines(True) if "API keys" in line)
+        assert said() == ""
+        assert said(held=str(db) + "x").startswith("==> Notice: could not look whether a group")
+        table.execute("""INSERT INTO "group" VALUES ('secret-name', '{"features": {"api_keys": true}}')""")
+        table.commit()
+        assert said().startswith("==> Notice: a group in Open WebUI has the permission for API keys") and "secret-name" not in said()
+        assert said(*authors) == ""
+        assert said(authors[1]) != ""  # author groups without the site's tools do nothing
+    r = _owui_deploy(tree, ("OWUI_DB", str(db)))
+    assert r.returncode == 0 and r.stdout.count("has the permission for API keys, and no authors") == 1
+
+
 def test_openwebui_without_an_admin_key_says_that_pipe_and_prompts_are_not_installed(tree):
     """The Pipe of an earlier release goes on answering, so with the feedback service the notice says what that may miss."""
     r = _owui_deploy(tree, admin_key=False)
@@ -2044,8 +2072,8 @@ def test_openwebui_without_an_admin_key_says_that_pipe_and_prompts_are_not_insta
         assert ("chats may not be saved in the feedback store" in shown) is feedback
     assert "shared prompts NOT provisioned" in r.stdout
     assert "waiting for the old pod" not in r.stdout  # it has ended already
-    words = _helm_log(tree).split()   # the one exec is the OpenObserve dashboard's, in the agent
-    assert [words[at + 2] for at, word in enumerate(words) if word == "exec"] == ["deploy/rag-agent"]
+    words = _helm_log(tree).split()   # the OpenObserve dashboard's in the agent, and a look at Open WebUI's groups
+    assert [words[at + 1:at + 3] for at, word in enumerate(words) if word == "exec"] == [["-i", "deploy/rag-agent"], ["deploy/rag-openwebui", "-c"]]
     assert "provision_prompts.py" not in _helm_log(tree)
 
 

@@ -336,6 +336,7 @@ def test_with_authors_an_api_key_sends_one_text_and_opens_nothing_else(tmp_path)
         "x-api-key": {"x-api-key": key}, "cookie": {"Cookie": f"token={key}"}, "after a session": {"Cookie": f"token={session}; token={key}"},
         "quoted": {"Cookie": f'token="{key}"'}, "octal": {"Cookie": f'token="\\163{key[1:]}"'}, "spaces": {"Cookie": f"a=b;  token = {key}"},
         "nbsp": {"Cookie": f"\xa0token={key}"}, "nbsp before the value": {"Cookie": f"token=\xa0{key}"}, "control": {"Cookie": f"\x1ftoken={key}"},
+        "octal inside": {"Cookie": f'token="s\\153-{key[3:]}"'}, "octal later": {"Cookie": f'token="sk\\055{key[3:]}"'}, "after another's": {"Cookie": f"token=abc; token={key}"},
         "basic and cookie": {"Authorization": "Basic eDp5", "Cookie": f"token={key}"},
         "beside a session": {"Authorization": f"Bearer {session}", "x-api-key": key}}
     draft = "QUJD-_" * 15_000  # 90 KB
@@ -354,7 +355,9 @@ def test_with_authors_an_api_key_sends_one_text_and_opens_nothing_else(tmp_path)
         # Only a header carries it there: a key in a cookie is not passed on.
         assert _request(port, "POST", chat, disguises["cookie"], b"QUJD")[1].split("|")[1:3] == ["", ""]
         asked = b'{"messages": [], "chat_id": "1"}'
-        for browser in ({"Authorization": f"Bearer {session}"}, {"Cookie": f"a=1; token={session}; oauth_session_id=x"}, {}):
+        for browser in ({"Authorization": f"Bearer {session}"}, {"Cookie": f"a=1; token={session}; oauth_session_id=x"}, {},
+                        # Another application's cookie of the same name on a parent domain is no key, and locks nobody out.
+                        *({"Cookie": f"{other}; token={session}"} for other in ("token=abc", 'token="Zm9v"', "token=s3cret", "token=skate", "token=%73k-x"))):
             assert _request(port, "POST", chat, browser, asked)[1].endswith(f"|{asked.decode()}")
             assert all(_request(port, "GET", target, browser)[1].startswith(f"stub:GET {target}|") for target in [*ALLOWED, settings])
             assert all(_request(port, "GET", target, browser) == (403, "denied\n") for target in BLOCKED_OTHER)

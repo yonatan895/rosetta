@@ -619,7 +619,8 @@ def code_problems(text: str, tool: Mapping[str, Any]) -> list[Problem]:
 
 
 def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[Problem]]:
-    """The cases with their recorded reads: each {line, arguments, reads: {key: answer}, now, question ("": none), must_hold, must_not_hold}."""
+    """The cases with their recorded reads: each {line, arguments, reads: {key: answer}, now, question ("": none), must_hold, must_not_hold,
+    recorded}, the last one the day of a case that `try` wrote from live data, else empty."""
     form = Form(FILES[2])
     try:
         root = tree(text)
@@ -628,7 +629,7 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
         return [], form.problems
     cases: list[dict[str, Any]] = []
     for node in form.many(root, "cases.yaml", 1, 20):
-        case = form.fields(node, "a case", ("arguments", "reads", "must_hold"), ("must_not_hold", "now", "question"))
+        case = form.fields(node, "a case", ("arguments", "reads", "must_hold"), ("must_not_hold", "now", "question", "recorded"))
         given: dict[str, Any] = {}
         for name, value in (form.fields(case["arguments"], "arguments", tuple(tool["arguments"])) if "arguments" in case else {}).items():
             spec = tool["arguments"][name]
@@ -645,7 +646,10 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
         question = form.text(case.get("question"), "question", 300)
         if "question" in case and not (question.strip() and question.isprintable()):
             form.say(case["question"].line, "question is one line: the words in which a user would ask it")
-        cases.append({"line": node.line, "arguments": given, "reads": reads, "now": now, "question": question, **{key: [
+        recorded = form.text(case.get("recorded"), "recorded")
+        if recorded and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", recorded):
+            form.say(case["recorded"].line, "recorded is the day on which try wrote the case, such as 2026-01-28")
+        cases.append({"line": node.line, "arguments": given, "reads": reads, "now": now, "question": question, "recorded": recorded, **{key: [
             form.text(one, f"an entry of {key}", 1000) for one in form.many(case.get(key), key, 1, 20)] for key in ("must_hold", "must_not_hold")}})
         if any(not one.strip() for key in ("must_hold", "must_not_hold") for one in cases[-1][key]):
             form.say(node.line, "an entry of must_hold or must_not_hold is empty: write the words that decide")
