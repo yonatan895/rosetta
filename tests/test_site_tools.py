@@ -13,12 +13,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
 import sys
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -55,6 +57,7 @@ def beside(tmp_path):
             except runs.Stopped as stopped:
                 return {"stopped": stopped.code}
         outcome.untouched = lambda: process.poll() is None and not target.exists()
+        outcome.ended_by = lambda: process.wait(10)
         yield outcome
         process.kill()
 
@@ -109,7 +112,7 @@ def test_without_a_filter_that_holds_no_code_runs_and_nothing_is_offered(tmp_pat
     monkeypatch.setattr(contract, "CPU_S", {"run": 1}, raising=False)
     acts = ["calls", "reads_a_file", "kills"]
     assert [name for name in acts if "DONE" in json.dumps(beside(HOSTILE[name]))] == acts
-    assert not beside.untouched()
+    assert beside.ended_by() == -signal.SIGTERM  # it may take a moment
     assert beside(HOSTILE["never_ends"], 5.0) == {"stopped": "died"}  # by the time of the processor, not by the clock
     writes = "import os\ndef run(reads, target, pid):\n    os.write(os.open(target, os.O_CREAT | os.O_WRONLY), b'x')"
     assert "File too large" in beside(writes)["error"]["text"]
@@ -807,8 +810,10 @@ class Namespace:
     def __init__(self, folder: Path) -> None:
         self.folder, self.config, self.on, self.count = folder, None, True, 0
         self.runner = service.Runner(folder, "r1")
+        self.runner.ways_out = []
         self.agent = {"reads": list(contract.READS)}
         self.meanwhile = lambda: None  # done while the pod judges
+        self.answers = True  # whether what is written has an answer; "never": it does not even arrive
 
     def ask(self, what: str, body: bytes) -> dict:
         try:
@@ -835,12 +840,14 @@ class Namespace:
             return done(json.dumps(found).encode() if found else b"")
         if words[0] == "exec":
             return done(b"  " + json.dumps(self.ask(words[-1], given)).encode())
+        if self.answers == "never":
+            return done(err=b"no answer in time")
         config = json.loads(given)
         there = self.config and self.config["metadata"]["resourceVersion"]
         if (words[0] == "create") is bool(there) or config["metadata"].get("resourceVersion") != there:
             return done(err=b"Error from server (Conflict): the object has been modified")
         self.write(config)
-        return done()
+        return done(err=b"" if self.answers else b"no answer in time")
 
 
 @pytest.fixture
@@ -849,7 +856,8 @@ def namespace(tmp_path, monkeypatch):
     monkeypatch.setenv("NAMESPACE", "ns")
     monkeypatch.setenv("KC", "kubectl")
     monkeypatch.setattr(site_tools.Cluster, "call", lambda *words, **more: here.call(*words, **more))
-    monkeypatch.setattr(site_tools.time, "sleep", lambda _: pytest.fail("the pod has them at once"))
+    clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: pytest.fail("the pod has them at once"))
+    monkeypatch.setattr(site_tools, "time", clock)  # of this module alone: everything else in the process has to sleep
     return here
 
 
@@ -911,6 +919,23 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
     assert "No tool passed, so nothing was changed" in out and namespace.config is held
 
 
+def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, namespace, capsys):
+    """The pod gives no verdict on such a name, so it is judged here. Folders that only look like a tool are named and left alone."""
+    names = ("site_A2", "site_" + "x" * 28, "site_two-words")
+    for folder in ("examples", "docs"):
+        (clone.folder / folder).mkdir()
+        (clone.folder / folder / ("tool.py" if folder == "examples" else "guide.md")).write_text("no tool")
+    commit = clone({name: USEFUL["site_total"] for name in (*names, "site_total")})
+    _git(clone.folder, "remote", "set-head", "origin", "--auto")
+    assert site_tools.main(["deploy", commit, str(clone.folder)]) == 1
+    out = capsys.readouterr().out
+    assert "Live now: site_total\n" in out and all(f"  {name}: NOT live\n    no tool may have this name. After site_ it has 1 to 27 lower-case" in out for name in names)
+    assert out.startswith("Not looked at: examples. The folder of a tool has a name that begins with site_\n") and "docs" not in out
+    assert site_tools.main(["deploy", clone({"site_total": USEFUL["site_total"]}), str(clone.folder)]) == 0  # examples/ is nothing to correct
+    assert site_tools.main(["check", str(clone.folder)]) == 0
+    assert "Not looked at: examples." in capsys.readouterr().out
+
+
 def test_only_a_state_of_the_default_branch_goes_live(clone, namespace, capsys):
     where = str(clone.folder)
     first = clone({"site_compare": USEFUL["site_compare"]})
@@ -952,6 +977,13 @@ def test_a_deploy_that_breaks_off_or_meets_another_leaves_a_whole_set(clone, nam
         assert told in capsys.readouterr().err
     assert namespace.config["data"] == theirs["data"]
     namespace.meanwhile = lambda: None
+    namespace.answers = "never"
+    assert site_tools.main(ask) == 2
+    assert "cannot be written, and the tools of before stay: no answer in time" in capsys.readouterr().err
+    namespace.config, namespace.answers = None, False  # written, and only the answer is lost
+    assert site_tools.main(ask) == 0 and "Live now: site_compare, site_total" in capsys.readouterr().out
+    namespace.write(theirs)
+    namespace.answers = True
     namespace.runner.judge = lambda _: (_ for _ in ()).throw(service.Refused(503, "outside"))
     assert site_tools.main(ask) == 2
     assert "site_compare got no verdict: something else than the tool ended its process in the pod" in capsys.readouterr().err
@@ -979,6 +1011,13 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     namespace.runner.ways_out = ["the name server"]
     code, out = status()
     assert code == 1 and "The agent does not reach the pod" in out and "The pod reaches the name server, though" in out
+    # Only the way into the agent's pod is closed to this login: that says nothing of the agent.
+    namespace.agent, namespace.runner.ways_out = {"code": "no_answer", "said": "pods is forbidden"}, None
+    code, out = status()
+    assert code == 1 and "its own pod cannot be asked (pods is forbidden)" in out and "The agent does not reach" not in out
+    assert "was not looked at yet" in out
+    namespace.agent = {"reads": list(contract.READS), "groups": "ops,storage"}
+    assert "Offered only to ops,storage: SITE_TOOL_GROUPS\n" in status()[1]
 
     # An upgrade: the pod of the next release offers none of them, and says so to whoever deployed it, with the command.
     namespace.runner, namespace.agent = service.Runner(namespace.folder, "r2"), {"reads": list(contract.READS)}
@@ -986,7 +1025,7 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     assert status()[1].count(f"not offered, it was judged in another release. Run: {site_tools.SELF} {again}") == 2
     for release, config, lines in (("r2", namespace.config, 1), ("r1", namespace.config, 0), ("r2", {}, 0), ("r2", [], 0)):
         monkeypatch.setattr("sys.stdin", type("In", (), {"buffer": io.BytesIO(json.dumps(config).encode())}))
-        assert site_tools.main(["after-a-release", release]) == 0
+        assert site_tools.main(["after-a-release", release]) == (1 if config == [] else 0)
         told = capsys.readouterr().out
         assert told.count("\n") == lines and (not lines or again in told)
 
