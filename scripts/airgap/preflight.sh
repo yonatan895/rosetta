@@ -408,10 +408,10 @@ refuse_short_quota() {
     $KC -n "$NAMESPACE" get "$_sq_kinds" --request-timeout=30s -o json > "$1/quota-live.json" 2>/dev/null || _sq_read=no
     _sq_text=$(python3 scripts/airgap/quota_room.py "$1" 2>/dev/null) || _sq_rc=$?
     rm -f "$1/quota-live.json" "$1/quota-over-namespaces.json"
-    [ "$_sq_rc" = 1 ] || [ "$_sq_read" = yes ] || _sq_rc=2
+    [ "$_sq_rc" = 3 ] || [ "$_sq_read" = yes ] || _sq_rc=2
     case "$_sq_rc" in
         0) ;;
-        1) die "E_QUOTA_SHORT: the namespace's quota does not hold this release together with the pod of the site's tools. Nothing was changed.
+        3) die "E_QUOTA_SHORT: the namespace's quota does not hold this release together with the pod of the site's tools. Nothing was changed.
 $_sq_text
 Have the quota raised by what is short, make pods smaller (docs/deploy.md#site-sizing-keys), or set SITE_TOOLS_ENABLED=false." ;;
         *) echo "==> Notice: the namespace's quotas could not be read, so nobody checked whether they hold the pod of the site's tools beside a rollout of the agent. If one is short, the rollout does not end (docs/deploy.md#site-tools-quota)" ;;

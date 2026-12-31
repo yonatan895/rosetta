@@ -7,7 +7,7 @@ DIR holds what kubectl gave: quota-live.json (quotas, Deployments, StatefulSets,
 and what the release will be: agent-rendered.yaml and qdrant-size-probe.yaml. Each workload needs what its new pods take beyond its present ones, and one more pod where none may be missing during a rollout: that
 is the agent. A workload that this release takes away, and a pod that is about to end, leave their room.
 
-Exit 0: there is room, or no quota counts these pods. Exit 1: there is not, and stdout says how much is short. Exit 2: not known.
+Exit 0: there is room, or no quota counts these pods. Exit 3: there is not, and stdout says how much is short. Another: not known.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
         return 2
     print("\n".join(lines))
-    return 1 if lines else 0
+    return 3 if lines else 0
 
 
 if __name__ == "__main__":

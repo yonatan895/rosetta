@@ -4992,7 +4992,7 @@ def test_the_sites_tools_need_room_in_the_quota_beside_a_rollout_of_the_agent(tr
     def told(*quotas, pods=before) -> str:
         (dist / "quota-live.json").write_text(json.dumps({"items": [*quotas, *pods]}))
         code, out = quota_room.main([str(dist)]), capsys.readouterr().out.strip()
-        assert code == (1 if out else 0)
+        assert code == (3 if out else 0)
         return out
 
     with_runner = quota(hard=f"{used + 3072}Mi", taken=f"{used + 1024}Mi")
