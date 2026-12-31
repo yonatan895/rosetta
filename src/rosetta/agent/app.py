@@ -64,6 +64,7 @@ from rosetta.agent import (
     live_reads,
     my_tasks,
     program_orders,
+    site_drafts,
     state_of_play,
     turn_record,
     where_used,
@@ -193,7 +194,8 @@ from rosetta.agent.served_models import (
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.site_calls import SiteTools
-from rosetta.agent.site_runner import SiteRunner
+from rosetta.agent.site_runner import RunnerError, SiteRunner
+from rosetta.agent.site_tool import SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway
 from rosetta.agent.splunk_tool import (
@@ -330,6 +332,7 @@ live_facts: dict[str, Any] | None = None
 tool_reads_in_flight: InFlight | None = None
 # The tools that the site made itself (ADR-0036); None without the key.
 site_runner: SiteRunner | None = None
+draft_quota = site_drafts.Quota()
 # Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
 # its key. Without one no request has groups.
 group_statements: GroupStatements = GroupStatements(None)
@@ -1463,7 +1466,7 @@ async def _attach_zos_observation(
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, deps: AnswerCoreDeps,
     on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
-    start: Start | None = None, emit: Callable[[str], None] = lambda text: None,
+    start: Start | None = None, emit: Callable[[str], None] = lambda text: None, draft: site_drafts.Draft | None = None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
@@ -1474,7 +1477,8 @@ async def _attach_tool_research(
     failed) cancels the call in flight and starts no further step.
 
     With `start` the stage is a round of an investigation (agent/investigate.py) over the same reads,
-    whose log `emit` sends and whose report, when it comes to one, answers the turn."""
+    whose log `emit` sends and whose report, when it comes to one, answers the turn. With `draft` it is that one call of a
+    site's tool, and the live ones are not there."""
     request = owner.request
     settings = _settings_of(facts.model)
     tag, catalogue, clients = facts.tools.tag, facts.tools.catalogue, facts.tools.clients
@@ -1576,8 +1580,10 @@ async def _attach_tool_research(
             goes_on_names=rest_names,
             said=said,
             systems=systems,
-            site=(SiteTools(site_runner.tools, site_runner.run)
-                  if site_runner is not None and may_use_site_tools(settings, facts.groups) else None),
+            site=draft.site if draft is not None else (
+                SiteTools(site_runner.tools, site_runner.run)
+                if site_runner is not None and may_use_site_tools(settings, facts.groups) else None),
+            only=None if draft is None else {"tool": draft.asked.name, "arguments": draft.asked.arguments},
         )
     # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
     # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
@@ -2137,6 +2143,8 @@ async def lifespan(_app: FastAPI):
         # unset, every route and response is that of a deployment without it.
         if settings.name_sweep_enabled:
             owned.callback(_remove_route, _add_where_used_route())
+        if settings.site_tool_authors():  # POST /v1/site-draft likewise (agent/site_drafts.py)
+            owned.callback(_remove_route, _add_site_draft_route())
         yield
 
 
@@ -3129,6 +3137,75 @@ def _add_where_used_route() -> BaseRoute:
         where_used.PATH, v1_where_used, methods=["POST"], response_model=WhereUsedResponse,
         include_in_schema=False,
     )
+    return app.router.routes[-1]
+
+
+async def v1_site_draft(request: Request) -> JSONResponse:
+    """One call of a site's tool that is not live, for its author (agent/site_drafts.py): the loop of a question makes it, and no
+    model is asked. Added by the lifespan only while the operator names authors; no log has a text, an argument or a read of it."""
+    started = time.monotonic()
+    root_span = start_span(tracer, "v1.site_draft", context=parent_context(request.headers), kind=SpanKind.SERVER,
+                           attributes={"http.request_id": request.state.request_id})
+    with _request_span(request, root_span, "site_draft", started) as owner:
+        await _admit(owner)
+        return await _within_deadline(owner, _site_draft_response(owner))
+
+
+async def _site_draft_response(owner: _RequestSpan) -> JSONResponse:
+    request, request_id = owner.request, owner.request.state.request_id
+    body = bytearray(await request.body())
+    groups = _user_groups(request, body).names
+    # The tag that the reads of a question are audited with, and the proof that the docs Pipe sent this.
+    tag = entry_tag("tool_research", settings, request.headers.raw)
+    if tag is None or site_runner is None or settings.site_tool_authors().isdisjoint(groups):
+        log.info(json_log(request_id, "tool_permission", outcome="refused", source="site_draft",
+                          reason="not_from_the_pipe" if tag is None else "not_in_group" if groups else "no_groups", audit_tag=tag))
+        raise AppError(403, *site_drafts.NO_AUTHOR)
+    asked = await asyncio.to_thread(site_drafts.asked_of, bytes(body))
+    if asked is None:
+        raise AppError(422, "invalid_request", "request body failed validation")
+    with draft_quota.one(tag) as refused:
+        if refused is not None:
+            raise AppError(429, *refused)
+        if settings.tool_research_deadline_s > 0:
+            owner.rebound(settings.tool_research_deadline_s)
+        draft = site_drafts.Draft(site_runner, asked)
+        try:
+            problems = await draft.look()
+        except RunnerError as fault:
+            log.warning(json_log(request_id, "site_draft", outcome="not_tried", reason=fault.code, audit_tag=tag))
+            raise AppError(503, *site_drafts.NOT_TRIED) from None
+        if problems:
+            log.info(json_log(request_id, "site_draft", tool=asked.name, outcome="problems", problems=len(problems), audit_tag=tag))
+            return JSONResponse({"tool": asked.name, "problems": problems})
+        seen, why = await _try_draft(owner, draft, groups, tag)
+        told = await asyncio.to_thread(draft.answer, seen, why)
+        log.info(json_log(request_id, "site_draft", tool=asked.name, version=told["version"], outcome="refused" if seen is None else seen.outcome,
+                          code=None if seen is None else seen.code, reads=0 if seen is None else len(seen.rests), audit_tag=tag))
+        return JSONResponse(told)
+
+
+async def _try_draft(owner: _RequestSpan, draft: site_drafts.Draft, groups: frozenset[str], tag: str) -> tuple[SiteToolObservation | None, str]:
+    """What the one call came to, or why there was none: as a question of its author to the first model that has this one call."""
+    assert draft.tool is not None
+    catalogue, clients = _mode_catalogue(owner, _model_catalogue(None), groups, tag), _live_clients()
+    if why := draft.why_not(catalogue, clients.offers):
+        return None, why
+    own, build = settings, None
+    if "manuals_search" in draft.tool.form["reads"]:
+        own, build = await serving_settings(None)
+    owner.said = (draft.asked.said,)
+    facts = TurnFacts(
+        model=None, groups=groups, key_class=None, build=build, question=draft.asked.said, chat=None, origin=None, observed_before=None,
+        tools=_ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False, clients=clients), level=None, research_mode=False)
+    core_input = AnswerCoreInput(query=draft.asked.said, searched_texts=(draft.asked.said,), hits=[], tool_research=True)
+    await _attach_tool_research(owner, core_input, facts, replace(core_deps(), settings=own, lookup=None), draft=draft)
+    seen = next((one for one in core_input.tool_ledger.observations if isinstance(one, SiteToolObservation)), None) if core_input.tool_ledger else None
+    return seen, "" if seen is not None else "its arguments hold a text that Rosetta takes no question with"
+
+
+def _add_site_draft_route() -> BaseRoute:
+    app.router.add_api_route(site_drafts.PATH, v1_site_draft, methods=["POST"], response_model=None, include_in_schema=False)
     return app.router.routes[-1]
 
 

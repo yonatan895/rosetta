@@ -436,6 +436,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "splunk_tool_groups": "",
     "gitlab_tool_groups": "",
     "site_tool_groups": "",
+    "site_tool_author_groups": "",
     "group_statement_key": None,
     "previous_group_statement_key": None,
     "caller_model_keys_enabled": False,
@@ -969,7 +970,7 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
         # other routes, a start-up check, telemetry
         "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
-        "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        "tool_research_splunk_paced_check", "log_level", "metrics_enabled", "site_tool_author_groups",
         # whose key a model call carries
         "caller_model_keys_enabled", "department_key_groups",
         # the operator's name for the settings, and the other served models, whose answers have
