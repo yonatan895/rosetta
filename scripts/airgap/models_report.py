@@ -125,7 +125,7 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     keys = operator_keys.model_keys()
     models = served_models(new)
     preset = os.environ.get(presets.SELECT_KEY, "")
-    filled = f", and from preset {preset} what it leaves out" if preset else ""
+    filled = f", and from preset {preset} what it leaves out" if {*keys} & {*presets.chosen(os.environ)} else ""
     lines = [f"From {source['file']} (sha256 {source['digest']}){filled}; a model setting not listed keeps its default"]
     for place, (name, own) in enumerate(models.items()):
         lines.append(f"Model {name}: {labels[name]}" + (" (the default)" if len(models) > 1 and place == 0 else ""))

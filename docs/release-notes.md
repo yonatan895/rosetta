@@ -5086,3 +5086,11 @@ Nothing is removed from the extension surface.
 - As before, such tools can be written and checked, not put live. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 One line for a deeper tool loop, off by default
+
+- `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time with the live tools, fitted to your route and
+  the long answer check ([values and costs](deploy.md#deep-tools)). `recommended+deep-tools` sets both lists. Without it nothing changes.
+- **Before you use it** repeat the tool qualification. No real model was measured with this list.
+
+Nothing is removed from the extension surface.

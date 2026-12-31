@@ -1844,8 +1844,8 @@ and a longer [`ROUTE_TIMEOUT_S`](#route-timeout).
 | `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S` | 5 to 120 (60, 30) | Seconds of one call |
 
 For many reads raise the source's own key, `TOOL_RESEARCH_MAX_SOURCE_CALLS`, `TOOL_RESEARCH_MAX_STEPS` and
-`TOOL_RESEARCH_STAGE_BUDGET_S` together: the first one reached ends the reading. Refused z/OS names have their
-own limit, `zos.max_refused_names` of [limits.yaml](#limits-file).
+`TOOL_RESEARCH_STAGE_BUDGET_S` together, or set [`deep-tools`](#deep-tools): the first one reached ends the reading.
+Refused z/OS names have their own limit, `zos.max_refused_names` of [limits.yaml](#limits-file).
 
 **Stopping z/OS reads.** For a group: take it out of `ZOS_TOOL_GROUPS` and deploy. For everybody: take the z/OS
 tools off `TOOL_RESEARCH_TOOLS`, set `ZOS_READ_ENABLED=false` and deploy; at once, see [take access
@@ -3201,7 +3201,9 @@ other key unset until you need it. These must match the models that are served:
 <a id="settings-preset"></a>
 ### Settings preset
 
-`SETTINGS_PRESET` sets five search and reading settings that were measured together. It is off by default.
+`SETTINGS_PRESET` sets a list of settings that belong together. It is off by default. `recommended` and `deep-reading`
+set five of the search in the manuals, [`deep-tools`](#deep-tools) those of the live tools. Join one of the first two and
+the last with a plus sign: `SETTINGS_PRESET=recommended+deep-tools`.
 
 | Key | What it decides | as shipped | `recommended` | `deep-reading` |
 |---|---|---|---|---|
@@ -3225,11 +3227,33 @@ other key unset until you need it. These must match the models that are served:
 - **Limits.** `ANSWER_NEAR_TOKENS` needs an index with the [reading position](ingest.md#reading-position); an older
   one adds nothing. With `ANSWER_WINDOW_ENABLED=true` write `ANSWER_NEAR_TOKENS=0` as well.
 
+**Live tools: `deep-tools`.**<a id="deep-tools"></a> More steps, reads and time for a question of [tool research](#owui-tool-research):
+
+| Key | What it decides | as shipped | `deep-tools` |
+|---|---|---|---|
+| `TOOL_RESEARCH_DEADLINE_S` | seconds of one answer, at most | `keeps the request deadline` | `540` |
+| `TOOL_RESEARCH_STAGE_BUDGET_S` | seconds of it for planning and reading, at most | `20` | `300` |
+| `TOOL_RESEARCH_MAX_STEPS` | planning calls | `6` | `12` |
+| `TOOL_RESEARCH_READS_PER_STEP` | reads that one call may ask for | `1` | `3` |
+| `TOOL_RESEARCH_MAX_SOURCE_CALLS` | live reads together | `12` | `20` |
+| `TOOL_RESEARCH_MAX_ZOS_CALLS` | z/OS reads | `2` | `10` |
+| `TOOL_RESEARCH_MAX_SPLUNK_CALLS` | Splunk searches | `2` | `6` |
+| `TOOL_RESEARCH_MAX_GITLAB_CALLS` | GitLab reads | `2` | `6` |
+| `TOOL_RESEARCH_MAX_SEARCHES` | further searches of the manuals | `2` | `4` |
+| `TOOL_RESEARCH_GUIDANCE_ENABLED` | [your z/OS names and corrections](#tool-research-guidance) for the model | `false` | `true` |
+| `TOOL_RESEARCH_NOTES_ENABLED` | [notes on long reads](#tool-research-notes) | `false` | `true` |
+
+- **The times fit your site:** below `ROUTE_TIMEOUT_S`, below 300 s until the [long answer check](#long-answer-check) has
+  passed, and never into the answer's reserve. As shipped that is 299 and 66 s; the full times need a route of 541 or more.
+- **Costs.** A question holds its place longer. A source that hangs can use up the reading time. Four wrong z/OS names
+  [stop new ones](#zos-no-lists) for 15 minutes. Check [z/OS sessions](#zos-session-cap) and the [Splunk quota](#splunk-searches-per-turn) first.
+- **Then** repeat the [tool qualification](eval.md#tool-research-qualification). No real model was measured with this list.
+
 <a id="evidence-supply"></a>
 ### Give the model more of the manuals
 
 Use these keys when answers miss facts that stand in the manuals. Change one step at a time and compare on your own
-model, for example with `SITE_EVAL_ARMS`: more text is not always a better answer. The preset sets steps 2, 4 and 7.
+model, for example with `SITE_EVAL_ARMS`: more text is not always a better answer. `recommended` sets steps 2, 4 and 7.
 Count about 1,000 tokens for an excerpt.
 
 | Step | Key | What it does | Cost |
