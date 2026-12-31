@@ -4,10 +4,11 @@
   quota_room.py DIR
 
 DIR holds what kubectl gave: quota-live.json (quotas, Deployments, StatefulSets, pods) and, on OpenShift, quota-over-namespaces.json;
-and what the release will be: agent-rendered.yaml and qdrant-size-probe.yaml. Each workload needs what its new pods take beyond its present ones, and one more pod where none may be missing during a rollout: that
-is the agent. A workload that this release takes away, and a pod that is about to end, leave their room.
+and what the release will be: agent-rendered.yaml and qdrant-size-probe.yaml. Each workload needs what its pods will take beyond the present ones. The agent, which every release changes, also needs
+one pod more, for a rollout begins with that; the one that a broken rollout left is it already. A workload that this release takes away, and a pod that is about to end, leave their room.
 
-Exit 0: there is room, or no quota counts these pods. Exit 3: there is not, and stdout says how much is short. Another: not known.
+Exit 0: there is room, or no quota counts these pods. With too little room stdout says what is short: exit 3 while the pod of the site's tools is
+not in the namespace yet, 4 once it is. Another: not known, as soon as any part of the answer is missing.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any
 
 import yaml
 
-RELEASE = "mainframe-rag"
+RELEASE, AGENT, SITE_POD = "mainframe-rag", "rag-agent", "rag-site-tools"
 UNITS = {"n": Fraction(1, 10**9), "u": Fraction(1, 10**6), "m": Fraction(1, 1000), "k": Fraction(10**3),
          **{unit: Fraction(1000**power) for power, unit in enumerate("MGTPE", 2)},
          **{unit + "i": Fraction(1024**power) for power, unit in enumerate("KMGTPE", 1)}}
@@ -65,13 +66,10 @@ def of_pod(spec: Mapping[str, Any]) -> Room:
     return {**size, "pods": Fraction(1)}
 
 
-def goes_with_none_missing(workload: Mapping[str, Any], replicas: int) -> bool:
-    """Whether a rollout begins with one more pod and ends none before that one is ready (Kubernetes' defaults: 25 % each)."""
-    strategy = workload["spec"].get("strategy") or {}
-    if workload["kind"] != "Deployment" or strategy.get("type") == "Recreate" or not replicas:
-        return False
-    missing = (strategy.get("rollingUpdate") or {}).get("maxUnavailable", "25%")
-    return (math.floor(replicas * int(missing[:-1]) / 100) if isinstance(missing, str) and missing.endswith("%") else int(missing)) == 0
+def none_may_be_missing(workload: Mapping[str, Any], replicas: int) -> bool:
+    """Whether a rollout ends no pod before a new one is ready (Kubernetes' default: 25 % may be missing)."""
+    missing = ((workload["spec"].get("strategy") or {}).get("rollingUpdate") or {}).get("maxUnavailable", "25%")
+    return replicas > 0 and (math.floor(replicas * int(missing[:-1]) / 100) if isinstance(missing, str) and missing.endswith("%") else int(missing)) == 0
 
 
 def counts(quota: Mapping[str, Any]) -> bool:
@@ -97,26 +95,27 @@ def needs(live: Iterable[Mapping[str, Any]], render: Iterable[Mapping[str, Any]]
     leaving = total(of_pod(one["spec"]) for one in pods if "deletionTimestamp" in one["metadata"])
     pods = [one for one in pods if "deletionTimestamp" not in one["metadata"]]
 
-    def now(workload: Mapping[str, Any]) -> Room:
+    def now(workload: Mapping[str, Any]) -> list[Room]:
         chosen = workload["spec"]["selector"]["matchLabels"].items()
-        return total(of_pod(one["spec"]) for one in pods if chosen <= (one["metadata"].get("labels") or {}).items())
+        return [of_pod(one["spec"]) for one in pods if chosen <= (one["metadata"].get("labels") or {}).items()]
 
     parts: list[tuple[str, Room]] = []
     stays = set()
     for workload in render:
         name, replicas = workload["metadata"]["name"], int(workload["spec"].get("replicas", 1))
         stays.add((workload["kind"], name))
-        size = of_pod(workload["spec"]["template"]["spec"])
-        more = total([times(size, replicas), times(now(workload), -1)])
-        if goes_with_none_missing(workload, replicas):
-            parts += [(name, {key: max(value, Fraction(0)) for key, value in more.items()}),
-                      (f"one more pod of {name} while its pods are replaced", size)]
-        else:
-            parts.append((name, more))
+        size, here = of_pod(workload["spec"]["template"]["spec"]), now(workload)
+        more = total([times(size, replicas), times(total(here), -1)])
+        if name == AGENT and none_may_be_missing(workload, replicas):
+            # At its fullest a rollout has all new pods and one of before, or all of before and one new.
+            beside = {key: min(value, *(one.get(key, Fraction(0)) for one in here)) if here else value for key, value in size.items()}
+            more = {key: max(value, Fraction(0)) for key, value in total([more, beside]).items()}
+            name += " with one more pod during its rollout"
+        parts.append((name, more))
     for workload in live:
         named = (workload["metadata"].get("annotations") or {}).get("meta.helm.sh/release-name")
         if workload["kind"] in ("Deployment", "StatefulSet") and named == RELEASE and (workload["kind"], workload["metadata"]["name"]) not in stays:
-            parts.append((workload["metadata"]["name"], times(now(workload), -1)))
+            parts.append((workload["metadata"]["name"], times(total(now(workload)), -1)))
     return parts, leaving
 
 
@@ -127,13 +126,12 @@ def short(live: list[dict[str, Any]], render: list[dict[str, Any]]) -> list[str]
     for quota in live:
         if not quota["kind"].endswith("ResourceQuota") or not counts(quota):
             continue
-        status = quota.get("status") or {}
-        status = status.get("total") or status
-        for named, hard in sorted((status.get("hard") or {}).items()):
+        spec, status = quota["spec"].get("quota") or quota["spec"], quota["status"].get("total") or quota["status"]
+        for named in sorted({**(spec.get("hard") or {}), **(status.get("hard") or {})}):
             name = SHORT.get(named, named)
-            if name not in needed or named not in (status.get("used") or {}):
+            if name not in needed:
                 continue
-            need = needed[name]
+            need, hard = needed[name], status["hard"][named]  # one that is not counted yet is not known
             free = amount(hard) - amount(status["used"][named]) + leaving.get(name, Fraction(0))
             if need > 0 and need > free:
                 takes = ", ".join(f"{shown(name, room[name])} for {what}" for what, room in parts if room.get(name, 0) > 0)
@@ -155,7 +153,8 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
         return 2
     print("\n".join(lines))
-    return 3 if lines else 0
+    there = any((one["kind"], one["metadata"]["name"]) == ("Deployment", SITE_POD) for one in live)
+    return (4 if there else 3) if lines else 0
 
 
 if __name__ == "__main__":

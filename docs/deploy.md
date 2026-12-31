@@ -2082,9 +2082,11 @@ can stop the agent; nor a release, where the quota has [room for it](#site-tools
 
 1. **Turn on.** Set `SITE_TOOLS_ENABLED=true` beside [tool research](#owui-tool-research) and run `airgap:validate` and `airgap:deploy`. There is no new image. The pod needs 100m CPU and
    256Mi, at most 2 and 1Gi ([sizes](#site-sizing-keys)). The 1Gi is fixed: four runs at a time fit into it.
-   <a id="site-tools-quota"></a>**Room in the quota:** it takes this pod and, as for each deploy, one more agent pod. If there is less, both commands
-   refuse with `E_QUOTA_SHORT` and the figures, and change nothing: have the quota raised, or make pods smaller. If they cannot read
-   the quotas, they say so and go on. Then ask for the figures: with too little room the rollout of the agent does not end.
+
+   <a id="site-tools-quota"></a>**Room in the quota:** it takes this pod and, as for each deploy, one more agent pod. If there is less when the pod would
+   come for the first time, both commands refuse with `E_QUOTA_SHORT` and the figures, and change nothing: have the quota raised, make pods smaller, wait for a running ingest, or
+   turn the key off. Once the pod is there, or if a figure cannot be read, this is a notice and the deploy goes on, so it stops no repair and no way back.
+   With too little room the rollout of the agent does not end.
 2. **Put tools live,** after the merge, on the bastion, with DIR a clone of the project:
 
    ```sh
