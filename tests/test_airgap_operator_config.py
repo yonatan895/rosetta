@@ -127,6 +127,10 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
         found += [(path.name, node.lineno, "zip(strict=)") for node in ast.walk(ast.parse(source))
                   if isinstance(node, ast.Call) and ast.unparse(node.func) == "zip" and node.keywords]
     assert found == []
+    # Quotes and backslashes inside f-strings, which this Python's own parser lets pass (3.12).
+    newer = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--output-format=concise", "--target-version=py39", "--select=E9", *HOST_PYTHON_SCRIPTS],
+                           capture_output=True, text=True, check=False)
+    assert newer.returncode == 0, newer.stdout + newer.stderr
     python39 = sys.executable if sys.version_info[:2] == (3, 9) else shutil.which("python3.9")
     if python39 is None:
         return
