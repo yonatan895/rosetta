@@ -5120,7 +5120,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-31 A guide for the model that writes a site's tool, and a test of what it costs
 
-- `site_tools.py new` writes `GUIDE.md` beside the tools. Whoever approves one has [ten questions](site-tools-review.md).
+- `site_tools.py new` writes `GUIDE.md` beside the tools. Whoever approves one has [ten questions](site-tools-review.md); `check` and `review.md` say which reads no case shows cut, failed or empty.
 - `site_tools.py deploy … --qualify` shows whether live tools draw the model away from ours ([how](eval.md#site-tools-comparison)). Without it nothing changes.
 - A total over a report read in several parts, to its end, is no longer called incomplete.
 

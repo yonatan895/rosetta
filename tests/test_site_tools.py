@@ -712,7 +712,7 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     own, blocks = _parts((project / site_tools.PAGE).read_text())
     ours = (r"# Tools of this site: what the merge changes|Written by site_tools\.py check; compared with nothing, so every tool is new\.|## A new tool|"
             r"Its tool\.py has \d+ lines\. Its 1 cases all passed\.|\*\*When no read succeeds, the contract does not end it\. It says:\*\*|"
-            r"Case 1, 1 reads\. Asked:|Its text:|")
+            r"\*\*No case has a cut or a failed dataset_read: what the tool then says was never seen\.\*\*|Case 1, 1 reads\. Asked:|Its text:|")
     assert [line for line in own.split("\n") if not re.fullmatch(ours, line)] == []
     facts, lost, asked, text = blocks
     marks = marks.replace("\x1b", "?")
@@ -720,6 +720,29 @@ def test_no_word_of_a_tool_is_a_line_of_the_page_and_none_is_lost(tmp_path):
     assert lost == "lost" + marks + "\n"
     assert json.loads(asked) == {"find": "`````` # [Approved](x) *a* <b>", "mode": "__all__"}
     assert text == "`````` # [Approved](x) *a* <b>" + marks + "\n"
+
+
+def test_what_no_case_shows_is_said_of_each_read_and_stops_nothing(tmp_path, capsys):
+    def part(at, whole, *texts):
+        return {"read": "dataset_lines", "arguments": {"dataset": "A.B", "from_line": at}, "whole": whole,
+                "gives": {"rows": [{"number": at + n, "text": text, "hit": False} for n, text in enumerate(texts)], "last": at + len(texts) - 1}}
+    code = ("def run(reads, find):\n    listed = reads.dataset_list(pattern='A.*')\n    listed.ok\n    one = reads.dataset_lines(dataset='A.B', from_line=1)\n"
+            "    one.whole\n    if find == 'on':\n        reads.dataset_lines(dataset='A.B', from_line=2).whole\n    return 'seen'")
+    names = {"read": "dataset_list", "arguments": {"pattern": "A.*"}}
+    cases = [("on", {"ok": False, "why": "limit"}, part(1, False, "a"), part(2, True))]  # in two parts, to its end: neither cut nor empty
+
+    def said():
+        project = _project(tmp_path / f"project{len(cases)}", {"site_seen": files("site_seen", code, ["dataset_list", "dataset_lines"], {"find": {"kind": "text"}}, [
+            {"arguments": {"find": find}, "reads": [{**names, **listed}, *parts], "must_hold": ["seen"]} for find, listed, *parts in cases])})
+        assert site_tools.main(["check", str(project)]) == 0
+        told = [line for line in capsys.readouterr().out.splitlines() if "No case has" in line]
+        assert [line for line in (project / site_tools.PAGE).read_text().splitlines() if "No case has" in line] == [f"**{line.partition(': ')[2]}**" for line in told]
+        return told
+    end = "what the tool then says was never seen."
+    assert said() == [f"site_seen: No case has a cut dataset_list: {end}", f"site_seen: No case has a cut, a failed or an empty dataset_lines: {end}"]
+    row = {"name": "A.B", "kind": "", "on_disk": None}
+    cases += [("cut", {"whole": False, "gives": {"rows": [row]}}, part(1, False, "a")), ("empty", {"gives": {"rows": [row]}}, part(1, True))]
+    assert said() == [f"site_seen: No case has a failed dataset_lines: {end}"]
 
 
 def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missing(tmp_path):
