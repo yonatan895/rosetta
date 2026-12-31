@@ -227,13 +227,13 @@ class Runner:
         log("start", release=release, walls=not self.no_walls, why=self.no_walls)
 
     def look_out(self) -> None:
-        """Again and again, for as long as the process runs: a policy may come to act later than the pod, or cease to."""
+        """Again and again, for as long as the process runs. A policy can begin to act some seconds after the pod, or cease to."""
         while True:
+            time.sleep(60 if self.ways_out is None or self.ways_out else LOOKS_OUT_EVERY_S)
             now = ways_out()
             if now != self.ways_out:
                 log("ways_out", reached=now)
             self.ways_out = now
-            time.sleep(LOOKS_OUT_EVERY_S if not now else 60)
 
     def _live(self) -> dict[str, tuple[bytes, bytes, bytes]]:
         """The files of each tool, as they are now. One that is missing reads as empty, so its tool has no receipt that fits."""
