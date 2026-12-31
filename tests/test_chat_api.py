@@ -7735,6 +7735,22 @@ def run(reads, dataset, job):
     assert "- site_live: " in prompt and "site_draft" not in prompt + text + json.dumps(final)
 
 
+def test_the_route_for_drafts_exists_only_with_authors_and_a_runner(monkeypatch, servable_representation_gate):
+    from fastapi.testclient import TestClient
+
+    from tests.helpers_agent_local import set_agent_env
+
+    runner, authors = {"SITE_TOOLS_URL": "http://127.0.0.1:1"}, {"SITE_TOOL_AUTHOR_GROUPS": "authors"}
+    for env, there in (({**runner, **authors}, True), (runner, False), (authors, False), ({}, False)):
+        for name in (*runner, *authors):
+            monkeypatch.delenv(name, raising=False)
+        set_agent_env(monkeypatch, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_ENTRY_SECRET="e" * 32, REQUEST_DEADLINE_S="301", **env)
+        with TestClient(app_mod.app) as client:
+            answer, unknown = (client.post(path, json={"draft": "e30"}) for path in ("/v1/site-draft", "/v1/no-such-route"))
+            assert unknown.status_code == 404 and "site-draft" not in client.get("/openapi.json").text
+        assert (answer.status_code, answer.content == unknown.content) == ((403, False) if there else (404, True)), env
+
+
 def test_a_draft_reads_no_more_than_its_author_may_and_says_what_is_wrong(drafting, monkeypatch):
     one = {"dataset": {"kind": "mvs_dataset"}}
     read = "def run(reads, dataset):\n    return ' '.join(reads.dataset_read(dataset=dataset).lines)"

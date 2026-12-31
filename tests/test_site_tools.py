@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -1155,8 +1156,9 @@ def lent(web, tmp_path):
     def until(word):
         deadline = time.monotonic() + 20
         while word.encode() not in shown and time.monotonic() < deadline:
-            with contextlib.suppress(OSError):  # the terminal of a process that ended
-                shown.extend(os.read(master, 4096))
+            if select.select([master], [], [], 0.2)[0]:
+                with contextlib.suppress(OSError):  # the terminal of a process that ended
+                    shown.extend(os.read(master, 4096))
         assert word.encode() in shown, shown.decode()
         return shown.decode()
     until("not shown): ")
@@ -1241,6 +1243,9 @@ def test_an_author_is_told_what_is_in_the_way(tmp_path, monkeypatch, capsys):
     with socket.socket(socket.AF_UNIX) as other:
         other.bind(str(path))
     assert "that is no API key" in said()  # a place that nobody listens at any more is in nobody's way
+    with site_tools.listening(str(path), mine) as door:  # nobody sends anything until the time is over
+        began = time.monotonic()
+        assert site_tools.lend(door, None, began + 0.05) == "8 hours are over." and time.monotonic() < began + 3
     with socket.socket(socket.AF_UNIX) as other:
         other.bind(str(path))
         other.listen()
