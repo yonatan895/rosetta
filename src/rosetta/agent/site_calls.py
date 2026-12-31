@@ -197,7 +197,9 @@ class _Call:
         if isinstance(read, str):
             answer = site_data.no_answer(read)
         else:
-            read, late = replace(read, shown=self._sayable(read, look), further=look, made_for=MadeFor(f"{self._tool.name} {self._tool.version}")), "limit"
+            shown, late = self._sayable(read, look), "limit"
+            read = replace(read, shown=shown, further=look, made_for=MadeFor(
+                f"{self._tool.name} {self._tool.version}", target=read.shown if ALL_SOURCES[name] == "zos" and shown != read.shown else ""))
             if (left := until - time.monotonic()) > 0:
                 try:
                     async with asyncio.timeout(left):
@@ -219,8 +221,8 @@ class _Call:
         return name in self._asked.sent["arguments"].values() or stands(name, self._texts)
 
     def _sayable(self, read: SourceRead, look: bool) -> str:
-        """What a sentence, an audit line or a record of ours calls a read: a name only where it was given or read, and of a search what the
-        operator named. Anything else is the program's word."""
+        """What a sentence or a record of ours calls a read: a name only where it was given or read, and of a search what the operator named.
+        Anything else is the program's word. The audit names a z/OS read that brought something by `MadeFor.target`."""
         if read.tool == SPLUNK_EXPLORE:
             return " ".join(word for word in read.shown.split(" ") if word.startswith(("form=", "source=", "fields=")))
         if ALL_SOURCES[read.tool] == "splunk":

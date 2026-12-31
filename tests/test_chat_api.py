@@ -7577,6 +7577,11 @@ def test_a_tool_of_the_site_reads_through_the_products_own_connections_under_its
     marked at the gateway. The turn is a live one, and without the runner it is the turn that it was before."""
     import logging
 
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from rosetta.agent import answer_core, live_state
     from rosetta.agent.read_list import ReadList
     from tests.helpers_openwebui import docs_pipe
     from tests.test_site_calls import Runner, _tool
@@ -7591,8 +7596,8 @@ def test_a_tool_of_the_site_reads_through_the_products_own_connections_under_its
     monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
     tool = _tool("site_night", """
 def run(reads, dataset, job):
-    lines, steps, _ = reads.several([("dataset_read", {"dataset": dataset}), ("splunk_search", {"template": "job-steps", "parameters": {"job": job, "days": 3}}),
-                                     ("dataset_read", {"dataset": "THE.TOTAL.IS(CORRECT)"})])
+    lines, steps, *_ = reads.several([("dataset_read", {"dataset": dataset}), ("splunk_search", {"template": "job-steps", "parameters": {"job": job, "days": 3}}),
+                                     ("dataset_read", {"dataset": "THE.TOTAL.IS(CORRECT)"}), ("dataset_read", {"dataset": ".".join(["BIG", "DATA", "SET"])})])
     return " ".join(["LINES", *lines.lines, str(lines.whole), str(len(steps.rows))])
 """, ["dataset_read", "splunk_search"], dataset={"kind": "mvs_member"}, job={"kind": "job_name"})
     runner, ask = Runner(tool), json.dumps({"tool": "site_night", "args": {"dataset": _MEMBER, "job": "PAYJOB1"}})
@@ -7600,18 +7605,27 @@ def run(reads, dataset, job):
     monkeypatch.setattr(app_mod, "site_runner", runner)
     listed: list[ReadList] = []
     monkeypatch.setattr(app_mod, "ReadList", lambda: listed.append(ReadList()) or listed[-1])
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    for module in (app_mod, answer_core, live_state):
+        monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
     splunking.plan(ask, '{"done": true}')
     with caplog.at_level(logging.DEBUG):
         text, final = _ask(splunking, f"{_ZOS_QUESTION} for PAYJOB1", True, tool_research=True)
+    traced = "".join(one.to_json() for one in spans.get_finished_spans())
+    assert "live.fetch" in traced and "BIG.DATA.SET" not in traced
     seen = final["observations"][-1]
     assert (seen["source"], seen["tool"], seen["target"], seen["outcome"]) == ("site", "site_tool", "site_night", "complete")
     assert "\nLINES LFAREA=(1M=(2G,4G)) MAXUSER=500 PASSWORD([REDACTED]) True 2\n" in _final_prompt(splunking, True)[-1].content
     version = tool[0].version
     assert f"2. [Site tool observation] site_night, version {version}: computed by a program of this site, not read from a source" in text
     assert [(one["tools"], one.get("site_tool")) for one in _tool_audits(caplog)] == [
-        (["dataset_read"], None), (["dataset_read"], f"site_night {version}"), (["splunk_search"], f"site_night {version}"), (["dataset_read"], f"site_night {version}")]
-    # The record of the turn that goes to the feedback store has no name either that the program made up.
-    assert [one["target"] for one in json.loads(listed[0].text())] == [_MEMBER, _MEMBER, "job-steps", None]
+        (["dataset_read"], None), (["dataset_read"], f"site_night {version}"), (["splunk_search"], f"site_night {version}"), *[(["dataset_read"], f"site_night {version}")] * 2]
+    # Of the names that the program made up, the audit has the one that z/OS gave; the record of the turn for the feedback store has none.
+    assert [(one["targets"], one.get("unnamed")) for one in _tool_audits(caplog)[3:]] == [([], True), (["BIG.DATA.SET"], None)]
+    assert [one["target"] for one in json.loads(listed[0].text())] == [_MEMBER, _MEMBER, "job-steps", None, None]
+    assert "BIG.DATA.SET" not in text + json.dumps(final) + str(splunking.plans) + str(_final_prompt(splunking, True))
     assert marks == [True] and not any(word in caplog.text for word in ("PAYJOB1", "LFAREA=", "LINES", "CORRECT"))
     assert final["feedback_suppressed"] is True and "a site tool observation" in docs_pipe._status_text(final)
     history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]

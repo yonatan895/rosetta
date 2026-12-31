@@ -22,14 +22,25 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.zos_names import bare, on_system
 
+DATA: Final = "data"  # of the connector's `structuredContent` (mcp/read_rows.py)
+
 
 @dataclass(slots=True, eq=False)
 class MadeFor:
     """For which tool of the site a read is made (ADR-0036): its name and version go into the audit, and what the read brought comes
-    back as its source answered, since such a tool gets data and not the text that a prompt shows."""
+    back as its source answered, since such a tool gets data and not the text that a prompt shows. `target` is the full name of a z/OS
+    read where `shown` leaves out what the tool's program made up: for the audit alone, once z/OS has shown that it is there."""
 
     tool: str  # with its version
     brought: Mapping[str, Any] | None = None
+    target: str = ""
+
+    def found(self, asked: SourceRead) -> bool:
+        """Whether the answer shows that what was asked for exists. A text can also say that nothing was read, or that no name fits."""
+        data = (self.brought or {}).get(DATA)
+        if not isinstance(data, Mapping):
+            return True
+        return "why" not in data and (bool(data.get("rows")) or not (asked.tool in ("dataset_list", "job_status") or "prefix" in asked.sent))
 
 
 @dataclass(frozen=True, slots=True)

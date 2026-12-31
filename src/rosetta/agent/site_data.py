@@ -15,13 +15,12 @@ from typing import Any, Final
 
 from rosetta.agent.elsewhere import NOT_ASKED
 from rosetta.agent.gitlab_tool import CONTINUED, READ_FILE, GitLabObservation, gitlab_request
-from rosetta.agent.source_result import SourceRead, SourceResult, gateway_body
+from rosetta.agent.source_result import DATA, SourceRead, SourceResult, gateway_body
 from rosetta.agent.splunk_explore import REFUSED_AFTER_COUNT, REQUEST_REFUSED, ExploreObservation
 from rosetta.agent.splunk_tool import GATEWAY_ROW_CAP_LINE, SplunkObservation
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_tools import contract
 
-FIELD: Final = "data"  # of the connector's `structuredContent` (mcp/read_rows.py)
 _NO_ANSWER: Final = ("timeout", "unauthorized", "upstream_error", "busy", "rate_limited", "upstream_refused", "upstream_unavailable")
 # By source: a code -> why. "timeout" is a source that did not answer in its own time; where the call's time ended, no code comes.
 WHY_OF: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType({
@@ -67,7 +66,7 @@ def answer(asked: SourceRead, seen: SourceResult | Sequence[SearchHit], schemas:
         return no_answer(WHY_OF[seen.source].get(seen.code or "", "unavailable"), LOOK_NOT_MADE if seen.code == NOT_ASKED else note or seen.failure)
     else:
         brought = asked.made_for.brought if asked.made_for is not None else None
-        found = _of_gateway(asked, seen, brought or {}, schemas) if seen.source != "zos" else dict((brought or {}).get(FIELD) or {})
+        found = _of_gateway(asked, seen, brought or {}, schemas) if seen.source != "zos" else dict((brought or {}).get(DATA) or {})
         told = seen.note if isinstance(seen, ExploreObservation) else ""
     read = contract.READS[name]
     if "why" in found:  # its text says that it read nothing

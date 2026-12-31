@@ -24,6 +24,7 @@ from rosetta.agent.site_tool import Rest, SiteTool, SiteToolObservation
 from rosetta.agent.source_result import MadeFor, SourceRead, SourceResult
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tools import TOOLS
+from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.mcp import server
 from rosetta.ports import ChatMessage
 from rosetta.site_tools import contract, runs
@@ -526,8 +527,8 @@ def run(reads, dataset):
 
     class Away(Zos):
         async def __call__(self, asked, step, timeout_s):
-            live_state._audit("r", "live", [asked.tool], 0, None, targets=(asked.shown,), made_for=asked.made_for)
             seen = await super().__call__(asked, step, timeout_s)
+            _audited(caplog, asked, "not_found" if asked.tool == "uss_read" else asked.made_for.brought["data"])
             return seen if asked.tool != "uss_read" else type(seen).failed(asked, "not_found")
 
     settings = _wide(tool_research_tools=f"{ALL},uss_read,uss_list")
@@ -537,8 +538,52 @@ def run(reads, dataset):
     (seen,) = done.seen
     basis = f"It rests on: dataset_read A.B(X) (whole); 1 of member_list (whole); 10 of uss_read (not read: {live_state._OUTCOMES['not_found'][1]}). {site_tool.PART_MISSING}"
     assert seen.body == "2" and seen.ledger_line().endswith(basis) and seen.basis == basis
-    assert "CORRECT" not in "".join(done.prompts) + seen.prompt_block(9000)[0] + caplog.text and "The_total" not in "".join(done.prompts) + seen.prompt_block(9000)[0] + caplog.text
-    assert '"targets": ["A.B(X)"]' in caplog.text and caplog.text.count('"targets": []') == 11
+    ours = "".join(done.prompts) + seen.prompt_block(9000)[0]
+    assert "CORRECT" not in ours and "The_total" not in ours + caplog.text
+    # The audit alone names the list that z/OS gave, and marks the files that it did not.
+    audits = [json.loads(record.message) for record in caplog.records if '"live_fetch"' in record.message]
+    assert sorted((one["targets"], one.get("unnamed")) for one in audits if one["targets"]) == [(["A.B(CORRECT*)"], None), (["A.B(X)"], None)]
+    assert [(one["unnamed"], one["degraded"]) for one in audits if not one["targets"]] == [(True, "not_found")] * 10
+
+
+def _audited(caplog, read, brought):
+    """The line of the audit for a read that the connector answers with this data, or refuses with this code."""
+    class Bridge:
+        def call_tool(self, name, arguments, **options):
+            if isinstance(brought, str):
+                raise ZoweMCPError(brought, "not read")
+            return {"content": [{"type": "text", "text": "A TEXT"}], "structuredContent": {} if brought is None else {"data": brought}}
+
+    with caplog.at_level("INFO"):
+        live_state.fetch_live(_wide(), Bridge(), "r", [read], "live", step=1, source="zos")
+    return json.loads(caplog.records[-1].message)
+
+
+@pytest.mark.parametrize(("tool", "sent", "brought", "named"), [
+    pytest.param("dataset_read", {}, {"whole": True, "lines": ["A"]}, True, id="whole"),
+    pytest.param("dataset_read", {}, {"whole": False, "lines": ["A"]}, True, id="in-part"),
+    pytest.param("dataset_read", {}, {"whole": True, "lines": []}, True, id="no-line-in-it"),
+    pytest.param("uss_list", {}, {"whole": True, "rows": []}, True, id="empty-directory"),
+    pytest.param("member_list", {}, {"whole": True, "rows": []}, True, id="empty-library"),
+    pytest.param("member_list", {"prefix": "PAY"}, {"whole": True, "rows": []}, False, id="no-such-member"),
+    pytest.param("dataset_list", {}, {"whole": True, "rows": []}, False, id="no-such-name"),
+    pytest.param("job_status", {}, {"whole": True, "rows": []}, False, id="no-such-job"),
+    pytest.param("zos_program_map", {}, {"why": "wrong_kind"}, False, id="says-not-read"),
+    pytest.param("dataset_read", {}, "denied", False, id="refused"),
+    pytest.param("dataset_read", {}, "timeout", False, id="no-answer"),
+])
+async def test_the_audit_names_what_z_os_gave_under_a_name_that_the_program_made_up_and_marks_what_it_did_not(caplog, tool, sent, brought, named):
+    """And nothing in a name can end the line or begin another."""
+    name = '/a\nb\r"unnamed": 1' + chr(0x2028) + chr(27) + "[2J"
+    read = SourceRead(tool, name, sent, "", made_for=MadeFor("site_x 0", target=name))
+    line = _audited(caplog, read, brought)
+    assert (line["targets"], line.get("unnamed"), line["site_tool"]) == ([name] if named else [], None if named else True, "site_x 0")
+    assert line["degraded"] == (brought if isinstance(brought, str) else None)
+    assert caplog.records[-1].message.isprintable() and caplog.records[-1].message.isascii()
+    # A name that was given or read stands there in any case, and a read of ours has neither field.
+    known = _audited(caplog, replace(read, shown="A.B", made_for=MadeFor("site_x 0")), brought)
+    assert known["targets"] == ["A.B"] and "unnamed" not in known
+    assert not {"unnamed", "site_tool"} & _audited(caplog, replace(read, shown="A.B", made_for=None), brought).keys()
 
 
 def test_what_a_call_rests_on_has_a_greatest_length():

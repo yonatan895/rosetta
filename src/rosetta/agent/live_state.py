@@ -308,13 +308,14 @@ def _audit(
 ) -> None:
     """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text. At a site
     with several z/OS systems also the `system`, which stands in each target too, and the connector where
-    several have it. Of a read for a tool of the site also that tool and its version."""
+    several have it. Of a read for a tool of the site also that tool and its version, and `unnamed` where it brought nothing under a
+    name that the tool's program made up."""
     record: dict[str, Any] = {
         "request_id": request_id,
         "action": "live_fetch",
         "route": route,
         "tools": tools,
-        "targets": [one for one in targets if one],  # a name that a program of the site made up has none
+        "targets": [one for one in targets if one],
         "bytes": byte_count,
         "degraded": degraded,
     }
@@ -328,6 +329,8 @@ def _audit(
         record["source"] = source
     if made_for is not None:
         record["site_tool"] = made_for.tool
+        if made_for.target and not record["targets"]:
+            record["unnamed"] = True
     log.info(json.dumps(record))
 
 
@@ -516,7 +519,10 @@ def fetch_live(
         )
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
-    _audit(request_id, route, used if made_for is None else planned_names, byte_count, degraded, targets=targets, audit_tag=audit_tag,
+    named = targets
+    if made_for is not None and made_for.target and degraded is None and made_for.found(plan[0]):
+        named = (made_for.target,)
+    _audit(request_id, route, used if made_for is None else planned_names, byte_count, degraded, targets=named, audit_tag=audit_tag,
                step=step, source=source, system=system, made_for=made_for)
     return LiveResult(
         route=route,
