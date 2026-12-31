@@ -562,7 +562,7 @@ def status() -> int:
     cluster = Cluster()
     config, there = cluster.get("configmap"), cluster.get("deployment")
     live, commit = live_of(config), note_of(config, "commit")
-    print(f"Live set: {f'{count(len(live))} of commit {commit[:12] or "unknown"}' if live else 'none'}")
+    print("Live set: " + (f"{count(len(live))} of commit {commit[:12] or 'unknown'}" if live else "none"))
     for name, where in left_out_of(config):
         print(f"  {name}: not live, {where} did not pass. site_tools.py check says more")
     if not there:
