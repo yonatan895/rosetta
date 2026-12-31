@@ -686,6 +686,7 @@ Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in 
 | GitLab gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `GITLAB_GATEWAY_CPU_REQUEST`, `GITLAB_GATEWAY_MEMORY_REQUEST`, `GITLAB_GATEWAY_CPU_LIMIT`, `GITLAB_GATEWAY_MEMORY_LIMIT` |
 | z/OS bridge, when on | 1 for each connector | 50m, 128Mi | 500m, 512Mi | `ZOS_BRIDGE_CPU_REQUEST`, `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`, `ZOS_BRIDGE_MEMORY_LIMIT` |
 | Decompiler, when on | 1 | 1, 1Gi | 2, 3Gi | `DECOMPILER_CPU_REQUEST`, `DECOMPILER_MEMORY_REQUEST`, `DECOMPILER_CPU_LIMIT`, `DECOMPILER_MEMORY_LIMIT` |
+| Tools of the site, when on | 1 | 100m, 256Mi | 2, 1Gi | `SITE_TOOLS_CPU_REQUEST`, `SITE_TOOLS_MEMORY_REQUEST`, `SITE_TOOLS_CPU_LIMIT` |
 
 **Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod before
 it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The ingest pod
@@ -2072,6 +2073,39 @@ can then read every text file, and see the names in every directory, that the z/
 - *Wrong characters* mean another EBCDIC page. Over z/OSMF set `code_page`; over FTP it is IBM-1047, with a Hebrew `ZOS_FTP_ENCODING` IBM-424 first.
 - *Limits* are those of `dataset_lines`.
 
+<a id="site-tools"></a>
+### Tools that the site wrote itself
+
+Off by default ([ADR-0036](adr/0036-site-tools.md)). A model on site writes a small program in a GitLab project of its own, a person reviews it, and a person puts it live. The program
+chooses and sums up reads that Rosetta has; the agent makes them, with the user's rights. It runs in a pod of its own, `rag-site-tools`, which has no Secret and reaches nothing. Nothing in it
+can stop the agent or a release.
+
+1. **Turn on.** Set `SITE_TOOLS_ENABLED=true` beside [tool research](#owui-tool-research) and run `airgap:validate` and `airgap:deploy`. There is no new image. The pod needs 100m CPU and
+   256Mi, at most 2 and 1Gi ([sizes](#site-sizing-keys)). The 1Gi is fixed: four runs at a time fit into it.
+2. **Put tools live,** after the merge, on the bastion, with DIR a clone of the project:
+
+   ```sh
+   git -C DIR fetch origin
+   python3 scripts/airgap/site_tools.py deploy COMMIT DIR
+   ```
+
+   The pod runs the cases of each tool, for at most 120 s a tool. Those that pass replace the live ones as one set; of the others you see the file, the line and the correction. Only a commit that
+   was the state of the default branch is taken, not one inside a merged branch. Within two minutes users have the tools.
+3. **Look.** `python3 scripts/airgap/site_tools.py status` says what is offered, what is not and why. Exit 0: every live tool is offered.
+4. **After each release, and after a way back,** no such tool is offered until you run `deploy` again. The last line of `airgap:deploy` has the command; run it when `prove.sh` says PROVED.
+5. **Take away.** `site_tools.py deploy --none` takes all tools away, also while the pod does not run. `SITE_TOOLS_ENABLED=false` and a deploy remove the pod.
+
+The two commands need `kubectl` or `oc` with the rights to run `exec` in pods and to write ConfigMaps, and the namespace from `NAMESPACE` or the operator file. Whoever has these rights can also
+change the live tools without a review, so give them to nobody for this alone. `SITE_TOOL_GROUPS` keeps the tools to some [groups](#tool-groups).
+
+| `status` says | What to do |
+|---|---|
+| The filter of system calls cannot be set | The pod needs a node with x86-64 and the seccomp profile `RuntimeDefault`, which `restricted-v2` gives. Ask the platform team which profile it gets |
+| The pod reaches something, though its NetworkPolicy lets it reach nothing | The cluster does not act on the policy. A tool still has no network, for its process can open none. Tell the platform team |
+| The agent does not reach the pod | Look at the pods of `rag-agent` and `rag-site-tools` and at NetworkPolicy `rag-site-tools` |
+| Offered to nobody | The tool uses a read that `TOOL_RESEARCH_TOOLS` does not list |
+| Paused | Three of its runs in ten minutes had to be stopped. It is tried again after 15 minutes; have it corrected |
+
 ### Further settings of the live tools
 
 Each of these is a [site tunable](#site-tunables), off unless a default is given, and changes what the model is
@@ -2432,7 +2466,8 @@ One key for each source names the Open WebUI groups whose members may use it:
 
 A key holds up to 8 [group names](#user-group-names), separated by commas:
 `SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Unset, it permits nobody. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`)
-may be wider: the others are answered from the manuals.
+may be wider: the others are answered from the manuals. `SITE_TOOL_GROUPS` is another kind of key: it only narrows who gets the [tools that the site wrote](#site-tools).
+Unset, everybody has them who may use every source that the tool reads.
 
 - *Admins:* every value of `OPENWEBUI_OIDC_ADMIN_ROLES` must be in the key of each source that is on, also when
   no group has that name, because an admin can install code in the pod and so reach any tool.

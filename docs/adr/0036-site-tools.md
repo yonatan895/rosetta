@@ -1,9 +1,9 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
 - **Status:** accepted 2026-12-30 by the maintainer, with drafts sent by a personal key and a writing model that sees its author's data: "It should allow them to extend the product in useful ways, but never break the core product".
-  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 and 2 are built. Nothing is switched on: no
-  chart sets the runner's address, and without it the agent has none of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
-- **Unproven:** everything on a real cluster, z/OS system or model. *Tried* means throwaway code in a locked container, with made-up reads.
+  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 to 3 are built. It is [off by default](../deploy.md#site-tools):
+  without the runner's address the agent has none of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
+- **Unproven:** everything on OpenShift, a z/OS system or a real model. *Tried* means throwaway code in a locked container, with made-up reads; *on a cluster* means a local one of Kubernetes 1.33, with a scripted model.
 - **Context:** A site's models know its data. A new tool needs a release.
 - **Decision:** A site's tool is a folder in its own GitLab. Its code is a pure function: it asks for reads that Rosetta has, and makes one text of them. The agent makes the reads, with the
   user's rights. The code runs in a pod that reaches nothing. A person puts it live.
@@ -71,7 +71,8 @@ A tool of over 1 s a run has its share of the slow place. A call that waits 12 s
 - A tool can be wrong. One of the trial lost the cents of 6,000 amounts; only a case with the total shows it.
 - A description can lure the planner away from ours. `deploy` shows the core's rows with the site's tools offered, or "not run".
 - Looks of all tools may use half of a limit on refused names: of the default 12, others keep 6. After two refused names of a user, their tools make no look for 15 minutes.
-- `deploy` holds about a minute later, when the ConfigMap has reached the pod; not tried.
+- `deploy` and `deploy --none` hold when the ConfigMap has reached the pod, 45 to 62 s later *on a cluster*, and the agent has asked again, up to 30 s after that.
+- Four runs at their limit, a judgement and large requests together took 939 MB of the pod's 1Gi *on a cluster*. Requests that hold over 36 MB together wait for room.
 - Who may edit the namespace can go round the review, or replace the agent.
 
 <a id="which-names-are-ordinary"></a>
@@ -102,7 +103,7 @@ By `site_tools.py`:
 - **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
 - **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder.
 - **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case. The project's readers see the recorded reads.
-- **`deploy <commit>`** (person, on the bastion): only from the default branch. The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
+- **`deploy <commit>`** (person, on the bastion): only what was the state of the default branch, so no commit from inside a merged branch. The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.
 
 **After an upgrade** no tool has a receipt. `airgap:deploy` ends with "Site tools are not offered in this release until you run" and the command with the live commit. Run it after

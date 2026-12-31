@@ -164,7 +164,7 @@ The packages below `src/rosetta/`. Each module begins with a sentence about its 
 | `zos_jobs/` | assemble, disassemble and read dumps on a test system, off by default | [ADR-0027](adr/0027-jobs-on-a-test-system.md), [ADR-0032](adr/0032-dumps-read-by-ipcs.md) |
 | `coding_loop/` | a model writes a program and corrects it against agreed tests, in the jobs' connector, off by default | [ADR-0028](adr/0028-coding-loop.md) |
 | `goals/` | a model reaches a goal by itself with reads and tested programs, in a pod of its own, off by default | [ADR-0029](adr/0029-goals.md) |
-| `site_tools/` | tools that a site writes: their contract, and the runner that shuts their code in; the agent calls it, no chart switches it on | [ADR-0036](adr/0036-site-tools.md) |
+| `site_tools/` | tools that a site writes: their contract, and the runner that shuts their code in, in a pod of its own that the agent calls, off by default | [ADR-0036](adr/0036-site-tools.md) |
 | `eval/` | measurement | [eval](eval.md) |
 | `serve/`, `ops/`, `tools/` | local model sizes; a read-only command-line client; converters and checks for documents | [install and operations](install_and_ops.md) |
 

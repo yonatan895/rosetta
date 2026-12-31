@@ -5093,3 +5093,11 @@ Nothing is removed from the extension surface.
 - `site_tools.py check` now refuses `system` as an argument of `splunk_search`, with file, line and correction: no Splunk search ever took it there. A search that takes a system has it among its `parameters`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 Tools that a site wrote can be put live
+
+- `SITE_TOOLS_ENABLED=true` adds the pod `rag-site-tools`, which runs the code of [tools that the site wrote](deploy.md#site-tools). `site_tools.py deploy` puts those of a reviewed commit live, `status` says what is offered, and `deploy --none` takes them away. The quota for memory limits needs 1Gi more.
+- After each release such tools are not offered until `deploy` runs again; the last line of `airgap:deploy` has the command.
+- One run of a tool now has 192 MB instead of 256 MB. Off by default: without the key you do nothing.
+
+Nothing is removed from the extension surface.
