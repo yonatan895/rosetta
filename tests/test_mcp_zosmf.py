@@ -26,6 +26,7 @@ from rosetta.mcp import bridge, server
 from rosetta.mcp.backend import UpstreamError, ZosBackend
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.zosmf_backend import ZosmfService, ZosmfSession
+from rosetta.site_tools import contract
 from rosetta.zos_names import matches_dataset_pattern, same_batch_job
 from tests.fake_zosmf import (
     CLASS_FILE,
@@ -345,6 +346,47 @@ def test_both_connections_answer_a_case_alike_or_differ_as_written_down(up, case
         only_ftp, only_zosmf = DIFFERENT[case]
         assert only_ftp in _words(ftp) and only_zosmf in _words(zosmf)
         assert not only_zosmf or only_zosmf not in _words(ftp)
+
+
+# case -> what a tool of the site gets of it as data, on both connections (ADR-0036); "rows": the first and the last one.
+AS_DATA: dict[str, dict[str, Any]] = {
+    "names, everything": {"rows": [{"name": "PROD.BIG", "kind": "sequential", "on_disk": True}, {"name": "PROD.VSAM", "kind": "", "on_disk": None}], "whole": True},
+    "members": {"rows": [{"name": "ALPHA", "changed": "2026/11/02 09:14", "lines": 2}, {"name": "BETA", "changed": "", "lines": None}], "whole": True},
+    "read fixed records": {"lines": ["FIRST LINE", "", "THIRD [LINE] ^ HERE", "LAST"], "whole": True},
+    "lines that hold a text": {"rows": [{"number": 2996, "text": "RECORD 02996 SOME TEXT", "hit": False}, {"number": 3000, "text": "RECORD 03000 SOME TEXT", "hit": False}],
+                               "last": 3000, "whole": True},
+    "jobs of one name": {"rows": [{"job_name": "PAYROLL", "job_id": "JOB00123", "status": "OUTPUT", "completion": "RC=0000"},
+                                  {"job_name": "PAYROLL", "job_id": "JOB00200", "status": "OUTPUT", "completion": "RC=0012"}], "whole": True},
+    "log": {"lines": ["  J E S 2  J O B  L O G  --  S Y S T E M  T E S T", *(f" MSG LINE {n:05d} OF THE LOG" for n in range(1, 6))], "gap": None, "whole": True},
+    "UNIX file in EBCDIC": {"rows": [{"number": 1, "text": "export A=[1]"}, {"number": 2, "text": "echo ^"}], "last": 2, "code_page": "IBM-1047", "whole": True},
+    "program, the call map": {"rows": [{"program": "QTSTPGM", "library": "PROD.LOAD", "how": "CALL", "name": "QTSTSUB", "to": "QTSTREAL", "to_library": "PROD.LOAD",
+                                        "certain": False, "why": ""}] * 2, "whole": True},
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_tool_of_the_site_gets_the_same_data_on_both_connections_and_only_when_asked(up, case: str, monkeypatch) -> None:
+    arguments, _ = CASES[case]
+    tool, config = _tool_for(arguments), _config(transport_mode="plain", plain_ftp_accepted=True, spool_dds=("CEEDUMP",) if case.startswith("output") else ())
+    service = up(config={"spool_dds": config.spool_dds})[1]
+    asks = {"ftp": lambda: _call(config, lambda _config: _Ftp(), tool, **arguments), "zosmf": lambda: _ask(service, tool, **arguments)}
+    plain = {name: ask() for name, ask in asks.items()}
+    monkeypatch.setattr(server, "_meta", lambda _params: {server.CALLER_META: "a" * 64, server.ROWS_META: True})
+    asked = {name: ask() for name, ask in asks.items()}
+    found = {name: answer.get("structuredContent", {}).pop("data", None) for name, answer in asked.items()}
+    for name, answer in asked.items():
+        assert "data" not in plain[name].get("structuredContent", {}) and _words(answer) == _words(plain[name])
+        assert (answer.get("structuredContent") or {}) == (plain[name].get("structuredContent") or {}), "nothing else differs"
+        data, read = found[name], contract.READS.get(tool)
+        if data is not None and read is not None and "why" not in data and not (read.never_empty and not data["rows"]):
+            assert contract.answer_problem(tool, {"ok": True, "why": "", **data}) == ""
+    if tool == "uss_list" and found["ftp"]:  # over FTP a name that begins with a dot is not shown
+        assert (found["ftp"].pop("whole"), found["zosmf"].pop("whole")) == (False, True)
+    if case not in ("job not there", "job canceled", "read past the byte limit", "log longer than the window"):
+        assert found["ftp"] == found["zosmf"]
+    if expected := AS_DATA.get(case):
+        got = found["ftp"]
+        assert got is not None and {**got, **({"rows": [got["rows"][0], got["rows"][-1]]} if "rows" in got else {})} == expected
 
 
 @pytest.mark.parametrize("over", ["ftp", "zosmf"])

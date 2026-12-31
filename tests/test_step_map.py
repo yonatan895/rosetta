@@ -20,6 +20,7 @@ from rosetta.mcp import bridge, program_map, program_text, server, step_map
 from rosetta.mcp.backend import DatasetAttributes, MemberListing, MemberRow
 from rosetta.program_reader.enterprise_cobol.views import HERE, Link
 from rosetta.site_map import Refused, load
+from rosetta.site_tools import contract
 from tests.load_modules import ebcdic, enterprise_cobol, load_module
 from tests.mock_zos_backend import MockZosBackend
 from tests.program_objects import program_object
@@ -61,6 +62,7 @@ class Site(MockZosBackend):
         super().__init__(datasets=content, attributes={name: PROGRAMS if name.endswith("LOAD") else TEXT for name in (JCL, PROC, LOAD, MORE, LINK, SOURCE, OLD)}, **more)
         self.held, self.cut, self.truncated = held, cut, False
         self.chart: Any = None
+        self.data: dict[str, Any] = {}
 
     def list_members(self, library: str, prefix: str | None, *, until: float | None = None) -> MemberListing:
         super().list_members(library, prefix) if library in self._listings else self.calls.append(("list_members", library, prefix))
@@ -68,15 +70,17 @@ class Site(MockZosBackend):
         return MemberListing("load", tuple(rows[:self.cut]), len(rows), 0, "line_cap" if len(rows) > self.cut else False)
 
 
-def step(members: dict[str, Any], name: str = "RUN", site: dict[str, Any] | None = None, cut: int = 9999, member: str = "JOB", **over: Any) -> tuple[list[str], Site]:
+def step(members: dict[str, Any], name: str = "RUN", site: dict[str, Any] | None = None, cut: int = 9999, member: str = "JOB", further: bool = False, **over: Any) -> tuple[list[str], Site]:
     """The lines of the connector's answer, without its frame."""
     there = Site(members, cut)
     config = bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, program_map=True, **{"security_product_decides": ("datasets",), **over})
     reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "zos_program_map", "arguments": {"job": f"{JCL}({member})", **({"step": name} if name else {}), "site": PAIRED if site is None else site},
-        "_meta": {"rosetta/audit-tag": "a" * 64}}}, config, lambda _: there)
+        "_meta": {"rosetta/audit-tag": "a" * 64, "rosetta/rows": True, "rosetta/further": further}}}, config, lambda _: there)
     assert reply is not None
     assert not reply["result"]["isError"], reply
+    there.data = reply["result"]["structuredContent"].pop("data")
+    assert "why" in there.data or contract.answer_problem("zos_program_map", {"ok": True, "why": "", **there.data}) == ""
     there.truncated = reply["result"]["structuredContent"]["truncated"]
     lines = reply["result"]["content"][0]["text"].split("\n")[1:-1]
     there.chart = _set_aside(reply["result"], whole=not any(" ".join(line.split()[-2:]) in ("not followed", "not found") or line.startswith("Not worked out") for line in lines)
@@ -123,6 +127,23 @@ def test_a_step_in_a_procedure_is_told_with_its_programs_sources_and_files() -> 
          "unless the program opens that library itself: QTSTC (CALL in QTSTB)")]
     parts = ["Programs:", "Not resolved:", "Sources:", "DD statements:"]
     assert [one for one in lines if one in parts] == parts, "what is missing stands before the long tables"
+
+
+def test_a_tool_of_the_site_gets_each_call_of_a_step_as_a_row_and_why_it_was_not_followed() -> None:
+    job = (f"//JOB JOB\n//RUN EXEC PGM=IKJEFT01\n//STEPLIB DD DSN={LOAD},DISP=SHR\n// DD DSN={GONE},DISP=SHR\n//SYSEXEC DD DSN={PROC},DISP=SHR\n"
+           "//SYSTSIN DD *\n CALL *(QTSTA)\n %QTSTX\n")
+    members = {f"{JCL}(JOB)": job, f"{LOAD}(QTSTA)": program("QTSTA", "QTSTB"), f"{LOAD}(QTSTB)": program("QTSTB", "QTSTC"), f"{PROC}(QTSTX)": "say 1"}
+    _, there = step(members)
+    assert there.data == {"whole": True, "rows": [
+        {"program": "", "library": "", "how": "EXEC", "name": "QTSTA", "to": "QTSTA", "to_library": LOAD, "certain": True, "why": ""},
+        {"program": "", "library": "", "how": "EXEC", "name": "QTSTX", "to": "QTSTX", "to_library": PROC, "certain": True, "why": "exec"},
+        {"program": "QTSTA", "library": LOAD, "how": "CALL", "name": "QTSTB", "to": "QTSTB", "to_library": LOAD, "certain": True, "why": ""},
+        {"program": "QTSTB", "library": LOAD, "how": "CALL", "name": "QTSTC", "to": "", "to_library": "", "certain": True, "why": "not_searched"}]}
+    members[f"{LOAD}(QTSTB)"] = program("QTSTB", "CEEXYZ")
+    assert step(members)[1].data["rows"][-1] == {
+        "program": "QTSTB", "library": LOAD, "how": "CALL", "name": "CEEXYZ", "to": "", "to_library": "", "certain": True, "why": "run_time"}
+    for name, why in (("NONE", "not_readable"), ("", "not_one")):
+        assert step({f"{JCL}(JOB)": "//JOB JOB\n//A EXEC PGM=IEFBR14\n//B EXEC PGM=IEFBR14\n"}, name)[1].data == {"why": why}
 
 
 @pytest.mark.parametrize(("name", "first"), [("", ""), ("NONE", "QTST.JCL(JOB) has no step NONE. "), ("QTSTA", "QTSTA stands for more than one step. ")])

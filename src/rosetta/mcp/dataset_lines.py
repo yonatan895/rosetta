@@ -18,7 +18,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, Final, Literal
 
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, read_rows
 from rosetta.mcp.backend import CutWord, DirectoryBackend, StreamEnd, Timeout, ZosBackend
 from rosetta.mcp.logon_screen import REDACTED
 from rosetta.zos_lines import (
@@ -346,6 +346,15 @@ def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int, *, tool
     }
 
 
+def found(scan: LineScan, wanted: LinesWanted) -> dict[str, Any]:
+    """The lines as data. Behind `last` the next read goes on: where a match had no room, that is the last one with its line."""
+    numbers, left = sorted(scan.rows), scan.matched - _matches_shown(scan) if wanted.find else 0
+    shown = [n for n in numbers if scan.rows[n][1]]
+    last = scan.last if wanted.find and not left or not numbers else shown[-1]
+    return {"rows": [{"number": n, "text": scan.rows[n][0], "hit": bool(wanted.find) and scan.rows[n][1]} for n in numbers],
+            "last": last, "whole": scan.stop is None and not (scan.full or left or scan.cut_lines or scan.unsure)}
+
+
 def room_for_lines(config: bridge.FTPConfig) -> int:
     """The bytes of a result that its lines may take."""
     body_room, _, _ = bridge._spool_budget(config.max_bytes)
@@ -382,6 +391,7 @@ def dataset_lines(
             return refused
         scan = LineScan(wanted, config.encoding, ceiling=config.spool_stream_max_bytes, room=room_for_lines(config))
         take(scan, partial(backend.stream_dataset, dsn, member), config, clock or getattr(backend, "clock", None) or time.monotonic)
+        read_rows.give(partial(found, scan, wanted))
         return render(scan, wanted, bridge.canonical_dataset_name(dsn, member), config.spool_stream_max_bytes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
         return bridge._failure(exc)

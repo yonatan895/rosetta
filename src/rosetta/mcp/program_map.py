@@ -12,7 +12,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, cast
 
-from rosetta.mcp import bridge, program_text
+from rosetta.mcp import bridge, program_text, read_rows
 from rosetta.mcp.backend import MemberListing, MemberRow, ZosBackend
 from rosetta.mcp.refused_names import AskedName
 from rosetta.program_reader import asked as request
@@ -43,6 +43,7 @@ WHY: Final[Mapping[str, str]] = {
     bridge.NOT_READABLE: _NOT_GIVEN,
     bridge.NOT_CATALOGED: _NOT_GIVEN,
     bridge.NAMES_HELD: "too many names were refused a short time ago",
+    bridge.NOT_ASKED: "not asked for: names were refused a short time ago, and nobody gave this one",
     bridge.NOT_ONLINE: "it is not on disk, or its entry does not say so",
     bridge.TIMEOUT: "the time for it was over",
     "not_a_program": "it is no load module that can be read",
@@ -63,7 +64,7 @@ NO_TIME: Final = "no time was left"
 STOPPED: Final = "not asked for: z/OS refused another name in this session"
 CLOSED: Final = "not asked for: z/OS did not give another program of this library"
 ENDED: Final = "not asked for: a read before it failed or took too long"
-NOT_ASKED: Final = frozenset({NO_TIME, STOPPED, CLOSED, ENDED, WHY[bridge.NAMES_HELD]})
+NOT_ASKED: Final = frozenset({NO_TIME, STOPPED, CLOSED, ENDED, WHY[bridge.NAMES_HELD], WHY[bridge.NOT_ASKED]})
 
 
 @dataclass(slots=True)
@@ -96,6 +97,7 @@ class _Way:
     why: str = ""
     unless: tuple[str, ...] = ()  # libraries in front of the program's own, of which nobody knows whether they have the name
     library: str = ""  # where a program stands that was not read
+    elsewhere: bool = False  # it was not found, and something was not searched for it
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,8 +123,8 @@ class _Walk:
     searched for it. `step`: for the map of a step, which can run and call programs of the site with any name."""
 
     def __init__(self, backend: ZosBackend, config: bridge.FTPConfig, libraries: Iterable[str], caller: str | None, clock: Callable[[], float],
-                 own: Collection[str] = (), nowhere: Callable[[Mapping[str, str]], str] = _nowhere, step: bool = False) -> None:
-        self.backend, self.config, self.clock = backend, config, clock
+                 own: Collection[str] = (), nowhere: Callable[[Mapping[str, str]], str] = _nowhere, step: bool = False, further: bool = False) -> None:
+        self.backend, self.config, self.clock, self.further = backend, config, clock, further
         self.caller = caller if bridge.DATASETS in config.security_product_decides else None
         call = bridge.current_call_deadline()
         self.until = clock() + (program_text.READ_MAX_S if call is None else call.remaining() - program_text.MARGIN_S)
@@ -161,7 +163,7 @@ class _Walk:
             got.append(cast(T, given))
             return {"isError": False}
 
-        result = send() if self.caller is None else bridge.send_unlisted(self.config, name, self.caller, send)
+        result = send() if self.caller is None else bridge.send_unlisted(self.config, name, self.caller, send, further=self.further)
         if self.backend.stopped("RETR"):
             self.over = self.over or STOPPED
         return got[0] if got else cast(bridge.ToolError, result)
@@ -170,7 +172,7 @@ class _Walk:
         said = WHY.get(result.code, FAILED)
         if self.step and result.code in ("program_too_large", "program_not_whole"):  # with more room or time it could be read
             self.cut = True
-        elif result.code == bridge.NAMES_HELD:
+        elif result.code in (bridge.NAMES_HELD, bridge.NOT_ASKED):
             self.over, self.cut = said, True
         elif result.code == bridge.TIMEOUT or result.code not in WHY:  # nobody knows what such a session still gives
             self.over, self.cut = self.over or ENDED, True
@@ -336,7 +338,7 @@ class _Walk:
         unasked = [why for why in sought.unless.values() if why in NOT_ASKED]
         self.cut |= bool(unasked)
         if (library := sought.library) is None:
-            return _Way(why=unasked[0] if unasked else self.nowhere(sought.unless))
+            return _Way(why=unasked[0] if unasked else self.nowhere(sought.unless), elsewhere=bool(sought.unless))
         if (way := self.found.get((library.name, name))) is None:
             assert library.members is not None
             real = library.members[name].alias_of or name
@@ -484,6 +486,50 @@ def _lines(program: _Program) -> tuple[list[str], bool]:
     return [title, *(f"   {one}" for one in lines or ["no call and no file was found"])], whole
 
 
+# --- the calls of a map as data (read_rows)
+
+ROWS_MAX: Final = 2000
+# The word of the contract for each reason why a program was not read. Any other is what the reader says of a program that it refuses.
+WORDS: Final[Mapping[str, str]] = {
+    WHY[bridge.DENIED]: "refused", _NOT_GIVEN: "not_readable", WHY[bridge.NOT_ONLINE]: "not_online", WHY[bridge.TIMEOUT]: "limit",
+    WHY["program_too_large"]: "limit", WHY["program_not_whole"]: "unavailable", FAILED: "unavailable", NO_MEMBER: "not_found",
+    LIMIT.format(most=PROGRAMS_MAX): "limit", NO_TIME: "limit", **dict.fromkeys(NOT_ASKED - {NO_TIME}, "not_asked")}
+
+
+def row(how: str, name: str, way: _Way, certain: bool, program: str = "", library: str = "") -> dict[str, Any]:
+    """One call: of the program that stands first, or of the step itself."""
+    if way.program is not None:
+        why, to, to_library = "", way.program.name, way.program.library
+    else:
+        there = way.library and way.why == FOREIGN.format(library=way.library)
+        why = "other_library" if there else WORDS.get(way.why) or ("wrong_kind" if way.library else "not_searched" if way.elsewhere else "not_found")
+        to, to_library = name if way.library else "", way.library
+    return {"program": program, "library": library, "how": how, "name": name, "to": to, "to_library": to_library,
+            "certain": certain and not way.unless, "why": why}
+
+
+def rows_of(walk: _Walk) -> list[dict[str, Any]]:
+    """Each call of the programs that were read, in their order. One inside a module leads to that program itself."""
+    rows = []
+    for program in walk.programs:
+        its = {"program": program.name, "library": program.library}
+        for link in (link for section in program.facts["sections"] for link in section["links"] if _leads(link)):
+            if link.way == HERE:
+                rows.append(row(link.how, link.to or link.by, _Way(program), link.sure, **its))
+            elif not link.to or link.to not in program.to:  # its name is not in the module, or is taken for one of the run-time library
+                rows.append({**row(link.how, link.to, _Way(), not _doubtful(link), **its), "why": "run_time" if link.to else "no_name"})
+            else:
+                rows.append(row(link.how, link.to, program.to[link.to], not _doubtful(link), **its))
+    return rows
+
+
+def give_rows(walk: _Walk, whole: bool, first: Collection[dict[str, Any]] = ()) -> None:
+    def found() -> dict[str, Any]:
+        rows = [*first, *rows_of(walk)]
+        return {"rows": rows[:ROWS_MAX], "whole": whole and len(rows) <= ROWS_MAX}
+    read_rows.give(found)
+
+
 # --- the chart of a map (decision 8)
 
 ALIKE: Final = "not followed, for the names begin like those of the run-time library, CICS or DB2"
@@ -555,20 +601,23 @@ def charted(result: dict[str, Any], walk: _Walk, sketch: chart.Sketch, title: st
 
 def program_map(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], caller: str | None, *, clock: Callable[[], float] = time.monotonic,
+    further: bool = False,
 ) -> dict[str, Any]:
-    """The text of the map. An error only when the first program is not read; of every other one the map says why."""
+    """The text of the map. An error only when the first program is not read; of every other one the map says why. `further`: nobody gave
+    its names, so each of them has half of the limits on refused names."""
     try:
         wanted = request.map_asked(args)
         if wanted is None:
             raise bridge._InvalidParamsError("no call map is asked for")
         dsn, member = bridge._check_dataset_policy(config, wanted.library, wanted.member)
         assert member is not None
-        walk = _Walk(backend, config, wanted.libraries, caller, clock)
+        walk = _Walk(backend, config, wanted.libraries, caller, clock, further=further)
         read = walk.read(dsn, member, look=True)
         if isinstance(read, bridge.ToolError):
             return read
         target = bridge.canonical_dataset_name(dsn, member)
         if isinstance(read, str):
+            read_rows.give(lambda: {"why": "wrong_kind"})
             return program_text.not_read(TOOL, target, read)
         walk.run(walk.add(member, dsn, read))
         out = [HEAD.format(target=target, read=len(walk.programs), libraries=", ".join(one.name for one in walk.libraries)), LEGEND]
@@ -579,6 +628,7 @@ def program_map(
             lines, all_of_it = _lines(program)
             out += lines
             whole &= all_of_it
+        give_rows(walk, whole)
         room = bridge._spool_budget(config.max_bytes)[0] // 2
         text = "\n".join(out)
         if len(text) > room:
