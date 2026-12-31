@@ -5105,7 +5105,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-31 Tools that a site wrote can be put live
 
-- `SITE_TOOLS_ENABLED=true` adds the pod `rag-site-tools`, which runs the code of [tools that the site wrote](deploy.md#site-tools). `site_tools.py deploy` puts those of a reviewed commit live, `status` says what is offered, and `deploy --none` takes them away. The quota for memory limits needs 1Gi more; `airgap:validate` and `airgap:deploy` refuse when it is short.
+- `SITE_TOOLS_ENABLED=true` adds the pod `rag-site-tools`, which runs the code of [tools that the site wrote](deploy.md#site-tools). `site_tools.py deploy` puts those of a reviewed commit live, `status` says what is offered, and `deploy --none` takes them away. The quota for memory limits needs 1Gi more. When it is short, `airgap:validate` and `airgap:deploy` refuse to bring the pod for the first time; later they only say so.
 - After each release such tools are not offered until `deploy` runs again; the last line of `airgap:deploy` has the command.
 - One run of a tool now has 192 MB instead of 256 MB. Off by default: without the key you do nothing.
 
