@@ -8,7 +8,7 @@ Ask, and send it back at the first "no":
 1. **If it compares two reads: is what lies behind a cut never called a difference?** Nobody has looked there. The page shows it under "Here half of …".
    Wrong, from a tool whose cases all passed: "would add 2 lines: //OUT, //STEP3. The rest of PROD.JCL(PAYX) was not read". Production had both, behind the cut.
 2. **Is it worth a tool?** One read or one Splunk search is not: the chat does the first, a Splunk template the second.
-3. **Is the result right?** Take one recorded case. Work the answer out from its reads yourself. `try` writes down what the tool said, not what is right.
+3. **Is the result right?** Take one recorded case. Work the answer out from its reads yourself. `try` writes down what the tool said, not what is right; the page says which cases still expect just that.
 4. **Would its cases catch a wrong tool?** One has lines that must not count, such as a heading. One has a read that failed, one a read that was cut: their texts say
    what is missing, not "none" or "total".
 5. **Does the description say just what the code does, and what it is not for?** "Any question", "always" and "best" draw the chat's model away from better tools.

@@ -34,8 +34,8 @@ Run the commands in the folder of the release. DIR is the site's GitLab project,
 2. `check`. Correct what it says, from the first line on. Each line names the file, the line and what is wrong.
 3. `try` with real names; put quotes around a value with ( ) in it. If nobody lends the right to try, ask a person to start `author`.
 4. `try` adds the call to `cases.yaml` as a case. **Its `must_hold` is what the tool SAID, not what is right.** `check` then passes also for a wrong tool. So work the
-   answer out from the reads in that case, without the tool. Is the tool wrong, correct it. Then write into `must_hold` the few words that decide, as
-   they have to be. Take secrets out. If the reads are very long, delete the case and write a short one by hand with a few of its lines.
+   answer out from the reads in that case, without the tool. Is the tool wrong, correct it. Then write into `must_hold` the few words that decide, as they have to be: `review.md` tells the person whether it is still the tool's text.
+   Another `try` of the same call keeps a case that you corrected; it ends with 1 when the tool does not hold it, or when no case could be written. Take secrets out. If the reads are very long, delete the case and write a short one by hand.
 5. Add the cases of part 6. `check` again. Then read in `review.md` what the tool says when half of a read is held back: is it still true?
 6. Commit the folder and `review.md`, which `check` wrote. Open a merge request. A person reviews it, and a person puts it live.
 
@@ -210,7 +210,7 @@ is not tested. Write at least these, for the same arguments:
 
 - **question:** in one case, the words of a user, with each value that the arguments need. With it the operators test whether the chat's model chooses the tool.
 - `arguments` of a read are just those that the code sends. Each read that the code asks for stands in the case, each once. **`gives` has every field of part 5,** also those that
-  the code does not use, such as `last` and `code_page`. `now: 2026-01-28T09:30:00` sets `reads.now`. At most 20 cases, 1 MB.
+  the code does not use, such as `last` and `code_page`. `now: 2026-01-28T09:30:00` sets `reads.now`. `recorded` comes from `try`: leave it there, and never write it by hand. At most 20 cases, 1 MB.
 
 ## 7. When something is refused
 

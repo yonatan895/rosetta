@@ -792,9 +792,9 @@ def test_the_page_tells_a_change_whole_and_says_how_much_of_a_long_text_is_missi
         f"purpose: {purpose}", f"reads:   {', '.join(reads)}", f"  NEW:   {', '.join(reads[1:])}",
         f"takes:   {signed}, system_to_read_from (system)", "  NEW:   system_to_read_from (system)", "  GONE:  owner_of_the_job (identifier)"]
     whole = json.dumps({**{one: given[kind] for one, kind in kept.items()}, "system_to_read_from": "SYS1"})
-    assert asked == f"{whole[:160]} [... {len(whole) - 160} more characters]\n"
-    assert lost == told and told.splitlines() == ["x" * 160 + " [... 123 more characters]", *(f"line {n}" for n in range(2, 21)), "[... 10 more lines]"]
-    assert max(map(len, facts.splitlines())) <= 120
+    assert asked.replace("\n", "") == whole
+    assert lost == told and told.splitlines() == ["x" * 120, "x" * 120, "x" * 43, *(f"line {n}" for n in range(2, 19)), "[... 12 more lines]"]
+    assert max(map(len, (facts + asked).splitlines())) <= 120
 
 
 def test_what_cannot_be_checked_is_said_and_not_passed_over(tmp_path, capsys):
@@ -1404,7 +1404,8 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
     code_.write_text(LINES)
 
     page = (draft.parent / site_tools.PAGE).read_text()
-    assert page.count("recorded 2026-12-31, visible to all readers of the project.** What it expects is the tool's own text: nobody has corrected or confirmed it.") == 2
+    assert "**Real data of the site, visible to all readers of the project, in case 1 and 2.**" in page
+    assert page.count("Recorded 2026-12-31. What it expects is word for word the tool's own text: ask who has checked it.") == 2
 
     # What cannot be a case leaves the file as it is, and the person still gets the text.
     sent.clear()
@@ -1451,6 +1452,9 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
     assert run()[0] == 0 and run()[0] == 0
     first = cases.read_text()
     assert first.count("arguments: {\"target") == 1 and own in first
+    cases.write_text(asks := first.replace("  recorded:", '  question: "How long is A.B?"\n  recorded:'))
+    assert run()[0] == 0 and cases.read_text() == asks  # the words of a user stay when the case is recorded again
+    cases.write_text(first)
     corrected = first.replace(own, "  must_hold: [1 lines of A.B]\n")
     dumped = yaml.safe_dump(yaml.safe_load(corrected))  # no remark is left, and another order
     more = {"must_not_hold": first + "  must_not_hold: [2 lines]\n", "alike": first + corrected, "alike, turned": corrected + first}
@@ -1472,7 +1476,7 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
         assert run(LINES)[0] == 0 and held in cases.read_text() and run(LINES, word="check")[0] == 0
         assert told in (draft.parent / site_tools.PAGE).read_text()
     cases.write_text(corrected.replace('  recorded: "2026-12-31"\n', "").replace("[1 lines of A.B]", "[1 lines of A.B, X]"))
-    assert run(LINES, word="check")[0] == 0 and "What it expects is word for word the tool's own text." in (draft.parent / site_tools.PAGE).read_text()
+    assert run(LINES, word="check")[0] == 0 and "\nWhat it expects is word for word the tool's own text: ask who has checked it." in (draft.parent / site_tools.PAGE).read_text()
     # Other names of the arguments, or a correction while try works: nothing is written.
     cases.write_text(first)
     form = (draft / "tool.yaml").read_text()
@@ -1480,5 +1484,5 @@ def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys
     assert run(wrong.replace("pid", "number"), ("target=A.B", "number=7"))[0] == 1 and cases.read_text() == first
     (draft / "tool.yaml").write_text(form)
     case_of = site_tools.case_of
-    monkeypatch.setattr(site_tools, "case_of", lambda answer: cases.write_text(corrected) and case_of(answer))
+    monkeypatch.setattr(site_tools, "case_of", lambda *asked: cases.write_text(corrected) and case_of(*asked))
     assert "was changed at the same time" in run()[1] and cases.read_text() == corrected and [*draft.glob(".cases*")] == []

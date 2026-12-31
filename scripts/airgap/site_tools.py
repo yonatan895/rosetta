@@ -80,7 +80,7 @@ SEEN_WITHIN_S, ASKS_EVERY_S = 150.0, 5.0  # the kubelet brings a changed ConfigM
 
 PAGE = "review.md"
 GUIDE = "GUIDE.md"
-SHOWN_LINES, SHOWN_CHARS, WIDTH = 20, 160, 120
+SHOWN_LINES, WIDTH = 20, 120
 
 TOOL_YAML = """contract: {contract}
 name: {name}
@@ -218,10 +218,9 @@ def block(lines: Sequence[str]) -> list[str]:
 
 
 def shortened(text: str) -> list[str]:
-    """What a tool was given or says in a case. Each place where it is cut says how much is missing."""
-    lines = text.split("\n")
-    shown = [line[:SHOWN_CHARS] + (f" [... {len(line) - SHOWN_CHARS} more characters]" if len(line) > SHOWN_CHARS else "") for line in lines[:SHOWN_LINES]]
-    return shown + ([f"[... {len(lines) - SHOWN_LINES} more lines]"] if len(lines) > SHOWN_LINES else [])
+    """What a tool was given or says in a case: a long line goes on below, and where it is cut it says how much is missing."""
+    lines = [part for line in text.split("\n") for part in re.findall(f".{{1,{WIDTH - 1}}}(?: |$)|.{{1,{WIDTH}}}", line) or [""]]
+    return lines[:SHOWN_LINES] + ([f"[... {len(lines) - SHOWN_LINES} more lines]"] if len(lines) > SHOWN_LINES else [])
 
 
 def fact(word: str, text: str) -> list[str]:
@@ -237,11 +236,18 @@ def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
 def halved(tool_py: bytes, found: Mapping[str, Any]) -> list[str]:
     """What the tool says when half of a read is held back, for each kind of read. A person judges it: no code can."""
     out: list[str] = []
+    asks = "Here half of what {} gives was held back. Does this text say anything that it cannot know?"
     for name, held, text in runs.when_half_is_held_back(tool_py, found):
-        lines = [part for line in text.split("\n") for part in textwrap.wrap(line, WIDTH, break_on_hyphens=False) or [""]]
-        out += ["", f"**Here half of what {name} gives was held back. Does this text say anything that it cannot know?**", *block([held]), "Its text:", *block(shortened("\n".join(lines)))] if held else [
-            "", f"No half of {name} can be held back: " + ("it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows.")]
+        if held:
+            out += [f"**{asks.format(name)}**", *block([held]), "Its text:", *block(shortened(text))]
+            asks = "The same with half of {}:"
+        else:
+            out += [f"No half of {name} can be held back: " + (
+                "it never brings all." if contract.READS[name].never_whole else "no case in which every read succeeds has two of its lines or rows."), ""]
     return out
+
+
+OWN_TEXT = "What it expects is word for word the tool's own text: ask who has checked it."
 
 
 def own_words(text: str) -> list[str]:
@@ -253,10 +259,10 @@ def expectation(case: Mapping[str, Any], text: str) -> list[str]:
     """Where a case comes from, and whether what it expects is only what the tool says. Compared with the text of now, so no remark in the file counts."""
     own = case["must_hold"] == own_words(text) and not case["must_not_hold"]
     if not case["recorded"]:
-        return ["What it expects is word for word the tool's own text."] if own else []
+        return [OWN_TEXT] if own else []
     lines = {line.strip()[:200] for line in text.split("\n")}
-    return [f"**Real data of the site, recorded {case['recorded']}, visible to all readers of the project.** " + (
-        "What it expects is the tool's own text: nobody has corrected or confirmed it." if own else
+    return [f"Recorded {case['recorded']}. " + (
+        OWN_TEXT if own else
         "What it expects is whole lines of the tool's own text: whether somebody confirmed them cannot be seen here." if set(case["must_hold"]) <= lines else
         "What it expects is not just lines of the tool's text: somebody wrote it, or an older tool.py said it.")]
 
@@ -282,13 +288,18 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
         *fact("name:", name), *fact("version:", contract.version(verdict["digest"])), *fact("purpose:", tool["description"]),
         *fact("reads:", ", ".join(tool["reads"])), *(_differs(was["tool"]["reads"], tool["reads"]) if changed else []),
         *fact("takes:", ", ".join(signed) or "nothing"), *(_differs(had, signed) if changed else [])]),
-        f"Its tool.py has {size}. Its {len(cases)} cases all passed."]
+        f"Its tool.py has {size}. Its {len(cases)} cases all passed.", ""]
     out += halved(files[1], found)
-    out += ["", f"**{gone} of the earlier cases are gone or ask for something else.**"] if gone else []
-    out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["", "When no read succeeds, the contract ends it.", ""]
+    out += [f"**{gone} of the earlier cases are gone or ask for something else.**", ""] if gone else []
+    out += ["**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["When no read succeeds, the contract ends it.", ""]
+    live = [str(number) for number, case in enumerate(found["cases"], 1) if case["recorded"]]
+    out += [f"**Real data of the site, visible to all readers of the project, in case {contract.listed(live)}.**", ""] if live else []
     for number, case in enumerate(cases, 1):
         out += ["A user would ask:", *block(shortened(case["question"]))] if case["question"] else []
-        out += [f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:", *block(shortened(case["text"]))]
+        again = number > 1 and case["arguments"] == cases[number - 2]["arguments"]
+        out += [f"Case {number}, {case['reads']} reads, asked the same. Its text:"] if again else [
+            f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:"]
+        out += block(shortened(case["text"]))
         said_ = expectation(found["cases"][number - 1], case["text"])
         out += [*said_, ""] if said_ else []
     return out
@@ -927,19 +938,19 @@ def _yaml(value: object) -> str:
 
 
 RECORDED = ("# Real data of the site, recorded {day} by try: all readers of the project see it. No secret may stand in it.\n"
-            "# must_hold is the tool's own text, which nobody has corrected or confirmed. Correct what is wrong and keep only the words that decide,\n"
+            f"# {OWN_TEXT} Correct what is wrong and keep only the words that decide,\n"
             "# then take these two lines out. Try leaves a case alone whose must_hold is not just the tool's own text.\n")
 
 
-def case_of(answer: Mapping[str, Any]) -> str:
-    """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text."""
+def case_of(answer: Mapping[str, Any], question: str = "") -> str:
+    """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text. `question`: that of the case before it."""
     reads = []
     for one in answer["reads"]:
         its = dict(one["answer"])
         beside = {key: its.pop(key) for key in ("ok", "why", "whole", "told") if key in its}
         reads.append({"read": one["read"], "arguments": one["arguments"], **{key: value for key, value in beside.items() if value != ""}, **({"gives": its} if beside["ok"] else {})})
     day = str(answer["now"])[:10]
-    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n",
+    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n", f"  question: {_yaml(question)}\n" if question else "",
                     f"  recorded: {_yaml(day)}\n  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
                     "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in own_words(answer["text"]))])
 
@@ -990,7 +1001,7 @@ def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) ->
     if kept:
         return good, contract.visible(kept)
     base = _without(was, old) if old else was
-    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer).encode()
+    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer, old["question"] if old else "").encode()
     verdict = runs.judge([*files, now], folder.name)
     wrong = [str(contract.Problem(*one)) for one in verdict["problems"]] or [one["failed"] for one in verdict["cases"][-1:] if not one["passed"]]
     if wrong:
