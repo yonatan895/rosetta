@@ -901,7 +901,7 @@ line, beside `digest_settings` (the changed settings that count for it), in ever
 ([comparing two configurations](install_and_ops.md#compare-configurations)).
 
 - Every setting counts that can change a successful answer, also models, time limits and queues. Secrets, addresses, image limits, feedback
-  settings and most health settings do not. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
+  settings and most health settings do not; of the address of the site's tools it counts that one is set. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
 - Defaults count as well, so a release that changes one gives a new digest under the same settings file.
 - Each [served model](#served-models) has its own digest.
 - Beside it stands `corpus_build`, the build of the index, and with a models file `model_id`.

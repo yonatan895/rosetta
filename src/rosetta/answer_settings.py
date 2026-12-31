@@ -154,6 +154,10 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
 })
 
 
+# Addresses that say by being set whether answers have a source: that one is set counts, and not which.
+SET_OR_NOT: Final[frozenset[str]] = frozenset({"site_tools_url"})
+
+
 def unclassed_settings(names: Iterable[str]) -> list[str]:
     """The names in neither set: each needs a decision. No name is classed by its form."""
     return sorted(set(names) - ANSWER_SETTINGS - OTHER_SETTINGS)
@@ -164,6 +168,7 @@ def answer_settings_digest(settings: Settings) -> str:
     release that changes a default or adds a counted Setting gives a new digest too. A changed limit
     of limits.yaml that is no Setting counts as well; without one the digest is of the Settings alone."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    values |= {name: True for name in SET_OR_NOT if getattr(settings, name)}
     values |= {name: value for name, value in limits.changed("agent", os.environ).items()
                if limits.BY_NAME[name].env["agent"].lower() not in Settings.model_fields}
     # One request form has one digest, however the deployment spells its JSON.
@@ -177,4 +182,4 @@ def answer_settings_away_from_default(settings: Settings) -> list[str]:
     """The entries of `Settings.away_from_default` that enter the digest, in its form: a text
     is named without its value."""
     return [entry for entry in settings.away_from_default()
-            if entry.partition("=")[0].lower() in ANSWER_SETTINGS]
+            if entry.partition("=")[0].lower() in ANSWER_SETTINGS | SET_OR_NOT]
