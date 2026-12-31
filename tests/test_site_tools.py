@@ -1265,10 +1265,12 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
         return code, capsys.readouterr().out
     cases = draft / "cases.yaml"
     cut = {"whole": False, "told": "cut at 256 KB"}
-    answers[:] = [_answer(f"2 lines of A.B\n{odd}\nX", [_read([odd, "X"])]), _answer("1 lines of A.B\nX", [_read(["X"], **cut)])]
-    for number in (1, 2):
-        code, said = run()
-        assert code == 0 and f"has this call as case {number}." in said, said
+    again = ", in place of the one with the same arguments"  # what the code before this one said is no case any more
+    for pid, number, answer in ((7, "1.", _answer("9 lines of A.B\nX", [_read(["X"] * 9)])), (8, "2.", _answer(f"2 lines of A.B\n{odd}\nX", [_read([odd, "X"])])),
+                                (7, f"2{again}.", _answer("1 lines of A.B\nX", [_read(["X"], **cut)]))):
+        answers[:] = [{**answer, "arguments": {"target": "A.B", "pid": pid}}]
+        code, said = run("target=A.B", f"pid={pid}")
+        assert code == 0 and f"has this call as case {number}" in said, said
         assert "\N{RIGHT-TO-LEFT MARK}" not in said + cases.read_text()
     found = runs.read([(draft / one).read_bytes() for one in contract.FILES], "site_draft")
     assert found["problems"] == [] and [one["now"] for one in found["cases"]] == ["2026-12-31T09:30:00"] * 2

@@ -103,7 +103,7 @@ two members (2), the key facts of a CICS dump listing (2; the connector looks th
 By `site_tools.py`:
 
 - **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
-- **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder.
+- **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder; a second try with the same arguments takes the place of the first.
 - **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case. The project's readers see the recorded reads.
 - **`deploy <commit>`** (person, on the bastion): only what was the state of the default branch, so no commit from inside a merged branch (after a fast-forward git shows no difference). The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.

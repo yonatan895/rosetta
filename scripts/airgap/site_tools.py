@@ -834,6 +834,9 @@ def _yaml(value: object) -> str:
                    for char in json.dumps(value, ensure_ascii=False))
 
 
+RECORDED = "# Recorded by try. It holds data of the site. In must_hold keep only the words that decide.\n- arguments: "
+
+
 def case_of(answer: Mapping[str, Any]) -> str:
     """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text."""
     reads = []
@@ -842,7 +845,7 @@ def case_of(answer: Mapping[str, Any]) -> str:
         beside = {key: its.pop(key) for key in ("ok", "why", "whole", "told") if key in its}
         reads.append({"read": one["read"], "arguments": one["arguments"], **{key: value for key, value in beside.items() if value != ""}, **({"gives": its} if beside["ok"] else {})})
     lines = [line.strip()[:200] for line in answer["text"].split("\n") if line.strip()]
-    return "".join([f"# Recorded by try. It holds data of the site. In must_hold keep only the words that decide.\n- arguments: {_yaml(answer['arguments'])}\n",
+    return "".join([f"{RECORDED}{_yaml(answer['arguments'])}\n",
                     f"  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
                     "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in lines[:CASE_TEXTS])])
 
@@ -858,7 +861,12 @@ def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) ->
     path = folder / contract.FILES[2]
     if answer.get("reads") is None:
         return "No case was written: what was read is too large for one. Ask for less"
-    was = _cases(folder)
+    was, before = _cases(folder), ""
+    # A model tries the same call after each change of its code: the last answer is the one that counts.
+    own = f"{RECORDED}{_yaml(answer['arguments'])}\n".encode()
+    if (start := was.find(own)) >= 0:
+        after = re.compile(rb"^(?=[^\s])", re.MULTILINE).search(was, start + len(own))
+        was, before = was[:start] + (was[after.start():] if after else b""), ", in place of the one with the same arguments"
     now = was + (b"" if not was or was.endswith(b"\n") else b"\n") + case_of(answer).encode()
     verdict = runs.judge([*files, now], folder.name)
     wrong = [str(contract.Problem(*one)) for one in verdict["problems"]] or [one["failed"] for one in verdict["cases"][-1:] if not one["passed"]]
@@ -872,7 +880,7 @@ def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) ->
         with contextlib.suppress(OSError):
             new_.unlink()
         return f"No case was written: {path} cannot be changed ({error.strerror})"
-    return f"{path} has this call as case {len(verdict['cases'])}. Look at its must_hold, and that no secret stands in it"
+    return f"{path} has this call as case {len(verdict['cases'])}{before}. Look at its must_hold, and that no secret stands in it"
 
 
 def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> int:
