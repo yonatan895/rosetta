@@ -466,7 +466,8 @@ def ask(what: str, body: bytes) -> int:
     done.set()
     if what == "agent":  # in the agent's pod: also which reads its settings offer
         from rosetta.config import Settings
-        said = json.dumps({"runner": json.loads(said), "reads": Settings().tool_research_tool_names()}).encode()
+        settings = Settings()
+        said = json.dumps({"runner": json.loads(said), "reads": settings.tool_research_tool_names(), "groups": settings.site_tool_groups}).encode()
     sys.stdout.write(said.decode() + "\n")
     return 0
 

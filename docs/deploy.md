@@ -2078,10 +2078,13 @@ can then read every text file, and see the names in every directory, that the z/
 
 Off by default ([ADR-0036](adr/0036-site-tools.md)). A model on site writes a small program in a GitLab project of its own, a person reviews it, and a person puts it live. The program
 chooses and sums up reads that Rosetta has; the agent makes them, with the user's rights. It runs in a pod of its own, `rag-site-tools`, which has no Secret and reaches nothing. Nothing in it
-can stop the agent or a release.
+can stop the agent; nor a release, where the quota has [room for it](#site-tools-quota).
 
 1. **Turn on.** Set `SITE_TOOLS_ENABLED=true` beside [tool research](#owui-tool-research) and run `airgap:validate` and `airgap:deploy`. There is no new image. The pod needs 100m CPU and
    256Mi, at most 2 and 1Gi ([sizes](#site-sizing-keys)). The 1Gi is fixed: four runs at a time fit into it.
+   <a id="site-tools-quota"></a>**Room in the quota:** it takes this pod and, as for each deploy, one more agent pod. If there is less, both commands
+   refuse with `E_QUOTA_SHORT` and the figures, and change nothing: have the quota raised, or make pods smaller. If they cannot read
+   the quotas, they say so and go on. Then ask for the figures: with too little room the rollout of the agent does not end.
 2. **Put tools live,** after the merge, on the bastion, with DIR a clone of the project:
 
    ```sh
@@ -2091,6 +2094,7 @@ can stop the agent or a release.
 
    The pod runs the cases of each tool, for at most 120 s a tool. Those that pass replace the live ones as one set; of the others you see the file, the line and the correction. Only a commit that
    was the state of the default branch is taken, not one inside a merged branch. Within two minutes users have the tools.
+   A folder whose name does not begin with `site_` is no tool: if it looks like one, as `examples/` with a `tool.py`, it is named and left alone.
 3. **Look.** `python3 scripts/airgap/site_tools.py status` says what is offered, what is not and why. Exit 0: every live tool is offered.
 4. **After each release, and after a way back,** no such tool is offered until you run `deploy` again. The last line of `airgap:deploy` has the command; run it when `prove.sh` says PROVED.
 5. **Take away.** `site_tools.py deploy --none` takes all tools away, also while the pod does not run. `SITE_TOOLS_ENABLED=false` and a deploy remove the pod.

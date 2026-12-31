@@ -237,14 +237,13 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
     return out
 
 
-def folders_of(project: Path) -> list[str]:
-    """The folders that are, or were meant to be, a tool."""
-    return sorted(one.name for one in project.iterdir() if one.is_dir() and is_meant(one.name, (its.name for its in one.iterdir())))
-
-
-def is_meant(folder: str, files: Iterable[str]) -> bool:
-    meant = {one.replace(".yaml", end) for one in contract.FILES for end in (".yaml", ".yml")}
-    return not folder.startswith(".") and (folder.lower().startswith("site_") or any(one.lower() in meant for one in files))
+def folders_of(folders: Mapping[str, Iterable[str]]) -> tuple[list[str], str]:
+    """Of the folders with their files those that are, or were meant to be, a tool: their names begin with site_. And a line on
+    those that only look like one, such as examples/ with a tool.py: said, and never a reason to stop."""
+    form = {one.replace(".yaml", end) for one in contract.FILES for end in (".yaml", ".yml")}
+    tools = sorted(one for one in folders if one.lower().startswith("site_"))
+    others = sorted(one for one, files in folders.items() if one not in tools and not one.startswith(".") and any(its.lower() in form for its in files))
+    return tools, f"Not looked at: {', '.join(others[:10])}. The folder of a tool has a name that begins with site_" if others else ""
 
 
 def check(project: Path, base: str, compare: bool) -> int:
@@ -254,7 +253,9 @@ def check(project: Path, base: str, compare: bool) -> int:
         why = runs.walls()
         if why:
             raise runs.NoWalls(why)
-        names = folders_of(project)
+        names, others = folders_of({one.name: [its.name for its in one.iterdir()] for one in project.iterdir() if one.is_dir()})
+        if others:
+            print(contract.visible(others))
         if not names:
             raise Refused(f"{project} has no folder of a tool. Begin with: site_tools.py new site_NAME")
         since = base_of(project, base)
@@ -415,14 +416,16 @@ def of_commit(project: Path, asked: str) -> tuple[str, str, dict[str, list[bytes
         facts, _, path = line.partition("\t")
         folder, slash, name = path.partition("/")
         folders.setdefault(folder if slash else "", {})[name if slash else folder] = facts.split()
-    found: dict[str, list[bytes] | str] = {}
-    for folder, its in sorted(folders.items()):
-        # A link in the place of a folder has no files, and shows by its name.
-        if folder and is_meant(folder, its):
-            found[folder] = _files(project, its)
-    for name in sorted(folders.get("", {})):
-        if contract.NAME.fullmatch(name):
-            found[name] = "it is a file or a link and no folder"
+    beside = folders.pop("", {})
+    tools, others = folders_of(folders)
+    if others:
+        print(contract.visible(others))
+    # The pod gives no verdict on a name that no tool may have, and the other tools do not wait for that one.
+    found: dict[str, list[bytes] | str] = {
+        name: _files(project, folders[name]) if contract.NAME.fullmatch(name) else
+        "no tool may have this name. After site_ it has 1 to 27 lower-case letters, digits and _. Rename the folder, and name in tool.yaml" for name in tools}
+    # A link in the place of a folder has no files, and shows by its name.
+    found.update({name: "it is a file or a link and no folder" for name in sorted(beside) if contract.NAME.fullmatch(name)})
     if not found:
         raise Refused(f"{commit[:12]} has no folder of a tool in {project}. To take all tools away: site_tools.py deploy --none")
     return commit, remark, found
@@ -472,7 +475,12 @@ def written(cluster: Cluster, was: Mapping[str, Any], data: Mapping[str, str], n
     if done.returncode:
         if re.search(rb"Conflict|AlreadyExists|NotFound|object has been modified", done.stderr):
             raise Refused(f"somebody else changed the tools in the meantime, and theirs stay. Nothing of this run was written. Look with: {SELF} status")
-        raise Refused(f"ConfigMap {NAMED} cannot be written, and the tools of before stay: {said(done)}")
+        try:  # only the answer may be lost
+            now = cluster.get("configmap")
+        except Refused:
+            raise Refused(f"writing ConfigMap {NAMED} gave no answer, so nobody knows which set is live. Look with: {SELF} status") from None
+        if (now.get("data") or {}) != data or note_of(now, "commit") != notes.get("commit", ""):
+            raise Refused(f"ConfigMap {NAMED} cannot be written, and the tools of before stay: {said(done)}")
 
 
 def live_of(config: Mapping[str, Any]) -> dict[str, dict[str, str]]:
@@ -540,12 +548,12 @@ def deploy(asked: str, project: Path) -> int:
     for name, files in found.items():
         receipt, wrong = (b"", [("the folder", files)]) if isinstance(files, str) else judged(cluster, name, files, release)
         if wrong:
-            print(f"  {name}: NOT live")
+            print(f"  {contract.visible(name)}: NOT live")
             for _, text in wrong[:TOLD_MAX]:
                 print("    " + contract.visible(text.replace("\n", " ")), flush=True)
             if len(wrong) > TOLD_MAX:
                 print(f"    and {len(wrong) - TOLD_MAX} more: {SELF} check DIR names all")
-            left_out.append({"tool": name, "where": contract.visible(wrong[0][0])})
+            left_out.append({"tool": contract.visible(name), "where": contract.visible(wrong[0][0])})
         else:
             assert not isinstance(files, str)
             data.update({name + end: one.decode() for end, one in zip(ENDS, [*files[:2], receipt])})  # noqa: B905  (Python 3.9 hosts)
@@ -618,10 +626,17 @@ def status() -> int:
         print(f"  {name}: not offered, {contract.visible(why)}")
     for one in runner["paused"]:
         print(f"  {one['tool']}: paused for {one['seconds']} s more. {one['why']}. The last time {one['last']}")
-    if "code" in agent or "code" in agent["runner"]:
+    if agent.get("groups"):
+        print(f"Offered only to {contract.visible(agent['groups'])}: SITE_TOOL_GROUPS")
+    if "code" in agent:
+        good = False
+        print(f"Not known whether the agent reaches the pod and offers the reads: its own pod cannot be asked ({agent.get('said') or agent['code']})")
+    elif "code" in agent["runner"]:
         good = False
         print(f"The agent does not reach the pod, so no user is offered a tool. Look at NetworkPolicy {NAMED} and at the pods of rag-agent")
-    if runner.get("ways_out"):
+    if runner.get("ways_out") is None:
+        print("Whether the pod reaches anything was not looked at yet: it looks a minute after its start")
+    elif runner["ways_out"]:
         print(f"The pod reaches {contract.listed(runner['ways_out'])}, though NetworkPolicy {NAMED} lets it reach nothing: this cluster does not act on it. "
               "The code of a tool still has no network, for its process can open none. Tell the platform team")
     return 0 if good else 1
@@ -905,7 +920,7 @@ def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> i
 
 
 def after_a_release(release: str) -> int:
-    """For airgap:deploy: the ConfigMap on stdin, and one line where its tools were judged in another release. Never fails a deploy."""
+    """For airgap:deploy: the ConfigMap on stdin, and one line where its tools were judged in another release. 1: it could not be read."""
     try:
         config = json.loads(sys.stdin.buffer.read() or b"{}")
         commit = note_of(config, "commit")
@@ -913,7 +928,7 @@ def after_a_release(release: str) -> int:
             print(f"Site tools are not offered in this release until you run, after prove.sh says PROVED: {SELF} deploy "
                   f"{commit if re.fullmatch(r'[0-9a-f]{40,64}', commit) else 'COMMIT'} DIR   (DIR: the clone of the project with the tools)")
     except (ValueError, AttributeError, TypeError):
-        pass
+        return 1
     return 0
 
 

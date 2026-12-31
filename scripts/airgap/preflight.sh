@@ -393,6 +393,32 @@ check_qdrant_volume_sizes() {
     unset _live _sts _rel _qv_dir
 }
 
+# The pod of the site's tools may not take the room in a quota that a rollout of the core needs (docs/deploy.md#site-tools-quota):
+# without that room the new agent pod never starts, in this release or in the next. Only while that pod is on. Read-only; reads
+# $1/agent-rendered.yaml and the Qdrant render of check_qdrant_volume_sizes.
+refuse_short_quota() {
+    [ "$SITE_TOOLS_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _sq_rc=0
+    _sq_read=yes
+    _sq_kinds=resourcequotas,deployments.apps,statefulsets.apps,pods
+    # OpenShift's quota over several namespaces, where the cluster knows it.
+    ! $KC api-resources -o name 2>/dev/null | grep -qx 'appliedclusterresourcequotas.quota.openshift.io' ||
+        $KC -n "$NAMESPACE" get appliedclusterresourcequotas.quota.openshift.io --request-timeout=30s -o json > "$1/quota-over-namespaces.json" 2>/dev/null ||
+        _sq_read=no
+    $KC -n "$NAMESPACE" get "$_sq_kinds" --request-timeout=30s -o json > "$1/quota-live.json" 2>/dev/null || _sq_read=no
+    _sq_text=$(python3 scripts/airgap/quota_room.py "$1" 2>/dev/null) || _sq_rc=$?
+    rm -f "$1/quota-live.json" "$1/quota-over-namespaces.json"
+    [ "$_sq_rc" = 3 ] || [ "$_sq_read" = yes ] || _sq_rc=2
+    case "$_sq_rc" in
+        0) ;;
+        3) die "E_QUOTA_SHORT: the namespace's quota does not hold this release together with the pod of the site's tools. Nothing was changed.
+$_sq_text
+Have the quota raised by what is short, make pods smaller (docs/deploy.md#site-sizing-keys), or set SITE_TOOLS_ENABLED=false." ;;
+        *) echo "==> Notice: the namespace's quotas could not be read, so nobody checked whether they hold the pod of the site's tools beside a rollout of the agent. If one is short, the rollout does not end (docs/deploy.md#site-tools-quota)" ;;
+    esac
+    unset _sq_rc _sq_read _sq_kinds _sq_text
+}
+
 # With a models file only: the release's model settings and what changes against the running
 # agent. Read-only; reads $1/agent-rendered.yaml.
 preflight_models_file() {
@@ -512,6 +538,7 @@ PY
     check_stored_layout
 
     check_qdrant_volume_sizes "$_pf_dir"
+    refuse_short_quota "$_pf_dir"
     preflight_models_file "$_pf_dir"
     check_served_window
     unset _pf_dir
