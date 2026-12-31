@@ -437,7 +437,7 @@ class ZoweMCP(Protocol):
 
     def call_tool(
         self, name: str, arguments: dict[str, Any], timeout_s: float | None = None,
-        *, caller: str | None = None, system: str | None = None, further: bool = False,
+        *, caller: str | None = None, system: str | None = None, further: bool = False, rows: bool = False,
     ) -> dict: ...
 
     def close(self) -> None: ...

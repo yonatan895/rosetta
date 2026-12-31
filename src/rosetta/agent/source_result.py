@@ -23,6 +23,15 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.zos_names import bare, on_system
 
 
+@dataclass(slots=True, eq=False)
+class MadeFor:
+    """For which tool of the site a read is made (ADR-0036): its name and version go into the audit, and what the read brought comes
+    back as its source answered, since such a tool gets data and not the text that a prompt shows."""
+
+    tool: str  # with its version
+    brought: Mapping[str, Any] | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class SourceRead:
     """What a tool is asked for once its check let the arguments pass; only a check makes one, and nothing
@@ -30,7 +39,7 @@ class SourceRead:
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
     where that is nothing. `system` is the z/OS system it goes to, at a site with several, by its name in the
     systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look on a system that nobody
-    asked for (agent/elsewhere.py), of which that connector is told."""
+    asked for (agent/elsewhere.py), of which that connector is told. `made_for` is set on a read of a tool of the site."""
 
     tool: str
     key: str
@@ -38,6 +47,7 @@ class SourceRead:
     shown: str = field(default="", compare=False)
     system: str = field(default="", compare=False)
     further: bool = field(default=False, compare=False)
+    made_for: MadeFor | None = field(default=None, compare=False)
 
     def on(self, system: str) -> SourceRead:
         """This request of a z/OS tool on a system, which its key and its name then carry, without an account."""

@@ -226,4 +226,4 @@ async def read_live(
         audit_call(
             request_id, tag, source, asked.tool, step=step, names=(audit_name(asked),) if source == "splunk" else (),
             byte_count=0 if observation is None else observation.byte_count,
-            degraded="timeout" if observation is None else None if observation.has_content else observation.code)
+            degraded="timeout" if observation is None else None if observation.has_content else observation.code, made_for=asked.made_for)

@@ -5154,9 +5154,9 @@ def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splun
     marks: list[bool] = []
     call = app_mod.splunk_gateway.call
 
-    async def noted(*args, investigation):
+    async def noted(*args, investigation, **more):
         marks.append(investigation)
-        return await call(*args, investigation=investigation)
+        return await call(*args, investigation=investigation, **more)
 
     monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
     monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)

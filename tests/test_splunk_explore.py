@@ -737,7 +737,7 @@ class _Client:
         return found.offers
 
     async def call(self, tool: str, arguments: dict[str, Any], tag: str, timeout_s: float, *,
-                   investigation: bool = False) -> dict[str, Any]:
+                   investigation: bool = False, site_tool: bool = False) -> dict[str, Any]:
         self.sent.append(arguments)
         return await self._post("tools/call", {"name": tool, "arguments": arguments})
 
