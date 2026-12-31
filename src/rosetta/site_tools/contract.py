@@ -29,6 +29,7 @@ READS_MAX: Final = 12  # of one call, and of one question
 TEXT_MAX: Final = 20_000
 ANSWER_MAX: Final = 1 << 19  # characters of one read's answer as JSON; the reads end at 256 KB
 CPU_S: Final[Mapping[str, int]] = {"run": 5, "read": 20, "probe": 5}  # of the processor, for a process of each kind (child.py)
+MEMORY_MB: Final = 192  # of such a process: four at one time, and the runner beside them, fit into the 1 GiB of the pod
 PROBLEMS_MAX: Final = 20
 NOW: Final = "%Y-%m-%dT%H:%M:%S"  # reads.now as it is passed on, in UTC
 
@@ -188,7 +189,7 @@ def receipt(of: str, release: str) -> bytes:
 
 
 def listed(names: Iterable[str], word: str = "and") -> str:
-    *first, last = names
+    *first, last = [*names] or ["nothing"]
     return f"{', '.join(first)} {word} {last}" if first else last
 
 
@@ -473,7 +474,8 @@ class Form:
         found: dict[str, Node] = {}
         for key, value in node.pairs:
             if key.kind != "scalar" or not free and key.text not in (*must, *may):
-                self.say(key.line, f"{what} has no field {key.text[:40]!r}: it takes {listed([*must, *may])}")
+                self.say(key.line, f"{what} has no field {key.text[:40]!r}: it takes {listed([*must, *may])}"
+                         + (". A text with a comma in it needs double quotes" if value.kind == "scalar" and not value.text else ""))
             elif key.text in found:
                 self.say(key.line, f"{key.text[:40]} stands here twice. Keep one")
             else:
@@ -617,7 +619,7 @@ def code_problems(text: str, tool: Mapping[str, Any]) -> list[Problem]:
 
 
 def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[Problem]]:
-    """The cases with their recorded reads: each {line, arguments, reads: {key: answer}, now, must_hold, must_not_hold}."""
+    """The cases with their recorded reads: each {line, arguments, reads: {key: answer}, now, question ("": none), must_hold, must_not_hold}."""
     form = Form(FILES[2])
     try:
         root = tree(text)
@@ -626,7 +628,7 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
         return [], form.problems
     cases: list[dict[str, Any]] = []
     for node in form.many(root, "cases.yaml", 1, 20):
-        case = form.fields(node, "a case", ("arguments", "reads", "must_hold"), ("must_not_hold", "now"))
+        case = form.fields(node, "a case", ("arguments", "reads", "must_hold"), ("must_not_hold", "now", "question"))
         given: dict[str, Any] = {}
         for name, value in (form.fields(case["arguments"], "arguments", tuple(tool["arguments"])) if "arguments" in case else {}).items():
             spec = tool["arguments"][name]
@@ -640,7 +642,10 @@ def cases_form(text: str, tool: Mapping[str, Any]) -> tuple[list[dict[str, Any]]
         now = form.text(case.get("now"), "now") or "2026-01-01T00:00:00"
         if time_of(now) is None:
             form.say(case["now"].line, "now is a time in UTC, such as 2026-01-28T09:30:00")
-        cases.append({"line": node.line, "arguments": given, "reads": reads, "now": now, **{key: [
+        question = form.text(case.get("question"), "question", 300)
+        if "question" in case and not (question.strip() and question.isprintable()):
+            form.say(case["question"].line, "question is one line: the words in which a user would ask it")
+        cases.append({"line": node.line, "arguments": given, "reads": reads, "now": now, "question": question, **{key: [
             form.text(one, f"an entry of {key}", 1000) for one in form.many(case.get(key), key, 1, 20)] for key in ("must_hold", "must_not_hold")}})
         if any(not one.strip() for key in ("must_hold", "must_not_hold") for one in cases[-1][key]):
             form.say(node.line, "an entry of must_hold or must_not_hold is empty: write the words that decide")

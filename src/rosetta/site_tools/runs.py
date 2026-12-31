@@ -231,7 +231,7 @@ def _case(tool_py: bytes, tool: Mapping[str, Any], case: Mapping[str, Any], unti
             if (one in text) is is_wrong:
                 failed = f"the text {word} {one[:100]!r}. It is: {contract.visible(text[:500])}"
                 break
-    return {"line": case["line"], "arguments": case["arguments"], "passed": not failed, "failed": failed, "text": text, "reads": len(made)}
+    return {"line": case["line"], "arguments": case["arguments"], "question": case["question"], "passed": not failed, "failed": failed, "text": text, "reads": len(made)}
 
 
 def judge(files: Sequence[bytes], folder: str = "", found: Mapping[str, Any] | None = None) -> dict[str, Any]:
