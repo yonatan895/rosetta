@@ -54,6 +54,7 @@ from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.question_limits import ClosedSources
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreOffer
 from rosetta.agent.tools import TOOLS
@@ -381,6 +382,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert (defaults.tool_research_max_steps, defaults.tool_research_max_zos_calls) == (6, 2)
     assert (defaults.tool_research_max_searches, defaults.tool_research_max_splunk_calls) == (2, 2)
     assert (defaults.tool_research_max_gitlab_calls, defaults.tool_research_max_source_calls) == (2, 12)
+    assert not ClosedSources({name: most(defaults) for name, lane in answer_tools.SOURCES.items() if (most := lane.most)}).acts_on - {"manuals"}
     for field, over in (("tool_research_max_steps", 31), ("tool_research_max_zos_calls", 21),
                         ("tool_research_max_source_calls", 31), ("tool_research_max_source_calls", 0),
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
@@ -1131,6 +1133,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
     assert dict(answer_tools.STOP_SENTENCES) == {
         "step_limit": "the step limit was reached",
         "source_call_limit": "the limit on live reads was reached",
+        "source_closed": "a live source gave no answer twice in a row or refused the logon",
         "stage_budget": "the time allowed for live reads ran out",
         "prompt_budget": "the planning prompt no longer fit the model window",
         "plan_timeout": "a planning call timed out",
@@ -1291,6 +1294,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.elsewhere",   # where a turn looks on when its question names no system: decides, reads nothing
         "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
+        "rosetta.agent.question_limits",   # which sources are closed for the question (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports", "rosetta.tool_names",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
@@ -6421,6 +6425,146 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
     assert on <= off <= 1
     # By its number a job is refused after a logon with the same code, so that code is not in the table.
     assert (on == 0) == (code in TOOLS[tool].unsent) or case == "a job by its name"
+
+
+@pytest.mark.parametrize(("most", "said", "sent"), [
+    # The two names from excerpts that the shipped limit lets it read, marked for nobody.
+    (2, [], ["PROD1.INCLUDE", "PROD2.INCLUDE"]),
+    (10, ["PROD3.INCLUDE(PAYSTD)", "PROD4.INCLUDE(PAYSTD)", "PAY.JCL(GUESS)"],
+     ["PROD1.INCLUDE", "PROD2.INCLUDE", "PAY.JCL", "OWN.LIB"]),
+])
+async def test_one_question_leaves_a_user_half_of_the_names_that_z_os_may_refuse(most: int, said: list, sent: list):
+    """Through the real bridge, which alone counts. Kills: a question that reads more and uses up its user's four names on
+    names from excerpts or members of its own, so that their next name waits 15 minutes; one that holds back a name which
+    the question or a read gave; a mark on a read at the shipped limit."""
+    import ftplib
+
+    from starlette.testclient import TestClient
+
+    from rosetta.agent.elsewhere import missed
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
+    from rosetta.mcp import server
+    from tests.test_mcp_ftp_bridge import DS_HEADER, FakeFTP, _jes_config, _sent
+
+    tag = "ab" * 32
+    fake = FakeFTP()
+    libraries = [*(f"PROD{n}.INCLUDE" for n in range(1, 5)), "OWN.LIB", "MY.DATA"]
+    fake.mvs_lists = {**{f"'{name}'": ftplib.error_perm("550 not found") for name in libraries},
+                      "'PAY.JCL'": [DS_HEADER, "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  PAY.JCL"]}
+    fake.files = {"'PAY.JCL(RUN1)'": b"// JCLLIB ORDER=OWN.LIB\n// INCLUDE MEMBER=PAYSTD\n"}
+
+    config = _jes_config(enabled_tools=("dataset_read",), dataset_allowlist=(), security_product_decides=("datasets",))
+    settings = _settings(zowe_mcp_base_url="http://bridge", zowe_mcp_auth_token="t", zowe_mcp_security_product_decides="datasets",
+                         tool_research_max_zos_calls=most, tool_research_max_steps=12)
+    mcp = HttpZoweMCP(settings, client=TestClient(
+        server.create_app(config, lambda _cfg: fake, auth_token="t"), base_url="http://bridge"))  # type: ignore[arg-type]
+    marked: list[bool] = []
+
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
+        marked.append(asked.further)
+        return live_state.read_named(settings, mcp, "r", ZosObservation, asked, tag, step=step, max_rows=9, max_chars=999)
+
+    names = [*(f"PROD{n}.INCLUDE(PAYSTD)" for n in range(1, 5)), "PAY.JCL(GUESS)", "PAY.JCL(RUN1)", "OWN.LIB(PAYSTD)"]
+    ledger = await _run(ScriptedModel(*map(_ask, names), '{"done": true}'), read, settings=settings,  # type: ignore[arg-type]
+                        hits=[_hit(text=" ".join(names[:4]))], searched=("What does the job PAY.JCL(RUN1) include?",))
+    kept = [one for one in ledger.observations if one.code == "name_kept"]
+    asked_for = dict.fromkeys(command.split("'")[1].partition("(")[0] for command in _sent(fake, "LIST"))
+    assert list(asked_for) == sent and [one.target for one in kept] == said
+    assert not any(map(missed, kept))  # so it is looked for on no other system
+    assert marked == ([False, False] if most == 2 else [True] * 5 + [False] * 2)
+    assert (ledger.text() or "").count("name it in a question to have it read") == len(said)
+    # The user's next name is still sent.
+    assert (await read(live_state.dataset_request({"dataset": "MY.DATA"}), 0, 1.0)).code == "not_readable"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("tool", "code", "most", "made", "refusal"), [
+    ("splunk_search", "timeout", 6, 2, "source_closed"),
+    ("dataset_read", "timeout", 6, 2, "source_closed"),
+    ("dataset_read", "logon_failed", 6, 1, "source_closed"),
+    ("splunk_search", "rate_limited", 6, 3, None),  # it answered
+    # With the shipped limit nothing changes: the second call is made, and the third is past that limit.
+    ("dataset_read", "logon_failed", 2, 2, "source_call_limit"),
+    ("splunk_search", "timeout", 2, 2, "source_call_limit"),
+])
+async def test_a_source_that_was_silent_twice_or_refused_the_logon_is_closed_for_the_question(
+        tool: str, code: str, most: int, made: int, refusal: str | None):
+    """Kills: a question that waits for a source again and again, one that asks on after a refused logon, and one that
+    stops the other sources too."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    failing = [_splunk_ask("job-steps", job="JOB1", days=n) if tool == "splunk_search" else _ask(f"A.B(M{n})") for n in (1, 2, 3)]
+    other = _ask("A.B(ONE)") if tool == "splunk_search" else _splunk_ask("job-steps", job="JOB1", days=9)
+
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> object:
+        kind = TOOLS[asked.tool].kind
+        assert kind is not None
+        return kind.failed(asked, code) if asked.tool == tool else kind.failed(asked, "not_found" if asked.tool == "dataset_read" else "busy")
+
+    model = ScriptedModel(*failing, other, '{"done": true}')
+    ledger = await _run(model, read, catalogue=("dataset_read", "splunk_search"), splunk_offers=offers, settings=_splunk_settings(  # type: ignore[arg-type]
+        tool_research_guidance_enabled=True, tool_research_max_zos_calls=most, tool_research_max_splunk_calls=most))
+    failed = [one for one in ledger.observations if one.tool == tool]
+    assert ([one.code for one in failed], len(ledger.observations)) == ([code] * made, made + 1)
+    assert {reason for _, reason in ledger.refused} == ({refusal} if refusal else set()) and ledger.stop_reason == "model_done"
+    assert all(one.ledger_line() in (ledger.text() or "") for one in failed)
+    assert (f"\n- {tool}: " in _prompts(model)[-1]) is (refusal is None)
+    assert (tool_guidance.REFUSAL_TEXTS["source_closed"] in _prompts(model)[-1]) is (refusal == "source_closed")
+
+
+async def test_a_search_that_waited_beside_two_silent_ones_is_not_made():
+    """Kills: a step whose further reads each wait out a silent source, and a loop that ends as if its time were over."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    asks = [_splunk_ask("job-steps", job="JOB1", days=n) for n in (1, 2, 3)]
+    calls: list[str] = []
+
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> object:
+        calls.append(asked.tool)
+        kind = TOOLS[asked.tool].kind
+        assert kind is not None
+        return kind.failed(asked, "timeout" if asked.tool == "splunk_search" else "not_found")
+
+    ledger = await _run(ScriptedModel(_batch(*asks), _ask("A.B(ONE)"), '{"done": true}'), read, splunk_offers=offers,  # type: ignore[arg-type]
+                        catalogue=("dataset_read", "splunk_search"), settings=_splunk_settings(
+                            tool_research_reads_per_step=3, tool_research_max_splunk_calls=6))
+    assert calls == ["splunk_search"] * 2 + ["dataset_read"]
+    assert (ledger.stop_reason, ledger.refused) == ("model_done", ((1, "source_closed"),))
+
+
+@pytest.mark.parametrize(("steps", "unmade"), [
+    (["T", "A", "T", "A"], 0),
+    # Reads of one step end in any order: one that answers speaks for the source, whichever is noted last.
+    *((["".join(order), "T", "A"], 0) for order in ("TTA", "TAT", "ATT")),
+    (["TA", "T", "T", "A"], 1),
+])
+async def test_an_answer_shows_that_a_source_is_not_silent(steps: list[str], unmade: int):
+    """Kills: a source that answers closed for two timeouts that did not follow each other, and one closed by the order
+    in which the reads of a step end."""
+    names = [[f"A.B({kind}{step}{at})" for at, kind in enumerate(kinds)] for step, kinds in enumerate(steps)]
+    ended: list[str] = []
+
+    async def read(asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
+        at = names[step - 1].index(asked.key)
+        await asyncio.sleep(0)  # until all of the step are under way
+        while len(ended) < at + sum(map(len, names[:step - 1])):  # in the order named
+            await asyncio.sleep(0)
+        ended.append(asked.key)
+        return _obs(asked.key, outcome="unavailable", code="timeout") if "(T" in asked.key else _obs(asked.key)
+
+    ledger = await _run(ScriptedModel(*(_batch(*map(_ask, step)) for step in names), '{"done": true}'), read,  # type: ignore[arg-type]
+                        settings=_settings(tool_research_max_zos_calls=8, tool_research_reads_per_step=3, tool_research_max_steps=8))
+    asked_for = [name for step in names for name in step]
+    assert ended == asked_for[:len(asked_for) - unmade]
+    assert (ledger.stop_reason, ledger.refused) == ("source_closed" if unmade else "model_done", ())
+
+
+async def test_asking_for_a_closed_source_costs_no_read_of_another():
+    """Without the guidance or the replan key. Kills: a reply for a closed source that ends the loop, also the second one."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    reads = Reads({f"job-steps job=JOB1 days={n}": _obs("X", outcome="unavailable", code="timeout") for n in (1, 2)})
+    model = ScriptedModel(*(_splunk_ask("job-steps", job="JOB1", days=n) for n in (1, 2, 3, 4)), _ask("A.B(ONE)"), '{"done": true}')
+    ledger = await _run(model, reads, catalogue=("dataset_read", "splunk_search"), splunk_offers=offers,
+                        settings=_splunk_settings(tool_research_max_splunk_calls=6, tool_research_max_steps=8))
+    assert [call[0] for call in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"]
+    assert (ledger.stop_reason, ledger.refused) == ("model_done", ((3, "source_closed"), (4, "source_closed")))
 
 
 async def test_a_name_in_a_text_of_the_agent_never_counts_as_named(monkeypatch: pytest.MonkeyPatch):

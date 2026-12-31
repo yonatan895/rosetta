@@ -72,13 +72,15 @@ A tool of over 1 s a run has its share of the slow place. A call that waits 12 s
 - A description can lure the planner away from ours. `deploy` shows the core's rows with the site's tools offered, or "not run".
 - Looks of all tools may use half of a limit on refused names: of the default 12, others keep 6. After two refused names of a user, their tools make no look for 15 minutes.
 - `deploy` and `deploy --none` hold when the ConfigMap has reached the pod, 45 to 62 s later *on a cluster*, and the agent has asked again, up to 30 s after that.
-- Four runs at their limit, a judgement and large requests together took 939 MB of the pod's 1Gi *on a cluster*. Requests that hold over 36 MB together wait for room.
+- Three calls and a judgement at their limit, with large requests beside them, took 939 MB of the pod's 1Gi *on a cluster*. Requests that hold over 36 MB together wait for room.
 - Who may edit the namespace can go round the review, or replace the agent.
 
 <a id="which-names-are-ordinary"></a>
 **Which names are ordinary.** An argument of the kind `mvs_dataset`, `mvs_member`, `job_name`, `job_id` or `uss_path` that passes the loop's own naming rule, and a name in a line or row of a read of the same
 call; a passage of the manuals names nothing. One from an `identifier` or a `text`, or put together by the code, is a look. So hostile text can make a tool read what it names: with the user's rights, within the 12 reads,
 and at 4 refusals that user is stopped. Today's loop allows the same: its planner may read a name out of a read.
+
+Where a question may read z/OS more often than shipped, an argument that nobody gave is a look too, such as a member that the planner made up ([ADR-0017 S57](0017-tool-directed-research.md#limits-of-the-stage)); all looks share one half of the limit.
 
 ## What the reader sees
 

@@ -13,7 +13,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Any, Final
 
-from rosetta.agent.elsewhere import NOT_ASKED
+from rosetta.agent.elsewhere import NAME_KEPT, NOT_ASKED
 from rosetta.agent.gitlab_tool import CONTINUED, READ_FILE, GitLabObservation, gitlab_request
 from rosetta.agent.source_result import DATA, SourceRead, SourceResult, gateway_body
 from rosetta.agent.splunk_explore import REFUSED_AFTER_COUNT, REQUEST_REFUSED, ExploreObservation
@@ -26,7 +26,7 @@ _NO_ANSWER: Final = ("timeout", "unauthorized", "upstream_error", "busy", "rate_
 WHY_OF: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType({
     "zos": {
         **dict.fromkeys(("not_found", "not_readable", "not_cataloged", "not_on_spool"), "not_readable"),
-        **dict.fromkeys(("denied", "invalid_request", "names_held", NOT_ASKED, "not_in_code_page", "programs_not_read", "java_not_read",
+        **dict.fromkeys(("denied", "invalid_request", "names_held", NOT_ASKED, NAME_KEPT, "not_in_code_page", "programs_not_read", "java_not_read",
                          "no_program_map", "dry_run", "no_target"), "refused"),
         **dict.fromkeys(("is_library", "not_text", "not_a_program", "not_java", "is_directory", "not_a_directory", "not_a_file",
                          "file_not_text"), "wrong_kind"),

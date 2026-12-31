@@ -13,8 +13,17 @@ from types import MappingProxyType, SimpleNamespace
 
 import httpx2
 import pytest
+from scripts.airgap import presets
 
-from rosetta.agent import answer_tools, live_state, site_calls, site_data, site_runner, site_tool
+from rosetta.agent import (
+    answer_tools,
+    live_state,
+    site_calls,
+    site_data,
+    site_runner,
+    site_tool,
+    splunk_tool,
+)
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.gitlab_tool import GitLabObservation, GitLabRows
 from rosetta.agent.read_parts import TurnReads
@@ -26,6 +35,7 @@ from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tools import TOOLS
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.mcp import server
+from rosetta.mcp.refused_names import AskedName, RefusedNames
 from rosetta.ports import ChatMessage
 from rosetta.site_tools import contract, runs
 from tests.site_tool_samples import USEFUL, files
@@ -42,6 +52,7 @@ from tests.test_answer_tools import (
     _obs,
     _run,
     _settings,
+    _splunk_ask,
 )
 from tests.test_program_reader import (  # noqa: F401  (a fixture)
     LIBRARY,
@@ -427,6 +438,99 @@ async def test_a_run_that_something_else_ended_is_asked_for_once_more_with_the_s
         runner = Runner(READ_ONE, first=[outcome, outcome])
         done = await _ask_site(runner, call)
         assert (len(runner.asked), done.seen[0].code) == (times, "stopped") and runs.STOPPED[outcome["stopped"]] in done.seen[0].ledger_line()
+
+
+# ---- in a question that may read more often than shipped (ADR-0017 S57 to S59)
+
+THREE = _tool("site_three", """
+def run(reads, first):
+    return " ".join(one.why or "read" for one in [reads.dataset_read(dataset=f"A.B(M{first + n})") for n in range(3)])
+""", ["dataset_read"], first={"kind": "integer", "minimum": 0, "maximum": 99})
+
+
+@pytest.mark.parametrize(("most", "tools", "ours", "asks", "made", "body"), [
+    # Its slow reads and its answers say nothing of the source to the user's own reads; a refused logon does.
+    (6, "timeout", "", "SO", "SSSO", "unavailable unavailable unavailable"),
+    (6, "", "timeout", "OSOO", "OSSSO", "read read read"),
+    (6, "logon_failed", "", "SO", "S", "unavailable unavailable unavailable"),
+    # What is closed for the user's own reads is closed for a tool's, and no fault of the tool.
+    (6, "", "timeout", "OOS", "OO", "unavailable unavailable unavailable"),
+    # With the shipped limit both read on.
+    (2, "logon_failed", "", "SO", "SSSO", "unavailable unavailable unavailable"),
+    (2, "", "logon_failed", "OSO", "OSSSO", "read read read"),
+])
+async def test_a_source_closed_for_the_question_is_closed_for_all_and_no_slow_tool_closes_it(most, tools, ours, asks, made, body):
+    class Failing(Zos):
+        async def __call__(self, asked, step, timeout_s):
+            seen, code = await super().__call__(asked, step, timeout_s), ours if asked.made_for is None else tools
+            return type(seen).failed(asked, code) if code else seen
+
+    asked = [_ask(f"C.D(N{n})") if one == "O" else _call("site_three", first=0) for n, one in enumerate(asks)]
+    done = await _ask_site(Runner(THREE), *asked, zos=Failing(), searched=("C.D and A.B",), settings=_wide(
+        tool_research_max_zos_calls=most, tool_research_tools="dataset_read,manuals_search"))
+    assert "".join("O" if one.made_for is None else "S" for one in done.zos.made) == made
+    (seen,) = [one for one in done.seen if one.tool == "site_tool"]
+    assert (seen.outcome, seen.body) == ("complete", body)
+
+
+class Refusing(Zos):
+    """z/OS that has only A.B(X), behind the bridge's one count of the names that it refused."""
+
+    def __init__(self):
+        super().__init__({"A.B(X)": ["READ.IT(Y)"]})
+        self.names, self.sent = RefusedNames(), []
+
+    async def __call__(self, asked, step, timeout_s):
+        seen, name = await super().__call__(asked, step, timeout_s), AskedName(asked.key, asked.key)
+        verdict, charge = self.names.ask(name, "one user", further=asked.further)
+        if verdict != "sent":
+            return type(seen).failed(asked, {"kept": "not_asked", "held": "names_held"}.get(verdict, "not_found"))
+        self.sent.append(asked.key)
+        self.names.settle(name, charge, refused=asked.key != "A.B(X)", read=asked.key == "A.B(X)")
+        return seen if asked.key == "A.B(X)" else type(seen).failed(asked, "not_found")
+
+
+async def test_the_guessed_names_of_a_tool_and_of_the_planner_share_one_half_of_those_that_z_os_may_refuse():
+    """Of the four names of a user two are for guesses, whoever guesses; the two others stay for names that the user gave."""
+    makes_up = _tool("site_makes_up", "def run(reads, dataset, words):\n    return reads.dataset_read(dataset=dataset).lines[0] + ' A.B(' + words + ') ' + "
+                     "reads.dataset_read(dataset='A.B(' + words + ')').why", ["dataset_read"], dataset={"kind": "mvs_member"}, words=TEXT)
+    zos = Refusing()
+    done = await _ask_site(Runner(makes_up), _call("site_makes_up", dataset="A.B(X)", words="MADE"), *map(
+        _ask, ("A.B(OWN)", "A.B(MADE)", "A.B(GUESS)", "READ.IT(Y)", "A.B(GIVEN)")), zos=zos, searched=("A.B(X), and member GIVEN of A.B",),
+        settings=_wide(tool_research_max_zos_calls=10))
+    assert done.seen[0].body == "READ.IT(Y) A.B(MADE) not_readable"
+    # What only the tool's program printed was given by nobody, and what its read brought was.
+    assert {one.key: one.further for one in zos.made} == {
+        "A.B(X)": False, "A.B(MADE)": True, "A.B(OWN)": True, "A.B(GUESS)": True, "READ.IT(Y)": False, "A.B(GIVEN)": False}
+    assert zos.sent == ["A.B(X)", "A.B(MADE)", "A.B(OWN)", "READ.IT(Y)", "A.B(GIVEN)"]  # the made up one once
+    assert [one.code for one in done.seen[1:]] == ["not_found", "not_found", "name_kept", "not_found", "not_found"]
+
+
+@pytest.mark.parametrize(("dataset", "looks"), [("A.B(X)", False), ("A.B(GUESS)", True)])
+async def test_a_member_that_the_planner_made_up_is_a_look_also_as_the_argument_of_a_tool(dataset, looks):
+    """Else a call of a tool would be the way round the rule for the planner's own reads. With the shipped limit neither has it."""
+    for most, further in ((2, False), (10, looks)):
+        ways = [_call("site_one", dataset=dataset), _ask(dataset)]
+        done = await _ask_site(Runner(READ_ONE), *ways, searched=("Member X of the library A.B",), settings=_wide(tool_research_max_zos_calls=most))
+        assert [one.further for one in done.zos.made] == [further] * 2
+
+
+async def test_with_the_list_for_live_tools_a_tool_leaves_ours_8_reads_of_z_os_and_18_live_ones():
+    """Its limits are higher than what is left then: two calls and twelve reads of tools take nothing more from them."""
+    deep = {key.lower(): value for key, value in presets.PRESETS[presets.TOOLS].items()}
+    settings = _wide(**deep, tool_research_tools="dataset_read,read_file,splunk_search", tool_research_splunk_paced_check=True, request_deadline_s=560.0,
+                     tool_research_gitlab_url="http://gl:8080", tool_research_gitlab_secret="g" * 32,
+                     tool_research_splunk_url="http://gw:8080", tool_research_splunk_secret="k" * 32)
+    half = _tool("site_half", GREEDY[1].decode().replace("range(12)", "range(6)"), ["dataset_read"], first={"kind": "integer", "minimum": 0, "maximum": 99})
+    ours = [*(_ask(f"C.D(N{n})") for n in range(9)), *(_call("read_file", project="team/app", file_path=f"f{n}") for n in range(6)),
+            *(_splunk_ask("job-steps", job="JOB1", days=n) for n in range(1, 7))]
+    steps = [json.dumps({"reads": [*map(json.loads, ours[at:at + 3])]}) for at in range(0, len(ours), 3)]
+    done = await _ask_site(Runner(half), _call("site_half", first=0), _call("site_half", first=20), *steps, settings=settings, searched=("C.D and A.B",),
+                           gitlab_schemas={"read_file": _schema("project", "file_path")},
+                           splunk_offers=splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}}))
+    made = [(one.made_for is not None, one.tool) for one in done.zos.made]
+    assert [made.count(one) for one in ((True, "dataset_read"), (False, "dataset_read"), (False, "read_file"), (False, "splunk_search"))] == [
+        contract.READS_MAX, 8, 6, 4], done.ledger
 
 
 # ---- a tool cannot speak as the product

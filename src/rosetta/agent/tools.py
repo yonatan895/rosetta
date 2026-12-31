@@ -66,7 +66,7 @@ from rosetta.zos_systems import TurnSystems
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read; or what a tool of the site made of such reads.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation | SiteToolObservation
 
-_BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
+_BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held", "name_kept"})
 _UNCHECKED: Final = frozenset({"invalid_arguments"})
 
 
@@ -148,7 +148,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
     )),
     # The lines of the two job tools (ADR-0017 D3, amendment of 2026-12-20): PROPOSED BYTES, PENDING THE
     # MAINTAINER, sent only while the tool is listed.
-    "job_status": ToolRecord(job_request, ZosJobStatus, unsent=frozenset({"invalid_request"}), line=(
+    "job_status": ToolRecord(job_request, ZosJobStatus, unsent=frozenset({"invalid_request", "name_kept"}), line=(
         "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
         'digits or J and 7 digits>"}, or {"job_name": "<exact job name>"} for the jobs of that name, optionally with '
@@ -161,7 +161,7 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         'job_status takes either "job_id" (JOB and 5 to 7 digits, or J and 7 digits), or '
         '"job_name", optionally with "owner", each exact and in upper case.'
     )),
-    "jes_spool_read": ToolRecord(spool_request, ZosJobLog, unsent=frozenset({"invalid_request", "names_held"}), line=(
+    "jes_spool_read": ToolRecord(spool_request, ZosJobLog, unsent=frozenset({"invalid_request", "names_held", "name_kept"}), line=(
         "- jes_spool_read: reads one log file of one z/OS batch job by its exact job id: "
         "JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the "
         "system messages: allocations and step completion codes). Long logs come as their "

@@ -398,8 +398,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "SETTINGS_PRESET", _SEC_CHAT, "enum", "",
-        "One line for a list of measured search and reading settings (docs/deploy.md#settings-preset). A key that you set yourself wins; unset keeps the shipped settings.",
-        frozenset({"shell_snapshot", "example", "preflight"}), allowed_values=tuple(_presets.PRESETS),
+        "One line for a list of settings that belong together (docs/deploy.md#settings-preset). A key that you set yourself wins; unset keeps the shipped settings.",
+        frozenset({"shell_snapshot", "example", "preflight"}), allowed_values=_presets.CHOICES,
         lifecycle="switch",
     ),
     OperatorKey(

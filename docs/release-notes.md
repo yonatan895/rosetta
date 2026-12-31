@@ -5094,6 +5094,15 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-31 One line for a deeper tool loop, off by default
+
+- `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time ([values and costs](deploy.md#deep-tools)). It is off by
+  default. Repeat the tool qualification: no real model was measured.
+- With more than 2 reads of a source, also set by yourself, one that is silent twice in a row or refuses the logon is closed;
+  guessed z/OS names use half of those allowed.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-31 Tools that a site wrote can be put live
 
 - `SITE_TOOLS_ENABLED=true` adds the pod `rag-site-tools`, which runs the code of [tools that the site wrote](deploy.md#site-tools). `site_tools.py deploy` puts those of a reviewed commit live, `status` says what is offered, and `deploy --none` takes them away. The quota for memory limits needs 1Gi more.

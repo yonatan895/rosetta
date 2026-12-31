@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 
 # The code of a look that its connector did not make.
 NOT_ASKED: Final = "not_asked"
+# The same of a name that neither the user nor a read gave, on the system it was asked for on (ADR-0017 S57).
+NAME_KEPT: Final = "name_kept"
+_KEPT_BACK: Final = frozenset({NOT_ASKED, NAME_KEPT})
 # Codes of a connector that does not answer, whatever is asked for.
 NO_CONNECTION: Final = frozenset({"timeout", "logon_failed", "tls_error", "not_configured", "unauthorized"})
 # Codes of a thing that z/OS has and that cannot be read as it was asked for.
@@ -45,7 +48,7 @@ def missed(made: Observation) -> bool:
     """Whether what a read asked for may lie on another system. Its own shows no such data set, member, path or job: there is none, or the
     user may not read it, for which z/OS has one word; an empty list shows it too. Or it is not on disk there, or the call brought no word
     of z/OS on it. A log that a listed job does not have is on no other system."""
-    if not isinstance(made, ZosObservation) or made.code in NOT_READ_SO:
+    if not isinstance(made, ZosObservation) or made.code in NOT_READ_SO or made.code == NAME_KEPT:
         return False
     if made.has_content:
         return JOBS_NONE_LINE in made.body if made.tool == "job_status" else isinstance(made, ZosRows) and not made.members and made.tool != USS_LIST  # a directory without entries is there
@@ -66,7 +69,7 @@ def logon_refused(made: Sequence[Observation]) -> bool:
 def take_in(made: list[Observation], result: Observation) -> None:
     """A read among those of the turn: in the place of the same look, where that was held back, so that no answer says of one name both that
     it was asked for on a system and that it was not."""
-    at = next((n for n, one in enumerate(made) if one.code == NOT_ASKED and (one.tool, one.target) == (result.tool, result.target)), len(made))
+    at = next((n for n, one in enumerate(made) if one.code in _KEPT_BACK and (one.tool, one.target) == (result.tool, result.target)), len(made))
     made[at:at + 1] = [result]
 
 
@@ -130,7 +133,7 @@ def not_looked_for(turn: TurnSystems, guide: Guidance | None, made: Sequence[Obs
     unseen: dict[str, set[str]] = {}
     for one in made:
         system, name = split_system(one.target)[0], name_of(one.tool, one.target)
-        if not isinstance(one, ZosObservation) or one.code == NOT_ASKED:
+        if not isinstance(one, ZosObservation) or one.code in _KEPT_BACK:
             continue
         asked.setdefault(name, set()).add(turn.lane(system))
         if missed(one):

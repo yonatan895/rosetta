@@ -313,7 +313,8 @@ say where it read is then wrong without looking so (2026-12-25; off without `ZOS
    found" is said of that system only. When the question named none, the agent looks on the user's other connectors too
    ([rule](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). It marks these calls, and a connector
    refuses one with `not_asked` once half of its limit on refused names is used, for the person or for all (2026-12-29). So 2 of 4 names of
-   a person and 6 of 12 of all stay for what somebody asked for there.
+   a person and 6 of 12 of all stay for what somebody asked for there. A name that nobody gave is marked in the same way
+   (ADR-0017 S57, proposed).
 6. A call names its system, and a connector refuses a call for another one before any logon.
 7. A refused logon stops its own connector only. Deploy asks the running connectors first, and refuses to start a pod
    with a password that was refused and not changed since ([the check](../deploy.md#zos-logon-stop)).

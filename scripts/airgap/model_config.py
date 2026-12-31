@@ -1445,7 +1445,7 @@ def _research_starts(keys: Keys) -> Iterator[str]:
         yield (f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed:g}: the agent refuses "
                f"to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
                "strictly below the mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
-               "TOOL_RESEARCH_ENABLED=false")
+               "TOOL_RESEARCH_ENABLED=false" + presets.origin("TOOL_RESEARCH_DEADLINE_S", keys.raw))
     else:
         yield (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
                f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "

@@ -180,7 +180,7 @@ def test_every_line_a_writer_emits_parses_back_to_exactly_its_reads_fields():
                     GitLabComments("list_issue_notes", "project=grp/proj issue=12", "complete", None, _AT, "x", 1, rows=1)]
         text = _ledger(*searched, stop="source_call_limit", omitted=(*chunk_cuts, 0, 0))
         want = [_fields(obs, c) for obs, c in made[start:start + 12]
-                if not (isinstance(obs, GitLabObservation) and not obs.has_content) and obs.code != "not_asked"]  # type: ignore[attr-defined]
+                if not (isinstance(obs, GitLabObservation) and not obs.has_content) and obs.code not in ("not_asked", "name_kept")]  # type: ignore[attr-defined]
         assert _answer(text + "\n\nThe answer.") == want
     assert cuts  # the shapes above include cut reads
 
