@@ -2489,8 +2489,8 @@ One key for each source names the Open WebUI groups whose members may use it:
 A key holds up to 8 [group names](#user-group-names), separated by commas:
 `SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Unset, it permits nobody. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`)
 may be wider: the others are answered from the manuals. `SITE_TOOL_GROUPS` is another kind of key: it only narrows who gets the [tools that the site wrote](#site-tools).
-`SITE_TOOL_AUTHOR_GROUPS` names who may [try a draft](#site-tool-drafts) of one.
-Unset, everybody has them who may use every source that the tool reads.
+Unset, everybody has them
+who may use every source that the tool reads. `SITE_TOOL_AUTHOR_GROUPS` names who may [try a draft](#site-tool-drafts); unset, nobody may.
 
 - *Admins:* every value of `OPENWEBUI_OIDC_ADMIN_ROLES` must be in the key of each source that is on, also when
   no group has that name, because an admin can install code in the pod and so reach any tool.
