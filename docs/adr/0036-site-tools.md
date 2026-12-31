@@ -79,6 +79,8 @@ A tool of over 1 s a run has its share of the slow place. A call that waits 12 s
 call; a passage of the manuals names nothing. One from an `identifier` or a `text`, or put together by the code, is a look. So hostile text can make a tool read what it names: with the user's rights, within the 12 reads,
 and at 4 refusals that user is stopped. Today's loop allows the same: its planner may read a name out of a read.
 
+Where a question may read z/OS more often than shipped, an argument that nobody gave is a look too, such as a member that the planner made up ([ADR-0017 S57](0017-tool-directed-research.md#limits-of-the-stage)); all looks share one half of the limit.
+
 ## What the reader sees
 
 Code writes this line, not the model: "[Site tool observation] site_last_found, version 3f9c2a1b04de: computed by a program of this site, not read from a source. It rests on:" and the reads with their outcomes.

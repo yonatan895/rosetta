@@ -38,7 +38,7 @@ type Seen = SourceResult | Sequence[SearchHit] | None
 
 
 class NoAnswer(Exception):
-    """The source gave none, though there was time for it."""
+    """The source gave none, though there was time for it, or is closed for the rest of the question."""
 
 
 @dataclass(frozen=True, slots=True)

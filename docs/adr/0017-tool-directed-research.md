@@ -1,6 +1,6 @@
 # ADR-0017: Tool-directed research, a bounded model-directed loop that reads site sources on the answer path
 
-- **Status:** accepted 2026-12-03, last amended 2026-12-30. The stage and each of its tools are off until a site
+- **Status:** accepted 2026-12-03, last amended 2026-12-31. The stage and each of its tools are off until a site
   switches them on. A part marked (proposed) is built and waits for the maintainer; where it names a key, it is off
   until a site sets that key. A date without another word is the day on which the maintainer accepted that part.
   - R1 to R5 are accepted in principle (2026-12-19), with the wording of R2; the rest of their text is not.
@@ -302,6 +302,19 @@ What bounds a turn (last changed 2026-12-24). The highest values are constants i
   (proposed).
 - **Failures.** A read that its source refuses, that finds nothing or gets no answer is an observation that says so, and
   the loop may go on. Only a failed first search or an expired deadline ends the turn.
+- **A source that failed one question** (S57 to S59, proposed 2026-12-31). They act only on a source whose limit is above the
+  default of 2, since a deeper loop would ask on. They close the source and not the loop, unlike S50; the ledger lists
+  the failed calls.
+  - **S57.** A z/OS name that neither the user, the site's own names nor a read gave goes to the bridge as a look, which
+    is sent only while less than half of the names that may be refused is used
+    ([ADR-0012](0012-zos-dataset-read-pilot.md)). A name that stands only in an excerpt is one, and so is a member
+    that the model made up. A name that was given or read goes on.
+  - **S58.** A source that timed out twice in a row is closed for the rest of the question. Any other outcome is an answer
+    and starts the count anew; the reads of one step end in any order, so a timeout beside an answer does not count.
+    A reply that asks for a closed source costs its step and does not end the loop.
+  - **S59.** After one refused logon z/OS is closed for it, at a site with several connectors that connector alone.
+  - **For a tool of the site** ([ADR-0036](0036-site-tools.md)) a closed source is closed too, and its reads close one only by a
+    refused logon: their timeouts do not count and their answers do not start the count anew, since how slow they are is that tool's doing.
 - **S14.** A search by the model that fails is one line in the ledger, and the turn goes on without further searches
   (2026-12-22). The reads beside it are kept. Before, it lost the whole turn.
 

@@ -753,13 +753,14 @@ KEPT_OUT_OF_PRESETS = {
 }
 
 
-def documented_preset(column: str) -> dict[str, str]:
-    """One column of the table in docs/deploy.md#settings-preset, by key; an empty cell is a key it leaves alone."""
+def documented_preset(name: str, column: str) -> dict[str, str]:
+    """One column of the table in docs/deploy.md#settings-preset that lists the preset `name`, by key."""
     section = (REPO / "docs/deploy.md").read_text(encoding="utf-8").partition('<a id="settings-preset"></a>')[2]
-    rows = [[cell.strip(" `") for cell in line.strip("|").split("|")]
-            for line in section.partition("\n<a id=")[0].splitlines() if line.startswith("|")]
-    place = rows[0].index(column)
-    return {row[0]: row[place] for row in rows[2:] if row[place]}
+    for table in re.findall(r"(?:^\|.*\n)+", section.partition("\n<a id=")[0], re.MULTILINE):
+        rows = [[cell.strip(" `") for cell in line.strip("|").split("|")] for line in table.splitlines()]
+        if name in rows[0]:
+            return {row[0]: row[rows[0].index(column)] for row in rows[2:]}
+    raise AssertionError(f"no table lists {name}")
 
 
 @pytest.mark.parametrize("name", presets.PRESETS)
@@ -769,7 +770,7 @@ def test_a_preset_holds_only_what_may_stand_in_one(name):
     from rosetta.agent.answer import build_messages
     from rosetta.retrieve.query import SearchHit
 
-    held = presets.PRESETS[name]
+    held = {**presets.chosen({presets.SELECT_KEY: name})}
     shipped = {}
     for key, value in held.items():
         entry = operator_keys.OPERATOR_KEYS_BY_NAME[key]
@@ -779,14 +780,15 @@ def test_a_preset_holds_only_what_may_stand_in_one(name):
         # The agent alone: no key of the ingest changes what is stored, so going back is one deploy.
         assert (tunables.BY_NAME[key].pods == ("agent",) if key in tunables.BY_NAME
                 else (entry.helm_path or "").startswith("models.reasoning.")), key
-        shipped[key] = tunables.shown(entry.default)  # type: ignore[arg-type]
+        shipped[key] = getattr(tunables.BY_NAME.get(key), "unset_means", "") or tunables.shown(entry.default)  # type: ignore[arg-type]
         assert value != shipped[key], key
     assert not KEPT_OUT_OF_PRESETS & set(held)
     assert not [key for key in held if key.startswith(("QUERY_HEBREW_", "RERANK_"))]
     # Accepted alone on a window of 262144 without a word, also with each key back at its shipped value.
     alone = {**_MODEL, "LLM_MAX_MODEL_LEN": "262144", **held}
-    for values in (alone, *({**alone, key: text} for key, text in shipped.items())):
-        assert config_tool.check_config({**BASE, **values}) == ([], [])
+    for values in (alone, *({**alone, key: text} for key, text in shipped.items() if " " not in text)):
+        idle = operator_keys.keys_without_effect(values) if name == presets.TOOLS else []  # no live tool is on here
+        assert config_tool.check_config({**BASE, **values}) == ([], idle)
     checked = run_tool("model_config.py", env=alone)
     assert (checked.returncode, checked.stdout, checked.stderr) == (0, "", "")
     # What the model is told stays the release's own text.
@@ -795,8 +797,48 @@ def test_a_preset_holds_only_what_may_stand_in_one(name):
     said = [build_messages("What does IEA500I mean?", [hit], settings=Settings(
         _env_file=None, **{key.lower(): value for key, value in values.items()})).messages for values in ({}, held)]
     assert said[0] == said[1]
-    assert documented_preset(name) == held
-    assert shipped.items() <= documented_preset("as shipped").items()
+    assert documented_preset(name, name) == presets.PRESETS[name]
+    assert documented_preset(name, "as shipped") == shipped
+
+
+@pytest.mark.parametrize(("site", "deadline", "stage"), [
+    ({}, 299, 66),                                                        # the shipped route, no long-answer check
+    ({"ROUTE_TIMEOUT_S": "900"}, 299, 66),
+    ({"ROUTE_TIMEOUT_S": "302", "LONG_ANSWER_CHECK_PASSED": "true"}, 301, 68),
+    ({"ROUTE_TIMEOUT_S": "900", "LONG_ANSWER_CHECK_PASSED": "true"}, 540, 300),
+    ({"ROUTE_TIMEOUT_S": "900", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "yes"}, 540, 300),
+    # What the operator wrote stands, and the other value follows it.
+    ({"ROUTE_TIMEOUT_S": "900", "LONG_ANSWER_CHECK_PASSED": "true", "TOOL_RESEARCH_DEADLINE_S": "400"}, 400, 167),
+    ({"ROUTE_TIMEOUT_S": "900", "LONG_ANSWER_CHECK_PASSED": "true", "REQUEST_DEADLINE_S": "700"}, 700, 300),
+    ({"ROUTE_TIMEOUT_S": "900", "LONG_ANSWER_CHECK_PASSED": "true", "TOOL_RESEARCH_ANSWER_RESERVE_S": "298.5"}, 540, 240),
+    ({"TOOL_RESEARCH_STAGE_BUDGET_S": "30"}, 299, 30),
+])
+def test_the_live_tools_preset_fits_its_times_to_the_site_and_the_agent_starts(site, deadline, stage):
+    """Kills: a time that only a site with a long route and the check can hold, and one that takes the answer's reserve."""
+    chosen = {presets.SELECT_KEY: "deep-tools", "TOOL_RESEARCH_ENABLED": "true", **site}
+    filled = {**presets.chosen(chosen), **chosen}
+    assert (filled["TOOL_RESEARCH_DEADLINE_S"], filled["TOOL_RESEARCH_STAGE_BUDGET_S"]) == (str(deadline), str(stage))
+    # A stage that a stage started inherits them all, and gets the same again.
+    assert {**presets.chosen(filled), **filled} == filled
+    model_config.require(filled, model_config.rule(model_config._research_starts), *model_config.REQUEST_CHECKS)
+    Settings(_env_file=None, **{name.lower(): value for name, value in filled.items() if name in NAMES},
+             tool_research_enabled=True, request_deadline_s=float(site.get("REQUEST_DEADLINE_S", "270")),
+             tool_research_splunk_paced_check=tunables.long_answers_allowed(filled))
+
+
+def test_the_live_tools_preset_names_itself_where_its_time_and_the_operators_do_not_fit():
+    values = {presets.SELECT_KEY: "recommended+deep-tools", "TOOL_RESEARCH_ENABLED": "true", "ROUTE_TIMEOUT_S": "900",
+              "LONG_ANSWER_CHECK_PASSED": "true", "TOOL_RESEARCH_STAGE_BUDGET_S": "400"}
+    with pytest.raises(ValueError, match=r"needs TOOL_RESEARCH_DEADLINE_S above 632: .*\. SETTINGS_PRESET=recommended\+deep-tools sets "
+                                         r"TOOL_RESEARCH_DEADLINE_S=540; a value that you write yourself wins$"):
+        model_config.require({**presets.chosen(values), **values}, model_config.rule(model_config._research_starts))
+
+
+def test_the_numbers_a_preset_repeats_are_the_registrys():
+    """presets.py reads no registry, so it holds the shipped times itself."""
+    assert {name: operator_keys.OPERATOR_KEYS_BY_NAME[name].default for name in presets.SHIPPED_S} == presets.SHIPPED_S
+    assert presets.WITHOUT_THE_CHECK_S == model_config.OPERATION_DEADLINE_INTERIM_S
+    assert presets.CHECK_KEYS == (tunables.LONG_ANSWER_KEY, tunables.LONG_ANSWER_FIRST_NAME)
 
 
 def _stage(tmp_path: Path, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -1068,3 +1110,15 @@ def test_each_tool_makes_the_keys_of_its_source_act():
         idle = {line.split()[0] for line in operator_keys.keys_without_effect(values)}
         live = {"INVESTIGATION_READS"} if source == "manuals" else set()
         assert idle == {*counts.values()} - {counts[source]} | live, tool
+
+
+def test_a_preset_for_live_tools_is_silent_on_the_sources_a_site_lacks_and_says_once_that_none_is_on():
+    """Kills: a notice for each limit that the operator never wrote, and silence where the whole list does nothing."""
+    values = {presets.SELECT_KEY: "deep-tools", "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search"}
+    filled = {**presets.chosen(values), **values}
+    assert operator_keys.keys_without_effect(filled) == []
+    own = operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_MAX_ZOS_CALLS": "7"})
+    assert [line.split()[0] for line in own] == ["TOOL_RESEARCH_MAX_ZOS_CALLS"]
+    assert operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": ""}) == [
+        "SETTINGS_PRESET deep-tools has no effect on the service: TOOL_RESEARCH_ENABLED is off"]
+    assert operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_ENABLED": "maybe"}) == []  # its owner refuses it

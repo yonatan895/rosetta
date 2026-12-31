@@ -1547,6 +1547,9 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 - A tool that the site made itself ([ADR-0036](adr/0036-site-tools.md)) is offered where `SITE_TOOLS_URL` names their runner; no chart sets it yet. A question has 2 calls and 12 reads of such tools, which count
   against the fixed 20 z/OS and 30 live reads alone, never against your keys or a step. A call takes at most half of the stage's time left.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
+- A source that failed is not asked on and on (proposed). With a limit above the default of 2, a source that timed out twice in a row is
+  closed for the rest of the question, and z/OS after one refused logon; a reply that asks for it costs its step and does not end the loop. A z/OS name that neither the question, the site nor a read gave is then sent
+  only while less than [half of the names that may be refused](deploy.md#zos-no-lists) is used.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
 
 <a id="tool-research-paced-lift"></a>Until `LONG_ANSWER_CHECK_PASSED=true` records a passed [long answer check](deploy.md#long-answer-check), a turn's deadline stays below 300 s, whatever the Route allows (validate and deploy refuse more): only that check shows that the site's network keeps a longer answer open. With the record the deadline must be below the Route's timeout (validate, deploy and the chart check this) and below 3600 s (the agent checks this). Every Splunk tool needs the record and a deadline above 300 s. The agent cannot verify the record; it is the operator's word.
@@ -1560,6 +1563,7 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
 | `model_done` | the model asked for nothing more |
 | `trap_query`, `no_hits`, `no_usable_excerpts` | no step was made: a trap question, or nothing usable in the manuals |
 | `step_limit`, `source_call_limit`, `search_limit`, `packed_cap` | a limit was reached: steps, live reads, searches of the manuals, excerpts they may add |
+| `source_closed` | every live source left was silent twice in a row or refused the logon |
 | `stage_budget`, `prompt_budget` | the time for live reads ran out; the planning prompt no longer fit the model window |
 | `plan_timeout`, `plan_error`, `plan_length` | a planning call timed out, failed, or was cut at the length limit twice |
 | `malformed_reply`, `unknown_tool` | the reply was no valid action; the tool is not offered |
@@ -2493,7 +2497,7 @@ The response has one entry for each call, in `observations` (only on a turn of t
 | `complete` | none; for a Splunk search without rows also `no_step_ends`, `step_ends_unchecked` | answered, and nothing was cut |
 | `truncated` | `byte_cap`, `row_cap`, `line_cap`, `time_cap`, `cut`, `not_judged`, `dot_names`; null when only the share of the prompt cut it | a part; there may be more |
 | `not_found` | `not_found`, `not_readable`, `not_cataloged`, `not_on_spool` | it is not there, or may not be read: z/OS often gives one reply for both |
-| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `not_text`, `file_not_text`, `not_a_file`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system that was left out for the limit's sake |
+| `denied` | `denied`, `invalid_request`, `invalid_arguments`, `names_held`, `not_asked`, `name_kept`, `not_text`, `file_not_text`, `not_a_file`, `not_in_code_page`, `request_refused`, `refused_after_count`, `project_not_allowed` | refused by a rule; `names_held` ends by itself after 15 minutes; `not_asked` is a look on another system, `name_kept` a name that nobody gave, left out for the limit's sake |
 | `unavailable` | `timeout`, `busy`, `rate_limited`, `not_online`, `logon_failed`, `tls_error`, `jes_unavailable`, `search_refused`, `binary_content`, `unauthorized`, `not_configured`, `tool_error`, `upstream_too_large`, `upstream_refused`, `upstream_unavailable`, `upstream_error` | no answer |
 | `no_target` | `is_library`, `is_directory`, `not_a_directory` | a library was named without a member, a directory for a file, or a file for a directory |
 | `dry_run` | `dry_run` | planned and not sent |

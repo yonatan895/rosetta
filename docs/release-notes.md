@@ -5093,3 +5093,12 @@ Nothing is removed from the extension surface.
 - `site_tools.py check` now refuses `system` as an argument of `splunk_search`, with file, line and correction: no Splunk search ever took it there. A search that takes a system has it among its `parameters`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 One line for a deeper tool loop, off by default
+
+- `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time ([values and costs](deploy.md#deep-tools)). It is off by
+  default. Repeat the tool qualification: no real model was measured.
+- With more than 2 reads of a source, also set by yourself, one that is silent twice in a row or refuses the logon is closed;
+  guessed z/OS names use half of those allowed.
+
+Nothing is removed from the extension surface.

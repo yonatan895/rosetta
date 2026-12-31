@@ -21,6 +21,7 @@ does not carry tunables, so `--write` never touches taskfiles/.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -34,6 +35,7 @@ try:
     from scripts.airgap import key_table as _key_table
     from scripts.airgap import limits_file as _limits_file
     from scripts.airgap import model_config as _model_config
+    from scripts.airgap import presets as _presets
     from scripts.airgap import tunables as _tunables
     from scripts.airgap.env_file import ci_only_example_keys
     from scripts.airgap.model_config import RETIRED_KEYS
@@ -43,6 +45,7 @@ except ModuleNotFoundError:
     import key_table as _key_table  # type: ignore[no-redef]
     import limits_file as _limits_file  # type: ignore[no-redef]
     import model_config as _model_config  # type: ignore[no-redef]
+    import presets as _presets  # type: ignore[no-redef]
     import tunables as _tunables  # type: ignore[no-redef]
     from env_file import ci_only_example_keys  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
@@ -114,10 +117,17 @@ def keys_without_effect(values: Mapping[str, str]) -> list[str]:
     """One line for each key that is set and changes nothing in the service as the others stand
     (docs/deploy.md#no-effect). A switch that is on by its default counts too where another key's
     value stops it, not where the part it serves is off. Off, or 0, is no setting to speak of. A model's key is judged for each model, any other key for
-    all of them together. Nothing is said of a value that its owner refuses."""
+    all of them together. Nothing is said of a value that its owner refuses. The live tools' preset names limits for
+    sources that a site may lack: of what it set itself one line is said, and only when nothing of it acts."""
     models = [("", values), *((f"models.{name}: ", own) for name, own in _model_config.other_model_values(values))]
-    lines = []
+    lines: list[str] = []
+    of_preset: list[str] = []
+    chosen = values.get(_presets.SELECT_KEY, "") in _presets.CHOICES and _presets.TOOLS in values[_presets.SELECT_KEY]
     for entry in OPERATOR_KEYS:
+        if chosen and entry.name in _presets.PRESETS[_presets.TOOLS] and _presets.origin(entry.name, values):
+            with contextlib.suppress(ValueError):
+                of_preset.append(_idle(entry, values))
+            continue
         for group in [[model] for model in models] if entry.model_field else [models]:
             where, own = group[0]
             try:
@@ -128,6 +138,8 @@ def keys_without_effect(values: Mapping[str, str]) -> list[str]:
                 continue
             if all(reasons):
                 lines.append(f"{where}{entry.name} has no effect on the service: {reasons[0]}")
+    if of_preset and all(of_preset):
+        lines.append(f"{_presets.SELECT_KEY} {_presets.TOOLS} has no effect on the service: {of_preset[0]}")
     return lines
 
 
