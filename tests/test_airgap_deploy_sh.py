@@ -35,6 +35,7 @@ from tests.helpers_airgap import (
     connected_checkout,
     copy_chart,
     copy_gap_tools,
+    copy_repo_files,
     gap_release_anchor,
     gap_release_key,
     install_rendering_helm,
@@ -4913,6 +4914,32 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == deadline
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
+
+
+def test_a_release_waits_for_no_tool_of_the_site_and_ends_with_what_to_run_for_them(tree):
+    """ADR-0036: the tools were judged in the release before. A runner that never starts, a ConfigMap that cannot be read or holds
+    anything else changes neither the result nor what is said, and without the key nobody looks."""
+    root = tree[0]
+    copy_repo_files(root, "scripts/airgap/site_tools.py", *(f"src/rosetta/site_tools/{name}.py" for name in ("__init__", "contract", "runs", "syscalls", "child")))
+    kubectl, live = root / "bin/kubectl.rest", root / "live.json"
+    kubectl.write_text(kubectl.read_text().replace("  *'get configmap openshift-service-ca.crt'*)",
+                                                   f"  *'get configmap rag-site-tools '*) cat '{live}' ;;\n  *'get configmap openshift-service-ca.crt'*)", 1))
+    commit = "c" * 40
+
+    def of(release: str) -> str:
+        return json.dumps({"metadata": {"annotations": {"rosetta.site-tools/commit": commit}}, "data": {
+            "site_x.tool.yaml": "a", "site_x.tool.py": "b", "site_x.receipt": json.dumps({"contract": 1, "digest": "d", "release": release})}})
+
+    line = (f"Site tools are not offered in this release until you run, after prove.sh says PROVED: python3 scripts/airgap/site_tools.py deploy {commit} DIR"
+            "   (DIR: the clone of the project with the tools)")
+    for text, last in ((of("b" * 40), line), (of(IMAGE_SHA), ""), ("no json", ""), (None, "")):
+        live.write_text(text) if text is not None else live.unlink()
+        r = _tools_alone_deploy(tree, SITE_TOOLS_ENABLED="true", ROLLOUT_FAIL_TARGET="rag-site-tools")
+        assert r.returncode == 0, r.stderr
+        assert ("Site tools" in r.stdout) is bool(last) and r.stdout.rstrip().endswith(last or "airgap:smoke")
+        assert "No such file" not in r.stderr and "rag-site-tools" in (root / "dist/agent-rendered.yaml").read_text()
+    assert _tools_alone_deploy(tree).returncode == 0
+    assert _helm_log(tree).count("rag-site-tools") == 4
 
 
 def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy_takes_it_off(tree):

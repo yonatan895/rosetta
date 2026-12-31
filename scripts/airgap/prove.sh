@@ -212,6 +212,15 @@ echo "receipt: code tree $CODE_HASH ($CODE_FILES files, in each of $POD_COUNT ag
     echo "receipt: Open WebUI reaches the identity provider and trusts its certificate"
 [ "$LIVE_TOOLS" != "true" ] ||
     echo "receipt: each agent pod offers the live tools that TOOL_RESEARCH_TOOLS lists"
+# The tools that the site wrote itself never decide about the release (docs/deploy.md#site-tools): said here, and no check.
+if [ "$(bool_flag SITE_TOOLS_ENABLED false)" = "true" ]; then
+    if (RUNNING_INVENTORY=""; verify_running_images site_tools) >/dev/null 2>&1 &&
+        python3 -I scripts/airgap/check_pod_images.py --ready "$NAMESPACE" "$QDRANT_RELEASE" site_tools < "$PROVE_TMP/workloads-after" >/dev/null 2>&1; then
+        echo "receipt: the runner of the site's own tools is Ready on the agent's image; which tools it offers is not checked"
+    else
+        echo "receipt: NOT PART OF THE PROOF: the runner of the site's own tools, rag-site-tools, is not Ready on the agent's image, so no tool of the site is offered; see python3 scripts/airgap/site_tools.py status"
+    fi
+fi
 # shellcheck disable=SC2086
 set -- $TEMPLATE
 echo "receipt: agent pod template equals Helm revision $HELM_REVISION ($1 containers, $2 variables, $3 mounts, $4 volumes)"

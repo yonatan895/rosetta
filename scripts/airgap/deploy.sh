@@ -365,3 +365,9 @@ fi
 record_gap_promotion
 
 next_step "corpus ready? sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<pvc>   |   smoke: sh scripts/tools/run-task.sh airgap:smoke"
+# The site's own tools were judged in the release before, so none is offered until a person deploys them again. Nothing waits for
+# them, and nothing here can fail a deploy (docs/deploy.md#site-tools).
+if [ "$SITE_TOOLS_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    $KC -n "$NAMESPACE" get configmap rag-site-tools --ignore-not-found -o json 2>/dev/null |
+        python3 -I -B scripts/airgap/site_tools.py after-a-release "$IMAGE_SHA" 2>/dev/null || true
+fi
