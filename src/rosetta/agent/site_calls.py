@@ -33,6 +33,7 @@ from rosetta.zos_names import names_apart
 log = logging.getLogger("agent")
 
 CALLS_MAX: Final = 2  # of one question
+GOES_ON: Final = {"from_line": ("last", 1), "start": ("next", 0)}  # the argument that takes a cut read further, from which field, and how much more
 LAST_RUN_S: Final = 3.0  # of a call's time, kept for the run that makes a text of what the reads brought
 type Seen = SourceResult | Sequence[SearchHit] | None
 
@@ -144,10 +145,29 @@ class _Call:
             return self._no_text("upstream_error")
 
     def _facts(self) -> dict[str, Any]:
-        return {**SiteToolObservation._asked(self._asked), "version": self._tool.version, "rests": tuple(self._rests)}
+        return {**SiteToolObservation._asked(self._asked), "version": self._tool.version, "rests": self._gone_on()}
 
     def _no_text(self, code: str, detail: str = "") -> SiteToolObservation:
-        return replace(SiteToolObservation.failed(self._asked, code, utc_now()), version=self._tool.version, rests=tuple(self._rests), detail=detail)
+        return replace(SiteToolObservation.failed(self._asked, code, utc_now()), version=self._tool.version, rests=self._gone_on(), detail=detail)
+
+    def _gone_on(self) -> tuple[Rest, ...]:
+        """What the call rests on. A part after which the program read on, to the end, is no part that is missing."""
+        made = [(*json.loads(key), answer) for key, answer in self._answers.items()]
+        found = {contract.key_of(name, given): answer for name, given, answer in made}
+
+        def ends(name: str, given: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
+            for _ in made:
+                if answer["whole"]:
+                    return True
+                further = {argument: answer[field] + more for argument, (field, more) in GOES_ON.items()
+                           if argument in contract.READS[name].optional and answer["ok"] and answer.get(field) is not None}
+                answer = found.get(contract.key_of(name, {**given, **further}), {}) if further else {}
+                if not answer:
+                    return False
+            return False
+
+        return tuple(replace(rest, state="in part, and read on to the end", whole=True) if rest.state == "in part" and ends(*its) else rest
+                     for rest, its in zip(self._rests, made, strict=True))
 
     async def _run(self, now: str) -> dict[str, Any]:
         """The outcome of one run in a form of the contract. Raises what `made` tells."""

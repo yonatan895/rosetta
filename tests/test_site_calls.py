@@ -712,6 +712,37 @@ def test_a_word_that_a_program_put_into_a_search_stands_in_no_sentence():
     assert [call._known(one) for one in ("given/one", "made/up")] == [True, False]
 
 
+@pytest.mark.parametrize(("last_part", "missing"), [({"whole": True}, False), ({"whole": False}, True), (None, True)])
+async def test_a_part_after_which_the_program_read_on_to_the_end_is_no_missing_part(last_part, missing):
+    """Else the reader is told of each total over a long report that a part of it is missing, and to call no number complete."""
+    pages = _tool("site_pages", """
+def run(reads, dataset):
+    at, seen = 1, 0
+    for _ in range(3):
+        part = reads.dataset_lines(dataset=dataset, from_line=at)
+        if not part.ok:
+            break
+        seen, at = seen + len(part.rows), part.last + 1
+        if part.whole:
+            break
+    return str(seen)
+""", ["dataset_lines"], dataset={"kind": "mvs_dataset"})
+
+    class Paged(Zos):
+        async def __call__(self, asked, step, timeout_s):
+            at = asked.sent.get("from_line", 1)
+            if at == 5 and last_part is None:
+                return type(await super().__call__(asked, step, timeout_s)).failed(asked, "not_found")
+            self.answers["dataset_lines"] = {"whole": False, **(last_part or {} if at == 5 else {}), "last": at + 1, "rows": [
+                {"number": n, "text": "A ROW", "hit": False} for n in (at, at + 1)]}
+            return await super().__call__(asked, step, timeout_s)
+
+    done = await _ask_site(Runner(pages), _call("site_pages", dataset="A.B"), zos=Paged(), searched=("A.B",))
+    (seen,) = done.seen
+    assert (seen.body, seen.part_missing) == ("4" if last_part is None else "6", missing)
+    assert ("dataset_lines A.B (in part, and read on to the end); dataset_lines A.B (in part, and read on to the end); dataset_lines A.B (whole)." in seen.basis) is not missing
+
+
 async def test_a_search_of_the_manuals_that_failed_is_no_limit():
     async def failing(query, step, made_for=None):
         raise RuntimeError
