@@ -6,6 +6,8 @@
   site_tools.py deploy COMMIT [DIR]                      puts the tools of a reviewed commit live, as one set
   site_tools.py deploy --none                            takes them all away
   site_tools.py status                                   what is offered, what is not and why
+  site_tools.py author --url URL --group GROUP           a person lends the right to try drafts, for eight hours at most
+  site_tools.py try FOLDER NAME=VALUE ...                one call of a tool that is not live yet, on live data
 
 DIR is the site's project with one folder for each tool, by default this one. `check` says what is wrong with file, line and
 correction. When all is well it writes DIR/review.md, the page that a person reads before the merge: what each tool that differs
@@ -19,6 +21,12 @@ The pod judges each tool; those that pass replace the ConfigMap in one step. So 
 same time, leaves a whole set. deploy and status need kubectl or oc with the rights of the namespace's admin; NAMESPACE comes from the
 environment or the operator file, as for the other commands of the bastion.
 
+`author` asks a person for the API key that they made in Open WebUI and holds it in memory alone. On a socket that GROUP may open it
+takes drafts and nothing else, sends each with the key, and hands back the answer. It runs until it is stopped, for eight hours at most.
+`try` sends the first two files of FOLDER there, prints the text of the tool and what it rests on, and adds what was read to
+cases.yaml as a case, so that `check` then repeats this call without the mainframe. What was read is data of the site: it stands in the
+terminal and in that file. The rights are those of the person: z/OS and the logs see their reads.
+
 Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed.
 Standard library, and PyYAML for `new` and `check`; Python 3.9.
 """
@@ -27,16 +35,32 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
+import contextlib
+import ctypes
+import getpass
+import grp
+import http.client
 import json
 import os
+import pwd
 import re
+import resource
 import shutil
+import socket
+import ssl
+import stat
+import struct
 import subprocess
 import sys
 import textwrap
 import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -184,6 +208,23 @@ def _differs(old: Sequence[str], now: Sequence[str]) -> list[str]:
     return [line for word, names in (("  NEW:", more), ("  GONE:", less)) if names for line in fact(word, ", ".join(names))]
 
 
+def own_words(text: str) -> list[str]:
+    """What try writes into must_hold for a text: its first lines."""
+    return [line.strip()[:200] for line in text.split("\n") if line.strip()][:CASE_TEXTS]
+
+
+def expectation(case: Mapping[str, Any], text: str) -> list[str]:
+    """Where a case comes from, and whether what it expects is only what the tool says. Compared with the text of now, so no remark in the file counts."""
+    own = case["must_hold"] == own_words(text) and not case["must_not_hold"]
+    if not case["recorded"]:
+        return ["What it expects is word for word the tool's own text."] if own else []
+    lines = {line.strip()[:200] for line in text.split("\n")}
+    return [f"**Real data of the site, recorded {case['recorded']}, visible to all readers of the project.** " + (
+        "What it expects is the tool's own text: nobody has corrected or confirmed it." if own else
+        "What it expects is whole lines of the tool's own text: whether somebody confirmed them cannot be seen here." if set(case["must_hold"]) <= lines else
+        "What it expects is not just lines of the tool's text: somebody wrote it, or an older tool.py said it.")]
+
+
 def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: dict[str, Any], old: list[bytes] | None) -> list[str]:
     """What a person has to know of one tool that is new or changed."""
     tool, cases = verdict["tool"], verdict["cases"]
@@ -210,6 +251,8 @@ def section(name: str, files: Sequence[bytes], found: dict[str, Any], verdict: d
     out += ["", "**When no read succeeds, the contract does not end it. It says:**", *block(shortened(lost))] if lost else ["", "When no read succeeds, the contract ends it.", ""]
     for number, case in enumerate(cases, 1):
         out += [f"Case {number}, {case['reads']} reads. Asked:", *block(shortened(json.dumps(case["arguments"], ensure_ascii=False))), "Its text:", *block(shortened(case["text"]))]
+        said_ = expectation(found["cases"][number - 1], case["text"])
+        out += [*said_, ""] if said_ else []
     return out
 
 
@@ -618,6 +661,340 @@ def status() -> int:
     return 0 if good else 1
 
 
+# ---- author and try
+
+SOCKET = "/tmp/rosetta-author.sock"
+HOURS = 8
+SENT_MAX, ANSWER_MAX = 1 << 18, 1 << 23  # bytes on the socket: of a draft, of its answer
+DRAFT_MAX = 120_000  # characters of a draft on its way: the proxy takes 128 KiB
+ANSWER_S = 660.0  # the proxy waits 600 s for an answer
+CASE_TEXTS, CASES_MAX = 5, 20  # lines of a text that a case takes over; cases of a tool (contract.cases_form)
+KEY = re.compile(r"sk-[A-Za-z0-9_-]{16,200}")
+
+
+class _Stays(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_: Any) -> None:
+        """A key goes to the address that a person named, and nowhere else."""
+
+
+class Sender:
+    """The one that holds the key: it can send a draft with it and nothing else."""
+
+    def __init__(self, url: str, key: str, ca_file: str) -> None:
+        self._url, self._key = url, key
+        try:
+            tls = ssl.create_default_context(cafile=ca_file or None)
+        except (OSError, ssl.SSLError):
+            raise Refused(f"{ca_file} holds no certificates that can be read") from None
+        self._web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls), _Stays())
+
+    def send(self, draft: str) -> dict[str, Any]:
+        """The agent's answer, or {code, told}. No text here has the key, or a word that a server sent beside its answer."""
+        asked = urllib.request.Request(self._url + "/api/chat/completions", draft.encode("ascii"),
+                                       {"Authorization": f"Bearer {self._key}", "Content-Type": "text/plain"}, method="POST")
+        try:
+            with self._web.open(asked, timeout=ANSWER_S) as reply:
+                raw = reply.read(ANSWER_MAX + 1)
+            answer = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
+            if isinstance(answer, dict) and len(raw) <= ANSWER_MAX:
+                return answer
+            return {"code": "no_answer", "told": "Open WebUI answered in a form that is none of a draft. Is this the address of Rosetta?"}
+        except urllib.error.HTTPError as error:
+            error.close()
+            return {"code": f"http_{error.code}", "told": {
+                401: "Open WebUI does not know this API key any more.",
+                403: "Open WebUI refused the key. Its owner must be in a group that may make keys, and the operator must have named authors (SITE_TOOL_AUTHOR_GROUPS)."
+            }.get(error.code, f"Open WebUI answered with HTTP {error.code}. Try again, or tell the operators.")}
+        except (ssl.SSLError, urllib.error.URLError) as error:
+            untrusted = isinstance(error if isinstance(error, ssl.SSLError) else error.reason, ssl.SSLCertVerificationError)
+            return {"code": "no_answer", "told": "The certificate of this address is not trusted. Name the site's CA with --ca-file" if untrusted
+                    else "No answer from Open WebUI. Look at the address and the network."}
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, RecursionError):
+            return {"code": "no_answer", "told": "No answer from Open WebUI that can be read. Try again."}
+
+
+def token_of(raw: bytes) -> tuple[str, str]:
+    """The name of the tool and the draft as it is sent; raises ValueError for anything that is no draft. Made anew from the four fields, so
+    that whoever may open the socket can put nothing else before the key."""
+    try:
+        asked = json.loads(raw)
+        name, files, arguments, question = (asked[one] for one in ("name", "files", "arguments", "question"))
+        fits = len(asked) == 4 and isinstance(name, str) and contract.NAME.fullmatch(name) and isinstance(files, list) and len(files) == 2
+        bare = [base64.b64encode(base64.b64decode(one, validate=True)).decode() for one in files]
+    except (binascii.Error, KeyError, TypeError, RecursionError):
+        raise ValueError("form") from None
+    if not (fits and isinstance(arguments, dict) and isinstance(question, str)):
+        raise ValueError("form")
+    sent = json.dumps({"name": name, "files": bare, "arguments": arguments, "question": question}, ensure_ascii=False).encode()
+    return name, base64.urlsafe_b64encode(sent).decode().rstrip("=")
+
+
+def _way(path: str, *owners: int) -> None:
+    """Refuses a socket in a folder of another account, which could put its own there and get the drafts."""
+    folder = Path(path).resolve().parent
+    for one in (folder, *folder.parents):
+        if (owner := one.stat().st_uid) not in (0, os.getuid(), *owners):
+            raise Refused(f"{one} belongs to account {owner}, which could take the place of {path}. Take another place with --socket, here and for the other command")
+
+
+@contextlib.contextmanager
+def listening(path: str, group: str) -> Iterator[socket.socket]:
+    """A socket that this account and the members of `group` can open, and nobody else at any moment. Gone afterwards."""
+    try:
+        whose = grp.getgrnam(group).gr_gid
+    except KeyError:
+        raise Refused(f"this machine has no group {group}. Name the one of the account that the models work under") from None
+    with contextlib.suppress(FileNotFoundError):
+        _way(path)
+        there = os.lstat(path)
+        with socket.socket(socket.AF_UNIX) as probe:
+            if not stat.S_ISSOCK(there.st_mode) or there.st_uid != os.getuid():
+                raise Refused(f"{path} is there and is not yours. Take another place with --socket")
+            if probe.connect_ex(path) == 0:
+                raise Refused(f"another author has {path} open. Stop it, or take another place with --socket, here and for try")
+        os.unlink(path)
+    with socket.socket(socket.AF_UNIX) as door:
+        before_ = os.umask(0o177)
+        try:
+            door.bind(path)
+        except OSError as error:
+            raise Refused(f"{path} cannot be made: {error.strerror}") from None
+        finally:
+            os.umask(before_)
+        try:
+            try:
+                os.chown(path, -1, whose)
+                os.chmod(path, 0o660)
+            except PermissionError:
+                raise Refused(f"you are not in group {group}, so you cannot let it in. Ask the administrator of this machine") from None
+            door.listen(4)
+            yield door
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+
+def _all(end: socket.socket, most: int, seconds: float) -> bytes:
+    """What the other end wrote until it closed its half; b"" for more than `most`."""
+    until, data = time.monotonic() + seconds, bytearray()
+    while len(data) <= most:
+        end.settimeout(max(0.01, until - time.monotonic()))
+        more = end.recv(1 << 16)
+        if not more:
+            return bytes(data)
+        data += more
+    return b""
+
+
+def lend(door: socket.socket, sender: Sender, until: float) -> str:
+    """Takes one draft after the other until the time is over or the key is refused, and returns why it ended. A line for each, without data."""
+    while (left := until - time.monotonic()) > 0:
+        door.settimeout(left)
+        try:
+            end, _ = door.accept()
+        except socket.timeout:  # noqa: UP041  (Python 3.9 hosts)
+            break
+        name, answer = "", {"code": "no_draft", "told": "That was no draft. Send it with the try command of this release."}
+        with end, contextlib.suppress(OSError):  # who went away gets no answer
+            with contextlib.suppress(ValueError):
+                name, draft = token_of(_all(end, SENT_MAX, 10.0))
+                answer = sender.send(draft) if len(draft) <= DRAFT_MAX else {"code": "too_large", "told": "The arguments and the files are too large to be sent."}
+            version = str(answer.get("version", ""))
+            came = (str(answer["code"]) if "code" in answer else "not as it has to be" if answer.get("problems") else "answered" if answer.get("text") else "no text")
+            print(contract.visible(f"{time.strftime('%H:%M:%S')}  {name or 'not a draft'}{f' {version[:16]}' if version else ''}: {came[:40]}"), flush=True)
+            end.settimeout(30.0)
+            end.sendall(json.dumps(answer).encode())
+        if answer.get("code") in ("http_401", "key_too_old"):
+            return str(answer["told"])
+    return f"{HOURS} hours are over."
+
+
+def author(url: str, group: str, path: str, ca_file: str) -> int:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.path.strip("/") or parts.query or parts.fragment:
+        raise Refused("--url is the address of Open WebUI, such as https://docs.example.com")
+    if not sys.stdin.isatty():
+        raise Refused("author asks a person for the key, at a terminal")
+    # No copy of this process on a disk, and no other program of this account reads its memory.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0):  # PR_SET_DUMPABLE
+        raise Refused("this machine does not let a process keep its memory to itself")
+    with listening(path, group) as door:
+        key = getpass.getpass("API key (Open WebUI: Settings, Account; not shown): ").strip()
+        if not KEY.fullmatch(key):
+            raise Refused("that is no API key of Open WebUI: one begins with sk-")
+        print(f"The members of group {group} can now try drafts with your rights, for {HOURS} hours at most. z/OS and the logs see the reads as yours.\n"
+              f"What they read is written into the tool's folder, and with it all readers of the project see it.\n"
+              f"Ctrl-C ends it. A new key in Open WebUI ends this one everywhere.", flush=True)
+        try:
+            why = lend(door, Sender(f"https://{parts.netloc}", key, ca_file), time.monotonic() + HOURS * 3600)
+        except KeyboardInterrupt:
+            why = "Stopped."
+    print(f"{why} Nobody can use the key here any more")
+    return 0
+
+
+def _asked(path: str, request: Mapping[str, Any]) -> dict[str, Any]:
+    with socket.socket(socket.AF_UNIX) as end:
+        try:
+            end.settimeout(10.0)
+            end.connect(path)
+            owner = struct.unpack("3i", end.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        except PermissionError:
+            raise Refused(f"this account may not open {path}: it has to be in the group that the author named (--group), since its last login") from None
+        except OSError:
+            raise Refused(f"nobody lends the right to try drafts here ({path}). A person starts it with: {SELF} author --url URL --group GROUP") from None
+        _way(path, owner)
+        with contextlib.suppress(KeyError):
+            print(f"With the rights of {pwd.getpwuid(owner).pw_name}")
+        try:
+            end.sendall(json.dumps(request).encode())
+            end.shutdown(socket.SHUT_WR)
+            answer = json.loads(_all(end, 6 * ANSWER_MAX, ANSWER_S + 40))
+        except (OSError, ValueError):
+            raise Refused("the author's program ended or gave no answer. Nothing is known of this draft") from None
+    if not isinstance(answer, dict) or "code" in answer:
+        raise Refused(contract.visible(str(answer.get("told"))) if isinstance(answer, dict) else "that was no answer to a draft")
+    return answer
+
+
+def _yaml(value: object) -> str:
+    """JSON, which YAML reads too, with an escape for each character that a file of a tool may not show."""
+    return "".join(f"\\U{ord(char):08X}" if char > "~" and unicodedata.category(char) in ("Cc", "Cf", "Cn", "Co", "Zl", "Zp") or char == "\x7f" else char
+                   for char in json.dumps(value, ensure_ascii=False))
+
+
+RECORDED = ("# Real data of the site, recorded {day} by try: all readers of the project see it. No secret may stand in it.\n"
+            "# must_hold is the tool's own text, which nobody has corrected or confirmed. Correct what is wrong and keep only the words that decide,\n"
+            "# then take these two lines out. Try leaves a case alone whose must_hold is not just the tool's own text.\n")
+
+
+def case_of(answer: Mapping[str, Any]) -> str:
+    """The call as an entry of cases.yaml: what was asked, all that was read, and the first lines of the text."""
+    reads = []
+    for one in answer["reads"]:
+        its = dict(one["answer"])
+        beside = {key: its.pop(key) for key in ("ok", "why", "whole", "told") if key in its}
+        reads.append({"read": one["read"], "arguments": one["arguments"], **{key: value for key, value in beside.items() if value != ""}, **({"gives": its} if beside["ok"] else {})})
+    day = str(answer["now"])[:10]
+    return "".join([RECORDED.format(day=day), f"- arguments: {_yaml(answer['arguments'])}\n",
+                    f"  recorded: {_yaml(day)}\n  now: {_yaml(answer['now'])}\n", "  reads:\n" if reads else "  reads: []\n", *(f"    - {_yaml(one)}\n" for one in reads),
+                    "  must_hold:\n", *(f"    - {_yaml(one)}\n" for one in own_words(answer["text"]))])
+
+
+def _cases(folder: Path) -> bytes:
+    path = folder / contract.FILES[2]
+    data = path.read_bytes() if path.is_file() else b""
+    return data if data.strip() else b""
+
+
+def _without(was: bytes, case: Mapping[str, Any]) -> bytes:
+    """cases.yaml without this entry and what try wrote above it. In a list of the form that try writes, each entry begins at the left."""
+    lines, ours = was.splitlines(keepends=True), RECORDED.format(day=case["recorded"]).encode().splitlines(keepends=True)
+    first, last = case["line"] - 1, case["line"]
+    while last < len(lines) and (not lines[last].strip() or lines[last][:1] in b" \t"):
+        last += 1
+    while first and lines[first - 1] in ours:
+        first -= 1
+    return b"".join(lines[:first] + lines[last:])
+
+
+def _left(folder: Path, files: Sequence[bytes], was: bytes, answer: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str, bool]:
+    """(the case that try wrote for this call, "", True) when nothing would be lost with it. One whose expectation is not what the tool of now
+    says of the recorded reads was corrected, or the tool was changed: it stays, with (None, what to tell, whether all of it holds)."""
+    cases = runs.read([*files, was], folder.name)["cases"] if was else []
+    same = [number for number, case in enumerate(cases) if case["recorded"] and case["arguments"] == answer["arguments"]]
+    if not same:
+        return None, "", True
+    judged_ = runs.judge([*files, was], folder.name)["cases"]
+    for number in same:
+        case, now = cases[number], judged_[number]
+        if was.splitlines()[case["line"] - 1].startswith(b"- ") and case["must_hold"] == own_words(now["text"]) and not case["must_not_hold"]:
+            continue
+        holds = all(one in answer["text"] for one in case["must_hold"]) and not any(one in answer["text"] for one in case["must_not_hold"])
+        told = "" if holds and now["passed"] else "; the text of now does not hold it" if not holds else "; with the recorded reads the tool does not hold it"
+        return None, (f"No case was written: case {number + 1} has the same arguments. Kept your expectation{told}. Correct tool.py, or must_hold where that is wrong. "
+                   "To record this call anew, take the case out first"), holds and now["passed"]
+    return cases[same[-1]], "", True
+
+
+def recorded(folder: Path, files: Sequence[bytes], answer: Mapping[str, Any]) -> tuple[bool, str]:
+    """Adds the case to cases.yaml when it holds there. Whether the file has a case of this call that holds, and what became of it."""
+    path = folder / contract.FILES[2]
+    if answer.get("reads") is None:
+        return False, "No case was written: what was read is too large for one. Ask for less"
+    was = _cases(folder)
+    old, kept, good = _left(folder, files, was, answer)
+    if kept:
+        return good, contract.visible(kept)
+    base = _without(was, old) if old else was
+    now = base + (b"" if not base or base.endswith(b"\n") else b"\n") + case_of(answer).encode()
+    verdict = runs.judge([*files, now], folder.name)
+    wrong = [str(contract.Problem(*one)) for one in verdict["problems"]] or [one["failed"] for one in verdict["cases"][-1:] if not one["passed"]]
+    if wrong:
+        return False, f"No case was written, for with it: {contract.visible(wrong[0])[:300]}"
+    new_ = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        new_.write_bytes(now)
+        if _cases(folder) != was:
+            new_.unlink()
+            return False, f"No case was written: {path} was changed at the same time. Try again"
+        os.replace(new_, path)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            new_.unlink()
+        return False, f"No case was written: {path} cannot be changed ({error.strerror})"
+    return True, (f"{path} has this call as case {len(verdict['cases'])}{', in place of the one with the same arguments' if old else ''}. "
+                  "What it expects is the tool's own text: correct it where it is wrong, and see that no secret stands in the case")
+
+
+def try_draft(folder: Path, given: Sequence[str], question: str, path: str) -> int:
+    folder = folder.resolve()
+    try:
+        files = [(folder / file).read_bytes() for file in contract.FILES[:2]]
+    except OSError as error:
+        raise Refused(f"{folder} is no folder of a tool: {error.strerror}. Begin with: {SELF} new site_NAME") from None
+    try:
+        if why := runs.walls():
+            raise runs.NoWalls(why)
+        cases = _cases(folder)
+        found = runs.read([*files, cases] if cases else files, folder.name)
+        if found["problems"] or len(found["cases"]) >= CASES_MAX:
+            for one in found["problems"]:
+                print(contract.visible(str(contract.Problem(*one)).replace("\n", " ")))
+            print(f"Nothing was sent. The call becomes a case of {contract.FILES[2]}, so that file has to be right and to have room: at most {CASES_MAX}")
+            return 1
+        form = found["tool"]["arguments"]
+        arguments: dict[str, Any] = {}
+        for one in given:
+            name, there, value = one.partition("=")
+            if not there or name in arguments:
+                raise Refused(f"{one[:40]}: an argument is NAME=VALUE, each once")
+            arguments[name] = int(value) if form.get(name, {}).get("kind") == "integer" and re.fullmatch(r"-?[0-9]{1,9}", value) else value
+        if wrong := contract.arguments_problem(found["tool"], arguments):
+            print(wrong)
+            return 1
+        answer = _asked(path, {"name": folder.name, "files": [base64.b64encode(one).decode() for one in files], "arguments": arguments, "question": question})
+        for one in answer.get("problems") or []:
+            print(contract.visible(str(contract.Problem(*one)).replace("\n", " ")))
+        for key in ("text", "told", "basis"):
+            if answer.get(key):
+                print(contract.visible(str(answer[key])))
+        if not answer.get("text"):
+            return 1
+        good, told = recorded(folder, files, answer)
+        print(told)
+    except runs.NoWalls as error:
+        raise Refused(f"{error}. Nothing was sent") from None
+    except runs.Stopped:
+        raise Refused("this machine ended the process of a tool, or could not begin it: it may lack memory. Run it again") from None
+    except ModuleNotFoundError:
+        raise Refused("this Python lacks PyYAML, which tool.yaml needs") from None
+    except (KeyError, TypeError, IndexError):
+        raise Refused("the answer is not one of this release. Is the site on the same release as these commands?") from None
+    return 0 if good else 1
+
+
 def after_a_release(release: str) -> int:
     """For airgap:deploy: the ConfigMap on stdin, and one line where its tools were judged in another release. 1: it could not be read."""
     try:
@@ -646,6 +1023,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     living.add_argument("project", nargs="?", type=Path, default=Path())
     living.add_argument("--none", action="store_true", help="takes all tools away")
     commands.add_parser("status", help="what is offered, what is not and why")
+    lending = commands.add_parser("author", help="lends the right to try drafts to the account that the models work under")
+    lending.add_argument("--url", required=True, help="the address of Open WebUI")
+    lending.add_argument("--group", required=True, help="the group of that account on this machine")
+    lending.add_argument("--ca-file", default="", metavar="FILE", help="the CA of the address, where this machine does not trust it")
+    trying = commands.add_parser("try", help="one call of a tool that is not live yet, on live data")
+    trying.add_argument("folder", type=Path, metavar="FOLDER")
+    trying.add_argument("given", nargs="*", metavar="NAME=VALUE")
+    trying.add_argument("--question", default="", metavar="TEXT", help="words beside the arguments, such as the z/OS system at a site with several")
+    for one in (lending, trying):
+        one.add_argument("--socket", default=SOCKET, metavar="PATH", help=f"by default {SOCKET}")
     commands.add_parser("after-a-release").add_argument("release")  # for airgap:deploy
     asked = parser.parse_args(argv)
     if asked.command == "deploy" and bool(asked.commit) is asked.none:
@@ -657,6 +1044,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return check(asked.project, asked.base, asked.compare)
         if asked.command == "status":
             return status()
+        if asked.command == "author":
+            return author(asked.url, asked.group, asked.socket, asked.ca_file)
+        if asked.command == "try":
+            return try_draft(asked.folder, asked.given, asked.question, asked.socket)
         if asked.command == "after-a-release":
             return after_a_release(asked.release)
         return deploy_none() if asked.none else deploy(asked.commit, asked.project)
@@ -664,6 +1055,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"site_tools.py: {refused}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
+        if asked.command in ("author", "try"):
+            print("site_tools.py: stopped", file=sys.stderr)
+            return 130
         print(f"site_tools.py: stopped. The live set is whole, as it was or as it was to be. Look with: {SELF} status", file=sys.stderr)
         return 130
 

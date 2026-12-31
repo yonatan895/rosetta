@@ -291,6 +291,7 @@ else
 fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_pipe
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
+[ "$OPENWEBUI_ENABLED" != "true" ] || notice_openwebui_keys
 # The Splunk gateway is waited for after the docs platform: it serves only once its start-up backend check
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
 if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

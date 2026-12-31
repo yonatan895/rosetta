@@ -69,6 +69,7 @@ SIGNING_CLOSURE = (
     'LICENSE',
     'airgap.env.example',
     'charts/rosetta/files/openwebui/docs_pipe.py',
+    'charts/rosetta/files/openwebui/docs_pipe_drafts.py',
     'charts/rosetta/files/openwebui/goal_prompts.json',
     'charts/rosetta/files/openwebui/prompts.json',
     'charts/rosetta/files/openwebui/provision_pipe.py',

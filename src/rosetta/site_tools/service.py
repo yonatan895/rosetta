@@ -5,6 +5,7 @@
     GET  /v1/tools   {contract, release, walls, tools: [form and version], left_out: [{tool, why}], paused: [{tool, why, last, seconds}]}
     POST /v1/run     {tool, version, arguments, made: [{read, arguments, answer}], now}: an outcome (runs.py), {stopped} or {code}
     POST /v1/judge   {folder, files: the three in base64}: runs.judge, with `release` and, where it passed, its `receipt`
+    POST /v1/draft   {folder, files: the first two in base64}: {tool, problems}; with {arguments, made, now} an outcome as of /v1/run
 
 `python3 -m rosetta.site_tools.service FOLDER RELEASE [PORT]`. FOLDER holds NAME.tool.yaml, NAME.tool.py and NAME.receipt of each
 tool. This process compares and passes on the bytes of the first two and never parses them. A log line has names, sizes, times and
@@ -42,6 +43,7 @@ STOPS_MAX, STOPS_WITHIN_S, PAUSE_S = 3, 600.0, 900.0
 WAIT_S = 12.0  # for a place: longer than any run
 BODIES_MAX = 3 * BODY_MAX  # of all requests at one time: one holds up to six times its size of memory
 LOOKS_OUT_EVERY_S = 900.0
+DRAFTS_MAX = 8  # of which the forms and the pauses are remembered
 FILE_ENDS: Final = (".tool.yaml", ".tool.py", ".receipt")
 
 
@@ -222,6 +224,7 @@ class Runner:
         self.no_walls = runs.walls()  # why code cannot be shut in, "" where it can
         self.ways_out: list[str] | None = None  # None: not looked yet
         self._forms: dict[tuple[str, str], dict[str, Any]] = {}  # by name and digest: the good ones of the tools that are there now
+        self._drafts: dict[str, dict[str, Any]] = {}  # by `_draft_key`: the good forms of the last ones, the oldest first
         self._lock = threading.Lock()
         self._places, self._judging = Places(), threading.Lock()
         log("start", release=release, walls=not self.no_walls, why=self.no_walls)
@@ -277,7 +280,7 @@ class Runner:
                 left, last = self._places.paused(contract.digest(files[0], files[1]))
                 if left:
                     paused.append({"tool": name, "why": runs.STOPPED["paused"], "last": last, "seconds": round(left)})
-        self._places.keep({contract.digest(files[0], files[1]) for files in live.values()})
+        self._places.keep({contract.digest(files[0], files[1]) for files in live.values()} | set(self._drafts))
         with self._lock:
             there = {(name, contract.digest(files[0], files[1])) for name, files in live.items()}
             self._forms = {key: form for key, form in self._forms.items() if key in there}
@@ -287,7 +290,7 @@ class Runner:
     def run(self, asked: Mapping[str, Any]) -> dict[str, Any]:
         if self.no_walls:
             raise Refused(503, "no_walls")
-        name, wanted, given, now = (asked.get(key) for key in ("tool", "version", "arguments", "now"))
+        name, wanted = asked.get("tool"), asked.get("version")
         files = self._live().get(name) if isinstance(name, str) else None
         if files is None:
             raise Refused(404, "not_offered")
@@ -297,6 +300,36 @@ class Runner:
             raise Refused(404, "not_offered")
         if form["version"] != wanted:
             raise Refused(409, "other_version")
+        return self._outcome(contract.digest(files[0], files[1]), files[1], form, asked)
+
+    def draft(self, asked: Mapping[str, Any]) -> dict[str, Any]:
+        """The form of a draft, or one run of it. It is in no list and leaves nothing but its form and its pause, in memory. It never
+        shares a pause or a place in the queue with a live tool, not even with one of the same bytes."""
+        if self.no_walls:
+            raise Refused(503, "no_walls")
+        name, files = self._sent(asked, 2)
+        key = "draft " + name + contract.digest(files[0], files[1])
+        with self._lock:
+            form = self._drafts.get(key)
+        if form is None:
+            try:
+                found = self._places.turn(key, lambda seconds: runs.look(files, name, seconds or runs.SECONDS["run"]))
+            except runs.Stopped as stopped:
+                if stopped.code == "outside":
+                    raise Refused(503, "busy") from None
+                return {"tool": {}, "problems": [["the files", 0, f"they cannot be read: {stopped}"]]}
+            if found["problems"]:
+                return {"tool": {}, "problems": found["problems"]}
+            form = {**found["tool"], "version": contract.version(contract.digest(files[0], files[1]))}
+            with self._lock:
+                self._drafts[key] = form
+                for old in list(self._drafts)[:-DRAFTS_MAX]:
+                    del self._drafts[old]
+        return self._outcome(key, files[1], form, asked) if "arguments" in asked else {"tool": form, "problems": []}
+
+    def _outcome(self, key: str, tool_py: bytes, form: Mapping[str, Any], asked: Mapping[str, Any]) -> dict[str, Any]:
+        """One run of a tool whose form is known, in the places that `key` has."""
+        name, given, now = form["name"], asked.get("arguments"), asked.get("now")
         made: dict[str, Any] = {}
         reads = asked.get("made")
         if not isinstance(reads, list) or len(reads) > contract.READS_MAX or contract.time_of(now) is None or contract.arguments_problem(form, given):
@@ -309,23 +342,28 @@ class Runner:
             made[contract.key_of(one["read"], one["arguments"])] = one["answer"]
         began = time.monotonic()
         try:
-            out = self._places.turn(contract.digest(files[0], files[1]), lambda seconds: runs.run(files[1], form, given or {}, made, str(now), seconds))
+            out = self._places.turn(key, lambda seconds: runs.run(tool_py, form, given or {}, made, str(now), seconds))
         except runs.Stopped as stopped:
             out = {"stopped": stopped.code}
-        log("run", tool=name, version=wanted, outcome=next(iter(out)), code=out.get("stopped", ""), made=len(made), ms=round(1000 * (time.monotonic() - began)))
+        log("run", tool=name, version=form["version"], outcome=next(iter(out)), code=out.get("stopped", ""), made=len(made), ms=round(1000 * (time.monotonic() - began)))
         return out
+
+    @staticmethod
+    def _sent(asked: Mapping[str, Any], many: int) -> tuple[str, list[bytes]]:
+        """The name of a folder and its files, as a request has them."""
+        folder, files = asked.get("folder"), asked.get("files")
+        if not isinstance(folder, str) or not contract.NAME.fullmatch(folder) or not isinstance(files, list) or len(files) != many:
+            raise Refused(400, "invalid_request")
+        try:
+            return folder, [base64.b64decode(one, validate=True) for one in files]
+        except (binascii.Error, TypeError, ValueError):
+            raise Refused(400, "invalid_request") from None
 
     def judge(self, asked: Mapping[str, Any]) -> dict[str, Any]:
         self.no_walls = self.no_walls and runs.walls()
         if self.no_walls:
             raise Refused(503, "no_walls")
-        folder, files = asked.get("folder"), asked.get("files")
-        if not isinstance(folder, str) or not contract.NAME.fullmatch(folder) or not isinstance(files, list) or len(files) != len(contract.FILES):
-            raise Refused(400, "invalid_request")
-        try:
-            data = [base64.b64decode(one, validate=True) for one in files]
-        except (binascii.Error, TypeError, ValueError):
-            raise Refused(400, "invalid_request") from None
+        folder, data = self._sent(asked, len(contract.FILES))
         if not self._judging.acquire(timeout=WAIT_S):
             raise Refused(503, "busy")
         try:
@@ -377,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._say(200, {"status": "ok"})
             elif get and self.path == "/v1/tools":
                 self._say(200, self.runner.tools())
-            elif not get and self.path in ("/v1/run", "/v1/judge"):
+            elif not get and self.path in ("/v1/run", "/v1/judge", "/v1/draft"):
                 with self.bodies.room(size := self._size()):
                     said = getattr(self.runner, self.path.rpartition("/")[2])(self._asked(size))
                 self._say(200, said)

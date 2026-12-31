@@ -150,6 +150,7 @@
       "RRF_WEIGHT_DENSE_NL": {"type": "number", "minimum": 1, "maximum": 10},
       "RRF_WEIGHT_SPARSE_IDENTIFIER": {"type": "number", "minimum": 1, "maximum": 10},
       "RRF_WEIGHT_SPARSE_NL": {"type": "number", "minimum": 1, "maximum": 10},
+      "SITE_TOOL_AUTHOR_GROUPS": {"type": "string", "pattern": "^(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)(?:,(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)){0,7}$"},
       "SITE_TOOL_GROUPS": {"type": "string", "pattern": "^(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)(?:,(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)){0,7}$"},
       "SPLUNK_TOOL_GROUPS": {"type": "string", "pattern": "^(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)(?:,(?:[^\\s,\\\"'$](?:[^,\\\"'$\\t\\r\\n]{0,118}[^\\s,\\\"'$])?)){0,7}$"},
       "STATE_OF_PLAY_ENABLED": {"type": "boolean"},

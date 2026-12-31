@@ -1328,6 +1328,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_plan", "_plan",
         "_read_one",    # ...each member one ordinary read
         "_retry_cap",
+        "_site_one",    # a draft of the site's tools: the one call, in the place of all planning
         "_together", "_together",   # a step of several, and the looks on the other systems
         "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot

@@ -674,6 +674,9 @@ class Settings(BaseSettings):
     site_tools_url: str | None = None
     # The Open WebUI groups whose members may use them. Empty: whoever may use every source that a tool reads. It only narrows that.
     site_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    # The Open WebUI groups whose members may try a tool that is not live yet, with an API key of their own (agent/site_drafts.py).
+    # Empty: nobody, and the route is not there.
+    site_tool_author_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
@@ -1102,6 +1105,10 @@ class Settings(BaseSettings):
         added = (*([PROGRAM_TOOL] if reads_programs else []), *([JAVA_TOOL] if reads_java else []), *([MAP_TOOL] if maps else []))
         listed = self._listed_tools()
         return (*listed, *(added if listed and self.zowe_mcp_enabled and self.tool_research_enabled else ()))
+
+    def site_tool_authors(self) -> frozenset[str]:
+        """The Open WebUI groups whose members may try a draft of a site's tool. None where there is no runner."""
+        return frozenset(name.strip() for name in self.site_tool_author_groups.split(",") if name.strip() and self.site_tools_url)
 
     def tool_groups(self, source: str) -> frozenset[str]:
         """The Open WebUI groups that may use a live source (zos, splunk, gitlab), or the site's own tools (site)."""

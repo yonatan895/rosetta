@@ -210,3 +210,57 @@ def test_pinned_role_mapping_needs_a_roles_claim_on_every_sign_in(tmp_path):
     assert r.returncode == 0, r.stderr[-600:]
     assert json.loads(r.stdout.strip().splitlines()[-1]) == [
         "admin", "pending", "HTTP 403", "HTTP 403", "user", "admin", "admin"]
+
+
+KEY_PROBE = """
+import asyncio, json, sys, time, types
+import open_webui.config  # brings the tables of a new store
+import open_webui.utils.auth as auth
+from open_webui.internal.db import get_async_db_context
+from open_webui.models.users import ApiKey
+from starlette.requests import Request
+pipe = {"__name__": "docs_pipe"}
+exec(open("/probe/pipe.py").read(), pipe)
+user, now = types.SimpleNamespace(id="u1", role="user"), int(time.time())
+async def found(*a, **k):
+    return user
+async def yes(*a, **k):
+    return True
+auth.get_current_user_by_api_key, auth.is_valid_token = found, yes
+auth.Users.get_user_by_id = auth.Users.update_last_active_by_id = found
+async def asked(token):
+    request = Request({"type": "http", "headers": [], "path": "/", "app": types.SimpleNamespace(state=types.SimpleNamespace())})
+    bearer = types.SimpleNamespace(credentials=token)
+    await auth.get_current_user(request, None, None, bearer)
+    return await pipe["Pipe"]().pipe({"messages": [{"role": "user", "content": "/try x"}], "metadata": {"task": "title_generation"}}, {"id": "u1"}, __request__=request)
+async def main():
+    seen = []
+    for made in ([], [now - 60], [now - 9 * 3600]):
+        async with get_async_db_context() as db:
+            for row in [await db.get(ApiKey, "k1")]:
+                if row is not None:
+                    await db.delete(row)
+                    await db.commit()
+            for at in made:
+                db.add(ApiKey(id="k1", user_id="u1", key="sk-x", created_at=at, updated_at=now))
+                await db.commit()
+        seen.append(json.loads(await asked("sk-x"))["code"])
+    print(json.dumps([seen, await asked(auth.create_token({"id": "u1"})) == pipe["TASK_REPLY"]]))
+asyncio.run(main())
+"""
+
+
+def test_the_pinned_release_says_how_a_request_signed_in_and_when_its_key_was_made(tmp_path):
+    """What docs_pipe_drafts.py relies on (ADR-0007 V2): after an import that changes either, no draft is taken, so this test must fail first."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    probe.chmod(0o755)
+    for name, text in (("key_probe.py", KEY_PROBE), ("pipe.py", "".join((FILES / f"{one}.py").read_text() for one in ("docs_pipe", "docs_pipe_drafts")))):
+        (probe / name).write_text(text)
+        (probe / name).chmod(0o644)
+    r = _in_image(_owui_image(), "/probe/key_probe.py", mounts=[(probe, "/probe", "ro")],
+                  env=["PYTHONPATH=/app/backend", "DATA_DIR=/tmp", "HOME=/tmp", "WEBUI_SECRET_KEY=x",
+                       "OFFLINE_MODE=true", "HF_HUB_OFFLINE=1", "VECTOR_DB=pgvector", "ENABLE_OTEL=false"])
+    assert r.returncode == 0, r.stderr[-600:]
+    # A key that may send one gets as far as the agent's address, which is not there.
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == [["not_known_to_be_a_key", "draft_not_tried", "key_too_old"], True]

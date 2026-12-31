@@ -530,12 +530,13 @@ spec:
               value: "false"
             - name: ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS
               value: "true"
+            {{- $drafts := ternary ",/api/chat/completions" "" (eq (include "rosetta.siteToolAuthors" .) "true") }}
             {{- if not $menu }}
             - name: API_KEYS_ALLOWED_ENDPOINTS
-              value: /api/v1/functions,/api/v1/prompts
+              value: /api/v1/functions,/api/v1/prompts{{ $drafts }}
             {{- else }}
             - name: API_KEYS_ALLOWED_ENDPOINTS
-              value: /api/v1/functions,/api/v1/prompts,/api/v1/models
+              value: /api/v1/functions,/api/v1/prompts,/api/v1/models{{ $drafts }}
             {{- end }}
             - name: OAUTH_CLIENT_SECRET
               valueFrom:

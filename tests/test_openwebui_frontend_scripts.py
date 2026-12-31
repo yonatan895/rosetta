@@ -63,7 +63,7 @@ def _cert(tmp_path, name):
 USER_KEY = "sk-synthetic-user-key"
 # What an API key may call (ADR-0007), as the chart sets it: Open WebUI answers 403 to any other path.
 KEY_ENDPOINTS, KEY_ENDPOINTS_WITH_A_MENU = (found.split(",") for found in re.findall(
-    r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
+    r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: ([^\s{]+)", (
         FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8")))
 
 

@@ -7649,3 +7649,164 @@ def run(reads, dataset, job):
     for groups, offered in (("others", False), (f"others,{GROUP}", True), ("", True)):
         monkeypatch.setattr(app_mod.settings, "site_tool_groups", groups)
         assert (turn(runner) != plain) is offered, groups
+
+
+def _draft_of(name, code, reads, arguments, **form):
+    """A request as the docs Pipe sends it, for a draft that its author called with `arguments`."""
+    from tests.site_tool_samples import files
+
+    given = files(name, code, reads, form, [])[:2]
+    sent = {"name": name, "files": [base64.b64encode(one).decode() for one in given], "arguments": arguments, "question": ""}
+    return {"draft": base64.urlsafe_b64encode(json.dumps(sent).encode()).decode().rstrip("=")}
+
+
+@pytest.fixture
+def drafting(splunking, monkeypatch, tmp_path):
+    """The Splunk client with a real runner that has one live tool, and the operator's authors. `try_draft` gives the status and the answer to a draft."""
+    from rosetta.agent import site_drafts
+    from rosetta.agent.site_runner import SiteRunner, tools_of
+    from tests.site_tool_samples import files
+    from tests.test_site_tools import _live as put_live
+    from tests.test_site_tools import _served
+
+    live = files("site_live", "def run(reads, dataset):\n    return 'live'", ["dataset_read"], {"dataset": {"kind": "mvs_dataset"}}, [])
+    with _served(put_live(tmp_path / "tools", {"site_live": live})) as runner:
+        ours = SiteRunner(str(runner.base_url))
+        splunking.listed = lambda: runner.get("/v1/tools").json()["tools"]
+        ours.tools = tools_of({"contract": 1, "tools": splunking.listed()})
+        monkeypatch.setattr(app_mod, "site_runner", ours)
+        monkeypatch.setattr(app_mod, "draft_quota", site_drafts.Quota())
+        monkeypatch.setattr(app_mod.settings, "site_tools_url", "http://runner")
+        monkeypatch.setattr(app_mod.settings, "site_tool_author_groups", f"others,{GROUP}")
+        route = app_mod._add_site_draft_route()
+
+        def send(body, headers=_TOOL_HEADERS):
+            reply = splunking.post("/v1/site-draft", json=body, headers=headers)
+            return reply.status_code, reply.json()
+        splunking.try_draft = send
+        try:
+            yield splunking
+        finally:
+            app_mod._remove_route(route)
+
+
+def test_a_draft_runs_once_on_live_data_for_its_author_and_is_nowhere_afterwards(drafting, caplog, monkeypatch, tmp_path):
+    """ADR-0036, "Try": the reads are those of a question of its author, audited as such; no model is asked, and neither the list, the next
+    question nor the feedback store has anything of it."""
+    import logging
+
+    asked = []
+
+    def watched(answer):
+        return lambda *args, **kwargs: asked.append(args) or answer(*args, **kwargs)
+    for name in ("chat", "chat_stream"):
+        monkeypatch.setattr(drafting.fake_llm, name, watched(getattr(drafting.fake_llm, name)))
+    before = drafting.listed()
+    code = """
+def run(reads, dataset, job):
+    lines, steps = reads.several([("dataset_read", {"dataset": dataset}), ("splunk_search", {"template": "job-steps", "parameters": {"job": job, "days": 3}})])
+    made_up = reads.dataset_read(dataset=".".join(["BIG", "DATA", "SET"]))
+    return " ".join(["DRAFTED", *lines.lines, str(len(steps.rows)), *made_up.lines])
+"""
+    draft = _draft_of("site_draft", code, ["dataset_read", "splunk_search"], {"dataset": _MEMBER, "job": "PAYJOB1"},
+                      dataset={"kind": "mvs_member"}, job={"kind": "job_name"})
+    with caplog.at_level(logging.DEBUG):
+        status, told = drafting.try_draft(draft)
+    assert (status, told["text"], told["told"]) == (200, "DRAFTED LFAREA=(1M=(2G,4G)) MAXUSER=500 PASSWORD([REDACTED]) 2 GDGBASE=1", "")
+    assert told["basis"].startswith(f"It rests on: dataset_read {_MEMBER} (whole); splunk_search job-steps")
+    assert [(one["read"], one["answer"]["ok"]) for one in told["reads"]] == [("dataset_read", True), ("splunk_search", True), ("dataset_read", True)]
+    assert "hunter2" not in json.dumps(told) and told["arguments"] == {"dataset": _MEMBER, "job": "PAYJOB1"}
+    assert [(one["tools"], one["site_tool"], one["audit_tag"]) for one in _tool_audits(caplog)] == [
+        ([tool], f"site_draft {told['version']}", _PIPE_TAG) for tool in ("dataset_read", "splunk_search", "dataset_read")]
+    assert not any(word in caplog.text for word in ("PAYJOB1", "LFAREA=", "DRAFTED", "def run"))
+    assert asked == drafting.plans == drafting.feedback.records == []
+    # What came back is a case that holds without z/OS (scripts/airgap/site_tools.py try).
+    from scripts.airgap import site_tools
+
+    folder = tmp_path / "site_draft"
+    folder.mkdir()
+    sent = [base64.b64decode(one) for one in json.loads(base64.urlsafe_b64decode(draft["draft"] + "=="))["files"]]
+    written, said = site_tools.recorded(folder, sent, told)
+    assert written and "has this call as case 1." in said
+
+    assert drafting.listed() == before and "site_draft" not in app_mod.site_runner.tools
+    drafting.plan('{"done": true}')
+    text, final = _ask(drafting, _ZOS_QUESTION, True, tool_research=True)
+    prompt = "".join(message.content for message in drafting.plans[0])
+    assert "- site_live: " in prompt and "site_draft" not in prompt + text + json.dumps(final)
+
+
+def test_the_route_for_drafts_exists_only_with_authors_and_a_runner(monkeypatch, servable_representation_gate):
+    from fastapi.testclient import TestClient
+
+    from tests.helpers_agent_local import set_agent_env
+
+    runner, authors = {"SITE_TOOLS_URL": "http://127.0.0.1:1"}, {"SITE_TOOL_AUTHOR_GROUPS": "authors"}
+    for env, there in (({**runner, **authors}, True), (runner, False), (authors, False), ({}, False)):
+        for name in (*runner, *authors):
+            monkeypatch.delenv(name, raising=False)
+        set_agent_env(monkeypatch, TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_ENTRY_SECRET="e" * 32, REQUEST_DEADLINE_S="301", **env)
+        with TestClient(app_mod.app) as client:
+            answer, unknown = (client.post(path, json={"draft": "e30"}) for path in ("/v1/site-draft", "/v1/no-such-route"))
+            assert unknown.status_code == 404 and "site-draft" not in client.get("/openapi.json").text
+        assert (answer.status_code, answer.content == unknown.content) == ((403, False) if there else (404, True)), env
+
+
+def test_a_draft_reads_no_more_than_its_author_may_and_says_what_is_wrong(drafting, monkeypatch):
+    one = {"dataset": {"kind": "mvs_dataset"}}
+    read = "def run(reads, dataset):\n    return ' '.join(reads.dataset_read(dataset=dataset).lines)"
+
+    def told(code=read, reads=("dataset_read",), arguments=None, **more):
+        status, answer = drafting.try_draft(_draft_of("site_draft", code, [*reads], {"dataset": "BIG.DATA.SET"} if arguments is None else arguments, **one, **more))
+        assert status == 200 and not answer.get("text")
+        return answer
+    assert told("import os\ndef run(reads, dataset):\n    return 'x'")["problems"][0][:2] == ["tool.py", 1]
+    assert told("def run(reads, dataset):\n    return [][int(dataset == '')]")["told"].startswith("tool.py line 2: IndexError")
+    ended = told(arguments={"dataset": "GONE.DATA"})
+    assert "dataset_read" in ended["told"] and ended["reads"][0]["answer"]["ok"] is False
+    assert "error" not in ended and told(arguments={"dataset": "no name"})["told"].startswith("its arguments do not fit: ")
+    assert "member_list does not stand under reads" in told("def run(reads, dataset):\n    return str(reads.member_list(library=dataset).rows)")["problems"][0][2]
+    sessions = len(drafting.ftp.sessions)
+    assert "it declares manuals_search, which you may not use" in told(reads=("dataset_read", "manuals_search"))["told"]
+    monkeypatch.setattr(app_mod.settings, "splunk_tool_groups", "somebody else")
+    assert "it declares splunk_search, which you may not use" in told(reads=("dataset_read", "splunk_search"))["told"]
+    assert len(drafting.ftp.sessions) == sessions
+
+
+def test_only_an_author_whom_the_pipe_states_may_send_a_draft_one_at_a_time_and_thirty_an_hour(drafting, monkeypatch):
+    from rosetta.agent import site_drafts
+
+    draft = _draft_of("site_draft", "def run(reads):\n    return 'x'", ["dataset_read"], {})
+    looked = []
+    look = app_mod.site_runner.draft
+    monkeypatch.setattr(app_mod.site_runner, "draft", lambda *a, **k: looked.append(a) or look(*a, **k))
+    refused = (403, {"code": site_drafts.NO_AUTHOR[0], "message": site_drafts.NO_AUTHOR[1]})
+
+    def answered(*args):
+        status, body = drafting.try_draft(*args)
+        return status, {key: body.get(key) for key in ("code", "message")}
+    assert answered(draft, {}) == answered(draft, _PIPE_HEADERS) == refused  # no proof of the Pipe, or that of the ordinary read
+    with monkeypatch.context() as patch:
+        patch.setattr(app_mod.settings, "site_tool_author_groups", "others")
+        assert answered(draft) == refused
+        patch.setattr(app_mod.settings, "site_tool_author_groups", "")
+        assert answered(draft) == refused
+    for body in ({}, {"draft": "!"}, {"draft": "e30"}, {"draft": 1}, _draft_of("dataset_read", "", [], {}), _draft_of("site_draft", "#" * 50_000, [], {})):
+        assert answered(body)[0] == 422, body
+    assert looked == []
+
+    now = [0.0]
+    monkeypatch.setattr(app_mod, "draft_quota", quota := site_drafts.Quota(lambda: now[0]))
+    with quota.one(_PIPE_TAG):
+        assert answered(draft)[1]["code"] == "draft_running"
+        with quota.one("another author") as free:
+            assert free is None
+    for _ in range(site_drafts.AN_HOUR - 1):
+        with quota.one(_PIPE_TAG) as free:
+            assert free is None
+    assert answered(draft) == (429, dict(zip(("code", "message"), site_drafts.TOO_MANY, strict=True))) and looked == []
+    now[0] = 3601.0
+    assert drafting.try_draft(draft)[1]["text"] == "x"
+    # A runner that is away: a fixed sentence.
+    monkeypatch.setattr(app_mod.site_runner, "_url", "http://127.0.0.1:1")
+    assert answered(draft) == (503, dict(zip(("code", "message"), site_drafts.NOT_TRIED, strict=True)))

@@ -864,6 +864,10 @@ def datasets_named(read: SourceRead, held: Sequence[str]) -> bool:
     return all(dataset_named(name, held) for name in (read.shown, *read.sent.get("libraries", ())))
 
 
+# The kinds of an argument that can name something for the reads of a call (ADR-0036, "Which names are ordinary").
+NAMING_KINDS: Final = ("mvs_dataset", "mvs_member", "uss_path", "job_id", "job_name")
+
+
 def _named_in(tool: SiteTool, given: Mapping[str, Any], naming: Sequence[str], holding: Sequence[str], names: NamingTexts,
               written: Sequence[str] | None) -> tuple[str, ...]:
     """The names in the arguments of a call of a site's tool that the rule for the loop's own reads lets pass, by the kind of each
@@ -1345,6 +1349,7 @@ async def run_tool_research(
     excerpt_chars: int | None = None,
     systems: TurnSystems | None = None,
     site: SiteTools | None = None,
+    only: Mapping[str, Any] | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(read, step,
     timeout_s)` makes the one audited call of a checked read; this function
@@ -1409,6 +1414,8 @@ async def run_tool_research(
     `site` are the tools that the site made itself and the way to run them (ADR-0036); those of which this turn has every read are offered.
     The planner writes such a tool's own name. The reads made for one go through `_make` as all others do and count only in the bounds of
     a question, so a tool of the site takes no call, search or planning step from the others.
+    `only` is a call of one of them that stands in the place of all planning: it is made as any other, no model is asked, and the loop ends
+    (a draft, agent/site_drafts.py). Its author gave the arguments, so each counts as named that can.
     `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
     `excerpt_chars` how many excerpts it shows and how much of each (None: the PLAN_ constants)."""
     observation_chars = PLAN_OBSERVATION_CHARS if observation_chars is None else observation_chars
@@ -1478,9 +1485,9 @@ async def run_tool_research(
     # ADR-0017 D1 as proposed 2026-12-16: with the site key on and a source tool listed, a turn
     # the manuals cannot seed is planned with what it holds (the query, step 0) instead.
     unseeded = without_excerpts(settings, catalogue)
-    if not hits and not unseeded:
+    if not hits and not unseeded and only is None:
         return _finish("no_hits")
-    if not _usable_hits(hits) and not unseeded:
+    if not _usable_hits(hits) and not unseeded and only is None:
         return _finish("no_usable_excerpts")
     # From here on the catalogue holds the one name of the site's own tools, where any is offered: nothing above knows of them.
     site = SiteTools() if site is None else site.offered(catalogue, splunk_offers)
@@ -1873,6 +1880,16 @@ async def run_tool_research(
 
     if step0 is not None and missed(step0):
         await _look_on([*looked_for], 0)
+
+    if only is not None:
+        call = site_request(site.tools, only)
+        if call is None:
+            return _finish("invalid_arguments")
+        steps = 1
+        form = site.tools[call.sent["tool"]].form["arguments"]
+        take_in(observations, await _site_one(_Admitted(call, 1, named=tuple(
+            value for name, value in call.sent["arguments"].items() if form[name]["kind"] in NAMING_KINDS)), 1, False, None))
+        return _finish("model_done")
 
     while True:
         if steps >= max_steps + used.calls:

@@ -151,6 +151,8 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "ingest_carry_batch", "ingest_swap_index_wait_s", "ingest_drop_old_snapshots", "ingest_copy_server_side",
     "ingest_defer_optimizers", "dense_quantization", "ingest_dense_reuse",
     "contextual_embed_enabled", "context_llm_model", "context_llm_timeout_s", "context_max_chars",
+    # Who may try a tool that is not live: no question sees it.
+    "site_tool_author_groups",
 })
 
 

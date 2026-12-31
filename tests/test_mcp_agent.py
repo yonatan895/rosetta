@@ -429,9 +429,10 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert re.search(r"\bstep=0\b", step0.split(")")[0])
     assert not re.search(r"\bstep=", ordinary.split(")")[0])
     # The tool-research stage, the agent's only caller of a model-chosen read, is entered from the
-    # chat stream alone. The worker of the goals is the other caller, and the live call of both is
-    # the one audited read.
-    assert app_source.count("_attach_tool_research(") == 2  # its definition and the chat stream
+    # chat stream, and for the one call of an author's draft (ADR-0036), which asks no model. The worker of
+    # the goals is the other caller, and the live call of all is the one audited read.
+    assert app_source.count("_attach_tool_research(") == 3  # its definition, the chat stream and the draft
+    assert inspect.getsource(app_mod._try_draft).count("await _attach_tool_research(") == 1
     assert stream.count("await _attach_tool_research(") == 1
     assert referencing("read_named") == ["agent/live_reads.py", "agent/live_state.py", "agent/site_map_check.py"]
     assert referencing("read_live(") == ["agent/app.py", "agent/live_reads.py", "goals/reads.py"]

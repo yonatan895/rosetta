@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -83,8 +84,9 @@ def _self_signed(work: Path) -> Path:
     return tls
 
 
-@pytest.fixture(scope="module")
-def proxy(tmp_path_factory):
+@contextmanager
+def _proxied(work: Path, rendered: bytes, upstream_conf: str):
+    """The front's port and container, before `upstream_conf`."""
     for tool in ("docker", "openssl"):
         if shutil.which(tool) is None:
             pytest.fail(f"{tool} is required by the real-nginx proxy tier")
@@ -93,12 +95,11 @@ def proxy(tmp_path_factory):
     except (subprocess.SubprocessError, OSError):
         pytest.fail("the Docker daemon is not reachable")
     image = _prepared_image(_pinned_image())
-    work = tmp_path_factory.mktemp("nginx")
     tls = _self_signed(work)
     stub = work / "stub.conf"
-    stub.write_text(STUB_CONF, encoding="utf-8")
+    stub.write_text(upstream_conf, encoding="utf-8")
     conf = work / "nginx.conf"
-    conf.write_bytes(CONF.read_bytes())  # unchanged: no port or address substitution
+    conf.write_bytes(rendered)  # unchanged: no port or address substitution
     conf.chmod(0o644)
     stub.chmod(0o644)
     tag = uuid.uuid4().hex[:8]
@@ -125,19 +126,25 @@ def proxy(tmp_path_factory):
             time.sleep(0.3)
         else:
             pytest.fail("the proxy container never listened: " + _docker("logs", front, check=False).stderr)
-        yield port
+        yield port, front
     finally:
         _docker("rm", "-f", front, upstream, check=False)
 
 
-def _request(port: int, method: str, target: str, headers: dict | None = None) -> tuple[int, str]:
+@pytest.fixture(scope="module")
+def proxy(tmp_path_factory):
+    with _proxied(tmp_path_factory.mktemp("nginx"), CONF.read_bytes(), STUB_CONF) as (port, _):
+        yield port
+
+
+def _request(port: int, method: str, target: str, headers: dict | None = None, sent: bytes = b"") -> tuple[int, str]:
     """One raw request: the target is sent exactly as given (no client-side normalisation)."""
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     extra = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
-    raw = (f"{method} {target} HTTP/1.1\r\nHost: docs.example\r\n{extra}Content-Length: 0\r\n"
-           "Connection: close\r\n\r\n").encode()
+    raw = (f"{method} {target} HTTP/1.1\r\nHost: docs.example\r\n{extra}Content-Length: {len(sent)}\r\n"
+           "Connection: close\r\n\r\n").encode("latin-1") + sent
     with (socket.create_connection(("127.0.0.1", port), timeout=10) as sock,
           context.wrap_socket(sock, server_hostname="localhost") as tls):
         tls.sendall(raw)
@@ -290,6 +297,73 @@ def test_completions_take_an_image_conversation_body_and_other_paths_keep_1m(pro
     assert _post_size(proxy, "/api/chat/completed", two_mib, two_mib) == 413
     # Above 55m is refused from the Content-Length alone.
     assert _post_size(proxy, "/api/chat/completions", 55 * 1024 * 1024 + 1, 0) == 413
+
+
+# Says what the application would get: the line, the headers that can carry a session or a key, and the body.
+ECHO_CONF = STUB_CONF.partition("    server {")[0] + """\
+    client_body_buffer_size 1m;
+    large_client_header_buffers 4 512k;
+    server {
+        listen 127.0.0.1:8080;
+        location / {
+            proxy_pass http://127.0.0.1:8082;
+            proxy_set_header X-Line "$request_method $request_uri";
+            proxy_set_header X-Body $request_body;
+        }
+    }
+    server {
+        listen 127.0.0.1:8082;
+        location / {
+            return 200 "stub:$http_x_line|$http_authorization|$http_cookie$http_x_api_key$http_x_other|$http_x_body";
+        }
+    }
+}
+"""
+
+
+def test_with_authors_an_api_key_sends_one_text_and_opens_nothing_else(tmp_path):
+    """ADR-0007 E1. Every way in which Open WebUI v0.13.4 finds a key is one here too; what a browser's session or an installer in the
+    pod may do is what it was."""
+    from tests.helpers_helm import merge_values, run_new_template
+    from tests.test_helm_chart_contracts import _everything
+
+    values = merge_values(_everything(), {"siteTools": {"enabled": True}, "tunables": {"agent": {"SITE_TOOL_AUTHOR_GROUPS": "authors"}}})
+    conf = run_new_template(values)["ConfigMap", "rag-openwebui-proxy"]["data"]["nginx.conf"]
+    chat, settings = "/api/chat/completions", "/api/v1/functions/id/mainframe_rag_docs/valves/user"
+    key, session = "sk-0123456789abcdef", "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InUxIn0.c2ln-_"
+    disguises = {
+        "bearer": {"Authorization": f"Bearer {key}"}, "lower case": {"Authorization": f"bearer {key}"}, "two spaces": {"Authorization": f"Bearer  {key}"},
+        "x-api-key": {"x-api-key": key}, "cookie": {"Cookie": f"token={key}"}, "after a session": {"Cookie": f"token={session}; token={key}"},
+        "quoted": {"Cookie": f'token="{key}"'}, "octal": {"Cookie": f'token="\\163{key[1:]}"'}, "spaces": {"Cookie": f"a=b;  token = {key}"},
+        "nbsp": {"Cookie": f"\xa0token={key}"}, "nbsp before the value": {"Cookie": f"token=\xa0{key}"}, "control": {"Cookie": f"\x1ftoken={key}"},
+        "octal inside": {"Cookie": f'token="s\\153-{key[3:]}"'}, "octal later": {"Cookie": f'token="sk\\055{key[3:]}"'}, "after another's": {"Cookie": f"token=abc; token={key}"},
+        "basic and cookie": {"Authorization": "Basic eDp5", "Cookie": f"token={key}"},
+        "beside a session": {"Authorization": f"Bearer {session}", "x-api-key": key}}
+    draft = "QUJD-_" * 15_000  # 90 KB
+    whole = {"model": "mainframe_rag_docs.standard", "stream": False, "messages": [{"role": "user", "content": f"/try {draft}"}]}
+    with _proxied(tmp_path, conf.encode(), ECHO_CONF) as (port, front):
+        for name, headers in disguises.items():
+            for method, target in (("GET", settings), ("POST", "/api/v1/auths/api_key"), ("GET", chat), ("GET", "/api/v1/chats/"), ("GET", "/api//v1/%66unctions/")):
+                assert _request(port, method, target, headers) == (403, "denied\n"), (name, method, target)
+        # The one thing: whatever its author wrote around the text is not passed on.
+        bearer = disguises["bearer"]
+        status, body = _request(port, "POST", f"{chat}?chat_id=1", {**bearer, "Cookie": "a=1", "X-Other": "x", "Content-Type": "text/plain"}, draft.encode())
+        line, authorization, others, sent = body.removeprefix("stub:").split("|", 3)
+        assert (status, line, authorization, others, json.loads(sent)) == (200, f"POST {chat}", bearer["Authorization"], "", whole)
+        for wrong in (b"", b"QUJD\n", b'{"files": [{"type": "chat", "id": "x"}]}', b'x"}],"files":[{"type":"chat"}],"a":[{"b":"', draft.encode() * 3):
+            assert _request(port, "POST", chat, bearer, wrong) == (200, f"stub:POST {chat}|{bearer['Authorization']}||{{}}"), wrong[:40]
+        # Only a header carries it there: a key in a cookie is not passed on.
+        assert _request(port, "POST", chat, disguises["cookie"], b"QUJD")[1].split("|")[1:3] == ["", ""]
+        asked = b'{"messages": [], "chat_id": "1"}'
+        for browser in ({"Authorization": f"Bearer {session}"}, {"Cookie": f"a=1; token={session}; oauth_session_id=x"}, {},
+                        # Another application's cookie of the same name on a parent domain is no key, and locks nobody out.
+                        *({"Cookie": f"{other}; token={session}"} for other in ("token=abc", 'token="Zm9v"', "token=s3cret", "token=skate", "token=%73k-x"))):
+            assert _request(port, "POST", chat, browser, asked)[1].endswith(f"|{asked.decode()}")
+            assert all(_request(port, "GET", target, browser)[1].startswith(f"stub:GET {target}|") for target in [*ALLOWED, settings])
+            assert all(_request(port, "GET", target, browser) == (403, "denied\n") for target in BLOCKED_OTHER)
+        assert _post_size(port, chat, 2 * 1024 * 1024, 2 * 1024 * 1024) == (200 if "55m" in conf else 413)
+        inside = _docker("exec", front, "curl", "-sk", "-H", f"Authorization: Bearer {key}", f"https://127.0.0.1:8443{settings}").stdout
+        assert inside.startswith(f"stub:GET {settings}|Bearer {key}|")
 
 
 def test_the_kind_lanes_router_listens_while_no_name_resolves(tmp_path):

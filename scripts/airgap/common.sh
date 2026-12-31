@@ -292,6 +292,7 @@ SITE_TOOLS_CPU_LIMIT
 SITE_TOOLS_CPU_REQUEST
 SITE_TOOLS_ENABLED
 SITE_TOOLS_MEMORY_REQUEST
+SITE_TOOL_AUTHOR_GROUPS
 SITE_TOOL_GROUPS
 SKOPEO_ARGS
 SNAPSHOT_STORAGE_CLASS
@@ -1963,7 +1964,7 @@ secret_values_equal() {
 
 # What decides by the user's groups: a key here that is neither empty nor false needs the signed
 # statement. model_config.py GROUP_STATEMENT_USERS is the same list (a test compares them).
-GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS"
+GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS SITE_TOOL_AUTHOR_GROUPS"
 group_statement_user() {
     for _gs_user in $GROUP_STATEMENT_USERS; do
         eval "case \"\${$_gs_user:-false}\" in false) ;; *) echo $_gs_user; return 0 ;; esac"
@@ -2270,13 +2271,37 @@ for name in ["docs_pipe.py", *sys.argv[2:]]:
     unset _f _h _names _goals _want _wait _poll _hash_py _start _said _seen _waited _read _err _out
 }
 
+# Whether authors of site tools may send drafts: the chart renders the file and the proxy's rule for them then.
+site_tool_authors() { [ "${SITE_TOOLS_ENABLED:-false}" = "true" ] && [ -n "${SITE_TOOL_AUTHOR_GROUPS:-}" ]; }
+
+# Without authors the proxy has no rule for API keys, and Open WebUI keeps a permission that an admin gave a group. A key of such a group
+# then reads its owner's settings with no end, so say it: from Open WebUI's own table, read only, without a name.
+notice_openwebui_keys() {
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] && ! site_tool_authors || return 0
+    _look='import json, sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=10)
+groups = [json.loads(one or "{}") or {} for (one,) in db.execute("SELECT permissions FROM \"group\"")]
+print("rosetta-keys", any((one.get("features") or {}).get("api_keys") for one in groups))'
+    case "$($KC -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 -I -c "$_look" /app/backend/data/webui.db 2>/dev/null)" in
+        *"rosetta-keys False"*) ;;
+        *"rosetta-keys True"*) echo "==> Notice: a group in Open WebUI has the permission for API keys, and no authors of site tools are named. A key of its members opens their settings, a personal model key among them, for as long as it exists. An admin takes the permission from the group: Admin Panel, Users, Groups (docs/deploy.md#site-tool-drafts-off)" ;;
+        *) echo "==> Notice: could not look whether a group in Open WebUI has the permission for API keys. Without authors of site tools none should have it (docs/deploy.md#site-tool-drafts-off)" ;;
+    esac
+    unset _look
+}
+
 # Install the docs Pipe via the hash-checked installer in the pod (ADR-0007 V2);
 # the admin key (optional admin-api-key) goes on stdin only. Without it the
 # first admin is not set up, or the key was removed after an install: say so and leave
 # Open WebUI as it is.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
-    _pipe_sha=$(sha256sum charts/rosetta/files/openwebui/docs_pipe.py | awk '{print $1}') ||
+    # As the chart mounts it: with authors of site tools the file for their drafts follows it (rosetta.docsPipe).
+    _pipe_drafts=""
+    ! site_tool_authors || _pipe_drafts=charts/rosetta/files/openwebui/docs_pipe_drafts.py
+    # shellcheck disable=SC2086
+    _pipe_sha=$(cat charts/rosetta/files/openwebui/docs_pipe.py $_pipe_drafts |
+        sha256sum | awk '{print $1}') ||
         die "cannot hash the repository docs Pipe"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then
@@ -2288,7 +2313,7 @@ provision_openwebui_pipe() {
             *'"menu":{"'*) echo "==> Notice: the models file has a menu, so users see no model in the list until this step has run with an admin-api-key" ;;
         esac
         echo "==> Notice: docs Pipe NOT installed: Secret $OPENWEBUI_SECRET has no admin-api-key yet. Sign in once as an IdP admin (OPENWEBUI_OIDC_ADMIN_ROLES), create an API key, add it to the Secret as admin-api-key and re-run airgap:deploy (docs/deploy.md). Until then a first install offers no model, and an Open WebUI that already has a docs Pipe goes on answering with it.$_unsaved"
-        unset _pipe_sha _key_b64 _unsaved
+        unset _pipe_sha _pipe_drafts _key_b64 _unsaved
         return 0
     fi
     wait_openwebui_pipe_mount "$_pipe_sha"
@@ -2296,7 +2321,7 @@ provision_openwebui_pipe() {
         $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- \
             python3 /opt/rosetta/openwebui/provision_pipe.py "$_pipe_sha" ||
         die "docs Pipe was not installed into Open WebUI (see the installer refusal above); the front end has no verified model"
-    unset _pipe_sha _key_b64
+    unset _pipe_sha _pipe_drafts _key_b64
 }
 
 # Converge shared prompt templates (chat `/` commands, with goals on also those for tasks) via the

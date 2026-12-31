@@ -84,6 +84,15 @@ class SiteRunner:
         return await self._ask("POST", "/v1/run", {
             "tool": tool.name, "version": tool.version, "arguments": arguments, "made": made, "now": now}, timeout_s, OUTCOME_MAX)
 
+    async def draft(self, name: str, files: Sequence[str], call: Mapping[str, Any] | None = None, timeout_s: float = LIST_TIMEOUT_S) -> Any:
+        """The form of a draft (site_drafts.py) or what is wrong with it; with `call` one run of it, as `run` gives one."""
+        return await self._ask("POST", "/v1/draft", {"folder": name, "files": files, **(call or {})}, timeout_s, OUTCOME_MAX)
+
+    @staticmethod
+    def tool_of(form: object) -> SiteTool | None:
+        """One tool as a list would have it, by the same rules."""
+        return next(iter(tools_of({"contract": contract.CONTRACT, "tools": [form]}).values()), None)
+
     async def _ask(self, method: str, path: str, body: Mapping[str, Any] | None, timeout_s: float, most: int) -> Any:
         limits = httpx2.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
         content = None if body is None else await asyncio.to_thread(lambda: json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"))
