@@ -1,8 +1,8 @@
 # ADR-0036: A site adds its own read-only tools, and nothing they hold can break the product
 
 - **Status:** accepted 2026-12-30 by the maintainer, with drafts sent by a personal key and a writing model that sees its author's data: "It should allow them to extend the product in useful ways, but never break the core product".
-  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Step 1 is built. Nothing is switched on: no
-  agent, chart or prompt knows of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
+  It is built in five steps: (1) contract, runner, `new` and `check`; (2) the source in the agent; (3) chart, `deploy`, `status`; (4) `try`; (5) guide and qualification. Steps 1 and 2 are built. Nothing is switched on: no
+  chart sets the runner's address, and without it the agent has none of it. For these tools alone it reverses a limit of [ADR-0017](0017-tool-directed-research.md#limits-of-the-stage): "no registry of plugins or tools, nothing loaded at run time".
 - **Unproven:** everything on a real cluster, z/OS system or model. *Tried* means throwaway code in a locked container, with made-up reads.
 - **Context:** A site's models know its data. A new tool needs a release.
 - **Decision:** A site's tool is a folder in its own GitLab. Its code is a pure function: it asks for reads that Rosetta has, and makes one text of them. The agent makes the reads, with the
@@ -52,8 +52,19 @@ happens before the tool's code runs, a bad request, or a machine without memory 
 **Promised, for any mix of tools:** a tool whose runs are all shorter than those of the others waits at most 1 s for a place in each run, its own other calls aside. Only at first, until each of *n* others has run once, is it up to (*n* + 1) / 2 + 1 s.
 A tool of over 1 s a run has its share of the slow place. A call that waits 12 s is told `busy`.
 
-**For step 2.** The runner already refuses an `ended` that is not true of a read of the call, a read asked twice, and names with characters that cannot be seen. The agent still has to treat `text` and `error` as a tool's own words, and
-the names of arguments and values of an `enum` too: they may hold `_`, so they can spell a name of ours. It passes `now` as `2026-01-28T09:30:00`; `outside` means call again.
+**For step 2**, each held by a test:
+
+- An `ended` that is not true of a read of the call, a read asked twice, and names with characters that cannot be seen are refused by the runner and again by the agent.
+- `text` and `error` are a tool's own words, and the names of arguments and values of an `enum` too: they may hold `_`, so they can spell a name of ours. They stand in a frame, in no sentence of ours, and name nothing.
+- A name that its code put together stands in no sentence or record of ours: such a read is told by tool and number ("10 of uss_read (not read: …)"). The audit names it once z/OS gave something under it; else its line has `"unnamed": true`. Of a Splunk search we name the template, or the form, sources and fields. A target takes at most 120 characters there, all reads of a call 1,200.
+- A read names for our own tools only what stands in its data, `rows` and `lines`. Its text for the model also repeats the request, for example the libraries of a map that were not searched.
+- Rows, `last`, `code_page` and a `why` for each code of a source come from our tools as data, the same over FTP and z/OSMF; `told` from fixed sentences of ours only. `told` in a file of cases is its author's: the page shows it as a text of the tool, and no sentence of ours repeats it.
+- Recorded cases may lack a column that a read got later.
+- `now` is as in `2026-01-28T09:30:00`; `outside` means call once more; a run names the version.
+- Where the runner is away, hangs or sends anything else, the list is empty; all else goes on, and nothing waits for it.
+- A question's prompt is chosen, and its loop ends, as without the site's tools. Their lines stand beside it as far as there is room.
+- Without the runner's address one thing differs: text that spells a line of the new frame is neutralised, and a Splunk template that has one is refused, as for every frame of ours.
+- Whether the address is set, not its text, is in the [settings digest](../agent.md#settings-digest).
 
 **What remains:**
 
@@ -64,8 +75,8 @@ the names of arguments and values of an `enum` too: they may hold `_`, so they c
 - Who may edit the namespace can go round the review, or replace the agent.
 
 <a id="which-names-are-ordinary"></a>
-**Which names are ordinary.** An argument of the kind `mvs_dataset`, `mvs_member`, `job_name` or `job_id` that passes the loop's own naming rule, and a name in a line of a read of the same
-call. One from an `identifier` or a `text`, or put together by the code, is a look. So hostile text can make a tool read what it names: with the user's rights, within the 12 reads,
+**Which names are ordinary.** An argument of the kind `mvs_dataset`, `mvs_member`, `job_name`, `job_id` or `uss_path` that passes the loop's own naming rule, and a name in a line or row of a read of the same
+call; a passage of the manuals names nothing. One from an `identifier` or a `text`, or put together by the code, is a look. So hostile text can make a tool read what it names: with the user's rights, within the 12 reads,
 and at 4 refusals that user is stopped. Today's loop allows the same: its planner may read a name out of a read.
 
 ## What the reader sees
@@ -123,14 +134,11 @@ UNIX files, call maps, GitLab, the manuals and the general Splunk search (2026-1
 
 - **Names.** A `uss_path` is ordinary by the loop's own rule; one put together by the code is a look, also from a `uss_list`, and each refused path counts. A map is one look when one of its names is no ordinary one.
   A project or path of GitLab made up by the code blocks no account: the gateway's list of projects decides.
-- **Counts.** Each read is one of the 12. A map opens up to 20 programs in one session, so a call may make 2. A general search makes up to 10 at Splunk; those of tools may use half of the 20 further ones a minute that all callers share.
+- **Counts.** Each read is one of the 12. A map opens up to 20 programs in one session, so a call may make 2. A general search makes up to 10 at Splunk; those of tools may use half of the 20 further ones a minute that all callers share: the gateway counts them.
 - **Rights.** Offered only while the operator offers every read that the tool declares, to users of every source. GitLab's token and groups and the open fields of the catalogue stay as they are.
-- **Data that goes from one source to another.** Reviewed code may make a query of what it read, as the planner may today, to the same places. Before step 2 offers `search_code` or `manuals_search`, each query passes the screens
+- **Data that goes from one source to another.** Reviewed code may make a query of what it read, as the planner may today, to the same places. Each query for `search_code` or `manuals_search` passes the screens
   that the loop has for a query written by the model; one that they refuse is `refused` and is not sent. They look at the text, not at where it came from.
 - **The reader's line** adds for the manuals "what a manual says, not what this system holds"; no passage becomes a citation. For a map: "what stands in JCL and load modules, not what ran".
-
-**Step 2 supplies** the rows, `last` and `code_page` that our tools give only as prose today, on both connections; the mark of a look for every name of a map; the gateway's half for tools; a `why` for each code of a source; and
-`told`, from fixed sentences of ours only. `told` in a file of cases is its author's: the page shows it as a text of the tool, and no sentence of ours repeats it.
 
 **Not in the contract yet:**
 
@@ -181,7 +189,7 @@ A case that gives a number and says nothing of `whole` reads as not `whole`.
 
 <a id="rows-of-a-map"></a>**Rows of a map.** Of a call inside the same module `to` is that program itself and `name` the place in it. A program that a launcher such as IKJEFT01 starts is a row of the step with `EXEC`.
 
-Every read of z/OS and `splunk_search` also take `system`; without it, the system of the question. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
+Every read of z/OS also takes `system`; without it, the system of the question. A Splunk search that takes one has it among its `parameters`. `reads.several([(name, arguments), …])` makes reads together. `reads.now` is the time of the call, the
 same in every run, in UTC; z/OS times are local.
 
 <a id="a-read-that-failed-or-was-cut"></a>

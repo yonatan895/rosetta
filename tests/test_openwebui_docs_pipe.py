@@ -3163,7 +3163,7 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
         return _final_status(run_pipe(FakeAgent(_frames("Answer.", meta=meta)))[1])
 
     kinds = get_args(Observation.__value__)
-    assert {kind.source for kind in kinds} == set(SOURCE_CALL_CEILINGS)
+    assert {kind.source for kind in kinds} == {*SOURCE_CALL_CEILINGS, "site"}  # a tool of the site has a count of its own
     empty = status([])
     unknown = status([{"source": "unlabelled-source", "tool": "x", "outcome": "complete"}])
     for kind in kinds:

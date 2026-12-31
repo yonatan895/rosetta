@@ -33,7 +33,7 @@ from rosetta.agent.prompt_frames import (
     observation_begin,
     observation_end,
 )
-from rosetta.mcp import logon_screen
+from rosetta.mcp import logon_screen, read_rows
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
     LOGON_MAY_COUNT,
@@ -1305,6 +1305,7 @@ def _spool_window(
                 "omitted_bytes": 0,
                 "stream_complete": True,
             }
+            read_rows.give(lambda: {"lines": read_rows.lines_of(whole), "gap": None, "whole": True})
             return whole, fields, None
         # H + T = B is under the text's size, so the two parts never overlap.
         return _head_tail_window(
@@ -1317,6 +1318,7 @@ def _spool_window(
         head_raw = head_raw[: cut + 1]
     head = _keep_first_lines(_screen_part(head_raw, encoding, final=False), head_budget)
     if not capture.complete:
+        read_rows.give(lambda: {"lines": read_rows.lines_of(head), "gap": len(read_rows.lines_of(head)), "whole": False})
         body = _join_window(head, SPOOL_STOP_MARKER.format(n=capture.total), "")
         fields = {
             "truncated": True,
@@ -1332,6 +1334,8 @@ def _spool_window(
 
 def _head_tail_window(head: str, tail: str, total: int) -> tuple[str, dict[str, Any], str]:
     omitted = max(0, total - _utf8_len(head) - _utf8_len(tail))
+    first = read_rows.lines_of(head)
+    read_rows.give(lambda: {"lines": [*first, *read_rows.lines_of(tail)], "gap": len(first), "whole": False})
     body = _join_window(head, SPOOL_GAP_MARKER.format(n=omitted), tail)
     fields = {
         "truncated": True,
@@ -1717,6 +1721,8 @@ def dataset_read(
             truncated = True
         text = raw.decode(cfg.encoding, errors="replace")
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
+        # Of a cut text the last line may be half of one, and the beginning of a name is another name.
+        read_rows.give(lambda: {"lines": read_rows.lines_of(screen_zos_text(text, cut=truncated))[:-1 if truncated else None], "whole": not truncated})
         if attributes is not None and cfg.dataset_attributes:
             result["structuredContent"] = {"attributes": attributes}
         return result
@@ -1886,6 +1892,8 @@ def _render_member_list(
     body, shown = _rows_within(head, rows, tail, max_bytes)
     target = f"{library}({prefix or ''}*)"
     truncation: CutWord | None = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
+    read_rows.give(lambda: {"rows": [{"name": row.name, "changed": row.changed or "", "lines": row.lines} for row in ordered[:shown]],
+                            "whole": truncation is None and not left_out})
     return {
         "content": [
             {
@@ -1946,12 +1954,17 @@ def _check_dataset_list_policy(config: FTPConfig, pattern: object) -> str:
     return clean
 
 
-def _dataset_line(row: DatasetRow) -> str:
+def _dataset_facts(row: DatasetRow) -> dict[str, Any]:
     """The name and whether a read can find it on disk: the closed words of `closed_attributes`."""
     entry = closed_attributes(row.entry)
-    kind = {"PO": "library, ", "PO-E": "library, ", "PS": "sequential, "}.get(str(entry["dsorg"]), "")
-    place = {"online": "on disk", "not_online": "not on disk"}.get(str(entry["location"]), "not confirmed on disk")
-    return f"{row.name}  {kind}{place}"
+    return {"name": row.name, "kind": {"PO": "library", "PO-E": "library", "PS": "sequential"}.get(str(entry["dsorg"]), ""),
+            "on_disk": {"online": True, "not_online": False}.get(str(entry["location"]))}
+
+
+def _dataset_line(facts: dict[str, Any]) -> str:
+    kind = f"{facts['kind']}, " if facts["kind"] else ""
+    place = "not confirmed on disk" if facts["on_disk"] is None else "on disk" if facts["on_disk"] else "not on disk"
+    return f"{facts['name']}  {kind}{place}"
 
 
 def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: str) -> dict[str, Any]:
@@ -1962,7 +1975,8 @@ def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: st
     left_out = listing.left_out + sum(row.name not in fitting for row in listing.rows)
     permitted = [row for name, row in sorted(fitting.items()) if _permitted_dataset(config, name)]
     hidden = len(fitting) - len(permitted)
-    rows = [_dataset_line(row) for row in permitted]
+    facts = [_dataset_facts(row) for row in permitted]
+    rows = [_dataset_line(one) for one in facts]
     stop_line: dict[StopWord, str] = {"line_cap": DATASETS_LINE_CAP_LINE, "time_cap": DATASETS_TIME_CAP_LINE}
 
     def tail(shown: int) -> list[str]:
@@ -1976,6 +1990,7 @@ def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: st
     head = [DATASETS_ORDER_LINE if rows else DATASETS_NONE_LINE]
     body, shown = _rows_within(head, rows, tail, config.max_bytes)
     truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None)
+    read_rows.give(lambda: {"rows": facts[:shown], "whole": not (truncation or hidden or left_out)})
     return {
         "content": [
             {"type": "text", "text": frame_untrusted_observation(body, tool="dataset_list", target=pattern)}
@@ -2025,6 +2040,7 @@ def job_status(
     try:
         cap = cfg.max_bytes
         rendered: list[str] = []
+        rows: list[dict[str, Any]] = []
         used = 0
         matched_any_target = False
         allowed_any = False
@@ -2064,6 +2080,7 @@ def job_status(
                 truncated = True
                 return False
             rendered.append(piece)
+            rows.append({"job_name": name, "job_id": jid, "status": status, "completion": screen_zos_text(job.completion or "")})
             used += len(encoded)
             return True
 
@@ -2110,6 +2127,7 @@ def job_status(
             **({"truncated": True, **left_out} if left_out or not rendered else {}),
             **({"completions_as_listed": as_listed} if as_listed else {}),
         }
+        read_rows.give(lambda: {"rows": rows, "whole": not (truncated or left_out)})
         return {**result, "structuredContent": facts} if facts else result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         return _failure(exc)

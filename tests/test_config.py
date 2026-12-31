@@ -10,6 +10,7 @@ from scripts.airgap.tunables import TUNABLES
 from rosetta.answer_settings import (
     ANSWER_SETTINGS,
     OTHER_SETTINGS,
+    answer_settings_away_from_default,
     answer_settings_digest,
     unclassed_settings,
 )
@@ -446,6 +447,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_without_excerpts_enabled": True,
     "tool_research_code_lookups_enabled": False,
     "tool_research_splunk_url": None,
+    "site_tools_url": None,
     "tool_research_splunk_secret": None,
     "tool_research_max_splunk_calls": 2,
     "tool_research_max_splunk_templates": 12,
@@ -993,7 +995,10 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers(mon
     assert empty == no_fields == digest and one == same != digest
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
-    assert moved == ANSWER_SETTINGS
+    # Of the address of the site's tools it counts that there is one, and not which.
+    assert moved == ANSWER_SETTINGS | {"site_tools_url"}
+    here, there = (plain.model_copy(update={"site_tools_url": f"http://{host}:8080"}) for host in ("a", "b"))
+    assert answer_settings_digest(here) == answer_settings_digest(there) and answer_settings_away_from_default(here) == ["SITE_TOOLS_URL"]
     # A changed limit that is no Setting makes another configuration too.
     monkeypatch.setenv("LIMIT_READS_PLANNER_CHARS", "8000")
     assert answer_settings_digest(plain) != digest

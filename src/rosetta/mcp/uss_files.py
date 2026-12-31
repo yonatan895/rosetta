@@ -16,9 +16,9 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from rosetta import ebcdic
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, read_rows
 from rosetta.mcp.backend import CutWord, FileRow, StopWord, StreamEnd, Timeout, ZosBackend
-from rosetta.mcp.dataset_lines import LineScan, render, room_for_lines
+from rosetta.mcp.dataset_lines import LineScan, found, render, room_for_lines
 from rosetta.tool_names import USS_LIST, USS_READ
 from rosetta.zos_lines import LinesWanted
 
@@ -61,8 +61,8 @@ class _Ebcdic(codecs.IncrementalDecoder):
 class _Reading:
     """The bytes of a file taken for text of one code page, as long as they are that."""
 
-    def __init__(self, line: str, decoder: codecs.IncrementalDecoder, scan: LineScan) -> None:
-        self.line, self.scan = line, scan
+    def __init__(self, page: str, line: str, decoder: codecs.IncrementalDecoder, scan: LineScan) -> None:
+        self.page, self.line, self.scan = page, line, scan
         self._decoder = decoder
         self.fits = self._going = True
 
@@ -102,8 +102,8 @@ def uss_read(
         def scan() -> LineScan:
             return LineScan(wanted, "utf-8", ceiling=config.spool_stream_max_bytes, room=room_for_lines(config))
 
-        readings = [_Reading(IN_UTF_8_LINE, codecs.getincrementaldecoder("utf-8")("strict"), scan()),
-                    *(_Reading(IN_EBCDIC_LINE.format(page=page), _Ebcdic(page), scan()) for page in config.unix_pages)]
+        readings = [_Reading("UTF-8", IN_UTF_8_LINE, codecs.getincrementaldecoder("utf-8")("strict"), scan()),
+                    *(_Reading(page, IN_EBCDIC_LINE.format(page=page), _Ebcdic(page), scan()) for page in config.unix_pages)]
 
         def take(chunk: bytes) -> bool:
             wants = [one.feed(chunk) for one in readings]  # each of them is fed
@@ -118,6 +118,8 @@ def uss_read(
             return bridge._tool_error("file_not_text", MESSAGES["file_not_text"])
         if ended == "deadline" and not read.scan.last:
             raise Timeout("the file did not start in time")
+        read_rows.give(lambda: {**(its := found(read.scan, wanted)), "code_page": read.page,
+                                "rows": [{"number": row["number"], "text": row["text"]} for row in its["rows"]]})
         return render(read.scan, wanted, path, config.spool_stream_max_bytes, tool=USS_READ, notes=[read.line])
     except Exception as exc:  # noqa: BLE001 - mapped to stable codes
         return bridge._failure(exc)
@@ -142,9 +144,9 @@ def uss_list(backend: ZosBackend, config: bridge.FTPConfig, path: str) -> dict[s
             return bridge._tool_error("not_a_file", MESSAGES["not_a_file"])
         if listing.kind != "directory":
             return bridge._tool_error("not_a_directory", MESSAGES["not_a_directory"])
-        entries = [_entry_line(row) for row in sorted(listing.rows, key=lambda row: row.name)]
-        rows = [entry for entry in entries if entry is not None]
-        left_out = listing.left_out + len(entries) - len(rows)
+        entries = [(row, line) for row in sorted(listing.rows, key=lambda row: row.name) if (line := _entry_line(row)) is not None]
+        rows = [line for _, line in entries]
+        left_out = listing.left_out + len(listing.rows) - len(rows)
 
         def tail(shown: int) -> list[str]:
             return [
@@ -157,6 +159,9 @@ def uss_list(backend: ZosBackend, config: bridge.FTPConfig, path: str) -> dict[s
         head = [(ENTRIES_LINE if rows else NO_ENTRIES_LINE).format(path=path)]
         body, shown = bridge._rows_within(head, rows, tail, config.max_bytes)
         truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None if listing.dot_names_shown else "dot_names")
+        read_rows.give(lambda: {"rows": [{"name": bridge.screen_zos_text(row.name), "kind": row.kind, "size": row.size,
+                                          "target": bridge.screen_zos_text(row.target)} for row, _ in entries[:shown]],
+                                "whole": truncation is None and not left_out})
         return {
             "content": [{"type": "text", "text": bridge.frame_untrusted_observation(body, tool=USS_LIST, target=path)}],
             "structuredContent": {"names": len(rows), "shown": shown, "left_out": left_out,

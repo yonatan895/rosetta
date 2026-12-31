@@ -15,6 +15,7 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import gitlab_tool, live_state, prompt_frames, splunk_tool, state_of_play
+from rosetta.agent.site_tool import SiteToolObservation
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.ports import ChatMessage, TokenUsage
 from tests.helpers_agent_local import agent_client, chat_frames
@@ -298,6 +299,7 @@ _READ_LINE_OF_FRAME = {
         body="LFAREA=1G", byte_count=9).ledger_line(),
     "SPLUNK": SPLUNK_LINE,
     "GITLAB": _GITLAB_FILE.ledger_line(),
+    "SITE TOOL": SiteToolObservation(target="site_night", outcome="complete", body="PAY01 failed.", version="1").ledger_line(),
 }
 
 

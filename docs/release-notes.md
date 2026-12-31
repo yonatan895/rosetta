@@ -5086,3 +5086,10 @@ Nothing is removed from the extension surface.
 - As before, such tools can be written and checked, not put live. You do nothing.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-31 The agent can call the tools of a site
+
+- With `SITE_TOOLS_URL` the agent offers the tools of the [runner](adr/0036-site-tools.md) at that address and makes their reads, with the user's rights. No chart value or operator key sets it yet, so nothing changes. You do nothing.
+- `site_tools.py check` now refuses `system` as an argument of `splunk_search`, with file, line and correction: no Splunk search ever took it there. A search that takes a system has it among its `parameters`.
+
+Nothing is removed from the extension surface.

@@ -52,17 +52,19 @@ from rosetta.agent.live_state import (
     program_request,
     spool_request,
 )
+from rosetta.agent.site_tool import USAGE as SITE_TOOL_USAGE
+from rosetta.agent.site_tool import SiteToolObservation, site_request
 from rosetta.agent.source_result import SourceRead
 from rosetta.agent.splunk_explore import ExploreObservation, explore_request
 from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_request
 from rosetta.config import Settings
-from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, USS_LIST, USS_READ
+from rosetta.tool_names import JAVA_TOOL, MAP_TOOL, PROGRAM_TOOL, SITE_TOOL, USS_LIST, USS_READ
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_names import spool_dds
 from rosetta.zos_systems import TurnSystems
 
-# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
-type Observation = ZosObservation | SplunkObservation | GitLabObservation
+# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read; or what a tool of the site made of such reads.
+type Observation = ZosObservation | SplunkObservation | GitLabObservation | SiteToolObservation
 
 _BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
 _UNCHECKED: Final = frozenset({"invalid_arguments"})
@@ -410,6 +412,8 @@ TOOLS: Final[Mapping[str, ToolRecord]] = MappingProxyType({
         "observation and not covered by the excerpts. No filters, scope or other keys. It returns "
         "the best matches, never every match."
     ), usage='manuals_search takes exactly one argument, "query": the text to search for.'),
+    # Every tool that the site made itself (ADR-0036). The loop puts the check of those that a turn offers in its place.
+    SITE_TOOL: ToolRecord(partial(site_request, {}), SiteToolObservation, usage=SITE_TOOL_USAGE),
 })
 # zos_program_text where the site has a decompiler (ADR-0034), which is off by default.
 _WITH_C: Final = replace(TOOLS[PROGRAM_TOOL], check=partial(program_request, c=True), line=TOOLS[PROGRAM_TOOL].line.replace(

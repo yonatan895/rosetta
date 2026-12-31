@@ -901,7 +901,7 @@ line, beside `digest_settings` (the changed settings that count for it), in ever
 ([comparing two configurations](install_and_ops.md#compare-configurations)).
 
 - Every setting counts that can change a successful answer, also models, time limits and queues. Secrets, addresses, image limits, feedback
-  settings and most health settings do not. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
+  settings and most health settings do not; of the address of the site's tools it counts that one is set. `answer_settings.py` puts each setting into one of the two groups; a new one needs an entry there.
 - Defaults count as well, so a release that changes one gives a new digest under the same settings file.
 - Each [served model](#served-models) has its own digest.
 - Beside it stands `corpus_build`, the build of the index, and with a models file `model_id`.
@@ -1544,6 +1544,8 @@ Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They wo
   of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
   count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
+- A tool that the site made itself ([ADR-0036](adr/0036-site-tools.md)) is offered where `SITE_TOOLS_URL` names their runner; no chart sets it yet. A question has 2 calls and 12 reads of such tools, which count
+  against the fixed 20 z/OS and 30 live reads alone, never against your keys or a step. A call takes at most half of the stage's time left.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
 
@@ -1618,7 +1620,7 @@ Each is off by default unless it says "on"; the link leads to its key, cost and 
 - **Response.** The last chunk adds `tool_research` (`stop_reason`, `steps`, `source_calls`, `searches`, and `refused_reads` when there are any) and `observations`, [one entry per call to a source](#source-result). `zos_observation` is the first z/OS read whose text reached the prompt, else the first one.
 - **A client that leaves** ends the turn (`client_disconnect`). A z/OS read already sent ends at its own timeout and still writes its audit line.
 - **Feedback.** A turn with a live read, or in a chat that shows one, is recorded only with `FEEDBACK_LIVE_AND_FAILED_ENABLED` ([live turns](#live-and-failed-turns)); else the response says `feedback_suppressed`.
-- **Audit.** Each call writes one `live_fetch` line with the audit tag, `step` (0 for step 0), `source`, `tools`, `targets`, `bytes` and `degraded` (null or the code). `targets` holds the z/OS name, or the Splunk template's name (of a site template also the window, of a general search what the answer shows); it is empty for GitLab and the manuals.
+- **Audit.** Each call writes one `live_fetch` line with the audit tag, `step` (0 for step 0), `source`, `tools`, `targets`, `bytes` and `degraded` (null or the code), and `site_tool` (name and version) for a read made for a tool of the site. `targets` holds the z/OS name, or the Splunk template's name (of a site template also the window, of a general search what the answer shows); it is empty for GitLab and the manuals. A z/OS read for a tool of the site that brought something has its full name there, also one that the tool's program put together; one that brought nothing under such a name has none, and `unnamed` is true.
 - **Never logged or recorded:** queries, Splunk values, GitLab arguments, refused arguments, planning replies and read text.
 - **Traces.** The [trace contract](metric-contract.md#trace-contract-openobserve-service-rosetta-agent) names the attributes. Beside them a step of several reads has `rag.tool_step_reads`, `rag.tool_step_refused` and `rag.tool_step_refusals`, and the turn `rag.tool_research_refused` and `rag.tool_research_first_read` (`hit` or `miss`, with a site map).
 

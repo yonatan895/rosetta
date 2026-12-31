@@ -54,6 +54,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.read_parts import TurnReads
 from rosetta.agent.script_order import HE_IMPERATIVES, orders_a_script
+from rosetta.agent.site_tool import SYSTEM_PROMPT_SITE_TOOL_EXTENSION, SiteToolObservation
 from rosetta.agent.source_result import SourceResult, nothing_read
 from rosetta.agent.splunk_explore import splunk_protocol
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -98,7 +99,7 @@ from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
 from rosetta.zos_names import names_apart, split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
-type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
+type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation | SiteToolObservation
 
 FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)[^\S\n]*\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
@@ -2255,6 +2256,8 @@ def _build_prompt(
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += splunk_protocol(zos_blocks)
         system_content += gitlab_protocol(zos_blocks)
+        if any(observation.source == "site" for observation in zos_blocks):
+            system_content += SYSTEM_PROMPT_SITE_TOOL_EXTENSION
         # After the source protocols; priced below wherever the system prompt is.
         if evidence:
             system_content += SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
@@ -2280,10 +2283,13 @@ def _build_prompt(
         else:
             room = max_context_chars // 4
         # One share for all blocks, spent in acquisition order (ADR-0017 D2).
+        # What a tool of the site computed gets the room that the reads leave (ADR-0036), and stands in its place.
         share = shared_room = int(max(0, room) * ZOS_WINDOW_SHARE)
-        for observation in zos_blocks:
-            zos_block, omitted = observation.prompt_block(share)
-            share = max(0, share - conservative_tokens(zos_block))
+        cut_to: dict[int, tuple[str, int]] = {}
+        for at in sorted(range(len(zos_blocks)), key=lambda at: zos_blocks[at].source == "site"):
+            cut_to[at] = zos_blocks[at].prompt_block(share)
+            share = max(0, share - conservative_tokens(cut_to[at][0]))
+        for _, (zos_block, omitted) in sorted(cut_to.items()):
             context_entries.append(zos_block)
             live_texts.append(zos_block)
             zos_omitted_each.append(omitted)

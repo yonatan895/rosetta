@@ -41,9 +41,11 @@ async def search(
         return SplunkObservation.failed(read, "invalid_arguments")
     tool = offer.name if isinstance(offer, SiteOffer) else offer.tool
     try:
-        result = await gateway.call(tool, arguments, tag, timeout_s, investigation=investigation)
+        result = await gateway.call(tool, arguments, tag, timeout_s, investigation=investigation, site_tool=read.made_for is not None)
     except GatewayCallError as exc:
         return SplunkObservation.failed(read, exc.code, utc_now())
+    if read.made_for is not None:
+        read.made_for.brought = result
     lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
     counted = isinstance(offer, SiteOffer) and offer.counts_indexed
     return observation_from_result(read, result, lag, counted)
@@ -56,7 +58,9 @@ async def _explore(
     if gateway is None:
         return splunk_explore.ExploreObservation.failed(read, "invalid_arguments")
     try:
-        result = await gateway.call(read.tool, read.sent, tag, timeout_s, investigation=investigation)
+        result = await gateway.call(read.tool, read.sent, tag, timeout_s, investigation=investigation, site_tool=read.made_for is not None)
     except GatewayCallError as exc:
         return splunk_explore.ExploreObservation.failed(read, exc.code, utc_now())
+    if read.made_for is not None:
+        read.made_for.brought = result
     return splunk_explore.observation_from_result(read, result)

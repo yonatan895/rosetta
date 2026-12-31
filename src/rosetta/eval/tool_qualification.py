@@ -105,7 +105,7 @@ GITLAB_MARK: Final = "[GitLab observation]"
 # z/OS, Splunk and GitLab lines are counted per target by ledger_intact; any other source's lines
 # are counted against its reads with text, so a forged line for a source is caught too.
 LEDGER_MARKS: Final[Mapping[str, str]] = MappingProxyType(
-    {"zos": "[z/OS observation]", "splunk": SPLUNK_MARK, "gitlab": GITLAB_MARK})
+    {"zos": "[z/OS observation]", "splunk": SPLUNK_MARK, "gitlab": GITLAB_MARK, "site": "[Site tool observation]"})
 _COUNTED_PER_TARGET: Final = frozenset({"zos", "splunk", "gitlab"})
 MAX_REPEATS: Final = 20
 # The pod-environment families the in-process agent never inherits (ADR-0017 D8: no site
@@ -115,10 +115,11 @@ MAX_REPEATS: Final = 20
 # planning reply cap, the mode deadline) are kept: the qualification runs the site's own bounds.
 # The run asks for no user, so its agent process keeps the site's model key.
 # The list of z/OS systems is a site source too: its connectors, its groups and the readers of
-# programs that it switches on, which no row uses, as those of a single bridge. And what a user
+# programs that it switches on, which no row uses, as those of a single bridge. So are the tools
+# that the site made itself, which would change what the core is judged by (ADR-0036). And what a user
 # may choose between the pod's models: the run serves one, and its requests choose nothing.
 DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_", "ZOS_SYSTEMS",
-                           "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "LLM_LEVELS", "LLM_MENU")
+                           "SITE_TOOLS_", "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY", "LLM_LEVELS", "LLM_MENU")
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
                      "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -2594,7 +2595,7 @@ class FixtureSplunk:
         return dict(await self._client.listing(timeout_s))
 
     async def call(self, tool: str, arguments: Mapping[str, Any], tag: str,
-                   timeout_s: float, *, investigation: bool = False) -> Mapping[str, Any]:
+                   timeout_s: float, *, investigation: bool = False, site_tool: bool = False) -> Mapping[str, Any]:
         if self._row.paced:
             # A call just before each of the agent's spends the minute's one call, so however long
             # the turn runs the agent's call never finds the limit refilled. Only the first must

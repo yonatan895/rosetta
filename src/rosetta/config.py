@@ -669,6 +669,9 @@ class Settings(BaseSettings):
     tool_research_gitlab_secret: str | None = None
     tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
+    # The runner of the tools that the site made itself (ADR-0036), such as http://rag-site-tools:8090: a chat answer's
+    # tool research may call them. Unset: there are none.
+    site_tools_url: str | None = None
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
     # With the paced check recorded the lifted bound holds instead (_tool_research_deadline_ceiling).
@@ -1125,6 +1128,8 @@ class Settings(BaseSettings):
             )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
+        if self.site_tools_url and not (self.tool_research_enabled and re.fullmatch(r"https?://[a-z0-9.-]+(?::[0-9]{1,5})?", self.site_tools_url)):
+            raise ValueError("SITE_TOOLS_URL takes the form http://NAME:PORT and requires TOOL_RESEARCH_ENABLED")
         if not self.answer_observation_evidence_enabled and "tool_research_without_excerpts_enabled" not in self.model_fields_set:
             self.tool_research_without_excerpts_enabled = False
         if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:

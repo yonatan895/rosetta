@@ -20,6 +20,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import unquote
@@ -54,6 +55,7 @@ from rosetta.mcp.tool_auth import (
     audit_tag_from_scope,
     investigation_from_scope,
     principal_from_scope,
+    site_tool_from_scope,
     time_left_from_scope,
 )
 
@@ -683,7 +685,7 @@ class CallLimiter:
         self._active = 0
         self._turns: dict[str, int] = {}
         self._waiting: list[_Waiting] = []
-        self._again: deque[float] = deque()
+        self._again: deque[tuple[float, bool]] = deque()
 
     async def acquire(
         self,
@@ -753,19 +755,20 @@ class CallLimiter:
         if len(self._calls) + len(self._waiting) >= self._rate:
             raise GatewayError("rate_limited")
 
-    def again(self) -> bool:
+    def again(self, site_tool: bool = False) -> bool:
         """Whether a call that holds its slot may ask the backend once more: inside the rate,
-        where it counts as a call, and inside the limit of repeats."""
+        where it counts as a call, and inside the limit of repeats. Of these the calls for tools
+        that the site made (`site_tool`) have half, so that they leave the rest to everybody."""
         try:
             self._check_rate()
         except GatewayError:
             return False
         now = self._clock()
-        while self._again and now - self._again[0] >= 60.0:
+        while self._again and now - self._again[0][0] >= 60.0:
             self._again.popleft()
-        if len(self._again) >= AGAIN_PER_MINUTE:
+        if len(self._again) >= AGAIN_PER_MINUTE or site_tool and sum(one for _, one in self._again) >= AGAIN_PER_MINUTE // 2:
             return False
-        self._again.append(now)
+        self._again.append((now, site_tool))
         self._calls.append(now)
         return True
 
@@ -1340,7 +1343,7 @@ class GatewayApp:
                 await self._call(
                     principal_from_scope(scope), tool, params.get("arguments") or {},
                     tag, time_left_from_scope(scope), gone,
-                    investigation_from_scope(scope),
+                    investigation_from_scope(scope), site_tool_from_scope(scope),
                 ),
             )
         return _rpc_error(msg_id, METHOD_NOT_FOUND, "unsupported method")
@@ -1393,7 +1396,7 @@ class GatewayApp:
 
     async def _call(
         self, principal: Principal, tool: Tool, arguments: object, tag: str,
-        time_left_s: float | None, gone: asyncio.Future[None], spares_one: bool,
+        time_left_s: float | None, gone: asyncio.Future[None], spares_one: bool, site_tool: bool,
     ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
         # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
@@ -1412,7 +1415,7 @@ class GatewayApp:
                 time_s = min(time_s, max(time_left_s - ANSWER_MARGIN_S, time_left_s / 2))
             ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits,
                               ends_at=asyncio.get_running_loop().time() + time_s,
-                              again=self.limiter.again)
+                              again=partial(self.limiter.again, site_tool))
             with call_parts.measured(parts):
                 output = await self._run(principal, tool, args, ctx, caller_hash,
                                          time_s * QUEUE_WAIT_SHARE, gone, spares_one)

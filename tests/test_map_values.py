@@ -4181,6 +4181,7 @@ def _source_deploy_decisions(tmp_path) -> dict:
     return {
         "zos": (((zos, TOOLS_NEEDS_ZOS),), False),
         "manuals": ((), False),
+        "site": ((), True),
         "splunk": (((splunk_off, "TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true"),
                     (splunk_unpaced, SPLUNK_TOOL_D6)), True),
         "gitlab": (((gitlab_off, f"TOOL_RESEARCH_TOOLS names {_GITLAB_NAMED} without GITLAB_GATEWAY_ENABLED=true"),), True),
