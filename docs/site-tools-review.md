@@ -8,7 +8,7 @@ Ask, and send it back at the first "no":
 1. **Is it worth a tool?** One read or one Splunk search is not: the chat does the first, a Splunk template the second.
 2. **Is the result right?** Take one recorded case. Work the answer out from its reads yourself. `try` writes down what the tool said, not what is right.
 3. **Would its cases catch a wrong tool?** One has lines that must not count, such as a heading or a total.
-4. **Does it say what is missing?** Look for a case with a read that failed and one with a read that was cut. Their texts name it, and do not say "none" or "total".
+4. **Does it say what is missing?** Look for a case with a read that failed and one with a read that was cut. Their texts name it, and do not say "none" or "total". A tool that compares calls nothing a difference that stands behind the cut.
 5. **Does the description say just what the code does, and what it is not for?** "Any question", "always" and "best" draw the chat's model away from better tools.
 6. **Does it need each of its reads?** `NEW:` on the page is a read that it did not have before.
 7. **Are the names it reads given by the user or found by a read?** z/OS counts names that code made up, and then refuses the tool.

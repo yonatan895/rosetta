@@ -97,7 +97,7 @@ def run(reads, report):
 ```
 
 - **The code runs again from its beginning after each round of reads,** with the reads made so far. So it must do the same each time: no random numbers;
-  the time is `reads.now`, a text as `2026-01-28T09:30:00` (UTC; times of z/OS are local).
+  the time is `reads.now`, a `datetime` with its zone, UTC (times of z/OS are local). A time without a zone cannot be subtracted from it.
 - **At most <<reads_max>> reads in one question,** and the chat's model may call tools at most twice in it. Ask for reads that do not need each other in one round; the answers come in the same order:
   `a, b = reads.several([("dataset_read", {"dataset": one}), ("dataset_read", {"dataset": two})])`.
   When there is more to read than that, read what fits and say in the text what was not read.
@@ -113,7 +113,6 @@ def run(reads, report):
 ### A read can fail, be cut, or find nothing
 
 This is where tools go wrong. **Each read** has beside its fields:
-
 - **`ok`:** if `False`, it brought nothing. `why` says why, `told` has a sentence on it or is empty.
 - **`whole`:** if `False`, there is more than you got. A sum, a count, a "last" or a "none" is then true of that part only.
 
@@ -124,7 +123,7 @@ This is where tools go wrong. **Each read** has beside its fields:
   count it as zero, as "no difference" or as "not found".
 - **Always ask `whole`** before you say a total, a count, "last", "none" or "no difference". If it is `False`, say so **in the same sentence**: "At least
   120 rows, total 4,510.00, in lines 1 to 900. The rest was not read." With `last` or `next` go on first, as in the example.
-  To compare, take only the lines up to where the shorter read was cut: a line after that is not "added" or "missing", nobody has looked.
+- **Two reads compared, one of them cut:** what the cut one lacks is **no difference**, not "added" and not "missing": nobody has looked. Leave it out, and say how much was compared.
 - **It found nothing and is whole:** then "none" is true. Say where you looked.
 
 `why` is one of these. "Not found" and "not permitted" are one answer on z/OS. So never write "does not exist": write "it does not exist, or you may not read it".
@@ -155,7 +154,7 @@ This is where tools go wrong. **Each read** has beside its fields:
   Only templates that the site has: ask for the name, the parameters and the columns. `parameters` also has `earliest` and `latest` and may have `rows`; a
   search over SMF records has `days` instead. The two are **times before now** (`-4h`, `-90m`, `-1d@d`, `now`), never a date: for the time around an event, work out from
   `reads.now` how many hours or minutes ago it was. At most 200 rows, then not whole: so ask for a short time. Each value in a row is a text, also a number.
-  Do not trust the order of rows: sort them by their time.
+  Do not trust the order of rows: sort them by their time. Each template has its own form of a time, such as `2026-01-26T15:10:00+0000`: `try` shows it.
 <<splunk_explore>>
   Its sources and fields are the site's own: ask the operators, never guess them. Without a row it is not whole, so "none" cannot be said.
 <<uss_read>>
@@ -181,6 +180,7 @@ is not tested. Write at least these, for the same arguments:
 1. **The normal one, with a result that you worked out yourself,** not copied from the tool. Put lines in that a wrong program would count: a heading, a total, a
    negative amount, two results where one is expected. Three rows are enough.
 2. **A cut read:** `whole: false` beside `gives`, as `ok` and `why`, never in it; with some rows. `must_hold` has the words that say that a part is missing. `must_not_hold` has the sentence of the whole result.
+   Does the tool compare, then cut one of two **equal** things: the text may name no difference.
 3. **A read that failed:** `ok: false`, `why: not_readable`, no `gives`. With one read `must_hold` is `was not read`; of several it is your line on that read.
 4. **An empty one:** `rows: []` or `lines: []`, whole. The text says "none" and where. For a read that is not ok without a row, case 3 is enough.
 

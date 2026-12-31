@@ -828,6 +828,7 @@ def test_the_guide_says_what_the_contract_has_and_its_own_example_is_right(tmp_p
     guide = site_tools.guide()
     assert "<<" not in guide and len(guide.splitlines()) <= 250
     assert [name for name in contract.READS if f"- **`{name}(" not in guide] == []
+    assert f"`reads.now`, a `{type(contract.time_of('2026-01-28T09:30:00')).__name__}` with its zone, UTC" in guide
     (form, cases), (code,) = (re.findall(rf"^```{kind}\n(.*?)^```$", guide, re.DOTALL | re.MULTILINE) for kind in ("yaml", "python"))
     own = [one.encode() for one in (form, code, cases)]
     assert runs.judge(own, "site_report_total")["passed"]
