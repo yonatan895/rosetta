@@ -29,7 +29,7 @@ takes drafts and nothing else, sends each with the key, and hands back the answe
 cases.yaml as a case, so that `check` then repeats this call without the mainframe. What was read is data of the site: it stands in the
 terminal and in that file. The rights are those of the person: z/OS and the logs see their reads.
 
-Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed.
+Exit 1: something is to be corrected. Exit 2: nothing could be checked, or nothing was changed. Exit 3: the tools are live, and --qualify has no result.
 Standard library, and PyYAML for `new` and `check`; Python 3.9.
 """
 
@@ -55,6 +55,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import unicodedata
@@ -649,18 +650,32 @@ def deploy(asked: str, project: Path, qualify: bool = False, model_id: str = "")
 
 
 def qualified(cluster: Cluster, offered: Mapping[str, str], questions: Sequence[Mapping[str, Any]], model_id: str) -> int:
-    """The comparison in an agent pod (eval/site_tool_qualification.py), whose words go straight to the terminal. 1: the tools cost a row."""
+    """The comparison in an agent pod (eval/site_tool_qualification.py), whose words go to the terminal as they come. 1: the tools cost a row, 3: no
+    result. The client of the cluster ends with 1 too, for a connection that broke, so what counts is the last line of the comparison itself."""
     print("The core's qualification without and with these tools. It takes an hour or more; stopping it changes nothing", flush=True)
     words = [cluster.kc, "-n", cluster.namespace, "exec", "-i", "deploy/rag-agent", "-c", "agent", "--", "python3", "-m", "rosetta.eval.site_tool_qualification",
              *(["--model-id", model_id] if model_id else [])]
-    try:
-        code = subprocess.run(words, input=json.dumps({"tools": dict(offered), "questions": list(questions)}).encode(), check=False).returncode
-    except OSError as error:
-        raise Refused(f"{cluster.kc} cannot be run: {error.strerror}. The tools are live, and nothing was compared") from None
-    if code not in (0, 1):
+    last = ""
+    with tempfile.TemporaryFile() as given:
+        given.write(json.dumps({"tools": dict(offered), "questions": list(questions)}).encode())
+        given.seek(0)
+        try:
+            pod = subprocess.Popen(words, stdin=given, stdout=subprocess.PIPE)
+        except OSError as error:
+            raise Refused(f"{cluster.kc} cannot be run: {error.strerror}. The tools are live, and nothing was compared") from None
+        with pod:
+            assert pod.stdout is not None
+            try:
+                for line in pod.stdout:
+                    last = line.decode(errors="replace").rstrip()
+                    print(last, flush=True)
+            except BaseException:
+                pod.kill()
+                raise
+    if contract.COMPARED.get(pod.returncode) != last:
         print("The core's qualification with these tools offered: no result. The tools are live all the same")
-        return 2
-    return code
+        return 3
+    return pod.returncode
 
 
 def deploy_none() -> int:

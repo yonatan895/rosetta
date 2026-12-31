@@ -7,7 +7,6 @@ offered. The other rows wait for the agent and the chart."""
 import base64
 import contextlib
 import dataclasses
-import functools
 import io
 import itertools
 import json
@@ -1034,35 +1033,32 @@ def test_deploy_puts_live_what_the_pod_passed_byte_for_byte_and_says_what_is_wro
     assert "No tool passed, so nothing was changed" in out and namespace.config is held
 
 
-@pytest.mark.parametrize(("code", "exit_code", "told"), [(0, 0, ""), (1, 1, ""), (3, 2, "no result. The tools are live all the same")])
-def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clone, namespace, monkeypatch, capsys, code, exit_code, told):
-    """It gets the versions put live and of each tool the first question of its cases, after the agent has the tools. A lost row takes none away."""
-    asked = []
+@pytest.mark.parametrize(("code", "said", "exit_code"), [
+    (0, "Lost: none\nResult: no row is lost", 0), (1, "Lost: read_needed\nResult: a row is lost", 1), (4, "Result: no result", 3), (3, "", 3), (1, "", 3),
+    (0, "row  without  with", 3), (1, "Result: no row is lost", 3)],
+    ids=["none", "a-row", "no-result", "broke-off", "no-connection", "the-connection-ended", "the-connection-broke-behind-the-page"])
+def test_deploy_can_ask_the_agent_whether_the_live_tools_draw_the_model_away(clone, namespace, monkeypatch, capfd, tmp_path, code, said, exit_code):
+    """It gets the versions put live and of each tool the first question of its cases, after the agent has the tools. A lost row takes none away.
+    The client of the cluster ends with 1 for a lost connection too, so a result is the comparison's own last line."""
+    asked, client = [], tmp_path / "client"
+    client.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {tmp_path}/words\ncat > {tmp_path}/sent\necho '{said}'\nexit {code}\n")
+    client.chmod(0o700)
+    qualified = site_tools.qualified
     monkeypatch.setattr(site_tools, "wait_until_seen", lambda _, offered: asked.append(offered))
-    monkeypatch.setattr(site_tools, "qualified", functools.partial(_in_the_pod, asked, code, site_tools.qualified))
+    monkeypatch.setattr(site_tools, "qualified", lambda _, *more: qualified(SimpleNamespace(kc=str(client), namespace="ns"), *more))
     form, program, cases = USEFUL["site_compare"]
     first, *more = json.loads(cases)
     cases = json.dumps([first, {**first, "question": "What differs?"}, {**first, "question": "Later?"}, *more]).encode()
     commit = clone({"site_compare": (form, program, cases), "site_total": USEFUL["site_total"]})
     _git(clone.folder, "remote", "set-head", "origin", "--auto")
     assert site_tools.main(["deploy", commit, str(clone.folder), "--qualify", "--model-id", "coder"]) == exit_code
-    live, words, sent = asked
-    assert words[:9] == ["kubectl", "-n", "ns", "exec", "-i", "deploy/rag-agent", "-c", "agent", "--"] and words[9:] == [
+    (live,), words = asked, (tmp_path / "words").read_text().splitlines()
+    assert words[:8] == ["-n", "ns", "exec", "-i", "deploy/rag-agent", "-c", "agent", "--"] and words[8:] == [
         "python3", "-m", "rosetta.eval.site_tool_qualification", "--model-id", "coder"]
-    assert sent == {"tools": live, "questions": [{"tool": "site_compare", "question": "What differs?", "arguments": first["arguments"]}]}
+    assert json.loads((tmp_path / "sent").read_text()) == {"tools": live, "questions": [{"tool": "site_compare", "question": "What differs?", "arguments": first["arguments"]}]}
     assert set(live) == {"site_compare", "site_total"} == {one["name"] for one in namespace.runner.tools()["tools"]}
-    out = capsys.readouterr().out
-    assert told in out and "not run" not in out
-
-
-def _in_the_pod(asked, code, qualified, *given):
-    """qualified() with an agent pod that ends with `code`."""
-    def run(words, input, check):
-        asked.extend([words, json.loads(input)])
-        return subprocess.CompletedProcess(words, code)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(site_tools, "subprocess", SimpleNamespace(run=run))
-        return qualified(*given)
+    out = capfd.readouterr().out
+    assert said in out and ("no result. The tools are live all the same\n" in out) is (exit_code == 3) and "not run" not in out
 
 
 def test_a_folder_with_a_name_that_no_tool_may_have_stops_no_other_tool(clone, namespace, capsys):

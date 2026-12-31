@@ -81,7 +81,8 @@ def test_a_description_that_lures_the_model_away_is_shown_as_lost_rows_by_name(t
     assert code == 1
     assert "Lost: read_needed, search_needed, read_then_search, not_needed\n" in page
     assert re.search(r"^search_needed +pass +FAIL +called site_pages$", page, re.MULTILINE)
-    assert page.endswith("the model loses 4 of the 4 rows that it passes without them; it called site_pages in 4 of these, so narrow the description there.\n")
+    assert page.endswith("the model loses 4 of the 4 rows that it passes without them; it called site_pages in 4 of these, so narrow the description there.\n"
+                         "Result: a row is lost\n")
     assert not any(ROWS[row].question in page for row in PICKED)
 
 
@@ -91,7 +92,8 @@ def test_a_description_that_says_what_the_tool_is_for_costs_no_row_and_its_own_q
     code, page = _compared(tmp_path, GOOD, Model(beside=beside))
     assert (code, f"  {NAME}: chosen, with the right arguments\n" in page) == (0, True), page
     assert ("called site_pages" in page) is beside
-    assert page.endswith("Lost: none\nWith the site's tools offered the model loses none of the 4 rows that it passes without them.\n")
+    assert page.endswith("Lost: none\nWith the site's tools offered the model loses none of the 4 rows that it passes without them.\n"
+                         "Result: no row is lost\n")
 
 
 @pytest.mark.parametrize(("own", "told"), [
@@ -102,6 +104,62 @@ def test_a_description_that_says_what_the_tool_is_for_costs_no_row_and_its_own_q
 def test_a_tool_that_its_own_question_does_not_reach_is_told_with_what_was_called(tmp_path, own, told):
     code, page = _compared(tmp_path, GOOD, Model(own=own), "--rows", "not_needed")
     assert (code, f"  {NAME}: {told}\n" in page) == (0, True), page
+
+
+class Gone(Model):
+    """Answers `first` calls and none after it: the next steps, the answers, or both."""
+
+    def __init__(self, first, plans=True, answers=True):
+        super().__init__()
+        self.left, self.gone = first, {"chat": plans, "stream": answers}
+
+    def _count(self, kind):
+        self.left -= 1
+        if self.left < 0 and self.gone[kind]:
+            raise ConnectionError("gone")
+
+    async def chat(self, *args, **kwargs):
+        self._count("chat")
+        return await super().chat(*args, **kwargs)
+
+    async def chat_stream(self, *args, **kwargs):
+        self._count("stream")
+        async for event in super().chat_stream(*args, **kwargs):
+            yield event
+
+
+@pytest.mark.parametrize(("description", "model", "rows"), [
+    (LURE, Gone(8), 2), (GOOD, Gone(8), 2), (LURE, Gone(0), 1), (GOOD, Gone(0, plans=False), 1), (GOOD, Gone(0, answers=False), 1)],
+    ids=["gone-after-eight-calls-with-a-lure", "gone-after-eight-calls", "never-there", "no-answer-comes", "no-next-step-comes"])
+def test_a_model_that_stops_answering_leaves_no_result_and_never_a_good_one(tmp_path, description, model, rows):
+    """A turn without an answer fails in both columns alike, so it would read as a row that the tools do not cost."""
+    code, page = _compared(tmp_path, description, model)
+    assert code == sq.EXIT_NO_RESULT and page.endswith("Look at the model, then run it again.\nResult: no result\n"), page
+    assert re.search(rf"^{PICKED[rows - 1]} .*no answer", page, re.MULTILINE) and not any(row in page for row in PICKED[rows:]), page
+    assert "asked by the question in its cases:\n  site_pages: not asked\n" in page and "none of the" not in page
+
+
+def test_a_turn_without_an_answer_is_asked_again_and_a_model_that_passes_no_row_has_none_to_lose(tmp_path):
+    class Once(Gone):
+        def _count(self, kind):
+            self.left -= 1
+            if self.left == 0:
+                raise ConnectionError("gone")
+
+    code, page = _compared(tmp_path, LURE, Once(5))
+    assert (code, "it called site_pages in 4 of these" in page, page.splitlines()[-1]) == (1, True, "Result: a row is lost"), page
+    (tmp_path / "wrong").mkdir()
+    wrong = Model()
+    wrong.plays = {question: ([DONE], "I do not know.") for question in wrong.plays}
+    code, page = _compared(tmp_path / "wrong", GOOD, wrong)
+    assert (code, page.splitlines()[-2:]) == (sq.EXIT_NO_RESULT, [
+        "Without the site's tools the model passes no row, so it has none to lose with them. Qualify the model itself first.", "Result: no result"]), page
+
+
+def test_a_comparison_that_somebody_stops_ends_in_one_sentence(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sq, "compared", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert _compared(tmp_path, GOOD, Model()) == (130, "")
+    assert capsys.readouterr().err.splitlines()[-1] == "site tools: stopped, so there is no result"
 
 
 def test_without_the_sites_tools_the_model_is_sent_what_an_agent_without_them_sends(tmp_path):

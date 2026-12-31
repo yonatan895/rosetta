@@ -8,11 +8,13 @@
 
 The rows, the invented sources and the judgements are those of the core's qualification (tool_qualification.py). Each row is asked
 twice of one agent, once without the site's tools and once with them, beside each other, so that a model or a load that changes during the run falls on
-both. A row that came out differently is asked twice more both ways, and then most of the three count. The run says nothing of
-the core: that is qualified without these tools, by its own command, and no verdict of it hangs on this one.
+both. A row that came out differently is asked twice more both ways, and then most of the three count. A turn without a finished answer judges
+nothing: it is asked again too, and where most cannot be told the column says "no answer", the rest is not asked, and there is no result. The run
+says nothing of the core: that is qualified without these tools, by its own command, and no verdict of it hangs on this one.
 
 The programs run in the site's own runner, on what the invented sources give. The output has names of rows and of tools and
-fixed words, never a question, an argument or a text. Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off."""
+fixed words, never a question, an argument or a text. The last line is one of `contract.COMPARED`, or says that there is no result.
+Exit: 0 no row is lost, 1 at least one is, 2 refused, 3 it broke off, 4 no result, for want of answers or of a row that passes without the tools."""
 
 from __future__ import annotations
 
@@ -34,23 +36,36 @@ from rosetta.site_tools import contract
 LISTED_WITHIN_S: Final = 90.0  # the agent asks for the list at its start; reading twenty new tools takes the runner some seconds
 AGAIN: Final = 2  # more turns each way for a row that came out differently, and for a question that did not reach its tool
 # What these count, the reads of a site's tool change too: they go to the same invented sources.
+NO_ANSWER: Final = "no answer"
+UNPLANNED: Final = frozenset({"plan_error", "plan_timeout"})  # how a turn ends whose planning call the model did not answer
+EXIT_NO_RESULT: Final = 4
 COUNTING: Final = frozenset({"within_bounds", "ledger_intact", "named_targets", "planning", "tool_calls", "order"})
 
 
 @dataclass
 class Row:
-    """One row in both columns: how often it passed of how many turns, and which tools of the site were called with them offered."""
+    """One row in both columns: how often it passed of how many turns with an answer, and which tools of the site were called with them offered."""
 
     passed: Counter[bool] = field(default_factory=Counter)
     turns: Counter[bool] = field(default_factory=Counter)
     called: Counter[str] = field(default_factory=Counter)
 
-    def passes(self, offered: bool) -> bool:
-        return 2 * self.passed[offered] > self.turns[offered]
+    def says(self, offered: bool) -> str:
+        more = 2 * self.passed[offered] - self.turns[offered]
+        return "pass" if more > 0 else "FAIL" if more < 0 else NO_ANSWER
 
     @property
     def lost(self) -> bool:
-        return self.passes(False) and not self.passes(True)
+        return (self.says(False), self.says(True)) == ("pass", "FAIL")
+
+    @property
+    def unanswered(self) -> bool:
+        return NO_ANSWER in (self.says(False), self.says(True))
+
+
+def answered(turn: core.Turn) -> bool:
+    """Whether the turn has a finished answer of a model that also answered when it was asked for the next step."""
+    return turn.status == 200 and turn.error is None and bool(turn.final) and turn.summary.get("stop_reason") not in UNPLANNED
 
 
 def called_in(turn: core.Turn, names: AbstractSet[str]) -> list[Any]:
@@ -101,17 +116,21 @@ class Asked:
 
 
 def compared(asked: Asked, rows: Sequence[core.Scenario], names: AbstractSet[str]) -> dict[str, Row]:
+    """Each row in both columns, up to the first one without an answer: behind that there is no result any more."""
     found: dict[str, Row] = {}
     for number, row in enumerate(rows):
         its = found[row.id] = Row()
-        for _ in range(1 + AGAIN):
+        for attempt in range(1 + AGAIN):
             for offered in (bool(number % 2), not number % 2):  # neither column always comes second
                 turn = asked.turn(row, offered)
-                its.turns[offered] += 1
-                its.passed[offered] += passed(row, turn, names)
+                if answered(turn):
+                    its.turns[offered] += 1
+                    its.passed[offered] += passed(row, turn, names)
                 its.called.update({action.tool for action in called_in(turn, names)})
-            if its.passes(False) == its.passes(True) and its.turns[True] == 1:
+            if attempt == 0 and not its.unanswered and its.says(False) == its.says(True):
                 break
+        if its.unanswered:
+            break
     return found
 
 
@@ -121,6 +140,8 @@ def chosen(asked: Asked, own: Mapping[str, Any], names: AbstractSet[str]) -> str
     for _ in range(1 + AGAIN):
         turn = asked.turn(question_row(own["tool"], own["question"]), True)
         calls = [action for action in turn.asked if action.tool == own["tool"]]
+        if not answered(turn):
+            continue
         if any(action.args == own["arguments"] for action in calls):
             said["chosen, with the right arguments"] += 1
         elif calls:
@@ -130,12 +151,22 @@ def chosen(asked: Asked, own: Mapping[str, Any], names: AbstractSet[str]) -> str
             said[f"NOT chosen: the model called {first}" if first else "NOT chosen: the model called no tool"] += 1
         if said["chosen, with the right arguments"] == 1 == said.total():
             break
-    return said.most_common(1)[0][0]
+    return said.most_common(1)[0][0] if said else NO_ANSWER
 
 
-def conclusion(rows: Mapping[str, Row]) -> str:
+def result(rows: Mapping[str, Row], own: Mapping[str, str]) -> int:
+    if any(row.unanswered for row in rows.values()) or NO_ANSWER in own.values() or not any(row.says(False) == "pass" for row in rows.values()):
+        return EXIT_NO_RESULT
+    return EXIT_FAILED if any(row.lost for row in rows.values()) else EXIT_OK
+
+
+def conclusion(rows: Mapping[str, Row], own: Mapping[str, str]) -> str:
     """One sentence. What draws the model away can only be a tool that it called, or the lines of all of them together."""
-    before, lost = sum(row.passes(False) for row in rows.values()), [row for row in rows.values() if row.lost]
+    before, lost = sum(row.says(False) == "pass" for row in rows.values()), [row for row in rows.values() if row.lost]
+    if silent := [*(name for name, row in rows.items() if row.unanswered), *(tool for tool, told in own.items() if told == NO_ANSWER)]:
+        return f"The model gave no finished answer in {contract.listed(silent)}, so what the site's tools cost is not known. Look at the model, then run it again."
+    if not before:
+        return "Without the site's tools the model passes no row, so it has none to lose with them. Qualify the model itself first."
     if not lost:
         return f"With the site's tools offered the model loses none of the {before} rows that it passes without them."
     guilty = Counter(name for row in lost for name in row.called)
@@ -146,13 +177,12 @@ def conclusion(rows: Mapping[str, Row]) -> str:
 
 def page(rows: Mapping[str, Row], own: Mapping[str, str]) -> str:
     wide = max(map(len, rows), default=0)
-    said = {True: "pass", False: "FAIL"}
-    lines = [f"{'row':<{wide}}  without  with"]
+    lines = [f"{'row':<{wide}}  without    with"]
     for name, row in rows.items():
-        lines.append(f"{name:<{wide}}  {said[row.passes(False)]:<7}  {said[row.passes(True)]}" + (f"  called {', '.join(sorted(row.called))}" if row.called else ""))
+        lines.append(f"{name:<{wide}}  {row.says(False):<9}  {row.says(True)}" + (f"  called {', '.join(sorted(row.called))}" if row.called else ""))
     lines += ["", "Each tool, asked by the question in its cases:", *(f"  {tool}: {told}" for tool, told in own.items()), ""]
     lost = [name for name, row in rows.items() if row.lost]
-    return "\n".join([*lines, f"Lost: {', '.join(lost) or 'none'}", conclusion(rows)])
+    return "\n".join([*lines, f"Lost: {', '.join(lost) or 'none'}", conclusion(rows, own), contract.COMPARED.get(result(rows, own), "Result: no result")])
 
 
 def live_of(raw: str) -> tuple[dict[str, str], list[dict[str, Any]]]:
@@ -207,6 +237,9 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                     return _refuse("the runner lists other tools than those put live, or none. Look with site_tools.py status")
                 skipped = core.reported_rows(agent.app.settings)
                 found |= compared(asked, [row for row in batch if row.id not in skipped], tools.keys())
+                if any(row.unanswered for row in found.values()):
+                    own = own or dict.fromkeys(tools, "not asked")
+                    break
                 if not site:
                     has = {one["tool"]: one for one in questions}
                     own = {tool: chosen(asked, has[tool], tools.keys()) if tool in has else "not asked, for no case of it has a question" for tool in tools}
@@ -215,8 +248,11 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     except Exception as error:  # noqa: BLE001 — what is told is its class alone
         print(f"site tools: the comparison broke off ({type(error).__name__}), so there is no result", file=sys.stderr)
         return EXIT_PROBE_ERROR
+    except KeyboardInterrupt:
+        print("site tools: stopped, so there is no result", file=sys.stderr)
+        return 130
     print(page(found, own), file=stream)
-    return EXIT_FAILED if any(row.lost for row in found.values()) else EXIT_OK
+    return result(found, own)
 
 
 if __name__ == "__main__":

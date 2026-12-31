@@ -783,6 +783,7 @@ After the deploy it asks the rows of this pod's `TOOL_RESEARCH_TOOLS` that gate,
 twice more both ways, and most of the three count. Then each tool is asked the first `question` in its cases. Code: `eval/site_tool_qualification.py`.
 
 - **Lost:** the rows that pass without and fail with, by name, with the tools that were called there. Exit 1; the tools stay live. Narrow the description, or put the commit before it live again.
+- **No result** (exit 3) is neither good nor bad: the model gave no finished answer in a row three times (`no answer`, and the rest is not asked), it passes no row even without the tools, or the connection ended before the last line. Look at the model and run it again.
 - **A tool called in vain costs no row** when the model still makes the row's reads and answers right. Counts of calls are not compared there.
 - **NOT chosen**, or other arguments: the description does not say what the user's words say. It is no lost row.
 - Two calls to the model are never the same. One lost row out of many, with no tool called in it, may be chance: run it again.
