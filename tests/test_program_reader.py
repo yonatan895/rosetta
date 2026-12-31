@@ -1312,13 +1312,17 @@ def test_a_library_that_is_no_load_library_was_not_read(entry: str) -> None:
     assert not [name for name in config.refused_names._good if name.startswith(entry)] and not config.refused_names._charged
 
 
-def test_every_program_of_a_map_counts_for_the_one_who_asks(_in_this_process) -> None:
+@pytest.mark.parametrize(("further", "most", "said"), [(False, CALLER_MAX, "too many names were refused a short time ago"),
+                                                      (True, CALLER_MAX // 2, "not asked for: names were refused a short time ago, and nobody gave this one")])
+def test_every_program_of_a_map_counts_for_the_one_who_asks(further: bool, most: int, said: str, _in_this_process, monkeypatch) -> None:
+    """Of a map that a tool of the site made up, each name has half of the limit; its rows say in a word why a program was not read."""
     config = bridge.FTPConfig(host="h", user="u", password="p", program_reader=True, program_map=True, security_product_decides=("datasets",))
+    monkeypatch.setattr(server, "_meta", lambda _params: {server.CALLER_META: "a" * 64, server.FURTHER_META: further, server.ROWS_META: True})
     for number in range(6):  # the directory names a program that z/OS then refuses
-        name, held = f"QTSTB{number}", number >= CALLER_MAX
-        text, _, backend = _map({"QTSTA": _caller(name)}, config=config, caller="a" * 64, libraries=[OTHER],
-                                listings={OTHER: MemberListing("load", (MemberRow(name),), 1, 0, False)})
-        assert ("not followed: too many names were refused a short time ago" in text) is held and (f"{OTHER}({name})" in _read_of(backend)) is not held, text
+        name, held = f"QTSTB{number}", number >= most
+        text, result, backend = _map({"QTSTA": _caller(name)}, config=config, libraries=[OTHER], listings={OTHER: MemberListing("load", (MemberRow(name),), 1, 0, False)})
+        assert (f"not followed: {said}" in text) is held and (f"{OTHER}({name})" in _read_of(backend)) is not held, text
+        assert [(row["to"], row["why"]) for row in result["structuredContent"]["data"]["rows"]] == [(name, "not_asked" if held else "not_readable")]
 
 
 @pytest.mark.parametrize("asked", [

@@ -28,6 +28,7 @@ from rosetta.agent.prompt_frames import (
     observation_marker,
 )
 from rosetta.agent.source_result import (
+    MadeFor,
     Outcome,
     OutcomeText,
     Shortfall,
@@ -306,17 +307,18 @@ def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
 def _audit(
     request_id: str, route: str, tools: list[str], byte_count: int, degraded: str | None,
     *, targets: tuple[str, ...] = (), audit_tag: str | None = None,
-    step: int | None = None, source: str | None = None, system: str = "",
+    step: int | None = None, source: str | None = None, system: str = "", made_for: MadeFor | None = None,
 ) -> None:
     """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text. At a site
     with several z/OS systems also the `system`, which stands in each target too, and the connector where
-    several have it."""
+    several have it. Of a read for a tool of the site also that tool and its version, and `unnamed` where it brought nothing under a
+    name that the tool's program made up."""
     record: dict[str, Any] = {
         "request_id": request_id,
         "action": "live_fetch",
         "route": route,
         "tools": tools,
-        "targets": list(targets),
+        "targets": [one for one in targets if one],
         "bytes": byte_count,
         "degraded": degraded,
     }
@@ -328,19 +330,23 @@ def _audit(
         # A tool-research call (ADR-0017 D4): its step and source, closed values only.
         record["step"] = step
         record["source"] = source
+    if made_for is not None:
+        record["site_tool"] = made_for.tool
+        if made_for.target and not record["targets"]:
+            record["unnamed"] = True
     log.info(json.dumps(record))
 
 
 def audit_call(
     request_id: str, audit_tag: str, source: str, tool: str, *, step: int, degraded: str | None,
-    byte_count: int = 0, names: tuple[str, ...] = (),
+    byte_count: int = 0, names: tuple[str, ...] = (), made_for: MadeFor | None = None,
 ) -> None:
     """The audit record of one call of a tool-research turn that does not go to z/OS (ADR-0017 D4): step,
     source, tool, outcome, bytes and the tag, and of a Splunk search the name of its template (of a
     general one its form, source, fields and times). No query, argument or parameter value: a gateway
     keeps those in its own records under its rules. No row or text is ever recorded."""
     _audit(request_id, "live", [tool], byte_count, degraded, targets=names, audit_tag=audit_tag,
-           step=step, source=source)
+           step=step, source=source, made_for=made_for)
 
 
 # Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one
@@ -412,6 +418,8 @@ def _call_bridge(
         options["system"] = read.system
     if read.further:
         options["further"] = True
+    if read.made_for is not None:
+        options["rows"] = True
     return zowe_mcp.call_tool(read.tool, dict(read.sent), **options)
 
 
@@ -446,17 +454,17 @@ def fetch_live(
         _audit(request_id, route, [], 0, "no_target", audit_tag=audit_tag,
                step=step, source=source)
         return LiveResult(route=route, degraded="no_target")
-    system = plan[0].system
+    system, made_for = plan[0].system, plan[0].made_for
     if settings.zowe_mcp_dry_run:
         _audit(request_id, route, planned_names, 0, "dry_run", targets=targets, audit_tag=audit_tag,
-               step=step, source=source, system=system)
+               step=step, source=source, system=system, made_for=made_for)
         return LiveResult(
             route=route, degraded="dry_run", tools_used=tuple(planned_names), targets=targets
         )
     if zowe_mcp is None:
         _audit(request_id, route, planned_names, 0, "not_configured",
                targets=targets, audit_tag=audit_tag,
-               step=step, source=source, system=system)
+               step=step, source=source, system=system, made_for=made_for)
         return LiveResult(
             route=route, degraded="not_configured", tools_used=tuple(planned_names),
             targets=targets,
@@ -495,6 +503,8 @@ def fetch_live(
             used.append(name)
             facts = result.get("structuredContent")
             stated_facts = facts if isinstance(facts, dict) else {}
+            if made_for is not None:
+                made_for.brought = stated_facts
             held_back = held_back or bool(stated_facts.get("truncated"))
             for item in result.get("content", []):
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
@@ -512,8 +522,11 @@ def fetch_live(
         )
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
-    _audit(request_id, route, used, byte_count, degraded, targets=targets, audit_tag=audit_tag,
-               step=step, source=source, system=system)
+    named = targets
+    if made_for is not None and made_for.target and degraded is None and made_for.found(plan[0]):
+        named = (made_for.target,)
+    _audit(request_id, route, used if made_for is None else planned_names, byte_count, degraded, targets=named, audit_tag=audit_tag,
+               step=step, source=source, system=system, made_for=made_for)
     return LiveResult(
         route=route,
         texts=tuple(texts),

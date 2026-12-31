@@ -102,6 +102,7 @@ class Read:
     on_system: bool = True  # it takes `system`
     most: int = READS_MAX  # of one call
     about: str = ""
+    later: tuple[str, ...] = ()  # columns and fields that came after the first release: a recorded read may lack them, a live one not
 
     @property
     def optional(self) -> tuple[str, ...]:
@@ -125,7 +126,7 @@ READS: Final[Mapping[str, Read]] = {
     "job_status": Read((), ("owner",), ("job_id", "job_name"), never_empty=True,
                        rows={"job_name": "text", "job_id": "text", "status": "text", "completion": "text"}),
     "jes_spool_read": Read(("job_id", "ddname"), lines=True, others={"gap": "whole?"}),
-    "splunk_search": Read(("template", "parameters"), rows=None),
+    "splunk_search": Read(("template", "parameters"), rows=None, on_system=False, about="A search that takes a system has it in its parameters."),
     "splunk_explore": Read(("form",), ("filters", "earliest", "latest", "rows", "show", "order", "by", "measure", "min_count", "every_minutes",
                                        "before", "after", "only", "at", "minutes"), ("source", "sources"), rows=None, empty_is_cut=True, on_system=False),
     "uss_read": Read(("path",), ("from_line",), rows={"number": "whole", "text": "text"}, others={"last": "whole", "code_page": "text"},
@@ -312,9 +313,15 @@ def _is(kind: str, value: object) -> bool:
     return {"text": isinstance(value, str), "whole": type(value) is int, "flag": type(value) is bool}[kind.rstrip("?")]
 
 
-def answer_problem(name: str, answer: object) -> str:
-    """What is wrong with the answer of a read, by the contract's table ("": nothing). A read that is not ok has no fields."""
+def _has(names: Iterable[str], wanted: Iterable[str], may_lack: Iterable[str]) -> bool:
+    return set(wanted) - set(may_lack) <= set(names) <= set(wanted)
+
+
+def answer_problem(name: str, answer: object, recorded: bool = False) -> str:
+    """What is wrong with the answer of a read, by the contract's table ("": nothing). A read that is not ok has no fields. One that is
+    `recorded` in a case may be older than some of its fields."""
     read = READS[name]
+    may_lack = read.later if recorded else ()
     if not isinstance(answer, dict) or type(answer.get("ok")) is not bool or type(answer.get("whole")) is not bool:
         return f"{name}: ok and whole are true or false"
     told = answer.get("told", "")
@@ -327,10 +334,10 @@ def answer_problem(name: str, answer: object) -> str:
         if answer.get("why") not in WHY or set(answer) != its:
             return f"{name}: a read that is not ok has why, one of {listed(WHY, 'or')}, and no fields"
         return ""
-    if answer.get("why") != "" or set(answer) != its | set(read.fields):
+    if answer.get("why") != "" or not _has(set(answer) - its, read.fields, may_lack):
         return f"{name}: a read that is ok has the fields {listed(read.fields)}"
     for key, kind in read.others.items():
-        if not _is(kind, answer[key]):
+        if key in answer and not _is(kind, answer[key]):
             return f"{name}: {key} is not as the contract has it"
     content = answer[read.content]
     if not isinstance(content, list):
@@ -347,7 +354,7 @@ def answer_problem(name: str, answer: object) -> str:
         elif read.rows is None:
             good = isinstance(row, dict) and all(isinstance(one, str) for pair in row.items() for one in pair)
         else:
-            good = isinstance(row, dict) and row.keys() == read.rows.keys() and all(_is(kind, row[key]) for key, kind in read.rows.items())
+            good = isinstance(row, dict) and _has(row, read.rows, may_lack) and all(_is(read.rows[key], value) for key, value in row.items())
         if not good:
             return (f"{name}: each of lines is a text" if read.lines else f"{name}: each of rows holds texts by column" if read.rows is None
                     else f"{name}: each of rows holds {listed(read.rows)}")
@@ -673,7 +680,7 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
     elif ok and entry["gives"].kind == "mapping" and any(key.text in ("ok", "why", "whole", "told") for key, _ in entry["gives"].pairs):
         told = told or "ok, why, whole and told stand beside gives, not in it"
     elif ok:
-        gives = form.fields(entry["gives"], "gives", read.fields)
+        gives = form.fields(entry["gives"], "gives", _not_later(read, read.fields), [name for name in read.later if name in read.fields])
         answer.update({key: form.value(gives[key], key, kind) for key, kind in read.others.items() if key in gives})
         if "whole" not in entry and answer.get("next") is not None:
             answer["whole"] = False
@@ -683,7 +690,7 @@ def _recorded(form: Form, node: Node, tool: Mapping[str, Any], reads: dict[str, 
     if told:
         form.say(node.line, told)
     elif len(form.problems) == before:
-        told = answer_problem(name, answer)
+        told = answer_problem(name, answer, recorded=True)
         key = key_of(name, given)
         if told or key in reads:
             form.say(node.line, told or "this read stands in the case twice. Keep one")
@@ -699,11 +706,15 @@ def _part(form: Form, node: Node, what: str) -> Any:
     return int(node.text) if node.plain and _WHOLE.fullmatch(node.text) else form.text(node, what)
 
 
+def _not_later(read: Read, names: Iterable[str]) -> tuple[str, ...]:
+    return tuple(name for name in names if name not in read.later)
+
+
 def _row(form: Form, node: Node, read: Read) -> dict[str, Any]:
     kinds = read.rows
     if kinds is None:
         return {key: form.text(value, key) for key, value in form.fields(node, "a row", (), free=True).items()}
-    return {key: form.value(value, key, kinds[key]) for key, value in form.fields(node, "a row", tuple(kinds)).items()}
+    return {key: form.value(value, key, kinds[key]) for key, value in form.fields(node, "a row", _not_later(read, kinds), [name for name in read.later if name in kinds]).items()}
 
 
 def read_files(files: Sequence[bytes], folder: str = "") -> dict[str, Any]:

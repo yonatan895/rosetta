@@ -493,7 +493,13 @@ def fair_blocks(
         conservative_tokens(read.cut_block(
             neutralize_frames(read.lead + Part((), len(split_lines(read.body))).text), len(read.body)))
         if read.cuttable else need for read, need in zip(reads, needs, strict=True)]
-    shares = fair_shares(needs, budget, floors)
+    # What a tool of the site computed has the room that the reads leave (ADR-0036).
+    computed = [read.source == "site" for read in reads]
+    shares = fair_shares([0 if theirs else need for need, theirs in zip(needs, computed, strict=True)],
+                         budget - sum(floor for floor, theirs in zip(floors, computed, strict=True) if theirs), floors)
+    if any(computed):
+        shares = [ours or theirs for ours, theirs in zip(shares, fair_shares(
+            [need if theirs else 0 for need, theirs in zip(needs, computed, strict=True)], budget - sum(shares), floors), strict=True)]
     names = [names_in(read.body) for read in reads]
     everywhere = Counter(name for held in names for name in held)
     blocks: list[tuple[str, int]] = []

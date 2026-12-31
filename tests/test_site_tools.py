@@ -6,6 +6,7 @@ offered. The other rows wait for the agent and the chart."""
 
 import base64
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -28,7 +29,7 @@ from rosetta.mcp import backend, program_map
 from rosetta.program_reader import asked
 from rosetta.program_reader.enterprise_cobol import views
 from rosetta.program_reader.java import asked as java
-from rosetta.site_tools import contract, runs, service
+from rosetta.site_tools import child, contract, runs, service
 from rosetta.tool_names import ALL_SOURCES
 from tests.site_tool_samples import ENDS, HOSTILE, HOSTILE_FORM, USEFUL, files
 
@@ -181,7 +182,7 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("cases", [{**CASE, "reads": [{**READ, "ok": False, "why": "limit"}]}], "cases.yaml line 1: a read that is not ok gives nothing."),
     ("cases", [{**CASE, "reads": [{**READ, "gives": {**READ["gives"], "whole": False}}]}], "cases.yaml line 1: ok, why, whole and told stand beside gives, not in it"),
     ("cases", [{**CASE, "reads": [FAILED]}], "cases.yaml line 1: dataset_lines: a read that is not ok has why, one of not_readable, "),
-])
+], ids=lambda one: one[:40] if isinstance(one, str) else None)
 def test_what_is_wrong_is_told_with_file_line_and_correction(part, value, told):
     said = _said(**{part: value})
     assert any(one.startswith(told) for one in said), said
@@ -209,6 +210,8 @@ def test_a_text_is_what_stands_there_and_an_empty_list_is_no_answer():
 MAPPED = {"program": "A", "library": "A.L", "how": "CALL", "name": "B", "to": "B", "to_library": "A.L", "certain": True, "why": ""}
 NO_ROW = "without a row is ok: false with why: not_readable"
 LATER = {
+    "splunk_search": ({"template": "t", "parameters": {"days": 3, "system": "SYS1"}}, {"rows": [{"code": "4"}]},
+                      {"system": ("SYS1", "splunk_search has no argument system: it takes template and parameters")}, ""),
     "uss_read": ({"path": "/var/log/web.log", "from_line": 5}, {"rows": [{"number": 5, "text": "a"}], "last": 5, "code_page": "IBM-1047"},
                  {"path": ("/var/../log", "path of uss_read is an absolute path of z/OS UNIX"), "from_line": (0, "from_line of uss_read is a whole number from 1")}, ""),
     "uss_list": ({"path": "/"}, {"rows": [{"name": "etc", "kind": "link", "size": None, "target": "/SYS/etc"}]},
@@ -354,9 +357,23 @@ def test_kinds_and_names_are_those_that_the_product_has():
     assert (contract._SEARCHES, contract._IN_PARTS) == (splunk_explore.FORMS, splunk_explore._INNER_KEYS)
     assert all(program_map._leads(views.Link(how)) for how in mapped["how"].split("|")[1:])
     assert set(contract.READS["uss_list"].rows["kind"].split("|")) == {*backend.FILE_KINDS.values(), "other"}
-    assert {name for name, read in contract.READS.items() if read.on_system} <= {name for name, its in ALL_SOURCES.items() if its in ("zos", "splunk")}
+    assert {name for name, read in contract.READS.items() if read.on_system} == {name for name in contract.READS if ALL_SOURCES[name] == "zos"}
     # So a description, which has no underscore, cannot name one of them.
     assert all("_" in name for name in ALL_SOURCES)
+
+
+def test_a_case_that_is_older_than_a_column_stays_valid_and_a_live_answer_has_every_column(monkeypatch):
+    read = contract.READS["dataset_lines"]
+    newer = dataclasses.replace(read, rows={**read.rows, "level": "whole"}, others={**read.others, "owner": "text"}, later=("level", "owner"))
+    old = {"rows": [{"number": 1, "text": "a", "hit": True}], "last": 1}
+    new = {"rows": [{**old["rows"][0], "level": 2}], "last": 1, "owner": "b"}
+    monkeypatch.setitem(contract.READS, "dataset_lines", newer)
+    assert [_said(cases=[{**CASE, "reads": [{**READ, "gives": gives}]}]) for gives in (old, new)] == [[], []]
+    assert "level is a whole number" in _said(cases=[{**CASE, "reads": [{**READ, "gives": {**new, "rows": [{**new["rows"][0], "level": "x"}]}}]}])[0]
+    live = [contract.answer_problem("dataset_lines", {"ok": True, "why": "", "whole": True, **gives}) for gives in (new, {**new, "rows": old["rows"]}, {**old, "rows": new["rows"]})]
+    assert live[0] == "" and "each of rows holds" in live[1] and "has the fields" in live[2]
+    with pytest.raises(child.WrongUse, match="before the contract had owner. Record it again"):
+        child.Answer(child.Reads(["dataset_lines"], {}, NOW), "dataset_lines", READ["arguments"], {"ok": True, "why": "", "whole": True, **old}).owner  # noqa: B018
 
 
 # ---- the runner

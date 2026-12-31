@@ -47,7 +47,9 @@ PROGRAM_TOOL = "zos_program_text"
 JAVA_TOOL = "zos_java_text"
 # The call map (ADR-0033): a second key adds it beside the program reader.
 MAP_TOOL = "zos_program_map"
-ALL_SOURCES: Mapping[str, str] = MappingProxyType({**SOURCES, PROGRAM_TOOL: "zos", JAVA_TOOL: "zos", MAP_TOOL: "zos"})
+# The one name for every tool that a site made itself (ADR-0036), which has no source of its own: each of its reads is one of the others.
+SITE_TOOL = "site_tool"
+ALL_SOURCES: Mapping[str, str] = MappingProxyType({**SOURCES, PROGRAM_TOOL: "zos", JAVA_TOOL: "zos", MAP_TOOL: "zos", SITE_TOOL: "site"})
 
 
 def of(source: str) -> tuple[str, ...]:

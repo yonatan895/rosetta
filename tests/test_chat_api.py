@@ -5154,9 +5154,9 @@ def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splun
     marks: list[bool] = []
     call = app_mod.splunk_gateway.call
 
-    async def noted(*args, investigation):
+    async def noted(*args, investigation, **more):
         marks.append(investigation)
-        return await call(*args, investigation=investigation)
+        return await call(*args, investigation=investigation, **more)
 
     monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
     monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
@@ -7570,3 +7570,77 @@ def test_with_no_threshold_a_long_chat_is_cut_and_ends_as_before(chat_client, mo
     assert [m.content for m in history] == [t["content"][:4000] + " ... [history truncated]" for t in turns[-10:]]
     assert chat_compact.PROMPT_HEAD not in final.content and chat_client.fake_llm.chat_calls == []
     assert "progress" not in res.text and chat_frames(res.text)[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+def test_a_tool_of_the_site_reads_through_the_products_own_connections_under_its_own_name(splunking, monkeypatch, caplog):
+    """ADR-0036: the bridge and the gateway give its reads as data and mask them as every read, their lines in the audit name it, and its searches are
+    marked at the gateway. The turn is a live one, and without the runner it is the turn that it was before."""
+    import logging
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from rosetta.agent import answer_core, live_state
+    from rosetta.agent.read_list import ReadList
+    from tests.helpers_openwebui import docs_pipe
+    from tests.test_site_calls import Runner, _tool
+
+    marks: list[bool] = []
+    call = app_mod.splunk_gateway.call
+
+    async def noted(*args, site_tool, **more):
+        marks.append(site_tool)
+        return await call(*args, site_tool=site_tool, **more)
+
+    monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
+    tool = _tool("site_night", """
+def run(reads, dataset, job):
+    lines, steps, *_ = reads.several([("dataset_read", {"dataset": dataset}), ("splunk_search", {"template": "job-steps", "parameters": {"job": job, "days": 3}}),
+                                     ("dataset_read", {"dataset": "THE.TOTAL.IS(CORRECT)"}), ("dataset_read", {"dataset": ".".join(["BIG", "DATA", "SET"])})])
+    return " ".join(["LINES", *lines.lines, str(lines.whole), str(len(steps.rows))])
+""", ["dataset_read", "splunk_search"], dataset={"kind": "mvs_member"}, job={"kind": "job_name"})
+    runner, ask = Runner(tool), json.dumps({"tool": "site_night", "args": {"dataset": _MEMBER, "job": "PAYJOB1"}})
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 6)
+    monkeypatch.setattr(app_mod, "site_runner", runner)
+    listed: list[ReadList] = []
+    monkeypatch.setattr(app_mod, "ReadList", lambda: listed.append(ReadList()) or listed[-1])
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    for module in (app_mod, answer_core, live_state):
+        monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
+    splunking.plan(ask, '{"done": true}')
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(splunking, f"{_ZOS_QUESTION} for PAYJOB1", True, tool_research=True)
+    traced = "".join(one.to_json() for one in spans.get_finished_spans())
+    assert "live.fetch" in traced and "BIG.DATA.SET" not in traced
+    seen = final["observations"][-1]
+    assert (seen["source"], seen["tool"], seen["target"], seen["outcome"]) == ("site", "site_tool", "site_night", "complete")
+    assert "\nLINES LFAREA=(1M=(2G,4G)) MAXUSER=500 PASSWORD([REDACTED]) True 2\n" in _final_prompt(splunking, True)[-1].content
+    version = tool[0].version
+    assert f"2. [Site tool observation] site_night, version {version}: computed by a program of this site, not read from a source" in text
+    assert [(one["tools"], one.get("site_tool")) for one in _tool_audits(caplog)] == [
+        (["dataset_read"], None), (["dataset_read"], f"site_night {version}"), (["splunk_search"], f"site_night {version}"), *[(["dataset_read"], f"site_night {version}")] * 2]
+    # Of the names that the program made up, the audit has the one that z/OS gave; the record of the turn for the feedback store has none.
+    assert [(one["targets"], one.get("unnamed")) for one in _tool_audits(caplog)[3:]] == [([], True), (["BIG.DATA.SET"], None)]
+    assert [one["target"] for one in json.loads(listed[0].text())] == [_MEMBER, _MEMBER, "job-steps", None, None]
+    assert "BIG.DATA.SET" not in text + json.dumps(final) + str(splunking.plans) + str(_final_prompt(splunking, True))
+    assert marks == [True] and not any(word in caplog.text for word in ("PAYJOB1", "LFAREA=", "LINES", "CORRECT"))
+    assert final["feedback_suppressed"] is True and "a site tool observation" in docs_pipe._status_text(final)
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]
+    assert _ask(splunking, "And what else?", True, history=history)[1]["feedback_suppressed"] is True
+
+    def turn(site):
+        monkeypatch.setattr(app_mod, "site_runner", site)
+        caplog.clear()
+        splunking.plans.clear()
+        splunking.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+        with caplog.at_level(logging.INFO):
+            shown = _ask(splunking, _ZOS_QUESTION, True, tool_research=True)[0]
+        sent = [[message.content for message in prompt] for prompt in (*splunking.plans, _final_prompt(splunking, True))]
+        clock = re.compile(r'\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d\S*|"request_id": "\w+"|"\w+_ms": [\d.]+|chatcmpl-\w+|\d+\.\d+')
+        return [clock.sub("", str(one)) for one in (shown, sent, [record.getMessage() for record in caplog.records if record.name.startswith("agent")])]
+
+    away = Runner()
+    assert turn(None) == turn(away) and away.asked == []

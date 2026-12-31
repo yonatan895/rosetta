@@ -110,8 +110,18 @@ def investigation_from_scope(scope: MutableMapping[str, Any]) -> bool:
     return scope.get(INVESTIGATION_SCOPE_KEY) is True
 
 
+# Its mark on a search for a tool that the site made (ADR-0036). It too can only lower what the call may take.
+SITE_TOOL_HEADER: Final = b"x-rag-site-tool"
+SITE_TOOL_SCOPE_KEY: Final = "tool_auth.site_tool"
+
+
+def site_tool_from_scope(scope: MutableMapping[str, Any]) -> bool:
+    """Whether `AgentCallerMiddleware` read that mark on this request."""
+    return scope.get(SITE_TOOL_SCOPE_KEY) is True
+
+
 # What only the agent says about a call: read here and forwarded to no app as a header.
-_AGENT_HEADERS: Final = frozenset({AUDIT_TAG_HEADER, TIME_LEFT_HEADER, INVESTIGATION_HEADER})
+_AGENT_HEADERS: Final = frozenset({AUDIT_TAG_HEADER, TIME_LEFT_HEADER, INVESTIGATION_HEADER, SITE_TOOL_HEADER})
 
 
 class AgentCallerMiddleware:
@@ -120,8 +130,8 @@ class AgentCallerMiddleware:
     refused here, whatever else it says about itself. An audit tag (`X-Rag-Audit-Tag`, 64 lower-case
     hex) must be exactly one well-formed value, else the request is refused too; the app reads it from
     the scope to attribute the call and refuses a tool call without one. The time the agent still
-    waits (`X-Rag-Time-Left-Ms`) and its mark on a search of an investigation
-    (`X-Rag-Investigation`) go to the scope too. None of these headers and no `X-OpenWebUI-*` header
+    waits (`X-Rag-Time-Left-Ms`) and its marks on a search of an investigation
+    (`X-Rag-Investigation`) and for a tool of the site (`X-Rag-Site-Tool`) go to the scope too. None of these headers and no `X-OpenWebUI-*` header
     reaches the app. `exempt_paths` skip the check and get no Principal."""
 
     def __init__(
@@ -183,6 +193,7 @@ class AgentCallerMiddleware:
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
              AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None,
              TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None,
-             INVESTIGATION_SCOPE_KEY: any(name.lower() == INVESTIGATION_HEADER for name, _ in headers)},
+             INVESTIGATION_SCOPE_KEY: any(name.lower() == INVESTIGATION_HEADER for name, _ in headers),
+             SITE_TOOL_SCOPE_KEY: any(name.lower() == SITE_TOOL_HEADER for name, _ in headers)},
             receive, send,
         )

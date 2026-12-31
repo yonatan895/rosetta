@@ -37,6 +37,8 @@ async def read(gateway: GitLabGateway | None, asked: SourceRead, tag: str, timeo
         result = await gateway.call(asked.tool, asked.sent, tag, timeout_s)
     except GatewayCallError as exc:
         return kind.failed(asked, exc.code, utc_now())
+    if asked.made_for is not None:
+        asked.made_for.brought = result
     seen = observation_from_result(asked, result, max_chars=max_chars)
     if isinstance(seen, GitLabRows) and seen.following is not None and gitlab_request(
             asked.tool, {**asked.sent, "start": seen.following}, None, schemas) is None:

@@ -202,18 +202,19 @@ class HttpZoweMCP:
 
     def call_tool(
         self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
-        *, caller: str | None = None, system: str | None = None, further: bool = False,
+        *, caller: str | None = None, system: str | None = None, further: bool = False, rows: bool = False,
     ) -> dict:
         """One allowlisted tool call; isError and transport failures raise ZoweMCPError.
         `timeout_s` can only shorten the configured timeout. `caller` is the audit tag the
         bridge counts refused names by, sent only while it has no list of names of its own;
         `system` the one the call is for, which the bridge refuses when it does not speak for it;
-        `further` marks a look that nobody asked for there."""
+        `further` marks a look that nobody asked for there; `rows` asks for what was read as data
+        too, as `data` of the structured content."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         params: dict[str, object] = {"name": name, "arguments": arguments}
         meta: dict[str, object] = {key: value for key, value in (
-            ("rosetta/audit-tag", caller), ("rosetta/system", system), ("rosetta/further", further)) if value}
+            ("rosetta/audit-tag", caller), ("rosetta/system", system), ("rosetta/further", further), ("rosetta/rows", rows)) if value}
         # A request for C is worked on by the decompiler behind the connector, which is told how long somebody waits.
         longer = wait_s(arguments) if name == PROGRAM_TOOL else 0.0
         if longer:
@@ -279,7 +280,7 @@ class SystemsZoweMCP:
 
     def call_tool(
         self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
-        *, caller: str | None = None, system: str | None = None, further: bool = False,
+        *, caller: str | None = None, system: str | None = None, further: bool = False, rows: bool = False,
     ) -> dict:
         connector = self._systems.connector_of(system or "")
         if connector is None:
@@ -293,7 +294,7 @@ class SystemsZoweMCP:
         outcome = "upstream_error"
         try:
             result = self._clients[connector.id].call_tool(
-                name, arguments, timeout_s, caller=caller, system=bare(system or ""), further=further)
+                name, arguments, timeout_s, caller=caller, system=bare(system or ""), further=further, rows=rows)
             outcome = "complete"
             return result
         except ZoweMCPError as exc:

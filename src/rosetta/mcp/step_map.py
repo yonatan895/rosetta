@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from rosetta.agent import member_references as jcl
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, read_rows
 from rosetta.mcp.backend import MemberRow, ZosBackend
 from rosetta.mcp.job_steps import NO_LIBRARY, Ran, steps_of
 from rosetta.mcp.program_map import (
@@ -32,6 +32,8 @@ from rosetta.mcp.program_map import (
     as_alias,
     call,
     charted,
+    give_rows,
+    row,
 )
 from rosetta.program_reader import asked as request
 from rosetta.program_reader import chart, links
@@ -347,6 +349,8 @@ class Reading:
     defined: list[str] = field(default_factory=list)  # procedures of a member without a step
     sketch: chart.Sketch | None = None  # of the one step that is told, whose name is
     told: str = ""
+    rows: list[dict[str, Any]] = field(default_factory=list)  # what this step starts, as data
+    why: str = ""  # no one step is told, in a word of the contract (read_rows)
 
     def text(self, library: str, member: str) -> tuple[str, bool] | None:
         """The text of a member, and whether that is all of it."""
@@ -614,6 +618,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
             if name := run.program or run.exec:
                 sketch.arrow(begin, sketch.box(("gone", name, "", run.why), name, chart.NOT_FOLLOWED, kind="gone"), says, False)
             tree.rows.append((run.program or run.exec or "(no name)", "not followed", about))
+            reading.rows.append({**row("EXEC", run.program or run.exec, _Way(), False), "why": "not_searched" if run.program or run.exec else "no_name"})
             (gaps.short if run.unknown else gaps.left)(run.why, run.program or run.exec or run.how)
             continue
         unless: Mapping[str, str] = {}
@@ -629,6 +634,7 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
                     reading.in_doubt(way.unless, run.program)
                 label = run.program + (" ?" if found and way.unless else "")
                 call(sketch, begin, way, run.program, says, False)
+                reading.rows.append(row("EXEC", run.program, way, True))
                 if way.program is None:
                     tree.rows.append((label, f"{way.library}, not read" if way.library else "not found", about))
                     gaps.left(way.why if own or its or site.link else SYSTEMS, run.program)
@@ -652,8 +658,10 @@ def _of_step(reading: Reading, target: str, one: Ran) -> list[str]:
             sketch.arrow(begin, sketch.box(("exec", sought.library.name, run.exec), f"{kind} {run.exec}", chart.NOT_FOLLOWED, library=sought.library.name, kind="gone"), says, not unless)
             gaps.left(IN_EXEC, f"{sought.library.name}({run.exec})")
             reading.in_doubt(unless, run.exec)
+            reading.rows.append({**row("EXEC", run.exec, _Way(library=sought.library.name), not unless), "why": "exec"})
             continue
         tree.rows.append((f"{kind} {run.exec}", "not found", about))
+        reading.rows.append({**row("EXEC", run.exec, _Way(), False), "why": "not_searched" if unless else "not_found"})
         sketch.arrow(begin, sketch.box(("gone", run.exec, kind), f"{kind} {run.exec}", chart.NOT_FOUND, kind="gone"), says, not unless)
         searched = [library.name for library in execs if library.name not in sought.unless]
         whys = [NO_COMMAND if run.program else "", "" if execs else NO_EXECS.format(names=" or ".join(behind)), _missing(searched, unless, NO_EXEC)]
@@ -717,6 +725,7 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
                      "; ".join(f"{run.program or run.exec or run.why} ({run.how})" for run in runs if run.program != one.program.text and not run.odd)))
     if reading.defined:
         gaps.left(ONLY_DEFINED, *reading.defined)
+    reading.why = "not_one" if chosen else "not_readable"
     begin = "" if not step else MANY if chosen else NO_STEP if all_known else NO_STEP_SEEN
     steps = gaps.table(("Step", "Runs", "Starts"), rows, "the steps")
     return [begin.format(job=target, step=step) + STEPS.format(job=target), *steps, *(["", *facts] if (facts := _facts_of(reading.site)) else []), *gaps.told()]
@@ -724,6 +733,7 @@ def _told(reading: Reading, target: str, text: str, whole: bool, step: str) -> l
 
 def step_map(
     backend: ZosBackend, config: bridge.FTPConfig, args: Mapping[str, Any], caller: str | None, *, clock: Callable[[], float] = time.monotonic,
+    further: bool = False,
 ) -> dict[str, Any]:
     """The text of the map. An error only when the member that holds the JCL is not read; of all else it says why it is missing."""
     try:
@@ -732,13 +742,18 @@ def step_map(
         if wanted is None or member is None:
             raise bridge._InvalidParamsError("job takes the member that holds the JCL")
         target = bridge.canonical_dataset_name(dsn, member)
-        walk = _Walk(backend, config, (), caller, clock, own=wanted.site.sources, nowhere=nowhere(wanted.site.link), step=True)
+        walk = _Walk(backend, config, (), caller, clock, own=wanted.site.sources, nowhere=nowhere(wanted.site.link), step=True, further=further)
         got = walk.text_of(dsn, member)
         if isinstance(got, bridge.ToolError):
             return got
         reading = Reading(walk, wanted.site)
         text, room = "\n".join(_told(reading, target, *got, wanted.step)), bridge._spool_budget(config.max_bytes)[0] // 2
         whole = not (walk.cut or reading.gaps.cut) and len(text) <= room
+        if reading.why:
+            read_rows.give(lambda: {"why": reading.why})
+        else:
+            certain = reading.sketch is not None and reading.sketch.certain
+            give_rows(walk, not (walk.cut or reading.gaps.cut), [{**one, "certain": one["certain"] and certain} for one in reading.rows])
         if len(text) > room:
             text = text[:room - len(CUT) - 1]
             text = f"{text.rpartition('\n')[0] or text}\n{CUT}"

@@ -85,6 +85,7 @@ from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
 from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
 from rosetta.agent.reading_age import chat_readings
+from rosetta.agent.site_tool import SiteToolObservation
 from rosetta.agent.source_result import SourceRead, SourceResult
 from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tool_groups import NOT_PERMITTED_NOTICE
@@ -850,6 +851,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
     GitLabRows: {"tool": "search_code", "target": 'project=t/a text="PAY1"'},
+    SiteToolObservation: {"target": "site_night", "version": "1"},
     GitLabIssues: {"tool": "list_issues", "target": 'project=t/a text="PAY1"'},
     GitLabProjects: {"tool": "list_projects", "target": 'projects=permitted text="PAY1"'},
     GitLabIssue: {"tool": "get_issue", "target": "project=t/a issue=12"},

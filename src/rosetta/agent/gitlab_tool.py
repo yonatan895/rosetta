@@ -252,7 +252,7 @@ _CHANGE_OUTCOMES: Final[Mapping[str, OutcomeText]] = MappingProxyType({
 })
 # The gateway's line after a list that goes on (gateways/gitlab.py, pinned by test): the start of the
 # next rows. Any other line there says that more exist and names no start.
-_CONTINUED: Final = re.compile(r"\[gateway: [^\]]* not shown; call [a-z_]+ again with start=([0-9]{1,9}) and [^\]]*\]")
+CONTINUED: Final = re.compile(r"\[gateway: [^\]]* not shown; call [a-z_]+ again with start=([0-9]{1,9}) and [^\]]*\]")
 # A text in a row may take this part of the list's room, so that one long match cannot fill it; and the
 # characters a prompt that numbers its lines puts before a row (`agent/read_parts.py`).
 _TEXT_PART: Final = 6
@@ -999,7 +999,7 @@ def _comments(read: SourceRead, result: Mapping[str, Any], acquired: str) -> Git
         used, cut = used + size, cut or short
     hint = after.partition("\n")[2]
     more = following is not None or bool(hint)
-    if following is None and (match := _CONTINUED.fullmatch(hint)):
+    if following is None and (match := CONTINUED.fullmatch(hint)):
         following = int(match[1])
     text, short = _issue_text("\n".join(blocks), False) if blocks else (
         f"No {kind._NOUN} {'in this part' if more else 'here'}." + (
@@ -1075,7 +1075,7 @@ def _listed(read: SourceRead, result: Mapping[str, Any], max_chars: int, acquire
     following: int | None = None
     if seen < len(given):
         following = starts[seen]
-    elif match := _CONTINUED.fullmatch(hint):
+    elif match := CONTINUED.fullmatch(hint):
         following = int(match[1])
     rows = kind(read.tool, read.key, "truncated" if more or cut else "complete", "row_cap" if more else "cut" if cut else None,
                 acquired, "\n".join(lines), rows=len(lines), following=following, held_back=unread,

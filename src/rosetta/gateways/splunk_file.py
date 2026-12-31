@@ -530,7 +530,7 @@ AGENT_PARAM_DESCRIPTION_MAX: Final = 120
 AGENT_MAX_LAG_S: Final = 7 * 86400
 # Printable ASCII without a backtick, an angle bracket or a square bracket.
 _AGENT_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
-_FRAME_LINE_RE: Final = re.compile(r"(?:begin|end)untrusted(?:z/os|splunk|gitlab)observation")
+_FRAME_LINE_RE: Final = re.compile(r"(?:begin|end)untrusted(?:z/os|splunk|gitlab|sitetool)observation")
 # The rows' cap line after a result as long as its row cap (the SMF tools' and a site template's).
 ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
 # What a counting template's result cannot show: a filter over a field Splunk does not index, an

@@ -22,6 +22,26 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.zos_names import bare, on_system
 
+DATA: Final = "data"  # of the connector's `structuredContent` (mcp/read_rows.py)
+
+
+@dataclass(slots=True, eq=False)
+class MadeFor:
+    """For which tool of the site a read is made (ADR-0036): its name and version go into the audit, and what the read brought comes
+    back as its source answered, since such a tool gets data and not the text that a prompt shows. `target` is the full name of a z/OS
+    read where `shown` leaves out what the tool's program made up: for the audit alone, once z/OS has shown that it is there."""
+
+    tool: str  # with its version
+    brought: Mapping[str, Any] | None = None
+    target: str = ""
+
+    def found(self, asked: SourceRead) -> bool:
+        """Whether the answer shows that what was asked for exists. A text can also say that nothing was read, or that no name fits."""
+        data = (self.brought or {}).get(DATA)
+        if not isinstance(data, Mapping):
+            return True
+        return "why" not in data and (bool(data.get("rows")) or not (asked.tool in ("dataset_list", "job_status") or "prefix" in asked.sent))
+
 
 @dataclass(frozen=True, slots=True)
 class SourceRead:
@@ -29,8 +49,9 @@ class SourceRead:
     takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
     arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
     where that is nothing. `system` is the z/OS system it goes to, at a site with several, by its name in the
-    systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look that nobody asked for,
-    on another system (agent/elsewhere.py) or for a name that nobody gave (`answer_tools.name_given`), of which that connector is told."""
+    systems file (rosetta/zos_systems.py) once a connector gets it. `further` marks a look that nobody asked for, on another system
+    (agent/elsewhere.py) or for a name that nobody gave (`answer_tools.name_given`, and for a tool of the site `site_calls.stands`), of
+    which that connector is told. `made_for` is set on a read of a tool of the site."""
 
     tool: str
     key: str
@@ -38,6 +59,7 @@ class SourceRead:
     shown: str = field(default="", compare=False)
     system: str = field(default="", compare=False)
     further: bool = field(default=False, compare=False)
+    made_for: MadeFor | None = field(default=None, compare=False)
 
     def on(self, system: str) -> SourceRead:
         """This request of a z/OS tool on a system, which its key and its name then carry, without an account."""

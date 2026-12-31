@@ -25,7 +25,7 @@ from opentelemetry import trace
 
 from rosetta import call_parts, zos_files, zos_lines
 from rosetta import tracing as tracing_mod
-from rosetta.mcp import bridge, program_c, program_text
+from rosetta.mcp import bridge, program_c, program_text, read_rows
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
@@ -64,6 +64,8 @@ SYSTEM_META = "rosetta/system"
 WITHIN_META = "rosetta/within-s"
 # And the one that marks a look on this system that nobody asked for (`refused_names.RefusedNames.ask`).
 FURTHER_META = "rosetta/further"
+# And the one that asks for what was read as data beside the text (`read_rows`).
+ROWS_META = "rosetta/rows"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -199,7 +201,7 @@ def _run_tool(
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
     under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
     the product refuses every call without a caller, and so does zos_java_text, whose paths no list names. A `further`
-    call is one that nobody asked for on this system: it gets half of those limits. A bridge that speaks for named systems
+    call is one that nobody asked for on this system: it gets half of those limits, a call map with each of its names. A bridge that speaks for named systems
     (`config.systems`) refuses a call for any other one, and a bridge without names a call that names
     one, before a session is opened: a call sent to the wrong connector reads nothing."""
     if name not in config.enabled_tools:
@@ -218,7 +220,7 @@ def _run_tool(
         return policy_error
     asked = bridge.asked_name(name, parsed_args, config)
     if name == MAP_TOOL:  # it sends each of its names through the caller's limits itself
-        parsed_args = {"asked": parsed_args, "caller": caller}
+        parsed_args = {"asked": parsed_args, "caller": caller, "further": further}
     send = functools.partial(
         _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
     )
@@ -367,7 +369,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
     if name == USS_LIST:
         return uss_list(backend, config, parsed_args["path"])
     if name == MAP_TOOL:
-        return (step_map if "job" in parsed_args["asked"] else program_map)(backend, config, parsed_args["asked"], parsed_args["caller"])
+        return (step_map if "job" in parsed_args["asked"] else program_map)(
+            backend, config, parsed_args["asked"], parsed_args["caller"], further=parsed_args["further"])
     raise KeyError(name)
 
 
@@ -675,7 +678,7 @@ def handle_request(
             attributes={"mcp.tool": tool_name},
         ) as span:
             try:
-                with call_parts.measured(parts):
+                with call_parts.measured(parts), read_rows.asked(_meta(params).get(ROWS_META) is True) as found:
                     result = _run_tool(
                         tool_name, arguments, config, connect, breaker=breaker,
                         session_call=session_call, deadline=deadline, caller=_caller(params),
@@ -683,7 +686,7 @@ def handle_request(
                     )
                     if isinstance(result, bridge.ToolError) and result.code == bridge.LOGON_FAILED:
                         program_text.KEPT.clear()
-                    result = bridge.in_words_of(config, result)
+                    result = read_rows.beside(bridge.in_words_of(config, result), found)
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
             span.set_attributes(

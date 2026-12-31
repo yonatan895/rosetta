@@ -20,6 +20,8 @@ CONNECT_TIMEOUT_S: Final = 5.0
 TIME_LEFT_HEADER: Final = "X-Rag-Time-Left-Ms"
 # A search of an investigation: the Splunk gateway leaves one place free beside it (ADR-0015 D10).
 INVESTIGATION_HEADER: Final = "X-Rag-Investigation"
+# A search for a tool that the site made: such calls have half of the further searches (ADR-0036).
+SITE_TOOL_HEADER: Final = "X-Rag-Site-Tool"
 
 
 class GatewayCallError(Exception):
@@ -48,7 +50,7 @@ class GatewayClient:
 
     async def _rpc(
         self, method: str, params: Mapping[str, Any], tag: str | None, timeout_s: float,
-        investigation: bool = False,
+        investigation: bool = False, site_tool: bool = False,
     ) -> Any:
         self._ids += 1
         headers = {"Authorization": f"Bearer {self._secret}", "Accept": "application/json"}
@@ -57,6 +59,8 @@ class GatewayClient:
             headers[TIME_LEFT_HEADER] = str(max(1, int(timeout_s * 1000)))
         if investigation:
             headers[INVESTIGATION_HEADER] = "1"
+        if site_tool:
+            headers[SITE_TOOL_HEADER] = "1"
         payload = {"jsonrpc": "2.0", "id": self._ids, "method": method, "params": dict(params)}
         try:
             limits = httpx2.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
@@ -96,11 +100,12 @@ class GatewayClient:
 
     async def call(
         self, tool: str, arguments: Mapping[str, Any], tag: str, timeout_s: float, *, investigation: bool = False,
+        site_tool: bool = False,
     ) -> Mapping[str, Any]:
-        """One tool call; an `isError` answer raises its fixed gateway code. `investigation` marks
-        it as a call of one."""
+        """One tool call; an `isError` answer raises its fixed gateway code. `investigation` and
+        `site_tool` mark it as a call of one."""
         result = await self._rpc(
-            "tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s, investigation)
+            "tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s, investigation, site_tool)
         note_parts(result)
         if not isinstance(result, dict):
             raise GatewayCallError("upstream_error")

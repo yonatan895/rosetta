@@ -119,7 +119,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
     "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
-    "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
+    "tool_research_gitlab_secret", "site_tools_url", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "goals_url", "goals_token", "goals_store_path", "goals_search_url", "goals_keep_reads", "goals_model", "llm_goal_window_tokens", "llm_goal_compact_at_tokens", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
     "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
     # Whose key pays for a turn's model calls: the same model answers, or the turn is refused.
@@ -154,6 +154,10 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
 })
 
 
+# Addresses that say by being set whether answers have a source: that one is set counts, and not which.
+SET_OR_NOT: Final[frozenset[str]] = frozenset({"site_tools_url"})
+
+
 def unclassed_settings(names: Iterable[str]) -> list[str]:
     """The names in neither set: each needs a decision. No name is classed by its form."""
     return sorted(set(names) - ANSWER_SETTINGS - OTHER_SETTINGS)
@@ -164,6 +168,7 @@ def answer_settings_digest(settings: Settings) -> str:
     release that changes a default or adds a counted Setting gives a new digest too. A changed limit
     of limits.yaml that is no Setting counts as well; without one the digest is of the Settings alone."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    values |= {name: True for name in SET_OR_NOT if getattr(settings, name)}
     values |= {name: value for name, value in limits.changed("agent", os.environ).items()
                if limits.BY_NAME[name].env["agent"].lower() not in Settings.model_fields}
     # One request form has one digest, however the deployment spells its JSON.
@@ -177,4 +182,4 @@ def answer_settings_away_from_default(settings: Settings) -> list[str]:
     """The entries of `Settings.away_from_default` that enter the digest, in its form: a text
     is named without its value."""
     return [entry for entry in settings.away_from_default()
-            if entry.partition("=")[0].lower() in ANSWER_SETTINGS]
+            if entry.partition("=")[0].lower() in ANSWER_SETTINGS | SET_OR_NOT]

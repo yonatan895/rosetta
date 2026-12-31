@@ -156,7 +156,7 @@ def test_output_is_deterministic_and_private(export_file, tmp_path):
 def test_vocabularies_match_their_owners():
     assert set(report.VERIFICATION_STATES) == set(AGENT_STATES)
     assert set(REASONING_EFFORTS) == {"low", "medium", "high", "xhigh"}
-    assert set(report.READ_SOURCES) == set(LIVE_SOURCES)
+    assert set(report.READ_SOURCES) == {*LIVE_SOURCES, "site"}  # a tool that the site made reads through those
     assert set(report.READ_OUTCOMES) == set(get_args(Outcome.__value__))
 
 

@@ -56,7 +56,7 @@ VERIFICATION_STATES = ("insufficient_evidence", "unverified_draft", "generation_
 QUERY_KINDS = ("identifier", "nl")
 COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
-READ_SOURCES = ("zos", "splunk", "gitlab")
+READ_SOURCES = ("zos", "splunk", "gitlab", "site")
 READ_OUTCOMES = ("complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target")
 # Identity labels: 6-40 lowercase hex, and the id a model has in the operator's models file; served
 # model names are deliberately not reported.

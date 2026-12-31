@@ -655,11 +655,11 @@ class _Troubled:
                 return await answer if asyncio.iscoroutine(answer) else answer
         return await self.fake.handler(request)
 
-    async def search(self) -> tuple[str, float]:
+    async def search(self, **marks: str) -> tuple[str, float]:
         """The outcome of one search and when it came."""
         transport = httpx2.ASGITransport(app=self.gateway.app)  # type: ignore[arg-type]
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
-            reply = await client.post("/mcp", headers=_AGENT,
+            reply = await client.post("/mcp", headers={**_AGENT, **marks},
                                       content=json.dumps(_call("errors_by_host", host="h")).encode())
         result = reply.json()["result"]
         return (_error(result)["code"] if result["isError"] else "ok"), asyncio.get_running_loop().time()
@@ -730,6 +730,23 @@ def test_ten_searches_at_once_all_end_in_their_time_and_ask_a_troubled_splunk_li
     assert all(at <= 60.0 for _, at in ended) and splunk_side.fake.peak <= 3
     assert len(splunk_side.asked) <= min(asks, 10 + common.AGAIN_PER_MINUTE)
     assert (sum(outcome == "ok" for outcome, _ in ended) >= 5) == (until < 60)
+
+
+def test_the_tools_of_a_site_have_half_of_the_further_searches_and_leave_the_rest(tmp_path: Path):
+    """On a Splunk that stays full. The mark is the one that the agent's own client sends."""
+    from rosetta.agent.gateway_client import SITE_TOOL_HEADER
+
+    splunk_side = _Troubled(tmp_path, lambda n, _: _is_error(_FULL), rate_per_minute=100, rate_per_minute_total=100)
+
+    async def further(**marks: str) -> int:
+        before = len(splunk_side.asked)
+        await asyncio.gather(*(splunk_side.search(**marks) for _ in range(12)))
+        return len(splunk_side.asked) - before - 12
+
+    async def both() -> tuple[int, int]:
+        return await further(**{SITE_TOOL_HEADER: "1"}), await further()
+
+    assert run_virtual(both()) == (common.AGAIN_PER_MINUTE // 2, common.AGAIN_PER_MINUTE // 2)
 
 
 @pytest.mark.parametrize(("retry_after", "outcome"), [("7", "ok"), ("55", "upstream_unavailable")])

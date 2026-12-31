@@ -73,7 +73,9 @@ EXCERPT_CLOSE: Final = "</retrieved-excerpt>"
 EXCERPTS_DATA: Final = "EXCERPTS_DATA"
 # What a site with several z/OS systems says of some names there (rosetta/zos_systems.py).
 SITE_HINTS_DATA: Final = "SITE_HINTS_DATA"
-DATA_FRAMES: Final = (EXCERPTS_DATA, SITE_HINTS_DATA)
+# The tools that a site made itself, in its own words (ADR-0036; agent/site_tool.py).
+SITE_TOOLS_DATA: Final = "SITE_TOOLS_DATA"
+DATA_FRAMES: Final = (EXCERPTS_DATA, SITE_HINTS_DATA, SITE_TOOLS_DATA)
 
 # The observation frames, one per site source: the name its delimiters spell, and the marker that
 # opens each line its source writes about a read in an answer (the read notice, the ledger line).
@@ -82,8 +84,10 @@ DATA_FRAMES: Final = (EXCERPTS_DATA, SITE_HINTS_DATA)
 ZOS: Final = "Z/OS"
 SPLUNK: Final = "SPLUNK"
 GITLAB: Final = "GITLAB"
+SITE_TOOL: Final = "SITE TOOL"  # what a tool of the site computed, which is no source
 OBSERVATION_MARKERS: Final[Mapping[str, str]] = MappingProxyType({
-    ZOS: "[z/OS observation]", SPLUNK: "[Splunk observation]", GITLAB: "[GitLab observation]"})
+    ZOS: "[z/OS observation]", SPLUNK: "[Splunk observation]", GITLAB: "[GitLab observation]",
+    SITE_TOOL: "[Site tool observation]"})
 OBSERVATION_FRAMES: Final = tuple(OBSERVATION_MARKERS)
 
 # The state of play's chat frame (agent/state_of_play.py; its bytes are approved as written):
@@ -191,7 +195,7 @@ def _words(*words: str) -> str:
 _OBSERVATION_WORDS: Final = re.compile(_words(
     f"(?:{_spelled('BEGIN')}|{_spelled('END')})",
     _spelled("UNTRUSTED"),
-    "(?:" + "|".join(_spelled(source) for source in OBSERVATION_FRAMES) + ")",
+    "(?:" + "|".join(_words(*map(_spelled, source.split())) for source in OBSERVATION_FRAMES) + ")",
     _spelled("OBSERVATION"),
 ))
 _DATA_WORDS: Final = re.compile(
