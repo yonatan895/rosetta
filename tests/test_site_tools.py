@@ -182,7 +182,7 @@ def test_a_tool_as_the_contract_has_it_has_no_problem():
     ("cases", [{**CASE, "reads": [{**READ, "ok": False, "why": "limit"}]}], "cases.yaml line 1: a read that is not ok gives nothing."),
     ("cases", [{**CASE, "reads": [{**READ, "gives": {**READ["gives"], "whole": False}}]}], "cases.yaml line 1: ok, why, whole and told stand beside gives, not in it"),
     ("cases", [{**CASE, "reads": [FAILED]}], "cases.yaml line 1: dataset_lines: a read that is not ok has why, one of not_readable, "),
-])
+], ids=lambda one: one[:40] if isinstance(one, str) else None)
 def test_what_is_wrong_is_told_with_file_line_and_correction(part, value, told):
     said = _said(**{part: value})
     assert any(one.startswith(told) for one in said), said
