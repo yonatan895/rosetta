@@ -953,13 +953,7 @@ def _site_tools_fit(keys: Keys) -> Iterator[str]:
             yield "SITE_TOOLS_MEMORY_REQUEST must not be above 1Gi, the pod's limit"
 
 
-def _authors_have_a_way_in(keys: Keys) -> Iterator[str]:
-    if keys.given("SITE_TOOL_AUTHOR_GROUPS") and not (keys["SITE_TOOLS_ENABLED"] and keys["OPENWEBUI_ENABLED"]):
-        yield ("SITE_TOOL_AUTHOR_GROUPS needs SITE_TOOLS_ENABLED=true and OPENWEBUI_ENABLED=true: a draft comes through Open WebUI "
-               "and runs where the site's tools run")
-
-
-SITE_TOOLS_CHECKS = (own_at("siteTools."), rule(_site_tools_fit), rule(_authors_have_a_way_in), _while_on("SITE_TOOLS_ENABLED", _site_tools_have_reads))
+SITE_TOOLS_CHECKS = (own_at("siteTools."), rule(_site_tools_fit), _while_on("SITE_TOOLS_ENABLED", _site_tools_have_reads))
 
 
 def site_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:

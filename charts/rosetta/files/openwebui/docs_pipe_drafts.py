@@ -1,4 +1,3 @@
-# ruff: noqa: F821
 # The chart appends this file to docs_pipe.py while the operator names the authors of site tools (docs/adr/0036-site-tools.md, "Try"),
 # so every other name here is docs_pipe.py's. Without authors it is in no ConfigMap.
 #
@@ -6,6 +5,25 @@
 # eight hours after the key was made; a browser's request goes the ordinary way with its bytes untouched. Whether a request came with a
 # key, and when that was made, only Open WebUI knows (docs/adr/0007-open-webui-docs-front-end.md V2, the recorded exception): when a
 # release of it does not say so any more, there is no draft and nothing else changes.
+
+# ruff: noqa: TC004
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # for the checkers alone, which read this file by itself
+    from charts.rosetta.files.openwebui.docs_pipe import (
+        ZOS_AUDIT_HEADER,
+        Any,
+        AsyncIterator,
+        Emitter,
+        Pipe,
+        _agent_client,
+        _audit_headers,
+        _group_headers,
+        _tool_research_headers,
+        httpx,
+        json,
+        time,
+    )
 
 DRAFT_PATH = "/v1/site-draft"
 DRAFT_COMMAND = "/try "

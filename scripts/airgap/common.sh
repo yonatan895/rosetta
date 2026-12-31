@@ -2277,8 +2277,12 @@ for name in ["docs_pipe.py", *sys.argv[2:]]:
 # Open WebUI as it is.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
-    # The chart's rosetta.docsPipe: with authors of site tools the file that takes their drafts follows the Pipe.
-    _pipe_sha=$(cat charts/rosetta/files/openwebui/docs_pipe.py ${SITE_TOOL_AUTHOR_GROUPS:+charts/rosetta/files/openwebui/docs_pipe_drafts.py} |
+    # As the chart mounts it: with authors of site tools the file for their drafts follows it (rosetta.docsPipe).
+    _pipe_drafts=""
+    [ "${SITE_TOOLS_ENABLED:-false}" != "true" ] || [ -z "${SITE_TOOL_AUTHOR_GROUPS:-}" ] ||
+        _pipe_drafts=charts/rosetta/files/openwebui/docs_pipe_drafts.py
+    # shellcheck disable=SC2086
+    _pipe_sha=$(cat charts/rosetta/files/openwebui/docs_pipe.py $_pipe_drafts |
         sha256sum | awk '{print $1}') ||
         die "cannot hash the repository docs Pipe"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
@@ -2291,7 +2295,7 @@ provision_openwebui_pipe() {
             *'"menu":{"'*) echo "==> Notice: the models file has a menu, so users see no model in the list until this step has run with an admin-api-key" ;;
         esac
         echo "==> Notice: docs Pipe NOT installed: Secret $OPENWEBUI_SECRET has no admin-api-key yet. Sign in once as an IdP admin (OPENWEBUI_OIDC_ADMIN_ROLES), create an API key, add it to the Secret as admin-api-key and re-run airgap:deploy (docs/deploy.md). Until then a first install offers no model, and an Open WebUI that already has a docs Pipe goes on answering with it.$_unsaved"
-        unset _pipe_sha _key_b64 _unsaved
+        unset _pipe_sha _pipe_drafts _key_b64 _unsaved
         return 0
     fi
     wait_openwebui_pipe_mount "$_pipe_sha"
@@ -2299,7 +2303,7 @@ provision_openwebui_pipe() {
         $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- \
             python3 /opt/rosetta/openwebui/provision_pipe.py "$_pipe_sha" ||
         die "docs Pipe was not installed into Open WebUI (see the installer refusal above); the front end has no verified model"
-    unset _pipe_sha _key_b64
+    unset _pipe_sha _pipe_drafts _key_b64
 }
 
 # Converge shared prompt templates (chat `/` commands, with goals on also those for tasks) via the

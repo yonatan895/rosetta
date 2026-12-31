@@ -621,12 +621,9 @@ true
 {{- end -}}
 
 {{/* "true" where people may try a draft of such a tool (docs/adr/0036-site-tools.md, "Try"): the operator named the groups of its
-     authors. The proxy's rule for API keys, the Pipe's door and the endpoint that a key may call all follow from this. */}}
+     authors, and there is a front end to send it to and a pod to run it. The proxy's rule for API keys, the Pipe's door and the endpoint that a key may call all follow from this. */}}
 {{- define "rosetta.siteToolAuthors" -}}
-{{- if dig "agent" "SITE_TOOL_AUTHOR_GROUPS" "" (.Values.tunables | default dict) -}}
-{{- if not (and (include "rosetta.siteTools" .) (include "rosetta.openwebuiEnabled" .)) -}}
-{{- fail "tunables.agent.SITE_TOOL_AUTHOR_GROUPS needs siteTools.enabled and openwebui.enabled: a draft comes through Open WebUI and runs where the site's tools run" -}}
-{{- end -}}
+{{- if and (dig "agent" "SITE_TOOL_AUTHOR_GROUPS" "" (.Values.tunables | default dict)) (include "rosetta.siteTools" .) (include "rosetta.openwebuiEnabled" .) -}}
 {{- if not (.Values.groupStatement | default dict).secretName -}}
 {{- fail "tunables.agent.SITE_TOOL_AUTHOR_GROUPS needs groupStatement.secretName: the agent takes a user's groups only when Open WebUI signs them" -}}
 {{- end -}}

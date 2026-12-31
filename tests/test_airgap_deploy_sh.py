@@ -2135,11 +2135,10 @@ def test_openwebui_pipe_mount_that_cannot_be_read_says_so_with_kubectl_s_error(t
 @pytest.mark.parametrize("authors", [False, True])
 def test_openwebui_pipe_mount_already_current_installs_without_waiting(tree, authors):
     """With authors of site tools the chart mounts the Pipe and the file for their drafts as one: both are waited for and installed."""
-    mount, named = _stale_mount(tree, stale_reads=0), ()
+    mount, named = _stale_mount(tree, stale_reads=1000), ()
+    pipe, drafts = (tree[0] / "charts/rosetta/files/openwebui" / name for name in ("docs_pipe.py", "docs_pipe_drafts.py"))
+    (tree[0] / "stale-mount/docs_pipe.py").write_text(pipe.read_text() + (drafts.read_text() if authors else ""))
     if authors:
-        drafts = tree[0] / "charts/rosetta/files/openwebui/docs_pipe_drafts.py"
-        with (tree[0] / "stale-mount/docs_pipe.py").open("a") as f:
-            f.write(drafts.read_text())
         named = (("SITE_TOOLS_ENABLED", "true"), ("TOOL_RESEARCH_ENABLED", "true"), ("TOOL_RESEARCH_TOOLS", "manuals_search"),
                  ("TOOL_RESEARCH_PIPE_SECRET", "tools-pipe"), ("TOOL_RESEARCH_AUDIT_SECRET", "tools-audit"), ("SITE_TOOL_AUTHOR_GROUPS", "team-a"))
     r = _owui_deploy(tree, *mount, *named, run=_pipe_step)
