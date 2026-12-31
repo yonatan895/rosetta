@@ -1404,12 +1404,13 @@ def _research_starts(keys: Keys) -> Iterator[str]:
     # REQUEST_DEADLINE_S is whole seconds below the ceiling, and TOOL_RESEARCH_DEADLINE_S ends at the same second. A sum
     # that reaches it fits under no deadline, so the refusal names the sum's keys instead.
     highest = ceiling - 1
+    of_preset = presets.origin("TOOL_RESEARCH_STAGE_BUDGET_S", keys.raw) or presets.origin("TOOL_RESEARCH_DEADLINE_S", keys.raw)
     if needed >= highest:
         yield ("TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_STAGE_BUDGET_S plus TOOL_RESEARCH_ANSWER_RESERVE_S "
                f"below {highest}: the agent refuses to start unless its stage budget ({stage:g} s) plus its "
                f"answer reserve ({reserve:g} s) is strictly below the operation deadline (ADR-0017 D2, D6), and "
                f"no deadline above {highest} can be set. Lower TOOL_RESEARCH_STAGE_BUDGET_S or "
-               "TOOL_RESEARCH_ANSWER_RESERVE_S, or set TOOL_RESEARCH_ENABLED=false")
+               "TOOL_RESEARCH_ANSWER_RESERVE_S, or set TOOL_RESEARCH_ENABLED=false" + of_preset)
     elif own_deadline > 0 and deadline <= 0:
         yield ("TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above 0: the agent refuses to start with the "
                "mode on and no request deadline, whatever TOOL_RESEARCH_DEADLINE_S is (ADR-0017 D2, D6). Set "
@@ -1418,7 +1419,7 @@ def _research_starts(keys: Keys) -> Iterator[str]:
         yield (f"TOOL_RESEARCH_ENABLED=true needs TOOL_RESEARCH_DEADLINE_S above {needed:g}: the agent refuses "
                f"to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "
                "strictly below the mode's own deadline (ADR-0017 D2, D6). Set TOOL_RESEARCH_DEADLINE_S, or set "
-               "TOOL_RESEARCH_ENABLED=false")
+               "TOOL_RESEARCH_ENABLED=false" + of_preset)
     else:
         yield (f"TOOL_RESEARCH_ENABLED=true needs REQUEST_DEADLINE_S above {needed:g}: the agent "
                f"refuses to start unless its stage budget ({stage:g} s) plus its answer reserve ({reserve:g} s) is "

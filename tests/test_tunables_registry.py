@@ -826,6 +826,14 @@ def test_the_live_tools_preset_fits_its_times_to_the_site_and_the_agent_starts(s
              tool_research_splunk_paced_check=tunables.long_answers_allowed(filled))
 
 
+def test_the_live_tools_preset_names_itself_where_its_time_and_the_operators_do_not_fit():
+    values = {presets.SELECT_KEY: "recommended+deep-tools", "TOOL_RESEARCH_ENABLED": "true", "ROUTE_TIMEOUT_S": "900",
+              "LONG_ANSWER_CHECK_PASSED": "true", "TOOL_RESEARCH_STAGE_BUDGET_S": "400"}
+    with pytest.raises(ValueError, match=r"needs TOOL_RESEARCH_DEADLINE_S above 632: .*\. SETTINGS_PRESET=recommended\+deep-tools sets "
+                                         r"TOOL_RESEARCH_DEADLINE_S=540; a value that you write yourself wins$"):
+        model_config.require({**presets.chosen(values), **values}, model_config.rule(model_config._research_starts))
+
+
 def test_the_numbers_a_preset_repeats_are_the_registrys():
     """presets.py reads no registry, so it holds the shipped times itself."""
     assert {name: operator_keys.OPERATOR_KEYS_BY_NAME[name].default for name in presets.SHIPPED_S} == presets.SHIPPED_S
@@ -1102,3 +1110,14 @@ def test_each_tool_makes_the_keys_of_its_source_act():
         idle = {line.split()[0] for line in operator_keys.keys_without_effect(values)}
         live = {"INVESTIGATION_READS"} if source == "manuals" else set()
         assert idle == {*counts.values()} - {counts[source]} | live, tool
+
+
+def test_a_preset_for_live_tools_is_silent_on_the_sources_a_site_lacks_and_says_once_that_none_is_on():
+    """Kills: a notice for each limit that the operator never wrote, and silence where the whole list does nothing."""
+    values = {presets.SELECT_KEY: "deep-tools", "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search"}
+    filled = {**presets.chosen(values), **values}
+    assert operator_keys.keys_without_effect(filled) == []
+    own = operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_MAX_ZOS_CALLS": "7"})
+    assert [line.split()[0] for line in own] == ["TOOL_RESEARCH_MAX_ZOS_CALLS"]
+    assert operator_keys.keys_without_effect({**filled, "TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": ""}) == [
+        "SETTINGS_PRESET deep-tools has no effect on the service: TOOL_RESEARCH_ENABLED is off"]
