@@ -103,8 +103,8 @@ two members (2), the key facts of a CICS dump listing (2; the connector looks th
 By `site_tools.py`:
 
 - **`new`, `check`** (model on site): a folder from a template; form, imports and cases, offline, in the same walls: where the filter cannot be set, nothing runs. The pod has the last word.
-- **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder; a second try with the same arguments takes the place of the first.
-- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case. The project's readers see the recorded reads.
+- **`try`** (model): [one call on live data](#try-a-draft-on-live-data). It prints the text and writes the reads as a case into the folder; a second try replaces it only while it expects just what the tool of now says of its reads. So no try turns a failing case into a passing one.
+- **Merge request** (person): reads one page, `review.md`, written by `check`, compared by the pipeline: purpose, reads, changes, result of each case, and of a recorded one its day, that its data is real, and whether it expects only the tool's own text. The project's readers see the recorded reads.
 - **`deploy <commit>`** (person, on the bastion): only what was the state of the default branch, so no commit from inside a merged branch (after a fast-forward git shows no difference). The pod judges each tool, in at most 120 s; those that pass go live, the others are named with the case.
 - **`status`**: what is offered, what is not and why, version, commit.
 
@@ -129,7 +129,8 @@ A model must write, try on real data and correct, with no person at each step an
 4. The agent treats the draft as a question of its author with one call of a tool: same pod, walls, sources, limits, names and audit. No model is asked. An author has one draft at a time, 30 an hour.
 
 **A leaked key** opens for at most 8 hours what its author may read through the contract, 12 reads a draft, under the author's name in the audit. It can use up their refused names. It asks no
-model, reads or writes no chat, makes no key, puts nothing live. Out of the group in Open WebUI, it ends at the next request.
+model, reads or writes no chat, makes no key, puts nothing live. Out of the group in Open WebUI, it ends at the next request. **All this holds while authors are named.** Without them the proxy's rule and the 8 hours are gone, but not the key: it then opens its
+owner's settings, a personal model key among them, until an admin takes the permission from the group. That comes [first](../deploy.md#site-tool-drafts-off), and `airgap:deploy` says when it is still there.
 
 **Groups can be 16 hours old:** they are read at sign-in, and a key can be made at the end of a session of 8 hours. The time of the sign-in cannot be counted from: Open WebUI deletes its row when the provider does not renew a token.
 

@@ -2271,6 +2271,25 @@ for name in ["docs_pipe.py", *sys.argv[2:]]:
     unset _f _h _names _goals _want _wait _poll _hash_py _start _said _seen _waited _read _err _out
 }
 
+# Whether authors of site tools may send drafts: the chart renders the file and the proxy's rule for them then.
+site_tool_authors() { [ "${SITE_TOOLS_ENABLED:-false}" = "true" ] && [ -n "${SITE_TOOL_AUTHOR_GROUPS:-}" ]; }
+
+# Without authors the proxy has no rule for API keys, and Open WebUI keeps a permission that an admin gave a group. A key of such a group
+# then reads its owner's settings with no end, so say it: from Open WebUI's own table, read only, without a name.
+notice_openwebui_keys() {
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] && ! site_tool_authors || return 0
+    _look='import json, sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=10)
+groups = [json.loads(one or "{}") or {} for (one,) in db.execute("SELECT permissions FROM \"group\"")]
+print("rosetta-keys", any((one.get("features") or {}).get("api_keys") for one in groups))'
+    case "$($KC -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 -I -c "$_look" /app/backend/data/webui.db 2>/dev/null)" in
+        *"rosetta-keys False"*) ;;
+        *"rosetta-keys True"*) echo "==> Notice: a group in Open WebUI has the permission for API keys, and no authors of site tools are named. A key of its members opens their settings, a personal model key among them, for as long as it exists. An admin takes the permission from the group: Admin Panel, Users, Groups (docs/deploy.md#site-tool-drafts-off)" ;;
+        *) echo "==> Notice: could not look whether a group in Open WebUI has the permission for API keys. Without authors of site tools none should have it (docs/deploy.md#site-tool-drafts-off)" ;;
+    esac
+    unset _look
+}
+
 # Install the docs Pipe via the hash-checked installer in the pod (ADR-0007 V2);
 # the admin key (optional admin-api-key) goes on stdin only. Without it the
 # first admin is not set up, or the key was removed after an install: say so and leave
@@ -2279,8 +2298,7 @@ provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
     # As the chart mounts it: with authors of site tools the file for their drafts follows it (rosetta.docsPipe).
     _pipe_drafts=""
-    [ "${SITE_TOOLS_ENABLED:-false}" != "true" ] || [ -z "${SITE_TOOL_AUTHOR_GROUPS:-}" ] ||
-        _pipe_drafts=charts/rosetta/files/openwebui/docs_pipe_drafts.py
+    ! site_tool_authors || _pipe_drafts=charts/rosetta/files/openwebui/docs_pipe_drafts.py
     # shellcheck disable=SC2086
     _pipe_sha=$(cat charts/rosetta/files/openwebui/docs_pipe.py $_pipe_drafts |
         sha256sum | awk '{print $1}') ||

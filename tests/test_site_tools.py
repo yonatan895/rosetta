@@ -1237,6 +1237,10 @@ def test_an_author_is_told_what_is_in_the_way(tmp_path, monkeypatch, capsys):
         assert "--url is the address of Open WebUI" in said(url)
     assert "no group none-such" in said(group="none-such")
     assert "that is no API key" in said() and not path.exists()
+    with monkeypatch.context() as other:  # who owns the folder can put another socket into it
+        uid = os.getuid() + 1
+        other.setattr(os, "getuid", lambda: uid)
+        assert f"{tmp_path} belongs to account" in said() and not path.exists()
     path.write_text("mine")
     assert "is not yours" in said() and path.read_text() == "mine"
     path.unlink()
@@ -1271,7 +1275,7 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
     cases = draft / "cases.yaml"
     cut = {"whole": False, "told": "cut at 256 KB"}
     again = ", in place of the one with the same arguments"  # what the code before this one said is no case any more
-    for pid, number, answer in ((7, "1.", _answer("9 lines of A.B\nX", [_read(["X"] * 9)])), (8, "2.", _answer(f"2 lines of A.B\n{odd}\nX", [_read([odd, "X"])])),
+    for pid, number, answer in ((7, "1.", _answer("9 lines of A.B" + "\nX" * 9, [_read(["X"] * 9)])), (8, "2.", _answer(f"2 lines of A.B\n{odd}\nX", [_read([odd, "X"])])),
                                 (7, f"2{again}.", _answer("1 lines of A.B\nX", [_read(["X"], **cut)]))):
         answers[:] = [{**answer, "arguments": {"target": "A.B", "pid": pid}}]
         code, said = run("target=A.B", f"pid={pid}")
@@ -1286,13 +1290,16 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
     assert site_tools.main(["check", str(draft.parent)]) == 1 and "the text does not hold" in capsys.readouterr().out
     code_.write_text(LINES)
 
+    page = (draft.parent / site_tools.PAGE).read_text()
+    assert page.count("recorded 2026-12-31, visible to all readers of the project.** What it expects is the tool's own text: nobody has corrected or confirmed it.") == 2
+
     # What cannot be a case leaves the file as it is, and the person still gets the text.
     sent.clear()
     for answer, told in ((_answer("other", [_read(["X"])]), "the text does not hold"), (_answer("0 lines of A.B", reads=None), "too large"),
                          (_answer("1 lines of A.B", [_read(["X" * 1_100_000])]), "Record smaller reads")):
         answers[:] = [answer]
         code, said = run()
-        assert code == 0 and answer["text"] in said and "No case was written" in said and told in said, said[-400:]
+        assert code == 1 and answer["text"] in said and "No case was written" in said and told in said, said[-400:]
     for answer, told in ((_answer("", told="tool.py line 3: IndexError"), "tool.py line 3: IndexError"),
                          (_answer("", problems=[["tool.py", 1, "no import"]]), "tool.py line 1: no import")):
         answers[:] = [answer]
@@ -1314,3 +1321,51 @@ def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatc
     code_.write_text("import os\n" + LINES)
     code, said = run()
     assert code == 1 and "tool.py line 1: " in said and len(sent) == 5
+
+
+def test_a_second_try_never_makes_a_failing_case_pass(draft, monkeypatch, capsys):
+    """ADR-0036: only a case with the total shows that a tool counts wrong, so no try may write the wrong total over a corrected one."""
+    import yaml
+
+    code_, cases, answers = draft / "tool.py", draft / "cases.yaml", []
+    monkeypatch.setattr(site_tools, "_asked", lambda path, request: _answer(answers[0], [_read(["X"])], arguments=request["arguments"]))
+    wrong, own = LINES.replace("{len(found.rows)}", "{len(found.rows) + 1}"), '  must_hold:\n    - "2 lines of A.B"\n    - "X"\n'
+
+    def run(code=wrong, given=("target=A.B", "pid=7"), word="try"):
+        code_.write_text(code)
+        answers[:] = ["2 lines of A.B\nX" if code == wrong else "1 lines of A.B\nX"]
+        return site_tools.main(["try", str(draft), *given] if word == "try" else ["check", str(draft.parent)]), capsys.readouterr().out
+    assert run()[0] == 0 and run()[0] == 0
+    first = cases.read_text()
+    assert first.count("arguments: {\"target") == 1 and own in first
+    corrected = first.replace(own, "  must_hold: [1 lines of A.B]\n")
+    dumped = yaml.safe_dump(yaml.safe_load(corrected))  # no remark is left, and another order
+    more = {"must_not_hold": first + "  must_not_hold: [2 lines]\n", "alike": first + corrected, "alike, turned": corrected + first}
+    for name, text in {"corrected": corrected, "dumped": dumped, **more}.items():
+        cases.write_text(text)
+        said = run(given=("pid=7", "target=A.B"))  # the order in which they are given makes no other call
+        assert said[0] == 1 and "Kept your expectation; the text of now does not hold it" in said[1] and cases.read_text() == text, (name, said)
+    assert run(word="check")[0] == 1
+    cases.write_text(indented := "".join(f"  {line}" for line in (first + first.replace("7}", "8}")).splitlines(True)))
+    assert run()[0] == 0 and cases.read_text() == indented  # not as try writes a list, so nothing can be taken out line by line
+    # A case by hand, and what an older code said, are no less somebody's.
+    cases.write_text(corrected.replace("  recorded: \"2026-12-31\"\n", ""))
+    assert run()[0] == 0 and run(word="check")[0] == 1
+    cases.write_text(first)
+    assert "does not hold it" in run(LINES)[1] and cases.read_text() == first
+    # The corrected tool holds the corrected case, which stays. The page tells what somebody wrote from what the tool says.
+    for held, told in (("[1 lines of A.B]", "whether somebody confirmed them cannot be seen here"), ("[1 lines of]", "somebody wrote it")):
+        cases.write_text(corrected.replace("[1 lines of A.B]", held))
+        assert run(LINES)[0] == 0 and held in cases.read_text() and run(LINES, word="check")[0] == 0
+        assert told in (draft.parent / site_tools.PAGE).read_text()
+    cases.write_text(corrected.replace('  recorded: "2026-12-31"\n', "").replace("[1 lines of A.B]", "[1 lines of A.B, X]"))
+    assert run(LINES, word="check")[0] == 0 and "What it expects is word for word the tool's own text." in (draft.parent / site_tools.PAGE).read_text()
+    # Other names of the arguments, or a correction while try works: nothing is written.
+    cases.write_text(first)
+    form = (draft / "tool.yaml").read_text()
+    (draft / "tool.yaml").write_text(form.replace("pid", "number"))
+    assert run(wrong.replace("pid", "number"), ("target=A.B", "number=7"))[0] == 1 and cases.read_text() == first
+    (draft / "tool.yaml").write_text(form)
+    case_of = site_tools.case_of
+    monkeypatch.setattr(site_tools, "case_of", lambda answer: cases.write_text(corrected) and case_of(answer))
+    assert "was changed at the same time" in run()[1] and cases.read_text() == corrected and [*draft.glob(".cases*")] == []

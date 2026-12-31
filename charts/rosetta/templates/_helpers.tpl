@@ -345,7 +345,10 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- define "rosetta.openwebuiKeyMaps" -}}
 {{- print `    # Authors of site tools (docs/deploy.md#site-tools): a request with an API
     # key opens one thing, a draft. A session token is a JWT and begins eyJ;
-    # whatever else stands where Open WebUI looks for a key counts as one.
+    # whatever else stands where Open WebUI looks for a key counts as one. In
+    # a cookie it takes for a key what begins sk- once its quotes are undone, so
+    # a cookie of another application with this name is none when it plainly
+    # begins otherwise.
     map $http_authorization $owui_key_header {
         default 1;
         "" 0;
@@ -353,7 +356,7 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
     }
     map $http_cookie $owui_key_cookie {
         default 0;
-        "~(^|;)[^A-Za-z0-9_=;.-]*token[^A-Za-z0-9_=;.-]*=(?! *(eyJ|;|$))" 1;
+        "~(^|;)[^A-Za-z0-9_=;.-]*token[^A-Za-z0-9_=;.-]*=(?! *(\"?([A-Za-rt-z0-9_.~%+/-]|s[A-Za-jl-z0-9_.~%+/-]|sk[A-Za-z0-9_.~%+/])|;|$))" 1;
     }
     map $http_x_api_key $owui_key_other {
         default 1;

@@ -2110,12 +2110,18 @@ works on. Off until you name authors.
 
 1. Set `SITE_TOOL_AUTHOR_GROUPS='CORP\tool-authors'` ([names](#user-group-names)), validate and deploy. The [signed group statement](#tool-groups) is needed.
 2. In Open WebUI an admin gives this group, and no other, the permission for API keys (Admin Panel, Users, Groups).
-3. The author makes a key (Settings, Account) and runs this at a terminal on the machine of the model. GROUP is the group of the model's account there. The key is typed, stays in memory and is shown nowhere:
+3. The author makes a key (Settings, Account) and runs this at a terminal on the machine of the model. The key is typed, stays in memory and is shown nowhere:
 
    ```sh
-   python3 scripts/airgap/site_tools.py author --url https://OPENWEBUI_HOST --group GROUP
+   python3 scripts/airgap/site_tools.py author --url https://OPENWEBUI_HOST --group GROUP --ca-file CA_FILE
    ```
-4. The model runs `python3 scripts/airgap/site_tools.py try FOLDER NAME=VALUE`. It prints the text and writes the reads as a case into `cases.yaml`. That file then holds data of the site.
+
+   GROUP is a group on this machine that the author and the model's account are both in; the two accounts must not be the same. Leave `--ca-file` out where the machine trusts the address. The machine needs Linux on
+   x86-64, Python 3.9 or later with PyYAML, and a clone of this release. Everybody may write to `/tmp`: where strangers have accounts, name a folder of the author's, which GROUP may enter, with `--socket` in both commands.
+4. The model runs `python3 scripts/airgap/site_tools.py try FOLDER NAME=VALUE`. It prints the text and writes the reads as a case into `cases.yaml`, which then holds data of the site: all readers of the project see it.
+   The case expects the tool's own text until somebody corrects it, and `review.md` says so. A corrected case is kept.
+5. <a id="site-tool-drafts-off"></a>**Turn off,** and before a way back to a release without drafts: first an admin takes the permission for API keys from the group in Open WebUI, which ends its keys at once; an author who is an admin deletes their key. Then remove `SITE_TOOL_AUTHOR_GROUPS` and
+   deploy. In the other order the keys live on with no end and open more than before: their owners' settings, a personal model key among them. `airgap:deploy` without authors names a permission that is left; an older release does not.
 
 An author has one draft at a time and 30 an hour for each agent pod. The audit has each read under the author's name. A new key, or none, ends the old one at once.
 
