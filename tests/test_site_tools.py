@@ -21,6 +21,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -1037,3 +1038,227 @@ def test_status_says_what_is_offered_what_is_not_and_why(clone, namespace, monke
     assert "ask the platform team which seccomp profile the pod gets" in status()[1]
     namespace.on = False
     assert "SITE_TOOLS_ENABLED is off" in status()[1]
+
+
+# ---- author and try
+
+KEY = "sk-0123456789abcdef0123456789abcdef"
+LINES = 'def run(reads, target, pid):\n    found = reads.dataset_lines(dataset=target, find=["X"])\n    return "\\n".join([f"{len(found.rows)} lines of {target}", *(row["text"] for row in found.rows)])'
+
+
+def _answer(text="fine", reads=(), **more):
+    return {"tool": "site_draft", "version": "abcdef123456", "problems": [], "text": text, "told": "", "basis": "It rests on: dataset_lines A.B (whole).",
+            "arguments": {"target": "A.B", "pid": 7}, "now": "2026-12-31T09:30:00", "reads": reads and [*reads], **more}
+
+
+def _read(rows, target="A.B", **answer):
+    return {"read": "dataset_lines", "arguments": {"dataset": target, "find": ["X"]},
+            "answer": {"ok": True, "why": "", "whole": True, "rows": [{"number": n, "text": one, "hit": True} for n, one in enumerate(rows, 1)], "last": 9, **answer}}
+
+
+@pytest.fixture
+def draft(tmp_path):
+    """The folder of a tool without cases."""
+    form = {"target": {"kind": "mvs_dataset"}, "pid": {"kind": "integer", "minimum": 0, "maximum": 9}}
+    _project(tmp_path / "project", {"site_draft": files("site_draft", LINES, ["dataset_lines"], form, [])})
+    folder = tmp_path / "project" / "site_draft"
+    (folder / "cases.yaml").unlink()
+    return folder
+
+
+@pytest.fixture
+def web(tmp_path):
+    """An Open WebUI with TLS that answers every request with `web.answers` in turn: a status, or what the Pipe says."""
+    import ssl
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from tests.helpers_agent_local import write_certificate
+
+    class Web(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            server.asked.append((self.path, self.headers["Authorization"], body))
+            said = server.answers.pop(0)
+            self.send_response(said if isinstance(said, int) else 200)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+            self.wfile.write(json.dumps({"detail": f"upstream {KEY}"} if isinstance(said, int) else {"choices": [{"message": {"content": json.dumps(said)}}]}).encode())
+        do_GET = do_POST
+
+        def log_message(self, *_):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Web)
+    server.asked, server.answers = [], []
+    server.ca = write_certificate(tmp_path, "localhost")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(server.ca, server.ca.with_name("tls.key"))
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def lent(web, tmp_path):
+    """`author` as a person starts it, at a terminal of its own: the process, its socket and what it showed so far."""
+    import grp
+    import pty
+
+    path, (master, terminal) = tmp_path / "s", pty.openpty()
+    mine = grp.getgrgid(os.getgid()).gr_name
+    process = subprocess.Popen(
+        [sys.executable, site_tools.__file__, "author", "--url", f"https://localhost:{web.server_port}", "--group", mine, "--socket", str(path), "--ca-file", str(web.ca)],
+        stdin=terminal, stdout=terminal, stderr=terminal, start_new_session=True, env={**os.environ, "HTTPS_PROXY": "http://127.0.0.1:1"})
+    os.close(terminal)
+    shown = bytearray()
+
+    def until(word):
+        deadline = time.monotonic() + 20
+        while word.encode() not in shown and time.monotonic() < deadline:
+            with contextlib.suppress(OSError):  # the terminal of a process that ended
+                shown.extend(os.read(master, 4096))
+        assert word.encode() in shown, shown.decode()
+        return shown.decode()
+    until("not shown): ")
+    os.write(master, KEY.encode() + b"\n")
+    until("Ctrl-C ends it")
+    try:
+        yield SimpleNamespace(process=process, path=path, until=until)
+    finally:
+        process.kill()
+        process.wait()
+        os.close(master)
+
+
+def test_an_authors_key_stays_in_one_process_and_sends_nothing_but_drafts(lent, web, draft, capsys):
+    import stat
+
+    from rosetta.agent.site_drafts import asked_of
+
+    has = lent.path.lstat()
+    assert (stat.S_IMODE(has.st_mode), has.st_gid) == (0o660, os.getgid())
+    proc = Path(f"/proc/{lent.process.pid}")
+    assert KEY.encode() not in (proc / "cmdline").read_bytes()
+    with pytest.raises(PermissionError):  # another program of this account does not get at its memory
+        (proc / "mem").open("rb").read(1)
+
+    def run(*more):
+        code = site_tools.main(["try", str(draft), "target=A.B", "pid=7", "--socket", str(lent.path), *more])
+        return code, capsys.readouterr()
+    web.answers = [_answer("2 lines of A.B\nsecret-word X", [_read(["secret-word X", "X"])])]
+    code, said = run("--question", "on SYSA")
+    assert code == 0 and "2 lines of A.B\nsecret-word X\nIt rests on: dataset_lines A.B (whole)." in said.out, said
+    ((path, authorization, body),) = web.asked
+    assert (path, authorization) == ("/api/chat/completions", f"Bearer {KEY}") and re.fullmatch(rb"[A-Za-z0-9_-]+", body)
+    asked = asked_of(json.dumps({"draft": body.decode()}).encode())
+    assert (asked.name, asked.arguments, asked.question) == ("site_draft", {"target": "A.B", "pid": 7}, "on SYSA")
+    assert [base64.b64decode(one) for one in asked.files] == [(draft / one).read_bytes() for one in contract.FILES[:2]]
+
+    # Whoever may open the socket can put nothing else before the key.
+    good = {"name": "site_draft", "files": ["", ""], "arguments": {}, "question": ""}
+    wrong = ({"more": 1}, {"name": "dataset_read"}, {"files": [""]}, {"files": [1, 2]}, {"arguments": []}, {"question": 1}, {"arguments": {"a": "x" * 200_000}})
+    for raw in (b"", b"GET / HTTP/1.1", b"[]", json.dumps({"messages": [], "files": [{"type": "chat", "id": "x"}]}).encode(),
+                *(json.dumps({**good, **one}).encode() for one in wrong)):
+        with socket.socket(socket.AF_UNIX) as end:
+            end.connect(str(lent.path))
+            end.sendall(raw)
+            end.shutdown(socket.SHUT_WR)
+            assert json.loads(site_tools._all(end, 10_000, 10))["code"] in ("no_draft", "too_large"), raw[:60]
+    assert len(web.asked) == 1
+
+    # No word of a server is shown, a key follows no redirect, and one that is not known any more ends the program.
+    for status, told in ((302, "HTTP 302"), (403, "may make keys"), (500, "HTTP 500"), (401, "does not know this API key")):
+        web.answers = [status]
+        code, said = run()
+        assert code == 2 and told in said.err and "upstream" not in said.err
+    assert [one[0] for one in web.asked] == ["/api/chat/completions"] * 5
+    shown = lent.until("Nobody can use the key here any more")
+    assert lent.process.wait(10) == 0 and not lent.path.exists()
+    assert "site_draft abcdef123456: answered" in shown and shown.count("not a draft: no_draft") == 10
+    assert not any(word in shown for word in (KEY, "secret-word", "A.B", "upstream"))
+    assert run()[1].err.startswith("site_tools.py: nobody lends the right to try drafts here")
+
+
+def test_an_author_is_told_what_is_in_the_way(tmp_path, monkeypatch, capsys):
+    import grp
+
+    mine, path = grp.getgrgid(os.getgid()).gr_name, tmp_path / "s"
+    monkeypatch.setattr(site_tools.getpass, "getpass", lambda _: "a password")
+    monkeypatch.setattr(site_tools.ctypes, "CDLL", lambda *_, **__: SimpleNamespace(prctl=lambda *_: 0))
+    monkeypatch.setattr(site_tools.resource, "setrlimit", lambda *_: None)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    def said(url="https://localhost", group=mine):
+        assert site_tools.main(["author", "--url", url, "--group", group, "--socket", str(path)]) == 2
+        return capsys.readouterr().err
+    for url in ("http://localhost", "localhost", "https://localhost/api", "https://a:b@localhost", "https://localhost?x=1"):
+        assert "--url is the address of Open WebUI" in said(url)
+    assert "no group none-such" in said(group="none-such")
+    assert "that is no API key" in said() and not path.exists()
+    path.write_text("mine")
+    assert "is not yours" in said() and path.read_text() == "mine"
+    path.unlink()
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind(str(path))
+    assert "that is no API key" in said()  # a place that nobody listens at any more is in nobody's way
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind(str(path))
+        other.listen()
+        assert "another author has" in said() and path.exists()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    assert "at a terminal" in said()
+
+
+def test_a_call_on_live_data_becomes_a_case_that_check_repeats(draft, monkeypatch, capsys):
+    odd = "X שלום \N{RIGHT-TO-LEFT MARK}\x7f\x85\N{LINE SEPARATOR}\N{ZERO WIDTH NO-BREAK SPACE} \N{GRINNING FACE} \"q\" \\ : # {a}\t"
+    answers, sent = [], []
+    monkeypatch.setattr(site_tools, "_asked", lambda path, request: sent.append(request) or answers.pop(0))
+
+    def run(*given):
+        code = site_tools.main(["try", str(draft), *(given or ("target=A.B", "pid=7"))])
+        return code, capsys.readouterr().out
+    cases = draft / "cases.yaml"
+    cut = {"whole": False, "told": "cut at 256 KB"}
+    answers[:] = [_answer(f"2 lines of A.B\n{odd}\nX", [_read([odd, "X"])]), _answer("1 lines of A.B\nX", [_read(["X"], **cut)])]
+    for number in (1, 2):
+        code, said = run()
+        assert code == 0 and f"has this call as case {number}." in said, said
+        assert "\N{RIGHT-TO-LEFT MARK}" not in said + cases.read_text()
+    found = runs.read([(draft / one).read_bytes() for one in contract.FILES], "site_draft")
+    assert found["problems"] == [] and [one["now"] for one in found["cases"]] == ["2026-12-31T09:30:00"] * 2
+    assert [next(iter(one["reads"].values())) for one in found["cases"]] == [_read([odd, "X"])["answer"], _read(["X"], **cut)["answer"]]
+    assert site_tools.main(["check", str(draft.parent)]) == 0, capsys.readouterr()
+    code_, was = draft / "tool.py", cases.read_bytes()
+    code_.write_text(LINES.replace("lines of", "rows of"))
+    assert site_tools.main(["check", str(draft.parent)]) == 1 and "the text does not hold" in capsys.readouterr().out
+    code_.write_text(LINES)
+
+    # What cannot be a case leaves the file as it is, and the person still gets the text.
+    sent.clear()
+    for answer, told in ((_answer("other", [_read(["X"])]), "the text does not hold"), (_answer("0 lines of A.B", reads=None), "too large"),
+                         (_answer("1 lines of A.B", [_read(["X" * 1_100_000])]), "Record smaller reads")):
+        answers[:] = [answer]
+        code, said = run()
+        assert code == 0 and answer["text"] in said and "No case was written" in said and told in said, said[-400:]
+    for answer, told in ((_answer("", told="tool.py line 3: IndexError"), "tool.py line 3: IndexError"),
+                         (_answer("", problems=[["tool.py", 1, "no import"]]), "tool.py line 1: no import")):
+        answers[:] = [answer]
+        code, said = run()
+        assert code == 1 and told in said
+    assert cases.read_bytes() == was and [*draft.glob(".cases*")] == [] and len(sent) == 5
+
+    # Nothing is sent of a draft whose fault can be told here.
+    for given, told in ((("target=a b", "pid=7"), "target is"), (("target=A.B",), "the arguments are target and pid"), (("target=A.B", "pid=x"), "pid is a whole number")):
+        code, said = run(*given)
+        assert code == 1 and told in said
+    assert site_tools.main(["try", str(draft), "target"]) == 2 and site_tools.main(["try", str(draft.parent)]) == 2
+    capsys.readouterr()
+    for more, told in ((was * 9, "at most 20"), (b"- {}\n", "a case needs")):
+        cases.write_bytes(was + more)
+        code, said = run()
+        assert code == 1 and told in said and "Nothing was sent." in said
+    cases.unlink()
+    code_.write_text("import os\n" + LINES)
+    code, said = run()
+    assert code == 1 and "tool.py line 1: " in said and len(sent) == 5

@@ -62,7 +62,7 @@ CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operati
 
 # Lists of group names as a directory writes them: any script, a backslash, blanks inside a name and
 # a semicolon, which every other list of names refuses.
-GROUP_KEYS = {"ZOS_TOOL_GROUPS", "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS", "SITE_TOOL_GROUPS"}
+GROUP_KEYS = {"ZOS_TOOL_GROUPS", "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS", "SITE_TOOL_GROUPS", "SITE_TOOL_AUTHOR_GROUPS"}
 # Texts one list of names refuses beyond what every list refuses, written out per entry.
 MORE_REFUSED = {"QUERY_HEBREW_PREFIXES": ["true", "1", "\u05d4\u05d4\u05d4", "\u05d4a"]}
 

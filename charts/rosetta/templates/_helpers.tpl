@@ -310,6 +310,14 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- $map := "        default $owui_installer_allowed;\n" -}}
 {{- $conf = replace $map (printf "%s%s" $map (include "rosetta.openwebuiShareDeny" .)) $conf -}}
 {{- end -}}
+{{- if include "rosetta.siteToolAuthors" . -}}
+{{- $upgrade := "    map $http_upgrade $owui_connection {\n" -}}
+{{- $conf = replace $upgrade (printf "%s\n%s" (include "rosetta.openwebuiKeyMaps" .) $upgrade) $conf -}}
+{{- $allowed := "            if ($owui_allowed = 0) {\n" -}}
+{{- $conf = replace $allowed (printf "%s\n%s" (include "rosetta.openwebuiKeyChecks" .) $allowed) $conf -}}
+{{- $root := "        location / {\n" -}}
+{{- $conf = replace $root (printf "%s\n\n%s" (include "rosetta.openwebuiKeyLocation" .) $root) $conf -}}
+{{- end -}}
 {{- $route := int .Values.route.timeoutSeconds -}}
 {{- if gt $route 600 -}}
 {{- $conf = replace "proxy_read_timeout 600s;" (printf "proxy_read_timeout %ds;" $route) $conf -}}
@@ -329,6 +337,75 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
         ~^/api/v1/chats/shared/[^/]+/access 0;
         ~^/api/v1/chats/[^/]+/(share|clone/shared)(/|$) 0;
 ` -}}
+{{- end -}}
+
+{{/* What an API key opens from outside the pod while the operator names authors of site tools (ADR-0007 E1): one text in one chat
+     request that this proxy writes itself, so a key can neither read a chat nor add to one. Whatever is not clearly a browser's
+     session is a key; the installers in the pod keep their paths. */}}
+{{- define "rosetta.openwebuiKeyMaps" -}}
+{{- print `    # Authors of site tools (docs/deploy.md#site-tools): a request with an API
+    # key opens one thing, a draft. A session token is a JWT and begins eyJ;
+    # whatever else stands where Open WebUI looks for a key counts as one.
+    map $http_authorization $owui_key_header {
+        default 1;
+        "" 0;
+        "~^Bearer eyJ[A-Za-z0-9_.-]+$" 0;
+    }
+    map $http_cookie $owui_key_cookie {
+        default 0;
+        "~(^|;)[^A-Za-z0-9_=;.-]*token[^A-Za-z0-9_=;.-]*=(?! *(eyJ|;|$))" 1;
+    }
+    map $http_x_api_key $owui_key_other {
+        default 1;
+        "" 0;
+    }
+    map "$remote_addr $owui_key_header$owui_key_cookie$owui_key_other" $owui_key {
+        default 1;
+        "~ 000$" 0;
+        "~^127\.0\.0\.1 " 0;
+    }
+    # 1: refused; 2: a draft.
+    map "$owui_key $request_method $uri" $owui_door {
+        default 0;
+        "~^1 " 1;
+        "1 POST /api/chat/completions" 2;
+    }
+    # The body of a draft is one base64url text. Anything else, a body too long
+    # for the buffer included, becomes a request without a message.
+    map $request_body $owui_draft {
+        default "{}";
+        "~^[A-Za-z0-9_-]+\z" '{"model":"mainframe_rag_docs.standard","stream":false,"messages":[{"role":"user","content":"/try $request_body"}]}';
+    }
+` -}}
+{{- end -}}
+
+{{- define "rosetta.openwebuiKeyChecks" -}}
+{{- print `            if ($owui_door = 1) {
+                return 403 "denied\n";
+            }
+            if ($owui_door = 2) {
+                return 418;
+            }` -}}
+{{- end -}}
+
+{{- define "rosetta.openwebuiKeyLocation" -}}
+{{- print `        error_page 418 = @draft;
+        location @draft {
+            client_max_body_size 128k;
+            client_body_buffer_size 128k;
+            rewrite ^ /api/chat/completions? break;
+            proxy_pass_request_headers off;
+            proxy_set_body $owui_draft;
+            proxy_pass http://owui_upstream;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header Authorization $http_authorization;
+            proxy_set_header Content-Type application/json;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_read_timeout 600s;
+            proxy_send_timeout 600s;
+        }` -}}
 {{- end -}}
 
 {{/* The one owner of the Open WebUI chat-images switch: the Open WebUI env and the proxy body cap read it. */}}
@@ -540,6 +617,28 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- fail "siteTools.enabled needs toolResearch.enabled: only tool research calls them" -}}
 {{- end -}}
 true
+{{- end -}}
+{{- end -}}
+
+{{/* "true" where people may try a draft of such a tool (docs/adr/0036-site-tools.md, "Try"): the operator named the groups of its
+     authors. The proxy's rule for API keys, the Pipe's door and the endpoint that a key may call all follow from this. */}}
+{{- define "rosetta.siteToolAuthors" -}}
+{{- if dig "agent" "SITE_TOOL_AUTHOR_GROUPS" "" (.Values.tunables | default dict) -}}
+{{- if not (and (include "rosetta.siteTools" .) (include "rosetta.openwebuiEnabled" .)) -}}
+{{- fail "tunables.agent.SITE_TOOL_AUTHOR_GROUPS needs siteTools.enabled and openwebui.enabled: a draft comes through Open WebUI and runs where the site's tools run" -}}
+{{- end -}}
+{{- if not (.Values.groupStatement | default dict).secretName -}}
+{{- fail "tunables.agent.SITE_TOOL_AUTHOR_GROUPS needs groupStatement.secretName: the agent takes a user's groups only when Open WebUI signs them" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The docs Pipe that Open WebUI is given: with authors the file that takes their drafts follows it. */}}
+{{- define "rosetta.docsPipe" -}}
+{{- .Files.Get "files/openwebui/docs_pipe.py" -}}
+{{- if include "rosetta.siteToolAuthors" . -}}
+{{- .Files.Get "files/openwebui/docs_pipe_drafts.py" -}}
 {{- end -}}
 {{- end -}}
 

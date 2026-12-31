@@ -517,7 +517,7 @@ def test_a_system_with_programs_gets_a_store_a_key_and_one_way_to_the_model_in_i
 
 def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_it_alone(tmp_path, monkeypatch):
     over = {**_GATEWAY, "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,member_list", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
-            "ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list", "SITE_TOOLS_ENABLED": "true", "SITE_TOOL_GROUPS": "ops"}
+            "ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list", "SITE_TOOLS_ENABLED": "true", "SITE_TOOL_GROUPS": "ops", "SITE_TOOL_AUTHOR_GROUPS": "ops"}
     without, found = (_objects(_values(tmp_path, text, **over)) for text in (TWO_TEAMS.partition("\ngoals:")[0], TWO_TEAMS))
     new = {("PersistentVolumeClaim", "rag-goals-data"), ("Deployment", "rag-goals"), ("Service", "rag-goals"), ("NetworkPolicy", "rag-goals")}
     bridges = {("NetworkPolicy", f"rag-mcp-ftp-{name}") for name in ("prod", "test", "pay")}
@@ -536,7 +536,8 @@ def test_the_worker_of_the_goals_reads_as_the_agent_does_and_takes_orders_from_i
         "GOALS_TOKEN": "rosetta-goals", "LLM_API_KEY": "rosetta-goals"}
     asked = _env(found["Deployment", "rag-agent"])
     assert asked["GOALS_TOKEN"] == env["GOALS_TOKEN"] and asked["GOALS_URL"] == "http://rag-goals:8080" and "GOALS_URL" not in env
-    assert {"SITE_TOOLS_URL", "SITE_TOOL_GROUPS"} <= set(asked) and not {"SITE_TOOLS_URL", "SITE_TOOL_GROUPS"} & set(env)  # for chat answers alone
+    for_answers = {"SITE_TOOLS_URL", "SITE_TOOL_GROUPS", "SITE_TOOL_AUTHOR_GROUPS"}
+    assert for_answers <= set(asked) and not for_answers & set(env)
     assert pod["spec"]["replicas"] == 1 and pod["spec"]["strategy"] == {"type": "Recreate"}
     assert pod["spec"]["template"]["spec"]["volumes"][1]["persistentVolumeClaim"] == {"claimName": "rag-goals-data"}
     assert found["PersistentVolumeClaim", "rag-goals-data"]["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"

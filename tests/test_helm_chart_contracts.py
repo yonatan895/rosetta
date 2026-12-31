@@ -4408,6 +4408,7 @@ REFUSED = {
         (TOKEN_SHARED, {"zosRead.bridgeToken.secretName": "zos-read"}),
         (PIPE_SHARED, {"zosRead.pipeSecret.secretName": "zos-audit"}),
         (DECIDES, {"zosRead.securityProductDecides": ["datasets"], "zosRead.datasetAllowlist": [], "zosRead.libraryAllowlist": ["TEAM"]}),
+        ("tunables.agent.SITE_TOOL_AUTHOR_GROUPS needs siteTools.enabled and openwebui.enabled", {"tunables.agent.SITE_TOOL_AUTHOR_GROUPS": "team-a"}),
         ("DEPARTMENT_KEY_GROUPS needs groupStatement.secretName",
          {"groupStatement.secretName": "", "tunables.agent.CALLER_MODEL_KEYS_ENABLED": True, "tunables.agent.DEPARTMENT_KEY_GROUPS": "A=a"}),
         ("ingest.generations.args must start with list, dispose-snapshots, dispose-unpublished or dispose",
@@ -4498,6 +4499,37 @@ def test_a_deployment_that_lacks_one_required_input_is_refused_for_this_one():
             set_path(values, key, 0 if ".passivePorts." in key else [] if key.endswith(("cidrs", "Allowlist")) else "")
         messages = refusals(values)
         assert [start for start, *_ in lacking if not any(message.startswith(start) for message in messages)] == [], sorted(messages)
+
+
+def test_naming_authors_opens_one_door_for_drafts_and_changes_nothing_else():
+    """docs/adr/0036-site-tools.md, "Try". Each part is taken out again here, so whatever else came with it shows."""
+    with_tools = {"siteTools": {"enabled": True}, "models": {"reasoning": {"chatImagesEnabled": True}}, "route": {"timeoutSeconds": 900}}
+    values = merge_values(_everything(), with_tools)
+    before = run_new_template(values)
+    key = "SITE_TOOL_AUTHOR_GROUPS"
+    after = run_new_template(merge_values(json.loads(json.dumps(values)), {"tunables": {"agent": {key: "team-a"}}}))
+    agent, pod, pipe, proxy = ("Deployment", "rag-agent"), ("Deployment", "rag-openwebui"), ("ConfigMap", "rag-openwebui-pipe"), ("ConfigMap", "rag-openwebui-proxy")
+    assert set(before) == set(after) and {one for one in before if before[one] != after[one]} - {("CronJob", "rag-site-eval")} == {agent, pod, pipe, proxy}
+    assert env_map(after[agent]).pop(key)["value"] == "team-a"
+    was, now = (env_map(docs[pod], "openwebui") for docs in (before, after))
+    name = "API_KEYS_ALLOWED_ENDPOINTS"
+    assert now.pop(name)["value"] == was.pop(name)["value"] + ",/api/chat/completions" and now == was
+
+    files = CHART / "files" / "openwebui"
+    whole = (files / "docs_pipe.py").read_text(encoding="utf-8") + (files / "docs_pipe_drafts.py").read_text(encoding="utf-8")
+    assert after[pipe]["data"]["docs_pipe.py"] == whole and before[pipe]["data"]["docs_pipe.py"] == (files / "docs_pipe.py").read_text(encoding="utf-8")
+    assert after[pipe]["metadata"]["annotations"]["rosetta/docs-pipe-sha256"] == hashlib.sha256(whole.encode()).hexdigest()
+    assert {k: v for k, v in after[pipe]["data"].items() if k != "docs_pipe.py"} == {k: v for k, v in before[pipe]["data"].items() if k != "docs_pipe.py"}
+
+    plain, conf = (docs[proxy]["data"]["nginx.conf"] for docs in (before, after))
+    checks = '            if ($owui_door = 1) {\n                return 403 "denied\\n";\n            }\n            if ($owui_door = 2) {\n                return 418;\n            }\n'
+    assert set(_locations(conf)) == {"/", "= /api/chat/completions", "@draft"}
+    for location in ("/", "= /api/chat/completions"):  # before anything is passed on, after the size of a body
+        assert _locations(conf)[location][:6 + (location != "/")][-6:] == [line.strip() for line in checks.splitlines()]
+    assert "proxy_read_timeout 900s;" in _locations(conf)["@draft"]
+    maps = conf[conf.index("    # Authors of site tools"):conf.index("    map $http_upgrade")]
+    draft = conf[conf.index("        error_page 418"):conf.index("        location / {")]
+    assert conf.replace(checks, "").replace(maps, "").replace(draft, "") == plain
 
 
 def test_the_code_of_a_sites_tools_runs_where_there_is_nothing_to_take_and_no_way_out():

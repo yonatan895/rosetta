@@ -5,7 +5,7 @@ prompt file whose hash differs (the purge script is annotated only). The rating 
 removes it when it is not. The commands for tasks are mounted only with goals on.
 */ -}}
 {{- if include "rosetta.openwebuiEnabled" . }}
-{{- $pipe := .Files.Get "files/openwebui/docs_pipe.py" }}
+{{- $pipe := include "rosetta.docsPipe" . }}
 {{- $installer := .Files.Get "files/openwebui/provision_pipe.py" }}
 {{- $purge := .Files.Get "files/openwebui/purge_chats.py" }}
 {{- $wait := .Files.Get "files/openwebui/wait_answers.py" }}

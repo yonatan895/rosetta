@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import html
@@ -32,7 +33,7 @@ import pytest
 from rosetta.agent import caller_key
 from rosetta.agent.answer import SuppliedExcerpt
 from rosetta.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
-from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe
+from tests.helpers_openwebui import docs_pipe, docs_pipe_with_drafts, fresh_docs_pipe
 
 QUESTION = "How do I recover from IEA500I?"
 CITE_A = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
@@ -4144,3 +4145,108 @@ def test_the_model_key_field_is_a_password_that_never_raises_or_prints(keys_on):
 def test_every_model_key_refusal_of_the_agent_has_its_own_text():
     codes = set(re.findall(r'"((?:model|department)_key_[a-z_]+)"', Path(caller_key.__file__).read_text("utf-8")))
     assert len(codes) == 7 and codes <= set(docs_pipe.ERROR_MESSAGES)
+
+
+NOW = 1_800_000_000
+
+
+@pytest.fixture
+def drafting(monkeypatch):
+    """The Pipe with its door for drafts, in an Open WebUI whose key table holds `made`. `ask` sends one text as a request that signed in by `how`."""
+    found = docs_pipe_with_drafts()
+    kept = SimpleNamespace(pipe=found, made=[NOW - 60], table=True, agent=FakeAgent())
+
+    class Column:
+        def __eq__(self, other):
+            return ("user_id is", other)
+
+    @contextlib.asynccontextmanager
+    async def store():
+        async def execute(asked):
+            assert asked == ("created_at", ("user_id is", "u1"))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: kept.made))
+        yield SimpleNamespace(execute=execute)
+
+    class ApiKey:
+        created_at, user_id = "created_at", Column()
+    groups = SimpleNamespace(get_groups_by_member_id=lambda _: _soon([SimpleNamespace(name="authors")]), get_all_groups=lambda: _soon([SimpleNamespace(name="authors")]))
+    for name, held in {"open_webui": {}, "open_webui.models": {}, "open_webui.internal": {}, "open_webui.models.groups": {"Groups": groups},
+                       "open_webui.internal.db": {"get_async_db_context": store}, "open_webui.models.users": {"ApiKey": ApiKey},
+                       "sqlalchemy": {"select": lambda column: SimpleNamespace(where=lambda which: (column, which))}}.items():
+        module = ModuleType(name)
+        vars(module).update(held)
+        monkeypatch.setitem(sys.modules, name, module)
+    for name, value in {found.TOOL_RESEARCH_ENV: "true", found.TOOL_RESEARCH_SECRET_ENV: "s" * 32, found.TOOL_RESEARCH_AUDIT_KEY_ENV: "a" * 32,
+                        found.GROUP_KEY_ENV: "g" * 32}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(found.time, "time", lambda: NOW + 0.5)
+
+    def ask(text, how="api_key", **extra):
+        pipe = found.Pipe()
+        pipe._transport = httpx.MockTransport(kept.agent.handler)
+        state = SimpleNamespace() if how is None else SimpleNamespace(auth_type=how)
+
+        async def main():
+            body = {"model": "docs", "stream": False, "messages": _messages(("user", text))}
+            return await pipe.pipe(body, __user__={"id": "u1"}, __metadata__={"chat_id": SAVED_CHAT}, __request__=SimpleNamespace(state=state), **extra)
+        return asyncio.run(main())
+    kept.ask = ask
+    return kept
+
+
+async def _soon(value):
+    return value
+
+
+def test_from_an_api_key_the_pipe_takes_a_draft_for_eight_hours_and_nothing_else(drafting):
+    """ADR-0036 "Try", the second lock. Whatever Open WebUI does not say clearly is no draft, and costs a browser's chat nothing."""
+    from rosetta.agent import site_drafts
+
+    agent = drafting.agent
+
+    def code(*args, made=None):
+        drafting.made = [NOW - 60] if made is None else made
+        answer = json.loads(drafting.ask(*args))
+        assert answer == {"code": answer["code"], "told": drafting.pipe.DRAFT_TOLD[answer["code"]]} and agent.requests == []
+        return answer["code"]
+    assert [code(text) for text in ("What is IEA500I?", "/tryx", " /try x", "")] == ["only_drafts"] * 4
+    assert [code("/try x", made=made) for made in ([NOW - 28_800], [NOW + 1])] == ["key_too_old"] * 2
+    assert [code("/try x", made=made) for made in ([], [NOW, NOW], [None], ["1"], [True])] == ["not_known_to_be_a_key"] * 5
+    assert [code("/try x", how) for how in (None, "", "session", 1)] == ["not_known_to_be_a_key"] * 4
+    del sys.modules["open_webui.models.users"].ApiKey
+    assert code("/try x") == "not_known_to_be_a_key"
+    # A browser's own question, a typed "/try" included, goes the ordinary way with the same bytes; so does one that nobody can place.
+    plain = docs_pipe.Pipe()
+    plain._transport = httpx.MockTransport(agent.handler)
+    for text, how in (("What is IEA500I?", "jwt"), ("/try x", "jwt"), ("What is IEA500I?", None)):
+        shown = drafting.ask(text, how)
+        expected, _ = run_pipe(None, pipe=plain, messages=_messages(("user", text)), user={"id": "u1"}, stream=False, body_extra={"model": "docs"})
+        assert shown == expected and "Answer." in shown
+        mine, theirs = agent.requests[-2:]
+        assert (mine.url, mine.content) == (theirs.url, theirs.content) and mine.url.path == "/v1/chat"
+    # Every refusal of the agent has its text here.
+    assert {one[0] for one in (site_drafts.NO_AUTHOR, site_drafts.RUNNING, site_drafts.TOO_MANY, site_drafts.NOT_TRIED)} < set(drafting.pipe.DRAFT_TOLD)
+
+
+def test_a_draft_reaches_the_agent_with_the_groups_of_its_author_and_its_answer_comes_back_whole(drafting):
+    from rosetta.agent import site_drafts
+    from rosetta.agent.user_groups import GroupStatements, UserGroups
+
+    pipe, agent = drafting.pipe, drafting.agent
+    drafting.made = [NOW - 28_799]
+    told = {"text": "קצר <x> & " + "x" * 50_000, "reads": [{"a": 1}]}
+    agent.frames = [json.dumps(told)]
+    assert json.loads(drafting.ask("/try QUJD")) == told
+    (sent,) = agent.requests
+    assert (sent.url.path, json.loads(sent.content)) == (site_drafts.PATH, {"draft": "QUJD"})
+    assert sent.headers[pipe.ZOS_PIPE_SECRET_HEADER] == "s" * 32 and "x-model-key" not in sent.headers
+    assert GroupStatements("g" * 32, clock=lambda: NOW).of(sent.headers.raw, site_drafts.PATH, sent.content) == UserGroups(frozenset({"authors"}))
+    refused = json.dumps({"code": "too_many_drafts", "message": f"upstream {UPSTREAM_TEXT}"}).encode()
+    for status, body, code in ((429, refused, "too_many_drafts"), (404, b'{"code": "not_found"}', "draft_not_tried"), (502, b"<html>", "draft_not_tried"),
+                               (500, b"[]", "draft_not_tried")):
+        agent.status, agent.body = status, body
+        assert json.loads(drafting.ask("/try QUJD")) == {"code": code, "told": pipe.DRAFT_TOLD[code]}
+    agent.status, agent.frames = 200, ["x" * (pipe.DRAFT_REPLY_MAX_BYTES + 1)]
+    assert json.loads(drafting.ask("/try QUJD"))["code"] == "draft_not_tried"
+    agent.raise_exc = httpx.ConnectError(UPSTREAM_TEXT)
+    assert json.loads(drafting.ask("/try QUJD"))["code"] == "draft_not_tried"

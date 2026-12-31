@@ -292,6 +292,7 @@ SITE_TOOLS_CPU_LIMIT
 SITE_TOOLS_CPU_REQUEST
 SITE_TOOLS_ENABLED
 SITE_TOOLS_MEMORY_REQUEST
+SITE_TOOL_AUTHOR_GROUPS
 SITE_TOOL_GROUPS
 SKOPEO_ARGS
 SNAPSHOT_STORAGE_CLASS
@@ -1963,7 +1964,7 @@ secret_values_equal() {
 
 # What decides by the user's groups: a key here that is neither empty nor false needs the signed
 # statement. model_config.py GROUP_STATEMENT_USERS is the same list (a test compares them).
-GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS"
+GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED DEPARTMENT_KEY_GROUPS SITE_TOOL_AUTHOR_GROUPS"
 group_statement_user() {
     for _gs_user in $GROUP_STATEMENT_USERS; do
         eval "case \"\${$_gs_user:-false}\" in false) ;; *) echo $_gs_user; return 0 ;; esac"
@@ -2276,7 +2277,9 @@ for name in ["docs_pipe.py", *sys.argv[2:]]:
 # Open WebUI as it is.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
-    _pipe_sha=$(sha256sum charts/rosetta/files/openwebui/docs_pipe.py | awk '{print $1}') ||
+    # The chart's rosetta.docsPipe: with authors of site tools the file that takes their drafts follows the Pipe.
+    _pipe_sha=$(cat charts/rosetta/files/openwebui/docs_pipe.py ${SITE_TOOL_AUTHOR_GROUPS:+charts/rosetta/files/openwebui/docs_pipe_drafts.py} |
+        sha256sum | awk '{print $1}') ||
         die "cannot hash the repository docs Pipe"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then

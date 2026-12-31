@@ -3488,6 +3488,7 @@ _TOOLS_REFUSALS = [
     ({"SITE_TOOLS_ENABLED": "true", "TOOL_RESEARCH_TOOLS": ""}, "SITE_TOOLS_ENABLED=true needs TOOL_RESEARCH_ENABLED=true and TOOL_RESEARCH_TOOLS"),
     ({"SITE_TOOLS_ENABLED": "true", "SITE_TOOLS_CPU_REQUEST": "3"}, "SITE_TOOLS_CPU_LIMIT must not be below SITE_TOOLS_CPU_REQUEST"),
     ({"SITE_TOOLS_ENABLED": "true", "SITE_TOOLS_MEMORY_REQUEST": "1025Mi"}, "SITE_TOOLS_MEMORY_REQUEST must not be above 1Gi, the pod's limit"),
+    ({"SITE_TOOL_AUTHOR_GROUPS": "team-a"}, "SITE_TOOL_AUTHOR_GROUPS needs SITE_TOOLS_ENABLED=true and OPENWEBUI_ENABLED=true"),
     # Any listed tool needs the entry's own Secret, with z/OS reads on or off, in a Secret of
     # its own; the audit-tag key is the read's while reads are on and the entry's own otherwise.
     ({"TOOL_RESEARCH_PIPE_SECRET": None}, TOOLS_NEED_SECRET),

@@ -7653,8 +7653,6 @@ def run(reads, dataset, job):
 
 def _draft_of(name, code, reads, arguments, **form):
     """A request as the docs Pipe sends it, for a draft that its author called with `arguments`."""
-    import base64
-
     from tests.site_tool_samples import files
 
     given = files(name, code, reads, form, [])[:2]
@@ -7692,7 +7690,7 @@ def drafting(splunking, monkeypatch, tmp_path):
             app_mod._remove_route(route)
 
 
-def test_a_draft_runs_once_on_live_data_for_its_author_and_is_nowhere_afterwards(drafting, caplog, monkeypatch):
+def test_a_draft_runs_once_on_live_data_for_its_author_and_is_nowhere_afterwards(drafting, caplog, monkeypatch, tmp_path):
     """ADR-0036, "Try": the reads are those of a question of its author, audited as such; no model is asked, and neither the list, the next
     question nor the feedback store has anything of it."""
     import logging
@@ -7722,6 +7720,13 @@ def run(reads, dataset, job):
         ([tool], f"site_draft {told['version']}", _PIPE_TAG) for tool in ("dataset_read", "splunk_search", "dataset_read")]
     assert not any(word in caplog.text for word in ("PAYJOB1", "LFAREA=", "DRAFTED", "def run"))
     assert asked == drafting.plans == drafting.feedback.records == []
+    # What came back is a case that holds without z/OS (scripts/airgap/site_tools.py try).
+    from scripts.airgap import site_tools
+
+    folder = tmp_path / "site_draft"
+    folder.mkdir()
+    sent = [base64.b64decode(one) for one in json.loads(base64.urlsafe_b64decode(draft["draft"] + "=="))["files"]]
+    assert "has this call as case 1." in site_tools.recorded(folder, sent, told)
 
     assert drafting.listed() == before and "site_draft" not in app_mod.site_runner.tools
     drafting.plan('{"done": true}')

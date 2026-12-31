@@ -37,5 +37,14 @@ def fresh_docs_pipe() -> ModuleType:
     return module
 
 
+def docs_pipe_with_drafts() -> ModuleType:
+    """The Pipe as the chart gives it while authors of site tools are named: one text of two files."""
+    module = ModuleType("rosetta_chart_openwebui_docs_pipe_with_drafts")
+    sys.modules[module.__name__] = module
+    text = "".join((OPENWEBUI_FILES / f"{name}.py").read_text(encoding="utf-8") for name in ("docs_pipe", "docs_pipe_drafts"))
+    exec(compile(text, module.__name__, "exec"), module.__dict__)  # noqa: S102 - our own two files
+    return module
+
+
 docs_pipe = _load("docs_pipe")
 rating_action = _load("rating_action")

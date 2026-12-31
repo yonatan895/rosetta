@@ -688,6 +688,11 @@ TUNABLES: tuple[Tunable, ...] = (
             "as in ZOS_TOOL_GROUPS. It only narrows: a tool is offered to nobody who may not use every source that it reads.",
             unset_means="permits whoever may use every source that a tool reads",
             pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", acts_with="SITE_TOOLS_ENABLED", lifecycle="site-fact"),
+    Tunable("SITE_TOOL_AUTHOR_GROUPS", "str", "", _AGENT, "operational",
+            "The Open WebUI groups whose members may try a draft of a tool that the site writes itself on live data, comma-separated "
+            "exact names as in ZOS_TOOL_GROUPS. A draft reads only what its author may use, and no other user gets it.",
+            unset_means="permits nobody",
+            pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\tool-authors", acts_with="SITE_TOOLS_ENABLED", lifecycle="site-fact"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
             "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
             "documents when an answer read a library member whole, from the budget left, each once.",

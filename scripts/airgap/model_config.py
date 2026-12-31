@@ -526,7 +526,8 @@ def _splunk_backend(keys: Keys):  # type: ignore[no-untyped-def]
 GROUP_STATEMENT_SECRET = "rag-group-statement"
 # What decides by the user's groups: a key here that is neither empty nor `false` needs the statement.
 # common.sh GROUP_STATEMENT_USERS is the same list.
-GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "DEPARTMENT_KEY_GROUPS")
+GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "DEPARTMENT_KEY_GROUPS",
+                         "SITE_TOOL_AUTHOR_GROUPS")
 
 
 def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
@@ -952,7 +953,13 @@ def _site_tools_fit(keys: Keys) -> Iterator[str]:
             yield "SITE_TOOLS_MEMORY_REQUEST must not be above 1Gi, the pod's limit"
 
 
-SITE_TOOLS_CHECKS = (own_at("siteTools."), rule(_site_tools_fit), _while_on("SITE_TOOLS_ENABLED", _site_tools_have_reads))
+def _authors_have_a_way_in(keys: Keys) -> Iterator[str]:
+    if keys.given("SITE_TOOL_AUTHOR_GROUPS") and not (keys["SITE_TOOLS_ENABLED"] and keys["OPENWEBUI_ENABLED"]):
+        yield ("SITE_TOOL_AUTHOR_GROUPS needs SITE_TOOLS_ENABLED=true and OPENWEBUI_ENABLED=true: a draft comes through Open WebUI "
+               "and runs where the site's tools run")
+
+
+SITE_TOOLS_CHECKS = (own_at("siteTools."), rule(_site_tools_fit), rule(_authors_have_a_way_in), _while_on("SITE_TOOLS_ENABLED", _site_tools_have_reads))
 
 
 def site_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
