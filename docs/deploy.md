@@ -2792,7 +2792,8 @@ no new name is sent until the 15 minutes are over. Names read since the bridge s
 
 *Looks on other systems.* Half of each limit is kept for names that somebody asks for: a look on [another system](agent.md#several-zos-systems) that nobody named is sent only while
 fewer than half are used, 2 of 4 and 6 of 12. Each connector counts by itself: where the systems share one security product, the names of one person
-add up there, 4 on the first system and 2 on each other one.
+add up there, 4 on the first system and 2 on each other one. With `TOOL_RESEARCH_MAX_ZOS_CALLS` above 2 the same half is kept from names that
+neither the question, your site's names nor a read gave.
 
 With lists nothing is counted: a listed name that z/OS refuses is sent at every question.
 
@@ -3245,9 +3246,9 @@ the last with a plus sign: `SETTINGS_PRESET=recommended+deep-tools`.
 
 - **The times fit your site:** below `ROUTE_TIMEOUT_S`, and below 300 s until the [long answer check](#long-answer-check) has
   passed: as shipped 299 and 66 s. The full times need a route of 541 or more.
-- **Costs.** A question, or a round of an [investigation](#investigation), holds its place longer; a source that hangs can
-  use up the reading time. Four wrong z/OS names [stop new ones](#zos-no-lists) for 15 minutes. Check the
-  [z/OS sessions](#zos-session-cap) and the [Splunk quota](#splunk-searches-per-turn) first.
+- **Costs.** A question, or an [investigation](#investigation), holds its place longer. Check the
+  [z/OS sessions](#zos-session-cap) and the [Splunk quota](#splunk-searches-per-turn) first. Names that the model guesses use at most half
+  of those [z/OS may refuse](#zos-no-lists).
 - **Then** repeat the [tool qualification](eval.md#tool-research-qualification). No real model was measured.
 
 <a id="evidence-supply"></a>

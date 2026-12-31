@@ -5089,8 +5089,9 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-31 One line for a deeper tool loop, off by default
 
-- `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time with the live tools, fitted to your route and
-  the long answer check ([values and costs](deploy.md#deep-tools)). `recommended+deep-tools` sets both lists. Without it nothing changes.
-- **Before you use it** repeat the tool qualification. No real model was measured with this list.
+- `SETTINGS_PRESET=deep-tools` gives a question more steps, reads and time ([values and costs](deploy.md#deep-tools)). It is off by
+  default. Repeat the tool qualification: no real model was measured.
+- With more than 2 reads of a source, also set by yourself, one that is silent twice or refuses the logon is closed for the question;
+  guessed z/OS names use half of those allowed.
 
 Nothing is removed from the extension surface.
