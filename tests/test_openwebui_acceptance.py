@@ -1070,7 +1070,8 @@ def _forward_shell(tmp_path, kubectl_body, script):
     (tmp_path / "logs").mkdir()
     prelude = (f'KUBECTL={fake}; KIND_NAME=t; STATE={tmp_path}\n'
                'say() { echo "==> $*"; }; die() { echo "ERROR: $*" >&2; exit 1; }\n'
-               'stand_ins_kept() { echo "stand-ins kept" >&2; }\n')
+               # The real one asks the cluster for seconds, and the router's forward has written its words by then.
+               'stand_ins_kept() { set -- $PF_PIDS; wait "$1"; echo "stand-ins kept" >&2; }\n')
     shell = shutil.which("dash") or "sh"
     return subprocess.run([shell, "-c", prelude + helpers + "\n" + script], capture_output=True, text=True,
                           check=False, timeout=30)
@@ -1107,10 +1108,13 @@ def test_a_forward_that_ends_while_the_start_waits_is_started_again(tmp_path):
 
 
 def test_a_forward_that_always_ends_fails_after_the_tries_and_shows_its_log(tmp_path):
-    proc = _start_forwards(tmp_path, 'echo "error: lost connection to pod" >&2; exit 1 ;;', "exit 1\n")
+    words = ["an error occurred forwarding 443 -> 8443", "error: lost connection to pod"]
+    proc = _start_forwards(tmp_path, f'printf "%s\\n" "{words[0]}" "{words[1]}" >&2; exit 1 ;;', "exit 1\n")
     assert proc.returncode != 0 and "connected" not in proc.stdout
-    *_, kept, log, last = proc.stderr.strip().splitlines()
-    assert kept == "stand-ins kept" and "lost connection to pod" in log and "not reachable through the port-forwards" in last
+    _, kept, said = proc.stderr.partition("stand-ins kept\n")
+    assert kept, proc.stderr
+    *log, last = said.splitlines()  # what the tries before said stands above, and is no proof of this
+    assert log == words and "not reachable through the port-forwards" in last, proc.stderr
     assert 2 < (tmp_path / "calls").read_text().count("svc/router") <= 60
 
 

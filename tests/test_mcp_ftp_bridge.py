@@ -2473,7 +2473,8 @@ def test_a_logon_the_server_may_have_refused_is_sent_twice_at_most(step: str, re
     for reply in replies:
         with _MiniFTPSServer(pass_replies=[reply if step == "PASS" else b"332 account\r\n"] * 4,
                              replies={} if step == "PASS" else {{"USER": "USER READER"}.get(step, step): reply}) as srv:
-            cfg, breaker = _config(host="127.0.0.1", port=srv.port, timeout_s=0.3), LogonBreaker()
+            # Only a server that says nothing is waited for to the end of a limit; a reply counts however late.
+            cfg, breaker = _config(host="127.0.0.1", port=srv.port, timeout_s=15.0 if reply else 0.3), LogonBreaker()
             assert all(_ask(cfg, ftp_backend.connect_backend, breaker=breaker)["isError"] for _ in range(4))
             sent = [c for c in srv.received_commands if c.startswith("USER ")]
         assert (reply, len(sent), breaker.is_open()) == (reply, logons, logons < 4)

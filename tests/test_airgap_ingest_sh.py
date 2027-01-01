@@ -124,9 +124,11 @@ NEW_UID = "0b000000-0000-4000-8000-00000000000b"
 
 # At most one job/ingest: the file `job` holds uid|deletionTimestamp|conditions between runs. OUTCOME is what the Job does
 # while the launcher waits; its first pod fails and its second goes on. A client that blocks leaves a file NAME-lasts.
+# The launcher may kill a client of its observers at any moment, as it may kubectl, which is one process: such a client
+# starts no program of its own, which would outlive it for a moment and look like an observer left behind.
 CLUSTER = r"""#!/bin/sh
 printf '%s\n' "$*" >> operations
-uid() { [ ! -e job ] || cut -d'|' -f1 job; }
+uid() { v=; [ ! -e job ] || IFS='|' read -r v _ < job; printf %s "$v"; }
 ends() { echo "$(uid)||$1=True," > job; }
 until_there() { until [ -e "$1" ]; do /bin/sleep 0.02; done; }
 lasts() { : > "$1-lasts"; exec /bin/sleep 60; }

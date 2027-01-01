@@ -1582,7 +1582,7 @@ def test_the_self_test_names_the_stage_that_fails(zos, user, route, fault, faile
     assert [line.rpartition(": ")[2] == "ok" for line in lines[1:]] == [stage in test.done for stage in stages]
     if failed is None:
         assert (zos.data, zos.spool if route == "spool" else {}) == ({}, {})
-        assert not any("SRC" in line for line in zos.jobs[0])
+        assert not any(".SRC" in line for line in zos.jobs[0])  # no data set of a source; an id may hold the letters
     elif failed is not Stage.DELETE:
         assert lines[-1] == "Output deleted: not tried"
     assert len(zos.jobs) == (stages.index(failed or Stage.DELETE) > stages.index(Stage.SUBMIT))

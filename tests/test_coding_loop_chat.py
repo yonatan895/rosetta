@@ -290,7 +290,8 @@ def test_a_program_goes_from_a_request_to_its_passing_runs(chat, gateway, tools,
     assert set(system.data) == {OTHERS} and tools.feedback.records == []
     logged = "".join(capfd.readouterr()) + caplog.text
     assert "end=passes" in logged and "program-agree" in logged and CODE in logged
-    assert not [word for word in ("numbers", "REXX", "SUM", "CONST", KEY, "s3cret") if word in logged]
+    told = re.sub(r"\brun=J\w{7}\b", "run=", logged)  # the id of a run is drawn and may hold any of the words
+    assert told != logged and not [word for word in ("numbers", "REXX", "SUM", "CONST", KEY, "s3cret") if word in told]
 
 
 FORM = MINE.partition("tests:\n")[2]
