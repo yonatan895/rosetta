@@ -577,15 +577,16 @@ async def test_a_word_of_a_tool_stands_in_no_sentence_of_ours_and_opens_no_name(
         assert [one.key for one in done.zos.made] == ["A.B(X)", *([name] if code == "model_done" else [])]
 
 
-@pytest.mark.parametrize(("path", "sent"), [("logs/x.log", True), ("logs/y.log", False), ("logs/old/x.log", False)], ids=["listed", "guessed", "below-it"])
+@pytest.mark.parametrize(("path", "sent"), [("logs/x.log", True), ("logs/y.log", False), ("logs/old/x.log", False), ("logs/sub/z.log", False)],
+                         ids=["listed", "guessed", "below-it", "no-name-of-an-entry"])
 async def test_the_planner_may_read_what_was_listed_for_a_tool(path, sent):
     """The user gave the directory above it. Only an entry that was listed there, never another name in it or below it."""
     lists = _tool("site_lists", "def run(reads, top):\n    return ' '.join(row['name'] for row in reads.uss_list(path=top + '/logs').rows)",
                   ["uss_list"], top={"kind": "uss_path"})
-    rows = [{"name": name, "kind": kind, "size": None, "target": ""} for name, kind in (("x.log", "file"), ("old", "directory"))]
+    rows = [{"name": name, "kind": kind, "size": None, "target": ""} for name, kind in (("x.log", "file"), ("old", "directory"), ("sub/z.log", "file"))]
     done = await _ask_site(Runner(lists), _call("site_lists", top="/u/app"), _call("uss_read", path=f"/u/app/{path}"), searched=("What is new in /u/app?",),
                            zos=Zos(uss_list={"whole": True, "rows": rows}), settings=_wide(tool_research_tools=f"{ALL},uss_read,uss_list"))
-    assert done.seen[0].body == "x.log old"
+    assert done.seen[0].body == "x.log old sub/z.log"
     assert [(one.sent["path"], one.further) for one in done.zos.made] == [("/u/app/logs", True), *([(f"/u/app/{path}", False)] if sent else [])]
     assert done.ledger.stop_reason == ("model_done" if sent else "invalid_arguments")
 

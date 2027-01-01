@@ -140,7 +140,7 @@ def test_a_model_that_stops_answering_leaves_no_result_and_never_a_good_one(tmp_
 
 
 @pytest.mark.parametrize(("calls", "code", "last"), [
-    (18, 1, "Result: a row is lost, and then the model gave no more answers"), (8, 4, "Result: no result, for the loss above was not seen in most of 3 turns")],
+    (18, 1, "Result: a row is lost, and the model did not answer everything"), (8, 4, "Result: no result, for the loss above was not seen in most of 3 turns")],
     ids=["proven", "seen-once"])
 def test_a_proven_loss_counts_although_the_model_then_goes_away(tmp_path, calls, code, last):
     found, page = _compared(tmp_path, LURE, Gone(calls))

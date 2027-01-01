@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -5760,19 +5761,24 @@ async def test_a_search_that_finds_nothing_new_beside_a_read_ends_the_loop_with_
 
 async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_the_limit():
     """Two turns at once, each naming three z/OS reads and a search, share one limit of two further z/OS reads in
-    flight: every read is made, and a search runs beside them."""
+    flight: every read is made, and a search runs beside them. Each waits until all that may be in flight are, so the
+    speed of the machine plays no part."""
     settings = _fan_settings(tool_research_zos_in_flight=2)
     shared = answer_tools.InFlight(settings)
-    flying = {"zos": 0, "manuals": 0}
+    together = {"zos": 2 + 2, "manuals": 2}
+    flying = dict.fromkeys(together, 0)
     most = dict(flying)
-    beside = []
+    all_there = asyncio.Event()
 
     def counted(kind: str) -> Callable[[], Awaitable[object]]:
         async def wait() -> None:
             flying[kind] += 1
             most[kind] = max(most[kind], flying[kind])
-            beside.append(flying["zos"] > 0 and flying["manuals"] > 0)
-            await asyncio.sleep(0.01)
+            if all(flying[one] >= together[one] for one in together):
+                all_there.set()
+            with contextlib.suppress(TimeoutError):  # then `most` says what was missing
+                await asyncio.wait_for(all_there.wait(), 5)
+            await asyncio.sleep(0.01)  # in which one too many would start
             flying[kind] -= 1
         return wait
 
@@ -5783,7 +5789,7 @@ async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_t
                                  settings=settings, in_flight=shared)
 
     ledgers = await asyncio.gather(turn("ONE"), turn("TWO"))
-    assert most == {"zos": 2 + 2, "manuals": 2} and any(beside)
+    assert all_there.is_set() and most == together
     assert [[o.target for o in ledger.observations] for ledger in ledgers] == [
         [f"A.{name}(M{n})" for n in range(3)] for name in ("ONE", "TWO")]
 
@@ -5818,6 +5824,7 @@ class Threaded(Reads):
         super().__init__()
         self.parked, self.release = parked, threading.Event()
         self.made: list[str] = []
+        self.ended: list[str] = []
 
     def _at_the_source(self, target: str) -> ZosObservation:
         self.made.append(target)
@@ -5828,34 +5835,46 @@ class Threaded(Reads):
     async def __call__(self, asked: SourceRead, step: int, timeout_s: float) -> ZosObservation:
         self.calls.append((asked.tool, asked.key, step))
         self.timeouts.append(timeout_s)
-        return await answer_tools.to_its_end(self._at_the_source, asked.key)
+        seen = await answer_tools.to_its_end(self._at_the_source, asked.key)
+        self.ended.append(asked.key)
+        return seen
 
 
 @pytest.mark.parametrize("stopped_by", ["the client leaving", "the answer reserve"])
 async def test_a_read_no_cancellation_reaches_keeps_its_slot_until_it_has_ended(
-    stopped_by: str, caplog: pytest.LogCaptureFixture,
+    stopped_by: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ):
     """A further z/OS read is in a worker thread when its step stops waiting. The one slot stays taken while the
     thread runs, one line of fixed words says so, and it comes back once. Holding a slot, the read is given its
-    source's whole timeout."""
+    source's whole timeout. The reserve comes when the clock is put on, once the other read has ended."""
     settings = _fan_settings(tool_research_zos_in_flight=1)
     shared = answer_tools.InFlight(settings)
     slot = shared.slot("zos")
     reads = Threaded("A.B(TWO)")
     model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")), '{"done": true}')
+    loop = asyncio.get_running_loop()
+    clock, put_on, deadline = loop.time, [0.0], _Deadline(settings, 10.0)
+    monkeypatch.setattr(loop, "time", lambda: clock() + put_on[0])
+
+    async def under_way() -> None:
+        async with asyncio.timeout(5):
+            while reads.ended != ["A.B(ONE)"] or "A.B(TWO)" not in reads.made:
+                await asyncio.sleep(0.005)
+
     try:
         with caplog.at_level(logging.WARNING, logger=answer_tools.__name__):
             if stopped_by == "the answer reserve":
-                ledger = await _run(model, reads, settings=settings, in_flight=shared,
-                                    deadline_left=_Deadline(settings, 0.2))
+                stage = asyncio.ensure_future(_run(model, reads, settings=settings, in_flight=shared,
+                                                   deadline_left=lambda: deadline() - put_on[0]))
+                await under_way()
+                put_on[0] = 11.0
+                ledger = await stage
                 assert (ledger.stop_reason, [o.outcome for o in ledger.observations]) == (
                     "stage_budget", ["complete", "unavailable"])
-                assert reads.timeouts[0] <= 0.2 and reads.timeouts[1] == 15.0
+                assert reads.timeouts[0] <= 10.0 and reads.timeouts[1] == 15.0
             else:
                 stage = asyncio.ensure_future(_run(model, reads, settings=settings, in_flight=shared))
-                async with asyncio.timeout(5):
-                    while "A.B(TWO)" not in reads.made:
-                        await asyncio.sleep(0.005)
+                await under_way()
                 stage.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await stage

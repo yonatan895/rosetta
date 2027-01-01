@@ -1251,6 +1251,14 @@ def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
     # The end of a record, or the byte cap, cut the closing quote or parenthesis off.
     ("//J JOB PASSWORD='correct horse", ["horse"], []), ("PASSWD=(OLD123,NEW4", ["NEW4"], []), ('password "two words', ["words"], []),
     ("password 'cut here\nCREDENTIAL=CREDVAL1", ["here", "CREDVAL1"], []),
+    # A run over the data is told from a password by its number and the sentence behind the colon: neither alone is enough.
+    (("PASS: COPY THE FILE\nSECOND PASS = SORT THE FILE\nSECOND PASSWORD: LOAD THE FILE\nSECOND PASS: TIGER THE CAT\nFIRST PASS: READ A TABLE2\nFIRST PASS: FIND\n"
+      "FIRST PASS: MOVE THE FILE PASS: QXJZ1"), ["COPY", "SORT", "LOAD", "TIGER", "READ", "FIND", "QXJZ1"], ["FIRST PASS: MOVE THE FILE PASS: [REDACTED]"]),
+    # A key between quotes: in JSON and YAML, and in a string that escapes or doubles them.
+    (('{"password": "QXJZ1", "user": "BOB"}\n{\'pwd\' : \'two QXJZ2\'}\n\'pass\'=ab}QXJZ3\n{"token": 90412288}\n{"secret": "a\\"QXJZ4, b"}\n'
+      '"{\\"pw\\": \\"c QXJZ5\\"}"\n"{""phrase"": ""d QXJZ6""}"\n"api_key": ["e", "QXJZ7"]\n\'sesskey\': \'it\'\'s QXJZ8\'\n"pass": true1QXJZ9\n'
+      '"password": PASSWORD: QXJZ0'),
+     ["QXJZ", "90412288"], ['{"password": [REDACTED], "user": "BOB"}', '{"token": [REDACTED]}']),
 ])
 def test_d6_redacts_zos_password_operand_forms(line: str, secrets: list[str], kept: list[str]) -> None:
     # Quoted or not, any case, without eating the neighbouring operands.
@@ -1306,6 +1314,8 @@ def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) 
         "Values of the nightly copy\nUSER = BOB\nPROMPT = X\nUSER NAME FIELD\nof the first panel\nPUT X INTO IT",
         "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\ncurl -w X h | ldapsearch -w ? -b o=x",
         "THE BASIC -\n RULES OF A USER -\n GUIDE\nUSE TOKEN +\n AND USERID -\n AS KEYS",
+        "      * SECOND PASS: READ THE FILE\n/* first pass: count all members */\nsay '2nd pass: check each name'",
+        '{"pass": true, "fail": 0}\n{\'password\': None}\n"token": {"type": "string"},\n"secret": "",\n"pw": []\n{"required": ["password", "user"]}\n"pwd": {\n',
     ],
 )
 def test_d6_leaves_ordinary_text_alone(text: str) -> None:
@@ -1337,6 +1347,7 @@ def test_d6_redacts_a_secret_cut_open_by_the_byte_cap(text: str, last: str) -> N
     ("CONNECT TO D USER BOB -\n USING -\n 'QXJZ1 -\n QXJZ2'", "CONNECT TO D USER BOB -\n USING -\n ~\n ~"),
     ("QUOTE +\n PASS +\n QXJZ1\nsshpass -p \\\n QXJZ1 ssh h\nldapadd -w \\\n QXJZ1 -v", "QUOTE +\n PASS +\n ~\nsshpass -p \\\n ~ ssh h\nldapadd -w \\\n ~ -v"),
     ("curl -u \\\n \"BOB:QXJZ1 \\\n QXJZ2\" -U 'BOB:QXJZ1 \\\n QXJZ2' h", "curl -u \\\n \"BOB:~\n ~\" -U 'BOB:~\n ~' h"),
+    ('{"password":\n "QXJZ1"}', '{"password":\n ~}'), ('"phrase": "a \\"QXJZ1 b"', '"phrase": ~'), ('"token": [\n "QXJZ1",\n "QXJZ2"\n]', '"token": ~\n ~\n ~\n~'),
     # Next lines that hold no value.
     *((f"PASSWORD {mark}\n{line}", f"PASSWORD ~\n{line}") for mark, line in (
         ("-", " USER(BOB)"), ("+", " &VALUE"), ("\\", "  --user bob"), ("-", "//X DD *"), ("+", "IKJ56455I BOB LOGON"),
@@ -1351,6 +1362,15 @@ def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected
     stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
     for start in range(len(stream)):  # and so may the start of a tail
         assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
+
+
+@pytest.mark.parametrize("behind", props.OF_OTHER_RULES)
+def test_d6_no_rule_shows_what_another_hides(behind: str) -> None:
+    for key in ('"name": ', '"token": ', "CONNECT TO D 'password' = ", '\\"secret\\": "a", "pw":', '"pass": "x" '):
+        text = key + behind
+        assert "QXJZ" not in bridge.screen_zos_text(text), key
+        stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode()
+        assert not any("QXJZ" in bridge._screen_tail(stream[at:], "latin-1") for at in range(0, len(stream), 3))
 
 
 def _key_rules_alone(text: str) -> str:

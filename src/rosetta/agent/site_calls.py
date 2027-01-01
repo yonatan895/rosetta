@@ -237,7 +237,8 @@ class _Call:
         if isinstance(source, GitLabObservation) and source.has_content and isinstance(read, SourceRead) and self._known(project := str(read.sent.get("project"))):
             shown = f"project={project}"
         behind = seen is not None and isinstance(read, SourceRead) and state == "in part" and site_data.rest_is_behind(read, seen)
-        listed = tuple(f"{read.key.rstrip('/')}/{row['name']}" for row in answer.get("rows", ())) if name == USS_LIST and isinstance(read, SourceRead) else ()
+        listed = tuple(f"{read.key.rstrip('/')}/{row['name']}" for row in answer.get("rows", ()) if "/" not in row["name"]  # a name with one is no entry's
+                       ) if name == USS_LIST and isinstance(read, SourceRead) else ()
         return Rest(name, state, answer["ok"] and (answer["whole"] or name == MANUALS), shown, () if name == MANUALS else tuple(_texts_of(answer)), behind, listed), answer
 
     def _known(self, name: str) -> bool:

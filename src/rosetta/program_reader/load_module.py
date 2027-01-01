@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from rosetta.ebcdic import IN_1047
-from rosetta.mcp.logon_screen import VALUE_WORDS
+from rosetta.mcp.logon_screen import KEY_QUOTE, KEYED_VALUE, LEADS_ON_RE, NO_LITERAL, VALUE_WORDS
 from rosetta.program_reader import instructions
 
 PROGRAM_MAX: Final = 4 * 1024 * 1024  # bytes of a program in storage; the format itself ends at 16 MiB
@@ -40,6 +40,10 @@ PROLOG: Final = 16
 _SECRET, _SECRET_IN_ASCII = (
     re.compile(rf"(?i)\b((?:{VALUE_WORDS})[{between}]{{0,8}}(?:[=:]|\())(?:(?<!\()[ \n]{{0,8}})?['\"(]?([^\s,;)'\"]{{1,64}})") for between in (r" \n", " ")
 )
+# The same by the bridge's last rule. A value with a word that another rule of the bridge needs is left to the bridge.
+_QUOTED, _QUOTED_IN_ASCII = (
+    re.compile(rf"(?i)\b((?:{VALUE_WORDS}){KEY_QUOTE}[{between}]{{0,8}}[=:(][ \n]{{0,8}}){NO_LITERAL}({KEYED_VALUE})") for between in (r" \n", " ")
+)
 
 
 def _secrets(text: bytes, characters: bytes = IN_EBCDIC) -> tuple[set[int], set[int]]:
@@ -51,6 +55,10 @@ def _secrets(text: bytes, characters: bytes = IN_EBCDIC) -> tuple[set[int], set[
     for found in (_SECRET if characters is IN_EBCDIC else _SECRET_IN_ASCII).finditer(said):
         words.update(range(*found.span(1)))
         values.update(range(*found.span(2)))
+    for found in (_QUOTED if characters is IN_EBCDIC else _QUOTED_IN_ASCII).finditer(said):
+        if not LEADS_ON_RE.match(found[2]):
+            words.update(range(*found.span(1)))
+            values.update(range(*found.span(2)))
     return words, values
 
 

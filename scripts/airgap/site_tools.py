@@ -800,8 +800,8 @@ class Sender:
         except urllib.error.HTTPError as error:
             error.close()
             return {"code": f"http_{error.code}", "told": {
-                400: "Open WebUI did not take the draft (HTTP 400). Its author has to be in a group that may use the model Rosetta - Medium, with which every draft is sent: "
-                     "an admin gives it that access (docs/deploy.md#owui-model-rows).",
+                400: "Open WebUI did not take the draft (HTTP 400). The usual cause is that no group of its author may use the model Rosetta - Medium, with which every draft "
+                     "is sent: an admin gives that access (docs/deploy.md#owui-model-rows). If one may, tell the operators: that model may be missing or switched off.",
                 401: "Open WebUI does not know this API key any more.",
                 403: "Open WebUI refused the key. Its owner must be in a group that may make keys, and the operator must have named authors (SITE_TOOL_AUTHOR_GROUPS)."
             }.get(error.code, f"Open WebUI answered with HTTP {error.code}. Try again, or tell the operators.")}
