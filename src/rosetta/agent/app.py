@@ -3134,7 +3134,7 @@ async def _where_used_response(owner, req):
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
     )
-    return where_used.response(request_id, result)
+    return where_used.response(request_id, result, limited=passages.scope.limited)
 
 
 def _add_where_used_route() -> BaseRoute:
@@ -3161,6 +3161,8 @@ async def _site_draft_response(owner: _RequestSpan) -> JSONResponse:
     body = bytearray(await request.body())
     found = _user_groups(request, body)
     groups, scope = found.names, _scope_of(request, found)
+    if manual_access is not None:
+        scope = manual_access.shared(scope)  # the answer becomes a case file, which others read
     # The tag that the reads of a question are audited with, and the proof that the docs Pipe sent this.
     tag = entry_tag("tool_research", settings, request.headers.raw)
     if tag is None or site_runner is None or settings.site_tool_authors().isdisjoint(groups):

@@ -77,6 +77,7 @@ class PassageReader:
         if not isinstance(scope, Scope):
             raise TypeError("a reader of passages needs a scope")
         self._client = client
+        self.scope = scope
         self._condition = scope.condition()
         # Such a scope asks Qdrant nothing.
         self._nothing = scope == Scope.nothing()

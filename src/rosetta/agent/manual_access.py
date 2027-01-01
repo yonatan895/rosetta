@@ -15,6 +15,11 @@ from typing import Final
 from rosetta.agent.user_groups import UserGroups
 from rosetta.retrieve.index_door import Scope
 
+# Where an absence is claimed while readers are limited: for everybody alike, so no text says that something was left out.
+READABLE: Final = "the manuals you can read"
+# Opens the answer of a proven user who may read nothing.
+NO_MANUALS_LINE: Final = "Your account may read none of the manuals here. Ask the operators of Rosetta if you need them."
+
 # Code and text for the client, whatever the cause was. The docs Pipe asks once more on this code.
 UNPROVEN: Final = (
     "rights_unproven",
@@ -46,3 +51,9 @@ class Access:
             return Scope(limited=True, labels=None)
         return Scope(limited=True, labels=frozenset(
             label for label, groups in self.labels.items() if found.names & groups))
+
+    def shared(self, scope: Scope) -> Scope:
+        """What of a user's `scope` every group named for a label may read: for a text that others read after the user."""
+        named = frozenset[str]().union(*self.labels.values())
+        labels = frozenset(label for label, groups in self.labels.items() if groups >= named)
+        return Scope(limited=True, labels=labels if scope.labels is None else labels & scope.labels)

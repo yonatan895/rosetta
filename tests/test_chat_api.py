@@ -30,6 +30,7 @@ from rosetta.agent.answer_core import (
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.gateway_client import GatewayCallError
 from rosetta.agent.investigation_texts import STEP_PROMPT, VERDICT_LINES, VERDICT_PROMPT
+from rosetta.agent.manual_access import NO_MANUALS_LINE
 from rosetta.agent.tool_groups import not_available_line
 from rosetta.config import Settings
 from rosetta.feedback.store import ReplayPart
@@ -6389,6 +6390,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
         ("assistant", f"{SAME_CODE_LINE}\n\nA"),
         ("assistant", "Not in the indexed manuals: IEF999X, SA99-9999-07, +3 more.\n\nA"),
+        ("assistant", f"{NO_MANUALS_LINE}\n\nNot in the manuals you can read: IEF999X, +3 more.\n\nA"),
         ("assistant", f"{ledger}\n\n{not_available_line(('zos', 'splunk', 'gitlab'))}\n\nA"),
         ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
@@ -6399,7 +6401,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
         _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
-        "A", "A", "A", f"{stated}\n\nA", f"{stated}\n\nA", "Q"]
+        "A", "A", "A", "A", f"{stated}\n\nA", f"{stated}\n\nA", "Q"]
 
 
 @pytest.mark.parametrize(("message", "finish", "told"), [

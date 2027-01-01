@@ -9,8 +9,9 @@ import time
 import pytest
 
 from rosetta.agent import app as app_mod
-from rosetta.agent.manual_access import Access
+from rosetta.agent.manual_access import NO_MANUALS_LINE, Access
 from rosetta.agent.user_groups import GroupStatements, UserGroups
+from rosetta.retrieve.index_door import Scope
 from tests.helpers_agent_local import agent_client
 from tests.helpers_openwebui import docs_pipe
 
@@ -82,6 +83,19 @@ def test_groups_that_were_not_proven_end_a_request_on_every_route_that_reads_the
             assert re.search(rf'"manual_access".*"{cause}"', caplog.text), (cause, path)
 
 
+def test_a_proven_user_without_a_label_is_told_so_and_neither_qdrant_nor_the_model_is_asked(limit, monkeypatch):
+    monkeypatch.setattr(app_mod, "llm", Untouched())
+    monkeypatch.setattr(app_mod, "group_statements", Checked(UserGroups(frozenset({"Somebody"}))))
+    asked = []
+    for name in ("query_points", "query_batch_points", "scroll", "count", "retrieve"):
+        monkeypatch.setattr(app_mod.door._client, name, lambda *_args, name=name, **_kwargs: asked.append(name), raising=False)
+    answers = {path: _ask(limit, "POST", path, READS["POST", path]) for path in ("/v1/search", "/v1/answer", "/v1/chat", "/v1/chat/completions")}
+    assert {answer.status_code for answer in answers.values()} == {200} and answers.pop("/v1/search").json()["hits"] == []
+    for answer in answers.values():
+        assert NO_MANUALS_LINE in answer.text and "No manual excerpts carry IEA500I in the manuals you can read." in answer.text
+    assert asked == []
+
+
 def test_a_statement_serves_one_request_with_its_arguments(limit, monkeypatch):
     monkeypatch.setattr(app_mod, "group_statements", GroupStatements(KEY))
 
@@ -110,3 +124,13 @@ def test_a_statement_serves_one_request_with_its_arguments(limit, monkeypatch):
 def test_a_proven_user_reads_the_labels_of_all_their_groups(groups, limited, labels):
     scope = ACCESS.scope(UserGroups(frozenset(groups)))
     assert (scope.limited, scope.labels) == (limited, labels)
+
+
+@pytest.mark.parametrize(("scope", "labels"), [
+    (Scope(limited=True, labels=None), {"everyone"}),
+    (Scope(limited=True, labels=frozenset({"everyone", "storage"})), {"everyone"}),
+    (Scope(limited=True, labels=frozenset({"storage"})), set()),
+], ids=["who-sees-everything", "one-of-two", "nothing-shared"])
+def test_what_others_read_after_the_user_holds_only_labels_of_every_group(scope, labels):
+    shared = ACCESS.shared(scope)
+    assert (shared.limited, shared.labels) == (True, labels)

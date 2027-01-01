@@ -1501,8 +1501,9 @@ async def test_use_case_runs_on_explicit_resources_and_borrows_the_model(stream,
     import asyncio
 
     from rosetta.agent.resources import AgentResources
+    from rosetta.retrieve.index_door import PassageReader, Scope
 
-    qdrant, embedder, reranker = object(), object(), object()
+    qdrant, embedder, reranker = PassageReader(object(), Scope.no_limit()), object(), object()  # type: ignore[arg-type]
     searched = []
     ticks = 0
 
@@ -1571,13 +1572,13 @@ def test_the_core_is_handed_typed_calls_that_read_and_no_storage_client():
 
     from rosetta.agent.core_ports import AnswerModel, Retriever
     from rosetta.ports import QdrantPoints
-    from rosetta.retrieve.index_door import PassageReader
+    from rosetta.retrieve.index_door import PassageReader, Scope
 
     handed = get_type_hints(AnswerCoreDeps)
     assert (handed["llm"], handed["retrieve"]) == (AnswerModel, Retriever)
     kinds = {get_origin(kind) or kind for hint in handed.values() for kind in get_args(hint) or (hint,)}
     ports = {kind for kind in kinds if is_protocol(kind)}
-    assert kinds - ports == {Settings, PassageReader, type(None)}
+    assert kinds - ports == {Settings, PassageReader, Scope, type(None)}
     assert set().union(*map(get_protocol_members, ports)) == {
         "__call__", "chat", "stream", "count_tokens", "count_messages"}
     assert {name for name in vars(PassageReader) if name[0] != "_"} == {

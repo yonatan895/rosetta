@@ -30,6 +30,7 @@ from rosetta.ingest.embed import HashEmbedder
 from rosetta.ingest.payload import point_payload
 from rosetta.ingest.text_doc import read_text_document
 from rosetta.retrieve.hebrew import marker_prefixes
+from rosetta.retrieve.index_door import PassageReader, Scope
 from rosetta.retrieve.query import async_search
 from tests.test_answer_core import CoreFakeLLM, _hit, _settings
 
@@ -111,7 +112,7 @@ async def _core(points, *, on: bool = True, llm: CoreFakeLLM | None = None, toke
     settings = _settings(qdrant_collection="c", answer_script_places_enabled=on,
                          **{"answer_hit_limit": _PLACES, "answer_select_enabled": False, "answer_expand_enabled": False,
                             **settings})
-    return AgentResources(settings=settings, passages=await _index(points), embedder=HashEmbedder(), reranker=None,
+    return AgentResources(settings=settings, passages=PassageReader(await _index(points), Scope.no_limit()), embedder=HashEmbedder(), reranker=None,
                           llm=llm or CoreFakeLLM(), tokenizer=tokenizer, search=async_search).core_deps()
 
 

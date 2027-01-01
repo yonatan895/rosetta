@@ -115,6 +115,7 @@ class AgentResources:
             tokenizer=(self.tokenizer if self.tokenizer is None or self.credential is None
                        else with_credential(self.tokenizer, self.credential)),
             neighbours=self.passages,
+            scope=self.passages.scope,
             lookup=self.lookup,
             filed=self.filed,
             script_places=self.script_places,

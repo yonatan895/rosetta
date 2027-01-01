@@ -4331,3 +4331,188 @@ def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinne
             assert {int(m.chunk_id) for g in result.groups for m in g.matches} == expected[name], name
     finally:
         client.delete_collection(collection)
+
+
+ACCESS_ALIAS = "sim-access"
+_ACCESS_KEY = "statement_key_0123456789abcdef0123456789"
+_ENTRY_SECRET = "entry-secret_0123456789-abcdefghijklmnop"
+
+
+def _levels(asked: dict):
+    """The filter of a question and of every question inside it."""
+    yield asked.get("filter") or {}
+    for inner in asked.get("prefetch") or []:
+        yield from _levels(inner)
+
+
+def test_a_limited_user_gets_nothing_of_a_closed_document_by_any_route(qdrant_url, mock_url, tmp_path, monkeypatch):
+    """ADR-0037, with a table of its own for who may read what. Every document has a mark in its name, title, headings and
+    text. No answer, listing, count or model request of a user may hold the mark of a document closed to them, and each request
+    that reaches Qdrant must carry their condition at every level, so a path that forgets it fails though nothing surfaces."""
+    import random
+    import time
+    from urllib.parse import urlsplit
+
+    import httpx
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.evidence import encode_reference, parse_reference
+    from rosetta.agent.manual_access import NO_MANUALS_LINE, Access
+    from tests.helpers_openwebui import docs_pipe
+    from tests.test_chat_api import _draft_of
+    from tests.test_manual_access import READS, READS_NOTHING
+    from tests.test_site_tools import _served
+
+    rnd = random.Random(37)
+    shelves = [f"shelf-{n}" for n in range(4)]
+    marks = {f"note-{rnd.randrange(16 ** 6):06x}z": (shelves[n % 4], f"QXA{n:03}I") for n in range(12)}
+    corpus = tmp_path / "library"
+    for mark, (shelf, message) in marks.items():
+        (corpus / shelf).mkdir(parents=True, exist_ok=True)
+        (corpus / shelf / f"{mark}.md").write_text(
+            f"# Guide {mark}\n\n" + "".join(
+                f"## {message} part {part} {mark}\n\n{message} {mark} says that the storage pool is full. It names COMMON.DATA.SET "
+                f"and {' '.join(rnd.choices(['volume', 'queue', 'initiator', 'catalog', 'spool'], k=40))}.\n\n" for part in range(3)),
+            encoding="utf-8")
+    granted = {"everyone": {"g1", "g2", "g3"}, "team-a": {"g2"}, "team-b": {"g1", "g3"}}  # nobody is granted team-c
+    first = dict(zip(shelves, ("everyone", "team-a", "team-b", "team-c"), strict=True))
+    second = dict(zip(shelves, ("team-a", "team-c", "everyone", "team-b"), strict=True))
+
+    def ingest(labels, **how):
+        (corpus / "access-labels.conf").write_text("".join(
+            f"[{label}]\n{shelf}\n" for shelf, label in labels.items() if label != "everyone"), encoding="utf-8")
+        _ingest(monkeypatch, qdrant_url, ACCESS_ALIAS, corpus, tmp_path / "inv.jsonl", **how)
+
+    for key, value in {
+        "INGEST_TEXT_PHRASE_INDEX_ENABLED": "true", "NAME_SWEEP_ENABLED": "true", "ANSWER_NOT_FILED_ENABLED": "true",
+        "ANSWER_NEAR_TOKENS": "2000", "ANSWER_DOCUMENT_FRONT_CHUNKS": "4", "ANSWER_SCRIPT_PLACES_ENABLED": "true",
+        "IDENTIFIER_LOOKUPS_ENABLED": "true", "READ_WHOLE_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_ENTRY_SECRET": _ENTRY_SECRET,
+        "REQUEST_DEADLINE_S": "300", "GROUP_STATEMENT_KEY": _ACCESS_KEY, "SITE_TOOL_AUTHOR_GROUPS": "authors",
+    }.items():
+        monkeypatch.setenv(key, value)
+    to_qdrant, to_model, played, given = [], [], [], set()
+    sent_to_qdrant, sent_to_model = httpx.AsyncClient.send, httpx2.AsyncClient.send
+
+    async def watched_qdrant(self, request, **how):
+        to_qdrant.append((request.method, request.url.path, request.content))
+        return await sent_to_qdrant(self, request, **how)
+
+    async def watched_model(self, request, **how):
+        if str(request.url).startswith(mock_url):
+            to_model.append(request.content.decode())
+        return await sent_to_model(self, request, **how)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", watched_qdrant)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", watched_model)
+    (tmp_path / "tools").mkdir()
+
+    @contextmanager
+    def served(labels, unlabelled=()):
+        """`ask(groups, method, target, body)` against an agent with the limit; each answer is judged before it is returned."""
+        def labels_of(groups, target=""):
+            """None: every label. Others read what a draft gives: it has what every group may read, if the author may."""
+            mine = None if "All" in groups else {label for label, granted_to in granted.items() if groups & granted_to}
+            return mine if target != "/v1/site-draft" else {"everyone"} if mine is None else {"everyone"} & mine
+
+        def readable(groups, target=""):
+            mine = labels_of(groups, target)
+            return {mark for mark, (shelf, _) in marks.items() if mark not in unlabelled and (mine is None or labels[shelf] in mine)}
+
+        def ask(groups, method, target, body=None):
+            to_qdrant.clear()
+            to_model.clear()
+            content = b"" if body is None else json.dumps(body).encode()
+            tag = uuid.uuid4().hex * 2
+            answer = client.request(method, target, content=content, headers={
+                "content-type": "application/json", "X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": tag,
+                docs_pipe.GROUPS_HEADER: docs_pipe.group_statement(
+                    _ACCESS_KEY.encode(), {"groups": [*groups, "authors"]}, target if method == "POST" or "?" in target else f"{target}?",
+                    tag, content, now=time.time(), nonce=uuid.uuid4().hex)})
+            said = (answer.text + "".join(to_model)).lower()
+            assert "indexed manuals" not in said
+            given.update(mark for mark in marks if mark in "".join(to_model).lower())
+            for mark in marks.keys() - readable(groups, target):
+                assert mark in target + content.decode() or mark not in said, (groups, target, body)
+            mine = labels_of(groups, target)
+            condition = ({"must_not": [{"is_empty": {"key": "access_label"}}]} if mine is None
+                         else {"key": "access_label", "match": {"any": sorted(mine)}})
+            for verb, path, sent in to_qdrant:
+                collection, _, what = path.removeprefix("/collections/").partition("/points")
+                sent = json.loads(sent) if sent else {}
+                if "/points" not in path or collection.endswith("__completions") or (
+                        what == "/scroll" and (sent.get("limit"), sent.get("with_payload"), sent.get("filter")) == (1, False, None)):
+                    continue  # records about builds, and whether the collection holds a point at all
+                assert what in ("/query/batch", "/query", "/scroll", "/count") and mine != set(), (verb, path)
+                for level in (one for asked in sent.get("searches", [sent]) for one in _levels(asked)):
+                    assert condition in (level.get("must") or []), (target, body, sent)
+            played.append((method, urlsplit(target).path.partition("ep1.")[0]))
+            return answer
+
+        with _served(tmp_path / "tools") as runner:
+            monkeypatch.setenv("SITE_TOOLS_URL", str(runner.base_url).rstrip("/"))
+            with _agent(monkeypatch, qdrant_url, mock_url, ACCESS_ALIAS) as client:
+                assert {(method, route.path) for route in app_mod.app.routes for method in route.methods - {"HEAD"}} == (
+                    READS.keys() | READS_NOTHING)
+                with monkeypatch.context() as limited:
+                    limited.setattr(app_mod, "manual_access", Access(everything=frozenset({"All"}), labels={
+                        label: frozenset(groups) for label, groups in granted.items()}))
+                    yield ask, readable
+
+    def references(ask):
+        """One reference for each document, as who sees everything finds them."""
+        hits = [hit for _, message in marks.values() for hit in ask({"All"}, "POST", "/v1/search", {"query": message}).json()["hits"]]
+        found = {hit["doc_id"].lower(): hit["reference"] for hit in hits}
+        assert found.keys() == marks.keys()
+        return found
+
+    ingest(first, publish=True)
+    with served(first) as (ask, _):
+        earlier = references(ask)
+        listed = ask({"All"}, "GET", "/v1/sources?limit=5").json()
+        assert len(listed["sources"]) == 5
+    ingest(second)
+    with served(second) as (ask, _):
+        current = references(ask)
+        assert len(ask({"All"}, "GET", "/v1/sources?limit=200").json()["sources"]) == len(marks)
+    orphan = rnd.choice(sorted(marks))
+    writer = QdrantClient(url=qdrant_url, timeout=30)
+    writer.delete_payload(ACCESS_ALIAS, ["access_label"], points=models.Filter(must=[
+        models.FieldCondition(key="text", match=models.MatchPhrase(phrase=orphan))]), wait=True)
+    writer.close()
+
+    find = ("def run(reads, words):\n    return ' '.join(row['text'] for row in reads.manuals_search(query=words).rows)", ["manuals_search"])
+    unknown = parse_reference(current[orphan])
+    with served(second, unlabelled={orphan}) as (ask, readable):
+        nowhere = ask({"All"}, "GET", "/v1/evidence/" + encode_reference(unknown.build_id, str(uuid.uuid4()), unknown.digest))
+        unlisted = ask({"g1"}, "GET", "/v1/sources")
+        assert (nowhere.status_code, unlisted.status_code) == (404, 404)
+        assert ask({"All"}, "GET", f"/v1/sources?cursor={listed['next_cursor']}").content == unlisted.content
+        for groups in ({"All"}, {"g1"}, {"g2"}, {"g3"}, {"g1", "g2", "g3"}, {"strangers"}):
+            open_to = readable(groups)
+            swept = ask(groups, "POST", "/v1/where-used", {"name": "COMMON.DATA.SET"}).json()
+            assert (swept["documents"], swept["chunks"]) == (len(open_to), 3 * len(open_to))
+            for mark in marks:
+                assert ask(groups, "GET", f"/v1/evidence/{earlier[mark]}").content == nowhere.content
+                read = ask(groups, "GET", f"/v1/evidence/{current[mark]}")
+                assert read.status_code == 200 if mark in open_to else read.content == nowhere.content
+            for mark in rnd.sample(sorted(marks), 3):
+                message = marks[mark][1]
+                hits = ask(groups, "POST", "/v1/search", {"query": message}).json()["hits"]
+                assert ({hit["doc_id"].lower() for hit in hits} >= {mark}) is (mark in open_to)
+                for question, mode in ((f"What does {message} mean?", "research_mode"),
+                                       (f"Which volume does {mark} name when the storage pool is full?", "tool_research"),
+                                       (f"Write JCL for the storage pool after {message}", "research_mode")):
+                    turn = {"messages": [{"role": "user", "content": "The storage pool is full"}, {"role": "assistant", "content": "Yes."},
+                                         {"role": "user", "content": question}]}
+                    answers = [ask(groups, "POST", "/v1/answer", {"query": question}),
+                               ask(groups, "POST", "/v1/chat", turn),
+                               ask(groups, "POST", "/v1/chat/completions", {**turn, "stream": True, mode: True})]
+                    assert {answer.status_code for answer in answers} == {200}
+                    assert all((NO_MANUALS_LINE in answer.text) is (not open_to) for answer in answers)
+            drafted = ask(groups, "POST", "/v1/site-draft", _draft_of("site_find", *find, {"words": "storage pool full"}, words={"kind": "text"}))
+            assert drafted.status_code == 200
+            assert any(mark in drafted.text for mark in marks) is bool(readable(groups, "/v1/site-draft"))
+    assert set(played) == {(method, path.partition("{")[0]) for method, path in READS} and given
+    assert len(played) == 365

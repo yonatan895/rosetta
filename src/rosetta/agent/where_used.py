@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from qdrant_client import models
 
+from rosetta.agent.manual_access import READABLE
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.ingest.qdrant_io import (
     TEXT_PHRASE_FIELD,
@@ -148,11 +149,12 @@ async def phrase_index_state(qdrant: ControlReader, collection: str) -> SweepInd
     return "other"
 
 
-def response(request_id: str, result: SweepResult) -> WhereUsedResponse:
+def response(request_id: str, result: SweepResult, *, limited: bool) -> WhereUsedResponse:
+    searched = coverage_line(result)
     return WhereUsedResponse(
         request_id=request_id,
         name=result.name,
-        coverage=coverage_line(result),
+        coverage=searched.replace(" in scope", f" in scope of {READABLE}") if limited else searched,
         complete=result.cut == "none",
         cut=result.cut,
         chunks=result.chunks,
